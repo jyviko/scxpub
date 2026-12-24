@@ -169,8 +169,10 @@ pub enum Aim {
     Against(f64),
     /// As [`Aim::Against`], or when the bracket still straddles the allowance but is at
     /// most `width` wide: the gap is then the allowance to within `width`, and the caller
-    /// reads [`Bracket::exceeds`] as `None` (74 §28). `allowance` finite and not negative,
-    /// `width` finite and above zero.
+    /// reads [`Bracket::exceeds`] as `None` (74 §28). Where the points themselves are read no
+    /// finer than `width` it may end on [`Short::Precision`] instead, the bracket reached
+    /// straddling the allowance. `allowance` finite and not negative, `width` finite and above
+    /// zero.
     Decide {
         /// The allowance.
         allowance: f64,
@@ -974,9 +976,27 @@ impl<F: Field> Search<F> {
             // the work is stopped as too slow, at its rounding or not.
             // perf: no work of its own; the first ends after about `WITNESS` units more, the
             // second within twice the work at which the bracket stopped, `LONG` at least.
-            if let Aim::Against(a) = aim {
+            // [`Aim::Decide`] is held the same way where a point's own bracket is wider than the
+            // width asked (row PF8341: a line half the zone off a net, its points read to 2e-10
+            // and asked to 5e-12): such a point keeps the bracket straddling and wide until a
+            // lower end comes past the allowance, or to within the width of that point's upper
+            // end. perf: such a search ran on to the budget, for good where that has no limit; it
+            // ends after `WITNESS` units more, twice that where it is still closing.
+            let past = match aim {
+                Aim::Against(a) => Some(a),
+                Aim::Decide { allowance, width } => {
+                    let near = round_down(*upper_pts - width);
+                    (lower.0 < near).then(|| allowance.min(near))
+                }
+                Aim::Width(_) | Aim::Bound { .. } => None,
+            };
+            if let Some(a) = past {
                 let used = budget.used();
-                if *upper_pts > a {
+                let held = match aim {
+                    Aim::Decide { allowance, .. } => *upper_pts > allowance,
+                    _ => *upper_pts > a,
+                };
+                if held {
                     let over = largest - a;
                     let slow = match by_point {
                         None => false,
@@ -995,7 +1015,7 @@ impl<F: Field> Search<F> {
                     }
                 }
                 let spent = used.saturating_sub(*began);
-                if spent >= long {
+                if matches!(aim, Aim::Against(_)) && spent >= long {
                     let width = now.width();
                     if !(width.is_finite() && width <= 0.75 * last) {
                         return Err(undecided(Short::Precision));

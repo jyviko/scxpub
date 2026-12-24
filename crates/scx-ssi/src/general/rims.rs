@@ -1800,6 +1800,7 @@ impl Work<'_> {
             Err(PcurveFitError::Exhausted(x)) => return Err(Cut::End(x.into())),
             Err(PcurveFitError::Stopped) => return Err(Cut::End(SsiError::Stopped)),
             Err(PcurveFitError::OffSurface { .. }) => return Ok(None),
+            // (a distance not told from the bar, `AtAim`, is no answer either way)
             Err(_) => return Err(Cut::Undecided),
         };
         Ok(self

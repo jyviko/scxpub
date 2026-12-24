@@ -16,15 +16,17 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 
 use scx_curve::INNER_POLE_ZONE;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
-    Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, collapse_pole_spans,
-    floor_answered, left_by_valleys, off_traced_poles, placed_skipping, runs, runs_from, standing,
-    touches,
+    Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, clear_by,
+    collapse_pole_spans, face_gap, face_hull, feet_on, floor_answered, left_by_valleys,
+    nearest_cross, off_traced_poles, placed_skipping, runs, runs_from, standing, touches,
 };
 
 /// A cylinder of radius 10 about z as a NURBS net, over most of a turn (`u` is its arc
@@ -44,6 +46,8 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
     Out {
         ns,
         fs,
+        feet: fs,
+        cut: 0.0,
         ne,
         fe,
         // a plane field side has no sector
@@ -54,6 +58,7 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
         tol: 1e-5,
         rule: super::Rule::CERTIFIED,
         margined: std::sync::OnceLock::new(),
+        unsettled: std::sync::OnceLock::new(),
     }
 }
 
@@ -611,12 +616,10 @@ fn review_floor_reverses() {
 /// partials `lean` apart.
 fn skewed(x0: f64, long: f64, lean: f64) -> Surface {
     let at = |u: f64, v: f64| [x0 + long * (u + v), lean * long * v, 0.0];
-    let ks = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ks = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let points = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
-    let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
-    Surface::Nurbs(Arc::new(
-        scx_nurbs_surface::NurbsSurface::new(ks(), ks(), net, None).unwrap(),
-    ))
+    let net = Net::new(2, 2, points).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(ks(), ks(), net, None).unwrap()))
 }
 
 /// Row PF7015: a point beside a side of a patch whose partials are nearly along each other is
@@ -696,11 +699,16 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 point: vs[0].p,
                 uv: [vs[0].uv, vs[0].q],
                 err: 1e-3,
+                by: 1e-3,
+                held: 0.0,
+                chart: None,
+                crossed: 0,
+                owes: false,
             });
         }
         let end = vs[4].p;
         let ends = [super::End::Rim(crate::general::Rim::A); 2];
-        let got = super::branch(&o, vs, ends, false, &c, claim, nodes);
+        let got = super::branch(&o, vs, ends, false, &c, claim, &nodes);
         let past = x > 1001.2;
         match got {
             Ok(Some(b)) => {
@@ -920,15 +928,9 @@ fn notched(near: f64) -> (Surface, Extent2d) {
         .zip(&outer)
         .flat_map(|(a, b)| [[a[0], a[1], 0.0], [b[0], b[1], 0.0]])
         .collect();
-    let ku = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
-    let kv = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-    let net = scx_nurbs_surface::NurbsSurface::new(
-        ku,
-        kv,
-        scx_nurbs_surface::Net::new(5, 2, points).unwrap(),
-        None,
-    )
-    .unwrap();
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None).unwrap();
     let fe = Extent2d::from_bounds(0.0, 0.0, 3.0, 1.0).unwrap();
     (Surface::Nurbs(Arc::new(net)), fe)
 }
@@ -1144,6 +1146,303 @@ fn a_pole_contact_taken_out_leaves_the_places_of_the_others() {
             assert!(matches!(got, Err(SsiError::Unresolved { .. })), "{layout}");
         } else {
             assert!(got.unwrap().is_empty(), "{layout}");
+        }
+    }
+}
+
+/// A net of bilinear or higher Bezier spans over the unit square.
+fn bezier(k: [usize; 2], points: Vec<[f64; 3]>) -> Surface {
+    let kv = |n: usize| KnotVector::new(n - 1, [vec![0.0; n], vec![1.0; n]].concat()).unwrap();
+    let net = Net::new(k[0], k[1], points).unwrap();
+    Surface::from(NurbsSurface::new(kv(k[0]), kv(k[1]), net, None).unwrap())
+}
+
+/// Row PF7608's review: a place of the face that its restriction, cut in floating point, does not
+/// reach is not proved off the face, by distance or by a plane.
+#[test]
+fn a_place_lost_where_a_net_is_cut_is_not_proved_off_the_face() {
+    let two = |k: i32| scx_num::fmath::powi(2.0, k);
+    let kv = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let far = two(40);
+    let points = vec![
+        [far, 0.0, 0.0],
+        [far, 1.0, far],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let net = Net::new(2, 2, points).unwrap();
+    let fs = Surface::from(NurbsSurface::new(kv(-1.0, 1.0), kv(0.0, 1.0), net, None).unwrap());
+    let fe = Extent2d::from_bounds(1.0 - two(-35) - two(-53), 0.0, 1.0, 1.0).unwrap();
+    // The face reaches x = 16 + 2^-14 along y = 0; the net side holds a point of it past 16.
+    let at = Point3::new(16.0 + two(-15), 0.0, 0.0);
+    let ns = Surface::Plane(Plane::new(
+        Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    let ne = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let part = feet_on(&fs, &fe);
+    let out = Out {
+        feet: part.as_ref().map_or(&fs, |(s, _)| s),
+        cut: part.as_ref().map_or(0.0, |(_, off)| *off),
+        ..out(&ns, &ne, &fs, &fe)
+    };
+    let v = out
+        .place(
+            Point2::new(0.0, 0.0),
+            0.0,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let hull = face_hull(&fs, &fe).unwrap();
+    assert!(face_gap(&out, Some(&hull), &v) <= 0.0, "{v:?}");
+    // The plane at the lost end, square to x.
+    let by = clear_by(&hull, Point3::new(16.0, 0.0, 0.0), at, &[at]);
+    assert!(by <= 0.0, "{by}");
+}
+
+/// Row PF7608's review: a plane's extent far from its origin, where a point's own place in it is
+/// rounded onto the wrong one, claims no more than the true distance.
+#[test]
+fn a_plane_extents_gap_is_no_more_than_the_distance() {
+    let far = scx_num::fmath::powi(2.0, 40);
+    let frame = Frame::new(
+        Point3::new(far, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let fs = Surface::Plane(Plane::new(frame));
+    let fe = Extent2d::from_bounds(-far, 0.0, 1.0 - far, 1.0).unwrap();
+    let hull = face_hull(&fs, &fe).unwrap();
+    // Over the extent's side y = 0, which is x in 0..1, by 1e-8; the foot as first evaluated, and
+    // the true one.
+    let p = Point3::new(4e-5, -1e-8, 0.0);
+    let by = |foot: Point3| clear_by(&hull, foot, p, &[p]);
+    assert!(by(Point3::new(0.0, 0.0, 0.0)) <= 1e-8);
+    let near = by(Point3::new(4e-5, 0.0, 0.0));
+    assert!(near > 0.99e-8 && near <= 1e-8, "{near}");
+}
+
+/// A wall that leaves a corner of the unit square, bowed out over its side and back past the next
+/// corner. With a halving or none to spend, what lies beyond the corner is still open: the touch
+/// there may not settle it. With all of them it is one touch, and settled.
+#[test]
+fn a_touch_does_not_settle_a_stretch_left_open_beside_it() {
+    let fs = bezier(
+        [2, 2],
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+    );
+    let row = [[0.0, 1.0], [0.5, 2.0], [1.5, 1.5]];
+    let ns = bezier(
+        [3, 2],
+        row.iter()
+            .flat_map(|p| [[p[0], p[1], -1.0], [p[0], p[1], 1.0]])
+            .collect(),
+    );
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for rule in [super::Rule::CERTIFIED, super::Rule::SAMPLED] {
+        for (tries, settled) in [
+            (Some(0), false),
+            (Some(1), false),
+            (Some(3), false),
+            (None, true),
+        ] {
+            let out = Out {
+                rule: tries.map_or(rule, |n| rule.cut_off_at(n)),
+                ..out(&ns, &whole, &fs, &whole)
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut end = |u: f64| {
+                let v = out
+                    .place(Point2::new(u, 0.5), 0.0, &mut budget, &stop)
+                    .unwrap();
+                Placed { inside: false, ..v }
+            };
+            let ends = [end(0.0), end(1.0)];
+            // The second partials of the wall along its row, bounded.
+            let got = nearest_cross(&out, ends, 0.0, 8.0, &mut budget, &stop);
+            let got = got.unwrap();
+            assert_eq!(out.unsettled.get().is_none(), settled, "{tries:?}: {got:?}");
+            if settled {
+                assert!(got.is_some_and(|v| v.p.distance(Point3::new(0.0, 1.0, 0.0)) < 1e-9));
+            }
+        }
+    }
+}
+
+/// Row PF7608's review: a net side whose control points lie 2^40 out and whose points lie near the
+/// origin, evaluated 2^-14 off. By the evaluated points it passes the plane's extent; the exact line
+/// runs inside it. It is not taken to miss with nothing owed.
+#[test]
+fn a_net_side_evaluated_off_its_place_is_not_proved_to_miss() {
+    let two = |k: i32| scx_num::fmath::powi(2.0, k);
+    let (far, t) = (two(40), 0.1);
+    let ns = bezier(
+        [2, 2],
+        vec![
+            [far, 0.0, 0.0],
+            [far, 1.0, 0.0],
+            [-9.0 * far, 0.0, 1.0],
+            [-9.0 * far, 1.0, 1.0],
+        ],
+    );
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let at = Point3::new(0.0, 0.0, t);
+    let fs = Surface::Plane(Plane::new(
+        Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    let fe = Extent2d::from_bounds(-1.0, 0.0, -two(-15), 0.5).unwrap();
+    for rule in [super::Rule::CERTIFIED, super::Rule::SAMPLED] {
+        let out = Out {
+            rule,
+            ..out(&ns, &whole, &fs, &fe)
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ends = [0.0, 1.0].map(|v| {
+            let v = out.place(Point2::new(t, v), 0.0, &mut budget, &stop);
+            v.unwrap()
+        });
+        assert!(ends.iter().all(|v| !v.inside && v.p.x == 0.0), "{ends:?}");
+        let got = nearest_cross(&out, ends, 0.0, 0.0, &mut budget, &stop).unwrap();
+        assert!(got.is_some() || out.unsettled.get().is_some());
+    }
+}
+
+/// Row PF7608's review: the same net side over a stretch shorter than rounding, evaluated on the
+/// extent's corner, where the exact line passes 2^-14 off. It is no vertex there: what is returned
+/// lies within its error of the line, or nothing is and the proof is owed.
+#[test]
+fn a_point_evaluated_onto_the_corner_is_no_touch() {
+    let two = |k: i32| scx_num::fmath::powi(2.0, k);
+    let (far, t) = (two(40), 0.1);
+    let ns = bezier(
+        [2, 2],
+        vec![
+            [far, 0.0, 0.0],
+            [far, 1.0, 0.0],
+            [-9.0 * far, 0.0, 1.0],
+            [-9.0 * far, 1.0, 1.0],
+        ],
+    );
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let at = Point3::new(0.0, 0.0, t);
+    let fs = Surface::Plane(Plane::new(
+        Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    let fe = Extent2d::from_bounds(-1.0, -1.0, -two(-51), two(-53)).unwrap();
+    let asked = |rule| Out {
+        rule,
+        floor: 1e-5,
+        ..out(&ns, &whole, &fs, &fe)
+    };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    // Placed by the certified rule: the sampled one reads a foot this little past as inside.
+    let certified = asked(super::Rule::CERTIFIED);
+    let ends = [0.0, two(-52)].map(|v| {
+        let v = certified.place(Point2::new(t, v), 0.0, &mut budget, &stop);
+        v.unwrap()
+    });
+    assert!(ends.iter().all(|v| !v.inside && v.p.x == 0.0), "{ends:?}");
+    for rule in [super::Rule::CERTIFIED, super::Rule::SAMPLED] {
+        let out = asked(rule);
+        let got = nearest_cross(&out, ends, 0.0, 0.0, &mut budget, &stop).unwrap();
+        // The exact line is x = -2^-14.
+        assert!(got.is_none_or(|v| v.err >= two(-14)), "{got:?}");
+        assert!(out.unsettled.get().is_some());
+    }
+}
+
+/// A touch settles the stretch it is found in only where all of it is within the resolution, and
+/// says no less than that of its own place: the wall's touch at the corner, asked at a resolution
+/// it keeps and at one below its rounding.
+#[test]
+fn a_touch_settles_no_more_than_one_place() {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let fs = bezier(
+        [2, 2],
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+    );
+    let ns = bezier(
+        [2, 2],
+        vec![
+            [0.0, 1.0, -1.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 2.0, -1.0],
+            [1.0, 2.0, 1.0],
+        ],
+    );
+    for (floor, settled) in [(1e-9, true), (1e-17, false)] {
+        let out = Out {
+            floor,
+            ..out(&ns, &whole, &fs, &whole)
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ends = [0.0, 1.0].map(|u| {
+            let v = out.place(Point2::new(u, 0.5), 0.0, &mut budget, &stop);
+            Placed {
+                inside: false,
+                ..v.unwrap()
+            }
+        });
+        let got = nearest_cross(&out, ends, 0.0, 0.0, &mut budget, &stop).unwrap();
+        assert_eq!(out.unsettled.get().is_none(), settled, "{floor}: {got:?}");
+        let v = got.unwrap();
+        assert!(v.p.distance(Point3::new(0.0, 1.0, 0.0)) <= v.err, "{v:?}");
+    }
+}
+
+/// An answer that owes several proofs names each, whatever was found and in whatever order.
+#[test]
+fn an_answer_owes_a_corner_pass_beside_its_other_debts() {
+    use scx_num::cert::Owed;
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let fs = Surface::Plane(Plane::new(Frame::WORLD));
+    let touch = Touch {
+        point: Point3::ORIGIN,
+        uv: [Point2::new(0.0, 0.0); 2],
+    };
+    for touches in [Vec::new(), vec![touch]] {
+        for retried in [false, true] {
+            let out = out(&fs, &whole, &fs, &whole);
+            out.margined.get_or_init(|| ());
+            out.unsettled.get_or_init(|| ());
+            let mut t = super::Traced {
+                touches: touches.clone(),
+                ..Default::default()
+            };
+            let mut want = vec![Owed::TraceMargin, Owed::CornerPass];
+            if retried {
+                t.owe(Owed::ScxRetry);
+                want.push(Owed::ScxRetry);
+            }
+            out.owe(&mut t);
+            out.owe(&mut t);
+            want.sort_unstable();
+            assert_eq!(t.debts().collect::<Vec<_>>(), want);
+            assert_eq!(
+                t.clone().turned().unwrap().debts().collect::<Vec<_>>(),
+                want
+            );
+            // Beside the debts that have places of their own (PF7637, PF7882), each kind once.
+            (t.start_unheld, t.by_fits) = (true, true);
+            want.extend([Owed::StartUnheld, Owed::RimStripWidth]);
+            assert_eq!(t.debts().collect::<Vec<_>>(), want);
+            t.owe(Owed::RimStripWidth);
+            t.owe(Owed::StartUnheld);
+            let mut all: Vec<_> = t.debts().collect();
+            all.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(all, want);
         }
     }
 }

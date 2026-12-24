@@ -58,6 +58,7 @@ mod distance;
 mod error;
 mod extrusion;
 mod faceted;
+mod fins;
 mod joined;
 mod levels;
 mod mass;

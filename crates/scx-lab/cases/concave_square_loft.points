@@ -238,7 +238,7 @@ point loft_nurbs
   scx {"area":1782.1931125282551,"edges":24,"faces":10,"outcome":"clean","rank":4,"vertices":16,"volume":5105.401227435682}
 
 point design
-  note Open question: no truth is derived for Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098).
+  note Open question: no truth is derived for Brett's design as saved (split, seams r2). scx 4974.191038 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098). Its rounds take 3.1e-6 less than PF6184's integral (2.1e-6 more before PF7425); their nets state 1.3e-3.
   row PF7098
   mode sample
   param a0 15.0
@@ -256,11 +256,11 @@ point design
   param top 0.0
   pin {"area":1638.3617856800784,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.215147306429}
   expect known
-  scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.1910332095395}
+  scx {"area":1625.3264718333453,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.191038450017}
   undecided pin
 
 point design_nurbs
-  note NURBS twin of design: Open question: no truth is derived for Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098).
+  note NURBS twin of design: Open question: no truth is derived for Brett's design as saved (split, seams r2). scx 4974.191038 with 36 edges against 32 (4 are collapsed pole edges, no defect: PF6130); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF7098). Its rounds take 3.1e-6 less than PF6184's integral (2.1e-6 more before PF7425); their nets state 1.3e-3.
   row PF7098
   mode sample
   param a0 15.0
@@ -278,11 +278,11 @@ point design_nurbs
   param top 0.0
   pin {"area":1638.3616715159524,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.21514730656}
   expect known
-  scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.191033209539}
+  scx {"area":1625.3264718333453,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.191038450017}
   undecided pin
 
 point seams_unsplit
-  note Failure: the simplest gate, unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  note Failure: the simplest gate, unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781110 (5168.781108 before PF7425) but its check finds two TrimShape faults and 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -301,10 +301,10 @@ point seams_unsplit
   pin {"area":1650.4794971242488,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037521135,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
+  scx {"area":1650.4802085255558,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781109957243}
 
 point seams_unsplit_nurbs
-  note NURBS twin of seams_unsplit: Failure: the simplest gate, unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  note NURBS twin of seams_unsplit: Failure: the simplest gate, unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781110 (5168.781108 before PF7425) but its check finds two TrimShape faults and 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -323,10 +323,10 @@ point seams_unsplit_nurbs
   pin {"area":1650.4793896781252,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037521133,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739737}
+  scx {"area":1650.4802085255558,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781109957242}
 
 point seams_from_x
-  note Failure, of the count alone: the loop from +x, scx 24 edges against 20 (the 4 extra edges of PF6130).
+  note Failure, of the count alone: the loop from +x, scx 24 edges against 20 (the 4 extra edges of PF6130). scx is 8.9e-6 under the truth (1.11e-5 before PF7425); its nets state 9.2e-4.
   row PF6126
   mode sample
   param a0 15.0
@@ -345,10 +345,10 @@ point seams_from_x
   pin {"area":1650.4794971242497,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739739}
+  scx {"area":1650.4802085259048,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781109957241}
 
 point seams_from_x_nurbs
-  note NURBS twin of seams_from_x: Failure, of the count alone: the loop from +x, scx 24 edges against 20 (the 4 extra edges of PF6130).
+  note NURBS twin of seams_from_x: Failure, of the count alone: the loop from +x, scx 24 edges against 20 (the 4 extra edges of PF6130). scx is 8.9e-6 under the truth (1.11e-5 before PF7425); its nets state 9.2e-4.
   row PF6126
   mode sample
   param a0 15.0
@@ -367,10 +367,10 @@ point seams_from_x_nurbs
   pin {"area":1650.4793896781257,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739738}
+  scx {"area":1650.4802085259048,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781109957243}
 
 point seams_from_x_cw
-  note Failure: the loop from +x, clockwise; scx's check finds TrimShape faults.
+  note Failure: the loop from +x, clockwise; scx's check finds TrimShape faults. scx is 8.9e-6 under the truth (1.11e-5 before PF7425); its nets state 9.2e-4.
   row PF6126
   mode sample
   param a0 15.0
@@ -389,10 +389,10 @@ point seams_from_x_cw
   pin {"area":1650.4794971242497,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037518812,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
+  scx {"area":1650.4802085253286,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781109957243}
 
 point seams_from_x_cw_nurbs
-  note NURBS twin of seams_from_x_cw: Failure: the loop from +x, clockwise; scx's check finds TrimShape faults.
+  note NURBS twin of seams_from_x_cw: Failure: the loop from +x, clockwise; scx's check finds TrimShape faults. scx is 8.9e-6 under the truth (1.11e-5 before PF7425); its nets state 9.2e-4.
   row PF6126
   mode sample
   param a0 15.0
@@ -411,10 +411,10 @@ point seams_from_x_cw_nurbs
   pin {"area":1650.4793896781257,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.480203751881,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
+  scx {"area":1650.4802085253286,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781109957243}
 
 point seams_from_y_cw
-  note Failure, of the count alone: the loop from +y, clockwise, scx 24 edges against 20.
+  note Failure, of the count alone: the loop from +y, clockwise, scx 24 edges against 20. scx is 8.9e-6 under the truth (1.11e-5 before PF7425); its nets state 9.2e-4.
   row PF6126
   mode sample
   param a0 15.0
@@ -433,10 +433,10 @@ point seams_from_y_cw
   pin {"area":1650.4794971242488,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562637045}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037516263,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739735}
+  scx {"area":1650.4802085250728,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781109957243}
 
 point seams_from_y_cw_nurbs
-  note NURBS twin of seams_from_y_cw: Failure, of the count alone: the loop from +y, clockwise, scx 24 edges against 20.
+  note NURBS twin of seams_from_y_cw: Failure, of the count alone: the loop from +y, clockwise, scx 24 edges against 20. scx is 8.9e-6 under the truth (1.11e-5 before PF7425); its nets state 9.2e-4.
   row PF6126
   mode sample
   param a0 15.0
@@ -455,10 +455,10 @@ point seams_from_y_cw_nurbs
   pin {"area":1650.4793896781255,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562638645}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037516265,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739737}
+  scx {"area":1650.4802085250728,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781109957244}
 
 point seams_from_mx
-  note Failure: the loop from -x, clockwise; scx's check finds TrimShape faults.
+  note Failure: the loop from -x, clockwise; scx's check finds TrimShape faults. scx is 8.9e-6 under the truth (1.11e-5 before PF7425); its nets state 9.2e-4.
   row PF6126
   mode sample
   param a0 15.0
@@ -477,10 +477,10 @@ point seams_from_mx
   pin {"area":1650.4794971242484,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562637}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
+  scx {"area":1650.480208525959,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.7811099572455}
 
 point seams_from_mx_nurbs
-  note NURBS twin of seams_from_mx: Failure: the loop from -x, clockwise; scx's check finds TrimShape faults.
+  note NURBS twin of seams_from_mx: Failure: the loop from -x, clockwise; scx's check finds TrimShape faults. scx is 8.9e-6 under the truth (1.11e-5 before PF7425); its nets state 9.2e-4.
   row PF6126
   mode sample
   param a0 15.0
@@ -499,10 +499,10 @@ point seams_from_mx_nurbs
   pin {"area":1650.4793896781255,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263861}
   pin_wrong round-fit-inside-rolling-ball truth 5168.781118873
   expect known
-  scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
+  scx {"area":1650.480208525959,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781109957244}
 
 point leave_first
-  note Failure: only the base leaves at its angle; pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
+  note Failure: only the base leaves at its angle; pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults. scx is 4.8e-5 under the truth (4.4e-5 before PF7425); its nets state 1.2e-3.
   row PF6126
   mode sample
   runs full
@@ -522,10 +522,10 @@ point leave_first
   pin {"area":1500.8151456099743,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091813370679}
   pin_wrong round-fit-inside-rolling-ball truth 4212.092017
   expect known
-  scx {"area":1500.8153277145689,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.091973282039}
+  scx {"area":1500.815323571503,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.0919690516175}
 
 point leave_first_nurbs
-  note NURBS twin of leave_first: Failure: only the base leaves at its angle; pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
+  note NURBS twin of leave_first: Failure: only the base leaves at its angle; pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults. scx is 4.8e-5 under the truth (4.4e-5 before PF7425); its nets state 1.2e-3.
   row PF6126
   mode sample
   runs full
@@ -545,7 +545,7 @@ point leave_first_nurbs
   pin {"area":1500.8150453925582,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091813370867}
   pin_wrong round-fit-inside-rolling-ball truth 4212.092017
   expect known
-  scx {"area":1500.815327714569,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.09197328204}
+  scx {"area":1500.815323571503,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.091969051618}
 
 point seams_base
   note Failure: seams then the base outline r1; scx refuses (trace_rail), the pin builds 5159.908940.

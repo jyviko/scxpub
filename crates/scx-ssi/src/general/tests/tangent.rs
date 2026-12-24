@@ -509,8 +509,10 @@ fn twisted_strip(f: &Frame, turn: f64) -> Patch {
 /// pin's case; and at other angles), touch at the origin with the normal `z` and cross along
 /// the lines at `45 + turn / 2` and `135 + turn / 2` degrees through it (15 and 105).
 /// The pin traced the line at 15 degrees passing the origin a little off it and then split it
-/// where the normals' sine is least, moving both pieces' ends to the point. Here the march
-/// stalls there and the tangent pass's crossing mode solves the point: four branches, each
+/// where the normals' sine is least, moving both pieces' ends to the point. Here the point is
+/// proved a crossing node and the march answers from it, owing nothing (before PF6453 the first
+/// step from the node, 5 long, ran past the strips' sides 1 away and stalled there, and the tangent
+/// pass's crossing mode answered, owed): four branches, each
 /// ending at the one crossing node at the origin, along the two lines, their pcurves inside
 /// both strips' extents (#24416: the pin's move onto the point keeps them there; here nothing
 /// moves).
@@ -524,7 +526,7 @@ fn twisted_strips_cross_at_a_branch_point_their_curves_end_at() {
         for pair in [[&a, &b], [&b, &a]] {
             let (_, sampled) = both(pair[0], pair[1], &mut Budget::unlimited(), &Stop::new());
             let (traced, owed) = sampled.unwrap();
-            assert_eq!(owed, Some(Owed::TangentTrace));
+            assert_eq!(owed, None);
             let [node] = traced.nodes.as_slice() else {
                 panic!("{:?}", traced.nodes);
             };
@@ -555,12 +557,11 @@ fn twisted_strips_cross_at_a_branch_point_their_curves_end_at() {
                     }
                 }
                 let [x, y, _] = local(&f, tip);
-                angles.push(fmath::atan2(y, x).to_degrees().rem_euclid(360.0));
+                // Less half the turn, so that none lies where the angles start again.
+                angles.push((fmath::atan2(y, x).to_degrees() - turn / 2.0).rem_euclid(360.0));
             }
             angles.sort_by(f64::total_cmp);
-            let mut want = [45.0, 135.0, 225.0, 315.0].map(|a| (a + turn / 2.0).rem_euclid(360.0));
-            want.sort_by(f64::total_cmp);
-            for (got, want) in angles.iter().zip(want) {
+            for (got, want) in angles.iter().zip([45.0, 135.0, 225.0, 315.0]) {
                 assert!((got - want).abs() < 1e-3, "{turn} {angles:?}");
             }
         }

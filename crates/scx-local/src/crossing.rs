@@ -726,6 +726,7 @@ fn resolve_face(
                     wide: BTreeMap::new(),
                     no_wide: false,
                     owed: Vec::new(),
+                    traced: Vec::new(),
                     feet: crate::feet::Feet::default(),
                     sampled: None,
                     fits: BTreeMap::new(),
@@ -802,6 +803,7 @@ fn resolve_face(
                             else {
                                 return Ok(None);
                             };
+                            work.note_traces(&mut draft);
                             fitted.extend(faces);
                             written.insert(g);
                             continue;
@@ -824,11 +826,13 @@ fn resolve_face(
                         else {
                             return Ok(None);
                         };
+                        work.note_traces(&mut draft);
                         fitted.extend(faces);
                         continue;
                     }
                 };
                 calls += work.calls;
+                work.note_traces(&mut draft);
                 // Edges hanging into the lens from a vertex inside its stretches (a wall's
                 // seam ending on the cut-off rim): the meet must cross each at a junction of
                 // its pieces, where the edge is cut and its far part goes with the lens.

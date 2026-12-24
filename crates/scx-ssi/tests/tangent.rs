@@ -1002,6 +1002,11 @@ fn a_sheet_meeting_a_plane_to_the_third_order_along_its_rim_is_one_tangent_curve
                 panic!("{name}: {t:?}")
             };
             on_truth(&name, b, off);
+            // The rim's far end is stored a rounding under the plane. The sheet that rises from it
+            // comes up through the plane once more, some tolerances in from the rim: the answer
+            // says that it may. The one that falls is under it from there on.
+            let want = (c > 0.0).then_some(Owed::BesideTangent);
+            assert_eq!(t.owed, want, "{name}");
             assert!((length(b) - 10.0).abs() <= 1e-6, "{name}: {}", length(b));
         }
     }
@@ -1143,6 +1148,8 @@ fn a_rim_contact_and_an_interior_contact_are_two_tangent_curves() {
                 }
                 Ok(Answer::Traced(t)) => {
                     assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name}: {t:?}");
+                    // third order on the rim: under its rounding for five tolerances beside it
+                    assert_eq!(t.owed, Some(Owed::BesideTangent), "{name}");
                     t.branches
                         .iter()
                         .map(|b| {

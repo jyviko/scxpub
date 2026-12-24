@@ -84,7 +84,7 @@ use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
-    Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
+    Basis, BoundSite, Cert, Claim, Debts, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
 };
 use scx_num::certified::{UNIT, gamma};
 use scx_num::domain::ParamDomain;
@@ -2339,9 +2339,22 @@ pub(crate) fn chain_faces(
         }
         // a piece to a free end is cut there as the run would have been (row PF953)
         let leaves = s.traced.map_or(&[][..], |i| planned.rolled_leaves(i));
+        // a piece whose rails leave no width did not roll on: refused as such, by the seam and the
+        // face past it (row PF7410: a crossing within rounding of the join, where whether the
+        // ball's foot starts on that face at all is a matter of the last bit)
         let r = ready(
             body, plan, &piece, leaves, seams, nets.balls, tol, res, budget, stop,
-        )?;
+        )
+        .map_err(|e| match e {
+            GeomError::Empty { .. } => GeomError::RollOn {
+                cause: crate::TraceError::RollOn {
+                    edge: piece.lead(),
+                    boundary: s.boundary,
+                    face: s.at.onto,
+                },
+            },
+            e => e,
+        })?;
         items.push(groups::Item {
             run: std::borrow::Cow::Owned(piece),
             ready: r,
@@ -3652,6 +3665,24 @@ fn ready(
                 (traced.get(end), tv.get(end), r.get(1 - end))
             else {
                 continue;
+            };
+            // a rail traced past its face to both ends of the run may lie on the face wholly past
+            // one of them (row PF7802): its end at each is looked for from the middle of the
+            // rail, or the far side of a round end face would be met first
+            let inner = match (traced, run.past().get(k), run.faces().get(k)) {
+                ([TraceEnd::RunsOut { .. }, TraceEnd::RunsOut { .. }], Some(true), Some(&on))
+                    if let Some(r) = crate::turn::circle_of(run.blend()) =>
+                {
+                    match crate::enters_past_end::rail_middle(body, e, on, r, budget, stop) {
+                        Ok(at) => at.unwrap_or(inner),
+                        Err(crate::TraceError::Exhausted(x)) => {
+                            return Err(GeomError::Exhausted(x));
+                        }
+                        Err(crate::TraceError::Stopped) => return Err(GeomError::Stopped),
+                        Err(_) => inner,
+                    }
+                }
+                _ => inner,
             };
             // an end whose side edge runs on across seams' vertices to the chain's other
             // end: its crest may lie on the pieces beyond (row PF4831)
@@ -6074,11 +6105,10 @@ struct CutPiece {
     /// cut through it is refused, not built.
     loose: bool,
     /// A traced piece's certificate (its curve's bound from both surfaces, which the rib's
-    /// edge records, [`Rib::sampled`]; row PF1568) and, where the tracing took a retry
-    /// (PF1216: [`Owed::ScxRetry`], the branch written by the dense cubic after the march's
-    /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. `None`
-    /// for a closed form's piece.
-    traced_bound: Option<(CurveBound, Option<Owed>)>,
+    /// edge records, [`Rib::sampled`]; row PF1568) and what the rib owes for the tracing
+    /// ([`scx_ssi::general::Traced::debts`]; PF1216: [`Owed::ScxRetry`], the branch written by
+    /// the dense cubic after the march's proof of it refused). `None` for a closed form's piece.
+    traced_bound: Option<(CurveBound, Debts)>,
     /// Where the tracing's sampled arm ran (the decision site `MarchCert`, row PF3784, under
     /// [`Proofs::Sample`]): the basis its mark records, `Basis::Decided` owing
     /// [`Owed::MarchCert`], which the rib's edge records ([`Rib::sampled`]).
@@ -10017,10 +10047,8 @@ impl Ctx<'_> {
                 Some((bound, owed)) => Some(Arc::new(Recorded {
                     acc: Accuracy::new(bound.to_surfaces()).ok_or(GeomError::Tolerance)?,
                     basis: {
-                        let basis = match owed {
-                            Some(owed) => Basis::Sampled { owed },
-                            None => Basis::Certified(bound.cert(Reads::NONE)),
-                        };
+                        let proved = || Basis::Certified(bound.cert(Reads::NONE));
+                        let basis = owed.basis().unwrap_or_else(proved);
                         piece.decided.map_or(basis, |d| d.join(basis))
                     },
                 })),
@@ -10488,7 +10516,7 @@ impl Ctx<'_> {
                     },
                 })?;
                 let mut out = Vec::with_capacity(traced.branches.len());
-                let retried = traced.owed;
+                let owed = crate::retried::trace_owes(&traced);
                 for b in traced.branches {
                     let c = &b.certificate;
                     // judged by what the pin's span test read where the sampled arm took the
@@ -10516,7 +10544,7 @@ impl Ctx<'_> {
                         curve: Curve::Nurbs(b.curve),
                         traced: Some(b.pcurves),
                         loose,
-                        traced_bound: Some((c.curve, retried)),
+                        traced_bound: Some((c.curve, owed)),
                         decided,
                         stands: Some(Length::from_mm(stands)),
                         walls: None,
@@ -11528,6 +11556,20 @@ impl Ctx<'_> {
     }
 }
 
+/// Where the round of `run` stands on its support `s` at `t`: a marched round's ball's own contact
+/// there (row PF7932: the trace's foot, up to 1e-6 off, would tilt the round along the whole rail),
+/// where available and within `reach` of the traced foot; else the traced foot.
+pub(crate) fn foot(run: &Run, s: &Support, t: f64, reach: f64) -> Point3 {
+    let traced = s.surface().point(s.rail().point(t));
+    if run.closed().is_some() {
+        return traced;
+    }
+    run.exact()
+        .and_then(|round| crate::closed::contact(run.blend(), round, s.surface(), traced))
+        .filter(|p| p.distance(traced) <= reach)
+        .unwrap_or(traced)
+}
+
 /// The rail on support `s` of an analytic round over `over`: the spine moved rigidly through the traced foot
 /// at the run's middle (a line along a line, a coaxial circle along a circle), where it
 /// stands within the traced rail's bound plus `tol` of the traced rail at [`CHECKS`]
@@ -11535,6 +11577,7 @@ impl Ctx<'_> {
 pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Curve> {
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
+    let reach = run.bound() + tol;
     // a plane chamfer's rail on a plane support lies where the two planes meet (row PF3825):
     // the traced foot is taken onto that line, so the rail lies on both planes to rounding
     // whatever the trace's own accuracy (a sampled trace's foot stands ~1e-10 off, which a
@@ -11545,9 +11588,8 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
             || at(t0),
             |line| line.point(line.direction().dot(at(t0) - line.origin())),
         ),
-        _ => at(t0),
+        _ => foot(run, s, t0, reach),
     };
-    let reach = run.bound() + tol;
     let holds = |curve: &Curve| {
         (0..CHECKS).all(|k| {
             let t = over.min() + over.length() * k as f64 / (CHECKS - 1) as f64;

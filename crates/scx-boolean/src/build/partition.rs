@@ -299,6 +299,7 @@ mod tests {
                     strip_edges: BTreeSet::new(),
                     strips: Vec::new(),
                     apart: Vec::new(),
+                    strip_gaps: BTreeMap::new(),
                 },
             )
         };

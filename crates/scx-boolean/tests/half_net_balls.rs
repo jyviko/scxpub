@@ -187,9 +187,10 @@ fn a_plate_just_past_a_net_balls_rim_crosses_it() {
 
 /// Row `PF7719`: the ball's centre on the top, its axis a hair off it: the cut passes each pole
 /// `1e-5` away, turns half round it on the net, and its trim follows it there without swinging.
-/// Not every such cut is right yet: with its seam a part turn off, or joined where it is subtracted
-/// here, the ball of radius 0.975 is refused by name (`PF8194`), and turned `3e-5` with its seam a
-/// quarter turn round it keeps a sharp trim (`PF8192`).
+/// The trim is fitted in pieces, cut at the net's quadrant lines and at the joints of the traced
+/// section: the pieces meet there without a corner, beside the pole and far from it (`PF8192`).
+/// Not every such cut is built yet: turned `1e-5` with its seam a part turn off, the ball of radius
+/// 0.975 is refused by name (`PF8194`).
 #[test]
 fn a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them() {
     let doc = Document::default();
@@ -198,7 +199,11 @@ fn a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them() {
     let mut failed = Vec::new();
     let both = &[BooleanOp::Subtract, BooleanOp::Union][..];
     for (r, tilt, turn, ops) in [
-        (0.975, 1e-5, 0.0, &both[..1]),
+        (0.975, 1e-5, 0.0, both),
+        (0.975, 2e-5, 2.0, both),
+        (0.975, 3e-5, FRAC_PI_2, both),
+        (0.975, 3e-5, 1.1, both),
+        (0.975, 4e-5, FRAC_PI_2, both),
         (1.0, 3e-6, 1.1, both),
         (2.0, 1e-4, 0.4, both),
     ] {

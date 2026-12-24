@@ -622,8 +622,7 @@ fn a_post_that_moves_with_the_top_stays_clear_of_its_tip() {
 
 /// An arm 12 to 16 up, over the point 10 up, its underside pushed down to 8 with the top out to
 /// the point, or by 19, past everything: clear of the tip before the move and across it after.
-/// Refused by the top's name. With the underside down to 11 alone it is built, but for three
-/// sides: there the top is not taken off under an arm at all, wherever the arm stands.
+/// Refused by the top's name. With the underside down to 11 alone it is built.
 #[test]
 fn an_arm_pushed_onto_the_tip_is_refused() {
     let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
@@ -646,8 +645,6 @@ fn an_arm_pushed_onto_the_tip_is_refused() {
             "{n} {by}: {refused:?}"
         );
         let want = area * 1000.0 / 3.0 + 60.0 * 40.0 * 12.0 + 2000.0 + 17.0 * 10.0 * 5.0;
-        if n > 3 {
-            moved(&b, &[(top, by), (under, 1.0)], want);
-        }
+        moved(&b, &[(top, by), (under, 1.0)], want);
     }
 }

@@ -2544,6 +2544,8 @@ fn a_sphere_tangent_to_a_ring_torus_inner_equator_crosses_there_as_a_sampled_nod
             "{:?}",
             t.nodes[n]
         );
+        // Its arms are read, not shown, and the node says so (row PF6453).
+        assert_eq!(t.nodes[n].owed, Some(scx_num::cert::Owed::NodeArmRead));
         // Four arm ends meet the node.
         let arms: usize = t
             .branches

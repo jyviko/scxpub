@@ -13,7 +13,7 @@ use support::{Round, Side, Wall};
 
 pub(super) mod net;
 pub(super) mod ring;
-mod support;
+pub(super) mod support;
 
 pub(super) enum Event {
     /// The flat ends on a net, which may stand for a cylinder.

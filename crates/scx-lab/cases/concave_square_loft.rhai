@@ -31,7 +31,10 @@
 //
 // Truth: the loft has no closed form; the two kernels agree on it (exactly with split off, to
 // 6.5e-6 of it with split on at sag 2). The four seam rounds are far apart and independent (one
-// removes a quarter of what all four do). The sag of a square's side is at most
+// removes a quarter of what all four do). What a seam round takes has an integral with
+// no kernel in it (PF6184): 27.333723788 a seam unsplit, 32.802548028 split. A recorded volume is
+// compared with it against what the four rounds' nets state, area by distance: 0.9e-3 to
+// 1.3e-3 mm3 (PF8340), a sampled estimate and no bound. The sag of a square's side is at most
 // 10 (sqrt 2 - 1) = 4.1421: past it neighbouring arcs cross at their corner (refused by `arcs`);
 // from about 4.13 a corner's leave runs along its sides and scx refuses the loft, limited or
 // not. solidcore refuses it from 4.125.

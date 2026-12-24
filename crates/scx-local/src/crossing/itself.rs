@@ -85,7 +85,7 @@ pub(crate) fn resolve_loops_crossing_themselves(
     let mut read = BTreeMap::new();
     for &f in faces {
         let now = made.as_ref().map_or(body, |d| &d.body);
-        let Some(verdict) = crate::replace::one_loop_verdict(now, f) else {
+        let Some(verdict) = crate::replace::one_loop_verdict(now, f, cx.stop)? else {
             continue;
         };
         if verdict != Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f }) {
@@ -357,6 +357,7 @@ fn resolve_face(
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
+        traced: Vec::new(),
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),
@@ -470,6 +471,7 @@ fn resolve_face(
         gone.extend(lens_edges);
     }
     let calls = work.calls;
+    work.note_traces(&mut draft);
     let mut written: Vec<FaceId> = vec![f];
     for (k, lp) in kept.iter().enumerate() {
         let uses: Vec<EdgeUse> = lp

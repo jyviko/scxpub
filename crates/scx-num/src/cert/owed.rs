@@ -33,6 +33,7 @@ owed_kinds! {
     HelixTilt = 30, "helix_tilt", "crates/kernel/src/helix.rs::helix_profile", pending;
     BoundaryContinuity = 32, "boundary_continuity", "solidcore::nurbs::network::network_surface", pending;
     CoonsFold = 109, "coons_fold", "solidcore::topology::brep::sheet::face_spline_sheet", pending;
+    LeanFold = 82, "lean_fold", "solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced", pending;
     PathSkin = 37, "path_skin", "solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced", pending;
     SurfaceClosure = 40, "surface_closure", "solidcore::surface::surface::p7::base_is_closed", pending;
     ThreeTwoRib = 27, "three_two_rib", "solidcore::blend::fillet_corner::topology::mixed_3x2::FilletCorner::make_3x2_mixed_corner_topology", pending;
@@ -182,6 +183,7 @@ owed_kinds! {
     OutlineSampled = 63, "outline_sampled", "solidcore::eval::outline::stretches", pending;
     TraceOnFoundCurve = 255, "trace_on_found_curve", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     TacnodeSpan = 241, "tacnode_span", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::step_on_torus_cylinder_tacnode", pending;
+    NodeArmRead = 38, "node_arm_read", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     NodeNotCrossing = 57, "node_not_crossing", "solidcore::intersect::surface_intersector::p4::trace_curve_with", pending;
     SeededNearest = 64, "seeded_nearest", "none", decision;
     CrossPairSeeded = 252, "cross_pair_seeded", "solidcore::curve::curve::p8::Curve::global_curve_intersect", decision;
@@ -210,11 +212,14 @@ owed_kinds! {
     RunsBack = 89, "runs_back", "none", pending;
     WallColumnOrder = 92, "wall_column_order", "none", pending;
     WallFoot = 83, "wall_foot", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
+    BesideTangent = 97, "beside_tangent", "none", pending;
     NetOwnPlane = 31, "net_own_plane", "solidcore::blend::fillet_outline::decide", decision;
     NetPlaneUntold = 34, "net_plane_untold", "solidcore::blend::fillet_outline::decide", pending;
+    CornerPass = 24, "corner_pass", "solidcore_ssi::patches::trace2d::Emit::point_at", pending;
     NetOverTolerance = 93, "net_over_tolerance", "solidcore::blend::fillet_section::section::GnSectionFsg::certify", pending;
     BlendFaceFold = 43, "blend_face_fold", "none", pending;
     StartUnheld = 94, "start_unheld", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     PartEnd = 80, "part_end", "solidcore::blend::round_into_wall::encloses", decision;
     RimBetween = 35, "rim_between", "none", pending;
+    EndBallGrown = 39, "end_ball_grown", "none", pending;
 }

@@ -46,14 +46,16 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
+use scx_bodyq::BodyqError;
 use scx_brep::{
     Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
 use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
+use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1336,7 +1338,7 @@ fn judge(
             // Where that end is itself on a boundary, see `across`.
             // PF6253: a slice of a wall that crosses the wall `nearest` bounds does not run along
             // it: no cut lies inside the piece, so the uv of its middle decides it (`across`).
-            let mut off = walls_cross(ops, ix, faces, from, side, nearest);
+            let mut off = walls_cross(ops, ix, faces, from, (side, nearest), both(nearest));
             let one_point = matches!(ends, [Some(p), Some(q)] if core::ptr::eq(p, q));
             for (end, at) in [t.min(), t.max()].into_iter().zip(ends) {
                 if off {
@@ -2850,6 +2852,116 @@ fn circles_apart(a: &scx_curve::Circle, b: &scx_curve::Circle) -> f64 {
     (centres + radii + turn) * (1.0 + gamma(2))
 }
 
+/// Whether the curve of the section `s`, over the parameters given, turns somewhere on a radius the body check faults (its test 14,
+/// over the same whole spans) that the walls do not show to be their crossing's own. Equal rods far
+/// out: their axes part by the coordinates' rounding, so the crossing turns by the node from
+/// one branch to the other as tightly as that rounding has it, and the check passes such a turn only
+/// where the section is kept far nearer the crossing than the turn's radius (`scx_check`'s true
+/// knee, PF2147; the same terms here, before anything is built).
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] and the budget's end.
+// perf: one proved curve search for each traced section of two leaning walls with a seam near
+// their crossing; no other pair is asked.
+fn turns_under(
+    ops: Operands<'_>,
+    s: &Section,
+    [lo, hi]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Curve::Nurbs(c) = &s.curve else {
+        return Ok(false);
+    };
+    let span = |lo: f64, hi: f64| {
+        let (domain, knots) = (c.domain(), c.knots());
+        let below = knots.iter().copied().filter(|&k| k <= lo);
+        let above = knots.iter().copied().filter(|&k| k >= hi);
+        Extent1d::new(
+            below.fold(domain.min(), f64::max),
+            above.fold(domain.max(), f64::min),
+        )
+    };
+    let Some(Ok(piece)) = span(lo, hi).map(|t| c.trimmed(t)) else {
+        return Ok(false);
+    };
+    let check = scx_curve::ShapeCheck {
+        curve: piece.into(),
+        ends: [scx_curve::EndSupport::Free; 2],
+        res: ops.a.resolution(),
+    };
+    let failed = match check.failures(budget, stop) {
+        Ok(failed) => failed,
+        Err(scx_curve::PropertyError::Stopped) => return Err(BooleanError::Cancelled),
+        Err(scx_curve::PropertyError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+        Err(_) => return Ok(false),
+    };
+    // The accuracy the edge will record, where its basis lets the check read a knee on it: the
+    // sampled record, the trace's certificate, or a closed form's distance.
+    let acc = match (&s.sampled, &s.stated) {
+        // as the check's `reads_knees`: of several debts the leading one speaks
+        (Some(x), _) => match x.basis.lead() {
+            Basis::Certified(cert) if cert.claim == Claim::CurveToIntersection => {
+                Some(x.acc.length())
+            }
+            Basis::Decided { .. }
+            | Basis::Sampled {
+                owed: Owed::TracedSpan,
+            } => Some(x.acc.length()),
+            Basis::Measured
+            | Basis::Certified(_)
+            | Basis::Unproven(_)
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. }
+            | Basis::Several(_) => None,
+        },
+        (None, Some(x)) => match x.curve {
+            CurveBound::ToIntersection(d) => Some(d),
+            CurveBound::ToSurfaces(_) => None,
+        },
+        (None, None) => (s.near > Length::ZERO).then_some(s.near),
+    }
+    .map(Length::mm);
+    let curvature = |t: f64, side: Approach| {
+        let [_, d1, d2] = c.derivs::<3>(t, side).ok()?;
+        let [d1, d2] = [d1, d2].map(|d| Vec3::new(d[0], d[1], d[2]));
+        let speed = d1.length();
+        Some(d1.cross(d2).length() / (speed * speed * speed))
+    };
+    let own = |t: f64| {
+        let acc = acc?;
+        // the tightest of the check's own samples of the span (`scx_check`'s `least_radius`): a finer
+        // reading can agree with the walls where the check's does not
+        let over = span(t, t.next_up())?;
+        let (at, read) = (0..9)
+            .map(|i| {
+                (
+                    over.min() + over.length() * (f64::from(i) / 9.0),
+                    Approach::Above,
+                )
+            })
+            .chain([(over.max(), Approach::Below), (t, Approach::Above)])
+            .filter_map(|(t, side)| Some((t, curvature(t, side)?)))
+            .max_by(|p, q| p.1.total_cmp(&q.1))?;
+        let [fa, fb] = s.faces;
+        let (fa, fb) = (ops.a.face(fa)?, ops.b.face(fb)?);
+        let p = s.curve.point(at);
+        let foot = |f: Face<'_>| match f.surface() {
+            Surface::Cylinder(k) => Some(k.invert(p, None).foot().at),
+            _ => None,
+        };
+        let (ua, ub) = (foot(fa)?, foot(fb)?);
+        let k =
+            scx_surface::meet_curvature(fa.surface(), ua, fb.surface(), ub, [Approach::Below; 2])?;
+        Some(8.0 * acc * k < 1.0 && (read - k).abs() <= 8.0 * acc * k * k)
+    };
+    Ok(failed
+        .iter()
+        .any(|&(test, t)| test == scx_curve::ShapeTest::Radius && own(t) != Some(true)))
+}
+
 /// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
 fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
     let [a, b] = &q.on;
@@ -2873,13 +2985,19 @@ fn held_on(ops: Operands<'_>, q: &Point, side: Side, e: EdgeId) -> bool {
 /// lines and run along each other nowhere, however near they stand. The same for a piece on a
 /// chamfer past such a wall's rim at `e`'s level (PF6645, [`OwnCrossings::past_rim`]): the section of
 /// `e`'s own cap with the chamfer is the chamfer's rim, not `e`.
+///
+/// `held`: whether the merge holds both ends of the piece on `e`. The rim `e` of a wall that leans
+/// to the other ([`OwnCrossings::crossing_rim`]) is run along between two such points alone: the
+/// rims' crossing and a rim's crossing of the other's end plane, 0.04 apart, leave a sliver under
+/// the resolution between the rims. A piece that ends at a seam only near `e` does not run
+/// along it.
 fn walls_cross(
     ops: Operands<'_>,
     ix: &Index,
     faces: &[Of<'_>],
     from: Option<Source<'_>>,
-    side: Side,
-    e: EdgeId,
+    (side, e): (Side, EdgeId),
+    held: bool,
 ) -> bool {
     let Some(rim) = ops.of(side).edge(e) else {
         return false;
@@ -2894,9 +3012,9 @@ fn walls_cross(
         .filter(|o| o.side == other)
         .map(|o| o.face.id())
         .chain(own.iter().flat_map(|x| x.fins()).map(|fin| fin.face));
-    sheets
-        .into_iter()
-        .any(|f| bounds_a_crossing(ix, side, rim, f))
+    sheets.into_iter().any(|f| {
+        bounds_a_crossing(ix, side, rim, f) || (!held && ix.crossings.crossing_rim(side, e, f))
+    })
 }
 
 /// PF6397: the edge a section's piece runs along because the walls either side of it touch: an
@@ -2917,12 +3035,18 @@ fn walls_cross(
 /// to another edge parts a sliver from the face that is as long as it is, though its wall touches `g` all along (a groove's round
 /// lying a hair off a wedge's face), and is kept.
 ///
+/// An edge the two surfaces are proved tangent all along, smooth or folded back to a knife edge, is no
+/// rim ([`tangent_along`]): there the face itself runs on within `reach` of `w` for as far as the
+/// root of `reach` times its radius, so a piece near `w` is not near the edge. Two rounds that
+/// start from one plane and cross 2e-6 under it meet in a sharp line half a millimetre long, 2e-3
+/// from both their edges (PF6453).
+///
 /// The walls are asked over `w`'s box grown to hold the whole piece: every point of it is within
 /// `far` of the merged point, on `w`'s edge, so its foot on `w` is within `2 far + reach` of that
 /// box along `w` (an arc is at most `pi / 2` chords). A wall that runs on smooth from the piece's
 /// own face (a face cut in its own plane) is so read where the piece is, and crosses there.
 // perf: an enclosed height over a wall for each open end, and one between. For a kept piece of a pair with a tangent merged point on an edge of either face: one
-// curve-surface gap search per wall across that edge, and one closed form where the piece is
+// proof of the surfaces tangent along its edge, a curve-surface gap search per wall across that edge, and one closed form where the piece is
 // within the reach of it.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn along_a_touch(
@@ -2984,7 +3108,9 @@ fn along_a_touch(
                     let Some(we) = scx_surface::grown_to_hold(w.surface(), we, along) else {
                         continue;
                     };
-                    if !leaves_over(w, ed, curve, (t, ends.map(|i| i.is_none())), q.at) {
+                    if !leaves_over(w, ed, curve, (t, ends.map(|i| i.is_none())), q.at)
+                        || tangent_along([mine.face, w], ed, budget, stop)?
+                    {
                         continue;
                     }
                     let aim = Aim::Against(reach);
@@ -3012,6 +3138,40 @@ fn along_a_touch(
         }
     }
     Ok(None)
+}
+
+/// Whether the surfaces of two faces of the edge `ed` are proved tangent all along it, whichever way
+/// the body turns there: smooth, or folded back to a knife edge ([`scx_bodyq::tangent_between`],
+/// enclosed normals). `false` is "not proved".
+fn tangent_along(
+    faces: [Face<'_>; 2],
+    ed: Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return Ok(false);
+    };
+    let images = faces.map(|f| {
+        let mut on = f.uses().filter(|u| u.edge().id() == ed.id());
+        on.find_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some((curve, u.sense())),
+            UseGeom::Point(_) => None,
+        })
+    });
+    let [a, b] = faces;
+    for turned in [false, true] {
+        let sides = [(a.surface(), a.id(), false), (b.surface(), b.id(), turned)];
+        let angle = PARALLEL_ANGLE_RAD;
+        match scx_bodyq::tangent_between(curve, *interval, sides, images, angle, budget, stop) {
+            Ok(scx_bodyq::Tangency::Tangent { .. }) => return Ok(true),
+            Ok(_) => {}
+            Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
+            Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the piece `t` of `curve` is proved to cross the wall `w` between a place on it by `q` and
@@ -3085,7 +3245,8 @@ pub(crate) fn farthest(curve: &Curve, t: Extent1d, p: Point3) -> Option<f64> {
 /// two lines (PF6253, [`OwnCrossings`]): it meets `f` on those lines alone, and no stretch of it
 /// lies on `f`, though between them it may stand within the coincidence of `f` all along. The same
 /// for such a wall's rim and a chamfer past the other wall's rim at its level
-/// ([`OwnCrossings::past_rim`]), and for an edge of that chamfer and the wall (PF6645).
+/// ([`OwnCrossings::past_rim`]), and for an edge of that chamfer and the wall (PF6645); and for a
+/// seam of a wall that leans to `f`'s (PF7793).
 fn bounds_a_crossing(ix: &Index, side: Side, ed: Edge<'_>, f: FaceId) -> bool {
     ix.crossings.past_rim(side, ed.id(), f)
         || ix.crossings.edge(side, ed.id(), [f])
@@ -3457,7 +3618,7 @@ fn across(
                 continue;
             };
             for (e, _) in edges {
-                if walls_cross(ops, ix, faces, from, of.side, e) {
+                if walls_cross(ops, ix, faces, from, (of.side, e), false) {
                     continue;
                 }
                 if at.is_some_and(|m| held_on(ops, m, of.side, e))
@@ -7282,39 +7443,52 @@ impl Asked {
 /// only, whatever the other face is. The periodic interval, real trims and contact tests stay
 /// put. The rim's own height would not do: the section's end is rounded apart from it too.
 ///
-/// `wall` is the surface of the face `window` is of. A cone's window stops at its apex. A net
-/// ends at its knots and a sphere's or a torus's `v` is an angle: their windows are left as they
-/// are, as is every window of bodies so far out (2.8e9 mm at the usual resolution) that the
-/// rounding reaches the zone.
-/// perf: one height per tangent point of a pair with a cylinder or a cone.
+/// Where the touch is on a rim of the other face too ([`ends_there`]), both windows move or
+/// neither: the tracing reads the two rims as one line where they meet, and one moved past the
+/// other parts them (a rod's foot and a thread's end in one plane were left unresolved,
+/// `rod_into_thread`'s rod 3e-6 off the thread's rim). The other's moves where its `v` is a height
+/// too and the touch at an end of it ([`rim_ends`]).
+///
+/// `side` is the operand of the face `window` is of, `wall` its surface; `other` and `beside` are
+/// the other face's. A cone's window stops at its apex. A net ends at its knots and a sphere's or
+/// a torus's `v` is an angle: their windows are left as they are, as is every window of bodies so
+/// far out (2.8e9 mm at the usual resolution) that the rounding reaches the zone.
+/// perf: one height per tangent point of a pair with a cylinder or a cone, two on both rims.
 fn rim_window(
     ops: Operands<'_>,
     ix: &Index,
     points: &[Point],
     faces: [FaceId; 2],
-    wall: &Surface,
-    window: Extent2d,
+    side: Side,
+    [wall, other]: [&Surface; 2],
+    [window, beside]: [Extent2d; 2],
 ) -> Extent2d {
-    let (frame, sense) = match wall {
-        Surface::Cylinder(c) => (c.frame(), c.sense()),
-        Surface::Cone(c) => (c.frame(), c.sense()),
-        _ => return window,
-    };
+    if !matches!(wall, Surface::Cylinder(_) | Surface::Cone(_)) {
+        return window;
+    }
     let round = scx_num::tol::rounding_of_copies(ops.size()).mm();
     if round >= ops.a.resolution().zone().mm() {
         return window;
     }
-    let z = frame.z().as_vec() * sense.sign();
     let (mut lo, mut hi) = (window.y_min(), window.y_max());
     for i in ix.through(faces[0], faces[1]) {
         let Some(q) = points.get(i).filter(|q| q.tangent) else {
             continue;
         };
-        let h = (q.at - frame.origin()).dot(z);
-        if (h - window.y_min()).abs() <= round {
+        let ([_, face], [_, on]) = match side {
+            Side::A => (faces, [&q.on[0], &q.on[1]]),
+            Side::B => ([faces[1], faces[0]], [&q.on[1], &q.on[0]]),
+        };
+        if ends_there(ops, side.other(), face, on)
+            && rim_ends(other, beside, q.at, round) == [false; 2]
+        {
+            continue;
+        }
+        let [low, high] = rim_ends(wall, window, q.at, round);
+        if low {
             lo = window.y_min() - round;
         }
-        if (h - window.y_max()).abs() <= round {
+        if high {
             hi = window.y_max() + round;
         }
     }
@@ -7325,6 +7499,30 @@ fn rim_window(
         _ => {}
     }
     Extent2d::from_bounds(window.x_min(), lo, window.x_max(), hi).unwrap_or(window)
+}
+
+/// Which ends of a cylinder's or a cone's `window`, low and high, stand within `round` of the
+/// height of `p`; neither for a wall whose `v` is no height.
+fn rim_ends(wall: &Surface, window: Extent2d, p: Point3, round: f64) -> [bool; 2] {
+    let (frame, sense) = match wall {
+        Surface::Cylinder(c) => (c.frame(), c.sense()),
+        Surface::Cone(c) => (c.frame(), c.sense()),
+        _ => return [false; 2],
+    };
+    let h = (p - frame.origin()).dot(frame.z().as_vec() * sense.sign());
+    [window.y_min(), window.y_max()].map(|end| (h - end).abs() <= round)
+}
+
+/// Whether a point `on` entities of `side` is on a rim of its face `face`: an edge the face uses
+/// once, or a vertex of one. A seam, which it uses twice, is inside it.
+fn ends_there(ops: Operands<'_>, side: Side, face: FaceId, on: &[On]) -> bool {
+    let body = ops.of(side);
+    let rim = |e: Edge<'_>| e.fins().filter(|f| f.face == face).count() == 1;
+    on.iter().any(|o| match *o {
+        On::Vertex(v) => body.vertex(v).is_some_and(|v| v.edges().any(rim)),
+        On::Edge { edge, .. } => body.edge(edge).is_some_and(rim),
+        On::Face { .. } => false,
+    })
 }
 
 /// Stage 3's crossings of a rim of the face pair `faces` (`a`'s, `b`'s) with the other face's
@@ -7885,8 +8083,13 @@ fn pairs<'o>(
                 let seams = [seams(face_a, wa), seams(face_b, wb)];
                 let within = res.approx();
                 let (na, nb) = (&*ta.0, &*tb.0);
-                let wa = rim_window(ops, &ix, &found.points, [fa, fb], sa, wa);
-                let wb = rim_window(ops, &ix, &found.points, [fa, fb], sb, wb);
+                let moved = |side, walls, windows| {
+                    rim_window(ops, &ix, &found.points, [fa, fb], side, walls, windows)
+                };
+                let (wa, wb) = (
+                    moved(Side::A, [sa, sb], [wa, wb]),
+                    moved(Side::B, [sb, sa], [wb, wa]),
+                );
                 // A side read through its net (an owned read; PF2656): the curves stand off the
                 // net by what the tracing states, and off the face's definition by the net's
                 // gap too, where that is a bound.
@@ -7955,16 +8158,12 @@ fn pairs<'o>(
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
                 out.decided.extend(decided.map(|basis| ([fa, fb], basis)));
-                // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
-                // built from the answer as a sampled answer's proof is; and a start its curves
-                // do not hold (PF7637), each by itself.
+                // The tracing's own debts, owed by the result built from the answer as a sampled
+                // answer's proof is, each by itself: its retry (PF1216, `Owed::ScxRetry`), a start
+                // its curves do not hold (PF7637), and a sliver (PF3006) or a meeting of the nets
+                // (PF7882) left out as read at stations.
                 out.sampled
                     .extend(traced.debts().map(|owed| ([fa, fb], owed)));
-                // PF3006: a sliver left out is read at stations (`Owed::RimStripWidth`), owed
-                // by the result built from the answer.
-                if !traced.strips.is_empty() {
-                    out.sampled.push(([fa, fb], Owed::RimStripWidth));
-                }
                 out.strips
                     .extend(traced.strips.iter().map(|&t| ([fa, fb], t)));
                 if read {
@@ -8310,6 +8509,32 @@ fn pairs<'o>(
         .find(|p| !p.mouths(ops).any(|m| out.opened.contains(&m)))
     {
         return Err(p.refused());
+    }
+    // Two leaning walls' section turns from one branch to the other by a node: PF7793. A curve is
+    // read over all its pieces at once: a seam cuts it here, and the edge runs on through the seam in
+    // the result.
+    for (n, s) in out.sections.iter().enumerate() {
+        let [fa, fb] = s.faces;
+        if !ix.crossings.leant(fa, fb) {
+            continue;
+        }
+        let same = |o: &&Section| o.faces == s.faces && o.curve == s.curve;
+        if out.sections.iter().take(n).any(|o| same(&o)) {
+            continue;
+        }
+        let over = out
+            .sections
+            .iter()
+            .skip(n)
+            .filter(same)
+            .fold([s.t.min(), s.t.max()], |[lo, hi], o| {
+                [lo.min(o.t.min()), hi.max(o.t.max())]
+            });
+        if turns_under(ops, s, over, budget, stop)? {
+            return Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { faces: s.faces },
+            ));
+        }
     }
     // The pieces proved off the edge their samples read them along, now that every pair's
     // coincidence is known: one that would stand beside a crease as a section of its own
@@ -12100,8 +12325,11 @@ pub(crate) fn net_line_crossings(
     // the end its root is proved past
     let end = if beyond.t_box.max() < interval.min() {
         interval.min()
-    } else {
+    } else if beyond.t_box.min() > interval.max() {
         interval.max()
+    } else {
+        // `over` also answers none where the root's own point is not finite: past neither end.
+        return Ok(None);
     };
     let at = l.point(end);
     let apart = crossing.point.distance(at) - crossing.bound;
@@ -12207,6 +12435,20 @@ pub(crate) fn proved_cylinder_crossings(
     let inside =
         lo.hi < at && at < hi.lo && ts.iter().all(|&t| interval.min() < t && t < interval.max());
     (apart && inside).then_some(ts)
+}
+
+/// The parameters inside `interval` at which the line `l` crosses the cylinder `k`: the middles of
+/// the closed-form roots' enclosures ([`line_cylinder_roots`]); `None` where it gives none (a line
+/// that misses `k`, or is too near tangent to tell).
+pub(crate) fn line_on_cylinder(
+    l: &scx_curve::Line,
+    interval: Extent1d,
+    k: &scx_surface::Cylinder,
+) -> Option<Vec<f64>> {
+    let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
+    let roots = line_cylinder_roots(l.origin(), l.direction(), c, z, r)?;
+    let inside = |t: &f64| interval.min() < *t && *t < interval.max();
+    Some(roots.map(Ivl::mid).into_iter().filter(inside).collect())
 }
 
 /// The two roots of a line `o + t d` crossing the sphere of centre `c` and radius `r`, each
@@ -16689,6 +16931,7 @@ mod kept_at_touch_tests {
             point: Point3::new(xs[i], y[i], 0.0),
             uv: [Point2::new(xs[i], y[i].max(0.0)); 2],
             kind: NodeKind::Tangent,
+            owed: None,
         };
         met.nodes = vec![node(0), node(3)];
         met.branches = vec![Branch {

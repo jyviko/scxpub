@@ -111,6 +111,7 @@ mod end_fits;
 mod end_read;
 mod end_sheet;
 mod end_tight;
+mod enters_past_end;
 mod error;
 mod far_edge;
 mod fill;

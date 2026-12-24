@@ -10,6 +10,7 @@ use scx_brep::{
 use std::collections::BTreeSet;
 
 mod flat;
+pub(super) mod taper;
 
 fn plan(
     b: &Brep,

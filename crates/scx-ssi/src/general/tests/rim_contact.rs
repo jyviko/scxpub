@@ -18,7 +18,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Contact, Surface};
+use scx_surface::{Contact, Surface, end_reach};
 
 use super::super::loops::Side;
 use super::super::rim_curves::{Start, held};
@@ -103,7 +103,7 @@ fn is_passed_from(net: &(Surface, Extent2d), t: f64, end: Point2, from: Point3) 
                 ordered(own, [&net.1, &flat.1]),
             ),
             &p,
-            &[end],
+            &[(end, Length::from_mm(TOL))],
             Resolution::new(Length::from_mm(TOL)).unwrap(),
             Length::from_mm(TOL),
             &mut Budget::unlimited(),
@@ -122,6 +122,19 @@ fn a_side_that_leaves_a_stretch_smoothly_is_its_contact() {
     let net = sheet(&[], &[0.0, 0.0, 0.01 / 3.0, 0.01], 1.0);
     for t in [1e-3, 5e-3, 9.9e-3] {
         assert!(is_passed(&net, t, Point2::ORIGIN), "{t}");
+    }
+}
+
+/// The same side where the search stopped past the tolerance: it may end an overlap up to a 64th
+/// of the tolerance further off ([`end_reach`]), and so far the side is the contact, no further
+/// (row PF7882).
+#[test]
+fn a_side_is_a_contact_as_far_as_the_search_ends_an_overlap() {
+    let net = sheet(&[], &[0.0, 0.0, 0.01 / 3.0, 0.01], 1.0);
+    for (part, held) in [(1.0001, true), (1.01, true), (1.02, false), (1.5, false)] {
+        assert_eq!(part * TOL < end_reach(TOL), held);
+        let t = (part * TOL / 0.01).sqrt();
+        assert_eq!(is_passed(&net, t, Point2::ORIGIN), held, "{part}");
     }
 }
 

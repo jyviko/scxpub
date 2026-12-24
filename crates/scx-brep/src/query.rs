@@ -4,7 +4,8 @@
 //! entity's accuracy and the body's resolution, so it holds every point of the exact entity
 //! and every place within the resolution of one.
 
-use scx_curve::Curve2;
+use scx_curve::{Curve2, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
@@ -95,31 +96,70 @@ impl FaceRecord {
     /// holds the region's own points. `None` where the extent is.
     #[must_use]
     pub fn uv_enclosure(&self) -> Option<Extent2d> {
+        self.enclose_extent(self.uv_extent()?)
+    }
+
+    fn enclose_extent(&self, extent: Extent2d) -> Option<Extent2d> {
         let loose = Boundary::of(self).uv_box()?;
-        self.uv_extent()?
-            .expanded(extent_tol(loose))?
-            .intersect(loose)
+        extent.expanded(extent_tol(loose))?.intersect(loose)
+    }
+
+    /// A cache hit must fail at the same unit as a cold search, even
+    /// when the remaining grant covers only part of the recorded work.
+    fn extent_within(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, CurveError> {
+        stop.check()?;
+        let slot = UvExtent::slot(&self.cells);
+        if let Some(value) = slot.get() {
+            // Even charge(0) fails on an already overdrawn budget.
+            // A closed-form cold read never charges it at all.
+            if value.1 != 0 {
+                budget.charge(value.1.min(budget.remaining().saturating_add(1)))?;
+            }
+            return Ok(value.0);
+        }
+        let before = budget.used();
+        let extent = self.find_uv_extent(budget, stop)?;
+        // A saturated counter cannot tell us the cost to replay.
+        if budget.used() == u64::MAX {
+            return Ok(extent);
+        }
+        // A concurrent reader can only have stored the same completed search.
+        Ok(slot
+            .get_or_init(|| Box::new(UvExtent(extent, budget.used() - before)))
+            .0)
     }
 
     /// [`FaceRecord::uv_extent`]'s value, found from the record's boundary.
-    pub(crate) fn find_uv_extent(&self) -> Option<Extent2d> {
+    pub(crate) fn find_uv_extent(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, CurveError> {
         let b = Boundary::of(self);
-        let loose = b.uv_box()?;
+        let Some(loose) = b.uv_box() else {
+            return Ok(None);
+        };
         if !(b.is_decided() && b.is_bounded_region()) {
-            return Some(loose);
+            return Ok(Some(loose));
         }
         let tol = extent_tol(loose);
         let mut out: Option<Extent2d> = None;
         for u in self.loops.iter().flat_map(|l| &l.uses) {
-            let e = match &u.geom {
+            let Some(e) = (match &u.geom {
                 UseGeom::Pcurve { curve, interval } => {
-                    curve.extent_over(interval.min(), interval.max(), tol)?
+                    curve.extent_over_within(interval.min(), interval.max(), tol, budget, stop)?
                 }
-                UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y)?,
+                UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y),
+            }) else {
+                return Ok(None);
             };
             out = Some(out.map_or(e, |o| o.union(e)));
         }
-        out.and_then(|o| o.intersect(loose))
+        Ok(out.and_then(|o| o.intersect(loose)))
     }
 }
 
@@ -245,6 +285,23 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn uv_enclosure(self) -> Option<Extent2d> {
         self.rec.uv_enclosure()
+    }
+
+    /// [`Face::uv_enclosure`] charging one unit per extent search cell,
+    /// including on cache hits. An interrupted search is never cached.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] if interrupted.
+    pub fn uv_enclosure_within(
+        self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent2d>, CurveError> {
+        Ok(self
+            .rec
+            .extent_within(budget, stop)?
+            .and_then(|e| self.rec.enclose_extent(e)))
     }
 
     /// Whether the face's region is proved: its loops' signed area (enclosed, refined

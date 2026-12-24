@@ -105,6 +105,11 @@
 //!   blend's face [`Owed::BlendFaceFold`] in [`Findings::unchecked`]. A curved face
 //!   with neither is one whose search ended with none found, no proof that it does not fold.
 //!
+//! by the walls drawn to a point between their ends ([`crate::pinched_walls`], `PF7679`, not in the pin):
+//!
+//! - [`Finding::FacePinched`]: a slice right round the wall is one point, with wall on both sides
+//!   and no vertex there. Asked of walls whose slices are one shape scaled.
+//!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
 //! ([`crate::slits`], `PF3668`, not in the pin):
 //!
@@ -153,6 +158,7 @@ use crate::gaps::{self, Found};
 use crate::health;
 use crate::loops;
 use crate::nest_loops;
+use crate::pinched_walls;
 use crate::radial;
 use crate::slits;
 use crate::structure::{Class, classify, odd_surfaces, pinched};
@@ -185,7 +191,8 @@ pub enum Scope {
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
     /// NURBS curves ([`Finding::CurveShape`], `PF1882`), a NURBS face folding over
-    /// itself ([`Finding::FaceFolds`], `PF3003`), and an edge a face uses twice that is a
+    /// itself ([`Finding::FaceFolds`], `PF3003`) or drawn to a point ([`Finding::FacePinched`],
+    /// `PF7679`), and an edge a face uses twice that is a
     /// slit, not a seam ([`Finding::Slit`], `PF3668`).
     Full,
     /// A result checked after each feature (PF2573, ruled 12-09 `PF2570 CHECK SCOPE`): every
@@ -475,6 +482,16 @@ pub enum Finding {
         /// fall on the fold line or on a boundary, so nothing is to be concluded from the
         /// surface there.
         at: [Point2; 2],
+    },
+    /// Under [`Scope::Full`] and [`Scope::Feature`]: the NURBS face is drawn to one point between
+    /// its ends and comes out the other side, and so are the faces beside it, right round (row
+    /// `PF7679`, [`crate::pinched_walls`]): the wall is two cones on one tip there, not one sheet. One
+    /// finding for each such face and place.
+    FacePinched {
+        /// The face.
+        face: FaceId,
+        /// The point.
+        at: Point3,
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice, no other face
     /// uses it (four fins or more are a contact, the radial pass's), and the two
@@ -963,7 +980,9 @@ fn charged<R>(cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> R) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub struct Spent {
-    /// The units charged.
+    /// The units charged. Not a budget that suffices: each pair of faces is granted its share of
+    /// what is left, so a check given this many units can leave pairs undecided that this one
+    /// settled.
     pub work: u64,
 }
 
@@ -1021,6 +1040,9 @@ pub struct Findings {
     /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) lists so each face of a pair it asked
     /// and could not settle (row `PF4322`), where Prove and Defer leave it in
     /// [`Findings::undecided`].
+    /// Each face of a wall and a plane read as touching along tangent curves alone, where a meeting
+    /// beside them is not ruled out, is listed in every mode and every scope that asks the pair,
+    /// owing [`Owed::BesideTangent`] (row `PF7402`).
     /// Each edge whose curve's or trims' radius reading was passed as a true knee
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
@@ -1091,7 +1113,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1134,7 +1156,7 @@ pub fn faces_cross_new(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1215,7 +1237,7 @@ pub fn faces_cross_since(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1277,7 +1299,7 @@ pub fn faces_cross_of_capped(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1333,7 +1355,7 @@ pub fn faces_cross_lifted(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })?;
@@ -1384,7 +1406,7 @@ pub fn faces_cross_except(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1583,6 +1605,13 @@ fn owed_pairs(unasked: &[FacePair]) -> Vec<(Entity, Owed)> {
     };
     let faces: BTreeSet<FaceId> = unasked.iter().flat_map(|&(a, b)| [a, b]).collect();
     faces.into_iter().map(|f| (Entity::Face(f), owed)).collect()
+}
+
+/// What the crossing test's answers owe ([`Findings::unchecked`]), each once, in order.
+fn listed(mut owed: Vec<(Entity, Owed)>) -> Vec<(Entity, Owed)> {
+    owed.sort();
+    owed.dedup();
+    owed
 }
 
 /// Each face of a pair the crossing test asked and could not settle, owing
@@ -2324,6 +2353,8 @@ fn checked(
                 let crossed =
                     cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)?;
                 list.extend(crossed.list);
+                // a doubt the intersector's answer states is owed in every mode (PF7402)
+                unchecked.extend(crossed.owed);
                 // Under Proofs::Sample a pair the crossing test could not settle is owed, not
                 // undecided (row PF4322, ruled 12-15); a proved crossing stays a finding.
                 if samples {
@@ -2340,6 +2371,7 @@ fn checked(
             list.extend(folds.list);
             undecided.extend(folds.undecided);
             unchecked.extend(folds.unchecked);
+            list.extend(pinched_walls::run(body, budget, cx.stop)?);
             list.extend(slits::run(body, budget, cx.stop)?);
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
@@ -2422,6 +2454,7 @@ impl scx_brep::Located for Finding {
             Self::OddEuler { face, .. }
             | Self::LoopNotNested { face, .. }
             | Self::FaceFolds { face, .. }
+            | Self::FacePinched { face, .. }
             | Self::SurfaceFlaw { face, .. } => face.loci(),
             Self::TubeNotClear {
                 entity, reaches, ..

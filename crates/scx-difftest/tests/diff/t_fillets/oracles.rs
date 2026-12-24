@@ -617,13 +617,15 @@ fn sloped_boss_chamfer_takes_off_its_fixed_offsets_volume() {
         7.215_678_070_072,
         pin_want,
     );
-    // scx's chamfer is a fitted net: its rail on the cylinder lies within 4e-11 of the
-    // offset and 2.3e-10 of the cylinder (sampled, 12-09), and the volume within 1.6e-10
-    // relative; held to 1e-9 (the pin's exact chamfer meets its middle's to 3e-13 above)
+    // scx's chamfer is a fitted net, a cubic between stations as far apart as the tolerance
+    // allows (row PF8113): its distance from the chords of its exact stations, at most 5.5e-8,
+    // taken over its 14.6 mm2 is 8.837e-8 mm3 more removed, the whole of the difference
+    // (8.838e-8, 1.2e-8 relative); held to 1e-7 (the pin's exact chamfer meets its middle's
+    // to 3e-13 above)
     let (before, after) = blended(key);
     let got = before - after;
     assert!(
-        (got - want).abs() <= 1e-9 * want,
+        (got - want).abs() <= 1e-7 * want,
         "{key}: removed {got:.12} against {want:.12}"
     );
 }

@@ -674,7 +674,7 @@ fn searched(
     // lying on the surface keeps its overlap answer from the search.
     let mid = ranged.map_or(MidFoot::Certified, |r| r.0);
     let line = is_line(c);
-    if !line && search.coincident(mid, budget)? {
+    if !line && search.coincident(mid, ranged.is_some(), budget)? {
         if ranged.is_none() {
             return Err(SurfaceError::Undecided { t: ce.mid() });
         }
@@ -1418,8 +1418,11 @@ const COVERS: usize = 5;
 const EDGE_PARTS: f64 = 64.0;
 
 /// The farthest from the surface an overlap's end may stand for a coincidence of `tol`, a 64th
-/// of it more ([`EDGE_PARTS`]), rounded down: proved at each end ([`Search::end_placed`]).
-fn end_reach(tol: f64) -> f64 {
+/// of it more, rounded down: proved at each end of a certified [`crate::CurveSurfaceHit::Overlap`]
+/// on a NURBS surface. What takes such an end for within `tol` asks this of it.
+// The part is `EDGE_PARTS`', proved by `Search::end_placed`.
+#[must_use]
+pub fn end_reach(tol: f64) -> f64 {
     (Ivl::from(tol) * Ivl::from(1.0 + 1.0 / EDGE_PARTS)).lo
 }
 
@@ -1636,7 +1639,8 @@ struct Search<'a> {
     /// face is proved neither past `tol` nor within it ([`Search::off_face`]): a none there is
     /// not proved. One that no run reaches makes the answer undecided ([`Search::answer`]); one
     /// a run reaches is where the run's end lies (row PF2739).
-    unsure: Vec<Ivl>,
+    /// Each with a foot of it, to measure from.
+    unsure: Vec<(Ivl, [f64; 2])>,
     /// The pieces kept so far whose feet left their patch ([`ALONG_PIECES`]).
     along: u32,
     /// The coincidence in the uv over each job's clip, `[u, v]` ([`Search::band`]): a foot
@@ -3491,7 +3495,7 @@ impl<'a> Search<'a> {
             } else if !wholly {
                 Feet::Past
             } else {
-                self.unsure.push(t);
+                self.unsure.push((t, km.map(Ivl::mid)));
                 self.exits.push(t);
                 continue;
             };
@@ -3540,7 +3544,16 @@ impl<'a> Search<'a> {
     /// coincident when its hits span more than one parameter and are not only the range's
     /// ends. Asked once per call, before the search, as the pin asks it; the feet are charged
     /// to `budget`.
-    fn coincident(&self, mid_foot: MidFoot<'_, '_>, budget: &mut Budget) -> Result<bool, Halt> {
+    ///
+    /// `stops` is whether the caller takes the sampled stretches such a curve is answered by: only
+    /// then does a foot past a side stop on it. Any other call is left undecided by this check,
+    /// where the search may prove the answer.
+    fn coincident(
+        &self,
+        mid_foot: MidFoot<'_, '_>,
+        stops: bool,
+        budget: &mut Budget,
+    ) -> Result<bool, Halt> {
         let ce = self.ce;
         let degree = match self.c {
             Curve::Line(_) => 1,
@@ -3583,25 +3596,34 @@ impl<'a> Search<'a> {
         let Some((mid_uv, mid_d)) = first else {
             return Ok(false);
         };
+        // The pin's solve stays on the extent: a foot past a side stops on it and is found
+        // (`Surface::local_point_solve_1`, `snap_to_boundaries`), as the stretches' stations do
+        // ([`Self::station`]). One across a seam is the point on the clip's side of it (PF1280).
+        // No distance past the side picks the certified search instead (row PF8360): it runs out
+        // of pieces ([`ALONG_PIECES`]) by the curve's length and the patch's slope as well. A
+        // circle a five hundredth of `tol` past the side of a half ball is proved at radius 10
+        // and undecided at radius 100; at a rim of the first, from 0.9 of `tol`.
         let hit = |t: f64, uv: Point2, d: f64| -> bool {
-            // a foot found across a seam is the point on the clip's side of it (PF1280)
-            let (uv, d) = match self.across_seam(uv) {
-                Some(w) if !domain.contains_point(uv, 0.0) => {
-                    let q = self.n.point(w.to_array(), [Approach::Above; 2]);
-                    let p = self.c.point(t);
-                    match q {
-                        Ok(q) => (w, (p - Point3::from(q)).length()),
-                        Err(_) => (uv, d),
-                    }
-                }
-                _ => (uv, d),
+            let near = if domain.contains_point(uv, 0.0) {
+                uv
+            } else {
+                self.across_seam(uv).unwrap_or(uv)
             };
-            let inside = domain.contains_point(uv, 0.0);
-            let n = nurbs_normal(self.n, uv, [Approach::Above; 2]);
+            let at = Point2::new(near.x.clamp(cu.lo, cu.hi), near.y.clamp(cv.lo, cv.hi));
+            let d = if at == uv {
+                d
+            } else {
+                match self.n.point(at.to_array(), [Approach::Above; 2]) {
+                    Ok(q) => (self.c.point(t) - Point3::from(q)).length(),
+                    Err(_) => return false,
+                }
+            };
+            if at != near && !stops {
+                return false;
+            }
+            let n = nurbs_normal(self.n, at, [Approach::Above; 2]);
             let dir = self.c.tangent_dir(t, Approach::Above);
-            inside
-                && d <= self.tol
-                && matches!((n, dir), (Some(n), Some(dir)) if dir.dot(*n).abs() < 0.017)
+            d <= self.tol && matches!((n, dir), (Some(n), Some(dir)) if dir.dot(*n).abs() < 0.017)
         };
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut hits = 0u32;
@@ -4247,7 +4269,7 @@ impl<'a> Search<'a> {
         // Where `|delta|` may be within `far` it is unsure, the stretch within `tol` aside;
         // the two meet, as `|delta|` is monotone, so a stretch reaches the part next to it.
         if let Some((a, b)) = (far > tol).then(|| within(far)).flatten() {
-            self.unsure.push(Ivl::new(a, b));
+            self.unsure.push((Ivl::new(a, b), hint));
         }
         let Some((a, b)) = within(tol) else {
             if span.lo > tol || span.hi < -tol {
@@ -4450,10 +4472,9 @@ impl<'a> Search<'a> {
                 wrapped = true;
             }
         }
-        self.unsure_reached(&runs)?;
+        let mut hits = self.unsure_reached(&runs)?;
         let mut roots = core::mem::take(&mut self.roots);
         let mut absorbed = vec![false; roots.len()];
-        let mut hits = Vec::new();
         for (i, run) in runs.iter().enumerate() {
             let lo = run.iter().map(|s| s.lo).fold(f64::INFINITY, f64::min);
             let hi = run.iter().map(|s| s.hi).fold(f64::NEG_INFINITY, f64::max);
@@ -4513,11 +4534,16 @@ impl<'a> Search<'a> {
             // leaves the extent or ends at a crease at one end runs along the edge line to
             // there, and its feet on the side line end it at the edge at the other end too,
             // as before (PF1793: a round's profile edge lying along a face's side from its
-            // corner).
+            // corner). A run of a closed curve's whole turn has no ends to leave by: it lies along
+            // the side line all the way round, an overlap (row PF8360: a ball's equator, the side
+            // of the half ball under it).
             let (s_lo, s_hi) = (side(true, true), side(false, true));
             let (s_lo, s_hi) = match (side(true, false), side(false, false)) {
                 (None, None)
-                    if s_lo.is_some() && s_hi.is_some() && run.iter().any(|s| s.turning) =>
+                    if !whole
+                        && s_lo.is_some()
+                        && s_hi.is_some()
+                        && run.iter().any(|s| s.turning) =>
                 {
                     match (self.sign_past(lo, true), self.sign_past(hi, false)) {
                         (Some(a), Some(b)) if a == b => (None, None),
@@ -4883,10 +4909,12 @@ impl<'a> Search<'a> {
     /// extent, the nearest point of the side's line ([`Self::slid_along`]). The feet are only
     /// where to measure: any point of the face that near is the proof.
     fn near_from(&self, t: f64, uv: [f64; 2]) -> Option<[f64; 2]> {
-        let near = |uv: &[f64; 2]| {
-            self.foot_within(uv.map(Ivl::from), t, end_reach(self.tol))
-                .is_some()
-        };
+        self.near_within(t, uv, end_reach(self.tol))
+    }
+
+    /// As [`Self::near_from`], proved within `reach`.
+    fn near_within(&self, t: f64, uv: [f64; 2], reach: f64) -> Option<[f64; 2]> {
+        let near = |uv: &[f64; 2]| self.foot_within(uv.map(Ivl::from), t, reach).is_some();
         let foot = self.float_foot(t, uv)?;
         Some(foot)
             .filter(near)
@@ -4995,9 +5023,14 @@ impl<'a> Search<'a> {
     /// reads it within `tol` and where the distance is proved past `tol`. One no run reaches
     /// may be within `tol` of the face where the answer would read none: undecided (row
     /// PF2739). A closed curve's pieces are also tried a turn either way.
-    fn unsure_reached(&self, runs: &[Vec<Stretch>]) -> Result<(), Halt> {
+    ///
+    /// One within the coincidence of an end of the curve that is itself proved within `tol` of
+    /// the face is that end's contact ([`Self::end_beside`]), wherever in it the curve leaves
+    /// `tol`: the hits returned, one for each such end no run reaches.
+    fn unsure_reached(&self, runs: &[Vec<Stretch>]) -> Result<Vec<CurveSurfaceHit>, Halt> {
+        let mut hits: Vec<CurveSurfaceHit> = Vec::new();
         if self.unsure.is_empty() {
-            return Ok(());
+            return Ok(hits);
         }
         let touch = |x: f64| TOUCH_REL * (x.abs() + 1.0);
         let spans: Vec<Ivl> = runs
@@ -5019,18 +5052,58 @@ impl<'a> Search<'a> {
                 .any(|&d| spans.iter().any(|s| g.lo + d <= s.hi && g.hi + d >= s.lo))
         };
         let mut unsure = self.unsure.clone();
-        unsure.sort_by(|a, b| a.lo.total_cmp(&b.lo));
-        let mut groups: Vec<Ivl> = Vec::new();
-        for u in unsure {
+        unsure.sort_by(|a, b| a.0.lo.total_cmp(&b.0.lo));
+        let mut groups: Vec<(Ivl, [f64; 2])> = Vec::new();
+        for (u, uv) in unsure {
             match groups.last_mut() {
-                Some(g) if u.lo <= g.hi + touch(g.hi) => *g = g.hull(u),
-                _ => groups.push(u),
+                Some((g, _)) if u.lo <= g.hi + touch(g.hi) => *g = g.hull(u),
+                _ => groups.push((u, uv)),
             }
         }
-        match groups.into_iter().find(|&g| !reached(g)) {
-            Some(g) => Err(Halt::Undecided(g.mid())),
-            None => Ok(()),
+        for (g, uv) in groups {
+            if reached(g) {
+                continue;
+            }
+            let (t, uv) = self
+                .end_beside(g, uv)
+                .ok_or_else(|| Halt::Undecided(g.mid()))?;
+            let seen = hits
+                .iter()
+                .any(|h| matches!(h, CurveSurfaceHit::Point { t: at, .. } if *at == t));
+            if !seen && !reached(Ivl::from(t)) {
+                hits.push(
+                    self.point_hit(t, uv, Contact::Tangent)
+                        .ok_or(Halt::Undecided(t))?,
+                );
+            }
         }
+        Ok(hits)
+    }
+
+    /// The end of an open curve whose contact holds the piece `g` of it, and the point of the
+    /// face there: the curve from the end over `g` lies within `tol` of the end (its enclosure),
+    /// and the end within `tol` of the face, measured from the foot `uv` (exactly where the
+    /// enclosures leave it open: [`Self::foot_within`]).
+    ///
+    /// Row PF8360: a line standing in a ball's cut rim, its end the tolerance less a rounding
+    /// from the rim, is within `tol` of the face for a ten thousandth of `tol`. No piece of it
+    /// was proved within, so no run reached the pieces beside the end, though the end alone
+    /// decides them.
+    // perf: one curve enclosure for each end and at most two feet, for a piece that was
+    // undecided without them.
+    fn end_beside(&self, g: Ivl, uv: [f64; 2]) -> Option<(f64, Point2)> {
+        if self.closed {
+            return None;
+        }
+        [self.ce.min(), self.ce.max()].into_iter().find_map(|end| {
+            let p = self.c.point_over(Ivl::from(end));
+            let over = self.c.enclose_over(g.lo.min(end), g.hi.max(end));
+            if !self.within_tol([over.x, over.y, over.z], [p.x, p.y, p.z]) {
+                return None;
+            }
+            let [u, v] = self.near_within(end, uv, self.tol)?;
+            Some((end, Point2::new(u, v)))
+        })
     }
 
     /// Whether a run whose low (`at_lo`) or high end is `bound` goes on past a side of the

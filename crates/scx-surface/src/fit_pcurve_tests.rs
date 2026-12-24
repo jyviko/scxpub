@@ -715,6 +715,51 @@ fn a_line_off_a_cylinder_by_the_aim_is_not_searched_to_the_cap() {
     }
 }
 
+/// PF8341: a line off a net cylinder's wall by the aim itself, with no budget limit: a net's
+/// points are read more coarsely than the fit asks, so whether the line is off is left undecided,
+/// never called off the surface: the bracket holds the fit's cutoff, a millionth of the aim under
+/// it, and the distance. A thousandth past the aim it is off, by a lower end past it; a thousandth
+/// under it, it is fitted.
+#[test]
+fn a_line_off_a_net_by_the_aim_is_undecided_not_off_the_surface() {
+    let (r, h, aim) = (5.0, 60.0, 5e-6);
+    let wall = Cylinder::new(world(), mm(r), Sense::Forward).unwrap();
+    let whole = Extent2d::from_bounds(0.0, 0.0, wall.arcs().length(), h).unwrap();
+    let net = Surface::Nurbs(Arc::new(wall.to_nurbs(&whole).unwrap()));
+    let fit = |off: f64| {
+        let at = Point3::new(off - r, 0.0, 0.0);
+        spline_pcurve(
+            &Curve::Line(Line::new(at, Vec3::new(0.0, 0.0, h)).unwrap()),
+            &net,
+            span(0.0, 1.0),
+            PcurveAim::within(aim),
+            res(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    let e = fit(aim).unwrap_err();
+    let PcurveFitError::AtAim { bracket } = e else {
+        panic!("{e:?}");
+    };
+    let cutoff = aim * (1.0 - AT_AIM);
+    assert!(
+        bracket.lower() <= cutoff && cutoff < bracket.upper(),
+        "{bracket:?}"
+    );
+    assert!(
+        aim <= bracket.upper() + 1e-14 && bracket.width() < 1e-9,
+        "{bracket:?}"
+    );
+    let e = fit(1.001 * aim).unwrap_err();
+    let PcurveFitError::OffSurface { bracket } = e else {
+        panic!("{e:?}");
+    };
+    assert!(bracket.lower() > aim, "{bracket:?}");
+    let on = fit(0.999 * aim).unwrap();
+    assert!(on.bound <= aim, "{}", on.bound);
+}
+
 /// 77 §8 FT5: a circle on a cylinder written as NURBS (its `to_nurbs`, in the analytic uv:
 /// `u` arc length, `v` height). The face has no chart, so the uv is its certified nearest
 /// point; the fit is within each aim, its image within the aim of the circle's closed form,

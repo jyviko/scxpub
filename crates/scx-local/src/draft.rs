@@ -685,7 +685,7 @@ fn draft_made(
     let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(&replaced.body, &touched, &found.read)?;
+    loops_hold_read(&replaced.body, &touched, &found.read, cx.stop)?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
@@ -1532,6 +1532,7 @@ fn break_through(
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
+        traced: Vec::new(),
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),

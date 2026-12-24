@@ -514,6 +514,8 @@ pub(crate) struct StripCopy {
     /// An upper bound on the lump's area, in mm² (the smaller piece's over its uv box,
     /// [`area_over`]).
     pub(crate) area: f64,
+    /// The most its sides stand apart, in mm ([`crate::classify::Classes::strip_gaps`]).
+    pub(crate) gap: f64,
 }
 
 /// The copy of each strip of `strips` that stands for it under `rule`, where the cells either
@@ -549,7 +551,10 @@ pub(crate) struct StripCopy {
 pub(crate) fn strip_copies(
     ops: Operands<'_>,
     draft: &scx_brep::Draft,
-    strips: &[[FaceId; 2]],
+    (strips, gaps): (
+        &[[FaceId; 2]],
+        &std::collections::BTreeMap<[FaceId; 2], f64>,
+    ),
     owner: &std::collections::BTreeMap<FaceId, (Side, FaceId)>,
     class: &std::collections::BTreeMap<FaceId, Class>,
     pieces: &std::collections::BTreeMap<(Side, FaceId), Vec<FaceId>>,
@@ -639,6 +644,7 @@ pub(crate) fn strip_copies(
             with: toward,
             how,
             area,
+            gap: *gaps.get(&[pa, pb]).ok_or_else(defect)?,
         });
     }
     Ok(out)

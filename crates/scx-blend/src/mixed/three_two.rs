@@ -1010,7 +1010,7 @@ impl Unblended {
             scx_ssi::SsiError::Stopped => CornerError::Stopped,
             _ => bad(),
         })?;
-        if traced.owed.is_some() {
+        if traced.debts().next().is_some() {
             return Err(bad());
         }
         // the one branch through V

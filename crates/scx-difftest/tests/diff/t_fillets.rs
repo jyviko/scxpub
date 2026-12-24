@@ -2816,20 +2816,21 @@ fn pin_tests_fillets_progress() {
     side_progress(&PT);
 }
 
-/// One answer every run (PF2408): `pt-2ed1184276428415`'s march, whose stall text moved
-/// between two bless runs, lands to the bit the same run after run in one process, and the
-/// same on one worker as on several running it at once. (The move was a code change between
-/// the blessed line and the run, PF2346's settled creeping leg, not a varying march.)
+/// One answer every run (PF2408): a march that stalls, `pt-13a20d764d5c5b14`'s, lands to the
+/// bit the same run after run in one process, and the same on one worker as on several running
+/// it at once. (First asked of `pt-2ed1184276428415`, whose stall text moved between two bless
+/// runs by a code change, PF2346's settled creeping leg, not a varying march; since row PF7410
+/// that one is refused too large, at the pin's own fit.)
 #[test]
 fn a_stalled_march_lands_the_same_every_run_and_on_any_worker_count() {
-    let cs = calls_in(&pt_corpus(), |n| n == "pt-2ed1184276428415");
+    let cs = calls_in(&pt_corpus(), |n| n == "pt-13a20d764d5c5b14");
     if cs.is_empty() {
         return;
     }
     for c in &cs {
         let first = guarded(|| scx_run(c));
         assert!(
-            matches!(first, Land::Unsupported(_)),
+            matches!(first, Land::Unsupported(_)) && first.why().contains("trace_stalled"),
             "{}#{} lands {} {}",
             c.case,
             c.index,
@@ -4680,7 +4681,19 @@ fn blend_on(
 /// Two pin-test chamfer pairs asked to mitre beside a far wall land as on their bodies on the NURBS twins (the mitre's clear gate read the far wall's surface kind and built the pair flush).
 #[test]
 fn saddle_mitres_beside_a_far_wall_hold_on_the_nurbs_twin() {
-    let keys = ["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"];
+    hold_on_the_nurbs_twin(&["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"]);
+}
+
+/// Row PF8248: a round and a chamfer of 1 along the curve two crossed cylinders meet in, which the other
+/// cylinder's seam cuts in two, run on past the seam on the nets as on the cylinders. The foot of the
+/// point on the seam is found at the net's other end from the edge's, which refused them.
+#[test]
+fn blends_over_the_other_cylinders_seam_hold_on_the_nurbs_twin() {
+    hold_on_the_nurbs_twin(&["pt-088ce3ee5229fc10", "pt-1eb2438bd17c225e"]);
+}
+
+/// Asserts that the pin-test blends `keys` land on the NURBS twins as on their bodies.
+fn hold_on_the_nurbs_twin(keys: &[&str]) {
     let watch = crate::form_twin::Watch::new(crate::form_twin::CALL_LIMIT);
     let cs: Vec<Call> = pt_calls()
         .into_iter()
@@ -4760,6 +4773,21 @@ fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
 /// calls (`blend_setback_open`, a sheet) are left out.
 #[test]
 fn form_twin_fillets() {
+    let cs = crate::form_twin::in_shard(twin_calls());
+    let rows = twin_rows(&cs.items);
+    let report = crate::form_twin::gate("fillets", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    eprintln!("{report}");
+}
+
+/// The blend twins `form_twin_kept.txt` lists, in every run (row PF8248).
+#[test]
+fn kept_form_twins_of_fillets() {
+    let cs = crate::form_twin::kept_share("fillets", twin_calls());
+    crate::form_twin::kept("fillets", &twin_rows(&cs.items));
+}
+
+/// Every call of the form-twin pass, by key.
+fn twin_calls() -> Vec<(String, Call)> {
     let mut cs: Vec<(String, Call)> = Vec::new();
     for (tag, set) in [("", calls()), ("pt/", pt_calls()), ("bt/", bt_calls())] {
         cs.extend(
@@ -4767,8 +4795,12 @@ fn form_twin_fillets() {
                 .map(|c| (format!("{tag}{}#{}", c.case, c.index), c)),
         );
     }
-    let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
+    cs
+}
+
+/// The twin run of each of `calls`.
+fn twin_rows(calls: &[(String, Call)]) -> crate::form_twin::Rows {
+    crate::form_twin::pass(calls, |key, c, watch| {
         let plain = format!("{}#{}", c.case, c.index);
         if HANGS.iter().any(|(k, _)| *k == plain) || c.op == "blend_setback_open" {
             return Err("left out of the pass".to_owned());
@@ -4776,9 +4808,7 @@ fn form_twin_fillets() {
         let o = open(&c.record)?;
         let run = |b: &[Brep], stop: &Stop| blend_on(c, &b[0], &o.index, stop);
         crate::form_twin::judge(key, std::slice::from_ref(&o.body), run, watch)
-    });
-    let report = crate::form_twin::gate("fillets", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
-    eprintln!("{report}");
+    })
 }
 
 /// Row PF5616: #33671's case 25836 under Sample. The round of edge 22 ends at a tangent end
