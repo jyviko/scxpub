@@ -16,7 +16,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, SetBack, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, SetBack, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
@@ -29,7 +29,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::SurfaceKind;
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -353,5 +353,79 @@ fn a_rounded_body_s_edges_record_their_gaps() {
                 }
             }
         }
+    }
+}
+
+/// A 70 x 70 x 20 block with a 50 x 50 pocket 10 deep, the pocket's four floor edges rounded at a
+/// radius that grows from 4 at the corners to 6 half way along.
+fn pocket(proofs: Proofs) -> Brep {
+    let b = block(p(-35.0, -35.0, 0.0), [70.0, 70.0, 20.0]);
+    let b = op(
+        &b,
+        &block(p(-25.0, -25.0, 10.0), [50.0, 50.0, 20.0]),
+        BooleanOp::Subtract,
+    );
+    let asks: Vec<BlendAsk> = [
+        p(0.0, -25.0, 10.0),
+        p(25.0, 0.0, 10.0),
+        p(0.0, 25.0, 10.0),
+        p(-25.0, 0.0, 10.0),
+    ]
+    .map(|q| {
+        let e = edge_at(&b, q);
+        let from = b.edge(e).unwrap().start().id();
+        // Bernstein values: 6 at the middle
+        let r = [4.0, 8.0, 4.0].map(mm);
+        let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &r, from).unwrap();
+        BlendAsk {
+            edges: vec![e],
+            size: Size::Law(law.into()),
+            section: Section::Circle,
+        }
+    })
+    .into();
+    under(proofs, |c| {
+        blend_with(&b, &asks, &BlendOptions::default(), c)
+    })
+    .unwrap()
+    .done
+    .body
+}
+
+/// An edge's record stays on it when its body is turned or scaled, at any size (row PF8011): the
+/// volume closes the faces onto an edge only where a record says there is a gap. A turn makes a
+/// certificate on a varying round's face a plain length, and one inside the zone was then
+/// dropped: the volume of such a body moved by up to 3.9e-3 mm^3 for a point 1000 mm away, against
+/// 8e-7 stated.
+#[test]
+fn a_turned_or_scaled_body_keeps_its_edges_records() {
+    let turn = Affine::rotation(p(3.0, -2.0, 1.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let scale = |k: f64| Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let mut unproved = 0;
+        for (what, b) in [("pocket", pocket(proofs)), ("tee round", tee_round(proofs))] {
+            for (k, a) in [(1.0, turn), (0.5, scale(0.5)), (0.5, scale(0.5) * turn)] {
+                let m = moved(&b, &a);
+                for e in b.edges() {
+                    let Some(had) = e.accuracy() else { continue };
+                    let has = m.edge(e.id()).unwrap().accuracy();
+                    let least = had.acc.length().mm() * k * (1.0 - 1e-12);
+                    assert!(
+                        has.is_some_and(|r| r.acc.length().mm() >= least),
+                        "{what}, {proofs:?}, x{k}: {:?} had {had:?}, has {has:?}",
+                        e.id()
+                    );
+                    unproved += usize::from(
+                        matches!(had.basis, Basis::Certified(_))
+                            && has.is_some_and(|r| matches!(r.basis, Basis::Unproven(_))),
+                    );
+                }
+                held(&m, &format!("{what}, {proofs:?}, x{k}"));
+            }
+        }
+        assert!(
+            proofs != Proofs::Prove || unproved > 0,
+            "no certificate the turn does not follow: the case is lost"
+        );
     }
 }
