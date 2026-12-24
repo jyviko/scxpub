@@ -906,13 +906,32 @@ fn a_section_with_spans_too_short_for_the_unit_range_is_not_bent() {
         let knots = vec![from, from, from, near, near, mid, 4.0, 4.0, 4.0];
         NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points.to_vec(), None).unwrap()
     };
+    // Points along every span, from the span's own control points: its parameters are only a few
+    // numbers.
     let places = |c: &NurbsCurve<3>| -> Vec<Point3> {
-        let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
-        breaks
-            .windows(2)
-            .flat_map(|w| (0..=1024).map(|i| w[0] + (w[1] - w[0]) * (f64::from(i) / 1024.0)))
-            .map(|u| Point3::from_array(c.point(u, Approach::Above).unwrap()))
-            .collect()
+        let p = c.degree();
+        let mut c = c.clone();
+        let breaks: Vec<(f64, usize)> = c.knot_vector().breakpoints().collect();
+        for &(k, times) in &breaks[1..breaks.len() - 1] {
+            if times < p {
+                c = c.insert_knot(k, p - times).unwrap();
+            }
+        }
+        let mut out = Vec::new();
+        for span in c.points().windows(p + 1).step_by(p) {
+            for i in 0..=1024 {
+                let t = f64::from(i) / 1024.0;
+                let mut q = span.to_vec();
+                while q.len() > 1 {
+                    q = q
+                        .windows(2)
+                        .map(|w| [0, 1, 2].map(|k| (1.0 - t) * w[0][k] + t * w[1][k]))
+                        .collect();
+                }
+                out.push(Point3::from_array(q[0]));
+            }
+        }
+        out
     };
     let rail = bezier(vec![[-3.0, 1.0, 0.0], [-3.0, 1.0, 1.0]]);
     // The curve in closed form: a line from (-3, 1) to (-1, 1), then two quadratics about
@@ -943,7 +962,7 @@ fn a_section_with_spans_too_short_for_the_unit_range_is_not_bent() {
             Ok(made) => made,
             Err(e) => {
                 println!("TS1 {from} {steps}: {e:?}");
-                if !format!("{e:?}").contains("Refused") {
+                if !matches!(e, LoftError::Refused(LoftRefusal::SpansTooShort)) {
                     bad.push(format!("{from} {steps}: {e:?}"));
                 }
                 continue;
