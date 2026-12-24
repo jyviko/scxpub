@@ -147420,7 +147420,7 @@ upright round at a constant height, so its round never had the radius asked (1.2
 - **The ball folds.** The ball's centre needs `2 r <= 25 - 16 sqrt 2 + k (sqrt 2 - 1)`; its round folds before that, where `r`
   times the centre curve's curvature on the corner's diagonal is 1. The largest that rolls without folding: 0.616 at `k` 0.25, 0.861 at 0.5, 1.139
   at 1, 1.325 at 1.5. Above it the blend is refused `BallFolds`: scx does not build it there.
-- **A gap, open** (row PF7108). Past the folding, up to the size at which no ball stands at the corner,
+- **A gap** (row PF7108; closed at eight of the nine settings, "PF7108 as built"). Past the folding, up to the size at which no ball stands at the corner,
   `r <= (25 - sqrt 2 half) / (3 - sqrt 2)` with every edge at one size, a sound body exists: each corner round crosses itself inside its own
   section, on the corner's diagonal plane, and is cut there in a crease that dies out before both rails. The pin does not build it: at nine settings its
   corner rounds are folded, no crease in them, and its check passes the body (docs/12 `pin-torus-box-corner-folded-round`). Its volume is the folded
@@ -153279,3 +153279,47 @@ seeded both in and out. The flat's plane meets the ring's band in two branches, 
   `flat_left_cylinder_round_2_27`.
 
 sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: none. The pin refuses the body.
+
+## PF7108 as built (2026-12-23): a round whose ball folds over itself is cut along its crease
+
+- **What.** Past the size where the ball folds at a corner, the round's net crosses itself on one line inside its section, and the line
+  ends before both rails. `scx_blend::ball_crease` finds the line and cuts the face along it, in two faces that share the crease. The pin keeps
+  the folded round (docs/12 `pin-torus-box-corner-folded-round`), so there was no pin route to port.
+- **The crease.** With `g(s) = (|x - c(s)|^2 - r^2) / 2`, a point of it is a double contact: `g = g' = 0` at two stations `m -+ sqrt(q)`. Its ends are the
+  swallowtail points, `g = g' = g'' = g''' = 0`, the two zeros of `g'''` round the oval where the envelope folds. It is marched between them in
+  `(x, m, q)`, which is regular at the ends, where the stations meet.
+- **The tips.** The section's speed is 0 at an end, so there the net's fit error decides which way a face ends up facing. A crease run to the end itself
+  left a reversed speck in each half, under any positional tolerance, that the Full check does not see. The crease now leaves its line where
+  the two images stand `y = cbrt(27/8 tol/16 / b)` apart, `b = g''''/(12 |c'|)`, and each image runs on along its tangent to where the two meet. The section
+  speed there is at least `2/3 b y^2`, and the way in space from the true line at most `8/27 b y^3`, a sixteenth of the tolerance.
+- **Proved from the net's own bounds, not sampled**, each box charged to the operation's budget:
+  - `risen`: each image of the crease rises in `v` all along, inside the rails, so a kept part has one side at each `v`.
+  - `one_facing`: over each box `(S_u x S_v) . (S - c(u))` keeps one sign, as the interval triple product of the net's two partials, its point and the centre `c`,
+    each enclosed over the box in one frame. `c` is the centre's fitted series, its stored numbers taken exactly, at the reach on the chords of every station piece the box
+    meets (`Centres::held`). An evaluated centre will not do: a rounding from a plane it can read on the other side
+    (`a_centre_is_held_where_its_series_puts_it_and_not_where_it_evaluates`). The two kept parts must give the same sign. That the series is the rolled ball's centre is
+    the fit's, not proved here.
+  - `one_sheet`, beside each tip: with `W = S . w`, `w` the way the net carries the crease at the tip, `W_v > 0` and the determinant of `(T, W)` keeps one sign; `W`
+    rises along the crease as the net carries it, `(S_u . w) u' + (S_v . w) v'` on each image, not on the edge's own curve; and of the part's two end rows one is clear of the levels asked about, and the
+    other is or has `W` running one way wherever it is not. The rows are needed: a level could else leave through one and come back, and two points be
+    one (`a_level_that_leaves_through_a_row_and_comes_back_is_seen`). With them a level has at most three ends, one each on the far column, the
+    crease's side and one row; a piece has two, so it is one piece, and `T` is monotone along it. Shown for the levels from the tip's to the one an eighth along the crease; the rest of
+    each kept part is shown to face one way, not to be one to one.
+  - No box is read narrower than a millionth of a knot span: at 16.25 / 1 the crease lies 2e-14 from a knot, and the bounds over that sliver were all rounding. A
+    wider box only makes the proof stricter.
+- **A round in two pieces.** The net of a corner round may be written in two faces, one end piece and the rest. The one that folds is cut;
+  another must fold at no station and be shown to face one way whole. Two that fold are refused.
+- **Sampled** (the decision site `BallsCover`; Prove and Defer refuse `BallFolds` as before): no ball of the run or of another run covers a kept point, and each
+  removed point lies inside a ball. The other balls are read from the traced runs over their own rails, not from the made faces: a face
+  several runs share carries one run's spine past its end.
+- **Built**, each at the truth of docs/12 within 5e-5, Full clean: half / size 15.75 / 1.5, 16 / 1.25, 16.25 / 1, 16.5 / 0.75, 16.75 / 0.5, 17 / 0.25, 17.25 / 0.25,
+  17 / 0.5; and 16 / 1 with uprights of 0.5 at 7538.416420, against 7538.41642 by a search over the balls.
+- **Refused still**, `BallFolds`. 16.25 / 1.25, where the edge's normal planes meet before the centre and the march's own guard (`Tracer::folds`)
+  would stop. Large sizes whose crease does not come within tolerance of the net: at half 16.5, 0.75, 0.85 and 0.9 build, 0.95, 1 and 1.04 do not, though a
+  ball stands there up to 1.049. A size just over the folding, whose crease is shorter than its two opened ends: at half 16 the ball folds past 1.2312;
+  1.2312 and 1.2313 are refused, 1.2315 builds at 7512.573351, and the volume goes on evenly from there (1.2322: 7512.450903; 1.235: 7511.959369).
+- **The size named** is still one that was built; sampling, it may be a creased one.
+- Tests: scx-blend `torus_box_corner`: the eight sizes, the unlike uprights, Prove's refusal; at half 16 either side of the folding (1.23 whole, 1.2313 refused with
+  a size that builds, 1.2315 cut) and at half 16.5 toward the largest ball that stands (0.9 cut, 0.95 refused with a size that builds), volumes by a
+  search over the balls. `ball_crease`: a reversed speck under the tolerance is seen; a part that keeps the fold is refused; a level that comes back is seen;
+  the centre is held where its series puts it, and over every station piece a box meets.
