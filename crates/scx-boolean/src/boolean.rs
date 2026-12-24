@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{Brep, CrossProof, Document, EdgeId, Entity, FaceId, Operand};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
+use scx_ssi::analytic::ThinLens;
 
 use crate::build::build;
 use crate::cells::{Labels, Rule};
@@ -20,6 +21,7 @@ use crate::given::{Given, Incidences};
 use crate::imprint::{Dangling, Imprint, imprint};
 use crate::pairs::face_pairs;
 use crate::points::{Point, coincident_corners, merge};
+use crate::rim_touch;
 use crate::witness::refute_empty;
 
 /// Which Boolean.
@@ -617,6 +619,12 @@ pub(crate) fn meet_sampling(
     given.judge_edges(ops, &found, proofs, budget, stop)?;
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
+    let lens = if pinch.is_some_and(crate::mouth::Pinch::unites) {
+        ThinLens::Cross
+    } else {
+        ThinLens::Touch
+    };
+    rim_touch::fold(ops, &mut found, lens, budget, stop)?;
     let (mut ff, mut imprinted, mut classes) =
         stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
     // PF3057: an exact line touch whose wall the mouth would open is kept at its tangent

@@ -92,6 +92,7 @@ mod quadric;
 mod reading;
 mod rejoin;
 mod removed;
+mod rim_touch;
 mod sampled;
 mod seam_strip;
 mod section;
