@@ -1970,7 +1970,9 @@ impl<R: Rules> Cell<'_, R> {
         // (row PF7189: a rail that touches the other surface at a knot, a rounding under it,
         // was one such point in each square by the knot and no run, where its twins at the
         // other knots were spans). A rail that crosses the surface at a knot is past the
-        // rounding within the window, and is read as crossed there.
+        // rounding within the window, and is read as crossed there. Only for a rail on the
+        // surface at both its knots ([`Self::knotted`]): one that comes onto it at one end alone
+        // is the graph a hair beside the edge, and a span here would end apart from it.
         let at_end = |g: &Bounded, k: usize| {
             let c = g.f.coefficients();
             let (Some(&a), Some(&b), Some(l)) = (c.first(), c.last(), length(k)) else {
@@ -1995,7 +1997,7 @@ impl<R: Rules> Cell<'_, R> {
                 Some(wk) => edge(wk, k).is_some_and(|wk| self.rules.rim_within(&g, Some(&wk))),
                 None => self.rules.rim_within(&g, None),
             };
-            (within && (!monotone(&g, k) || at_end(&g, k))).then_some(g)
+            (within && (!monotone(&g, k) || self.knotted(k) && at_end(&g, k))).then_some(g)
         };
         // An edge zero at both its ends, to the rounding, and past the margin between them (row
         // PF7189: a rail on the other surface at its knots, off it between). The rail is by the
@@ -2093,7 +2095,8 @@ impl<R: Rules> Cell<'_, R> {
     /// leaving the edge at a signed rate all along it: the quotient off the edge
     /// ([`quotient`]) restricted to the edge is strictly signed past its rounding, and that
     /// rounding alone bounds a strip within [`rim_span`](Self::rim_span)'s bar
-    /// ([`strip_floor`](Self::strip_floor)). Beside the edge the zeros are then the graph
+    /// ([`strip_floor`](Self::strip_floor)), where the cell's edge is on the other surface at
+    /// both its knots ([`knotted`](Self::knotted)). Beside the edge the zeros are then the graph
     /// `d = -g0 / h` over it, and each part of the edge, once short enough, is one of three:
     /// `|g0 / h|` within the bar, a span; `g0` signed, the graph off the edge or no zero; or
     /// `g0` strictly monotone through its zero, where the graph crosses the edge. The rounding's
@@ -2106,14 +2109,37 @@ impl<R: Rules> Cell<'_, R> {
     /// whole piece holds that second zero. Row PF7189: a bevel's rail lies on a torus at its
     /// knots, to second order, and up to 6.4e-6 off it between them; the strip of the whole
     /// edge is 8e-6 against a bar of 1.25e-6, and the parts by the knots are spans, the rest
-    /// the graph.
+    /// the graph. An edge that is not on the other surface at both knots settles only where its
+    /// whole strip is within the bar: a rail that merely passes the surface at a small angle, or
+    /// that starts on it and leaves the extent, is not the pair's shared edge.
     // perf: PF7189, such an edge is split where it was refused at once; a piece that is
     // refused in the end costs those squares more.
     fn rim_settles(&self, q: &Square, k: usize) -> bool {
-        self.edge_strip(q, k).is_some()
-            && self
-                .strip_floor(q, k)
-                .is_some_and(|strip| strip <= 0.125 * self.tol)
+        let Some(strip) = self.edge_strip(q, k) else {
+            return false;
+        };
+        let strip = if self.knotted(k) {
+            self.strip_floor(q, k)
+        } else {
+            Some(strip)
+        };
+        strip.is_some_and(|strip| strip <= 0.125 * self.tol)
+    }
+
+    /// Whether the cell's edge `k` is on the other surface, to a few roundings, at both its
+    /// ends: the rail of a fitted net, which its fit holds on the surface at its knots and
+    /// which may stray between them (row PF7189). The zeros by it are then the rail itself by
+    /// each knot and a graph beside it between, and the parts of the edge tell them apart.
+    fn knotted(&self, k: usize) -> bool {
+        let (du, dv) = self.g.f.degrees();
+        let c = match k {
+            0 => row(&self.g.f, 0),
+            1 => row(&self.g.f, du),
+            2 => column(&self.g.f, 0),
+            _ => column(&self.g.f, dv),
+        };
+        let zero = |x: Option<&f64>| x.is_some_and(|x| x.abs() <= 4.0 * self.g.err);
+        zero(c.first()) && zero(c.last())
     }
 
     /// Whether the zeros of `q` along its rim edge `k` (of `length` in space at most) leave

@@ -26,7 +26,8 @@ use scx_surface::{Plane, Surface};
 
 use super::super::Survey;
 use super::super::field;
-use super::super::traced::Branch;
+use super::super::traced::{Branch, Traced};
+use crate::error::SsiError;
 
 const DIP: f64 = 6e-6;
 const SLOPE: f64 = 0.3;
@@ -90,9 +91,9 @@ fn straight(heights: &[[f64; 5]]) -> (Surface, Extent2d) {
     (Surface::Nurbs(Arc::new(net.unwrap())), uv)
 }
 
-/// The field path's branches between the plane and `net` over `uv`, in either order of the
-/// two. The path answers by itself, no march after it.
-fn branches(net: &Surface, uv: &Extent2d, plane_first: bool) -> Vec<Branch> {
+/// The field path's answer between the plane and `net` over `uv`, in either order of the two,
+/// no march after it.
+fn trace(net: &Surface, uv: &Extent2d, plane_first: bool) -> Result<Traced, SsiError> {
     let plane = Surface::Plane(Plane::new(Frame::WORLD));
     let wide = Extent2d::from_bounds(-30.0, -30.0, 30.0, 30.0).unwrap();
     let (a, ae, b, be) = if plane_first {
@@ -105,7 +106,7 @@ fn branches(net: &Surface, uv: &Extent2d, plane_first: bool) -> Vec<Branch> {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let survey = Survey::new(a, ae, b, be, [exact; 2], res, &mut budget, &stop).unwrap();
     let found = survey.candidates();
-    let t = field::trace(
+    field::trace(
         found,
         [a, b],
         [ae, be],
@@ -115,8 +116,13 @@ fn branches(net: &Surface, uv: &Extent2d, plane_first: bool) -> Vec<Branch> {
         &mut budget,
         &stop,
     )
-    .unwrap_or_else(|e| panic!("plane first {plane_first}: {e:?}"))
-    .unwrap();
+    .map(Option::unwrap)
+}
+
+/// The branches of [`trace`], which answers by itself and gives nothing else.
+fn branches(net: &Surface, uv: &Extent2d, plane_first: bool) -> Vec<Branch> {
+    let t =
+        trace(net, uv, plane_first).unwrap_or_else(|e| panic!("plane first {plane_first}: {e:?}"));
     assert!(t.touches.is_empty() && t.coincident.is_empty(), "{t:?}");
     t.branches
 }
@@ -267,44 +273,35 @@ fn a_rail_that_leaves_the_plane_just_past_a_knot_leaves_one_curve() {
     }
 }
 
-/// The rail lies over the plane by up to `6e-7`, dips under it for `e` before its knot at 1,
-/// by a rounding's worth, and is on it at the knot; after the knot it follows the plane, or
-/// leaves it the same way, or ends. The crossing at `e` is taken at the knot or a hair before
-/// it, an arc of next to no length inside the run by the knot: one curve, and no touch in its
-/// middle (the reported groove's bevel, where the Boolean refused two).
+/// The rail lies over the plane by up to `6e-6`, dips under it for `e` before its knot at 1,
+/// by a rounding's worth, and is on it at the knot, as at its far one; after the knot it
+/// follows the plane, or leaves it the same way, or ends. The crossing at `e` is taken at the
+/// knot or a hair before it, an arc of next to no length inside the run by the knot: one
+/// curve, and no touch in its middle (the reported groove's bevel, where the Boolean refused
+/// two).
 #[test]
 fn a_rail_that_meets_the_plane_just_before_a_knot_leaves_one_curve_and_no_touch() {
-    let s = 1.7e-5;
+    let s = 16.0 * DIP;
     for e in [1e-5, 5e-6, 1e-7, 1e-9, 0.0] {
-        // h = s t (e - t) (1.2 - t), t back from the knot
-        let (c1, c2, c3) = (1.2 * s * e, -s * (1.2 + e), s);
-        let away = [
-            0.0,
-            c1 / 4.0,
-            c1 / 2.0 + c2 / 6.0,
-            0.75 * c1 + 0.5 * c2 + 0.25 * c3,
-            c1 + c2 + c3,
-        ];
+        let away = dips(s, e);
         let mut before = away;
         before.reverse();
-        let flat = [0.0, 3e-10, -3e-10, 3e-10, 0.0];
         for (spans, to) in [
-            (vec![before, flat], 2.0),
+            (vec![before, ALONG], 2.0),
             (vec![before, away], 1.0),
             (vec![before], 1.0),
         ] {
             for first in [false, true] {
                 // `branches` holds that there is no touch
-                let rows = feet(&spans, first);
-                assert_eq!(rows.len(), 1, "{e:e} {first}: {rows:?}");
-                let (start, end) = (rows[0][0][0], rows[0][512][0]);
+                let row = by_the_knot(feet(&spans, first));
+                let (start, end) = (row[0][0], row[512][0]);
                 assert!(start < 1.0 && end >= to, "{e:e} {first} {start} {end}");
-                for &[x, y] in &rows[0] {
+                for &[x, y] in &row {
                     let t = (x - 1.0).abs();
                     let off = if x > 1.0 && to > 1.0 {
                         0.0
                     } else {
-                        1.2 * s * t * t
+                        s * fmath::powi(t * (1.0 - t), 2)
                     };
                     assert!(y.abs() < SPAN && off / SLOPE < 2.0 * SPAN, "{x} {y}");
                 }
@@ -333,15 +330,43 @@ fn a_rail_that_leaves_the_plane_before_it_crosses_it_leaves_two_curves() {
     }
 }
 
+/// `h = c0 + c1 t + ... + c4 t^4` over one span, in Bernstein coefficients.
+fn quartic(c: [f64; 5]) -> [f64; 5] {
+    [
+        c[0],
+        c[0] + c[1] / 4.0,
+        c[0] + c[1] / 2.0 + c[2] / 6.0,
+        c[0] + 0.75 * c[1] + 0.5 * c[2] + 0.25 * c[3],
+        c[0] + c[1] + c[2] + c[3] + c[4],
+    ]
+}
+
 /// `h = c0 + c1 t + c2 t^2 + c3 t^3` over one span, in Bernstein coefficients.
 fn cubic([c0, c1, c2, c3]: [f64; 4]) -> [f64; 5] {
-    [
-        c0,
-        c0 + c1 / 4.0,
-        c0 + c1 / 2.0 + c2 / 6.0,
-        c0 + 0.75 * c1 + 0.5 * c2 + 0.25 * c3,
-        c0 + c1 + c2 + c3,
-    ]
+    quartic([c0, c1, c2, c3, 0.0])
+}
+
+/// `h = s t (e - t) (1 - t)^2` over one span, `t` from the knot at 1: under the plane for `e`
+/// past the knot, over it by up to `s / 16` further on, and on it at the span's far knot.
+fn dips(s: f64, e: f64) -> [f64; 5] {
+    quartic([0.0, e, -1.0 - 2.0 * e, 2.0 + e, -1.0].map(|c| s * c))
+}
+
+/// The one of `rows` by the knot at 1. The others lie by a far knot of a rail of [`dips`],
+/// which is on the plane there too.
+fn by_the_knot(rows: Vec<Vec<[f64; 2]>>) -> Vec<[f64; 2]> {
+    let (mut near, far): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|r| r[0][0] < 1.5 && r[512][0] > 0.5);
+    assert_eq!(near.len(), 1, "{near:?}");
+    for &[x, y] in far.iter().flatten() {
+        let t = (x - 1.0).abs();
+        assert!(
+            y.abs() < SPAN && 16.0 * DIP * fmath::powi(1.0 - t, 2) / SLOPE < 2.0 * SPAN,
+            "{x} {y}"
+        );
+    }
+    near.remove(0)
 }
 
 /// A rail along the plane, to `3e-10`, up to its knot at 1.
@@ -396,25 +421,23 @@ fn a_crossing_at_a_knot_inside_a_run_is_a_point_of_it() {
 }
 
 /// The rail comes down onto the plane at its knot, from over it, to second order, dips under
-/// it by a rounding's worth or some `1e-12` for `e`, and rises again: within a span's bar of
-/// the plane it is one curve from the knot on, and the contact the span before the knot sees
-/// there is that curve's end. It was refused, and one touch before the runs were.
+/// it by some `1e-11` at most for `e`, and rises again: within a span's bar of the plane it is
+/// one curve from the knot on, and the contact the span before the knot sees there is that
+/// curve's end. It was refused, and one touch before the runs were.
 #[test]
 fn a_contact_at_the_end_of_a_run_is_the_runs() {
-    let s = 1.7e-5;
+    let s = 16.0 * DIP;
     let mut before = cubic([0.0, 0.0, -1.2 * s, 0.0]);
     before.reverse();
     for e in [1e-5, 1e-4, 3e-4, 1e-3] {
-        let after = cubic([0.0, 1.2 * s * e, -s * (1.2 + e), s]);
         for first in [false, true] {
-            let rows = feet(&[before, after], first);
-            assert_eq!(rows.len(), 1, "{e:e} {first}: {rows:?}");
-            let (start, end) = (rows[0][0][0], rows[0][512][0]);
+            let row = by_the_knot(feet(&[before, dips(s, e)], first));
+            let (start, end) = (row[0][0], row[512][0]);
             assert!((start - 1.0).abs() < TOL && end > 1.0 + e, "{start} {end}");
-            for &[x, y] in &rows[0] {
+            for &[x, y] in &row {
                 let t = x - 1.0;
                 assert!(
-                    y.abs() < SPAN && 1.2 * s * t * t / SLOPE < 2.0 * SPAN,
+                    y.abs() < SPAN && s * fmath::powi(t * (1.0 - t), 2) / SLOPE < 2.0 * SPAN,
                     "{x} {y}"
                 );
             }
@@ -422,16 +445,17 @@ fn a_contact_at_the_end_of_a_run_is_the_runs() {
     }
 }
 
-/// A rail under the plane that touches it inside a span, to second order, at a point the grid
-/// has (a half) and at one it has not (three tenths): the section is the graph on both sides
-/// of the touch, whole, however it is cut there.
+/// A rail on the plane at its knots and under it between them but for a point inside, where it
+/// touches the plane to second order: a point the grid has (a half) and one it has not (three
+/// tenths). The section is the graph on both sides of the touch, whole, however it is cut
+/// there.
 #[test]
 fn a_rail_that_touches_the_plane_between_its_knots_loses_none_of_the_graph() {
     for at in [0.5_f64, 0.3] {
-        // h = s (t - at)^2, 6e-6 at most
-        let s = 4.0 * DIP / (4.0 * at.max(1.0 - at) * at.max(1.0 - at));
-        let b = [at * at, -at * (1.0 - at), (1.0 - at) * (1.0 - at)].map(|x| s * x);
-        whole(b, &|t| s * (t - at) * (t - at));
+        // h = s t (1 - t) (t - at)^2, some 5e-6 at most
+        let s = 16.0 * DIP / fmath::powi(at.max(1.0 - at), 2);
+        let c = [0.0, at * at, -at * (2.0 + at), 1.0 + 2.0 * at, -1.0].map(|c| s * c);
+        whole(quartic(c), &|t| s * t * (1.0 - t) * (t - at) * (t - at));
     }
 }
 
@@ -442,22 +466,53 @@ fn a_rail_that_touches_the_plane_between_its_knots_loses_none_of_the_graph() {
 fn a_rail_on_the_plane_at_one_knot_keeps_the_graph_to_its_crossing() {
     let (s, at) = (6e-5, 0.6);
     // h = s t (at - t)
-    let b = [0.0, 0.5 * at, at - 1.0].map(|x| s * x);
+    let b = quartic([0.0, s * at, -s, 0.0, 0.0]);
     whole(b, &|t| s * t * (at - t));
     whole(b.map(|x| -x), &|t| -s * t * (at - t));
 }
 
-/// Checks the section of a one-span bevel whose rail dips by the quadratic of Bernstein
-/// coefficients `b`, which is `h`: every point on the graph `y = h / 0.3`, and the graph
+/// A rail under the plane by `1e-10 (2 - x)`, on it at its end alone. The section is one graph
+/// a hair inside the rail, from the first span's far side through the knot to the end (a
+/// shelled loft's end wall on the block joined to it, whose second span was read as a run
+/// along the rail: its end and the first span's arc lay apart at the knot, and the pair was
+/// refused).
+#[test]
+fn a_rail_that_comes_onto_the_plane_only_at_its_end_leaves_one_graph() {
+    let a = 1e-10;
+    let spans = [2.0, 1.0].map(|c| cubic([c * a, -a, 0.0, 0.0]));
+    for first in [false, true] {
+        let rows = feet(&spans, first);
+        assert_eq!(rows.len(), 1, "{first}: {rows:?}");
+        let (start, end) = (rows[0][0][0], rows[0][512][0]);
+        assert!(
+            start.abs() < 1e-9 && (end - 2.0).abs() < 1e-9,
+            "{start} {end}"
+        );
+        for &[x, y] in &rows[0] {
+            assert!((y - a * (2.0 - x) / SLOPE).abs() < 1e-11, "{x} {y}");
+        }
+    }
+}
+
+/// A rail on the plane at one knot alone, over it by up to eight of a span's bars after, is
+/// not the pair's shared edge: the field path leaves it to the routes after it, as it did
+/// before rails were split into spans. Split, it gave a run by the knot that nothing went on
+/// from (a post beside a bent round, `scx-offset`'s
+/// `planes_beside_a_round_about_a_post_move_with_their_corner`: the run's end was refused where
+/// the pair's own floors answer).
+#[test]
+fn a_rail_on_the_plane_at_one_knot_alone_is_not_split_into_runs() {
+    let s = 16.0 * DIP;
+    let (net, uv) = straight(&[quartic([0.0, -0.1 * s, 0.08 * s, 0.0, 0.0])]);
+    for first in [false, true] {
+        assert!(trace(&net, &uv, first).is_err(), "{first}");
+    }
+}
+
+/// Checks the section of a one-span bevel whose rail dips by the span of Bernstein
+/// coefficients `row`, which is `h`: every point on the graph `y = h / 0.3`, and the graph
 /// covered wherever it lies off the rail by more than a span's bar.
-fn whole(b: [f64; 3], h: &dyn Fn(f64) -> f64) {
-    let row = [
-        b[0],
-        0.5 * (b[0] + b[1]),
-        (b[0] + 4.0 * b[1] + b[2]) / 6.0,
-        0.5 * (b[1] + b[2]),
-        b[2],
-    ];
+fn whole(row: [f64; 5], h: &dyn Fn(f64) -> f64) {
     for first in [false, true] {
         let rows = feet(&[row], first);
         for &[x, y] in rows.iter().flatten() {
