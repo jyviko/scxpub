@@ -81,7 +81,7 @@ pub use placed::{
     Beside, carry_back, collapsed_wall, facing_on, facing_on_chain, re_origin, re_origin_chain,
     square_chain,
 };
-pub use sized::seen_once;
+pub use sized::shown_clear;
 mod ends;
 pub(crate) mod rail;
 pub mod skin;
@@ -102,7 +102,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Polycurve, Region};
+use scx_planar::{Polycurve, Region, Segment};
 
 use crate::Made;
 use crate::error::{MakeError, Refusal, Unsupported};
@@ -604,6 +604,12 @@ pub fn profile_extent_along(profile: &Region, d: Vec2) -> (f64, f64) {
 #[must_use]
 pub fn chain_extent_along(chain: &Polycurve, d: Vec2) -> (f64, f64) {
     walls::extent_along(chain.segments(), d)
+}
+
+/// [`profile_extent_along`] for one loop's segments, a hole's too.
+#[must_use]
+pub fn outline_extent_along(outline: &[Segment], d: Vec2) -> (f64, f64) {
+    walls::extent_along(outline, d)
 }
 
 /// The shape laws at a station (module docs), `corner` the path's corner there if any.

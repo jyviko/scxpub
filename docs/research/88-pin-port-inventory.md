@@ -158758,3 +158758,19 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
   zone of its ray and of its height, the path's own slide counted in, which is what the rule's derivation uses.
 - Still read at the stations, so `Owed::LeanFold` stays on these bodies.
 - sampled: `LeanFold`, `PathSkin` as before. retries: none. slow-downs: none; the rule is asked only where the fold test would refuse.
+
+## PF8122 as built (2026-12-24): a leaning profile by rails is held to one rule along every path
+
+- Beside a free-form path a leaning profile sized fast by a rail was built with its walls crossing, where along a line PF7963 refuses it. PF6917's fold test finds such a section; what it finds is now
+  settled by the rules of `sweep/sized.rs` on both routes (`scx_make::shown_clear`), and refused `LawFault::SizedPast` where none shows the walls clear.
+- A third rule there, `apart`, for a path that bends: main built a square, a disc and an open chain round a gently bent span sized 1 to 41, or up and then held or down, clean, and the second rule wants a
+  straight path. Of any two sections either one is nested in the other, seen along the path's start (every tangent line of the one has the other strictly on its inner side, an open chain closed by the line
+  between its ends), or the later lies past the earlier's plane, or the earlier behind the later's; every rounding taken against it. It holds along arcs and helices too.
+- Stacking alone is no proof between neighbours: a square beside the path folds between its last two stations, which stack. So the neighbours of a station whose own rates run its walls back (`folds_at`) have to
+  nest. The route along lines, arcs and helices reads no rates and does not have this condition: neighbours that do not nest have to stack along both their normals there, as PF7963 has it. And a chain whose two ends lie on one ray crosses between stations along a bent path: hence the closing line.
+- Not shown, so refused though it may be sound: a path that does not go on along its first direction from station to station, a section seen edge on or from its other side, an outline with a free-form segment.
+- Each loop is judged alone, by any of the three rules, and only the stations where its own walls run back forbid it to stack: a small hole ahead of the path stacks while the disc round it runs back at the
+  start (review 1264N). A hole that never runs back and passes PF7963's first rule needs no other, so it may have free-form segments. A hole is cut from the solid of the outer loop, so a ring whose hole breaks out through the outer wall as it is sized (leaning 30 degrees, from `1 + 4 s` on) is a solid all the same.
+- The sections are read at the stations: nothing here bounds the skin between them (`PathSkin`, `LeanFold`).
+- The pin asks nothing of the kind and builds the crossing bodies (`bug:rail-sized-leaning-walls-cross`).
+- sampled: no new site. retries: none. slow-downs: every pair of stations is read, only for a leaning profile whose sections pass one another (`// perf:` at the site); not measured.

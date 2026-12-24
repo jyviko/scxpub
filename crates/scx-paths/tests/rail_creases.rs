@@ -495,7 +495,7 @@ fn walls_are_cut_at_the_path_s_joint_by_two_rails_and_stretched() {
 ///
 /// Round the path `w` goes up to 1.128, and past `g = 0.887` a side runs back too, by thousandths of
 /// the path's speed at 0.89. But the walls only flare past the start cap's plane, outside the cap, and
-/// each lies on its own rays from the path (`scx_make::seen_once`): the body is simple and is built,
+/// each lies on its own rays from the path (`scx_make::shown_clear`): the body is simple and is built,
 /// wherever it lies, as along a line. Two rails as one.
 ///
 /// What lies between the stations is owed ([`Owed::LeanFold`]) where the rails' control points do
@@ -577,7 +577,7 @@ fn a_leaning_section_by_rails_is_refused_where_it_folds_beside_the_path_and_owes
 /// it at 11000 builds.
 ///
 /// Round the path a side past that distance runs back too, but outside the end's cap, each wall on its
-/// own rays from the path (`scx_make::seen_once`): built at any width. The bound takes the profile's
+/// own rays from the path (`scx_make::shown_clear`): built at any width. The bound takes the profile's
 /// reach, its corners', all one way: it proves the walls clear up to `11122 / sqrt(2) = 7865`, and past
 /// that what lies between the stations is owed ([`Owed::LeanFold`], `RailGuide::crosses_one_way`).
 #[test]
@@ -603,7 +603,7 @@ fn a_wide_profile_a_hair_off_square_is_refused_where_a_rail_folds_it_beside_the_
         )
     };
     let e = go(&beside(12_000.0)).unwrap_err();
-    let PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Crossing { stop }))) = e
+    let PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::SizedPast { stop }))) = e
     else {
         panic!("{e:?}");
     };

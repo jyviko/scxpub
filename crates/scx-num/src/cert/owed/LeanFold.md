@@ -9,5 +9,5 @@ path's proved greatest curvature (`Walk::upright_clear`), and by rails along one
 the rails' own control points (`scx_make::RailGuide::crosses_one_way`). Those are of exact
 crossings: a rail that ends within the resolution of the path's first or last plane, and not on
 it, is owed. A section by rails that runs back at a
-station is kept where every loop of the profile, sized evenly about a straight path, goes round it at
-most once (`scx_make::seen_once`): its walls then flare clear of each other, read at the stations too.
+station is kept where the sections at the stations are shown to leave the walls clear of each other
+(`scx_make::shown_clear`).

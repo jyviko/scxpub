@@ -165,9 +165,10 @@ pub use sweep::{
     Straightened, Stretches, SweepFaces, carry_back, chain_extent_along, chain_reach,
     collapsed_wall, comes_back_turned, cover_helices, facing_on, facing_on_chain, fractions,
     frame_spin, has_region_walls, has_walls, helix_step, helix_steps, law_lean, leans_under_laws,
-    merged_straight, placement_at, placement_at_corner, placements, profile_extent_along,
-    profile_reach, re_origin, re_origin_chain, seen_once, square_chain, sweep, sweep_joined,
-    sweep_open, sweep_open_joined, sweep_path, sweep_path_reaching, tilted_by_laws,
+    merged_straight, outline_extent_along, placement_at, placement_at_corner, placements,
+    profile_extent_along, profile_reach, re_origin, re_origin_chain, shown_clear, square_chain,
+    sweep, sweep_joined, sweep_open, sweep_open_joined, sweep_path, sweep_path_reaching,
+    tilted_by_laws,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};

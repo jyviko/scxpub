@@ -3217,9 +3217,10 @@ impl<'a> Walk<'a> {
     /// at the fractions `read` ([`Laid::rates`]); `leans` whether the profile is carried
     /// tilted from where it lies. With `folds` (a profile that leans and is not proved clear
     /// of folding) every section's walls are read against its plane ([`Walk::folds_at`]). They may
-    /// run back through it where rails size the profile evenly about a straight path that each
-    /// loop goes round at most once: seen along the path no wall comes over another, however fast
-    /// they flare (`scx_make::seen_once`, the rule `scx_make::sweep` has along a line, PF7963).
+    /// run back through it where rails carry the profile along a smooth open path and each loop's walls
+    /// are shown clear of each other all the same (`scx_make::shown_clear`, asked along lines, arcs and
+    /// helices by `scx_make::sweep` too, PF7963); where they are not, it is sized past itself and
+    /// refused by that name (PF8122).
     fn lay(
         &self,
         plane: &Frame,
@@ -3701,7 +3702,10 @@ impl<'a> Walk<'a> {
             ramps.push(self.ramp(run, ends)?);
         }
         let mut rates = Vec::new();
-        let mut seen_once = None;
+        let railed = matches!(laws, Laws::Railed { .. });
+        // for each loop the stations its walls run back through the plane of, and the first refusal
+        let mut back = vec![Vec::new(); loops.len()];
+        let mut first_fold = None;
         for Read {
             run: r,
             at: k,
@@ -3734,30 +3738,38 @@ impl<'a> Walk<'a> {
                 section: *section,
                 sides: [one(0, before), one(1, after)],
             };
-            if let Some(Leaning { extent, open }) = folds
+            if let Some(Leaning { extent, .. }) = folds
                 && let Err(fold) = Self::folds_at(&rated, side, plane.z().dot(*t0), extent)
             {
-                // asked once: the answer is of every section
-                let clear = if let Some(clear) = seen_once {
-                    clear
-                } else {
-                    let straight = matches!(laws, Laws::Railed { .. })
-                        && self.corners.is_empty()
-                        && !self.closed;
-                    let placed = if straight {
-                        (0..chain.len()).map(&law).collect::<Result<Vec<_>, _>>()?
-                    } else {
-                        Vec::new()
-                    };
-                    straight && scx_make::seen_once((loops, open), plane, (p0, t0), &placed, zone)
-                };
-                seen_once = Some(clear);
-                if !clear {
-                    return Err(fold);
+                // the outer loop's walls may, and a hole's still go on
+                for (outline, back) in loops.iter().zip(&mut back) {
+                    let own = |d: Vec2| scx_make::outline_extent_along(outline, d);
+                    if Self::folds_at(&rated, side, plane.z().dot(*t0), &own).is_err() {
+                        back.push(i);
+                    }
                 }
+                first_fold = first_fold.or(Some((u, fold)));
             }
             if wanted {
                 rates.push(rated);
+            }
+        }
+        if let (Some((u, fold)), Some(Leaning { open, .. })) = (first_fold, folds) {
+            let smooth = railed && self.corners.is_empty() && !self.closed;
+            let placed = if smooth {
+                (0..chain.len()).map(&law).collect::<Result<Vec<_>, _>>()?
+            } else {
+                Vec::new()
+            };
+            let shown = (loops, open);
+            if !(smooth && scx_make::shown_clear(shown, plane, (p0, t0), (&placed, &back), zone)) {
+                let stop = Stop::At(u);
+                let past = Refusal::Law(scx_make::LawFault::SizedPast { stop });
+                return Err(if railed {
+                    MakeError::Refused(past).into()
+                } else {
+                    fold
+                });
             }
         }
         Ok(Laid {

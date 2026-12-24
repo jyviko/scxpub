@@ -139,6 +139,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
 - [`leaning-sweep-walls-cross`](#leaning-sweep-walls-cross): a long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.
+- [`rail-sized-leaning-walls-cross`](#rail-sized-leaning-walls-cross): a leaning profile beside its path, sized fast by a rail, is built though its walls run through each other.
 - [`rail-corner-one-wall`](#rail-corner-one-wall): a sweep sized by a guide rail with a corner has one wall across the corner, which rounds it off.
 - [`leaning-sweep-folds-unread`](#leaning-sweep-folds-unread): a leaning profile whose walls run back through its own sections is built and called clean.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
@@ -1690,6 +1691,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: refused `LawFault::Folds`, naming the bend's radius, the reach and the place (PF6369). Test: `path_sweep::a_leaning_profile_builds_until_its_walls_cross`.
 - Evidence: research 88, "area-lab-star-sweep-3 as built".
 - Seen: current pin.
+
+### `rail-sized-leaning-walls-cross`
+
+**A leaning profile beside its path, sized fast by a rail, is built though its walls run through each other.**
+
+- Input: a profile leaning 30 degrees about x, sized both ways by one rail from (1, 0, 0) to (41, 0, 10), 10 up z along a line or a straight cubic span: the open chain (-1, 1) (1, 1) (1, 2) (-1, 2), and a disc of radius 0.5 at (0, 1.5).
+- Truth: at the height `s` of the path the point `(x, y)` goes to `(m x, m y cos 30, s + y / 2)`, `m = 1 + 4 s`. The chain's first line at `s` = 3/4 and its last at 1/4 both hold (0, 4 cos 30, 1.25): two walls that are no neighbours cross. The disc's points (0, 1) and (0, 2) are one place there, its one wall on itself.
+- solidcore (`sweep_sheet_with`, `sweep_with` and their point path forms, every upstream fix on): builds all four, 3 faces each, no refusal; the disc's volume 3478.854406. Its own check was not run. Sized 1 to 2, where nothing crosses, the disc is the closed form, 15.105548.
+- scx: refused `LawFault::SizedPast` along both paths; sized 1 to 2 all are built. Tests: `scx-make` `sweep_skin::a_leaning_chain_beside_the_path_is_refused_where_its_walls_may_cross`, `scx-paths` `leaning_rails::a_leaning_profile_beside_a_free_form_path_is_refused_where_its_walls_may_cross`.
+- Evidence: research 88, "PF7963 as built" and "PF8122 as built".
+- Seen: pin d917cbe37f.
 
 ### `offset-in-past-profile-no-effect`
 
