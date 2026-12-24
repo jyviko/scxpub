@@ -386,6 +386,7 @@ fn classify_pieces(
     }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
+    let mut unclear: Vec<(FaceId, Class)> = Vec::new();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
         // A section folded into the lying piece it doubled (`PF2794`) is that piece's edge
         // now, which seeds nothing (below); so is a weld's curve (PF2785).
@@ -453,14 +454,31 @@ fn classify_pieces(
             };
             let other = ops.of(side.other());
             for f in mine_fins {
-                let r = match f.sense {
-                    Sense::Forward => sides.left,
-                    Sense::Reversed => sides.right,
+                let [left, right] = sides.clear;
+                let (r, clear) = match f.sense {
+                    Sense::Forward => (sides.left, left),
+                    Sense::Reversed => (sides.right, right),
                 };
-                // a side the faces show nothing of there (PF7411): another seed's, or a point's
-                let Some(r) = r else { continue };
-                put(&mut answer, &owner, &mut set, f.face, class_of(other, r))?;
+                let class = class_of(other, r);
+                if clear {
+                    put(&mut answer, &owner, &mut set, f.face, class)?;
+                } else {
+                    unclear.push((f.face, class));
+                }
             }
+        }
+    }
+    // PF7411: a side the faces end on before they part there seeds only a component that no clear
+    // side does (two walls whose own seams are their touch), and is checked by a point below as
+    // any seed is.
+    let seeded: BTreeSet<FaceId> = unclear
+        .iter()
+        .map(|&(f, _)| set.root(f))
+        .filter(|r| answer.contains_key(r))
+        .collect();
+    for (f, class) in unclear {
+        if !seeded.contains(&set.root(f)) {
+            put(&mut answer, &owner, &mut set, f, class)?;
         }
     }
     // Each seeded component checked by one point (§14.35): a seed that reads the wrong

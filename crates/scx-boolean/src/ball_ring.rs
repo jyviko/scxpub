@@ -211,8 +211,9 @@ pub(crate) fn sides(
         (beyond, within)
     };
     Some(Sides {
-        left: Some(region(left)),
-        right: Some(region(right)),
+        left: region(left),
+        right: region(right),
+        clear: [true; 2],
     })
 }
 

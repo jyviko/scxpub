@@ -104,7 +104,10 @@ fn sides(f: &Surface, g: &Surface, along: &Along<'_>) -> Option<[FaceSide; 2]> {
         &Stop::new(),
     )
     .unwrap()
-    .map(|s| s.map(|s| s.expect("both sides")))
+    .map(|(s, clear)| {
+        assert_eq!(clear, [true; 2]);
+        s
+    })
 }
 
 fn touch(f: &Surface, g: &Surface, at: [f64; 3]) -> Option<FaceSide> {
@@ -321,7 +324,7 @@ fn a_tangency_of_two_crossings_is_read_only_where_both_faces_run_past_them() {
         sides_on(f, g, &on, &mut Budget::unlimited(), &Stop::new()).unwrap()
     };
     let whole = Sheet::whole(&round);
-    // whether the side towards the second ruling is read: the plane's left, the cylinder's right
+    // whether the side towards the second ruling is clear: the plane's left, the cylinder's right
     for (end, towards) in [
         (1.0, true),
         (-y, false),
@@ -329,8 +332,7 @@ fn a_tangency_of_two_crossings_is_read_only_where_both_faces_run_past_them() {
         (-3.0 * y, true),
         (y, false),
     ] {
-        let towards = towards.then_some(Front);
-        let (flat, round) = ([towards, Some(Front)], [Some(Front), towards]);
+        let (flat, round) = (([Front; 2], [towards, true]), ([Front; 2], [true, towards]));
         assert_eq!(read(&to(end), &whole), Some(flat), "f ends at {end}");
         assert_eq!(read(&whole, &to(end)), Some(round), "g ends at {end}");
     }
@@ -461,13 +463,13 @@ fn sides_along_two_blocks() {
     let on = along(&cut, [0.0, 1.0], Contact::Transversal);
     let mut budget = Budget::unlimited();
     let got = sides_along(top, wall, &on, &mut budget, &Stop::new()).unwrap();
-    assert_eq!(got.left, Some(RegionId::OUTSIDE));
-    assert_eq!(got.right, Some(solid(&b.body)));
+    assert_eq!(got.left, RegionId::OUTSIDE);
+    assert_eq!(got.right, solid(&b.body));
     // The first sample decides: one inversion onto each face.
     assert_eq!(budget.used(), 2);
     let got = sides_along(wall, top, &on, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    assert_eq!(got.left, Some(solid(&a.body)));
-    assert_eq!(got.right, Some(RegionId::OUTSIDE));
+    assert_eq!(got.left, solid(&a.body));
+    assert_eq!(got.right, RegionId::OUTSIDE);
     // The same inputs, the same answer.
     let again = sides_along(wall, top, &on, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(again, got);
