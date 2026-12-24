@@ -456,6 +456,36 @@ fn a_leaning_chain_round_the_path_is_sized_as_fast_as_asked() {
     }
 }
 
+/// An open chain that takes the whole turn is refused at such a rate, its two ends on one ray
+/// (review 1251Q). Sized by `1 + 4 s`, the end `(0, y)` goes to `(0, (1 + 4 s) y cos 30, s + y / 2)`:
+/// `(0, 1.75)` at `s = 5/4` and `(0, 3)` at `s = 5/8` are one place, `(0, 10.5 cos 30, 2.125)`, where
+/// the first wall's edge and the last's cross at two slopes. A last end a hair short of that ray is no
+/// better shown, and one past it is over a turn. Stopped well short, the chain is the law's sheet, and
+/// slowly sized, its sections stacked, it may take the turn.
+#[test]
+fn a_leaning_chain_whose_ends_meet_on_one_ray_is_refused() {
+    let ending = |x: f64| {
+        [(0.0, 1.75), (-2.0, 0.0), (0.0, -2.0), (2.0, 0.0), (x, 3.0)]
+            .map(|(x, y)| Point2::new(x, y))
+    };
+    for x in [0.0, 1e-9, -0.5] {
+        let e = chain_sized(&ending(x), 41.0).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                MakeError::Refused(Refusal::Law(LawFault::SizedPast { stop: At::At(0.0) }))
+            ),
+            "{x}: {e:?}"
+        );
+    }
+    assert_walls_of(
+        &chain_sized(&ending(0.5), 41.0).unwrap(),
+        &ending(0.5),
+        41.0,
+    );
+    assert_walls_of(&chain_sized(&ending(0.0), 2.0).unwrap(), &ending(0.0), 2.0);
+}
+
 /// A leaning profile sized so fast that its sections pass one another is still a body with a
 /// simple boundary. A square of side 1 leaning 60 degrees, sized by `1 + g s`: its leading edge is
 /// `h = sin 60 / 2` ahead along the line, and past `g = 1 / h = 2.31` the wall from that edge starts

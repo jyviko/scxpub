@@ -156241,5 +156241,8 @@ where a space's box comes on another face; such a move and a curved face's pay t
 - Sized as fast as it goes, a leaning section passes the one before it. Then two walls that are no neighbours can cross, or one round wall itself, and neither the loft nor, for the one wall, the Full
   check says so. `sweep/sized.rs` asks it of each loop at the stations: its sections stack, or it is sized evenly about a straight path that it goes round once. A square or a disc round the path is sized as
   fast as asked; a loop shown by neither is refused `LawFault::SizedPast`, though it may be sound: a free-form outline round the path, or one beside it that only just passes itself.
+- Only a closed outline may take the whole turn. An open chain's two ends are two points: on one ray, sized apart, their walls' edges cross ((0, 1.75) and (0, 3), leaning 30 degrees and sized by `1 + 4 s`, meet at
+  `(0, 10.5 cos 30, 2.125)`, both walls' edges there), and the loft does not compare them. It has to stop short of the turn by more than the zone takes up at its least size.
+- All of it is read at the stations; between them the skin is the loft's (PathSkin), and nothing here bounds it.
 - The curvature reach of an arc or a helix is not read for rails (`clear_of_axes`), leaning or not, as before. Nor does the free-form route of `scx_paths` ask the rule above.
 - sampled: no new site (PathSkin 37). retries: none. slow-downs: none known, not measured; a profile square to the path takes one comparison of its axes a station.

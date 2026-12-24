@@ -13,12 +13,14 @@
 //!   about it and not turned, its outline goes round the line one way and at most once. Seen along
 //!   the line, a point of the walls lies on the ray of the one profile point it comes from. So two
 //!   that are one place come from one profile point, at one size, and its height then tells its
-//!   section. A square round the line may be sized as fast as asked.
+//!   section. A square round the line may be sized as fast as asked. An open chain keeps short of the
+//!   whole turn, clear of the zone at its least size: its two ends are two points, and on one ray
+//!   their walls can cross.
 //!
 //! Neither shows that the walls cross, so a profile refused may be a sound one. Neither reads a
 //! path that comes back near itself, nor a wall against the end caps (the loft's own check).
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
 use scx_num::certified::gamma;
 use scx_num::fmath;
@@ -45,10 +47,13 @@ pub(super) fn clear(
     (at, placed): (&[f64], &[Placement]),
     zone: f64,
 ) -> Result<(), MakeError> {
-    let even = sized_about(plane, (s0, t0), placed, zone);
+    let least = sized_about(plane, (s0, t0), placed, zone);
+    let open = profile.open();
+    // a zone square to the line is up to this far in the leaning plane, seen along the line
+    let across = zone / plane.z().dot(*t0).abs();
     for (outline, _, _) in profile.loops() {
         if let Some(stop) = passed_at(outline, plane, t0, (at, placed))
-            && !(even && goes_round_once(outline, zone))
+            && !least.is_some_and(|k| goes_round_once((outline, open), k, across))
         {
             return Err(refused(LawFault::SizedPast { stop }));
         }
@@ -85,29 +90,30 @@ fn passed_at(
     None
 }
 
-/// Whether every one of `placed` only slides the profile along the line through `s0` along `t0`
-/// and sizes its part square to the line evenly about it: neither turned nor sized across alone,
-/// to roundings and, for where the line goes, half the zone.
+/// The least size any of `placed` gives the profile, where every one only slides it along the line
+/// through `s0` along `t0` and sizes its part square to the line evenly about it: neither turned nor
+/// sized across alone, to roundings and, for where the line goes, half the zone. `None` otherwise.
 fn sized_about(
     plane: &Frame,
     (s0, t0): (Point3, UnitVec3),
     placed: &[Placement],
     zone: f64,
-) -> bool {
+) -> Option<f64> {
     let t = t0.as_vec();
     let square = |v: Vec3| v - t * v.dot(t);
     let axes = [plane.x().as_vec(), plane.y().as_vec()];
-    placed.iter().all(|p| {
+    placed.iter().try_fold(f64::INFINITY, |least, p| {
         let pairs = axes.map(|e| (square(e), square(p.apply(e))));
         let along = |f: fn(&(Vec3, Vec3)) -> f64| pairs.iter().map(f).sum::<f64>();
         let k = along(|(e, g)| e.dot(*g)) / along(|(e, _)| e.dot(*e));
         let round = gamma(64) * (1.0 + k);
-        k > 0.0
+        let even = k > 0.0
             && pairs.iter().all(|(e, g)| (*g - *e * k).length() <= round)
             && axes
                 .iter()
                 .all(|e| (p.apply(*e).dot(t) - e.dot(t)).abs() <= round)
-            && square(p.place(s0) - s0).length() <= 0.5 * zone
+            && square(p.place(s0) - s0).length() <= 0.5 * zone;
+        even.then_some(least.min(k))
     })
 }
 
@@ -115,8 +121,16 @@ fn sized_about(
 /// origin lies on one side of the tangent line, by more than twice `zone` (the origin is within
 /// one of the path's start), and the angles its segments take add up to no more than a turn.
 /// Lines, arcs and circles; `false` for any other segment.
-fn goes_round_once(outline: &[Segment], zone: f64) -> bool {
+///
+/// Only a closed outline, whose last end is its first start, may take the whole turn. An `open` one
+/// leaves a gap between the rays of its ends. With `r` the least distance of a tangent line and `k`
+/// the least size (1 at most), its points are `r` or more from the origin. Seen from the path's start,
+/// within a zone of the origin, the gap is less by `PI zone / r` at most. Two sections' points across
+/// it are `k r / 2` or more from the start, and each half a zone off its ray at most, so they are one
+/// place only across `PI zone / (k r)` or less. A gap past twice the larger is clear.
+fn goes_round_once((outline, open): (&[Segment], bool), k: f64, zone: f64) -> bool {
     let mut turned = 0.0;
+    let mut near = f64::INFINITY;
     let mut way = None;
     for s in outline {
         let (a, b) = (s.start(), s.end());
@@ -149,6 +163,7 @@ fn goes_round_once(outline: &[Segment], zone: f64) -> bool {
         if *way.get_or_insert(sign) != sign {
             return false;
         }
+        near = near.min(lo.abs().min(hi.abs()));
         turned += if matches!(s, Segment::Circle { .. }) {
             TAU
         } else {
@@ -156,5 +171,11 @@ fn goes_round_once(outline: &[Segment], zone: f64) -> bool {
             if by < 0.0 { by + TAU } else { by }
         };
     }
-    turned <= TAU * (1.0 + gamma(64))
+    if open {
+        // `PI` at most: from half a turn on, what parts the rays is their length
+        let room = TAU * (zone / (near * k.min(1.0)) + gamma(16 * outline.len()));
+        (TAU - turned).min(PI) > room
+    } else {
+        turned <= TAU * (1.0 + gamma(64))
+    }
 }
