@@ -133,7 +133,6 @@ mod meet_curvature;
 mod net_crossing;
 pub mod no_width;
 mod normal_angle;
-mod normal_lean;
 mod normal_past;
 mod normal_range;
 mod nurbs_hits;
