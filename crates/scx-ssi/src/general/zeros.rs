@@ -2706,14 +2706,14 @@ impl<R: Rules> Cell<'_, R> {
         };
         if at_end(0, e.first())
             && at_end(1, e.last())
-            && (turned(
+            && (turns_between(
                 &e,
                 ends[0],
                 0.0,
                 local.first().copied().unwrap_or(1.0),
                 w,
                 err,
-            ) || turned(
+            ) || turns_between(
                 &e,
                 ends[1],
                 local.last().copied().unwrap_or(0.0),
@@ -2987,7 +2987,7 @@ impl EdgeLine<'_> {
 /// `err`) has the sign opposite to `positive`, past its rounding, at one of its degree's equal
 /// steps strictly between `a` and `b`, a stretch longer than `w` it has no kept root in. That
 /// none is found proves nothing of the stretch: [`EdgeLine::keeps_sign`] does.
-fn turned(e: &[f64], positive: bool, a: f64, b: f64, w: f64, err: f64) -> bool {
+fn turns_between(e: &[f64], positive: bool, a: f64, b: f64, w: f64, err: f64) -> bool {
     let n = e.len().saturating_sub(1);
     b - a > w
         && (1..n).any(|k| {
