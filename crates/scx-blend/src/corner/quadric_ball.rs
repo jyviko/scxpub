@@ -549,6 +549,7 @@ impl Faces {
             return Self::beside(
                 body,
                 plan,
+                asks,
                 corner,
                 size_of(plan, asks, *edges.first()?)?.mm(),
             );
@@ -571,7 +572,7 @@ impl Faces {
         let first = &legs[0];
         // the law less the ball's radius at the ball of radius `r`
         let off = |r: f64| {
-            let at = Self::beside(body, plan, corner, r)?;
+            let at = Self::beside(body, plan, asks, corner, r)?;
             let (centre, _) = at.ball()?;
             Some(first.size.at(first.station(centre, at.tol)?) - r)
         };
@@ -589,7 +590,7 @@ impl Faces {
             (x, fx) = (y, fy);
             y = if next.is_finite() { next } else { y };
         }
-        let found = Self::beside(body, plan, corner, x)?;
+        let found = Self::beside(body, plan, asks, corner, x)?;
         let (centre, _) = found.ball()?;
         let holds = |l: &Leg| {
             l.station(centre, found.tol)
@@ -599,7 +600,13 @@ impl Faces {
     }
 
     /// The corner for a ball of radius `r`; `None` where it is not this module's.
-    fn beside(body: &Brep, plan: &Plan, corner: &Corner, r: f64) -> Option<Self> {
+    fn beside(
+        body: &Brep,
+        plan: &Plan,
+        asks: &[BlendAsk],
+        corner: &Corner,
+        r: f64,
+    ) -> Option<Self> {
         let CornerKind::Meet { bend: Some(bend) } = corner.kind() else {
             return None;
         };
