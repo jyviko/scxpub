@@ -154035,3 +154035,24 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 - slow-downs: under Sample these pairs' curves are heavier: 1,934 knots each at 4e-8, where the sampled march made 122 and 138 (or
   142 with the two walls swapped), so what reads the edge after pays for them. Under Prove they are lighter (the proved
   march made 4,307 and 4,349). Time not measured. Fewer spans from the closed form is BL15s-perf's open item.
+
+## PF7862 as built (12-24): a round goes back on every piece of a face the move cut in two
+
+- The pin's #38016 (solidcraft#37597). A box's top front edge is rounded and a bore runs from front to back under it; the top moved down
+  into the bore is cut in two by the groove it opens. The round came back on one side alone, the other edge stayed sharp, and the full
+  check found nothing: 7.6 mm3 too much for a round of 1, top at 11.
+- Cause: `blends::made_between` finds the edges a round goes back on from its two supports in the moved body. A cut face keeps its id on
+  one piece, and only that piece was read. Now every piece of the recorded split (`changes.faces.split_of`) is. A face moved whole is read
+  as before, so nothing else changes its edges.
+- Two unlike rounds between the same two faces, one of them cut: refused `NoEdge`, as before. `own_piece` needs one piece for each round,
+  and a piece that ends on the groove is not told as either's.
+- The pin's own change is another one, not ported: its rounds end at the groove, and where they do not go back so a second try runs them
+  on past it (`run_on_past_gaps`, a retry). scx ends each piece at the groove at once and needs no second try.
+- Checked against the volume by hand (the box less the round and the bores, and what they share): one and two bores, seams at 0, 30, 90, 150 and
+  270 degrees, tops at 11 and 11.44, rounds of 1, 1.5 and 3, 40 parts, Full clean; seven of them are kept as the test. The pin at c72e97cac7 gives
+  the same 40 volumes.
+- On nets (the bore's wall, the planes, or every face): refused `TopologyChanges` naming the top and the bore, as before, in both modes and
+  with forms promoted or not. The refusal comes before any round goes back.
+- Tests: `round_on_split_top` (the pin's `a_rounded_top_moved_down_into_a_bore_keeps_its_round`, two bores added, the nets).
+
+sampled: none. retries: none.

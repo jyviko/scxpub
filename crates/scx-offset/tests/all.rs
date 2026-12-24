@@ -142,6 +142,7 @@ mod rim_tangent_chamfer;
 mod rim_through_holes;
 mod round_corner_pinch;
 mod round_hole_pinch;
+mod round_on_split_top;
 mod ruled_extension;
 mod sc911_rim_mitre;
 mod sc911_tube_swept;
