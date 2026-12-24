@@ -142,7 +142,7 @@ fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name() {
                 .unwrap()
                 .uses()
                 .any(|u| u.edge().fins().any(|fin| fin.face == *b));
-            d == 1.0
+            (hx, d) == (12.0, 1.0)
                 && (kinds == [1, 2] || kinds == [2, 1])
                 && shares
                 && matches!(cause, SsiError::Unresolved { size, .. } if size.mm() <= 1e-5)

@@ -150,13 +150,13 @@ fn built_at(hx: f64, d: f64, truth: f64) -> Brep {
 
 /// Whether `u` is the debt of row `PF8080`: under Prove the full check does not decide the
 /// chamfer's flat piece, an exact cone, against a piece on the round, a net, where the two share
-/// a rib. The intersector's refusal lies on that rib: of the tolerance's size along it at d 1, and
-/// 0.0633 across at the rib's end on the wall's rail at d 8.1 (hx 11, 11.5 and 12). Nothing is
+/// a rib. The intersector's refusal lies on that rib, no larger than `most` ([`owed_size`]): of
+/// the tolerance's size along it at d 1, 0.0633 across at the rib's end on the wall's rail at d 8.1. Nothing is
 /// found there: the bodies have their derived volumes, Sample builds and checks them clean
 /// ([`built_from`]), and before main's seam rule left the cone one face across its own seam
 /// (it was two, cut at the seam) the same pieces were proved clean at the same volumes (to the
 /// last bit at hx 12). The proof is owed, not the body.
-fn owed_at_a_rib(body: &Brep, u: &Undecided) -> bool {
+fn owed_at_a_rib(body: &Brep, u: &Undecided, most: f64) -> bool {
     let &Undecided::SsiRefused { a, b, cause } = u else {
         return false;
     };
@@ -166,7 +166,7 @@ fn owed_at_a_rib(body: &Brep, u: &Undecided) -> bool {
     let face = |f| body.face(f).unwrap();
     let cone = |f| matches!(face(f).surface(), Surface::Cone(_));
     let net = |f| matches!(face(f).surface(), Surface::Procedural(_));
-    if !((cone(a) && net(b)) || (net(a) && cone(b))) || size.mm() > 0.064 {
+    if !((cone(a) && net(b)) || (net(a) && cone(b))) || size.mm() > most {
         return false;
     }
     let reach = size.mm().max(1e-5);
@@ -182,6 +182,18 @@ fn owed_at_a_rib(body: &Brep, u: &Undecided) -> bool {
     })
 }
 
+/// The bodies whose proof row `PF8080` owes ([`owed_at_a_rib`]), with the largest place left
+/// undecided on each: the tolerance's at hx 12, d 1; 0.0633 at d 8.1 for hx 11 and 11.5, and
+/// for hx 12 asked in the reverse order. Every other body is clean under Prove, hx 12, d 8.1
+/// asked forward among them.
+fn owed_size(hx: f64, d: f64, reversed: bool) -> Option<f64> {
+    match (hx, d, reversed) {
+        (12.0, 1.0, _) => Some(1e-5),
+        (11.0 | 11.5, 8.1, _) | (12.0, 8.1, true) => Some(0.0633),
+        _ => None,
+    }
+}
+
 /// [`built_at`], the rim's edges asked in the reverse order where `reversed`.
 fn built_from(hx: f64, d: f64, truth: f64, reversed: bool) -> Brep {
     let made = rim_chamfer_from(hx, d, reversed).unwrap_or_else(|e| panic!("hx {hx} d {d}: {e:?}"));
@@ -192,7 +204,7 @@ fn built_from(hx: f64, d: f64, truth: f64, reversed: bool) -> Brep {
     assert_eq!(report.class, Class::Solid, "hx {hx} d {d}: {report:?}");
     assert!(report.list.is_empty(), "hx {hx} d {d}: {report:?}");
     let new: Vec<&Undecided> = (report.undecided.iter())
-        .filter(|u| !owed_at_a_rib(&made, u))
+        .filter(|u| owed_size(hx, d, reversed).is_none_or(|most| !owed_at_a_rib(&made, u, most)))
         .collect();
     assert!(new.is_empty(), "hx {hx} d {d}: {new:?}");
     if !report.undecided.is_empty() {
