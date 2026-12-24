@@ -1083,3 +1083,4 @@ point torus_tilt20_chamfer_nurbs
   param zA 7.2
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 69011.654594 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
+  twin scx PF6008 undecided-shape right=analytic
