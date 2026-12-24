@@ -34,12 +34,17 @@
 //! the outer bound, and it is kept as the seam (docs/12 `sphere-seam-loop-read-as-slit`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::{EdgeId, FaceRecord, ShellId, VertexId};
+use scx_curve::Curve;
 use scx_curve::arcs::Arcs;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::invert::Inversion;
 use scx_num::math::UnitVec3;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Sphere, Surface};
 
 use super::about::Perpendicular;
@@ -237,7 +242,8 @@ impl Assembler<'_> {
     /// crosses) encloses nothing: beside an edge loop it is no outer bound, and loses the mark
     /// ([`Note::SeamMarkLeft`]); on a sphere it is then an inner slit like any other
     /// ([`Self::inner_slits`]). So a slit still marked outer at loop 0 beside other loops is a
-    /// verified seam, and the only slit kept.
+    /// verified seam, and the only slit kept. A spline closed at two poles has no axis to read an
+    /// angle about: [`Self::spline_seam_outer`].
     pub(super) fn seam_slit_outer(&mut self, fi: usize, work: &mut Work<'_>) {
         let Some(f) = self.faces.get(fi) else { return };
         if f.loops.len() < 2 {
@@ -245,6 +251,10 @@ impl Assembler<'_> {
         }
         // The surface's two poles and the frame about its axis the seam's angle is read in.
         let surface = f.surface.clone();
+        if let Surface::Nurbs(n) = &surface {
+            self.spline_seam_outer(fi, n, work);
+            return;
+        }
         let ps = poles(&surface);
         let frame = match (&surface, revolution(&surface)) {
             (Surface::Sphere(_), _) => Perpendicular::of(&surface),
@@ -326,6 +336,123 @@ impl Assembler<'_> {
             }
             None => {}
         }
+    }
+
+    /// [`Self::seam_slit_outer`] for the spline `n` of face `fi`, closed at two poles whichever
+    /// parameter goes round. The seam is the first slit from one pole to the other that lies
+    /// along one of the spline's meridians ([`Self::column_of`]) and that the other loops are
+    /// proved to keep clear of ([`Self::keeps_clear`]). A spline closed round `v` is exchanged
+    /// for the same surface with `u` and `v` swapped, as [`Self::seam_face`] exchanges it.
+    ///
+    /// The pin reads the seam's angle about the world's z axis here, which a spline need not go
+    /// round, and leaves a spline closed round `v` out: its seam is then dropped as a slit, and
+    /// the face is what the rim cuts off (docs/12 `spline-seam-loop-round-v-read-as-slit`). Where
+    /// no slit is shown to be the seam, the face is left as read, a slit marked outer included.
+    fn spline_seam_outer(&mut self, fi: usize, n: &NurbsSurface<3>, work: &mut Work<'_>) {
+        let Some(f) = self.faces.get(fi) else { return };
+        let slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = f
+            .loops
+            .iter()
+            .enumerate()
+            .filter_map(|(li, l)| slit_path(l).map(|p| (li, p)))
+            .collect();
+        if slits.is_empty() {
+            return;
+        }
+        let round_v = n.period(ParamAxis::U).is_none() && n.period(ParamAxis::V).is_some();
+        let turned = round_v.then(|| Arc::new(n.swapped()));
+        let n = turned.as_deref().unwrap_or(n);
+        let surface = Surface::Nurbs(turned.clone().unwrap_or_else(|| Arc::new(n.clone())));
+        let [south, north] = poles(&surface)[..] else {
+            return;
+        };
+        let ends = [south.point, north.point];
+        if (ends[0] - ends[1]).length() <= self.allowance() {
+            return;
+        }
+        let seam = slits.iter().find(|(_, path)| {
+            self.runs_between(path, ends)
+                && self
+                    .column_of(path, &surface, n, work)
+                    .is_some_and(|(_, column, over)| {
+                        self.keeps_clear(fi, path, (&column, &over), ends, work)
+                    })
+        });
+        let Some(&(seam, _)) = seam else { return };
+        let Some(f) = self.faces.get_mut(fi) else {
+            return;
+        };
+        let l = f.loops.remove(seam);
+        f.loops.insert(0, l);
+        f.marked = true;
+        if turned.is_some() {
+            f.surface = surface;
+            f.natural = !f.natural;
+            f.given.clear();
+        }
+    }
+
+    /// Whether `path` runs from one of the points `ends` to the other, within the allowance.
+    fn runs_between(&self, path: &[(EdgeId, Sense)], [south, north]: [Point3; 2]) -> bool {
+        let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
+            return false;
+        };
+        let at = |u| self.start_of(u).and_then(|v| self.point_of(v));
+        let (Some(a), Some(b)) = (at(first), at((last.0, last.1.reversed()))) else {
+            return false;
+        };
+        let near = |p: Point3, q: Point3| (p - q).length() <= self.allowance();
+        (near(a, south) && near(b, north)) || (near(a, north) && near(b, south))
+    }
+
+    /// Whether every loop of face `fi` that is no slit is proved farther than the allowance from
+    /// `path`, a cut from pole to pole along `column` ([`Curve::meetings`]): one that goes round
+    /// the poles crosses it. A `VERTEX_LOOP` at a pole crosses nothing, and any other must be
+    /// that far from the column too.
+    fn keeps_clear(
+        &self,
+        fi: usize,
+        path: &[(EdgeId, Sense)],
+        (column, over): (&Curve, &Extent1d),
+        poles: [Point3; 2],
+        work: &mut Work<'_>,
+    ) -> bool {
+        let Some(f) = self.faces.get(fi) else {
+            return false;
+        };
+        let reach = self.allowance();
+        for &v in &f.points {
+            let Some(p) = self.point_of(v) else {
+                return false;
+            };
+            if poles.iter().any(|q| (p - *q).length() <= reach) {
+                continue;
+            }
+            match column.invert_within(p, Some(over), work.budget, work.stop) {
+                Ok(Inversion::Inside(foot)) if foot.distance > reach => {}
+                _ => return false,
+            }
+        }
+        let rims = f.loops.iter().filter(|l| slit_path(l).is_none()).flatten();
+        for &(e, _) in rims {
+            for &(c, _) in path {
+                let (Some(x), Some(y)) = (self.edge_in(e), self.edge_in(c)) else {
+                    return false;
+                };
+                let met = x.curve.meetings(
+                    x.interval,
+                    &y.curve,
+                    y.interval,
+                    reach,
+                    work.budget,
+                    work.stop,
+                );
+                if !met.is_ok_and(|m| m.proved && m.meets.is_empty()) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The middle of the edge of `path` farthest from `frame`'s axis (the pin's `mark_seam_outer`
@@ -611,8 +738,7 @@ mod tests {
     /// pass keeps the meridian's edge, whichever of the spline's parameters goes round, and
     /// says no [`Note::SlitDropped`]. The spline cut at its equator has one pole: there a slit
     /// from the rim's plane up is left out, with its face and its one edge told. Asked of the
-    /// pass alone: no body is made of the first, as a seam written so is read on a sphere and a
-    /// revolution only ([`Assembler::seam_slit_outer`]).
+    /// pass alone; the bodies are read in `tests/analytic.rs`.
     #[test]
     fn a_meridian_from_pole_to_pole_is_kept_whichever_parameter_goes_round() {
         let (o, r) = (Point3::ORIGIN, Length::from_mm(5.0));
