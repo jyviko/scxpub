@@ -153035,15 +153035,28 @@ test of each open plane face, not measured on other shells.
   proof also read the net over its face's box, where a part of the net off the face could send a flat corner to the fill (t2 1237J). The question is gone, for flat and curved nets alike.
 - PF7761's cause: the arc's joints were held to parallel, or to what a fitted edge's faces say; the second pass's chain takes a turn within the pin's tangency tolerance
   (`test_g1_continuity`). They are now read as that chain reads them (`chain::rolls_on`).
-- A smaller odd round is refused, `ViaSetback` `UnequalSizes`, until the tight corner is built beside nets.
+- A smaller odd round: the next section.
 - The corner of both convexities, and the equal one at a cliff, are taken between stored planes only, as before.
 - A suitcase with room (3, 3 and 8 at a cube's corner) is such a corner, so on nets it is now the planes' body with promotion off too, where PF7379 refused it by name
   (`line_turn_twins`, `a_suitcase_on_a_twin_is_the_planes`), and under a raised top too (`a_suitcase_beside_a_raised_top_is_rolled_round`).
 - Kites of 45, 90 and 120 degrees and a pocket, 2, 2 and 3 or 4: the closed form within 7e-11 mm3 under Prove and 3e-6 mm3 under Sample (`unequal_nets`). A post on a slab,
   its uprights 2 or 2.5 and its foot and top 1: within 3e-10 and 2e-6 mm3 (`pass_order`); before, 1.70 and 2.24 mm3 short.
 - Open: three sizes all different, a leaning odd edge smaller than the pair, and a corner without room keep their setback fill, on nets as on planes.
-- sampled: none new. retries: none. slow-downs: beside nets two passes in place of one pass and the fill. splits: the
-  smaller odd round, refused, above.
+- sampled: none new. retries: none. slow-downs: beside nets two passes in place of one pass and the fill. splits: none (the
+  smaller odd round is the next section).
+
+## PF7351 as built (12-24): the tight corner beside nets
+
+- Three rounds of one convexity at a corner, two of one size and the third smaller, beside nets: the larger pair goes first and the small ball rolls on along the crease the
+  pair's rounds leave over the odd edge, to where their rails cross on the shared face. These are the pin's `curved_rim_plan` passes (PF6517), taken at a corner instead of a whole rim:
+  `saddle::larger_first` turns the corner about, with `Along::Mitre`. No circle and no plane is read, so nothing is recognized in a net.
+- It is the solid of the closed form on stored planes (`tight`, PF7558). On stored planes that form stays.
+- Where an edge would go first for one corner and second for another, the blend is refused `ViaSetback` `UnequalSizes`, not filled.
+- On flat nets (kites of 45, 90 and 120 degrees, a pocket; 2, 2 and 0.5, 1 or 1.8) within 3e-6 mm3 of the volume worked out without the kernel, in both modes with promotion on or off, but for
+  one setting: under Prove with promotion off, 0.5 and 1 are refused, `KnotLine`. The crease lies between two like rounds and crosses a knot of both nets at one station, by reading.
+- Under a bowed top Sample builds it at 1e-6 and 1.5e-5 mm; the wider bows tried (1e-3, 1e-2) are refused by the passes. Prove refuses them, and refuses the pair alone there in part too.
+- sampled: none new. retries: none. slow-downs: two passes in place of a refusal. splits: none.
+
 ## PF7279 as built (12-23): a step's concave edge on a wall that bends both ways
 
 - A corner of one concave round between two convex ones, on a floor that bends both ways, went first (PF6158) only when every corner of the plan was such a corner.

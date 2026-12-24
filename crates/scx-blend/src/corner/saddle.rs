@@ -51,8 +51,13 @@
 //! curve tangent to both pair edges. The directions here are the edges' own at the vertex. They
 //! say which corner this is and whether it may have room; the room and the arc are read off the
 //! body the first pass built (`crate::insert`). The setback fill in its place is another solid (a cube's
-//! corner of 2, 2 and 3 mm, with a top bowed 1.5e-5 mm, was filled 10 mm3 off). The tight corner is not
-//! built beside a net yet and is refused by name ([`refused_beside_nets`]). The corner of
+//! corner of 2, 2 and 3 mm, with a top bowed 1.5e-5 mm, was filled 10 mm3 off).
+//!
+//! Where the odd round is the smaller, the pair goes first beside nets and the odd edge second
+//! ([`larger_first`]): the pair's rounds cross in a crease that leaves along the odd edge and closes
+//! where their rails cross on the shared face, and the small ball rolls on along it to that point.
+//! That is the solid the tight corner's closed form states between planes ([`crate::tight`]). Where the
+//! corners of one blend ask an edge both first and second, it is refused by name. The corner of
 //! both convexities and the equal one at a cliff are taken between stored planes only.
 //!
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
@@ -1268,17 +1273,90 @@ fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
     (wall(f0) && wall(f1)).then_some((dir.as_vec(), [f0, f1]))
 }
 
-/// The first corner of `saddle` beside nets that is refused, not filled: one whose odd round is
-/// the smaller (the tight corner, [`crate::tight`]: the bridge there reads a circle between
-/// stored planes, and the first pass leaves neither; rows `PF7351`, `PF7558`).
-pub(crate) fn refused_beside_nets(
+/// `saddle` with each of its corners beside nets whose odd round is the smaller turned about
+/// (row `PF7351`): the pair goes first, and the odd edge second, with the crease the pair's
+/// rounds leave over it ([`Along::Mitre`], as a rim's over a wall edge, the pin's
+/// `curved_rim_plan`). Every other corner keeps its order, and a saddle of none but those is
+/// returned as it is.
+///
+/// # Errors
+///
+/// The vertex of such a corner where the orders do not agree: an edge would go first for one
+/// corner and second for another, or an edge going first ends at another asked edge that
+/// goes second and is no corner's there. The fill in its place is another solid.
+pub(crate) fn larger_first(
+    body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    saddle: &Saddle,
-) -> Option<VertexId> {
-    let refused =
-        |c: &&SaddleCorner| c.nets && size_of(plan, asks, c.odd).is_some_and(|x| x.mm() < c.radius);
-    saddle.corners.iter().find(refused).map(|c| c.vertex)
+    saddle: Saddle,
+) -> Result<Saddle, VertexId> {
+    let small = |c: &SaddleCorner| {
+        c.nets
+            .then(|| size_of(plan, asks, c.odd))
+            .flatten()
+            .map(Length::mm)
+            .filter(|&r| r < c.radius)
+    };
+    let Some(at) = saddle.corners.iter().find(|c| small(c).is_some()) else {
+        return Ok(saddle);
+    };
+    let at = at.vertex;
+    let (mut first, mut second): (Vec<EdgeId>, Vec<EdgeId>) = (Vec::new(), Vec::new());
+    let mut corners = Vec::with_capacity(saddle.corners.len());
+    for c in saddle.corners {
+        let (leads, follows) = if let Some(radius) = small(&c) {
+            let [a, b] = c.pair;
+            let (fa, fb) = (
+                crate::tight::faces_of(body, a).ok_or(at)?,
+                crate::tight::faces_of(body, b).ok_or(at)?,
+            );
+            let (plane, _, _) = shared_face(fa, fb).ok_or(at)?;
+            corners.push(SaddleCorner {
+                vertex: c.vertex,
+                odd: a,
+                pair: [c.odd; 2],
+                runs: [vec![c.odd], Vec::new()],
+                radius,
+                along: Along::Mitre { plane, rim: c.pair },
+                nets: true,
+            });
+            (c.pair.to_vec(), vec![c.odd])
+        } else {
+            let order = (vec![c.odd], c.pair.to_vec());
+            corners.push(c);
+            order
+        };
+        for (es, to) in [(leads, &mut first), (follows, &mut second)] {
+            for e in es {
+                if !to.contains(&e) {
+                    to.push(e);
+                }
+            }
+        }
+    }
+    let asked = |e: EdgeId| {
+        plan.chains()
+            .iter()
+            .any(|c| c.chain().links().iter().any(|l| l.covers(e)))
+    };
+    // where an edge going first ends, any other asked edge goes first too or is a corner's
+    let agreed = |&e: &EdgeId| {
+        let ends = body.edge(e).map(scx_brep::Edge::ends);
+        ends.into_iter().flatten().all(|v| {
+            corners.iter().any(|c| c.vertex == v)
+                || body
+                    .vertex(v)
+                    .is_some_and(|x| x.edges().all(|o| first.contains(&o.id()) || !asked(o.id())))
+        })
+    };
+    if first.iter().any(|e| second.contains(e)) || !first.iter().all(agreed) {
+        return Err(at);
+    }
+    Ok(Saddle {
+        first,
+        corners,
+        ..saddle
+    })
 }
 
 /// Whether an edge of length `len` runs on past `need` by the room a pass leaves ([`ROOM`]).
@@ -1439,8 +1517,10 @@ mod tests {
                 .unwrap()
                 .unwrap_or_else(|| panic!("{radii:?}"));
             assert!(on.corners[0].nets, "{radii:?}");
-            let refused = refused_beside_nets(&plan, &asks, &on);
-            assert_eq!(refused.is_some(), radii[2] < 2.0, "{radii:?}");
+            let order = larger_first(&twin, &plan, &asks, on.clone()).unwrap();
+            let led = if radii[2] < 2.0 { &e[..2] } else { &e[2..] };
+            assert_eq!(order.first.len(), led.len(), "{radii:?}");
+            assert!(led.iter().all(|x| order.first.contains(x)), "{radii:?}");
             on.corners[0].nets = false;
             assert_eq!(Some(on), planned(&b, &asks), "{radii:?}");
         }
