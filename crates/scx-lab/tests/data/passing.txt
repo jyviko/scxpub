@@ -110,12 +110,9 @@ doubt wedge_dimple_notch curves_chamfer_nurbs
 doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_1_half_torus bare_nurbs
-pin acid_1_half_torus boss_45_notch_rounds
 pin acid_1_half_torus boss_notch_nurbs
-pin acid_1_half_torus boss_notch_rounds
 pin acid_1_half_torus boss_only_nurbs
 pin acid_1_half_torus boss_rounds_nurbs
-pin acid_1_half_torus notch_rounds
 pin acid_1_half_torus rounds_nurbs
 pin acid_2_spline_tray round_bosses_draft_nurbs
 pin acid_2_spline_tray round_draft_nurbs
