@@ -50,6 +50,8 @@ const MODES: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
 #[derive(Clone, Copy, PartialEq)]
 enum Post {
     Cone,
+    /// The cone narrowing 28 degrees.
+    Steep,
     Cylinder,
 }
 
@@ -68,13 +70,14 @@ fn slanted(post: Post, h: f64, t: f64, seam: f64) -> Slanted {
         [0.0, 0.0, 1.0],
         [fmath::cos(turn), fmath::sin(turn), 0.0],
     );
-    let tan = fmath::tan(20f64.to_radians());
+    let lean: f64 = if post == Post::Steep { 28.0 } else { 20.0 };
+    let tan = fmath::tan(lean.to_radians());
     let (top, radius, k) = match post {
-        Post::Cone => (25.0, 20.0, tan),
+        Post::Cone | Post::Steep => (25.0, 20.0, tan),
         Post::Cylinder => (40.0, 10.0, 0.0),
     };
     let whole = with_cx(|cx| match post {
-        Post::Cone => {
+        Post::Cone | Post::Steep => {
             scx_make::cone(&up, [mm(20.0), mm(20.0 - 25.0 * tan)], mm(25.0), cx)
                 .unwrap()
                 .body
@@ -229,6 +232,24 @@ fn both_edges_past_the_rims_end() {
             near(&name, &out, truth, 1e-3);
             let top = if post == Post::Cone { 25.0 } else { 40.0 };
             assert_eq!(has_flat(&out, top), flat_left, "{name}");
+        }
+    }
+}
+
+/// The flat top left as a sliver 0.04 wide and 1.5 long, on a cone narrowing 28 degrees: the band
+/// takes all of it. Sized at one station the chamfer 0.5 took off 98 mm3 where 5.41 are due, with
+/// no word (rows `PF7434`, `PF1992`). The volumes are the body left as a height over the base, each
+/// height read off the band's own line through the point, and under the crease's plane.
+#[test]
+fn a_sliver_of_flat_top_goes_with_the_band() {
+    let s = slanted(Post::Steep, 23.0, 0.3, 0.0);
+    near("the body", &s.body, 14_795.382_825, 1e-3);
+    for (d, truth) in [(0.5, 14_789.972_200), (1.0, 14_773.961_129)] {
+        for proofs in MODES {
+            let name = format!("{d} {proofs:?}");
+            let out = built(&name, &s.body, s.around(), flat(d), proofs);
+            near(&name, &out, truth, 1e-3);
+            assert!(!has_flat(&out, 25.0), "{name}");
         }
     }
 }
