@@ -42,8 +42,6 @@ fn sheet(s: &mut Sewing<'_>, sides: &[Vec<[f64; 3]>; 2]) -> Leaf {
 fn lying(lift: f64, turned_round: bool) -> Brep {
     let m = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
     let mut s = Sewing::new(&m);
-    let floor = [-1.0, 11.0].map(|x| vec![[x, -1.0, 0.0], [x, 5.0, 0.0]]);
-    let floor = sheet(&mut s, &floor);
     let wall = [0.0, 1.0].map(|u| {
         let top = lift * (1.0 + 0.5 * u);
         [[0.0, 0.0], [4.0 / 3.0, 0.0], [8.0 / 3.0, 0.0], [4.0, top]]
@@ -51,7 +49,7 @@ fn lying(lift: f64, turned_round: bool) -> Brep {
             .to_vec()
     });
     let wall = sheet(&mut s, &wall);
-    s.loose(vec![floor, wall], turned_round)
+    s.on_floor(wall, [[-1.0, -1.0], [11.0, 5.0]], turned_round)
 }
 
 fn check(b: &Brep, proofs: Proofs) -> Findings {
