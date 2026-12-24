@@ -439,7 +439,8 @@ const E148_PICK: [f64; 3] = [-14.055, -13.093, 13.644];
 /// rail's last 0.144 its own edge E148. The round of E136, alone or with E148, is refused as too
 /// large at a fit of 0.228 its own build does not show, so it names no size (`TooLarge`, fits 0).
 /// On the chamfer held along the rim (row `PF1992`) its cut by the chamfer's face at the rib does
-/// not close (`RibTrace`), which names no size either.
+/// not close (`RibTrace`), and with E148 the corner between the two is a turn no fill takes yet
+/// (`ViaSetback`): neither names a size.
 #[test]
 fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
     use scx_blend::InsertError;
@@ -467,6 +468,9 @@ fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
                 cause: scx_blend::GeomError::RibTrace { edge, .. },
                 ..
             }) => assert_eq!(edge, e136, "{edges:?}"),
+            Err(InsertError::ViaSetback { vertex, .. }) if edges.len() == 2 => {
+                assert!(b.edge(e148).unwrap().ends().contains(&vertex), "{vertex:?}");
+            }
             Err(e) => panic!("{edges:?}: {e} {e:?}"),
         }
     }

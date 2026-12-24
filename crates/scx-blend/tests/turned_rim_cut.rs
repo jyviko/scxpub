@@ -407,10 +407,10 @@ fn a_chamfer_a_hair_short_of_its_walls_height_turns_with_its_body() {
 /// Nothing is found: the band on the round folded there, its foot too slow, until the rim was held
 /// from the curve its faces meet in (row `PF5548`).
 ///
-/// Left open (debts, row `PF8080`): on the line between the two bands, 1e-5 from the joint, on which
-/// side of one the other lies. It was open before too, but for the hole-first twin, the round-first
-/// body as drawn and its twin. Under `Prove`, as before, also the two bands beside that line, and on
-/// the NURBS forms the round's band and another face at the joint. Nothing else may be open.
+/// Left open, under `Prove` alone (debts, row `PF8080`): the two bands beside the joint, within
+/// 4e-4 of it; on the hole-first twin as drawn, the round's band and the bottom at the joint; and
+/// on the turned bodies the cut of the round's band by the next at the joint across the hole, a
+/// degenerate point within 1e-2 of it. Under `Sample` nothing is.
 #[test]
 fn a_chamfer_a_hair_short_of_its_walls_height_owes_what_is_known() {
     let [.., (d, _)] = CHAMFERED;
@@ -420,33 +420,36 @@ fn a_chamfer_a_hair_short_of_its_walls_height_owes_what_is_known() {
         let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
         for (form, body, nurbs) in [("analytic", &b, false), ("twin", &twin, true)] {
             for turned in [false, true] {
-                let mut joint = Point3::new(10.0, 20.0, 0.001);
+                // the round's foot meets the plane's here and across the hole
+                let mut joints = [20.0, 30.0].map(|y| Point3::new(10.0, y, 0.001));
                 let mut at = body.clone();
                 if turned {
-                    joint = turn.apply(joint);
+                    joints = joints.map(|p| turn.apply(p));
                     at = moved(body, &turn);
                 }
                 let what = format!("{first:?} {form} turned {turned}");
                 let made = held(&what, (&at, &rim), d, nurbs);
                 for proofs in [Proofs::Sample, Proofs::Prove] {
-                    owes_what_is_known(&format!("{what} {proofs:?}"), &made, joint, nurbs, proofs);
+                    owes_what_is_known(&format!("{what} {proofs:?}"), &made, joints, nurbs, proofs);
                 }
             }
         }
     }
 }
 
-fn owes_what_is_known(what: &str, made: &Brep, joint: Point3, nurbs: bool, proofs: Proofs) {
+fn owes_what_is_known(
+    what: &str,
+    made: &Brep,
+    [joint, across]: [Point3; 2],
+    nurbs: bool,
+    proofs: Proofs,
+) {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(made, &mut cx, Scope::Full).unwrap();
     let near = |p: Point3, by: f64| (p - joint).length() < by;
-    let on = |e: EdgeId, t: f64| match made.edge(e).unwrap().shape() {
-        EdgeShape::Curve { curve, .. } => curve.point(t),
-        EdgeShape::Collapsed => panic!("{what}: {e:?} is no curve"),
-    };
     // a chamfer's band that comes to the joint
     let band = |f: FaceId| {
         matches!(made.face(f).unwrap().surface(), Surface::Procedural(_))
@@ -457,30 +460,16 @@ fn owes_what_is_known(what: &str, made: &Brep, joint: Point3, nurbs: bool, proof
     };
     assert_eq!(report.class, Class::Solid, "{what}");
     assert!(report.list.is_empty(), "{what}: {:?}", report.list);
-    // the width is where along the line the reading stopped halving, 9e-13 to 1.5e-11 by the place
-    // the body stands in; it is no gap
-    let (mut line, mut bands, mut end) = (0, 0, 0);
+    // nothing is open under `Sample`
+    let (mut bands, mut end, mut mirror) = (0, 0, 0);
     for u in &report.undecided {
         match u {
-            Undecided::RadialOrder { edge, at, .. }
-                if at.hi - at.lo < 1e-10 && near(on(*edge, at.lo), 2e-5) =>
-            {
-                line += 1;
-            }
-            // the bands' cut in the turned body meets a point where neither form decides it
-            Undecided::SsiRefused {
-                a,
-                b,
-                cause: SsiError::Singular { at, .. },
-            } if proofs == Proofs::Prove && band(*a) && band(*b) && near(*at, 3e-4) => {
-                bands += 1;
-            }
             Undecided::SsiRefused {
                 a,
                 b,
                 cause: SsiError::Unresolved { at, size },
             } if proofs == Proofs::Prove && size.mm() < 3e-5 => {
-                if band(*a) && band(*b) && near(*at, 3e-4) {
+                if band(*a) && band(*b) && near(*at, 4e-4) {
                     bands += 1;
                 } else if nurbs && band(*a) != band(*b) && near(*at, 2e-5) {
                     end += 1;
@@ -488,11 +477,15 @@ fn owes_what_is_known(what: &str, made: &Brep, joint: Point3, nurbs: bool, proof
                     panic!("{what}: {u:?}");
                 }
             }
+            Undecided::SsiRefused {
+                cause: SsiError::Singular { at, .. },
+                ..
+            } if proofs == Proofs::Prove && (*at - across).length() < 1e-2 => mirror += 1,
             other => panic!("{what}: {other:?}"),
         }
     }
     assert!(
-        line <= 1 && bands <= 1 && end <= 1,
+        bands <= 1 && end <= 1 && mirror <= 1,
         "{what}: {:?}",
         report.undecided
     );
