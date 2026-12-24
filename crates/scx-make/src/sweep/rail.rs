@@ -602,9 +602,9 @@ pub(crate) fn meeting_at(
             }
             continue;
         };
-        for &(s, kind) in found {
+        for &Spot { s, kind, past } in found {
             // the rail's own end stands for it
-            if matches!(kind, Kind::Overshot { .. }) {
+            if past.is_some() {
                 continue;
             }
             // a run's ends are its own; a root at a knot is one value for both spans
@@ -1426,9 +1426,9 @@ fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Resul
         if from.back {
             places.reverse();
         }
-        for (s, kind) in places {
+        for Spot { s, kind, past } in places {
             // the rail's own end stands for it, but where the walk is past that
-            if let Kind::Overshot { last } = kind {
+            if let Some(last) = past {
                 let end = if last { span.hi } else { span.lo };
                 let behind = if from.back {
                     end > from.at
@@ -1481,11 +1481,30 @@ enum Kind {
     RailEnd,
     /// The end of a run of the rail in the plane: the span on the other side of the knot lies in it.
     RunEnd,
-    /// The crossing beside the rail's own end (its last where `last`) that is on the plane by
-    /// convention: the rail draws near the plane all the way between them.
-    Overshot { last: bool },
     /// One side at both hands, a touch, or two crossings nearer than is told.
     Untold,
+}
+
+/// A place where a span of a rail meets a plane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Spot {
+    /// The place in the span.
+    s: f64,
+    kind: Kind,
+    /// Beside the rail's own end (its last where `true`) that is on the plane by convention, the
+    /// rail nowhere further from the plane between them: the end stands for it, but for a walk
+    /// already past that end ([`Off::nears`]).
+    past: Option<bool>,
+}
+
+impl Spot {
+    const fn new(s: f64, kind: Kind) -> Self {
+        Self {
+            s,
+            kind,
+            past: None,
+        }
+    }
 }
 
 /// Where one span of a rail meets a plane ([`crossings`]).
@@ -1494,7 +1513,7 @@ enum Reading {
     Lies,
     Meets {
         /// The places in the span, in order.
-        places: Vec<(f64, Kind)>,
+        places: Vec<Spot>,
         /// The sides the span's ends are on, by sign; 0 where it meets the plane there.
         ends: [f64; 2],
     },
@@ -1815,7 +1834,7 @@ impl<'a> Off<'a> {
                 .or_else(|| self.reaches(last).then_some(Kind::RailEnd))
         };
         let on = [kind(false, knots[0]), kind(true, knots[1])];
-        let mut places: Vec<(f64, Kind)> = on[0].map(|k| (0.0, k)).into_iter().collect();
+        let mut places: Vec<Spot> = on[0].map(|k| Spot::new(0.0, k)).into_iter().collect();
         for (s, kind) in found {
             // an end has one place
             if (s == 0.0 && on[0].is_some()) || (s == 1.0 && on[1].is_some()) {
@@ -1824,9 +1843,9 @@ impl<'a> Off<'a> {
             let past = [false, true]
                 .into_iter()
                 .find(|&last| self.reaches(last) && self.nears(last, s));
-            places.push((s, past.map_or(kind, |last| Kind::Overshot { last })));
+            places.push(Spot { s, kind, past });
         }
-        places.extend(on[1].map(|k| (1.0, k)));
+        places.extend(on[1].map(|k| Spot::new(1.0, k)));
         let side = |on: Option<Kind>, x: Option<&(f64, f64)>| match (on, x) {
             (None, Some(x)) => x.0,
             _ => 0.0,
@@ -1838,16 +1857,36 @@ impl<'a> Off<'a> {
         Reading::Meets { places, ends }
     }
 
-    /// Whether the span from its end (its last where `last`) to its place `s` is nowhere further from the
-    /// plane than at that end, nor on the other side of it, but for rounding.
+    /// Whether the span from its end (its last where `last`) to its place `s` is told to be nowhere further
+    /// from the plane than at that end, nor on the other side of it, but for rounding.
+    ///
+    /// The distance is the numerator read over the weight. Both are cut to that part: each coefficient
+    /// `N_i` between 0 and `d w_i`, `d` the end's distance, keeps their quotient between 0 and `d`. The
+    /// numerator alone does not: where the weight falls the rail may leave the plane and come back
+    /// (t2 1259Y). Each is allowed its own rounding and that of the cut, and past the plane what the
+    /// place's parameter, told to [`FINEST`], leaves over.
     fn nears(&self, last: bool, s: f64) -> bool {
-        let c: Vec<f64> = self.read.iter().map(|x| x.0).collect();
-        let part = cut(&c, s, last);
-        let end = if last { part.last() } else { part.first() };
-        let off = 2.0 * self.read.iter().map(|x| x.1).fold(0.0, f64::max);
-        end.is_some_and(|&end| {
-            let within = |x: f64| x * end.signum() >= -off && x.abs() <= end.abs() + off;
-            part.iter().all(|&x| within(x))
+        let part = |c: Vec<f64>| cut(&c, s, last);
+        let read = part(self.read.iter().map(|x| x.0).collect());
+        let sizes = part(self.read.iter().map(|x| x.0.abs()).collect());
+        let offs = part(self.read.iter().map(|x| x.1).collect());
+        let weights = part(self.span.hom.iter().map(|h| h[3]).collect());
+        let rounding = gamma(8 * read.len());
+        let most = self.read.iter().map(|x| x.0.abs()).fold(0.0, f64::max);
+        let beyond = FINEST * 2.0 * read.len() as f64 * most;
+        let each: Vec<(f64, f64, f64)> = read
+            .iter()
+            .zip(&sizes)
+            .zip(&offs)
+            .zip(&weights)
+            .map(|(((&d, &size), &off), &w)| (d, off + rounding * size, w))
+            .collect();
+        let end = if last { each.last() } else { each.first() };
+        end.is_some_and(|&(end, end_off, heavy)| {
+            each.iter().all(|&(d, off, w)| {
+                let most = end.abs() * w + end_off * w + off * heavy;
+                w > 0.0 && d * end.signum() >= -(off + beyond) && d.abs() * heavy <= most
+            })
         })
     }
 }
@@ -2524,8 +2563,8 @@ mod tests {
                 _ => panic!("{k} {y}"),
             }
         };
-        assert_eq!(read(0, 0.0), (vec![(1.0, Kind::Knot)], [2.0, 0.0]));
-        assert_eq!(read(1, 0.0).0, [(0.0, Kind::Knot)]);
+        assert_eq!(read(0, 0.0), (vec![Spot::new(1.0, Kind::Knot)], [2.0, 0.0]));
+        assert_eq!(read(1, 0.0).0, [Spot::new(0.0, Kind::Knot)]);
         // a plane past the rounding is not read as on it
         assert!(read(0, 1e-12).1[1] < 0.0);
         let (at, _) = crossing_at(&rail, Point3::ORIGIN, UnitVec3::Y, 1e-9).unwrap();
@@ -2737,8 +2776,47 @@ mod tests {
         let Ok(Reading::Meets { places, .. }) = crossings(&spans, 0, (p, Vec3::X), 1e-5) else {
             panic!("no places");
         };
-        let kinds: Vec<Kind> = places.iter().map(|x| x.1).collect();
-        assert_eq!(kinds, [Kind::Overshot { last: true }, Kind::RailEnd]);
+        let kinds: Vec<_> = places.iter().map(|x| (x.kind, x.past)).collect();
+        assert_eq!(kinds, [(Kind::Crossing, Some(true)), (Kind::RailEnd, None)]);
+    }
+
+    /// A rail that starts within the resolution of a plane, leaves it where its weight falls, and crosses it
+    /// a millimetre on (t2 1259Y): that crossing is a place of its own, though the distance times the
+    /// weight never grows. The walk back from the far end stands on it, not on the start; drawn
+    /// either way. With even weights the same distances stay by the plane, and the end stands for it.
+    #[test]
+    fn a_crossing_a_weighted_rail_leaves_the_plane_before_is_its_own() {
+        let h = 9.0 * scale_by_pow2(1.0, -20);
+        let sixteenth = 1.0 / 16.0;
+        for turned in [false, true] {
+            let rail = |y: [f64; 3], mut weights: Vec<f64>| {
+                let mut points = [0, 1, 2].map(|i| [5.0 * i as f64, h * y[i], 0.0]);
+                if turned {
+                    points.reverse();
+                    weights.reverse();
+                }
+                let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+                let c = NurbsCurve::new(knots, points.to_vec(), Some(weights)).unwrap();
+                Rail::Nurbs(Arc::new(c))
+            };
+            // the walk that comes from the far end, and the one from the start
+            let [far, near] = [false, true].map(|near| Walked {
+                at: if near == turned { 1.0 } else { 0.0 },
+                back: near == turned,
+            });
+            let plane = (Point3::ORIGIN, UnitVec3::Y);
+            let on = |rail: &Rail, from| crossing_on(rail, plane.0, plane.1, 1e-5, from);
+            let uneven = rail([1.0, 16.0, -48.0], vec![1.0, sixteenth, sixteenth]);
+            let (_, at) = on(&uneven, far).unwrap();
+            assert!((at.x - 20.0 / 19.0).abs() < 1e-9, "{turned}: {at:?}");
+            assert_eq!(on(&uneven, near).unwrap().1.x.to_bits(), 0.0_f64.to_bits());
+            let both = crossing_at(&uneven, plane.0, plane.1, 1e-5);
+            assert_eq!(both, Err(RailFault::Twice));
+            let even = rail([1.0, 1.0, -3.0], vec![1.0; 3]);
+            for from in [far, near] {
+                assert_eq!(on(&even, from).unwrap().1.x.to_bits(), 0.0_f64.to_bits());
+            }
+        }
     }
 
     /// The end of a run in the plane is named for that, not a crossing told by both its spans.
@@ -2754,7 +2832,7 @@ mod tests {
         let Ok(Reading::Meets { places, .. }) = crossings(&spans, 1, plane, 1e-5) else {
             panic!("no places");
         };
-        assert_eq!(places, [(0.0, Kind::RunEnd)]);
+        assert_eq!(places, [Spot::new(0.0, Kind::RunEnd)]);
     }
 
     /// Weights `2^40` apart: the bound of the whole span's speed is finer than its parameter, and that
@@ -2772,7 +2850,7 @@ mod tests {
                 panic!("no places");
             };
             assert!(whole.is_none() && places.len() == 1, "{places:?}");
-            places[0].1
+            places[0].kind
         };
         let short = [0.0, 1.0, 2.0].map(|x| [x, 0.0, 0.0]);
         let uneven = Some(vec![1.0, 1.0, light]);
