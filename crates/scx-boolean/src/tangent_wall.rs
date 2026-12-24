@@ -16,17 +16,18 @@
 //!   `N` there. The patches at the rim are read in pieces along it, each by itself. On a piece let
 //!   the rows from the `k`th on have `s c >= m > 0` and the rows before it `s c >= -e`.
 //! - With `x` the parameter across from the rim, 0 to 1 over the piece, and `d` the degree across,
-//!   the shares of the rows from `k` on add to `P(X >= k)`, `X ~ Bin(d, x)`, so `s N >= -e + m P`. `P` rises with
-//!   `x` and is at least `C(d, k) x^k (1 - x)^(d - k)`.
+//!   the shares of the rows from `k` on add to `P(X >= k)`, `X ~ Bin(d, x)`, so `s N >= -e + m P`.
+//!   `P` rises with `x` and is at least `C(d, k) x^k (1 - x)^(d - k)`.
 //! - A point the two faces share is within `g` of a point of the net (what [`NetRead::strayed`]
 //!   gives, and how far the wall's own points stand off it), where the wall is at most `g` away:
 //!   `|rho - R| cos a <= g`, `a` the half-angle, so `|N| <= n = w² (rho + R) g / cos a`. So `m P <= e + n`
 //!   there, which puts it at `x <= x0`, any `x0` with `m C(d, k) x0^k (1 - x0)^(d - k) > e + n`.
 //! - From the rim to `x0` the net lies along the wall: `s N` is at least `-e` and at most the sum over
 //!   the rows of their greatest coefficient, where above 0, times `C(d, j) x0^j`, and the distance
-//!   from the wall is `|N| cos a / (w² (rho + R))`. Where that and `g` are within the pair's
-//!   coincidence (the weight at least `(1 - x0)^p` of the least on the rim), the two are one place from the rim to wherever they may meet, by the
-//!   pair's own reading, as [`crate::tangent_ball`] has it: the rim is the one place they meet.
+//!   from the wall is `|N| cos a / (w² (rho + R))`, `w` at least `(1 - x0)^p` of the least weight
+//!   on the rim, `p` the net's degree across. Where that and `g` are within the pair's coincidence,
+//!   the two are one place from the rim to wherever they may meet, by the pair's own reading, as
+//!   [`crate::tangent_ball`] has it: the rim is the one place they meet.
 //!
 //! The coefficients are enclosed (the extraction's error bounds carried, the products in `Ivl`).
 //! A net whose distance from its definition is an estimate is not read here
