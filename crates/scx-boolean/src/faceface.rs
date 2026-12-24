@@ -1221,7 +1221,9 @@ fn judge(
     // The accuracy a point of the piece is read at: `acc`, or where `by_place` is given, the
     // face's accuracy where the point is (PF4244).
     let acc_at = |p: Point3| by_place.map_or(acc, |b| b.worst_at(ops, p));
-    if let Some((i, side, e)) = line_on_line(ops, faces, curve, ends) {
+    if let Some((i, side, e)) =
+        line_on_line(ops, faces, curve, ends).or_else(|| ring_on_ring(ops, faces, curve, t, ends))
+    {
         // Along `e` against its own face; the others judge the piece as before (inside or
         // along one of theirs: along `e`; outside one: dropped).
         let others: Vec<Of<'_>> = faces
@@ -1690,6 +1692,76 @@ fn line_on_line(
             })
             .map(|e| (i, of.side, e.id()))
     })
+}
+
+/// A round piece whose ends are at points the merge holds on one round edge `e` of one of its
+/// faces runs along `e`, with no sampling, where every point of it is within the merge's own
+/// hold of the ends of a point of `e` ([`line_on_line`] for circles, PF8382: a cone's rim beside
+/// the rim of the cone it is one place with, up to `sqrt(2)` of the resolution across the flat
+/// face both end at, where the strip of wall between the rims is under it). A curve may bow away
+/// between its ends, so its whole distance is bounded: two circles are within [`circles_apart`]
+/// of each other along the map that takes each point of the piece to its foot on `e`'s circle
+/// ([`foot_map_monotone`]). `e` holds all those feet where it goes round its whole circle, or
+/// where the piece's, from one end's to the other's, lie in its interval.
+fn ring_on_ring(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<&Point>; 2],
+) -> Option<(usize, Side, EdgeId)> {
+    let (Curve::Circle(a), [Some(p), Some(q)]) = (curve, ends) else {
+        return None;
+    };
+    let hold = [(p, t.min()), (q, t.max())]
+        .map(|(m, at)| m.gap + a.point(at).distance(m.at))
+        .into_iter()
+        .fold(0.0, f64::max);
+    faces.iter().enumerate().find_map(|(i, of)| {
+        of.face
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(Use::edge)
+            .find(|e| {
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(b),
+                    interval,
+                } = e.shape()
+                else {
+                    return false;
+                };
+                held_on(ops, p, of.side, e.id())
+                    && held_on(ops, q, of.side, e.id())
+                    && foot_map_monotone(a, b)
+                    && circles_apart(a, b) <= hold
+                    && holds_feet(a, t, b, *interval, hold)
+            })
+            .map(|e| (i, of.side, e.id()))
+    })
+}
+
+/// Whether the edge of the circle `b` over `interval` holds the feet of the arc of `a` over `t`,
+/// each end's to within `hold` along it: it goes round the whole circle, or it holds the foot of
+/// the arc's start and what the arc turns from there. The circles are within `hold` of each other.
+fn holds_feet(
+    a: &scx_curve::Circle,
+    t: Extent1d,
+    b: &scx_curve::Circle,
+    interval: Extent1d,
+    hold: f64,
+) -> bool {
+    let slack = 2.0 * hold / b.radius().mm();
+    if interval.length() + slack >= TAU {
+        return true;
+    }
+    let along = a.frame().z().dot(*b.frame().z()) * a.sense().sign() * b.sense().sign();
+    // The feet as `b`'s parameter climbs: from the arc's start, or from its end where they run
+    // against each other.
+    let from = if along > 0.0 { t.min() } else { t.max() };
+    let foot = b.invert(a.point(from), None).into_foot().at;
+    // The turn of it counted from a slack before the interval's start.
+    let start = (foot - interval.min() + slack).rem_euclid(TAU) - slack;
+    start + t.length() <= interval.length() + slack
 }
 
 /// A weld's kept piece read along a straight edge of a plane face of the pair by its feet
