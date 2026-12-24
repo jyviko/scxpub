@@ -3,15 +3,21 @@
 use super::*;
 
 fn stock(cx: &mut Cx<'_>) -> Brep {
+    turned([[10., 0.], [10., 16.25], [9.25, 17.]], cx)
+}
+
+/// The solid turned about Z from the axis out to the end, the wall and the
+/// bevel between these points, given as radius and height, and back.
+fn turned([foot, edge, rim]: [[f64; 2]; 3], cx: &mut Cx<'_>) -> Brep {
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
     let q = Point2::new;
     let pts = [
-        q(0., 0.),
-        q(10., 0.),
-        q(10., 16.25),
-        q(9.25, 17.),
-        q(0., 17.),
+        q(0., foot[1]),
+        q(foot[0], foot[1]),
+        q(edge[0], edge[1]),
+        q(rim[0], rim[1]),
+        q(0., rim[1]),
     ];
     let edges = pts
         .iter()
@@ -31,17 +37,17 @@ fn rim(b: &Brep) -> (FaceId, FaceId, EdgeId) {
         .find(|f| matches!(f.surface(), Surface::Cone(_)))
         .unwrap()
         .id();
-    let cap = b
+    // Both ends can lie high, but only the cap meets the bevel.
+    let (cap, edge) = b
         .faces()
-        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().origin().z>10.))
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .find_map(|f| {
+            let mut uses = f.uses();
+            let met = uses.find(|u| u.edge().fins().any(|f| f.face == cone))?;
+            Some((f.id(), met.edge().id()))
+        })
         .unwrap();
-    let edge = cap
-        .uses()
-        .find(|u| u.edge().fins().any(|f| f.face == cone))
-        .unwrap()
-        .edge()
-        .id();
-    (cap.id(), cone, edge)
+    (cap, cone, edge)
 }
 
 #[test]
@@ -222,5 +228,28 @@ fn a_nurbs_twin_of_the_bevel_is_refused_or_right() {
     let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
     if let Ok(out) = direct::move_faces(&twin, &[cap, cone], Motion::Translate(Vec3::X), cx) {
         assert!((valid(&out.body, cx) - 5_308.007_541_675_5).abs() < 1e-5);
+    }
+}
+
+/// A wall 0.01 in radius under a rim of 0.009 and a bevel of slope 5, which
+/// moves by 0.002 and then meets the wall 0.0006 down. An end at 0.000605 is
+/// half a resolution from it there, one at 0.00062 nearly two.
+#[test]
+fn a_steep_bevel_keeps_a_resolution_off_the_opposite_end() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    for (depth, want, clear) in [
+        (0.000_605, 1.724_707_156e-7, false),
+        (0.000_62, 1.771_831_046e-7, true),
+    ] {
+        let b = turned([[0.01, 17. - depth], [0.01, 16.9998], [0.009, 17.]], cx);
+        let (cap, cone, _) = rim(&b);
+        let out = direct::move_faces(&b, &[cap, cone], Motion::Translate(Vec3::X * 0.002), cx);
+        assert!(out.is_ok() || !clear, "{:?}", out.err());
+        if let Ok(out) = out {
+            let got = valid(&out.body, cx);
+            assert!((got - want).abs() < 1e-14, "{depth} {got:e}");
+        }
     }
 }

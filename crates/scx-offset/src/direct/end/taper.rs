@@ -34,34 +34,50 @@ struct Rim {
     wall: [V; 2],
     axis: V,
     r: f64,
-    /// What the stored axes may be off by over these lengths: they are unit
-    /// and square to rounding, and the cap is square to the cone within the
-    /// angle `plan` allows.
+    /// The asked cone's axis and the asked cap's normal, both out of the stock.
+    up: V,
+    cap: V,
+    /// The lengths above, together.
+    size: f64,
+    /// What they may be off by.
     slack: f64,
 }
 
 impl Rim {
     fn new(c: &Cone, p: &Plane, n: Vec3, w: &Cylinder) -> Self {
-        let (z, n) = (stored(c.frame().z().as_vec()), stored(n));
+        let out = |v: Vec3| stored(if v.dot(n) < 0. { -v } else { v });
+        let (z, cap) = (c.frame().z().as_vec(), out(p.frame().z().as_vec()));
+        let (up, z) = (out(z), stored(z));
         let apart = between(c.frame().origin(), p.frame().origin());
-        let h = dot(apart, n).div_ulp(dot(z, n));
+        let h = dot(apart, cap).div_ulp(dot(z, cap));
         let slope = c.slope() * c.sense().sign();
         let radius = add(c.radius().mm().into(), mul(slope.into(), h));
         let foot = between(w.frame().origin(), c.frame().origin());
         let tip = plus(foot, scaled(z, h));
         let r = w.radius().mm();
         let size = length(foot).hi + length(apart).hi + h.mag() + radius.mag() + r;
+        let slope = c.slope().abs();
         Self {
             radius,
-            slope: c.slope().abs(),
+            slope,
             tip,
             from: w.frame().origin(),
             arms: [c.frame().x(), c.frame().y()].map(|a| stored(a.as_vec())),
             wall: [w.frame().x(), w.frame().y()].map(|a| stored(a.as_vec())),
             axis: stored(w.frame().z().as_vec()),
             r,
-            slack: 128. * f64::EPSILON * (1. + c.slope().abs()) * size,
+            up,
+            cap,
+            size,
+            slack: Self::slack(slope, size),
         }
+    }
+
+    /// What the stored axes may be off by over `size`: they are unit and
+    /// square to rounding, and the cap is square to the cone within the angle
+    /// `plan` allows.
+    fn slack(slope: f64, size: f64) -> f64 {
+        128. * f64::EPSILON * (1. + slope) * size
     }
 
     /// Whether the wall's end in the plane at `q` with the outward normal
@@ -70,12 +86,13 @@ impl Rim {
     /// The end is an ellipse on oblique stock. How far a point lies past the
     /// cone (its distance from the cone's axis less the cone's radius there)
     /// is convex, and so is its height, so both are greatest at a corner of
-    /// any polygon round the end.
-    fn clears(&self, (q, m): (Point3, Vec3), n: Vec3, zone: f64) -> bool {
+    /// any polygon round the end. Off the cone by `d` that excess changes by at
+    /// most `d` times the root of 1 + slope squared.
+    fn clears(&self, (q, m): (Point3, Vec3), zone: f64) -> bool {
         const CORNERS: u32 = 64;
         // Above 1 / cos(pi / CORNERS), so the corners' rounding is covered.
         const ROUND: f64 = 1.0013;
-        let (n, m) = (stored(n), stored(m));
+        let m = stored(m);
         let square = dot(self.axis, m);
         let onto = |v: V| {
             let back = dot(v, m).div_ulp(square);
@@ -84,7 +101,8 @@ impl Rim {
         let below = dot(between(self.from, q), m).div_ulp(square);
         let to_cap = plus(self.tip, scaled(self.axis, sub(0.0.into(), below)));
         let sides = self.wall.map(|v| scaled(onto(v), (-self.r * ROUND).into()));
-        let free = zone + self.slack;
+        let slope = Ivl::from(self.slope);
+        let steep = mul(zone.into(), sqrt(add(1.0.into(), slope.square())));
         (0..CORNERS).all(|i| {
             let (s, c) = sin_cos(core::f64::consts::TAU * f64::from(i) / f64::from(CORNERS));
             // From the corner to the circle's centre.
@@ -92,9 +110,10 @@ impl Rim {
                 to_cap,
                 plus(scaled(sides[0], c.into()), scaled(sides[1], s.into())),
             );
-            let rise = dot(v, n);
-            let inside = add(self.radius, mul(rise, self.slope.into()));
-            rise.lo > free && sub(inside, length(cross(v, n))).lo > free
+            let slack: Ivl = Self::slack(self.slope, self.size + length(v).hi).into();
+            let inside = add(self.radius, mul(dot(v, self.up), slope));
+            let past = sub(inside, length(cross(v, self.up)));
+            sub(dot(v, self.cap), slack).lo > zone && sub(past, slack).lo > steep.hi
         })
     }
 
@@ -251,7 +270,7 @@ fn plan(
         }
     }
     let circle = Rim::new(c, p, n, w);
-    if circle.radius.lo <= zone || !circle.clears((q, m), n, zone) {
+    if circle.radius.lo <= zone || !circle.clears((q, m), zone) {
         return None;
     }
     let mut meets = false;
@@ -397,7 +416,7 @@ mod tests {
     #[test]
     fn the_opposite_end_must_lie_inside_the_bevel() {
         let r = rim(Point3::ORIGIN, Vec3::Z, Vec3::X * 2.);
-        let end = |z: f64, m: Vec3| r.clears((Point3::new(0., 0., z), m), Vec3::Z, 1e-5);
+        let end = |z: f64, m: Vec3| r.clears((Point3::new(0., 0., z), m), 1e-5);
         // At depth t the bevel is 9 + t about a centre 2 off: 12 reaches the
         // rim. The polygon stands 0.013 outside it.
         assert!(end(-3.02, -Vec3::Z) && !end(-3., -Vec3::Z) && !end(-2.9, -Vec3::Z));
@@ -406,5 +425,23 @@ mod tests {
         // it is 12 from the bevel's axis: clear once its middle is 10.5 down.
         let m = Vec3::new(-0.6, 0., -0.8);
         assert!(end(-10.55, m) && !end(-10.45, m));
+    }
+
+    #[test]
+    fn a_steep_bevel_s_gap_to_the_opposite_end_is_a_distance() {
+        // Radius 0.01, a rim of 0.009 moved by 0.002 and slope 5: the bevel
+        // meets the wall 0.0006 down. Its distance from an end at depth d is
+        // 5 (d - 0.0006) over the root of 26: one resolution at 0.0006102.
+        let mm = Length::from_mm;
+        let at = Point3::new(0.002, 0., 0.);
+        let wall = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let w = Cylinder::new(wall, mm(0.01), Sense::Forward).unwrap();
+        let cap = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        let c = Cone::new(cap, mm(0.009), -scx_num::fmath::atan(5.), Sense::Forward).unwrap();
+        let r = Rim::new(&c, &Plane::new(cap), Vec3::Z, &w);
+        let [near, far] = r.reach();
+        assert!(far.lo > 0.01 + 1e-5 && near.hi < 0.01 - 1e-5);
+        let end = |d: f64| r.clears((Point3::new(0., 0., -d), -Vec3::Z), 1e-5);
+        assert!(!end(0.000_605) && !end(0.000_61) && end(0.000_62));
     }
 }
