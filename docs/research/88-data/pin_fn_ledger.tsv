@@ -43793,16 +43793,16 @@ solidcore::sweep::loft_sections::open::<LoftSection as OpenSection>::segs	solidc
 solidcore::sweep::loft_sections::open::<LoftSection as OpenSection>::world	solidcore-sweep	sweep/loft_sections/open.rs	140	3	make	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::sweep::loft_sections::open::<LoftSection as OpenSection>::framed	solidcore-sweep	sweep/loft_sections/open.rs	143	3	make	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::sweep::loft_sections::open::matched_open	solidcore-sweep	sweep/loft_sections/open.rs	466	184	make	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
-solidcore::cone_plug::plug	solidcore-local	cone_plug.rs	117	159	surface	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
+solidcore::cone_plug::plug	solidcore-local	cone_plug.rs	117	159	surface	partial	scx_local::plug::heal_by_plug	JUDGED	PF6995	the ring from the chamfer's own line, and the tip past a deleted floor by the lumps that reach it (#36407); left: the top of a pin, new at c72e97cac7 (a chamfered pin runs to a point)
 solidcore_ops::blend::split_from_before	solidcore-ops	blend.rs	1810	24	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore_ops::blend::pass_split_at_contact_crossings	solidcore-ops	blend.rs	1845	53	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore_ops::blend::cusp_companions	solidcore-ops	blend.rs	3126	50	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore_ops::blend::seam_split	solidcore-ops	blend.rs	4189	5	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore_ops::blend::with_seam_split	solidcore-ops	blend.rs	4196	10	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore_ops::blend::blend_routes	solidcore-ops	blend.rs	4367	1026	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
-solidcore_ops::cone_plug::v	solidcore-ops	cone_plug.rs	71	3	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
-solidcore_ops::cone_plug::a	solidcore-ops	cone_plug.rs	75	3	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
-solidcore_ops::cone_plug::plug	solidcore-ops	cone_plug.rs	83	48	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
+solidcore_ops::cone_plug::v	solidcore-ops	cone_plug.rs	71	3	ops	not-needed	scx_local::plug::heal_by_plug	JUDGED	PF6995	the ops wrapper over cone_plug::plug and its vector conversions
+solidcore_ops::cone_plug::a	solidcore-ops	cone_plug.rs	75	3	ops	not-needed	scx_local::plug::heal_by_plug	JUDGED	PF6995	the ops wrapper over cone_plug::plug and its vector conversions
+solidcore_ops::cone_plug::plug	solidcore-ops	cone_plug.rs	83	48	ops	not-needed	scx_local::plug::heal_by_plug	JUDGED	PF6995	the ops wrapper over cone_plug::plug and its vector conversions
 solidcore_ops::eval_curve::ExactCurve::folds_along	solidcore-ops	eval_curve.rs	80	7	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore_ops::measure::Body::validity_allowing_kinks	solidcore-ops	measure.rs	1505	5	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore_ops::net_sheet::Side::code	solidcore-ops	net_sheet.rs	59	8	ops	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
@@ -44139,8 +44139,8 @@ solidcore::sweep::swept_volume::link_shadow_pieces	solidcore-sweep	sweep/swept_v
 solidcore::sweep::swept_volume::ScrewFrame::radius	solidcore-sweep	sweep/swept_volume.rs	1819	4	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore::sweep::swept_volume::ScrewFrame::exact_heights	solidcore-sweep	sweep/swept_volume.rs	1913	40	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore::sweep::swept_volume::ScrewFrame::heights_within	solidcore-sweep	sweep/swept_volume.rs	1958	5	make	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
-solidcore::line_layers::line	solidcore-local	line_layers.rs	29	5	surface	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
-solidcore::line_layers::layers	solidcore-local	line_layers.rs	42	32	surface	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
+solidcore::line_layers::line	solidcore-local	line_layers.rs	29	5	surface	replaced	scx_local::swept::moved_through	JUDGED	PF6995	a detector by sampled lines of a space counted twice; the Boolean with the swept space trims it instead (#36456)
+solidcore::line_layers::layers	solidcore-local	line_layers.rs	42	32	surface	replaced	scx_local::swept::moved_through	JUDGED	PF6995	a detector by sampled lines of a space counted twice; the Boolean with the swept space trims it instead (#36456)
 solidcore_ops::blend::or_with_swept_walls	solidcore-ops	blend.rs	4000	22	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_ops::blend::beside_swept_walls	solidcore-ops	blend.rs	4030	29	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_ops::blend::chamfer_sides_impl_in	solidcore-ops	blend.rs	10230	20	ops	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
@@ -44198,8 +44198,8 @@ solidcore_tess::mesher::plan_face_split	solidcore-tess	mesher/mod.rs	4482	694	te
 solidcore_step::write::product::products_naming	solidcore-step	write/product.rs	288	276	io	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_step::write::product::bodies_keeping_edges	solidcore-step	write/product.rs	753	11	io	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_step::write::topology::met_vertices	solidcore-step	write/topology.rs	688	10	io	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
-solidcore_step::write::topology::BrepWriter::sphere_pole	solidcore-step	write/topology.rs	845	35	io	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
-solidcore_step::write::topology::BrepWriter::vertex_loop	solidcore-step	write/topology.rs	881	4	io	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
+solidcore_step::write::topology::BrepWriter::sphere_pole	solidcore-step	write/topology.rs	845	35	io	ported	scx_step::write::topology::Item::sphere_pole	JUDGED	PF6995	#36265
+solidcore_step::write::topology::BrepWriter::vertex_loop	solidcore-step	write/topology.rs	881	4	io	ported	scx_step::write::topology::Item::vertex_loop	JUDGED	PF6995	#36265
 solidcore_nurbs::fill::fill_loop	solidcore-nurbs	fill.rs	114	53	num	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_nurbs::fill::loop_frame	solidcore-nurbs	fill.rs	191	43	num	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
 solidcore_nurbs::fill::fit_once	solidcore-nurbs	fill.rs	237	76	num	unmapped			PI-ledger	new at pin 6fc7c8262c (repin-c27)
