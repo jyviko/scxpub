@@ -46,7 +46,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
-use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId};
+use scx_brep::{
+    Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
+};
 use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
@@ -80,7 +82,7 @@ use scx_surface::{
 
 use crate::ball_ring::seam_dip;
 use crate::boolean::Interference;
-use crate::contact::{ByPlace, On, Refusal, Span, Touched, near_face};
+use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
@@ -323,6 +325,12 @@ pub(crate) struct Touch {
     pub(crate) at: Point3,
     /// The merged point there, if any.
     pub(crate) point: Option<usize>,
+    /// What touches there, `a`'s entity, then `b`'s: the two faces, or an edge or a vertex of
+    /// the one side and the other's face.
+    pub(crate) on: [Entity; 2],
+    /// Whether the touch is one point: a corner not proved to leave the face
+    /// ([`corner_on`]) is refused where the result keeps both sides of it.
+    pub(crate) alone: bool,
 }
 
 /// What stage 4 found, each list in pair order (then the order of construction).
@@ -5991,7 +5999,7 @@ fn stage(
         budget,
         stop,
     )?;
-    out.edge_touches = edge_touches(ops, &found.points, &out);
+    out.edge_touches = edge_touches(ops, &found.points, &found.spans, &out);
     // One record per point: a lens held at a point a spread already removed is that lens.
     // PF4056: a selection that does not unite (a subtraction's, an intersection's) keeps no
     // vertex between the operands' solids at the lens, so a lens under the resolution is
@@ -6516,26 +6524,109 @@ fn corner_lines(
         .collect()
 }
 
-/// Whether the vertex `v` of `side` is a corner of straight edges that all leave the plane
-/// face `face` of the other side away from that face's material, past their rounding: a corner
-/// resting on the face at a point ([`edge_touches`], PF3384). A vertex with a curved edge, or
-/// one lying along the face, is not: a cylinder lying on a block's top, its seam vertex on the
-/// top, is a line contact the pieces along it read (a lone touch there split the edges along
-/// the line: more edges, and `RadialOrder` undecided where two cylinders lie side by side).
-fn corner_leaves(ops: Operands<'_>, side: Side, v: VertexId, face: FaceId) -> bool {
+/// How a corner of one side meets the other side's face it lies inside ([`corner_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CornerOn {
+    /// At that point alone: its edges all leave the face to one side.
+    Point,
+    /// Not at a point alone: edges leave to both sides, or one lies along the face.
+    Through,
+    /// Nowhere: no side is proved, and the corner is off the face past the approximation tolerance.
+    Apart,
+    /// Not proved either.
+    Unproved,
+}
+
+/// How the vertex `v` of `side` meets the other side's `face` at `uv`, by the side of the face
+/// each of its edges leaves to, past its rounding: by its direction, and where that lies in the
+/// face's tangent plane by how its curve bends against the face (a closed edge leaves both ways).
+/// A corner whose edges all leave to one side touches the face at that point alone
+/// ([`edge_touches`]), from outside its material (a cube's corner on a block's top, PF3384) or
+/// from inside it (a cavity's corner on the skin, PF7363). An edge that leaves to neither
+/// and that stage 2 found lying on the face from end to end (`spans`, no more left out than the
+/// approximation tolerance: [`lies_all_along`]) is a line contact, which the pieces along it read: a cylinder on a block's top, its seam on the top. One that leaves to
+/// neither and starts off the face, past the approximation tolerance, does not meet it here: a
+/// cylinder over a block's narrow mouth, level with the mouth's edges and two tolerances off them
+/// (a merged point holds both). Where such an edge comes onto the face farther on, stage 2 has it.
+// perf: a normal, and per edge a second derivative and at most one curvature of the face, for
+// each vertex held on a face's inside alone where no section or lying piece ends.
+pub(crate) fn corner_on(
+    ops: Operands<'_>,
+    side: Side,
+    v: VertexId,
+    (face, uv): (FaceId, Point2),
+    spans: &[Span],
+) -> CornerOn {
     let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
-    let Some(fc) = ops.of(side.other()).face(face) else {
-        return false;
+    let approx = ops.a.resolution().approx().mm();
+    let above = [Approach::Above; 2];
+    let surface = ops.of(side.other()).face(face).map(Face::surface);
+    let (Some(surface), Some(vx)) = (surface, ops.of(side).vertex(v)) else {
+        return CornerOn::Unproved;
     };
-    let Surface::Plane(p) = fc.surface() else {
-        return false;
+    let Some(n) = surface
+        .normal(uv, above)
+        .map(scx_num::math::UnitVec3::as_vec)
+    else {
+        return CornerOn::Unproved;
     };
-    let (Some(n), Some(vx)) = (outward(fc, p), ops.of(side).vertex(v)) else {
-        return false;
+    // The side the curve leaves to from its end at `t`, its parameter running on by `way`.
+    let leaves = |curve: &Curve, t: f64, way: f64, size: f64| -> Option<bool> {
+        let at = if way > 0.0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let [d1, d2] = curve.jet::<2>(t, at).d;
+        let (speed, u) = (d1 * way).length_and_unit()?;
+        let slack = 2.0 * rounding / size;
+        let up = u.as_vec().dot(n);
+        if up.abs() > slack {
+            return Some(up > 0.0);
+        }
+        let face_bend = surface.normal_curvature(uv, above, u.as_vec())?;
+        let bend = d2 / (speed * speed);
+        let up = bend.dot(n) - face_bend.along;
+        let slack = slack * (bend.length() + face_bend.largest);
+        (up.abs() > slack).then_some(up > 0.0)
     };
-    corner_lines(vx, rounding).is_some_and(|leave| {
-        !leave.is_empty() && leave.iter().all(|(_, d, slack, _)| d.dot(n) > *slack)
-    })
+    let (mut to, mut unproved) = ([false; 2], false);
+    for ed in vx.edges() {
+        let EdgeShape::Curve { curve, interval } = ed.shape() else {
+            unproved = true;
+            continue;
+        };
+        let middle = curve.point(interval.mid());
+        let size = middle.distance(vx.point());
+        let lies = || {
+            let on = spans
+                .iter()
+                .filter(|x| (x.side, x.edge, x.face) == (side, ed.id(), face))
+                .map(|x| x.t);
+            lies_all_along(curve, *interval, on, approx)
+        };
+        for (end, t, way) in [
+            (ed.start(), interval.min(), 1.0),
+            (ed.end(), interval.max(), -1.0),
+        ] {
+            if end.id() != v {
+                continue;
+            }
+            match leaves(curve, t, way, size) {
+                Some(true) => to[0] = true,
+                Some(false) => to[1] = true,
+                None if lies() => return CornerOn::Through,
+                None => unproved = true,
+            }
+        }
+    }
+    let off = vx.point().distance(surface.point(uv));
+    match (to, unproved) {
+        ([true, true], _) => CornerOn::Through,
+        (_, true) if off > approx => CornerOn::Apart,
+        ([false, false], _) | (_, true) => CornerOn::Unproved,
+        _ => CornerOn::Point,
+    }
 }
 
 /// The outward unit normal of the plane face `fc` (on `p`): toward the side whose shell is not
@@ -7013,7 +7104,12 @@ fn touch_lens(
 /// the face side holds it as the pin's isolated vertex (a lone vertex, D5, BO25), the other
 /// side's boundary passes through it already.
 // perf: one pass over the merged points, a face list per edge or vertex point; no geometry.
-fn edge_touches(ops: Operands<'_>, points: &[Point], found: &FaceFace) -> Vec<Touch> {
+pub(crate) fn edge_touches(
+    ops: Operands<'_>,
+    points: &[Point],
+    spans: &[Span],
+    found: &FaceFace,
+) -> Vec<Touch> {
     let mut out = Vec::new();
     for (i, p) in points.iter().enumerate() {
         if found.touches.iter().any(|t| t.point == Some(i)) {
@@ -7025,28 +7121,37 @@ fn edge_touches(ops: Operands<'_>, points: &[Point], found: &FaceFace) -> Vec<To
         // none of its edges at the point, where no section or lying piece of this stage
         // ends: a cube's corner standing on a block's top a hair over it, which no pair's
         // section reaches (the corner's faces meet the top's plane in lines that leave
-        // them at the corner). Only a corner of straight edges all leaving the plane
-        // ([`corner_leaves`]): a vertex whose edges run along the face is on a line contact.
-        let resting = || {
-            Side::BOTH.into_iter().any(|side| {
-                let (mine, theirs) = match side {
-                    Side::A => (&p.on[0], &p.on[1]),
-                    Side::B => (&p.on[1], &p.on[0]),
-                };
-                matches!(
-                    (mine.as_slice(), theirs.as_slice()),
-                    ([On::Vertex(v)], [On::Face { face, .. }]) if corner_leaves(ops, side, *v, *face)
-                )
-            }) && !found
-                    .sections
-                    .iter()
-                    .filter_map(|x| x.ends)
-                    .chain(found.lying.iter().map(|x| x.ends))
-                    .any(|e| e.contains(&i))
+        // them at the corner). One point where its edges all leave the face to one side,
+        // none where they cross it, one lies along it or the corner is off it
+        // ([`corner_on`]); where none of these is proved the build refuses to keep both
+        // sides unjoined there.
+        let resting = Side::BOTH.into_iter().find_map(|side| {
+            let (mine, theirs) = match side {
+                Side::A => (&p.on[0], &p.on[1]),
+                Side::B => (&p.on[1], &p.on[0]),
+            };
+            match (mine.as_slice(), theirs.as_slice()) {
+                ([On::Vertex(v)], [On::Face { face, uv }]) => Some((side, *v, (*face, *uv))),
+                _ => None,
+            }
+        });
+        let ended = || {
+            found
+                .sections
+                .iter()
+                .filter_map(|x| x.ends)
+                .chain(found.lying.iter().map(|x| x.ends))
+                .any(|e| e.contains(&i))
         };
-        if !p.tangent && !resting() {
-            continue;
-        }
+        let alone = match resting {
+            _ if p.tangent => true,
+            Some((side, v, at)) if !ended() => match corner_on(ops, side, v, at, spans) {
+                CornerOn::Point => true,
+                CornerOn::Unproved => false,
+                CornerOn::Through | CornerOn::Apart => continue,
+            },
+            _ => continue,
+        };
         for side in Side::BOTH {
             let (mine, theirs) = match side {
                 Side::A => (&p.on[0], &p.on[1]),
@@ -7056,26 +7161,26 @@ fn edge_touches(ops: Operands<'_>, points: &[Point], found: &FaceFace) -> Vec<To
                 continue;
             };
             let body = ops.of(side.other());
-            let mut walls: Vec<FaceId> = theirs
+            let mut walls: Vec<(FaceId, Entity)> = theirs
                 .iter()
                 .flat_map(|o| match *o {
                     On::Edge { edge, .. } => body
                         .edge(edge)
                         .into_iter()
-                        .flat_map(|e| e.fins().map(|fin| fin.face))
+                        .flat_map(|e| e.fins().map(|fin| (fin.face, Entity::Edge(edge))))
                         .collect::<Vec<_>>(),
                     On::Vertex(v) => body
                         .vertex(v)
                         .into_iter()
                         .flat_map(scx_brep::Vertex::edges)
-                        .flat_map(|e| e.fins().map(|fin| fin.face))
+                        .flat_map(|e| e.fins().map(|fin| (fin.face, Entity::Vertex(v))))
                         .collect(),
                     On::Face { .. } => Vec::new(),
                 })
                 .collect();
             walls.sort_unstable();
-            walls.dedup();
-            for g in walls {
+            walls.dedup_by_key(|w| w.0);
+            for (g, theirs) in walls {
                 out.push(Touch {
                     faces: match side {
                         Side::A => [*face, g],
@@ -7083,6 +7188,11 @@ fn edge_touches(ops: Operands<'_>, points: &[Point], found: &FaceFace) -> Vec<To
                     },
                     at: p.at,
                     point: Some(i),
+                    on: match side {
+                        Side::A => [Entity::Face(*face), theirs],
+                        Side::B => [theirs, Entity::Face(*face)],
+                    },
+                    alone,
                 });
             }
         }
@@ -7337,7 +7447,7 @@ fn traced_as<'s>(
     if matches!(*read.0, Surface::Procedural(_)) {
         return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
             operand: o.side.operand(),
-            at: scx_brep::Entity::Face(o.face.id()),
+            at: Entity::Face(o.face.id()),
             site: crate::error::NurbsSite::Traced,
         }));
     }
@@ -8180,6 +8290,8 @@ fn pairs<'o>(
                     faces: [fa, fb],
                     at: p,
                     point,
+                    on: [Entity::Face(fa), Entity::Face(fb)],
+                    alone: true,
                 });
             } else if let Some(at) =
                 crate::weld::clipped_torus_lens(ops, [face_a, face_b], [pa_acc, pb_acc])
