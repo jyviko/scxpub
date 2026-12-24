@@ -11626,3 +11626,154 @@ fn edges_off_their_face_are_told_with_their_gap() {
         );
     }
 }
+
+/// A tube bent through the angles `bends` in turn (#34575): its centre line is the circle of
+/// radius 30 about the z axis through (0, -30, 0), from (0, 0, 0) on it clockwise about +z. Its
+/// walls have the radii `walls`, the outer one first; with one, it is a solid rod. Its ends are
+/// flat, across the tube. Each wall of each bend is one face on its own torus, bounded by the
+/// two circles at its ends and one seam edge round the axis, at tube angle `seam` (0 on the
+/// outer equator, rising towards +z). The inner walls face into the tube (`same_sense` false).
+/// The innermost wall of bend `j`, where `against[j]`, has its loop listed the way round that
+/// disagrees with its `same_sense`.
+fn bent_tube(walls: &[f64], bends: &[f64], against: &[bool], seam: f64) -> Exchange {
+    let (bend, centre) = (30.0, [0.0, -30.0, 0.0]);
+    let mut longitudes = vec![PI / 2.0];
+    for b in bends {
+        longitudes.push(longitudes[longitudes.len() - 1] - b);
+    }
+    let at = |p: V, d: V, s: f64| [p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s];
+    let z = [0.0, 0.0, 1.0];
+    let radial = |u: f64| [fmath::cos(u), fmath::sin(u), 0.0];
+    let along = |u: f64| [-fmath::sin(u), fmath::cos(u), 0.0];
+    let mut w = W::default();
+    let (mut circles, mut seams) = (Vec::new(), Vec::new());
+    for &radius in walls {
+        let (mut vertices, mut rings) = (Vec::new(), Vec::new());
+        for &u in &longitudes {
+            let middle = at(centre, radial(u), bend);
+            let out = at(
+                at([0.0; 3], radial(u), fmath::cos(seam)),
+                z,
+                fmath::sin(seam),
+            );
+            let v = w.vertex(at(middle, out, radius));
+            let k = w.circle(middle, neg(along(u)), out, radius);
+            rings.push(w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)")));
+            vertices.push(v);
+        }
+        let mut own = Vec::new();
+        for ends in vertices.windows(2) {
+            let k = w.circle(
+                at(centre, z, radius * fmath::sin(seam)),
+                z,
+                [1.0, 0.0, 0.0],
+                bend + radius * fmath::cos(seam),
+            );
+            own.push(w.add(format!("EDGE_CURVE('',#{},#{},#{k},.T.)", ends[1], ends[0])));
+        }
+        circles.push(rings);
+        seams.push(own);
+    }
+    let mut faces = Vec::new();
+    for (i, &radius) in walls.iter().enumerate() {
+        let outer = i == 0;
+        for j in 0..bends.len() {
+            let a = w.axis(centre, z, [1.0, 0.0, 0.0]);
+            let torus = w.add(format!(
+                "TOROIDAL_SURFACE('',#{a},{},{})",
+                real(bend),
+                real(radius)
+            ));
+            // Counter-clockwise about the torus's normal: along the seam, up the near circle,
+            // back along the seam, down the far circle.
+            let (s, near, far) = (seams[i][j], circles[i][j], circles[i][j + 1]);
+            let mut uses = vec![(s, true), (near, true), (s, false), (far, false)];
+            if outer == (i + 1 == walls.len() && against[j]) {
+                uses.reverse();
+                for u in &mut uses {
+                    u.1 = !u.1;
+                }
+            }
+            let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+            let bound = w.bound(&oes, false, true);
+            faces.push(w.face(&[bound], torus, outer));
+        }
+    }
+    let last = longitudes.len() - 1;
+    for (k, first) in [(0, true), (last, false)] {
+        let u = longitudes[k];
+        let normal = if first { along(u) } else { neg(along(u)) };
+        let plane = w.plane(at(centre, radial(u), bend), normal, z);
+        let bounds: Vec<u64> = circles
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let o = w.oe(c[k], (i == 0) != first);
+                w.bound(&[o], i == 0, true)
+            })
+            .collect();
+        faces.push(w.face(&bounds, plane, true));
+    }
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('tube',#{shell})"));
+    w.file(&[solid])
+}
+
+/// SolidCraft's `a_tube_bent_through_two_torus_faces_imports_whole_whichever_loop_disagrees`
+/// (#34575): by Pappus the ring's area `pi (8² - 5²)` times the centre line's length `30 pi`.
+#[test]
+fn a_tube_bent_through_two_torus_faces_reads_whole_whichever_loop_disagrees() {
+    let volume = PI * (64.0 - 25.0) * 30.0 * PI;
+    let mut failed = Vec::new();
+    for against in [[false, false], [true, false], [false, true], [true, true]] {
+        for seam in [0.0, PI / 2.0, PI] {
+            let ex = bent_tube(&[8.0, 5.0], &[PI / 2.0, PI / 2.0], &against, seam);
+            for (how, got) in [("plain", try_built(&ex)), ("app", app_built(&ex))] {
+                if !solid_of(&got, 6, volume, 1e-6) {
+                    failed.push(format!("{against:?} {seam:.3} {how}: {}", told(&got)));
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of 24, want {volume}: {:#?}",
+        failed.len(),
+        &failed[..failed.len().min(8)]
+    );
+}
+
+/// SolidCraft's `a_rod_bent_through_three_to_five_torus_faces_imports_whole_whichever_loops_disagree`
+/// (#34575): whichever bends have their loops the wrong way round, the section `pi 8²` times the
+/// centre line's length.
+#[test]
+fn a_rod_bent_through_three_to_five_torus_faces_reads_whole_whichever_loops_disagree() {
+    let mut failed = Vec::new();
+    for degrees in [
+        &[30.0, 90.0, 30.0][..],
+        &[30.0, 40.0, 50.0, 30.0],
+        &[30.0; 5],
+    ] {
+        let bends: Vec<f64> = degrees.iter().map(|d| d * PI / 180.0).collect();
+        let volume = PI * 64.0 * 30.0 * bends.iter().sum::<f64>();
+        for wrong in 0..1_u32 << bends.len() {
+            let against: Vec<bool> = (0..bends.len()).map(|j| wrong >> j & 1 == 1).collect();
+            for seam in [0.0, PI / 2.0] {
+                let ex = bent_tube(&[8.0], &bends, &against, seam);
+                let got = app_built(&ex);
+                if !solid_of(&got, bends.len() + 2, volume, 1e-6) {
+                    failed.push(format!(
+                        "{degrees:?} {against:?} {seam:.3}, want {volume}: {}",
+                        told(&got)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of 112: {:#?}",
+        failed.len(),
+        &failed[..failed.len().min(8)]
+    );
+}
