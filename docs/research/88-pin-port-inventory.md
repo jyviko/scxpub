@@ -157425,10 +157425,13 @@ that is no iso line.
 - **What it does now.** Pieces of one surface joined so, directly or through others (`thicken::shared_offsets`), take one offset over all their
   boxes together, with what that offset owes. The edge's image is made from one use's pcurve, and its record is proved for the other use's
   own (`spline_rim::image::also_holds`); where that gap is not proved within the aim, the edge is refused as before.
-- **Still refused, by name.** Such an edge between two different spline surfaces (`Edge`); a piece with a crease that ends tangent, whose offset
+- **Still refused, by name.** Such an edge on a procedural surface (`Edge`): a revolution's circle or ruling moves in closed form, and nothing there
+  proves the kept pcurves of either use against that image at equal parameters. A plain arc about the axis counts as one, since at its own
+  angle it is no straight line in uv. Such an edge between two different spline surfaces (`Edge`); a piece with a crease that ends tangent, whose offset
   is extended past that side (`Net`).
 - **The pin** makes each face's offset apart and one image per use, and moves a lifted trim curve to the other use where both lie on one surface
   (`same_surface_twin`). One offset for all needs no such move.
 - Tests: `a_saddle_parted_askew_is_thickened_and_its_faces_moved_on` (three pieces, both sides, both proof modes; volume and areas by Steiner's
-  formula), `a_split_lofted_tubes_face_is_thickened_and_moved_on` (the area by an integral over the splines, made outside the program).
+  formula), `a_split_lofted_tubes_face_is_thickened_and_moved_on` (the area by an integral over the splines, made outside the program),
+  `a_turned_walls_pieces_joined_along_an_arc_are_refused` (a revolution's pieces, the arc's pcurve exact, a polyline, or a polyline with a bump).
 - sampled: none. retries: none.

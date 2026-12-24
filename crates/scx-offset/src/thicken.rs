@@ -1459,13 +1459,20 @@ impl Read {
                         // A smooth edge off the iso lines lies on both faces' nets only where
                         // the two are one: pieces of one surface, which take one offset (row
                         // `PF7527`, a lofted tube split by a plane along its length). Two
-                        // surfaces' nets are not built here.
+                        // surfaces' nets are not built here. Nor is a procedural surface: a
+                        // revolution's circle or straight ruling moves in closed form there,
+                        // and that image is not asked how far the uses' pcurves, which the
+                        // layer keeps, lie from it. A net's offset is always a net, whose
+                        // image is made from the one pcurve and proved for the other.
                         (_, Image::Net(f, place @ Place::Pcurve(_))) => {
                             let [a, b] = fins.as_slice() else {
                                 return Err(bad());
                             };
                             let one = |g: &Vec<FaceId>| g.contains(&a.face) && g.contains(&b.face);
-                            if !splines.iter().any(one) {
+                            let net = body
+                                .face(f)
+                                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+                            if !(net && splines.iter().any(one)) {
                                 return Err(bad());
                             }
                             parting_uv.push([a.face, b.face]);

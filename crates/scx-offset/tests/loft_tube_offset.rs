@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_curve::Curve;
+use scx_brep::{Brep, Document, EdgeId};
+use scx_curve::{Curve, Curve2};
 use scx_make::PatchSide;
 use scx_make::loft::{Leave, loft_sheet};
 use scx_mass::RelAccuracy;
@@ -18,7 +18,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_offset::{Join, Thicken, thicken};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, thicken};
 
 use crate::sc_b12::{all_faces, mm, near, offset_copy_ids, plane, sound, thick, vol, with_cx};
 
@@ -216,4 +216,135 @@ fn a_split_lofted_tubes_face_is_thickened_and_moved_on() {
     let out = offset_copy_ids(&solid, &[outer], 0.7);
     assert_eq!(all_faces(&out).len(), 1);
     near("moved on", area_to(&out, 1e-8), 12_154.547_635, 2e-6);
+}
+
+/// The first `pieces` of two pieces, each 5 high and one radian wide, of one revolution of a
+/// vertical line 10 from its axis, stacked along a circular arc over an interval of one radian,
+/// whose pcurve on each is `joint` of the exact one. With the arc.
+fn turned_wall(pieces: usize, joint: impl Fn(&Curve2) -> Curve2) -> (Brep, EdgeId) {
+    use scx_brep::{
+        Draft, EdgeGeom, EdgeShape, FaceRecord, RegionId, ShellRecord, UseGeom, VertexRecord,
+    };
+    use scx_curve::{Circle, Line};
+    use scx_num::frame::Sense::{Forward, Reversed};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Procedural, Revolution, Surface};
+    let line = |a: Point3, b: Point3| Curve::Line(Line::through(a, b).unwrap());
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let up = line(Point3::new(10.0, 0.0, 0.0), Point3::new(10.0, 0.0, 10.0));
+    let r = Revolution::new(&up, unit, Point3::ORIGIN, Vec3::Z).unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(r).unwrap()));
+    // away from the seam, which runs up from (10, 0, 0)
+    let arc = Extent1d::new(0.5, 1.5).unwrap();
+    let mut draft = Draft::new();
+    let shell = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .unwrap();
+    let heights = [0.0, 5.0, 10.0];
+    let rows: Vec<_> = heights
+        .iter()
+        .take(pieces + 1)
+        .map(|&z| {
+            let ends = [arc.min(), arc.max()]
+                .map(|a| Point3::new(10.0 * fmath::cos(a), 10.0 * fmath::sin(a), z));
+            let v = ends.map(|p| draft.add_vertex(VertexRecord::new(p)).unwrap());
+            let on = crate::sc_b12::frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let shape = EdgeShape::Curve {
+                curve: Curve::Circle(Circle::new(on, mm(10.0), Forward).unwrap()),
+                interval: arc,
+            };
+            (ends, v, draft.add_edge(EdgeGeom::new(shape, v)).unwrap())
+        })
+        .collect();
+    let doc = Document::default();
+    let sides: Vec<_> = (0..pieces)
+        .map(|k| {
+            let ((p, v, _), (q, w, _)) = (rows[k], rows[k + 1]);
+            [0, 1].map(|i| {
+                let shape = EdgeShape::Curve {
+                    curve: line(p[i], q[i]),
+                    interval: unit,
+                };
+                draft.add_edge(EdgeGeom::new(shape, [v[i], w[i]])).unwrap()
+            })
+        })
+        .collect();
+    for k in 0..pieces {
+        let ring = vec![
+            (rows[k].2, Forward),
+            (sides[k][1], Forward),
+            (rows[k + 1].2, Reversed),
+            (sides[k][0], Reversed),
+        ];
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        let (mut loops, _) = draft
+            .fitted_loops(&s, &[ring], &[], &doc, Proofs::Prove, budget, &stop)
+            .unwrap();
+        for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
+            if u.edge == rows[1].2
+                && let UseGeom::Pcurve { curve, .. } = &mut u.geom
+            {
+                *curve = joint(curve);
+            }
+        }
+        draft
+            .add_face(FaceRecord::new(s.clone(), [shell, shell], loops))
+            .unwrap();
+    }
+    let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    (body, rows[1].2)
+}
+
+/// Row PF7527: pieces of a procedural revolution joined along an arc are refused by name: the
+/// arc's image is the circle in closed form, which says nothing of the pcurves the layer keeps.
+/// One that hurries 8e-7 radians ahead and falls back between 1/2 and 5/8 of the way traces the
+/// same arc and lies 8e-6 mm off it at equal parameters, within the zone; at twice the radius
+/// that is 1.6e-5, past it. The exact pcurve and the same polyline without the bump are refused
+/// alike, as nothing asks yet which it is. A piece alone, its rim that arc, thickens.
+#[test]
+fn a_turned_walls_pieces_joined_along_an_arc_are_refused() {
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let thicker = |sheet: &Brep| {
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        thicken(sheet, Thicken::Out(mm(10.0)), Join::Extend, &mut cx).map(|d| d.body)
+    };
+    let solid = thicker(&turned_wall(1, Curve2::clone).0).unwrap();
+    sound("one piece", &solid);
+    // one radian of the ring from 10 to 20, 5 high
+    near("one piece", vol(&solid), 750.0, 1e-9);
+    // the pcurve through 257 points of the exact one, each read `bump` radians ahead at most:
+    // its chords stay within 1e-6 mm of the arc
+    let polyline = |bump: f64| {
+        move |exact: &Curve2| {
+            let shares = (0..=256).map(|k| f64::from(k) / 256.0);
+            let points = shares.clone().map(|s| {
+                let ahead = (1.0 - (s - 0.5625).abs() * 16.0).max(0.0);
+                let p = exact.point(0.5 + s + bump * ahead);
+                [p.x, p.y]
+            });
+            let mut knots: Vec<f64> = shares.map(|s| 0.5 + s).collect();
+            knots.insert(0, 0.5);
+            knots.push(1.5);
+            let knots = KnotVector::new(1, knots).unwrap();
+            let c = NurbsCurve::new(knots, points.collect(), None).unwrap();
+            Curve2::Nurbs(Arc::new(c))
+        }
+    };
+    let sheets = [
+        ("bumped", turned_wall(2, polyline(8e-7))),
+        ("plain", turned_wall(2, polyline(0.0))),
+        ("exact", turned_wall(2, Curve2::clone)),
+    ];
+    for (case, (sheet, arc)) in sheets {
+        let made = thicker(&sheet);
+        let refused = matches!(
+            made,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
+                SheetWhy::Edge { edge }
+            ))) if edge == arc
+        );
+        assert!(refused, "{case}: {:?}", made.map(|b| b.faces().len()));
+    }
 }
