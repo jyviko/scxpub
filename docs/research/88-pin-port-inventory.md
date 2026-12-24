@@ -153635,3 +153635,15 @@ shared side any more (no span lies in a strip), so none of the above applies. Un
   Retries: none.
 - Work added: per kept piece with a tangent merged point on an edge, one certified gap and one closed form; in the check, only for a
   pair found to cross.
+
+## PF7662 slice 1 as built (12-24): an end round beside a narrow strip
+
+- **Case.** A plate whose curved side runs on smoothly into a flat strip narrower than the ball, the side's top edge rounded: a round of the end beside the strip was refused `StandsStill`.
+- **Cause.** `closed::clears_boundary` held the rail off the edge beside it by one box of each whole curve. On a strip that leans to the coordinates the boxes of the end's arc and of the strip's far edge overlap.
+  **Built.** The boxes of the two curves' pieces, halved along the longer curve until apart, the edge's vertices as points; at most 4096 pairs are read, each charged to the call's budget with its stop heard, and an edge not proved clear is read as near, as before.
+- **Budget.** `missed_side_cap` read under an unlimited budget and a stop of its own. It now spends the call's budget and hears its stop, and hands both up. The default budget is unlimited, so an end that comes to it can take as long as before.
+- **Truth.** Strip plate, all radii `r`: `(1 - pi/4) r^2 L - (5/3 - pi/2) r^3 theta / 2` taken by the rounds, `L` the rounded stretch and `theta` its turning. Strips 6, 1.8, 1.2 and 1.05 wide at radius 2 are within 2e-5 mm3, Full clean, Prove and Sample. The ball needs a strip of 1.0 there; 0.9 is refused.
+- **Tests.** scx-blend `strip_beside_round`; `closed::tests::a_rail_is_held_off_a_leaning_edge_within_a_hard_count`; `corner::missed_side_halts`.
+- **Not built.** A strip 1.001 wide (4096 pairs do not part the curves; the pin builds it). An upright that ends on a curved contact line: slice 2.
+
+sampled: none new. retries: none. pin-shape: none.
