@@ -194,6 +194,7 @@ use scx_surface::blend::{
 use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
 mod clear;
+mod lone;
 mod tip;
 
 use crate::chain::{decide_sides, read};
@@ -212,6 +213,7 @@ use crate::{
 
 mod nets;
 mod own_seam;
+pub(crate) use lone::Lone;
 pub(crate) use nets::Nets;
 mod rings;
 pub(crate) use rings::{rims_touch, rings, rings_meet};

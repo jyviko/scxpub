@@ -211,6 +211,7 @@ mod turned_back;
 mod turns_passed;
 mod two_distance;
 mod unroll;
+mod used_up;
 mod vertex_chamfer;
 mod wedge;
 mod whole_rim;

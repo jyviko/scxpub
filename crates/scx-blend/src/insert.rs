@@ -719,6 +719,14 @@ pub enum InsertError {
         /// Why.
         cause: KeepError,
     },
+    /// The blend of `edge`, which takes the flat top beside it whole (row `PF8550`,
+    /// `crate::used_up`), did not finish: its region or a Boolean was not made.
+    FaceUsedUp {
+        /// The picked edge.
+        edge: EdgeId,
+        /// Why.
+        cause: CreaseError,
+    },
     /// A split of one surface taken out for the blend (rows `PF2374`, `PF2375`,
     /// [`crate::split_back`]) was not put back after it.
     SplitBack {
@@ -1504,7 +1512,9 @@ impl InsertError {
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
             Self::BandCrossings { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
-            Self::Crease { cause, .. } | Self::KeptEdge { cause, .. } => cause.kind(),
+            Self::Crease { cause, .. }
+            | Self::KeptEdge { cause, .. }
+            | Self::FaceUsedUp { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } | Self::WholeRim { cause, .. } => cause.kind(),
             Self::SplitBack { cause, .. } => cause.kind(),
             Self::Flatten { cause, .. }
@@ -1544,6 +1554,7 @@ impl InsertError {
             Self::Crease { .. } => "blend_crease",
             Self::Kept { .. } => "blend_kept_feature",
             Self::WholeRim { .. } => "blend_whole_rim",
+            Self::FaceUsedUp { .. } => "blend_face_used_up",
             Self::KeptEdge { .. } => "blend_kept_edge",
             Self::SplitBack { .. } => "blend_split_back",
             Self::Flatten { .. } => "blend_flatten",
@@ -1886,6 +1897,12 @@ impl fmt::Display for InsertError {
                 write!(
                     f,
                     "chain {chain}'s round keeping an edge: {cause} (row PF3892)"
+                )
+            }
+            Self::FaceUsedUp { cause, .. } => {
+                write!(
+                    f,
+                    "a blend that takes the flat top beside it whole: {cause} (row PF8550)"
                 )
             }
             Self::WholeRim { cause, .. } => {
@@ -4497,6 +4514,14 @@ fn blend_asked(
     // one ring in place of two corners, decided from closed forms
     if let Some(found) = crate::whole_rim::ahead(body, asks, opts, cx)? {
         return crate::whole_rim::ring(body, asks, &found, opts, cx);
+    }
+    // a flat top its one picked edge's blend takes whole, its walls curved where the edge ends
+    // (row `PF8550`): cut from its own piece of the part, decided from closed forms, then the
+    // other picks
+    if let Some(found) = crate::used_up::find(body, asks, opts, cx)? {
+        return crate::used_up::build(body, asks, &found, cx, |on, left, cx| {
+            blend_asked(on, left, opts, cx)
+        });
     }
     // the splits of one surface where asked edges meet, taken out (row `PF898`); the pin
     // takes them out in ops (`without_splits_with_ends`) before its session sizes anything
@@ -35325,6 +35350,7 @@ impl scx_brep::Located for InsertError {
             Self::Unrolled { overflow, why } => [overflow.loci(), why.loci()].concat(),
             Self::NoRoom { edge, why } => [edge.loci(), why.loci()].concat(),
             Self::Crease { cause, .. } | Self::KeptEdge { cause, .. } => cause.loci(),
+            Self::FaceUsedUp { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::Kept { face, cause } | Self::WholeRim { face, cause } => {
                 [face.loci(), cause.loci()].concat()
             }
@@ -35477,6 +35503,7 @@ impl InsertError {
             | Self::Swallowed { edge, .. }
             | Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
+            | Self::FaceUsedUp { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),

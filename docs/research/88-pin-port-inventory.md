@@ -161400,3 +161400,30 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+||||||| parent of a4f5e947be (PF8550: a flat top its one picked edge's blend takes whole goes, its walls meeting the blend)
+
+## PF8550 as built (12-24, rim-sliver-1): a flat top its one picked edge's blend takes whole
+
+**The case.** Two bites whose circles cross just inside a disc's rim leave a sliver of the disc between them, a second body (R 50, b 10: 22.957 to
+  23.074 degrees apart). Its rim rounded wider than it is deep was refused `blend_unrolled`, and with it the whole ask; the pin refuses it too.
+
+- New module `scx-blend/src/used_up.rs`, called once in `blend_asked`. Decided from closed forms before anything is built: a plane top of one loop of
+  lines and circles, one of them picked at a constant size, every wall square to it, one edge down at each corner longer than the blend is deep, and
+  the blend's foot past every other edge of the top by more than the tolerance.
+- Built as the piece of (part and the blend's region) that holds the top, taken away from the part. Other material the region meets, like the neck of
+  the disc behind the sliver, is in another piece and is left. The other picks are then blended on that body.
+- A straight edge between two plane ends keeps the crease trim, which builds it. An arc between plane ends comes here at every size: the crease trim
+  built 3 and refused 10 on the same wedge.
+- A cylinder wall at the picked edge's end must be hollow, a bite's, and meet the picked wall at a corner. Past a bulging end (a nose, a plate's
+  round side) the blend ends where the run-outs say, on a ledge or a cap or as too large; those routes and refusals are unchanged.
+- Not taken: a top with a leaning wall, a NURBS wall, a hole, or a second pick on it or at its corners; those answer as before. A foot within the
+  tolerance of the top's last corner is not taken either.
+- Taken only where the column under the top is joined to nothing as deep as the blend's foot on any wall: each wall there is bounded by the top's
+  edges and the drops at its corners alone. A tab, a hole or a notch on a wall in that slab leaves the old refusal; one below it (a plate) does not.
+- The cut's own warnings and the other picks' are kept, on the entities they name.
+- Left refused: a blend wide enough to pass right over a bite another pick ends on (the case above rounded 12, wider than the bites' 10). It is one
+  blend over the bite (`past_opening`), and that route does not yet hold two bites that overlap: at 22.9 degrees, with no sliver, it already builds
+  143025.3458 for a round of 12, more than the 142999.8551 of the rounded disc less the bites.
+- A step that fails is `InsertError::FaceUsedUp`, naming the picked edge. Nothing else is tried.
+- Pin functions ported: none, the pin refuses the case. Sampled: none new. Retries: none.
+- Tests: `face_used_up.rs`, volumes by quadrature, both modes. Lab: `disc_rim_overflow` points `sliver_between_bites`, `sliver_between_bites_small`.

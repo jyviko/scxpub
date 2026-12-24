@@ -6776,6 +6776,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Two more inputs refused the same way (rows PF7104, PF7105; R 50, h 20, bite 10, pin bce254529d): the bite at 180 degrees, across from the wall's seam, and two bites, at -30 and 60 degrees; rounds 11, 12, 19 and the chamfer of 12. Truths by the same integral, one bite then two: 146793.440120, 145444.300370, 133012.041692, 134439.813150; 144264.087382, 142996.877789, 131216.934054, 132609.903358. scx builds them, one blend face each.
 - Row: PF6211 (scx). Seen: pin 201c9b5c48.
 
+### `sliver-top-taken-whole-refused`
+
+**solidcore refuses a round or chamfer of the one picked edge of a flat top where the blend is wider than the top is deep and curved walls stand round it. The input is valid: the top goes whole and its walls meet the blend.**
+- Input (case lab `disc_rim_overflow`, points `sliver_between_bites` and `sliver_between_bites_small`; Brett's lab report 47f0895c, row PF8550): a disc of radius 50 and thickness 20 less two through cylinders of radius 10 about rim points 23 degrees apart. Their circles cross 0.209 inside the rim and leave a sliver of the disc between them, a second body. Both bodies' top rims are rounded 10 or 0.5, or chamfered 0.5.
+- Truth: each body's rim is blended by itself; the walls are vertical, so what the blend takes is the integral over the radius of the top's width times the height its section loses there (tanh-sinh and Gauss, 1e-9): 145436.638334, 151050.050709, 151030.580350.
+- solidcore (Sample, nurbs off): TooLarge at 10, NoRoom at 0.5 for both. At 22.9 and 23.1 degrees, where there is no sliver, it builds the round of 10: 145438.26159 and 145425.03200.
+- scx: refused `blend_unrolled`; with PF8550 it builds all three, 11 faces, Full clean, under Sample and Prove (`crates/scx-blend/tests/face_used_up.rs`).
+- Row: PF8550 (scx). Seen: pin d917cbe37f.
+
 ### `pin-pole-strip-two-caps-wrong`
 
 **solidcore builds an invalid body of the wrong volume for a ball less a strip two zones wide across its pole, in the frames where the pole lies in or by the strip.**
