@@ -158090,4 +158090,4 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   with promotion on, 8 and 9, as too large (the lab's point `r_8_nurbs`; main refuses every net of this body tried). The band-cut check is
   suspected there, not confirmed.
 - **Lab.** `bar_through_sphere`, its points beside bce254529d. Not published: the full check of the nets at 6.5 and 10 takes many minutes each.
-- **Also built:** `sphere_box`'s point `edges_all_seam_15` (row PF7074), which was refused, at 4675.087046752 where the truth is 4675.087043518.
+- `sphere_box`'s point `edges_all_seam_15` builds with this change alone too; main builds it since PF7074.
