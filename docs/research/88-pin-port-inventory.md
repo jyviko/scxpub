@@ -156614,6 +156614,8 @@ slow-downs: none on what built before; the cases above were refused. One blend a
     such a line: a well down through the edges round a face printed on the cube's top. So of a sheet's face and a solid's of one set that share no
     edge it is also asked whether they touch where no vertex they share holds it (`scx_check::faces_touch_pairs`, new: the check's test of shells
     apart, whatever the shells): `Touching`. A sheet that only touches its own solid so is refused as well.
+  - A well whose floor lies flat on the cube's top is refused by the first rule, though its union, 1480, is sound; the pin builds it. Its walls
+    standing on edges printed there, with no floor of their own, join and fill.
   - Not looked for: crossings between closed sheets where no solid is among them (PF7837), and faces of one supplied solid that cross.
   - The pin fills all of these: docs/12 `sheet-crossing-its-solid-stitched-valid`.
 - `Want::Solid` gives no face with material on neither side: a sheet that closes on its own beside the solid is refused (`SolidFault::Sheet`), whether or not another

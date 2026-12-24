@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Wrong solids**
 
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
+- [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
 - [`oblong-pyramid-apex-filled`](#oblong-pyramid-apex-filled): four equal rounds at the apex of a pyramid on an oblong base get a fill, not the two balls and the ridge's round a rolling ball leaves.
@@ -434,6 +435,29 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
 
 ## Wrong solids
+
+### `sheet-crossing-its-solid-stitched-valid`
+
+**A sheet stitched onto a solid closes off a space that solidcore fills without asking whether the sheet runs into the solid, or through another sheet on it. The solid it gives has lost material or holds it twice, and its check calls it valid.**
+- Input A: the cube `[0, 10]^3` and a hood of sheets on its top edges up to z = 15, whose roof has a well 2 x 2 down to a floor at `f`. At `f` = 9 the well goes through the cube's top.
+- Input B: the cube, a hood on its top and a second hood from its bottom round and through the first.
+- Truth: A, a fill adds material only, so 1480 as a union (the well stopped at the cube) and never less; `1500 - 4 (15 - f)` for `f` from 10 up. B, 3400 as a union. The sheets cross, so neither is one sound solid as given.
+
+| case | truth | solidcore | scx |
+|---|---|---|---|
+| A, f = 11 | 1484 | 1484 | 1484 |
+| A, f = 10.01 | 1480.04 | 1480.04 | 1480.04 |
+| A, f = 10, the floor flat on the cube | 1480 | 1480 | refused (its floor lies on the top) |
+| A, f = 9.99 | 1480 | 1479.96, valid | refused |
+| A, f = 9 | 1480 | 1476, valid | refused |
+| B, clear of each other | 3380 | 3380 | 3380 |
+| B, crossing | 3400 | 3500, valid | refused |
+
+- solidcore (pin bce254529d, `solidcore_ops::stitch::sew` at 1e-6, every fix on): as above, A in either order. The same volumes with the well's mouth printed on the cube's top as a face of its own. Its `first_crossing` finds the crossing in B; in A it finds none, for the face the well crosses is gone.
+- What a user sees: a cover with a pocket set too deep eats into the part under it, and nothing says so.
+- scx (row PF6547): the faces are asked before any is removed. A solid is refused with the sheet's face named (`SolidFault::Crossing`; through printed edges `NestingPending::Touching`), and the sheets are left joined and unfilled where a solid is not asked for.
+- Evidence: `crates/scx-make/tests/stitch_onto_solid.rs` `a_hoods_well_into_its_own_cube_is_refused`, `a_hoods_well_through_edges_printed_on_the_cube_is_not_filled`, `two_hoods_of_one_solid_fill_only_where_they_do_not_cross` (a smaller second hood than B's).
+- Row: none for the crossings (scx right). Seen: pin bce254529d.
 
 ### `pin-torus-box-corner-folded-round`
 

@@ -1305,11 +1305,11 @@ fn refused_and_left(solid: &Brep, sheets: &[Brep], why: impl Fn(&StitchError) ->
     }
 }
 
-/// `solid` of 1000 with the well of [`hood_with_a_well`] clear of it at `floor`: one solid.
+/// `solid` of 1000 with the hood `sheets`, whose well ends clear of it or on its edges at `floor`:
+/// one solid, `inside` faces taken out.
 #[track_caller]
-fn fills_round_the_well(at: &At, solid: &Brep, floor: f64, inside: usize) {
-    let sheets = hood_with_a_well(at, floor);
-    let first = refs(solid, &sheets);
+fn fills_round_the_well(solid: &Brep, sheets: &[Brep], floor: f64, inside: usize) {
+    let first = refs(solid, sheets);
     let mut last = first.clone();
     last.reverse();
     for sheets in [&first, &last] {
@@ -1331,7 +1331,7 @@ fn fills_round_the_well(at: &At, solid: &Brep, floor: f64, inside: usize) {
 fn a_hoods_well_into_its_own_cube_is_refused() {
     for at in At::all() {
         let cube = at.cube();
-        // through it, just through it, and its floor flat on it
+        // through it, just through it, and its floor flat on it (1480 as a union, not built)
         for floor in [9.0, 9.99, 10.0] {
             refused_and_left(&cube, &hood_with_a_well(&at, floor), |e| match e {
                 StitchError::Refused(StitchRefusal::NotSolid {
@@ -1343,14 +1343,15 @@ fn a_hoods_well_into_its_own_cube_is_refused() {
             });
         }
         for floor in [10.01, 11.0] {
-            fills_round_the_well(&at, &cube, floor, 1);
+            fills_round_the_well(&cube, &hood_with_a_well(&at, floor), floor, 1);
         }
     }
 }
 
 /// The same with the well's mouth printed on the cube's top, a square face of its own: the well's
 /// walls go through the edges round it, so they meet the two faces of the top only on their
-/// boundaries, and none crosses another. Taken into the cube all the same, and not filled.
+/// boundaries, and none crosses another. Taken into the cube all the same, and not filled. Clear
+/// of the top, or standing on those edges, it fills.
 #[test]
 fn a_hoods_well_through_edges_printed_on_the_cube_is_not_filled() {
     for at in At::all() {
@@ -1374,6 +1375,11 @@ fn a_hoods_well_through_edges_printed_on_the_cube_is_not_filled() {
                 _ => None,
             });
         }
-        fills_round_the_well(&at, &cube, 11.0, 2);
+        fills_round_the_well(&cube, &hood_with_a_well(&at, 11.0), 11.0, 2);
+        // its walls standing on the edges, no floor of its own: they join there, and only the
+        // face round the mouth goes
+        let mut standing = hood_with_a_well(&at, 10.0);
+        standing.pop();
+        fills_round_the_well(&cube, &standing, 10.0, 1);
     }
 }
