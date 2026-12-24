@@ -303,6 +303,7 @@ fn tool(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     ) {
         Ok(p) => p,
         Err(err @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {

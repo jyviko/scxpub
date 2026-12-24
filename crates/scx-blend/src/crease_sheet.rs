@@ -1294,14 +1294,21 @@ pub fn crease_sheet(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<CreaseSheet>, InsertError> {
-    let plan =
-        match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop, cx.settings.proofs) {
-            Ok(p) => p,
-            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
-                return Err(InsertError::Plan(e));
-            }
-            Err(_) => return Ok(None),
-        };
+    let plan = match crate::plan::plan_past(
+        body,
+        asks,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+        cx.promotes(),
+    ) {
+        Ok(p) => p,
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+            return Err(InsertError::Plan(e));
+        }
+        Err(_) => return Ok(None),
+    };
     sheet_of(body, &plan, budget, cx)
 }
 

@@ -450,8 +450,8 @@ pub enum CornerRoute {
         /// vertex.
         edges: [EdgeId; 2],
     },
-    /// Every edge at the vertex rounded, of both convexities, where the wrap of the two-pass
-    /// blend (row `BL32`) cannot take the corner (row `PT67f`): the pin's concave N x N corner
+    /// Every edge at the vertex rounded, of both convexities, where the plan's order fills the
+    /// corner instead of wrapping it (`crate::mixed_order`): the pin's concave N x N corner
     /// (`FilletCornerKind::ConcaveNByN`; `fillet_corner::topology::concave_nxn` and the
     /// default corner patch), blended in one pass with all the rounds (row `PT67g'a`).
     /// Its corner face is one tangent Coons patch (rows `PT67g'b1`, `PT67g'b2`,
@@ -7010,13 +7010,14 @@ pub fn vertex_least_setback(
     }];
     let tolerance = cx.doc.resolution().approx();
     let mut budget = cx.budget();
-    let plan = crate::plan::plan_under(
+    let plan = crate::plan::plan_as(
         body,
         &asks,
         tolerance,
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(LeastSetbackError::Plan)?;
     let corner = plan

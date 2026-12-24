@@ -52,8 +52,11 @@ use about::{
 
 use outside::Outside;
 
+pub(super) use beside::Neighbours;
+
 mod about;
 mod bands;
+mod beside;
 mod lunes;
 mod outside;
 mod round_slit;
@@ -1402,6 +1405,7 @@ impl Assembler<'_> {
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let mut work = Work { budget, stop };
+        self.read_neighbours(&mut work);
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
         // seamed in turn.
         let mut fi = 0;
@@ -1455,20 +1459,10 @@ impl Assembler<'_> {
         let (entity, surface, natural) = (f.entity, f.surface.clone(), f.natural);
         let wait = |waits| Err(BuildError::Pending { entity, waits });
         let mut ends: Vec<VertexId> = Vec::new();
-        let mut twice = false;
-        let mut seen: Vec<EdgeId> = Vec::new();
-        for lp in &f.loops {
-            // A slit among other loops (PF3202: a bore touching a floor along a line) runs
-            // out and back on its edges inside the face; it is no seam.
-            let slit = f.loops.len() > 1 && slit::slit_path(lp).is_some();
-            for &(e, _) in lp {
-                twice |= !slit && seen.contains(&e);
-                if !slit {
-                    seen.push(e);
-                }
-                if let Some(x) = self.edge_in(e) {
-                    ends.extend(x.ends);
-                }
+        let twice = beside::has_seam(&f.loops);
+        for &(e, _) in f.loops.iter().flatten() {
+            if let Some(x) = self.edge_in(e) {
+                ends.extend(x.ends);
             }
         }
         // A seam already in a loop (an edge used twice outside the slits) settles the face
@@ -1594,9 +1588,10 @@ impl Assembler<'_> {
                     };
                     return self.add_seam(fi, entity, seam);
                 }
-                // One that says it is the outside of its one rim where a face beside it that is
-                // right itself says the rim is written the wrong way round: the rim turned.
-                if self.turn_contradicted_rim(&surface, fi, &nat) {
+                // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
+                // out.
+                if self.rim_contradicted(fi) == Some(true) {
+                    self.turn_rim(fi);
                     return self.seam_face(fi, work);
                 }
                 // A torus face that is the outside of its loops: the torus less what they
@@ -1758,7 +1753,7 @@ impl Assembler<'_> {
     /// stretches are read from each use's exact extent ([`Curve2::extent_over`], within the
     /// allowance), not from samples.
     fn torus_outside(
-        &self,
+        &mut self,
         fi: usize,
         surface: &Surface,
         nat: &[Vec<(EdgeId, Sense)>],
@@ -1771,20 +1766,8 @@ impl Assembler<'_> {
         if torus.pole().is_some() || nat.is_empty() {
             return Ok(None);
         }
-        let sides = [ShellId::from_raw(0); 2];
-        let near = self.near_proofs(surface, nat, work)?;
-        for l in nat {
-            let Ok(written) =
-                self.draft
-                    .exact_loops_proved(surface, core::slice::from_ref(l), &near, self.doc)
-            else {
-                return Ok(None);
-            };
-            if FaceRecord::new(surface.clone(), sides, written.records).is_bounded_region()
-                != Some(false)
-            {
-                return Ok(None);
-            }
+        if !self.all_clockwise(surface, nat, work)? {
+            return Ok(None);
         }
         let mine: Vec<(EdgeId, Sense)> = self
             .faces
@@ -1792,11 +1775,16 @@ impl Assembler<'_> {
             .into_iter()
             .flat_map(|f| f.loops.iter().flatten().copied())
             .collect();
-        if !self.patch_beside(fi, &mine, |g| match g {
-            Surface::Torus(t) => Some(t.sense() == torus.sense()),
-            _ => None,
-        }) {
+        if !self.patch_beside(fi, &mine) {
             return Ok(None);
+        }
+        // Two faces that meet on one torus are not both the rest of it: a ring in patches with
+        // every loop the wrong way round, where each confirms the next.
+        for kin in self.kin_on_surface(fi, &mine) {
+            if self.all_clockwise(&kin.surface, &kin.loops, work)? {
+                self.contradicted(fi);
+                return Ok(None);
+            }
         }
         let (major, minor) = (torus.major().mm(), torus.minor().mm());
         let reach = self.allowance();
@@ -1824,6 +1812,26 @@ impl Assembler<'_> {
         Ok(free(0, major - minor)
             .zip(free(1, minor))
             .map(|(x, y)| Point2 { x, y }))
+    }
+
+    /// Whether every loop of `nat`, about the natural normal of `surface`, a torus, runs
+    /// clockwise: its exact pcurves do not bound a region. `false` where they cannot be written.
+    fn all_clockwise(
+        &self,
+        surface: &Surface,
+        nat: &[Vec<(EdgeId, Sense)>],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let sides = [ShellId::from_raw(0); 2];
+        let near = self.near_proofs(surface, nat, work)?;
+        Ok(nat.iter().all(|l| {
+            self.draft
+                .exact_loops_proved(surface, core::slice::from_ref(l), &near, self.doc)
+                .is_ok_and(|written| {
+                    FaceRecord::new(surface.clone(), sides, written.records).is_bounded_region()
+                        == Some(false)
+                })
+        }))
     }
 
     /// The proofs that the edges of `loops` lie near `surface`, as the gap pass proves them

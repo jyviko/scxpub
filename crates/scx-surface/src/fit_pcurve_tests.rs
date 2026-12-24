@@ -1512,3 +1512,70 @@ fn a_pcurve_up_to_where_the_parameter_runs_out_is_fitted() {
         }
     }
 }
+
+/// Row PF7719: a pcurve that stands within the aim of its edge all along, but passes a net ball's
+/// pole at another distance than the edge does: `1.46e-5` for `9.75e-6`. The ordinary gap is
+/// proved within the aim. The pole's rule turns the round down, and says so by its priorities
+/// alone: no span states a distance it does not reach.
+#[test]
+fn a_swing_beside_a_pole_is_ranked_and_never_stated_as_a_distance() {
+    let r = 0.975;
+    let ball = Sphere::new(world(), mm(r), Sense::Forward).unwrap();
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let face = Surface::Nurbs(Arc::new(ball.to_nurbs(&whole).unwrap()));
+    // The great circle whose plane is `tilt` off the ball's axis.
+    let section = |tilt: f64| {
+        let (s, c) = fmath::sin_cos(tilt);
+        let normal = Vec3::new(0.0, c, s);
+        let frame = Frame::new(Point3::ORIGIN, normal, Vec3::new(0.0, -s, c)).unwrap();
+        Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap())
+    };
+    let (edge, other) = (section(1e-5), section(1.5e-5));
+    let (over, within, stop) = (span(-0.4, 0.4), 7.6e-6, Stop::new());
+    let fit = spline_pcurve(
+        &other,
+        &face,
+        over,
+        PcurveAim::within(1e-6),
+        res(1e-9),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    // Each point of one circle is within `5e-6 r` of the other's at the same parameter.
+    let apart = 5e-6 * r + 1e-6;
+    let Surface::Nurbs(net) = &face else {
+        panic!("a net")
+    };
+    let poles = PastPole::of(&face, net.domain(), &edge, over, within);
+    assert_eq!(poles.len(), 1, "{poles:?}");
+    let spans: Vec<Extent1d> = fit.spans.iter().map(|s| s.span).collect();
+    let round = |poles: Vec<PastPole>| {
+        let mut gap = EdgeGap {
+            surface: &face,
+            curve: &edge,
+            width: straddle(Some(0.0), within),
+            over,
+            asked: false,
+            last: f64::INFINITY,
+            poles,
+            priorities: None,
+            proving: Proving::Every,
+            deferred: false,
+        };
+        let budget = &mut Budget::unlimited();
+        let out = gap
+            .certify(&fit.pcurve, &spans, within, budget, &stop)
+            .unwrap();
+        (out, gap.priorities())
+    };
+    let (plain, none) = round(Vec::new());
+    assert!(plain.iter().all(|c| c.bound <= within), "{plain:?}");
+    assert_eq!(none, None);
+    let (held, ranks) = round(poles);
+    let ranks = ranks.unwrap();
+    assert!(ranks.iter().any(|&x| x > within), "{ranks:?}");
+    for c in &held {
+        assert!(c.bound == f64::INFINITY && c.lower <= apart, "{c:?}");
+    }
+}

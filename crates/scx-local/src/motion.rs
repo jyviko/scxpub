@@ -282,7 +282,9 @@ pub fn move_faces(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, Sweep::Asked, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
+    moved(body, faces, by, Sweep::Asked, cx)?
+        .map(|done| done.say_used_up(body))
+        .ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// [`move_faces`] for a caller that reads the result's crossings itself (`scx-offset`'s direct
@@ -298,7 +300,9 @@ pub fn move_faces_unread(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, Sweep::Unread, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
+    moved(body, faces, by, Sweep::Unread, cx)?
+        .map(|done| done.say_used_up(body))
+        .ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// [`move_faces_unread`], each face only moved and the faces beside it met: no space a flat face
@@ -315,7 +319,9 @@ pub fn move_faces_alone(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, Sweep::Alone, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
+    moved(body, faces, by, Sweep::Alone, cx)?
+        .map(|done| done.say_used_up(body))
+        .ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// [`move_faces_unread`] where what the faces pass is known: taken with the space, or nothing but
@@ -332,7 +338,7 @@ pub fn move_faces_through(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    moved(body, faces, by, Sweep::Known, cx)
+    Ok(moved(body, faces, by, Sweep::Known, cx)?.map(|done| done.say_used_up(body)))
 }
 
 /// What becomes of the space a flat face sweeps through faces it is not beside, and of a face
@@ -350,6 +356,7 @@ enum Sweep {
 }
 
 /// The move with its swept space as `sweep` says: `None` only for [`Sweep::Known`].
+/// The faces used up on the way are stated in the report and not yet said.
 fn moved(
     body: &Brep,
     faces: &[FaceId],

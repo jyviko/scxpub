@@ -1235,6 +1235,7 @@ mod tests {
             &mut budget,
             &stop,
             proofs,
+            cx.promotes(),
         )
         .unwrap();
         let planned = budget.used();

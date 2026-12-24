@@ -108,7 +108,9 @@ impl scx_brep::op::NoSkips for Offset {
 /// `body` with each face of `asks` offset by its distance away from the material (positive
 /// grows a solid there), joined by `join` (module docs).
 ///
-/// The work in the report is the replacement's intersections plus the reach's units.
+/// The work in the report is the replacement's intersections plus the reach's units. A face
+/// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`); the shells
+/// and thickens made of the same steps say nothing of it.
 ///
 /// # Errors
 ///
@@ -127,6 +129,16 @@ impl scx_brep::op::NoSkips for Offset {
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`];
 /// - [`OffsetError::Local`] for the replacement's other refusals and defects.
 pub fn offset_faces(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    offset_unsaid(body, asks, join, cx).map(|done| done.say_used_up(body))
+}
+
+/// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
+fn offset_unsaid(
     body: &Brep,
     asks: &[(FaceId, Length)],
     join: Join,
@@ -197,8 +209,10 @@ pub fn offset_faces(
         Err(e @ OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
             match whole_inset(body, asks, join) {
                 Some(wall) => match crate::features::inset_by_features(body, wall, join, cx)? {
-                    Some(done) => {
+                    Some(mut done) => {
                         split = true;
+                        // the features' own solids are none of the body's to name
+                        done.report.closed.clear();
                         Ok(done)
                     }
                     None => Err(e),
@@ -1520,7 +1534,9 @@ fn resolve(
             gate(&brep, cx)?;
             let mut report = Report::empty(budget.used());
             report.warnings = warnings;
-            Ok(Done::new(brep, changes, report))
+            let mut done = Done::new(brep, changes, report);
+            done.report.closed = crate::used_up::closures(body, asks, &done);
+            Ok(done)
         }
         // The winding path's own refusal hides no more telling cause.
         Err(e) if changes(&e) && !changes(&refused) => Err(refused),

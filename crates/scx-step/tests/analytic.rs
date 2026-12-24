@@ -3585,6 +3585,81 @@ fn a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_mer
     );
 }
 
+/// The ellipsoid of [`a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`]
+/// cut flat at x = -3.5, its seam from pole to pole written as a bound of its own, out and back,
+/// beside the rim (a circle of radius 4 that goes round no pole). Whichever of the spline's
+/// parameters goes round, whichever bound is marked outer, and with the seam on the spline's
+/// first column or a quarter turn from it, the solid is the ellipsoid less the cap (row PF8147):
+/// `a b c pi (4 / 3 - (1 - h)^2 (2 + h) / 3)` with `h = 0.6`. The pin reads the cap cut off
+/// instead where `v` goes round (docs/12 `spline-seam-loop-round-v-read-as-slit`).
+#[test]
+fn a_cut_spline_ellipsoid_with_its_seam_as_a_bound_of_its_own_is_the_large_side() {
+    let (a, r, h) = (7.5, 5.0, 0.6);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ball
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let want = a * r * r * PI * (4.0 / 3.0 - (1.0 - h) * (1.0 - h) * (2.0 + h) / 3.0);
+    // The exchanged net's normal is turned.
+    for (round, net, same_sense) in [("u", n.clone(), true), ("v", n.swapped(), false)] {
+        for on_column in [true, false] {
+            for seam_outer in [false, true] {
+                let what = format!("round {round}, column {on_column}, seam outer {seam_outer}");
+                let mut w = W::default();
+                let ellipsoid = stretched_rational(&mut w, &net, a / r);
+                let ends = [-r, r].map(|z| w.vertex([1.0, 2.0, z]));
+                let k = if on_column {
+                    // In the plane y = 2, on the side of +x.
+                    let ax = w.axis([1.0, 2.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+                    w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(r)))
+                } else {
+                    // In the plane x = 1, on the side of +y.
+                    w.circle([1.0, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], r)
+                };
+                let seam = w.add(format!("EDGE_CURVE('',#{},#{},#{k},.T.)", ends[0], ends[1]));
+                let cut = [1.0 - a * h, 2.0, 0.0];
+                let k = w.circle(cut, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.8 * r);
+                let v = w.vertex([cut[0], 2.0 + 0.8 * r, 0.0]);
+                let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+                let (o, out, back) = (w.oe(rim, true), w.oe(seam, true), w.oe(seam, false));
+                let mut bounds = [
+                    w.bound(&[o], !seam_outer, true),
+                    w.bound(&[out, back], seam_outer, true),
+                ];
+                if seam_outer {
+                    bounds.reverse();
+                }
+                let side = w.face(&bounds, ellipsoid, same_sense);
+                let o = w.oe(rim, false);
+                let bound = w.bound(&[o], true, true);
+                let plane = w.plane(cut, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+                let flat = w.face(&[bound], plane, true);
+                let shell = closed_shell(&mut w, &[side, flat]);
+                let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+                let s = try_built(&w.file(&[solid]))
+                    .unwrap_or_else(|e| panic!("{what}: {e} ({})", e.name()));
+                assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+                assert_eq!(s.faces.len(), 2, "{what}");
+                assert!(
+                    !s.notes
+                        .iter()
+                        .any(|n| matches!(n, Note::SlitDropped { .. })),
+                    "{what}: {:?}",
+                    s.notes
+                );
+                let v = vol(&s);
+                assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} vs {want}");
+            }
+        }
+    }
+}
+
 /// A patch of the elliptic tube of [`stretched_rational`] (semi-axes 7.5 along x and 5 along
 /// y about (1, 2)), written as its exact rational B-spline over the angles `0..turn` (a turn
 /// for the closed tube, half a turn for an open half), between the angles `t0` and `t1` and

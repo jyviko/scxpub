@@ -58,8 +58,8 @@ pub use build::{
     SQUARE_MOST_ORDER, loft, loft_piecewise, loft_to_point, loft_uncapped,
 };
 pub use centerline::{
-    CenterlinePlane, centerline_crossings, loft_centerline, loft_centerline_sheet,
-    rail_through_middles, straightened,
+    Centerline, CenterlinePiece, CenterlinePlane, centerline_crossings, loft_centerline,
+    loft_centerline_sheet, rail_through_middles, straightened,
 };
 pub use connect::{Connector, SectionPoint, loft_connectors};
 pub use dome::{dome_wall_net, loft_to_point_tangent};

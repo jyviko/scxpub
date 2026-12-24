@@ -1529,8 +1529,44 @@ pub(crate) fn moved_prepared(
     carried_offset(body, asks, carried, offsetting, Some(prepare), cx)
 }
 
-/// [`with_blends`] on the blends `carried`, `prepare` (if any) run before the move.
+/// [`with_blends`] on the blends `carried`, `prepare` (if any) run before the move. A round behind
+/// one of them that its sharp corner passes comes off first and goes back last ([`behind`]).
 fn carried_offset(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    carried: Vec<Carried>,
+    offsetting: Offsetting<'_>,
+    prepare: Option<Prepare<'_>>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
+    let open = opened(offsetting);
+    let last = behind::passed(body, &carried, &asked, open, cx);
+    if last.is_empty() {
+        return carried_through(body, asks, carried, offsetting, prepare, cx);
+    }
+    // perf: a second delete and a second reblend, only where the move would cross the round
+    let mut declined = false;
+    let done = follow(body, &last, cx, |removed, cx| {
+        let again = found(
+            removed,
+            asks,
+            Moves::Offset,
+            (Picks::of(offsetting), open),
+            cx,
+        )?;
+        let moved = carried_through(removed, asks, again, offsetting, prepare, cx)?;
+        declined = moved.is_none();
+        moved.map(Some).ok_or(OffsetError::NoFaces)
+    });
+    if declined {
+        return Ok(None);
+    }
+    done.map(Some)
+}
+
+/// The offset of `asks` with the blends `carried` off, and these put back on it.
+fn carried_through(
     body: &Brep,
     asks: &[(FaceId, Length)],
     mut carried: Vec<Carried>,
@@ -1685,6 +1721,7 @@ fn follow<K>(
     Ok(done)
 }
 
+mod behind;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, heal, prepare_turn};

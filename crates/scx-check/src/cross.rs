@@ -651,6 +651,20 @@
 //! the sphere runs on through). The net keeps what it owes: nothing here says which side of it
 //! is out.
 //!
+//! **A ball's net on a wall** (row `PF7719`). The same net against a cylinder's wall, itself a
+//! cylinder or a net proved one, where its poles are on the wall or a hair off it: the two nets
+//! meet in a corner at the pole, and the general method cannot tell there whether the curve is in
+//! the box. The points are a sphere's and a cylinder's, each within a proved distance, so the pair
+//! is asked as those two (`ball_on_wall`), charted afresh: the sphere's axis along the line from the
+//! cylinder's to its centre, the cylinder's cut on the side away from it. Where they are proved to
+//! cross at more than 30 degrees all along, and to keep clear of the new poles, their curve is
+//! traced once, whole, on those regular charts, carries what the nets may be off (that distance
+//! over the sine), and is judged against both faces' trims as the ball's circle on a plane is, past
+//! either net's rim too. Any other such pair is asked as before; both are decided before the trace,
+//! and a refusal of the trace is the pair's answer. Where all they share is in a strip along the axis
+//! no wider than the allowance (one radius on one axis, touching all along a circle, or a hair past
+//! that) they touch at most as far as the width tells, which is no crossing; it does not prove them tangent.
+//!
 //! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
 //! point loop's vertex, a vertex of two regions (BO25). A pair of faces with no shell in common
@@ -728,7 +742,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis, closure};
 use scx_ssi::SsiError;
-use scx_ssi::analytic::{self, Contact, Intersection};
+use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve};
 use scx_ssi::general::{
     self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced, Withheld,
 };
@@ -1719,13 +1733,7 @@ fn ball_section(
         _ => return None,
     };
     let net = ball.surface();
-    let sides = [
-        Boundary::UMin,
-        Boundary::UMax,
-        Boundary::VMin,
-        Boundary::VMax,
-    ];
-    if !sides.into_iter().any(|side| net.collapsed_side(side)) {
+    if !drawn_to_a_point(ball) {
         return None;
     }
     let within = Accuracy::new(Length::from_mm(0.5 * allowed * WITHIN))?;
@@ -1781,6 +1789,302 @@ fn ball_section(
         }
         _ => None,
     }
+}
+
+/// How near a pole of the sphere's chart the curve may run, as the cosine it makes with the
+/// chart's axis, and how flat the surfaces may cross, as its sine, where a ball and a wall are
+/// asked as sphere and cylinder ([`ball_on_wall`]): a choice of method, decided before the trace.
+/// Past either the pair is asked as before.
+const OFF_AXIS: f64 = 0.9;
+const STEEP: f64 = 0.5;
+
+/// A cylinder face, or a NURBS face proved one, and a NURBS face proved a ball, asked as cylinder
+/// and sphere (module doc, "A ball's net on a wall"; row `PF7719`), with the two surfaces and how
+/// far a net is off its own at most. `None` for any other pair: it is asked as before. An error is
+/// the trace's own, and the pair's answer: nothing is asked again.
+///
+/// A point of both faces is within `dc` of the cylinder `C` and `db` of the sphere of radius `R`
+/// about `c`; its foot `q` on `C` is within `d = dc + db` of the sphere. With `C` of radius `rho`,
+/// its axis `D` from `c` and `z` the height of `q` over `c`, `q`'s normal along `q - c` is
+/// `m = (rho^2 - D^2 - z^2 + |q - c|^2) / (2 rho)`, `0 <= z^2 <= |q - c|^2 <= (R + d)^2`. So over all
+/// such `q` the two normals' cosine is at most `max |m| / (R - d)`, and the distance to the sphere changes along
+/// `C` at least as fast as their sine `s`: the curve is within `d / s` of `q`, and within
+/// `dc + d / s` of the point. That is added to the traced curve's claim. Likewise the part of
+/// `q - c` along the line from the axis to `c` is within
+/// `max(|rho^2 - D^2|, |rho^2 - D^2 - (R + d)^2|) / (2 D)`, so on a sphere charted about that
+/// line the curve runs clear of the poles.
+///
+/// No point of `C` is nearer to `c` across the axis than `|rho - D|`, so
+/// `|z| <= H`, `H^2 = (R + d)^2 - (rho - D)^2`. Where `H` is within half the allowance
+/// ([`WallMeet::at_most_touch`]) all they share is in a strip no more than `2 H`, so the allowance,
+/// from side to side along the axis, and the ball reaches past the wall by `H^2 / (R + d + |rho - D|)`,
+/// less than `H`: whatever crosses there is not told from a contact, and is no crossing. A ball and a
+/// wall of one radius on one axis, which touch along a circle, are such a pair. It is no proof that a
+/// pair is tangent: a ball of radius 1 that reaches `8e-12` past a coaxial wall has `H = 4e-6`.
+// perf: PF7719: up to two recognitions a pair of a net with a side drawn to one point and a
+// cylinder or another net, and one trace on regular charts, in place of the nets' own.
+fn ball_on_wall(
+    faces: [(Face<'_>, Extent2d); 2],
+    allowed: f64,
+    res: Resolution,
+    march: March,
+    stop: &Stop,
+    budget: &mut Budget,
+) -> Result<Option<(Intersection, [Surface; 2], f64)>, SsiError> {
+    let [(a, ea), (b, eb)] = faces;
+    let first = match (a.surface(), b.surface()) {
+        (Surface::Cylinder(_), Surface::Nurbs(_)) if drawn_to_a_point(b) => true,
+        (Surface::Nurbs(_), Surface::Cylinder(_)) if drawn_to_a_point(a) => false,
+        (Surface::Nurbs(_), Surface::Nurbs(_)) => {
+            match (drawn_to_a_point(a), drawn_to_a_point(b)) {
+                (false, true) => true,
+                (true, false) => false,
+                _ => return Ok(None),
+            }
+        }
+        _ => return Ok(None),
+    };
+    let (wall, on_wall, ball) = if first { (a, ea, b) } else { (b, eb, a) };
+    let Some((Surface::Sphere(sphere), db)) =
+        as_proved(ball, RecognizeKinds::UpToCylinder, allowed, stop, budget)
+    else {
+        return Ok(None);
+    };
+    let Some((Surface::Cylinder(cylinder), dc)) =
+        as_proved(wall, RecognizeKinds::Cylinder, allowed, stop, budget)
+    else {
+        return Ok(None);
+    };
+    let answered = |x, cylinder, sphere| {
+        let (c, s) = (Surface::Cylinder(cylinder), Surface::Sphere(sphere));
+        let on = if first { [c, s] } else { [s, c] };
+        Ok(Some((x, on, dc.max(db))))
+    };
+    let Some(meet) = WallMeet::of(&cylinder, &sphere, (Ivl::from(dc) + Ivl::from(db)).hi) else {
+        return Ok(None);
+    };
+    if meet.at_most_touch(allowed) {
+        return answered(
+            Intersection::Pieces {
+                curves: Vec::new(),
+                points: Vec::new(),
+            },
+            cylinder,
+            sphere,
+        );
+    }
+    let step = (Ivl::from(dc) + Ivl::from(meet.step)).hi;
+    if meet.along > OFF_AXIS || meet.sine < STEEP || step > allowed * WITHIN {
+        return Ok(None);
+    }
+    let Some((cylinder, sphere, over)) = off_the_poles(&cylinder, &sphere, wall, on_wall, allowed)
+    else {
+        return Ok(None);
+    };
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0);
+    let Some(whole) = whole else {
+        return Ok(None);
+    };
+    let (c, s) = (Surface::Cylinder(cylinder), Surface::Sphere(sphere));
+    let traced = general::intersect_marched(
+        &c,
+        &over,
+        &s,
+        &whole,
+        [Accuracy::default(); 2],
+        res,
+        Length::from_mm(allowed * WITHIN),
+        march,
+        budget,
+        stop,
+    )?;
+    // They cross at more than the angle proved, all along: a touch or a shared piece would go against
+    // that, so it is no answer, and the pair is left undecided.
+    let against = |at| SsiError::Unresolved {
+        at,
+        size: Length::from_mm(allowed),
+    };
+    if let Some(t) = traced.touches.first() {
+        return Err(against(t.point));
+    }
+    if !traced.coincident.is_empty() {
+        return Err(against(sphere.frame().origin()));
+    }
+    let mut curves = Vec::with_capacity(traced.branches.len());
+    for br in &traced.branches {
+        let curve = Curve::Nurbs(br.curve.clone());
+        let CurveBound::ToIntersection(d) = br.certificate.curve else {
+            return Err(against(curve.point(br.curve.domain().min())));
+        };
+        let near = (Ivl::from(d.mm()) + Ivl::from(step)).hi;
+        let mut c = IntersectionCurve::new(curve, br.curve.domain(), Contact::Transversal);
+        c.near = Length::from_mm(near);
+        curves.push(c);
+    }
+    answered(
+        Intersection::Pieces {
+            curves,
+            points: Vec::new(),
+        },
+        cylinder,
+        sphere,
+    )
+}
+
+/// Whether a side of `face`'s surface is one point.
+fn drawn_to_a_point(face: Face<'_>) -> bool {
+    [
+        Boundary::UMin,
+        Boundary::UMax,
+        Boundary::VMin,
+        Boundary::VMax,
+    ]
+    .into_iter()
+    .any(|side| face.surface().collapsed_side(side))
+}
+
+/// `face`'s surface where it is no net, 0 off; else the surface of one of `kinds` its net is proved
+/// within half the share of `allowed` a traced branch may be off by ([`WITHIN`]), and that distance.
+/// What the reading owes is of the surface's side alone ([`ball_section`]).
+fn as_proved(
+    face: Face<'_>,
+    kinds: RecognizeKinds,
+    allowed: f64,
+    stop: &Stop,
+    budget: &mut Budget,
+) -> Option<(Surface, f64)> {
+    let net = face.surface();
+    if !matches!(net, Surface::Nurbs(_)) {
+        return Some((net.clone(), 0.0));
+    }
+    let within = Accuracy::new(Length::from_mm(0.5 * allowed * WITHIN))?;
+    let mut own = Budget::new(budget.remaining());
+    let found = recognize_kinds(net, &inside_box(face)?, within, kinds, &mut own, stop);
+    // Whole, so a charge that failed on it has failed on the pair's budget too.
+    budget.record(own.used());
+    let found = found.ok()??;
+    (found.deviation <= within.length()).then(|| (found.surface, found.deviation.mm()))
+}
+
+/// How the points of a cylinder within a distance of a sphere lie ([`ball_on_wall`]).
+#[derive(Clone, Copy, Debug)]
+struct WallMeet {
+    /// How far along the axis from the sphere's centre, at most.
+    high: f64,
+    /// The least sine between their normals there.
+    sine: f64,
+    /// The most cosine of a radius of the sphere there with the line from the axis to its centre.
+    along: f64,
+    /// How far from the curve they cross in, at most.
+    step: f64,
+}
+
+impl WallMeet {
+    /// Whether all the two share is in a strip along the axis no wider than `allowed`: a contact, as
+    /// far as that tells.
+    fn at_most_touch(&self, allowed: f64) -> bool {
+        self.high <= 0.5 * allowed
+    }
+
+    /// Of the points of `cylinder` within `off` of `sphere`, enclosed. `None` where a bound is
+    /// not a number.
+    fn of(
+        cylinder: &scx_surface::Cylinder,
+        sphere: &scx_surface::Sphere,
+        off: f64,
+    ) -> Option<Self> {
+        let of = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
+        let dot = |a: [Ivl; 3], b: [Ivl; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (o, c) = (cylinder.frame().origin(), sphere.frame().origin());
+        let axis = of(cylinder.frame().z().as_vec());
+        let to = [
+            Ivl::from(c.x) - Ivl::from(o.x),
+            Ivl::from(c.y) - Ivl::from(o.y),
+            Ivl::from(c.z) - Ivl::from(o.z),
+        ];
+        // The part of `to` across the axis, each component enclosed: its length is the centre's
+        // distance from the axis.
+        let (h, n) = (dot(to, axis), dot(axis, axis));
+        let across = [
+            to[0] - axis[0] * h / n,
+            to[1] - axis[1] * h / n,
+            to[2] - axis[2] * h / n,
+        ];
+        let d2 = across[0].square() + across[1].square() + across[2].square();
+        let (rho, r, d) = (
+            Ivl::from(cylinder.radius().mm()),
+            Ivl::from(sphere.radius().mm()),
+            Ivl::from(off),
+        );
+        let (most, least) = ((r + d).square(), r - d);
+        if !least.is_positive() {
+            return None;
+        }
+        let gap = rho.square() - d2;
+        let cosine = (gap.mag().max((gap + most).mag()) / (Ivl::from(2.0) * rho * least).lo)
+            * (1.0 + 4.0 * f64::EPSILON);
+        let sine = Ivl::from(1.0) - Ivl::from(cosine).square();
+        let sine = Ivl::from(sine.lo.max(0.0)).sqrt().lo;
+        let from_axis = d2.sqrt();
+        let along = if from_axis.is_positive() {
+            (gap.mag().max((gap - most).mag()) / (Ivl::from(2.0) * from_axis * least).lo)
+                * (1.0 + 4.0 * f64::EPSILON)
+        } else {
+            f64::INFINITY
+        };
+        // The least distance of a point of the cylinder from the centre, across the axis.
+        let inside = (rho - from_axis).square();
+        let high = Ivl::from((most - inside).hi.max(0.0)).sqrt().hi;
+        let step = if off == 0.0 {
+            0.0
+        } else if sine > 0.0 {
+            (d / Ivl::from(sine)).hi
+        } else {
+            f64::INFINITY
+        };
+        (!(cosine.is_nan() || along.is_nan() || step.is_nan() || high.is_nan())).then_some(Self {
+            high,
+            sine,
+            along,
+            step,
+        })
+    }
+}
+
+/// `cylinder` and `sphere` charted where their curve ([`ball_on_wall`]) keeps clear of a cut and
+/// of the poles: the cylinder's cut on the side away from the ball, the sphere's axis along the
+/// line from the cylinder's to its centre. With the cylinder's box over a whole turn and the
+/// heights `wall` (over its box `uv`) and the ball both reach, grown by twice the allowance.
+fn off_the_poles(
+    cylinder: &scx_surface::Cylinder,
+    sphere: &scx_surface::Sphere,
+    wall: Face<'_>,
+    uv: Extent2d,
+    allowed: f64,
+) -> Option<(scx_surface::Cylinder, scx_surface::Sphere, Extent2d)> {
+    let (f, c) = (cylinder.frame(), sphere.frame().origin());
+    let z = f.z().as_vec();
+    let h = (c - f.origin()).dot(z);
+    let out = Vec3::from((c - (f.origin() + z * h)).normalized()?);
+    let frame = Frame::new(f.origin(), z, -out)?;
+    let turned = scx_surface::Cylinder::new(frame, cylinder.radius(), cylinder.sense()).ok()?;
+    let round = Frame::new(c, out, z)?;
+    let ball = scx_surface::Sphere::new(round, sphere.radius(), sphere.sense()).ok()?;
+    let range = wall.surface().along(z, uv)?.range;
+    let o = f.origin();
+    let at = Ivl::from(z.x) * Ivl::from(o.x)
+        + Ivl::from(z.y) * Ivl::from(o.y)
+        + Ivl::from(z.z) * Ivl::from(o.z);
+    let range = range - at;
+    let (grow, far) = (2.0 * allowed, sphere.radius().mm() + 4.0 * allowed);
+    let turn = turned.domain().u.period()?;
+    let over = Extent2d::from_bounds(
+        0.0,
+        (range.lo - grow).max(h - far),
+        turn,
+        (range.hi + grow).min(h + far),
+    )?;
+    Some((turned, ball, over))
 }
 
 /// Where the points of a plane within a distance of a sphere lie ([`ring`]).
@@ -2499,6 +2803,30 @@ fn pair<'n, 'b: 'n>(
         ball_section([(a, ea), (b, eb)], allowed, accs, res, stop, budget)
     } else {
         None
+    };
+    // So are a cylinder's wall and a net proved a ball that cross at an angle ("A ball's net on a
+    // wall", row PF7719), traced on regular charts of the two: the refusal of that trace is the
+    // pair's.
+    let ball = if ball.is_none() && proved_one.is_none() && !check_contact {
+        let march = cells.march();
+        match ball_on_wall([(a, ea), (b, eb)], allowed, res, march, stop, budget) {
+            Ok(x) => x,
+            Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
+            Err(SsiError::Budget(_)) => {
+                out.undecided.push(open(Why::Exhausted));
+                return Ok(());
+            }
+            Err(cause) => {
+                out.undecided.push(Undecided::SsiRefused {
+                    a: ia,
+                    b: ib,
+                    cause,
+                });
+                return Ok(());
+            }
+        }
+    } else {
+        ball
     };
     let flat_one = if let Some((x, on, off)) = ball {
         Some((x, on, Some(off)))
@@ -3400,6 +3728,10 @@ fn pair<'n, 'b: 'n>(
                 match (face.surface(), plane) {
                     (Surface::Nurbs(_), Surface::Plane(p)) => {
                         *slot = Some((Lean::Plane(p.frame().z().as_vec(), *off), OnceCell::new()));
+                    }
+                    // A wall asked as its cylinder beside a ball ([`ball_on_wall`]).
+                    (Surface::Nurbs(_), Surface::Cylinder(_)) if off.is_some() => {
+                        *slot = Some((Lean::Ball, OnceCell::new()));
                     }
                     (_, Surface::Cylinder(c)) => {
                         *slot = Some((Lean::Cylinder(*c), OnceCell::new()));
@@ -5620,8 +5952,8 @@ enum Lean {
     /// A face read as a cylinder (row PF2992): the radial direction at the shared corner,
     /// the surface's normals bounded against it cell by cell.
     Cylinder(scx_surface::Cylinder),
-    /// A NURBS face asked as its ball ([`ball_section`]): it leans from no one direction, and is
-    /// read only for where its net ends.
+    /// A NURBS face asked as its ball ([`ball_section`]), or as the wall a ball crosses
+    /// ([`ball_on_wall`]): it leans from no one direction, and is read only for where its net ends.
     Ball,
 }
 
@@ -7882,6 +8214,114 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    /// Row PF7719: a ball a little past a coaxial wall meets it in two circles, each `h` from its
+    /// centre: a contact at most where they are no more than the allowance apart. A wall and a ball of
+    /// one radius on one axis touch.
+    #[test]
+    fn a_ball_hardly_past_a_wall_is_a_contact_by_the_width_of_what_they_share() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let forward = scx_num::frame::Sense::Forward;
+        let ball = scx_surface::Sphere::new(frame, Length::from_mm(1.0), forward).unwrap();
+        let allowed = 1e-5;
+        for (h, touch) in [(0.0, true), (4.9e-6, true), (5.1e-6, false), (1e-3, false)] {
+            let rho = Length::from_mm((1.0_f64 - h * h).sqrt());
+            let wall = scx_surface::Cylinder::new(frame, rho, forward).unwrap();
+            let meet = WallMeet::of(&wall, &ball, 0.0).unwrap();
+            assert!(meet.high >= h * (1.0 - 1e-4) - 1e-7, "{h}: {meet:?}");
+            assert!(meet.high <= h * (1.0 + 1e-4) + 1e-7, "{h}: {meet:?}");
+            assert_eq!(meet.at_most_touch(allowed), touch, "{h}: {meet:?}");
+        }
+    }
+
+    /// Row PF7719: every point of a cylinder within `off` of a sphere is within the bounds
+    /// [`WallMeet`] states: its height, the cosine of the two normals, the cosine with the line
+    /// between axis and centre, and how far the curve of the two is from it.
+    #[test]
+    fn a_walls_points_near_a_ball_are_within_the_bounds_stated() {
+        for (rho, r, d) in [
+            (5.0, 2.0, 5.0),
+            (5.0, 2.0, 5.3),
+            (3.0, 4.0, 2.0),
+            (10.0, 1.0, 9.6),
+            (2.0, 2.0, 1e-6),
+        ] {
+            for off in [0.0, 1e-6, 1e-2] {
+                let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+                let wall = scx_surface::Cylinder::new(
+                    frame,
+                    Length::from_mm(rho),
+                    scx_num::frame::Sense::Forward,
+                )
+                .unwrap();
+                let c = Point3::new(d, 0.0, 1.5);
+                let frame = Frame::new(c, Vec3::Z, Vec3::X).unwrap();
+                let ball = scx_surface::Sphere::new(
+                    frame,
+                    Length::from_mm(r),
+                    scx_num::frame::Sense::Forward,
+                )
+                .unwrap();
+                let meet = WallMeet::of(&wall, &ball, off).unwrap();
+                let slack = 1e-12;
+                let mut met = 0;
+                for i in 0..=2000 {
+                    let u = core::f64::consts::TAU * f64::from(i) / 2000.0;
+                    let normal = Vec3::new(fmath::cos(u), fmath::sin(u), 0.0);
+                    let foot = Point3::ORIGIN + normal * rho;
+                    let across = Vec3::new(foot.x - c.x, foot.y - c.y, 0.0);
+                    // The heights where the wall's line is `r + e` from the centre.
+                    let height = |e: f64| {
+                        let left = (r + e) * (r + e) - across.dot(across);
+                        (left >= 0.0).then(|| left.sqrt())
+                    };
+                    for e in [-off, -0.5 * off, 0.0, 0.5 * off, off] {
+                        let Some(z) = height(e) else { continue };
+                        met += 1;
+                        let q = (across + Vec3::Z * z) / (r + e);
+                        let cosine = q.dot(normal).abs();
+                        assert!(z <= meet.high + slack, "{rho} {r} {d} {off}: {z} {meet:?}");
+                        let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
+                        assert!(
+                            sine + slack >= meet.sine,
+                            "{rho} {r} {d} {off}: {sine} {meet:?}"
+                        );
+                        assert!(
+                            q.x.abs() <= meet.along + slack,
+                            "{rho} {r} {d} {off}: {meet:?}"
+                        );
+                        if off > 0.0 && e.abs() == off && meet.sine > 0.0 {
+                            // The curve near it, by the angle and by the height.
+                            let near = (-200..=200).filter_map(|k| {
+                                let part = f64::from(k) / 100.0 * meet.step;
+                                let turned = u + part / rho;
+                                let (x, y) = (rho * fmath::cos(turned), rho * fmath::sin(turned));
+                                let left = r * r - (x - d) * (x - d) - y * y;
+                                (left >= 0.0).then(|| Point3::new(x, y, c.z + left.sqrt()))
+                            });
+                            let level = (-200..=200).filter_map(|k| {
+                                let z = z + f64::from(k) / 100.0 * meet.step;
+                                let x = (rho * rho + d * d + z * z - r * r) / (2.0 * d);
+                                let y = rho * rho - x * x;
+                                (y >= 0.0)
+                                    .then(|| Point3::new(x, y.sqrt().copysign(foot.y), c.z + z))
+                            });
+                            let at = foot + Vec3::Z * (c.z + z);
+                            let least = near
+                                .chain(level)
+                                .map(|p| (p - at).length())
+                                .fold(f64::INFINITY, f64::min);
+                            assert!(
+                                least <= 1.05 * meet.step,
+                                "{rho} {r} {d} {off}: {least} {meet:?}"
+                            );
+                        }
+                    }
+                }
+                assert!(met > 100, "{rho} {r} {d} {off}: {met}");
+            }
+        }
+    }
 
     #[test]
     fn local_box_queries_match_filtering_the_whole_set() {

@@ -186,9 +186,10 @@ fn cap_rounds_roll_round_a_leaning_concave_edge_s_round() {
 
 /// Row PF6826 (the reviewer's control): leaning 30 degrees, a ball of 0.5 touches the concave
 /// edge's round 0.677 deep at both its sides and 0.75 deep halfway. On a plate 0.71 deep it
-/// has nothing to roll on there, though both sides are met: refused by name, at the place,
-/// before the pass is drawn (main drew faces that cross). At 0.76 the round is deep enough and
-/// the same corner builds, at the integral.
+/// has nothing to roll on there, though both sides are met: refused, as the rail's overflow
+/// (row `BL16`; that the ball rolls off the round is not said since the concave round goes
+/// first, row `PF7525`). At 0.76 the round is deep enough and the same corner builds, at the
+/// integral.
 #[test]
 fn a_ball_that_leaves_the_concave_round_between_its_sides_is_refused_there() {
     for (k, want) in [(0.2, 1.260_611), (1.0, 1.249_438)] {
@@ -196,10 +197,7 @@ fn a_ball_that_leaves_the_concave_round_between_its_sides_is_refused_there() {
             let (b, _) = step(-30.0, -1.0, 0.71);
             let (edge, caps) = corner(&b);
             let e = rounds(&b, &[(&caps, R), (&[edge], k)], proofs).unwrap_err();
-            assert!(
-                e.contains("cannot roll round the concave round"),
-                "{k}: {e}"
-            );
+            assert!(e.contains("(row BL16)"), "{k} {proofs:?}: {e}");
 
             let (b, _) = step(-30.0, -1.0, 0.76);
             let (edge, caps) = corner(&b);
@@ -303,7 +301,7 @@ fn cap_edges_picked_apart_roll_round_as_picked_together() {
                         );
                     }
                     (None, Err(e)) => {
-                        assert!(e.contains("cannot roll round the concave round"), "{e}");
+                        assert!(e.contains("(row BL16)"), "{proofs:?}: {e}");
                     }
                     (_, got) => panic!("{lean} {depth} {proofs:?}: {:?}", got.map(|x| x.1)),
                 }
@@ -312,26 +310,24 @@ fn cap_edges_picked_apart_roll_round_as_picked_together() {
     }
 }
 
-/// Row PF6826: which corners the ball rolls round is told by how far the cap's normal turns
-/// under it, not by how near the cap lies to a plane. The caps stand within the
-/// resolution's 1e-5 of one. One bowed gently right under the corner turns 2e-7
-/// rad there, and one bent 3e-5 rad far from it not at all: the ball rolls, at the plane's
-/// integral. Bent as much under the ball itself the ball's centre would move 1.5e-5, over the
-/// 5e-6 the rails are placed to: that cap is not taken for one level, and the corner is filled
-/// as on any curved cap, which here takes 4e-3 mm3 more than the ball.
+/// Rows PF6826, PF7525: the ball rolls round the corner however the cap lies. These caps stand
+/// within the resolution's 1e-5 of a plane, so what the rounds take is the plane's integral. One
+/// bowed gently right under the corner turns 2e-7 rad there, one bent 3e-5 rad far from it not at
+/// all, and one bent as much under the ball itself moves its centre 1.5e-5: that last corner was
+/// filled before, 4e-3 mm3 off the ball.
 ///
 /// Row PF7258: bowed five and ten times as far, the arc ends on a knot of its own curve to
 /// rounding, and the round had a crease there. The spine's joint is on that knot since row
 /// `PF7282`, and the ball rolls there too.
 #[test]
-fn a_cap_is_rolled_round_where_its_normal_holds_still_under_the_ball() {
+fn a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane() {
     let (b, _) = step(15.0, 0.0, 10.0);
-    for (c, w, h, rolls) in [
-        ([-0.3, -0.3], 4.5, 1e-6, true),
-        ([-0.3, -0.3], 4.5, 5e-6, true),
-        ([-0.3, -0.3], 4.5, 1e-5, true),
-        ([-3.5, -3.5], 0.3, 1e-5, true),
-        ([-0.27, -0.27], 0.3, 1e-5, false),
+    for (c, w, h) in [
+        ([-0.3, -0.3], 4.5, 1e-6),
+        ([-0.3, -0.3], 4.5, 5e-6),
+        ([-0.3, -0.3], 4.5, 1e-5),
+        ([-3.5, -3.5], 0.3, 1e-5),
+        ([-0.27, -0.27], 0.3, 1e-5),
     ] {
         let b = bowed(&b, c, w, h);
         let (edge, caps) = corner(&b);
@@ -340,7 +336,7 @@ fn a_cap_is_rolled_round_where_its_normal_holds_still_under_the_ball() {
         let off = (before - after - 0.404_718).abs();
         let fitted = 1e-5 * 10.0 * R * core::f64::consts::FRAC_PI_2;
         assert!(
-            if rolls { off <= fitted } else { off > 1e-3 },
+            off <= fitted,
             "{c:?} {w} {h}: {} off the ball's",
             before - after - 0.404_718
         );

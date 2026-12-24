@@ -5985,6 +5985,12 @@ fn run<R: Reach>(
             Some(a) if own => {
                 Support::standing_for(Arc::new(surface), side, placeholder(seed)?, a.clone())
             }
+            // a wall revolved from an arc that passes its axis is a spindle torus, which no
+            // [`Surface::Torus`] holds: the class reads it from the wall's definition (row
+            // PF7124; the pin's `SurfOfRevolution` arm of `BlendQuadric::from_surface`)
+            None if own && rims.promotes() => {
+                Support::new(Arc::new(surface), side, placeholder(seed)?).on_spindle()
+            }
             _ => Support::new(Arc::new(surface), side, placeholder(seed)?),
         };
         supports.push(support);
