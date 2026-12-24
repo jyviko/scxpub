@@ -12718,7 +12718,8 @@ fn saddle_first(
     // plan. Where a corner needs the second kind its passes are taken, and a saddle corner
     // apart from it is found again in the pass that holds its rounds
     // perf: beside nets two passes where the fill took one (rows PF7566, PF7638): the fill was
-    // another solid
+    // another solid. So too, not timed, at a foot corner whose upright ends under a curved or leaning
+    // cap asked with it (row PF8191)
     let saddle = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)?;
     let held = (saddle.as_ref()).map_or_else(Vec::new, corner::saddle::Saddle::held);
     // perf: two passes where the one pass's patch would be another solid (row PF6656): 1.4 to 4.1
