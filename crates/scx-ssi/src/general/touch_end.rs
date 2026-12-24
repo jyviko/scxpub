@@ -297,7 +297,8 @@ pub(crate) fn stated_node(
             held,
             ..end
         };
-        let alone = held > 0.0 && (0..2).all(|k| sides_at_end(s[k], e[k], &chart[k], &end));
+        let ([a, b], [ae, be], [ca, cb]) = (s, e, &chart);
+        let alone = held > 0.0 && sides_at_end(a, ae, ca, &end) && sides_at_end(b, be, cb, &end);
         TouchEnd {
             chart: alone.then_some(chart),
             ..end

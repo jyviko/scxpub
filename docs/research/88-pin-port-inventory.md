@@ -152688,6 +152688,17 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
 - The pair's own frame (`general::local`): far from the origin both surfaces are moved before they are traced, and the stated
   node was not. 2000 along x it was read 1024 mm off them and never taken, at any size, since PF6586. It is moved with them now,
   and the refusals `NodeArms` and `Ceiling` name their points in the world.
+- Coverage (12-24, review): the disc and the strip are enclosed over uv boxes proved to hold them (`touch_end::chart_box`). A box is
+  twice what the rates at the foot give, as before; the inverse rates are then enclosed over it, and no parameter can leave it on the
+  way out if the greatest of them times the disc's reach (and the foot's own offset) stays inside. Else it is widened to what they ask
+  for and read again, six times at most. A net whose `u` slows tenfold beside the touch took four times the old box, and a ridge of two
+  resolutions there went unseen. Past a domain's side the box holds the end pieces continued.
+- Accounting (12-24, review): a stated end has a disc only where the surfaces' curves are proved to cross its rim four times
+  (`four_ways`), one crossing an arm. The survey leaves an undecided square to the end only once the whole pair of pieces lies over the
+  disc, on its sheets (`TouchEnd::takes`; a larger pair is halved), and where no side of the extents crosses the disc but those the end
+  stands on. The march then finds each arm that leads into the extents at the rim, once, or refuses (`March::one_by_each`). In Sample an
+  answer read after that refusal stands only if its own curves cross the rim once by each arm (`by_arms`).
+
 ## PF7480 as built (2026-12-23): a boss run up to the crest of a round held as a net ends on it
 
 - Fault: an extrude to the next face takes a face as its stop when every normal of it is at most a quarter turn (and 1e-7) from the way

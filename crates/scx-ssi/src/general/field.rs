@@ -4413,7 +4413,7 @@ fn branch(
     closed: bool,
     chain: &Chain,
     claim: fn(Length) -> CurveBound,
-    nodes: [Option<TouchEnd>; 2],
+    nodes: &[Option<TouchEnd>; 2],
 ) -> Result<Option<Branch>, SsiError> {
     let at = vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
     let bad = |_| unresolved_at(at, 0.0);
@@ -4602,7 +4602,7 @@ fn branch(
 /// node end.
 fn away_from_nodes(
     vs: &[Placed],
-    nodes: [Option<TouchEnd>; 2],
+    nodes: &[Option<TouchEnd>; 2],
     dev: f64,
     sag: f64,
     round: f64,
@@ -6735,7 +6735,7 @@ pub(super) fn traced(
                 closed,
                 chain,
                 CurveBound::ToIntersection,
-                nodes,
+                &nodes,
             );
             let written = match (written, refuted.as_deref_mut(), kept) {
                 (Err(SsiError::Refuted { at, gap }), Some(list), Some(run)) => {
@@ -6785,7 +6785,7 @@ pub(super) fn traced(
                         closed,
                         chain,
                         CurveBound::ToSurfaces,
-                        [None; 2],
+                        &[None; 2],
                     )?
                     .map(|b| (b, hull))
                 }

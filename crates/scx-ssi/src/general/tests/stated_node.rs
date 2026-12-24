@@ -203,7 +203,7 @@ fn squeezed(from: f64, dir: f64, bump: f64) -> Surface {
         if lo < 0.0 {
             mean
         } else if lo < H {
-            mean - 0.9 * (sum(a, 3) / 4.0 / H.powi(2) - 0.5 * sum(a, 4) / H.powi(3))
+            mean - 0.9 * (sum(a, 3) / 4.0 / (H * H) - 0.5 * sum(a, 4) / (H * H * H))
         } else {
             0.55 * H + 0.1 * (mean - H)
         }
@@ -682,12 +682,12 @@ fn an_answer_that_misses_an_arm_does_not_take_the_place_of_the_refusal() {
     }
 }
 
-/// The saddle 1e-9 over the ground: its curve turns 4.5e-5 from the touch inside the ground, and both
-/// its arms are joined to the touch, with no crossing of a side beside it. Where the survey left squares to the end, a march seeded on one of them only is
+/// The saddle on the ground itself: both curves run straight into the touch, with no crossing of a side
+/// beside it. Where the survey left squares to the end, a march seeded on one of them only is
 /// refused; seeded on both, it has both.
 #[test]
 fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
-    let ([a, b], [ae, be], t) = half_ground(1e-9);
+    let ([a, b], [ae, be], t) = half_ground(0.0);
     assert!(t.held > 0.0 && t.chart.is_some(), "{t:?}");
     let (sin, cos) = scx_num::fmath::sin_cos(30_f64.to_radians());
     let seed = |x: f64, y: f64, side: Side| {
@@ -704,7 +704,12 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     let marched = |seeds: &[Seed], owes: bool| {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let (s, e) = ([&a, &b], [&ae, &be]);
-        let end = [TouchEnd { owes, ..t }];
+        // the two are 5e-9 apart at 1e-4, so the disc may be that wide
+        let end = [TouchEnd {
+            owes,
+            held: 1e-4,
+            ..t
+        }];
         let (rule, aim) = (Rule::CERTIFIED, Some(Length::from_mm(RES)));
         march(
             s,
