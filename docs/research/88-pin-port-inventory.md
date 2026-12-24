@@ -158716,3 +158716,56 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
 - Changed truths: the pin's sheared step (`round_end_past_side_edge.rs`, r 2.5 to 6: `run_out.rs`, and `t_blend_replay` at r 3) keeps the corner between the riser's foot and its plane carried
   on, 0.014048 mm^3 at r 3, as the pin's own test asks since #33634.
 - Tests: `scx-blend/tests/narrow_end_round.rs`, `run_out.rs`, closed forms.
+
+## PF7697 as built (12-24, area-lab-window-raise-9): a face's distance is read from its trims where they stand off its edges
+
+- The contact search sets a face's cells aside for its boundary, and took the stored edges for that boundary. Where a use's pcurve stands off its edge
+  the face's own trim was then in no part of the search: the disc trimmed at 20 + 5.5e-7 with the circle of radius 20 stored was 2 from a wall at 22,
+  proved, though its trim is 1.99999945 from it, and an allowance between the two was answered on the wrong side.
+- Such an edge now joins the search as a `Rim` (`contact/trim.rs`): the edge and its faces' trims together, bounded by the edge less the gap where the gap
+  is proved and by a box of them all where it is not. A pair no such bound parts cuts it into the edge's piece and a `Trim` for each face. A trim's box and
+  ranges are read from the surface and the pcurve, its points are points of the face, and one that is a circle has a circle's bounds, which close at once
+  on a wall about its axis. An edge whose uses carry no gap is a plain piece, as before.
+- A gap no record proves (a mark, an estimate) is proved once an edge and search, when a pair with it is not parted by the box
+  (`Rim::measure`, `pcurve_edge_gap` to a 64th of the zone): the edge's own bounds, less that gap, then serve for the trims. Without it a cope's
+  fitted rims, at one distance from the other tube all along, ran out of 200000 units where the stored edges took 56000, and three checks of shells
+  that touch were left undecided. Where the proof fails within 4096 units the trims' own bounds decide.
+- A trim with no box as one, such as a pcurve right round its cylinder, is taken in stretches that have one; and a `Rim` is cut before the part it is
+  paired with, whose cuts do not better the edge's bound. Without the first a rim could not be cut at all, and its partner was cut 37 000 times.
+- The image of a NURBS edge through a cylinder's chart is that edge moved square to the cylinder, `P = C + (r - rho) e`. The distance `g` from another
+  axis is convex, so `g(P) >= g(C) + (r - rho) (n . e)` with `n` its slope at `C` (`Trim::radii`). Both ranges come from the edge's own Bernstein
+  coefficients (PF6170's), and the move is the fit's error, so a cope's rims round a tube close in some hundreds of stretches. By ranges along one
+  direction they took 41 000 and ran out of 200000 units; the straight cope now takes 43000, the leaning one 56000. Any other trim keeps the bounds above.
+- The other way about, an edge may stand out past its faces' trims, and it counts as part of the face. The faces' own cells do not hold it, so until a
+  side's edges are in the search every bracket is lowered by how far they may stand off (`trim::stray`: over the edges, the least gap proved for a use on a
+  face asked for; no proof, no lower bound), on a stopped search too. Where that leaves the aim open, the edges are brought in and the search goes on.
+  Where a trim of the side has no box, so that no cell may be set aside there, the stored edges that may stand off come in alone, boxed by its control points where the interval form of a long spline encloses nothing: the cells hold the trims.
+- The image of an edge that runs on past the last knot of its curve is read there too, by the end piece's own coefficients.
+- Tests: the gap proved whatever the record; the disc and the wall, both orders, with a mark, an estimate and a proof, to 1e-8 and against 2 - 2.75e-7; a trim's bounds over generated bodies; an image's distance from an axis, for a cubic on, outside and inside its cylinder, and for a line past its last knot; a disc
+  trimmed short of its stored edge beside a plane, both orders, every record, at every budget up to 64 units; two such discs side by side, up to 200.
+- sampled: none. retries: none. slow-downs: up to three pieces for one along an edge whose uses carry a gap or no proof, near the least distance, and one
+  proof of the gap for each edge with a mark or an estimate that comes near it. A read of every use's record once a search and body, and
+  all the edges of a side against the other where the faces alone do not settle the aim for them. A trim whose gap is wider than the answer asked for, and that is
+  no circle, closes only as its stretches shrink: it can end `Short` where the stored edge did not, with a bracket that holds.
+
+## PF8153 as built (12-24, area-lab-contact-edge-1): a wall read with its edges off it is as near as its edges
+
+- A cylinder wall of radius 2 read from a file with its rims and seam at 2.0005 was proved 5e-4 from a box touching its seam, and
+  `contact` answered no at 1e-5: an aim against an allowance was settled by the faces' cells, which do not hold such edges. PF7697's rule for edges that
+  stand out past their faces cures it.
+- Added here: where the aim is a width under what the edges may stand off (`trim::stray`), no search of the faces alone can meet it, so the edges join
+  at the start. Before, they waited for the faces to close, which a net does slowly: a net wall with its edges at 1.9995 beside a box touching the seam from
+  inside ran out of 100000 units, and takes 21.
+- Together with PF8118: a search it ends (a bracket held at its rounding, or no room for more pairs) states its bracket lowered for the edges that are not
+  in the search yet, and a held one has them brought in first. The watch starts once a witness is found.
+- How far the edges may stand off on the two sides is taken off a bracket in intervals, rounded down (`less_strays`, review 1257J): the plain sum could round
+  low, and leave twice what is proved.
+- A side's edges count as in the search only once the whole call that brings edges in has ended: one side's may need the other's, and a search cut
+  short between the two kept the first side's allowance at 0 and could state more than the gap of the two edges (review 1259Z).
+- A vertex stored off the end of its edge's curve is read at the curve's end, as before (PF6524); both ends of a bracket agree there.
+- Cost of a yes/no at 1e-5, in units: a cylinder wall 21 where it touches and 0 at a gap of 1e-3; a net wall with its edges outside the same, one with
+  its edges inside up to 8500.
+- Tests: `contact_off_edges.rs` in scx-bodyq (edges outside and inside, cylinder and net, both orders, four aims, four gaps, brackets of budgets up to
+  800 units; the whole post by `contact`), and `wall_edges_off.rs` in scx-step (the wall as read).
+- sampled: none. retries: none. slow-downs: a side with an edge whose gap has no proof has all its edges searched from the start for any width;
+  the copes, the hollow shells and a rod past a cone take the same test times to 3%.
