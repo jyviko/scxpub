@@ -1280,6 +1280,7 @@ impl Pair<'_> {
                 b
             }));
         out.nodes.extend(traced.nodes);
+        out.found_end |= traced.found_end;
         Ok((out, searched))
     }
 
@@ -1344,6 +1345,7 @@ impl Pair<'_> {
             branches: m.branches,
             nodes: m.nodes,
             owed: m.owed,
+            found_end: m.found_end,
             ..Traced::default()
         })
     }
@@ -2032,8 +2034,11 @@ pub(super) fn on_branch(
         };
         let curve = Curve::Nurbs(Arc::clone(&b.curve));
         match point_curve_gap(p, &curve, &over, aim, budget, stop).map_err(Cut::from) {
-            Ok(gap) if gap.exceeds(allowance) == Some(false) => return Ok(true),
-            Ok(_) => {}
+            Ok(gap) => match gap.exceeds(allowance) {
+                Some(false) => return Ok(true),
+                Some(true) => {}
+                None => undecided = true,
+            },
             Err(Cut::Undecided) => undecided = true,
             Err(end @ Cut::End(_)) => return Err(end),
         }

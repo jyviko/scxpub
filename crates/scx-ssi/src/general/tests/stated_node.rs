@@ -22,8 +22,8 @@ use crate::error::SsiError;
 use crate::general::{Branch, End, Ends, Rim, RimCrossing, Traced, intersect_crossing_under};
 
 use super::super::by_arms;
-use super::super::loops::{Judged, Seed, Side, Site};
-use super::super::march::{Rule, march};
+use super::super::loops::{Held, Judged, Seed, Side, Site};
+use super::super::march::{Going, Rule, march, search};
 use super::super::touch_end::{AtRim, Strip, TouchEnd, owing, stated_node, touch_end};
 
 const RES: f64 = 1e-6;
@@ -167,7 +167,10 @@ fn a_square_in_a_stated_node_s_disc_is_the_node_s_once_its_pair_is() {
         let (uv, space) = part(&a, &b, [off, 0.0], half);
         t.takes([&a, &b], uv, space, t.point + Vec3::X * off, size)
     };
-    assert_eq!(judged(&t, 0.8 * r, 0.05 * r, 0.05 * r), Judged::Node);
+    assert_eq!(
+        judged(&t, 0.8 * r, 0.05 * r, 0.05 * r),
+        Judged::Node(Held::Whole)
+    );
     assert_eq!(judged(&t, 0.8 * r, 0.5 * r, 0.05 * r), Judged::Halve);
     assert_eq!(judged(&t, 0.8 * r, 0.05 * r, 0.3 * r), Judged::Refused);
     let (_, cut) = node(-0.8 * r);
@@ -789,6 +792,49 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     for one in [up, back] {
         let refused = marched(&[one], true);
         assert_eq!(refused, Err(SsiError::NodeArms { at: t.point }));
+    }
+
+    // Gone on with, with nothing more or with a start in the disc, the end keeps its two arms and
+    // is not asked for them again.
+    let go = |seeds: &[Seed], from: Option<Going<'_>>| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let end = [TouchEnd {
+            owes: true,
+            held: 1e-4,
+            ..t
+        }];
+        let (rule, aim) = (Rule::CERTIFIED, Some(Length::from_mm(RES)));
+        let (s, e) = ([&a, &b], [&ae, &be]);
+        search(
+            s,
+            e,
+            seeds,
+            &[],
+            &[],
+            &end,
+            RES,
+            RES,
+            aim,
+            None,
+            false,
+            rule,
+            from,
+            true,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    for more in [&[][..], &[seed(0.0, 5e-5, Side::VHigh)][..]] {
+        let (marched, walked) = go(&[up, back], None);
+        assert_eq!(marched.by_each, [t.point]);
+        let from = Going {
+            marched,
+            walked: walked.unwrap_or_default(),
+            held: &[],
+        };
+        let (on, _) = go(more, Some(from));
+        assert_eq!((on.branches.len(), on.by_each), (2, vec![t.point]));
     }
 }
 

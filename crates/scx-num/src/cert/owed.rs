@@ -230,4 +230,5 @@ owed_kinds! {
     EndBallGrown = 39, "end_ball_grown", "none", pending;
     RimCornerLeave = 124, "rim_corner_leave", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     CutInSampled = 158, "cut_in_sampled", "solidcore::offset::offset_faces::convex_on_moved", pending;
+    NodeArmUnread = 42, "node_arm_unread", "none", pending;
 }

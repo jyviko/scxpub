@@ -62,7 +62,7 @@ use scx_surface::SurfaceError;
 use crate::error::SsiError;
 
 use super::cover::{Chart, chart_box};
-use super::loops::Judged;
+use super::loops::{Held, Judged};
 use super::sampled::{Turn, turn};
 
 mod corner;
@@ -150,7 +150,7 @@ impl TouchEnd {
         };
         let near = |x: &Extent3d| x.max_distance_to_point(self.point) <= self.held;
         if over(a, &ca, &ua) && over(b, &cb, &ub) && space.iter().all(near) {
-            Judged::Node
+            Judged::Node(Held::Whole)
         } else {
             Judged::Halve
         }
