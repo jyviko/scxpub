@@ -446,6 +446,8 @@ scx two_rotated_boxes round_both
 scx two_rotated_boxes round_both_nurbs
 scx two_rotated_boxes round_both_reported
 scx two_rotated_boxes round_both_reported_nurbs
+scx two_rotated_boxes round_convex
+scx two_rotated_boxes round_convex_nurbs
 scx variable_fillets angle_concave_120_nurbs
 scx variable_fillets angle_concave_60_nurbs
 scx variable_fillets angle_concave_90_nurbs

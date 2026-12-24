@@ -157910,3 +157910,41 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
   first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
 - sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
+
+## PF7557 as built (12-24): the patch at a sharp edge's end does not fold
+
+- **The case.** Two 20 mm cubes joined, one turned, the 44 outside edges rounded 1: at each crossing four rounds meet and four sharp
+  edges fade out into the corner. The fill's patch at a sharp edge's end is narrow. 16 of the 40 lay back over themselves on 11 or 19 per
+  cent of their samples, inside the trims, which are the patch's whole square. The least case: two roofs' ridges crossing at 45 degrees' slope, the
+  half ridges rounded; the patches folded at every angle from 15 to 70 degrees.
+- **Why.** `n_sided` projected the lead from each side's middle square to that side's plane. Beside a sharp edge that carries the two inner
+  curves over the edge's line, each into the other's half: they cross, and the patch between them turns over.
+- **Which corners.** Both are read from the sides before anything is built (`made_cusps`), one answer for the whole corner:
+  - a square lead puts its inner curve's second control point (a quarter of the lead from the side's middle) past the bisector plane
+    through the sharp edge: the lead's part across the edge is over 4 times the middle's distance from that plane (`crossed_over`). It is a
+    sign, not a proof, that the curve crosses the edge. On the corners looked at (two boxes, two roofs at 6 to 9 angles, the saddle) the
+    folded patches are the ones past it: the nearest are 3.9 (two ridges at 75 degrees, does not fold) and 4.7 (at 70, folds);
+  - every curve led along a bisector instead goes forward to the centre: its control points lie one ahead of the other along the line from
+    its start to its end, all weights positive, so it is at each height once (`goes_forward`). Without this the bisector's lead has no
+    bound: with two planes 2.9 degrees apart a lead of 5 became one of 35 the other way, and the curve was back at its start at half its
+    parameter (t2's control, a test in `n_sided.rs`). Such a corner keeps the square leads. Every corner changed below passes.
+  Every other corner looked at is main's, to the last digit: the saddle, the boxes' inside rounds, the rounded valleys.
+- **What such a corner gets**, at each of its sharp edges' ends:
+  - leads and twists projected square to the plane, or along the bisector of the two planes where square would lead in towards
+    the edge (`square_leads_in`), so the two inner curves do not cross;
+  - the twist into the narrow patch is the bilinear one of its corners;
+  - the narrow patch takes three quarters of its own cubic across both inner sides (`NARROW_SHARE`), where elsewhere a patch takes half.
+    The share is a choice from a scan of a half, three quarters and the whole, not derived.
+  - a side with a cusp at each end keeps the square projection and the half share, and gets the bilinear twists; no corner built has one.
+  The setbacks, the sides and G1 by construction are as before. This does not prove that a patch cannot fold; the Full check finds one.
+- **The jump.** The shape jumps where a corner passes from one law to the other. Two roofs' ridges rounded 1, the angle swept from 69 to 77 degrees
+  and halved in on the switch, 74.14376 degrees: the patches move by at most 0.0351 mm there, the volume by 0.0134 mm3 of 6596. Moved,
+  mirrored or picked in reverse the same (`the_corner_s_law_changes_with_one_measured_jump`). Measured on this one corner, not bounded.
+- **Tried and dropped.** The same at every fading sharp edge, folded or not: it left face pairs open that were settled before (always the
+  bisector and the whole cubic on two rounded valleys; the law above on the boxes' inside rounds, 2 open pairs to 4 or 5). Each such
+  patch touches its plane along a side and its height over it changes sign along that side, so a pair's search can end without an answer
+  under either law; none of eleven variants kept the settled pairs settled.
+- **Volume that moves**, with a figure worked out outside the kernel (divergence about the vertex, the fill built from its sides):
+  the two boxes 9915.150242 to 9915.260847 (8 of the 10 corners change, the 2 square ones do not).
+- Pin: no counterpart; it refuses such corners (CornerUnsupported).
+- sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.
