@@ -151,7 +151,7 @@ impl March<'_, '_> {
                 self.budget.charge(1)?;
                 self.stop.check()?;
                 if let Some(cone) = self.cone(np, d, at, x)
-                    && cone.stands_from() <= 2.0 * self.res.max(err)
+                    && self.stands_for(&cone, err)
                     && (self.within_coincidence(&cone.on) || self.about_node(at, &cone.on))
                     && let Some(st) = self.arc_point(np, d, ahead(at, vel, x), x)
                     && let Some(root) = self.root(np, d, x, &st)
@@ -175,6 +175,15 @@ impl March<'_, '_> {
         }
         held.stuck = true;
         Ok(held)
+    }
+
+    /// Whether the stretch by the node that no graph is shown over may stand for it: it is no
+    /// longer than twice the resolution or the node's own error, or the surfaces are proved within
+    /// the coincidence of each other all along it. That it is within the extents is asked apart.
+    /// Where the surfaces bend alike, rounding hides how they cross for as far as the root of its
+    /// share of the difference of their bends, whatever the resolution.
+    fn stands_for(&self, cone: &Cone, err: f64) -> bool {
+        cone.stands_from() <= 2.0 * self.res.max(err) || cone.apart() <= self.tol
     }
 
     /// Whether the arc from the node at `at` is outside an extent from what stands for the node on,

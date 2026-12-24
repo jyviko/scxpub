@@ -99,6 +99,36 @@ pub(super) fn seconds(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 5
     ])
 }
 
+/// A piece of a surface about a point: its place and first partials there (`[p, u, v]`), and its
+/// partials over a box (`[u, v, uu, uv, vv]`).
+pub(super) type Piece1 = ([Vec3<Ivl>; 3], [Vec3<Ivl>; 5]);
+
+/// `n` about the point `at` and over the box `uv`: as one where its first partials are
+/// continuous there ([`seconds`]), else each piece the box meets ([`rough_pieces`]) by itself,
+/// its polynomial continued over all of the box and to `at`. A full circle's net has double
+/// knots at its quarters, where the surface is smooth and its homogeneous form is not.
+pub(super) fn pieces_about(n: &NurbsSurface<3>, at: Point2, uv: [Ivl; 2]) -> Option<Vec<Piece1>> {
+    let at = [Ivl::from(at.x), Ivl::from(at.y)];
+    if let Some(over) = seconds(n, uv) {
+        return Some(vec![(tangents(n, at)?, over)]);
+    }
+    let of = |span: [usize; 2]| {
+        let p = n.partials_over_piece::<1>(span, at, About::Middle).ok()?;
+        let j = n.partials_over_piece::<2>(span, uv, About::Middle).ok()?;
+        Some((
+            [part(&p, 0, 0)?, part(&p, 1, 0)?, part(&p, 0, 1)?],
+            [
+                part(&j, 1, 0)?,
+                part(&j, 0, 1)?,
+                part(&j, 2, 0)?,
+                part(&j, 1, 1)?,
+                part(&j, 0, 2)?,
+            ],
+        ))
+    };
+    rough_pieces(n, uv)?.into_iter().map(of).collect()
+}
+
 /// One surface's first partials over a span's box and over that box widened about its
 /// middle, the Krawczyk test's two enclosures on that surface (research 73 §31).
 /// Where the box lies inside one piece, the piece's expansion at the box's middle serves

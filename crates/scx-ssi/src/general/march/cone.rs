@@ -11,6 +11,12 @@
 //! `w = -W` and `W`, `F` is 0 at one `w` for each `x`: the arm is a graph over `x`, connected, and
 //! nothing else meets the cone. This needs no bound of the arm's length or turn beforehand.
 //!
+//! Where a net is only continuous across a knot line (a full circle's at its quarters), each piece
+//! is a graph by itself, continued over the whole box and read at the node: over a piece `F` is
+//! that piece's, and everything below holds the hull of them. `F` has then a point where 0 is a
+//! mean of the pieces' gradients (the contraction, set-valued), and from there one more term,
+//! `x s(w)`, `s` no more than the gradients part by: rounding, where the surface is smooth.
+//!
 //! `F*` is 0 where the surfaces touch, and in floating point their rounding: the graph is shown
 //! from the `x` on where it no longer matters. The part before stands for the node.
 
@@ -39,6 +45,8 @@ pub(super) struct Cone {
     to: f64,
     /// How far from the node the part that is not shown to be a graph goes.
     node: f64,
+    /// How far apart the surfaces are at most over it, along the direction.
+    apart: f64,
     /// Where it is, as a share of the distance along `d`.
     w: f64,
     /// The boxes the heights are read over.
@@ -53,6 +61,11 @@ impl Cone {
     /// How far from the node the part that is not shown to be a graph goes.
     pub(super) const fn stands_from(&self) -> f64 {
         self.node
+    }
+
+    /// How far apart the surfaces are at most along the direction over that part.
+    pub(super) const fn apart(&self) -> f64 {
+        self.apart
     }
 
     /// Whether the crossing in the uv boxes `at`, on the section `x` along `d` from the node, is
@@ -84,6 +97,34 @@ struct Chart {
     dh: [Ivl; 2],
     /// The height's second partials over the box, `xx`, `xy`, `yy`.
     ddh: [Ivl; 3],
+    /// More than one piece is in these.
+    split: bool,
+}
+
+/// One piece's part of a [`Chart`].
+struct Part {
+    a: [Ivl; 2],
+    slack: [[Ivl; 2]; 2],
+    h: Ivl,
+    dh: [Ivl; 2],
+    ddh: [Ivl; 3],
+}
+
+impl Part {
+    fn hull(self, o: &Self) -> Self {
+        let two = |a: [Ivl; 2], b: [Ivl; 2]| [a[0].hull(b[0]), a[1].hull(b[1])];
+        let ([a, b, c], [d, e, f]) = (self.ddh, o.ddh);
+        Self {
+            a: two(self.a, o.a),
+            slack: [
+                two(self.slack[0], o.slack[0]),
+                two(self.slack[1], o.slack[1]),
+            ],
+            h: self.h.hull(o.h),
+            dh: two(self.dh, o.dh),
+            ddh: [a.hull(d), b.hull(e), c.hull(f)],
+        }
+    }
 }
 
 impl Chart {
@@ -133,6 +174,14 @@ impl March<'_, '_> {
         if !(2.0 * rho <= room && c.iter().all(|c| c.mag() < rho)) {
             return None;
         }
+        // What the pieces' gradients there are from 0, at most: each is in this range, and 0 is
+        // a mean of them.
+        let kink = if a.split || b.split {
+            let at = [g[0] + xx * c[0] + xy * c[1], g[1] + xy * c[0] + yy * c[1]];
+            at.map(|s| up(s.hi - s.lo))
+        } else {
+            [0.0; 2]
+        };
         // The heights' difference there, by Taylor's formula from the node.
         let half = iv(0.5);
         let gap = a.h - b.h
@@ -153,19 +202,28 @@ impl March<'_, '_> {
         if !(slope > 0.0 && spare > 0.0) {
             return None;
         }
-        let from = up((iv(gap.mag()) / iv(spare)).sqrt().hi).max(f64::MIN_POSITIVE);
+        // `x^2 spare > |F*| + x s` from the sum of the two terms' own lengths on, and `dF/dw` keeps
+        // its sign, by half.
+        let s = up(kink[0] + w * kink[1]);
+        let from = up((iv(gap.mag()) / iv(spare)).sqrt().hi + (iv(s) / iv(spare)).hi)
+            .max(up(2.0 * kink[1] / slope))
+            .max(f64::MIN_POSITIVE);
+        let slope = if kink[1] > 0.0 { 0.5 * slope } else { slope };
         let to = x + 0.5 * room;
         let short = 2.0 * from <= x;
         if !short {
             return None;
         }
-        // `|w| <= (|D_xx| / 2 + |F*| / x^2) / slope`, so `y` is at most this at the two ends.
-        let aside = |x: f64| ((iv(flat) * iv(x) + iv(gap.mag()) / iv(x)) / iv(slope)).hi;
+        // `|w| <= (|D_xx| / 2 + |F*| / x^2 + s / x) / slope`, so `y` is at most this at the two ends.
+        let aside =
+            |x: f64| ((iv(flat) * iv(x) + iv(gap.mag()) / iv(x) + iv(kink[0])) / iv(slope)).hi;
         let y = up(aside(from).max(aside(x)) + rho);
         let r = [Ivl::new(-rho, up(x + rho)), Ivl::new(-y, y)];
         let [ua, ub] = *at;
         let on = [a.back(ua, r, a.over), b.back(ub, r, b.over)];
         let node = up(from + c.iter().fold(0.0, |m: f64, c| m.max(c.mag())));
+        // On the line along `d` through the critical point: `|F*| + s x + x^2 |D_xx| / 2`.
+        let apart = up((iv(gap.mag()) + iv(kink[0]) * iv(node) + iv(flat) * iv(node).square()).hi);
         let r = [Ivl::new(node.min(x), x), r[1]];
         let after = [a.back(ua, r, a.over), b.back(ub, r, b.over)];
         Some(Cone {
@@ -179,12 +237,13 @@ impl March<'_, '_> {
             on,
             after,
             node,
+            apart,
         })
     }
 
     /// Surface `k` as a graph over the rectangle `r` of the plane through `np` along the first two
     /// of `axes`, its height along the third, about the node's state `st`: `None` where it is not
-    /// shown to be one, or its first partials jump there.
+    /// shown to be one. A net only continuous there is read piece by piece.
     fn chart(
         &self,
         k: usize,
@@ -207,9 +266,7 @@ impl March<'_, '_> {
         };
         let over = [of(inv[0], at.x), of(inv[1], at.y)];
         let own = |v: Vec3<Ivl>| axes.map(|a| v.dot(a.map(iv)));
-        let [p, u0, v0] = certify::tangents(n, [iv(at.x), iv(at.y)])?;
         let np = Vec3::new(np.x, np.y, np.z);
-        let [ax, ay, az] = own(p - np.map(iv));
         // The height's partials in the plane, by the partials `u` and `v` there.
         let slopes = |u: [Ivl; 3], v: [Ivl; 3]| {
             let det = u[0] * v[1] - v[0] * u[1];
@@ -221,38 +278,66 @@ impl March<'_, '_> {
             let dh = [u[2] * ux + v[2] * vx, u[2] * uy + v[2] * vy];
             (inv, dh)
         };
-        let [su, sv, suu, suv, svv] = certify::seconds(n, over)?.map(own);
-        let (back, slope) = slopes(su, sv);
-        let bend = |q: [Ivl; 3]| q[2] - slope[0] * q[0] - slope[1] * q[1];
-        let (quu, quv, qvv) = (bend(suu), bend(suv), bend(svv));
-        let form = |a: [Ivl; 2], b: [Ivl; 2]| {
-            quu * a[0] * b[0] + quv * (a[0] * b[1] + a[1] * b[0]) + qvv * a[1] * b[1]
+        let part = |([p, u0, v0], over): certify::Piece1| {
+            let [ax, ay, az] = own(p - np.map(iv));
+            let [su, sv, suu, suv, svv] = over.map(own);
+            let (back, slope) = slopes(su, sv);
+            let bend = |q: [Ivl; 3]| q[2] - slope[0] * q[0] - slope[1] * q[1];
+            let (quu, quv, qvv) = (bend(suu), bend(suv), bend(svv));
+            let form = |a: [Ivl; 2], b: [Ivl; 2]| {
+                quu * a[0] * b[0] + quv * (a[0] * b[1] + a[1] * b[0]) + qvv * a[1] * b[1]
+            };
+            let [[ux, uy], [vx, vy]] = back;
+            let (x, y) = ([ux, vx], [uy, vy]);
+            let ddh = [form(x, x), form(x, y), form(y, y)];
+            if !ddh.iter().all(|x| x.is_finite()) {
+                return None;
+            }
+            let slack = inv.map(|[mx, my]| [su, sv].map(|s| s[0] * iv(mx) + s[1] * iv(my)));
+            let slack = [
+                [iv(1.0) - slack[0][0], iv(0.0) - slack[0][1]],
+                [iv(0.0) - slack[1][0], iv(1.0) - slack[1][1]],
+            ];
+            let (_, dh) = slopes(own(u0), own(v0));
+            // Carried from the surface's own point to the node's place in the plane.
+            let dh = [
+                dh[0] - ddh[0] * ax - ddh[1] * ay,
+                dh[1] - ddh[1] * ax - ddh[2] * ay,
+            ];
+            Some(Part {
+                a: [ax, ay],
+                slack,
+                h: az - slope[0] * ax - slope[1] * ay,
+                dh,
+                ddh,
+            })
         };
-        let [[ux, uy], [vx, vy]] = back;
-        let (x, y) = ([ux, vx], [uy, vy]);
-        let ddh = [form(x, x), form(x, y), form(y, y)];
-        if !ddh.iter().all(|x| x.is_finite()) {
-            return None;
+        let pieces = certify::pieces_about(n, at, over)?;
+        let split = pieces.len() > 1;
+        let mut all: Option<Part> = None;
+        for p in pieces {
+            let p = part(p)?;
+            all = Some(match all {
+                Some(q) => p.hull(&q),
+                None => p,
+            });
         }
-        let slack = inv.map(|[mx, my]| [su, sv].map(|s| s[0] * iv(mx) + s[1] * iv(my)));
-        let slack = [
-            [iv(1.0) - slack[0][0], iv(0.0) - slack[0][1]],
-            [iv(0.0) - slack[1][0], iv(1.0) - slack[1][1]],
-        ];
-        let (_, dh) = slopes(own(u0), own(v0));
-        // Carried from the surface's own point to the node's place in the plane.
-        let dh = [
-            dh[0] - ddh[0] * ax - ddh[1] * ay,
-            dh[1] - ddh[1] * ax - ddh[2] * ay,
-        ];
-        let chart = Chart {
-            over,
-            a: [ax, ay],
-            inv,
+        let Part {
+            a,
             slack,
-            h: az - slope[0] * ax - slope[1] * ay,
+            h,
             dh,
             ddh,
+        } = all?;
+        let chart = Chart {
+            over,
+            a,
+            inv,
+            slack,
+            h,
+            dh,
+            ddh,
+            split,
         };
         // Each point of the rectangle has one uv in the box: the contraction takes it inside.
         let back = chart.back(at, r, over);
