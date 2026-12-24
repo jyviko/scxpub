@@ -243,6 +243,43 @@ fn both_rounds_follow_to_the_volume_worked_out_wherever_the_seam_is() {
     });
 }
 
+/// The post's cap tilted about a line in it through the axis, over a flat near the axis: the
+/// two rounds then meet all but tangent where their rails cross on the wall, and their mitre
+/// ends there without a hook (it had one of radius 1e-5, which the check faults). The volumes
+/// are the plan's integral under the tilted plane, less the drop to the highest ball touching
+/// the wall and the cap, worked out without the kernel to about 2e-7.
+#[test]
+fn a_tilted_cap_over_a_flat_near_the_axis_takes_both_rounds_with_it() {
+    // (flat, axis, angle, volume): the first two had the hook, the last meets well off tangent
+    let cases = [
+        (0.9, Vec3::X, 0.02, 3_556.279_833_2),
+        (1.1, Vec3::Y, 0.1, 3_544.126_621_4),
+        (3., Vec3::X, 0.1, 4_328.202_265_9),
+    ];
+    // Under Sample the rim round's net is only held to the fit's resolution, 5e-6, and the
+    // round is under 60 square mm (a quarter turn of radius 1 along less than 38 mm of rim).
+    let fitted = 60. * 5e-6;
+    modes(|cx| {
+        for (d, axis, angle, volume) in cases {
+            let at = [11., 17., d];
+            let sharp = post(at, 0., cx);
+            let b = round(&sharp, rim_and_side(&sharp, at), 1., cx);
+            let cap = flat(&b, Vec3::Z, 17.);
+            let turn = Affine::rotation(Point3::new(0., 0., 17.), axis, angle).unwrap();
+            let to = b.face(cap).unwrap().surface().transformed(&turn).unwrap().0;
+            let done = direct::replace_faces(&b, &[(cap, to)], cx).unwrap();
+            let v = valid(&done.body, cx);
+            let off = if cx.settings.proofs == scx_num::cert::Proofs::Prove {
+                1e-6
+            } else {
+                fitted
+            };
+            assert!((v - volume).abs() < off, "{d} {axis:?} {angle}: {v}");
+            no_tool(&done.changes);
+        }
+    });
+}
+
 /// A stock with a corner between a convex and a concave round, and on its underside a post of
 /// radius 4, 6 high, whose rim round meets the round of its flat. Each pair follows its own
 /// supports, and an edit of one leaves the other for the next. The stock's volumes are
