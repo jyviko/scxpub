@@ -612,7 +612,8 @@ fn allowance(c: &NurbsCurve<3>) -> f64 {
 }
 
 /// `c`, clamped, with every inner knot of full multiplicity, and polynomial where its weights are
-/// all 1.
+/// all 1. The knots go in with both factors formed from the knots, so where two stand a few roundings
+/// apart a point of little weight keeps its share of a heavy one.
 pub(super) fn spans_apart(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
     let mut c = c.clamped()?;
     if c.weights().is_some_and(|w| w.iter().all(|&w| w == 1.0)) {
@@ -622,7 +623,7 @@ pub(super) fn spans_apart(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError>
     for u in inner(&c) {
         let have = c.knot_vector().multiplicity(u);
         if have < p {
-            c = c.insert_knot(u, p - have)?;
+            c = c.insert_knot_direct(u, p - have)?;
         }
     }
     Ok(c)
@@ -1604,6 +1605,39 @@ mod tests {
                 let off = got.distance(want);
                 assert!(off < 1e-14, "at {u}: {off} off");
             }
+        }
+    }
+
+    /// The same share at an inner knot, one rounding before the end of `[1, 4]`: there the curve stands
+    /// at `b = 2^-51 / 3` of the point of weight 1 and the rest of the one of `2^-40`. That span's
+    /// length rounds on `[0, 1]`, so its spans are taken apart and the point is a control point.
+    #[test]
+    fn a_light_point_keeps_its_heavy_neighbour_s_share_where_spans_are_taken_apart() {
+        let (step, light) = (fmath::powi(2.0, -51), fmath::powi(2.0, -40));
+        let mid = 4.0 - step;
+        let points = [
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        let c = curve(
+            &[1.0, 1.0, 1.0, mid, 4.0, 4.0, 4.0],
+            &points,
+            Some(&[1.0, 1.0, light, light]),
+        );
+        let b = step / 3.0;
+        let (heavy, rest) = (b, (1.0 - b) * light);
+        let w = heavy + rest;
+        let want = Point3::new((heavy + 2.0 * rest) / w, heavy / w, 0.0);
+        let on = unit(&c).unwrap();
+        let [inner] = inner(&on)[..] else {
+            panic!("one inner knot");
+        };
+        assert_eq!(on.knot_vector().multiplicity(inner), 2);
+        for (c, u) in [(&c, mid), (&on, inner)] {
+            let off = at(c, u).distance(want);
+            assert!(off < 1e-14, "at {u}: {off} off");
         }
     }
 
