@@ -72,8 +72,9 @@ fn moment(loop_: &[Segment]) -> f64 {
 
 /// The profiles with a curved side whose end stands `e` from the axis, closed by lines square to
 /// it or far from it, which move nothing. Those named `4e-6` have a circle that misses touching the
-/// axis by that, away from the arc; `sphere+3e-6` a centre that misses standing on it, and is put
-/// there too.
+/// axis by that, away from the arc; `sphere+3e-6` and `sphere-3e-6` a centre that misses standing on
+/// it, and is put there too: a sphere through the arc's ends, which crosses none of the sides
+/// (`PF7798`).
 fn profiles(e: f64) -> Vec<(&'static str, Vec<Segment>, Vec<bool>)> {
     let fwd = Sense::Forward;
     // the arc about `(cr, 4)` of radius `r` from its end below the centre to `b`, over the base
@@ -96,6 +97,11 @@ fn profiles(e: f64) -> Vec<(&'static str, Vec<Segment>, Vec<bool>)> {
         (
             "sphere+3e-6",
             arc(3e-6, 4.0, pt(4.0 + 3e-6, 4.0), fwd, -1.0),
+            vec![],
+        ),
+        (
+            "sphere-3e-6",
+            arc(-3e-6, 4.0, pt(4.0 - 3e-6, 4.0), fwd, -1.0),
             vec![],
         ),
         (
@@ -209,7 +215,7 @@ fn fault(name: &str, e: f64, body: &Brep, warned: usize, truth: f64) -> Option<S
     let clean = full.list.is_empty() && full.undecided.is_empty();
     // the arcs of the circles that miss touching the axis do not come by the touch: turned as
     // drawn (PF7796)
-    let moved = (e > 0.0 && e <= 1e-5) || name == "sphere+3e-6";
+    let moved = (e > 0.0 && e <= 1e-5) || name.starts_with("sphere") && name.ends_with("3e-6");
     let n = body.removed().len();
     // the horn's end past the resolution is a rounded square root, so its radius is not proved to be
     // the centre's distance: its circle may be recorded as moved, by no more than rounding

@@ -156672,3 +156672,13 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   The writer asks the same rule (`dog_legs`). One nearer than the resolution is refused as before.
 - Tests: `a_parallel_round_a_pole_past_the_resolution_is_no_dog_leg`, and the ends 1.1e-5 off in the tests of `revolve_end_on_axis.rs`, revolved both ways and swept.
 - sampled: none. retries: none. splits: none. slow-downs: a comparison of nine numbers for a use that ends by a pole.
+
+## PF7798 as built (2026-12-24): a sphere whose arc is centred beside the axis goes through the arc's ends
+
+- Case: an arc centred up to the resolution past the axis (3e-6, radius 4) with a side tangent to it at its end built a body whose sphere and cylinder crossed (`FacesCross`, 1.5e-6 deep over
+  3.5e-3). Only the centre was put on the axis, so the sphere of the arc's mean radius missed both its ends by half of that and stood past the side.
+- Now (`Rh::through`): the sphere's centre is the point of the axis as far from one end as from the other. It is on the axis, the sphere goes through both ends, and nothing crosses.
+  A centre off by rounding alone stays where it is.
+- The volume moves as much as before (1.37e-5 mm3 turned by 1) and is recorded. The pin's volume is off by the same, unsaid, and its own check says nothing.
+- Tests: `sphere-3e-6` and `sphere+3e-6` in the tests of `revolve_end_on_axis.rs`, at every end asked, revolved both ways and swept.
+- sampled: none. retries: none. splits: none. slow-downs: none.

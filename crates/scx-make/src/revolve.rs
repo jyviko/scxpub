@@ -565,6 +565,13 @@ struct Rh {
 }
 
 impl Rh {
+    /// The height on the axis as far from `self` as from `o`; `None` where the two stand at one
+    /// height.
+    fn through(self, o: Self) -> Option<f64> {
+        let (dr, dh) = self.minus(o);
+        (dh != 0.0).then(|| 0.5 * (self.h + o.h) + 0.5 * dr * (self.r + o.r) / dh)
+    }
+
     fn minus(self, o: Self) -> (f64, f64) {
         (self.r - o.r, self.h - o.h)
     }
@@ -1225,8 +1232,9 @@ struct Reading<'a> {
 /// How the wall of an arc follows its circle.
 #[derive(Debug, Clone, Copy)]
 enum As {
-    /// It is the circle's, wherever the arc's ends stand.
-    Circle,
+    /// It is the circle's, wherever the arc's ends stand, its centre slid along the axis by this
+    /// much ([`Rh::through`]).
+    Circle(f64),
     /// It is the arc's own, which goes through its ends: off the circle where they are.
     Itself,
     /// Its circle was made to touch the axis: its centre's distance `at` and its `radius` before.
@@ -1283,7 +1291,7 @@ impl Reading<'_> {
             .fold(0.0, f64::max);
         let kept = match turned {
             As::Itself => miss <= gamma(16) * (c.r.abs() + c.h.abs() + radius),
-            As::Circle => true,
+            As::Circle(_) => true,
             As::Horn { radius, .. } => self.touches(centre, radius, drawn),
         };
         if still && kept {
@@ -1298,7 +1306,8 @@ impl Reading<'_> {
             ends_off,
             tangent: match turned {
                 As::Horn { at, .. } => (c.r - at).abs(),
-                As::Circle | As::Itself => 0.0,
+                As::Circle(slid) => slid,
+                As::Itself => 0.0,
             },
             miss,
         };
@@ -1441,6 +1450,18 @@ fn pieces_of(
                 }
                 made => made?,
             };
+            // A sphere whose arc is centred beside the axis goes through the arc's ends. With the
+            // centre only put on the axis it would miss them both, by up to half of how far that
+            // was, and cross a side that ends tangent to it there (PF7798).
+            let aside = centre.x.abs() > gamma(8) * (c.h.abs() + circle);
+            let (c, radius, slid_by) = match a.through(b) {
+                Some(h) if kind == Kind::Sphere && aside => {
+                    let on = Rh { r: 0.0, h };
+                    let radius = 0.5 * (a.distance(on) + b.distance(on));
+                    (on, radius, (h - c.h).abs())
+                }
+                _ => (c, radius, 0.0),
+            };
             let sweep_of = |p: Rh, q: Rh| {
                 let (first, last) = if ccw { (p, q) } else { (q, p) };
                 ccw_sweep(first.minus(c), last.minus(c))
@@ -1449,7 +1470,7 @@ fn pieces_of(
             let turned = if kind == (Kind::Torus { horn: true }) {
                 was
             } else {
-                As::Circle
+                As::Circle(slid_by)
             };
             let slid = how.arc_slid((s, drawn), (c, radius, sweep_of(a, b)), [a, b], turned);
             // Past the touch an end on the axis stands beside it: what runs there is within the
@@ -1538,7 +1559,7 @@ fn pieces_of(
                     if kind == (Kind::Torus { horn: true }) {
                         was
                     } else {
-                        As::Circle
+                        As::Circle(0.0)
                     },
                 ),
             });
