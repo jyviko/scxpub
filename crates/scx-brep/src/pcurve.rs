@@ -1407,7 +1407,7 @@ impl Draft {
                                             .near(edge, curve, surface, interval, target, &held)
                                             .or_else(|| {
                                                 let c = (curve, surface, interval);
-                                                fitter.ended_at_pole(edge, c, res, target)
+                                                fitter.ended_at_pole(edge, c, res, target, vertex)
                                             })
                                     }
                                     _ => None,
@@ -3445,22 +3445,37 @@ fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64
         .any(|p| ends.iter().any(|e| e.distance(p.point) <= reach))
 }
 
+/// Whether the end `p` of a use is at `pole`: its vertex (`held`, the vertex's point and reach)
+/// reaches the pole, or, where it has none, `p` is within `zone` of it. The one test of every form
+/// a circle beside a pole may take: only such an end may be moved round the pole or onto it, as
+/// the collapsed edge at the vertex makes the turn there.
+fn held_to_pole(p: Point3, held: Option<(Point3, f64)>, zone: f64, pole: Point3) -> bool {
+    let (vertex, reach) = held.unwrap_or((p, zone));
+    vertex.distance(pole) <= reach
+}
+
 /// The circle on the ball `surface` in a plane as that of its circle `curve`, moved so that it is
-/// at a pole where an end of `curve` over `interval` is within `zone` of it; `None` where no end
-/// is, or one is there already, or `curve` or `surface` is of another kind.
+/// at a pole where an end of `curve` over `interval` is within `zone` of it and is held to it
+/// ([`held_to_pole`]); `None` where no end is, or one is there already, or `curve` or `surface` is
+/// of another kind.
 fn circle_to_pole(
     curve: &Curve,
     surface: &Surface,
     interval: Extent1d,
     zone: f64,
+    held: [Option<(Point3, f64)>; 2],
 ) -> Option<Circle> {
     let (Curve::Circle(c), Surface::Sphere(ball)) = (curve, surface) else {
         return None;
     };
     let ends = [interval.min(), interval.max()].map(|t| c.point(t));
     let near = |p: Point3| {
-        let off = ends.iter().map(move |&e| (e.distance(p), e, p));
-        off.min_by(|a, b| a.0.total_cmp(&b.0))
+        let off = ends
+            .iter()
+            .zip(held)
+            .filter(|&(&e, held)| held_to_pole(e, held, zone, p));
+        off.map(|(&e, _)| (e.distance(p), e, p))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
     };
     let (off, end, pole) = (ball.poles().into_iter())
         .filter_map(|p| near(p.point))
@@ -3548,11 +3563,9 @@ fn turns_beside_pole(
     let ends = [interval.min(), interval.max()];
     ends.into_iter().zip(held).any(|(s, held)| {
         let p = curve.point(s);
-        let (vertex, reach) = held.vertex.unwrap_or((p, t.zone));
-        let beside = poles(surface)
-            .into_iter()
-            .flatten()
-            .any(|pole| p.distance(pole.point) <= budget && vertex.distance(pole.point) > reach);
+        let beside = (poles(surface).into_iter().flatten()).any(|pole| {
+            p.distance(pole.point) <= budget && !held_to_pole(p, held.vertex, t.zone, pole.point)
+        });
         if !beside {
             return false;
         }
@@ -4867,11 +4880,12 @@ impl Fitter<'_> {
         (curve, surface, interval): (&Curve, &Surface, Extent1d),
         res: Resolution,
         t: Target,
+        held: [Option<(Point3, f64)>; 2],
     ) -> Option<Fit> {
         if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
             return Some(done.clone());
         }
-        let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone)?);
+        let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone, held)?);
         let aim = PcurveAim::within(t.zone / 4.0).with_proofs(self.proofs);
         let fit =
             spline_pcurve(&beside, surface, interval, aim, res, self.budget, self.stop).ok()?;
