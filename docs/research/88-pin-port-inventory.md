@@ -154864,3 +154864,14 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
 - sampled: none. retries: none. slow-downs: one distance per kept piece of an edge between two points; the rest only for one so short. Not measured.
 - Tests: scx-boolean `tests/piece_at_curved_end.rs` and `faceface::one_strip_tests`, `src/tests/short_cut.rs` (wide vertices: its two cuts are lost if the widest
   record is lent), scx-make `tests/cut_across_a_neck.rs`.
+
+## PF7806 dome join as built (12-24): outline pieces of unequal end weights
+
+- The pin's #35646. `dome::spline::join` put weighted points of one piece after another's as they are, so a piece that starts at
+  another weight than the last ended with got a bent span at the joint. Each later piece's weighted points are now scaled to the weight
+  before it, which leaves the piece as it is.
+- Shown on the join alone (the unit test, the pin's own case). No body was found that came out wrong for it: SolidCraft's rounded
+  lens (#35633) domes to its closed form, `a (2 + 2 h / 3)`, on main too, and is kept as a test. So is #37363's half disc, extended by its
+  chord and by its arc, which main also gets right.
+
+sampled: none. retries: none. slow-downs: one division a piece.
