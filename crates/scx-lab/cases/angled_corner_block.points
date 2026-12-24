@@ -723,7 +723,7 @@ point side_round_1_65_cut_10_rim_round_1_5
   scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
 
 point side_round_1_65_cut_10_rim_round_1_5_nurbs
-  note NURBS twin of side_round_1_65_cut_10_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, its volume not checked against an integral.
+  note NURBS twin of side_round_1_65_cut_10_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. With nurbs on scx builds it since PF7913; with nurbs off it refuses it (trace_station).
   row PF7374
   mode sample
   param corner round
@@ -739,5 +739,6 @@ point side_round_1_65_cut_10_rim_round_1_5_nurbs
   param side round
   param side_size 1.65
   pin {"area":10408.027451199821,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71429.169501327}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
+  expect match
+  twin scx PF7374 verdict right=nurbs
+  equivalence required solidcore builds the same solid from either input
