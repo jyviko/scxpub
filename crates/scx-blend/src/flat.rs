@@ -1080,7 +1080,7 @@ pub(crate) struct CornerFlats {
     pub vertex: VertexId,
     /// Whether a turn of two net rounds that builds on its nets
     /// ([`crate::corner::turns_on_nets`]), or a convex N x N corner ([`convex_on_planes`], row
-    /// `PF6552`), is among the corners whose faces these are: the planes replace that route, and
+    /// `PF6552`), or an apex of four or more ([`crate::corner::apex_on_nets`], row `PF7984`), is among the corners whose faces these are: the planes replace that route, and
     /// it is not tried after them.
     pub replaces: bool,
     /// Each face with its surface.
@@ -1129,7 +1129,8 @@ pub(crate) fn corner_flats<R>(
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
         // a corner with a route of its own on its nets, which the planes replace
         let replaces = convex_on_planes(body, plan, corner, route)
-            || crate::corner::turns_on_nets(body, plan, asks, corner, route);
+            || crate::corner::turns_on_nets(body, plan, asks, corner, route)
+            || crate::corner::apex_on_nets(body, plan, asks, corner, route);
         // a crowded end is its caller's to leave to the planes (row `PF6955`)
         if !replaces && !flattens(route) && !crate::free_cap::crowded_nets(body, corner) {
             // row PF7233: a turn of two nets on one curved wall that is a cylinder
