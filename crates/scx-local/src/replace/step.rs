@@ -860,13 +860,18 @@ impl Work<'_, '_> {
         if !self.reads_round(f0, f1, Some(at)) {
             return Ok(None);
         }
-        let old = |f: FaceId| body.face(f).and_then(|x| self.support(x.surface(), at));
+        // An open net proved a cylinder is read as it, before and after: it stays.
+        let seen = |f: FaceId, s: &Surface| match self.rounds.get(&f) {
+            Some(c) => self.support(&Surface::Cylinder(*c), at),
+            None => self.support(s, at),
+        };
+        let old = |f: FaceId| body.face(f).and_then(|x| seen(f, x.surface()));
         let (Some(mut o0), Some(mut o1)) = (old(f0), old(f1)) else {
             return Ok(None);
         };
         let (Some(mut n0), Some(mut n1)) = (
-            self.support(self.surface_of(f0)?, at),
-            self.support(self.surface_of(f1)?, at),
+            seen(f0, self.surface_of(f0)?),
+            seen(f1, self.surface_of(f1)?),
         ) else {
             return Ok(None);
         };
@@ -1487,7 +1492,8 @@ impl Work<'_, '_> {
         let round = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
             Some(Surface::Cylinder(c)) => Some(c.radius().mm()),
             Some(Surface::Torus(c)) => Some(c.minor().mm()),
-            _ => None,
+            // a shell's open net proved a cylinder (row PF7518)
+            _ => self.rounds.get(&f).map(|c| c.radius().mm()),
         };
         let shrinks = |f: FaceId, r: f64| match self.new.get(&f) {
             Some(Surface::Cylinder(c)) => c.radius().mm() < r - self.tol,
@@ -1508,11 +1514,13 @@ impl Work<'_, '_> {
         // A plane moved clear of a cylinder round that stays, parallel to where it was: the
         // pin's local operation steps it (`transform_face`, PF1430; `motion::beside_round`).
         let clear = |plane: FaceId, cyl: FaceId| {
+            let read = self.rounds.get(&cyl).map(|c| Surface::Cylinder(*c));
             let (Some(at), Some(old), Some(new), Some(round)) = (
                 at,
                 self.body.face(plane).map(scx_brep::Face::surface),
                 self.new.get(&plane),
-                self.body.face(cyl).map(scx_brep::Face::surface),
+                read.as_ref()
+                    .or_else(|| self.body.face(cyl).map(scx_brep::Face::surface)),
             ) else {
                 return false;
             };
@@ -1596,8 +1604,9 @@ impl Work<'_, '_> {
                 [(a, b), (b, a)]
                     .into_iter()
                     .find(|&(wall, open)| self.passes_over(wall, open, at))
-                    .map(|(_, open)| open)
+                    .map(|(_, open)| self.round_pieces(open))
             })
+            .flatten()
             .collect()
     }
 

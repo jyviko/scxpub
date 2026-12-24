@@ -226,8 +226,8 @@ pub use geodesic_offset::{
     spans_period,
 };
 pub use health::{
-    Flaw, Health, NET_TOL, SECTION_TOL, crease, creased_at, flat_corner_params, flat_corners,
-    internal_pole_of, net_turns_back, nurbs_health, partials_flat, procedural_health,
+    Flaw, Health, NET_TOL, SECTION_TOL, crease, creased_at, crossings_beside, flat_corner_params,
+    flat_corners, internal_pole_of, net_turns_back, nurbs_health, partials_flat, procedural_health,
     step_has_direction, step_rounding, step_turns_back,
 };
 pub use hull::{BezierPatch, Hull, Hulls};

@@ -131,8 +131,6 @@ pin post_cross_cut_seam ring_seam_87
 pin post_cross_cut_seam ring_seam_88
 pin spindles star_made_45
 pin spindles star_made_45_nurbs
-pin spindles valleys_half
-pin spindles valleys_half_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter
 pin torus_box_corner one_curve_quarter_nurbs
@@ -145,7 +143,6 @@ pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
 pin two_ovals leaned_out_level
 pin two_ovals leaned_out_level_nurbs
-pin variable_fillets chain_runs_on_linear
 pin wedge_dimple_notch wide_round_1_5_nurbs
 pin wedge_dimple_notch wide_round_2_nurbs
 pin wedge_dimple_notch wide_round_2_prove_nurbs
@@ -337,8 +334,14 @@ scx sphere_box seam_turned_past_nurbs
 scx sphere_box slab_both_no_room
 scx spindles axes_rounded
 scx spindles axes_rounded_nurbs
+scx spindles valleys_all
+scx spindles valleys_all_nurbs
+scx spindles valleys_opposite
+scx spindles valleys_opposite_nurbs
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
+scx three_cylinders one_linear_02_01
+scx three_cylinders one_linear_02_01_nurbs
 scx torus_box_corner fold_15_75_r_1_5
 scx torus_box_corner fold_16_25_r_1
 scx torus_box_corner fold_16_5_r_0_75
@@ -444,6 +447,12 @@ scx variable_fillets chain_b_smooth
 scx variable_fillets chain_b_smooth_nurbs
 scx variable_fillets chain_b_two
 scx variable_fillets chain_b_two_nurbs
+scx variable_fillets chain_runs_on_linear
+scx variable_fillets chain_runs_on_linear_nurbs
+scx variable_fillets chain_runs_on_smooth
+scx variable_fillets chain_runs_on_smooth_nurbs
+scx variable_fillets chain_runs_on_two
+scx variable_fillets chain_runs_on_two_nurbs
 scx variable_fillets corner3_equal_concave_nurbs
 scx variable_fillets corner3_equal_convex_nurbs
 scx variable_fillets corner3_unequal_concave_nurbs

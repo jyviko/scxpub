@@ -114,6 +114,14 @@ pub enum PatchCause {
         /// The constructor's cause.
         cause: PatchError,
     },
+    /// Flat loops lie one in another's plane, and which of them is a hole of which is not
+    /// settled there: two come nearer each other than twice the resolution (they cross, touch
+    /// or overlap as the plane shows them), no point tried places one, or they nest one way in
+    /// one loop's plane and another way in another's. None of them is filled.
+    Nesting {
+        /// The loops' edges, loop by loop.
+        edges: Vec<EdgeId>,
+    },
     /// The patch's pcurves of the hole's edges could not be written.
     Pcurve {
         /// The hole's edges.
@@ -221,9 +229,10 @@ impl PatchCause {
         match self {
             Self::Patch { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
-            Self::NotALoop { .. } | Self::Neighbour { .. } | Self::CrownAtG0 { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::NotALoop { .. }
+            | Self::Nesting { .. }
+            | Self::Neighbour { .. }
+            | Self::CrownAtG0 { .. } => ErrorKind::Unsupported,
             // picks that make more than one loop ask one patch of several holes: the caller
             // picks one loop (row `PF3739`)
             Self::NotOneLoop { .. }
@@ -244,6 +253,7 @@ impl PatchCause {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NotALoop { .. } => "not_a_loop",
+            Self::Nesting { .. } => "nesting",
             Self::Patch { .. } => "patch",
             Self::Pcurve { .. } => "pcurve",
             Self::NoEdges => "no_edges",
@@ -269,6 +279,7 @@ impl PatchCause {
             | Self::Patch { edges, .. }
             | Self::Pcurve { edges, .. }
             | Self::NotOneLoop { edges }
+            | Self::Nesting { edges }
             | Self::Neighbour { edges, .. }
             | Self::OffSupport { edges, .. }
             | Self::OffFill { edges, .. }
@@ -1331,6 +1342,10 @@ impl fmt::Display for PatchCause {
                 f,
                 "{vertex}: its {n} open edges do not run on as one loop to patch"
             ),
+            Self::Nesting { .. } => write!(
+                f,
+                "flat loops of {n} edges: which is a hole of which is not settled in their plane"
+            ),
             Self::Patch { cause, .. } => write!(f, "a hole of {n} edges: {cause}"),
             Self::Pcurve { cause, .. } => {
                 write!(f, "a hole of {n} edges: a face's pcurves of them: {cause}")
@@ -1526,6 +1541,7 @@ impl scx_brep::Located for PatchCause {
             Self::Pcurve { edges, cause } => [edges.loci(), cause.loci()].concat(),
             Self::NotOpen { edge } => edge.loci(),
             Self::NotOneLoop { edges }
+            | Self::Nesting { edges }
             | Self::EnclosesNoVolume { edges }
             | Self::FlatCorner { edges, .. } => edges.loci(),
             Self::Neighbour { edges, face } => [edges.loci(), face.loci()].concat(),

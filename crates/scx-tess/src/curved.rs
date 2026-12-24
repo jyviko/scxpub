@@ -124,7 +124,7 @@ pub(crate) struct Rules {
     /// The resolution's zone: points closer are one.
     pub(crate) zone: f64,
     angle: Option<f64>,
-    /// The sag below which `angle` does not bind ([`TessSpec::angle_floor`]); `0.0` for none.
+    /// The sag that widens `angle` at a small radius ([`TessSpec::angle_floor`]); `0.0` for none.
     floor: f64,
     edge: Option<f64>,
     /// The spec's size field ([`TessSpec::size_field`]).
@@ -341,7 +341,7 @@ impl Rules {
         self.angle_at(rho).map_or(step, |a| step.min(a))
     }
 
-    /// The turning bound at radius `rho`: none where a turn sags no more than the floor.
+    /// The turning bound at radius `rho`, no narrower than the turn that sags the floor.
     fn angle_at(&self, rho: f64) -> Option<f64> {
         crate::spec::turn_at(self.angle, self.floor, rho)
     }
@@ -1262,7 +1262,10 @@ fn net_limit(
     off: Point2,
     reach: f64,
 ) -> Result<(Vec3, Point2, usize), NurbsSurfaceError> {
-    let collapse = net.collapse(on_net(net, uv, [off.x - uv.x, off.y - uv.y]), reach)?;
+    let collapse = net.collapse(
+        net.on_range(uv.to_array(), [off.x - uv.x, off.y - uv.y]),
+        reach,
+    )?;
     let foot = if collapse.along(ParamAxis::U) {
         Point2::new(off.x, uv.y)
     } else if collapse.along(ParamAxis::V) {
@@ -1271,38 +1274,9 @@ fn net_limit(
         uv
     };
     let dir = [off.x - foot.x, off.y - foot.y];
-    let n = net.pole_normal(on_net(net, foot, dir), dir, reach)?;
+    let n = net.pole_normal(net.on_range(foot.to_array(), dir), dir, reach)?;
     let [x, y, z] = n.normal;
     Ok((Vec3::new(x, y, z), foot, n.order))
-}
-
-/// `p`, a point of a face's own chart, as the net's parameters: a parameter along a direction
-/// the net repeats in ([`NurbsSurface::period`]) that lies past the knots' range (a face across
-/// a closed net's end runs on past it) is moved by whole periods onto the range, to the end the
-/// way in `dir` leaves from where it lands on one. A parameter on the range is kept as it is.
-/// The pin's `limit_normal` asks its evaluator at the same point of the net.
-fn on_net(net: &NurbsSurface<3>, p: Point2, dir: [f64; 2]) -> [f64; 2] {
-    let (lo, hi) = (net.domain().min(), net.domain().max());
-    let wrap = |x: f64, d: f64, (a, b): (f64, f64), axis: ParamAxis| {
-        let Some(period) = net.period(axis) else {
-            return x;
-        };
-        if (a..=b).contains(&x) || !(period > 0.0 && x.is_finite()) {
-            return x;
-        }
-        let y = (x - ((x - a) / period).floor() * period).clamp(a, b);
-        if y == a && d < 0.0 {
-            b
-        } else if y == b && d > 0.0 {
-            a
-        } else {
-            y
-        }
-    };
-    [
-        wrap(p.x, dir[0], (lo.x, hi.x), ParamAxis::U),
-        wrap(p.y, dir[1], (lo.y, hi.y), ParamAxis::V),
-    ]
 }
 
 /// Gives each corner of `averaged` (a triangle's index in `mesh`, the mesh index of its pole

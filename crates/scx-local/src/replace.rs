@@ -109,6 +109,7 @@ use scx_surface::{
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod across;
+mod beside;
 mod cap;
 impl scx_brep::Located for ReplaceRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
@@ -1445,6 +1446,7 @@ fn replace_core(
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),
+        rounds: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
@@ -2370,6 +2372,8 @@ pub(crate) struct Work<'a, 'b> {
     /// past the tolerance of a face the edge bounds, each with that edge, the face it crossed
     /// and those faces ([`Riding`]); the vertex keeps the edge's record (row PF6282).
     pub(crate) riding: BTreeMap<VertexId, Riding>,
+    /// The shell's open net faces proved to be cylinders ([`across`], row `PF7518`).
+    pub(crate) rounds: BTreeMap<FaceId, scx_surface::Cylinder>,
 }
 
 /// A vertex placed where an unchanged edge's recorded run crosses a face, standing past the
@@ -3189,6 +3193,7 @@ impl Work<'_, '_> {
         // face, or by a curve meeting a surface.
         // Edges between faces of one plane moved apart along it: a wall each ([`step`]),
         // whose ends the step places.
+        self.read_open_rounds(&changed)?;
         let steps = self.steps(&changed)?;
         self.passed_have_steps(&changed, &steps)?;
         let fixed: BTreeSet<VertexId> = steps.iter().flat_map(step::Step::vertices).collect();
@@ -4805,6 +4810,7 @@ impl Work<'_, '_> {
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
+        let into = self.round_sides(v);
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
@@ -4822,17 +4828,12 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                let run = run.as_ref().filter(|_| {
-                    !self.new.contains_key(&t)
-                        || !parallel_circle_cut(
-                            c,
-                            body.face(t).map(Face::surface),
-                            &s,
-                            old,
-                            self.tol,
-                        )
-                });
-                match self.hit_contact(c, &s, (old, run), (&prefer, &touching), corners) {
+                // a cut that crossed the circle here runs on along its own branch
+                let across = self.new.contains_key(&t)
+                    && parallel_circle_cut(c, body.face(t).map(Face::surface), &s, old, self.tol);
+                let run = run.as_ref().filter(|_| !across);
+                let into = if across { &[] } else { into.as_slice() };
+                match self.hit_contact(c, &s, (old, run), (&prefer, &touching, into), corners) {
                     Ok(Some((at, p, HitContact::Crossing))) => {
                         found = Some(p);
                         // The crossing's own parameter, on the run itself: no other occurrence
@@ -5146,7 +5147,7 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         Ok(self
-            .hit_contact(c, s, (old, None), (prefer.as_slice(), &[]), corners)?
+            .hit_contact(c, s, (old, None), (prefer.as_slice(), &[], &[]), corners)?
             .map(|(_, p, _)| p))
     }
 
@@ -5158,18 +5159,26 @@ impl Work<'_, '_> {
     /// into a round it was tangent to cuts the round's arc, not the circle past it, PF1430).
     /// With `touching`, two moved faces tangent at the vertex ([`Self::touching_at`]), a hit
     /// whose lead in nearness is less than how much farther it lies past those faces' own
-    /// domains gives way first (row PF2571).
+    /// domains gives way first (row PF2571). Beside the ruling of a round that stays, `into` the
+    /// way into its face there ([`Self::round_sides`]), a hit on the other side of it gives way
+    /// to one on the face's.
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
         (old, run): (Point3, Option<&Extent1d>),
-        (prefer, touching): (&[Point3], &[FaceId]),
+        (prefer, touching, into): (&[Point3], &[FaceId], &[Vec3]),
         corners: &[Point3; 8],
     ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
         let Some(mut hits) = self.crossings(c, s, old, corners)? else {
             return Ok(None);
         };
+        if !into.is_empty() && hits.len() > 1 {
+            let faces = |p: Point3| into.iter().all(|&d| (p - old).dot(d) > self.tol);
+            if hits.iter().any(|&(_, p, _)| faces(p)) {
+                hits.retain(|&(_, p, _)| faces(p));
+            }
+        }
         // Where two moved faces touch at the vertex their offsets' meet is near tangent, and
         // the faces' continuations past their sides can meet it again beside it (a second
         // strand joined to the meet's in a V at the continuations' joint, the slot loft's
@@ -6523,6 +6532,14 @@ fn gap(faces: Vec<FaceId>, cause: GapCause) -> ReplaceRefusal {
     ReplaceRefusal::GapDoesNotClose { faces, cause }
 }
 
+/// The sine two unit normals may differ by and still be one plane's, moved parallel to itself.
+const SAME_DIRECTION: f64 = 64. * f64::EPSILON;
+
+/// Whether unit `a` and `b` are parallel to rounding.
+fn same_direction(a: Vec3, b: Vec3) -> bool {
+    a.cross(b).length() <= SAME_DIRECTION
+}
+
 /// Parallel plane cuts of a circle have two branches on opposite sides
 /// of a fixed diameter. At a transverse junction the nearer hit continues
 /// the old branch, even past the trim. Preferring a far hit on the old
@@ -6541,9 +6558,8 @@ fn parallel_circle_cut(
     };
     let n = from.frame().z().as_vec();
     let side = n.cross(circle.frame().z().as_vec());
-    let eps = 64. * f64::EPSILON;
-    n.cross(to.frame().z().as_vec()).length() <= eps
-        && side.length() > eps
+    same_direction(n, to.frame().z().as_vec())
+        && side.length() > SAME_DIRECTION
         && (old - circle.frame().origin()).dot(side).abs() > tol * side.length()
 }
 
@@ -7005,7 +7021,9 @@ mod reach_extent_tests {
     use scx_brep::op::PlainCx;
     use scx_num::error::ErrorKind;
     use scx_num::frame::Frame;
+    use scx_num::vector2d::Vec2;
     use scx_num::vector3d::Vec3;
+    use scx_nurbs::KnotVector;
 
     /// Cartesian planes can face either way and their origins need not lie
     /// inside the point box. Compare to the individual feet bit for bit.
@@ -7145,23 +7163,22 @@ mod reach_extent_tests {
         }
     }
 
-    /// The steps at the ring of [`ringed`], its open face a shell's.
-    fn ring_steps(
-        profile: Vec<scx_planar::Segment>,
-        at: [f64; 2],
-        open: fn(&Surface) -> bool,
-        t: f64,
-    ) -> usize {
-        let r = ringed(profile, at, open, t);
+    /// The work of moving the faces `new` of `body` beside a shell's open face `open`.
+    fn beside_open<'a, 'b>(
+        body: &'a Brep,
+        new: BTreeMap<FaceId, Surface>,
+        open: FaceId,
+        budget: &'b mut Budget,
+        stop: &'b Stop,
+    ) -> Work<'a, 'b> {
         let res = Document::default().resolution();
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut work = Work {
-            body: &r.body,
-            new: BTreeMap::from([r.moved]),
+        Work {
+            body,
+            new,
             res,
             tol: res.xsect().mm(),
-            budget: &mut budget,
-            stop: &stop,
+            budget,
+            stop,
             calls: 0,
             carry: None,
             given: BTreeMap::new(),
@@ -7177,15 +7194,224 @@ mod reach_extent_tests {
             proposed: None,
             grown: None,
             riding: BTreeMap::new(),
+            rounds: BTreeMap::new(),
             noded: Vec::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
-            open: BTreeSet::from([r.open]),
+            open: BTreeSet::from([open]),
             inverts: false,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
-        };
+        }
+    }
+
+    /// The steps at the ring of [`ringed`], its open face a shell's.
+    fn ring_steps(
+        profile: Vec<scx_planar::Segment>,
+        at: [f64; 2],
+        open: fn(&Surface) -> bool,
+        t: f64,
+    ) -> usize {
+        let r = ringed(profile, at, open, t);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let new = BTreeMap::from([r.moved]);
+        let mut work = beside_open(&r.body, new, r.open, &mut budget, &stop);
         work.steps(&BTreeSet::from([r.ring])).unwrap().len()
+    }
+
+    /// A 16 x 14 bar, 30 long, one corner rounded 5, and the same bar stretched to twice its length,
+    /// its round a net.
+    fn round_bars() -> [Brep; 2] {
+        use scx_planar::Segment;
+        let p = Point2::new;
+        let doc = Document::default();
+        let profile = vec![
+            Segment::line(p(0.0, 0.0), p(16.0, 0.0)),
+            Segment::line(p(16.0, 0.0), p(16.0, 9.0)),
+            Segment::arc(p(11.0, 9.0), p(16.0, 9.0), p(11.0, 14.0), Sense::Forward),
+            Segment::line(p(11.0, 14.0), p(0.0, 14.0)),
+            Segment::line(p(0.0, 14.0), p(0.0, 0.0)),
+        ];
+        let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+        let bar = scx_make::extrude(&region, &frame, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let mut long = bar.edit();
+        let twice = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z * 2.0, Point3::ORIGIN);
+        long.transform(&twice, &doc).unwrap();
+        let long = long.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        [bar, long]
+    }
+
+    /// The round of one of [`round_bars`], the walls beside it moved in 2, and the edges between them.
+    fn walls_in(body: &Brep, net: bool) -> (FaceId, BTreeMap<FaceId, Surface>, BTreeSet<EdgeId>) {
+        let round = |s: &Surface| match s {
+            Surface::Cylinder(_) => !net,
+            Surface::Nurbs(_) => net,
+            _ => false,
+        };
+        let open = body.faces().find(|f| round(f.surface())).unwrap().id();
+        // the walls x = 16 and y = 14, moved in 2
+        let new: BTreeMap<FaceId, Surface> = body
+            .faces()
+            .filter_map(|f| {
+                let Surface::Plane(s) = f.surface() else {
+                    return None;
+                };
+                let (o, n) = (s.frame().origin(), s.frame().z().as_vec());
+                let by = if n.x.abs() > 0.5 && (o.x - 16.0).abs() < 1e-9 {
+                    -Vec3::X
+                } else if n.y.abs() > 0.5 && (o.y - 14.0).abs() < 1e-9 {
+                    -Vec3::Y
+                } else {
+                    return None;
+                };
+                let moved = Frame::new(o + by * 2.0, n, s.frame().x().as_vec()).unwrap();
+                Some((f.id(), Surface::Plane(scx_surface::Plane::new(moved))))
+            })
+            .collect();
+        assert_eq!(new.len(), 2);
+        let changed: BTreeSet<EdgeId> = body
+            .edges()
+            .filter(|e| {
+                e.fins().any(|fin| fin.face == open)
+                    && e.fins().any(|fin| new.contains_key(&fin.face))
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        (open, new, changed)
+    }
+
+    /// A 16 x 14 bar, 30 long, one corner rounded 5, a shell's open face: its two walls beside the
+    /// round, moved in 2, pass each other and each end square. With either's step lost, the wall
+    /// left without one is refused at its edge, not run on to the round; the bar stretched to
+    /// twice its length, its round a net, as well (rows PF7356, PF7518).
+    #[test]
+    fn a_wall_passed_on_a_round_without_its_step_is_refused() {
+        let [bar, long] = round_bars();
+        for (body, net) in [(&bar, false), (&long, true)] {
+            let (open, new, changed) = walls_in(body, net);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut work = beside_open(body, new, open, &mut budget, &stop);
+            work.widen(open).unwrap();
+            work.read_open_rounds(&changed).unwrap();
+            assert_eq!(work.rounds.len(), usize::from(net));
+            let mut steps = work.steps(&changed).unwrap();
+            assert_eq!(steps.len(), 2, "net {net}");
+            work.passed_have_steps(&changed, &steps).unwrap();
+            for lost in 0..2 {
+                let gone = steps.remove(lost);
+                let edge = gone.edge;
+                let refused = work.passed_have_steps(&changed, &steps);
+                steps.insert(lost, gone);
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(LocalError::Refused(LocalRefusal::Replace(
+                            ReplaceRefusal::GapDoesNotClose {
+                                cause: GapCause::EdgeVanishes { edge: e },
+                                ..
+                            }
+                        ))) if *e == edge
+                    ),
+                    "net {net}, step {lost} lost: {refused:?}"
+                );
+            }
+        }
+    }
+
+    /// The net bar of [`round_bars`] with the trim of its round's rim at height 0 bowed up the net,
+    /// `up` at its middle and nothing at its ends, its use stating `states`. The rim is a circle
+    /// square to the axis.
+    fn rim_bowed(long: &Brep, open: FaceId, up: f64, states: f64) -> Brep {
+        let doc = Document::default();
+        let face = long.face(open).unwrap();
+        let surface = face.surface().clone();
+        let mut draft = long.edit();
+        let mut rims = Vec::new();
+        for l in &mut draft.face_mut(open).unwrap().loops {
+            for u in &mut l.uses {
+                let scx_brep::UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("a use with no pcurve");
+                };
+                let [a, mid, b] =
+                    [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+                if [a, b].iter().any(|&p| surface.point(p).z.abs() > 1e-9) {
+                    continue;
+                }
+                // up the net, along whichever parameter that is
+                let step = 1e-3;
+                let (along, rise) = [Vec2::new(step, 0.0), Vec2::new(0.0, step)]
+                    .into_iter()
+                    .flat_map(|d| [d, d * -1.0])
+                    .map(|d| (d, surface.point(mid + d).z / step))
+                    .max_by(|x, y| x.1.total_cmp(&y.1))
+                    .unwrap();
+                let peak = along * (up / (step * rise));
+                let (lo, hi) = (interval.min(), interval.max());
+                // so many points that between them it keeps the circle's pace within 1e-6
+                let count = 1024;
+                let at: Vec<f64> = (0..=count)
+                    .map(|k| lo + (hi - lo) * f64::from(k) / f64::from(count))
+                    .collect();
+                let poles = at
+                    .iter()
+                    .map(|&t| {
+                        let s = (t - lo) / (hi - lo);
+                        let p = curve.point(t) + peak * (4.0 * s * (1.0 - s));
+                        [p.x, p.y]
+                    })
+                    .collect();
+                let knots = [&[lo], &at[..], &[hi]].concat();
+                let knots = KnotVector::new(1, knots).unwrap();
+                u.geom = scx_brep::UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(Arc::new(
+                        NurbsCurve::<2>::new(knots, poles, None).unwrap(),
+                    )),
+                    interval: *interval,
+                };
+                u.bound = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(states)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+                rims.push(u.edge);
+            }
+        }
+        let [rim] = rims[..] else {
+            panic!("one rim at height 0: {rims:?}");
+        };
+        let rim = long.edge(rim).unwrap();
+        let EdgeShape::Curve {
+            curve: Curve::Circle(k),
+            ..
+        } = rim.shape()
+        else {
+            panic!("the rim is a circle: {:?}", rim.shape());
+        };
+        assert!(k.frame().z().cross(Vec3::Z).length() == 0.0 && k.frame().origin().z == 0.0);
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// What stands between two walls on an open net is the net's own trim, not the circle its edge
+    /// is stored as: bowed up by twice the tolerance over a rim at height 0, within what the
+    /// use states, it stands in the walls' way and neither ends square. With the trim on the
+    /// circle the same loose statement is in nobody's way (row PF7518).
+    #[test]
+    fn a_trim_bowed_off_its_circle_stands_between_the_walls() {
+        let [_, long] = round_bars();
+        let (open, new, changed) = walls_in(&long, true);
+        let tol = Document::default().resolution().xsect().mm();
+        for (up, want) in [(0.0, 2), (2.0 * tol, 0)] {
+            let body = rim_bowed(&long, open, up, 8.0 * tol);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut work = beside_open(&body, new.clone(), open, &mut budget, &stop);
+            work.widen(open).unwrap();
+            work.read_open_rounds(&changed).unwrap();
+            assert_eq!(work.rounds.len(), 1);
+            assert_eq!(work.steps(&changed).unwrap().len(), want, "bowed {up}");
+        }
     }
 
     /// A bore of radius 1e-4 under a mouth rounded 0.02, `degrees` off tangent at their ring:
@@ -7322,6 +7548,7 @@ mod reach_extent_tests {
             proposed: None,
             grown: None,
             riding: BTreeMap::new(),
+            rounds: BTreeMap::new(),
             noded: Vec::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,

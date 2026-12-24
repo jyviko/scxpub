@@ -255,6 +255,16 @@ pub enum TraceError {
         /// The end's spine parameter.
         t: f64,
     },
+    /// Two rounds meet at `vertex`, and whether they close on it or run on into each other is
+    /// not decided by the normals of the faces of `edge` there: one is not bounded (a pole of
+    /// higher order, a surface with no normal at the point), or the angle the faces open by is
+    /// within the normals' error of the least that counts (row PF7170). In both modes.
+    ClosingUndecided {
+        /// The edge.
+        edge: EdgeId,
+        /// The vertex the rounds share.
+        vertex: VertexId,
+    },
     /// The edge is closed and its rail on NURBS face `face` must cross the face's own seam:
     /// the loop holding the edge holds another edge twice, so the edge runs in `uv` from
     /// one side of that cut to the other, and so does any rail beside it, while the surface
@@ -479,6 +489,7 @@ impl TraceError {
         | Self::RailPastAxis { edge, .. }
         | Self::Stalled { edge, .. }
         | Self::TangentEnd { edge, .. }
+        | Self::ClosingUndecided { edge, .. }
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
         | Self::WedgeUnbounded { edge }
@@ -541,6 +552,7 @@ impl TraceError {
             | Self::Grazing { .. }
             | Self::Stalled { .. }
             | Self::TangentEnd { .. }
+            | Self::ClosingUndecided { .. }
             | Self::AtSeam { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
@@ -617,6 +629,7 @@ impl TraceError {
             Self::ChordCrosses { .. } => "trace_chord_crosses",
             Self::Stalled { .. } => "trace_stalled",
             Self::TangentEnd { .. } => "trace_tangent_end",
+            Self::ClosingUndecided { .. } => "trace_closing_undecided",
             Self::AtSeam { .. } => "trace_at_seam",
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
@@ -786,6 +799,11 @@ impl fmt::Display for TraceError {
                 f,
                 "the edge's faces meet tangentially at its end t = {t}: the march cannot \
                  reach it"
+            ),
+            Self::ClosingUndecided { .. } => write!(
+                f,
+                "whether the rounds that meet at the edge's end close on it or run on into each \
+                 other is not decided: its faces' normals there do not tell"
             ),
             Self::AtSeam { .. } => write!(
                 f,
@@ -1107,7 +1125,9 @@ impl scx_brep::Located for TraceError {
             | Self::Extended { face, .. }
             | Self::Continued { face, .. } => face.loci(),
             Self::Size { edge, cause } => [edge.loci(), cause.loci()].concat(),
-            Self::JoinUncrossed { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
+            Self::JoinUncrossed { edge, vertex } | Self::ClosingUndecided { edge, vertex } => {
+                [edge.loci(), vertex.loci()].concat()
+            }
             Self::Grazing { edge, boundary } | Self::Undecided { edge, boundary } => {
                 [edge.loci(), boundary.loci()].concat()
             }

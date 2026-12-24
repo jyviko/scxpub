@@ -147,8 +147,8 @@ pub(super) fn trim(
                     .map(Done::kind)
                     .map_err(OffsetError::Local)
             } else {
-                scx_local::move_faces(b, &[id], Motion::Translate(lift), cx)
-                    .map_err(OffsetError::Local)
+                scx_local::move_faces_unread(b, &[id], Motion::Translate(lift), cx)
+                    .map_err(OffsetError::of_move)
             }
         },
         |d| Some(&d.report),
@@ -495,7 +495,7 @@ fn with_cap(
         if let Cut::Windows(count) = cut {
             // Only isolated inner loops meet the cut, clear of every seam and pole. Keep all
             // other faces in place. The route is chosen here: a refusal of it is final.
-            let mut made = super::window::local(b, &[id], request, cx, &mut budget)?;
+            let mut made = super::window::local(b, &[id], request, true, cx, &mut budget)?;
             if made.body.face(id).map(|f| f.loops().len()) != Some(count + 1) {
                 return Err(super::topology(&[id]));
             }

@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod acid_shells;
 mod arc_between;
 mod at_zone_edges;
 mod ball_pin;
@@ -55,6 +56,7 @@ mod offset_ball_corners;
 mod offset_blends;
 mod offset_bore_seam_step;
 mod offset_breakthrough;
+mod offset_bridge_seam;
 mod offset_by_shell;
 mod offset_chamfer_corners;
 mod offset_closed_net;
@@ -171,6 +173,7 @@ mod sc_repin_c19_shell;
 mod sc_repin_c24_rounded_shell;
 mod sc_repin_c25_cut_loft;
 mod sc_repin_c28_offset;
+mod sc_repin_c30_shells;
 mod sc_smlib_ops_offset;
 mod sc_two_sweeps_shell;
 mod sc_weld;
@@ -197,6 +200,7 @@ mod shell_open_net_round;
 mod shell_open_nurbs_face;
 mod shell_open_round;
 mod shell_open_smooth;
+mod shell_opened_at_law_round;
 mod shell_past_opening;
 mod shell_periodic_seam;
 mod shell_pin_cases;
@@ -223,6 +227,7 @@ mod split_pocket;
 mod step_fillet;
 mod step_frames;
 mod step_landing;
+mod swallowed_hollow;
 mod swept_bar_shell;
 mod tab_rounds_past_bore;
 mod tetrahedron_grown;

@@ -1330,7 +1330,7 @@ fn selected(
         m.draft.note_removed(Removed {
             how: film.how,
             area: film.area,
-            bound: film.area * ops.a.resolution().zone().mm(),
+            bound: film.volume,
         });
         filmed.insert(film.faces);
     }
@@ -1390,7 +1390,7 @@ fn selected(
             m.draft.note_removed(Removed {
                 how: Removal::Closed,
                 area: dent.area,
-                bound: dent.area * zone,
+                bound: dent.volume,
             });
         }
     }
@@ -1968,8 +1968,8 @@ fn selected(
             .filter(|(f, _)| m.draft.face(**f).is_some())
             .map(|(&f, k)| (f, k.side, k.of))
             .collect();
-        cells::touches(&mut m, &ff.touches, &live, budget, stop)?;
-        cells::touches(&mut m, &ff.edge_touches, &live, budget, stop)?;
+        cells::touches(ops, &mut m, &ff.touches, &live, budget, stop)?;
+        cells::touches(ops, &mut m, &ff.edge_touches, &live, budget, stop)?;
     }
     join_edges(ops, &mut m, &joinable, doc, budget, stop)?;
     vertices(&mut m);
