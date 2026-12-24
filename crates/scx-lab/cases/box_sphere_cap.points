@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point unblended
   note The cube and the sphere in common, no blend: 6 planes and 8 sphere triangles (closed form in tests/ext.rs).
@@ -54,7 +54,7 @@ point arcs_round_nurbs
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2290.5104815275354,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7895.88737188851}
+  pin {"area":2290.5104815275354,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7895.887371888508}
   expect match
 
 point arcs_chamfer
@@ -113,7 +113,7 @@ point small_ball_nurbs
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2231.1594864593567,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7807.129432926693}
+  pin {"area":2231.1594864593562,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7807.129432926693}
   expect match
 
 point chamfer_too_big
@@ -539,7 +539,7 @@ point touch_round
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2153.8631640537506,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7700.9424815082275}
+  pin {"area":2153.863168440947,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7700.942481508227}
   expect truth 7712.815612454 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
 
 point touch_round_nurbs
@@ -562,7 +562,7 @@ point touch_round_nurbs
   equivalence required the images are the same faces, so the round is one solid. scx builds the sharp body from the analytic faces (touch_round), so a refusal is no answer; the pin's body there is wrong
 
 point touch_round_0_25
-  note R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). The pin refuses.
+  note R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). The pin rolls the ball over each touch instead (74 faces, 7719.685183); it refused until bce254529d.
   row PF6404
   mode sample
   param R 14.142135623730951
@@ -573,11 +573,11 @@ point touch_round_0_25
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":3,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  pin {"area":2183.3979595154965,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7719.6851829225525}
   expect truth 7720.063541951 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
 
 point touch_round_0_25_nurbs
-  note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). The pin refuses. scx refuses the twin (PF6451): its faces are no longer read as planes and a ball.
+  note NURBS twin of touch_round_0_25: R = a sqrt 2, round 0.25: the rounds are cut where they meet, a sharp line (decision D97), 7720.063542 (tests/ext.rs). The pin refuses this form. scx refuses the twin (PF6451): its faces are no longer read as planes and a ball.
   row PF6451
   mode sample
   param R 14.142135623730951
@@ -592,6 +592,7 @@ point touch_round_0_25_nurbs
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_touching_faces","node":3,"outcome":"blend_touching_faces","rank":0,"volume":null}
   twin scx PF6451 verdict right=analytic
+  twin pin pin-round-at-the-arcs-touch-refused verdict right=undecided
   equivalence required the images are the same faces, so the round is one solid. scx builds the sharp body from the analytic faces (touch_round_0_25), so a refusal is no answer
 
 point ball_12
@@ -665,7 +666,7 @@ point ball_12_chamfer
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":1706.285210474712,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6309.177985494133}
+  pin {"area":1706.2852104747121,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6309.177985494133}
   expect match
 
 point ball_12_chamfer_nurbs
@@ -1153,7 +1154,7 @@ point offset_xyz_far_nurbs
   param x 6.0
   param y 6.0
   param z 6.0
-  pin {"area":1568.3001969038169,"edges":8,"faces":4,"outcome":"valid","rank":4,"vertices":6,"volume":4604.093833460397}
+  pin {"area":1568.3001969038166,"edges":8,"faces":4,"outcome":"valid","rank":4,"vertices":6,"volume":4604.093833460397}
   expect match
 
 point offset_xyz_far_round

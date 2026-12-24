@@ -18588,6 +18588,13 @@ One refusal is worded anew (`1390-chamfer-hole-rim-touching-bottom`, #33542). Th
 - `shell/3755-offset-block-top-rim-r11-9-on-r12-corners` and `-r12-on-r12-corners` (#33597), a block's top moved up 22 where its rim rounds end on ball corners: the pin builds both; scx refuses both as unsupported (`offset_unsupported_topology_change`, `offset_local`). PF7929, under PF7800.
 - Six of `shell/11377-offset-spring-…` (#36761), a spring's walls moved: they name their faces by the pin's numbering alone, with no point on them, so the replay cannot pick them and their rows say `input`. scx has not been asked; PF7800 carries them as tests of its own.
 
+**The lab.** All points are recorded at the pin c72e97cac7. 180 answers move; 12 of them by more than rounding, and no body turns into a refusal.
+- Eight refusals became bodies. Six are scx's body too, at its volume: `wedge_dimple_notch` `wide_round_1_5`, `wide_round_2`, `wide_round_2_prove` and `angled_corner_block` `side_round_nurbs` (refused at bce254529d alone), `sphere_box` `edges_vertical_chamfer`, and `torus_groove_rim` `with_rim_round_0_6687`, where the pin has 34 faces to scx's 31. They move from `ahead` to `match`, and their four docs/12 entries to "Fixed in solidcore".
+- `box_sphere_cap` `touch_round_0_25`: the pin builds 7719.685183, the rolling ball's body by Steiner's formula, 0.378 mm3 under the one D97 asks for; scx stays at the truth.
+- `variable_fillets` `chain_runs_on_linear` (PF6401): only the pin builds it, 15832.705238. scx refuses (`geom_rolling_ball_law`). Whether the pin's body is right is open: scx rounds the same chain on the cut plate 60.524 mm3, the pin takes 59.994 here. The `two` and `smooth` laws are still refused by both.
+- `hole_rim_over_round` `through_9_nurbs`, `through_10`, `through_max_nurbs` and `chamfer_9_8`: the refusal is now `NoRoom`, before `BlendFailed`.
+- 33 bodies marked wrong move by 1.3e-10 of themselves at most, so each mark stands.
+
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 597 pin bodies changed. 540 of their rows are annotated: 101 ported rows turn partial, 267 more note a change of behaviour and 172 one of speed, naming or layout. The other 57 have no port to look at again and get no note (49 unmapped, 8 not ported). 944 rows are added, unmapped, 2 are re-keyed and 15 marked stale.
 
 **Tests.** 517 `#[test]` functions under `solidcore/` (441 added, 71 changed, 5 removed) and 816 in SolidCraft outside it (612 added, 191 changed, 13 removed), 520 of them app only.
