@@ -1084,3 +1084,4 @@ point torus_tilt20_chamfer_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 69011.654594 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
   twin scx PF6008 undecided-shape right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid. No sample is a confirmed miss; nine and ten are only bounded, the largest bound 2.0e-3 mm
