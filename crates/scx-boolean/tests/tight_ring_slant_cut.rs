@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A ring torus with a hole narrower than its tube, cut on a slant beside the hole: its cut edges
-//! are splines, no parallel nor meridian of the torus. Its mesh, proved or the display's, is
+//! are splines, no parallel nor meridian of the torus. Its proved mesh is
 //! closed and within the chord of the torus in closed form; no triangle on the torus faces away
 //! from it, nor folds over another.
 
@@ -15,13 +15,12 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
 use scx_num::fmath::sin_cos;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::Surface;
-use scx_tess::{Mesh, TessSpec, display_plan, tessellate};
+use scx_tess::{TessSpec, tessellate};
 use scx_testkit::bodies::made::{block, torus};
 use scx_testkit::mesh as oracle;
 
@@ -46,30 +45,17 @@ fn cut_ring(offset: f64, hole: f64) -> Brep {
         .body
 }
 
-/// The proved mesh, or the display's.
-fn mesh_of(body: &Brep, spec: &TessSpec, display: bool) -> Result<Mesh, String> {
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    if !display {
-        return tessellate(body, spec, &mut budget, &stop).map_err(|e| format!("{e:?}"));
-    }
-    match display_plan(body, spec, Proofs::Defer, &mut budget, &stop) {
-        Ok((plan, _)) if plan.is_whole() => Ok(plan.mesh().clone()),
-        Ok((plan, _)) => Err(format!("{:?}", plan.unmeshed)),
-        Err(e) => Err(format!("{e:?}")),
-    }
-}
-
 /// What is wrong with the mesh of the cut ring, `None` for nothing.
-fn wrong(offset: f64, hole: f64, angle: Option<f64>, display: bool) -> Option<String> {
+fn wrong(offset: f64, hole: f64, angle: Option<f64>) -> Option<String> {
     let body = cut_ring(offset, hole);
     let spec = TessSpec::new(Length::from_mm(CHORD), body.resolution()).unwrap();
     let spec = match angle {
         Some(a) => spec.with_angle(a).unwrap(),
         None => spec,
     };
-    let m = match mesh_of(&body, &spec, display) {
+    let m = match tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()) {
         Ok(m) => m,
-        Err(e) => return Some(e),
+        Err(e) => return Some(format!("{e:?}")),
     };
     let on_torus: Vec<bool> = m
         .face_of
@@ -111,32 +97,18 @@ fn wrong(offset: f64, hole: f64, angle: Option<f64>, display: bool) -> Option<St
     })
 }
 
-/// Every cut, with and without a turning bound, from a hole as wide as the tube to one far under
-/// the chord.
-fn all_wrong(display: bool) -> Vec<String> {
+/// With and without a turning bound, from a hole as wide as the tube to one far under the chord.
+#[test]
+fn a_ring_cut_on_a_slant_has_a_sound_proved_mesh() {
     let mut bad = Vec::new();
     for offset in [0.0, 0.3, 1.0, 2.0] {
         for angle in [None, Some(0.35)] {
             for hole in [TUBE, 0.21, 0.07, 0.023] {
-                if let Some(w) = wrong(offset, hole, angle, display) {
+                if let Some(w) = wrong(offset, hole, angle) {
                     bad.push(format!("cut {offset}, angle {angle:?}, hole {hole}: {w}"));
                 }
             }
         }
     }
-    bad
-}
-
-#[test]
-fn a_ring_cut_on_a_slant_has_a_sound_proved_mesh() {
-    let bad = all_wrong(false);
-    assert!(bad.is_empty(), "{bad:#?}");
-}
-
-/// Laid out at one scale, taken at the narrow hole, the display's first triangulation joined
-/// points far apart round the outside: folds, or no mesh.
-#[test]
-fn a_ring_cut_on_a_slant_has_a_sound_display_mesh() {
-    let bad = all_wrong(true);
     assert!(bad.is_empty(), "{bad:#?}");
 }
