@@ -51,6 +51,7 @@ mod moved_form_shell;
 mod near_records;
 mod nurbs_revolution_route;
 mod offset_apex;
+mod offset_ball_corners;
 mod offset_blends;
 mod offset_bore_seam_step;
 mod offset_breakthrough;

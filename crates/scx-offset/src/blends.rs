@@ -288,6 +288,20 @@ fn found(
             Surface::Torus(t) if !asked.contains_key(&f) => {
                 analytic(body, f, t.minor(), (&asked, moves, &mut linked, false), cx)?
             }
+            // the ball of a chain: gone with its rounds, whose blend makes it again
+            Surface::Sphere(s) if linked.contains(&f) => {
+                out.push(Carried {
+                    face: f,
+                    supports: [f, f],
+                    size: AskSize::Radius(s.radius()),
+                    section: Section::Circle,
+                    route: Route::Exact(None),
+                    linked: true,
+                    picked: false,
+                    stretches: None,
+                });
+                continue;
+            }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
             // (row `PF1448`); only under an offset, and never asked itself.
             Surface::Nurbs(_) if moves == Moves::Offset && !asked.contains_key(&f) => {
@@ -1107,10 +1121,13 @@ fn analytic(
         // A circular round over a tight convex corner may be stored as
         // a revolved blend (the major radius is smaller than the tube).
         // Only follow it as part of a certified, constant circular chain
-        // on a turning plane. Its rails come from the stored supports.
+        // beside the moved plane. Its rails come from the stored supports. A ball where the
+        // chain's rounds meet comes off with them, and the blend of their edges makes it again
+        // (a block's rim rounded as its upright edges are; row PF7800, pin #33597).
         let rounds = chain.kinds().iter().zip(chain.circles()).all(|(k, r)| {
             matches!(k, RoundKind::Cylinder | RoundKind::Torus)
-                || (moves == Moves::Turned && matches!(k, RoundKind::Blend) && r.is_some())
+                || (matches!(k, RoundKind::Blend) && r.is_some())
+                || (moves == Moves::Offset && matches!(k, RoundKind::Sphere))
         });
         // Under a turn a round of the chain that is asked is a drafted face, never carried:
         // the chain that follows is the rest of it (the pin's `collect` reads each blend beside
