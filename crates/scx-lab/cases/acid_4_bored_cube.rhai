@@ -17,7 +17,7 @@
 // The test asks for the pair as one solid. Whether the ball's 1e-5 is an overlap at all under the
 // resolution is open in PF7694.
 
-describe("acid_4_bored_cube", "Acid test 4: a cube with seven crossing bores, the last 1e-5 off, its edges rounded; two cylinders and a ball that overlap by 1e-5. Fails today: lift 1e-5 (PF7691), pair (PF7694)");
+describe("acid_4_bored_cube", "Acid test 4: a cube with seven crossing bores, the last 1e-5 off, its edges rounded; two cylinders and a ball that overlap by 1e-5. Fails today: pair (PF7694)");
 
 let body   = choice("body", "cube", ["cube", "pair"]);
 let lift   = param("lift", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });    // the test's is 1e-5
@@ -36,7 +36,7 @@ if body == "cube" {
     for at in [-10.0, 10.0] {
         out = subtract(out, cylinder(frame([-21.0, at, 0.0], x, up), 4.0, 42.0));
     }
-    // PF7691: at lift 1e-5 scx refuses the second of these (pcurve_off_surface)
+    // PF7691: at lift 1e-5 scx refused the second of these (pcurve_off_surface) on 12-23; it builds since
     for at in [-10.0, 10.0] {
         out = subtract(out, cylinder(frame([at, -21.0, lift], y, up), 4.0, 42.0));
     }
