@@ -78,7 +78,7 @@ use scx_surface::Surface;
 use scx_surface::blend::{Section, Size as DefSize};
 
 use crate::flat::line_of;
-use crate::insert::{FitSite, blend_with, reported};
+use crate::insert::{FitSite, blend_step, reported};
 use crate::keep_features::{KeepError, carry_made, operand_origins};
 use crate::plan::{Bend, Character, character, continues_at};
 use crate::{
@@ -739,7 +739,7 @@ impl WholeRim {
             size: ask.size.clone(),
             section: ask.section,
         };
-        let made = blend_with(&wedge, &[alone], &BlendOptions::default(), cx)?.made;
+        let made = blend_step(&wedge, &[alone], &BlendOptions::default(), cx)?.made;
         Ok((body, face, made.first().map(|m| m.blend.clone())))
     }
 }
@@ -800,7 +800,7 @@ fn planned_ball(
 ///
 /// # Errors
 ///
-/// [`InsertError::WholeRim`] where a step does not finish, and [`blend_with`]'s errors of the
+/// [`InsertError::WholeRim`] where a step does not finish, and [`blend_step`]'s errors of the
 /// body run on over the flat end face.
 pub(crate) fn ring(
     body: &Brep,
@@ -853,7 +853,7 @@ pub(crate) fn ring(
         done,
         mut made,
         mut fills,
-    } = blend_with(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
+    } = blend_step(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
     work += done.report.work;
     for m in &mut made {
         if !found.rim.contains(&m.edge) {

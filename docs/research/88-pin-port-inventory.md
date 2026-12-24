@@ -152807,3 +152807,40 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
 
 sampled: none new. retries: none. slow-downs: only between such cylinders, each ellipse is tried at the edge's ends once more, and where both fit six feet are read (not measured).
 pin-shape: none.
+
+## PF6853 as built (12-22): a blend names each stretch it takes out of an edge nobody picked
+
+- D109 builds the break-through of `PF6216` and `PF6115`. `WarningKind::BlendCutEdge { edge, at }` says which unpicked edge it cut
+  and the two vertices of the result where that edge stops; the entity is the result's edge before the stretch. One for each stretch,
+  the same for a chamfer and a round. The pin refuses these sizes and has no such warning.
+- Read from the bodies (`cut_edges.rs`), not from the lists of changes: a blend may be several passes on copies, and a split alone does
+  not say that anything is missing. Each input edge that is changed or gone is laid against the result's new or changed edges; what
+  no edge covers between two that do is a stretch.
+- Named only where the stretch parts what is left of the edge (t2 1222sL). The edge is read as its run, the edges that continue it
+  through a seam's vertex or a bare one between the same two faces (`chain::seam_continuation`), and a closed run round. So one bite
+  out of a hole's rim, which every round across a hole takes, leaves one arc and says nothing, however the rim is written.
+- What stands is proved over its whole length: a new edge whose ends and three points between lie on the input edge is only a
+  candidate, and counts as a stretch of it where all of it is proved within the vertices' reach (`curve_curve_gap`).
+- Not named: a picked edge, a seam, an edge shortened to its end or gone whole, a stretch no longer than its vertices reach, and a
+  touch. At `10 pi / 3` the built edge is parted by 4.9e-4 with the chamfer about 2e-9 past it, and nothing is missing. A stretch is
+  let go as a touch only where that is proved over all of it (t2 1222wB), in one of two shapes. `is_edged`: edges of the result
+  lead across beside it, within the reach. `is_tip_cut`: the wedge whose
+  tip the edge is, taken whole by one recorded cut. Its two faces at the ends are in the blend's own record, from one ask, chain
+  and edge, and parts of one net; a path on that net, inside it as it was rolled (its run along the spine, foot to foot across),
+  runs within the reach of the whole stretch and takes the wedge all along; and no other face the blend may have made is near the
+  stretch, by the boxes (t2 1232T). The boxes show that no other new face is left there, not that no second tool passed: what lets
+  the touch go is that the one patch accounts for the whole wedge, so nothing is left there for another cut confined to the void.
+  The gap, the normal and the footprint are asked of one path in uv, the line as stored, enclosed outward at its ends (t2 1235H). Whatever is not shown is named: a plane near the stretch, run on past its face, shows nothing,
+  and a patch with a closed form (a plane, a cylinder, a cone) has no footprint to read, so it is never let go this way.
+- Pieces that adjoin are joined before the least length is asked of what stands: a survivor 30e-6 long counts written as one edge or
+  as two of 15e-6, and a vertex 15e-6 before the cut does not move the end reported (t2 1232T).
+- How the edge is written shows in one place: `is_tip_cut` is asked of one edge as given. A touch that lies over a bare vertex of the
+  edge, or over a closed edge's own, is named, one warning too many (`10 pi / 3` with the lower edge split at `y = 25`).
+- It decides the warning alone, never the body. The read is charged to the operation's budget; where that ends in it, the finished
+  blend is given all the same with `WarningKind::BlendCutsUnread` (not known, never nothing cut).
+- `blend_step` is the blend without the warning, for a blend that is a step of another operation (an offset or a deletion putting a
+  round back, features taken out and put back, the groove tips' ring), whose input is not the user's body.
+- Cost (instructions:u a blend, release, Prove, mean of 20, `blend_step` to `blend_with`). Nothing cut: one edge of a block rounded
+  3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
+  rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
+- sampled: none that a body rests on. retries: none.

@@ -2113,6 +2113,11 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// named by a [`WarningKind::PickNotHonoured`] warning on its edge (07 §12 rule 4; rows
 /// `PF3034`, `PF3126`, `PF3127`).
 ///
+/// An edge no ask picks that the blend parts into separate pieces is named by one
+/// [`WarningKind::BlendCutEdge`] warning for each stretch taken out of it, with the two points
+/// the edge stops at (row `PF6853`, ruling D109). A budget that ends while the finished blend is read
+/// for them refuses nothing: the blend is given with a [`WarningKind::BlendCutsUnread`].
+///
 /// Splits of one surface that end where asked edges meet are taken out first, on a copy (row
 /// `PF898`): the result's changes tell the faces merged and the edges joined by it, and a
 /// joined edge's faces name the ask its surviving edge was in.
@@ -2182,13 +2187,32 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let before = cx.scratch.charged();
+    let made = blend_step(body, asks, opts, cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    crate::cut_edges::noted(body, asks, made, spent, cx)
+}
+
+/// [`blend_with`] as a step of another operation, whose body is not the one the user blended (a
+/// round put back after an offset or a deletion, a blend on a copy with its holes filled): the
+/// edges it cuts in two are that step's, so none is named ([`WarningKind::BlendCutEdge`]).
+///
+/// # Errors
+///
+/// As [`blend_with`].
+pub fn blend_step(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let mut done = blend_unplaced(body, asks, opts, cx)?;
     // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
     done.done.report.work += crate::nested::placed(body, &done, cx)?;
     Ok(done)
 }
 
-/// [`blend_with`] before the shells it left alone are asked for their place.
+/// [`blend_step`] before the shells it left alone are asked for their place.
 pub(crate) fn blend_unplaced(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2870,7 +2894,7 @@ fn concave_named(
         named_fit: crate::NamedFit::Estimated,
         ..opts.clone()
     };
-    match blend_with(body, &each, &opts, cx) {
+    match blend_step(body, &each, &opts, cx) {
         Ok(_) if began.spent(cx) => of_operation(named, cx),
         Ok(_) => named,
         Err(e) if began.halted(&e, cx) => of_operation(e, cx),

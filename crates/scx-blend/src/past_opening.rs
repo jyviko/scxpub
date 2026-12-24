@@ -2495,7 +2495,8 @@ mod tests {
             size: Size::Radius(Length::from_mm(26.0)),
             section: Section::Circle,
         };
-        let made = crate::blend_with(body, &[ask], &BlendOptions::default(), &mut cx)
+        // the blend alone: the read after it for cut edges refuses nothing (row PF6853)
+        let made = crate::blend_step(body, &[ask], &BlendOptions::default(), &mut cx)
             .map(|b| (b.done.report.work, b.done.body));
         // the work reported is all the call charged
         if let Ok((work, _)) = &made {
