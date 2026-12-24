@@ -5030,7 +5030,7 @@ fn corner_at(
         && ctx.links.contains_key(&v)
         && !one_closed_chain(ctx, a, b)
     {
-        let (rest, seams) = crate::ball_seam::parted(body, v, others, reach);
+        let (rest, seams) = crate::ball_seam::parted(body, v, others, &blended, reach);
         others = rest;
         own_seams.extend(seams);
     }
@@ -5346,8 +5346,8 @@ fn turn_of_two(
 /// sphere the rim runs through, which a record's body gains on import) is a point: it stands
 /// between no side faces, so it is not one of them (PF1369; the pin's body has no such edge).
 ///
-/// Nor is a ball's own seam that ends there, `v` on the ball's pole or the pole inside the band of a
-/// round of `reach` ([`crate::ball_seam`], rows `PF7447`, `PF7490`): the face lies on both its sides.
+/// Nor is a ball's own seam that ends there, `v` on the ball's pole, the pole inside the band of a
+/// round of `reach`, or the seam along a `blended` arc ([`crate::ball_seam`], rows `PF7447`, `PF7490`): the face lies on both its sides.
 fn others_at(
     body: &Brep,
     v: VertexId,
@@ -5382,7 +5382,7 @@ fn corner_edges(
             return Ok((others, Vec::new()));
         }
     }
-    let (rest, seams) = crate::ball_seam::parted(body, v, others.clone(), reach);
+    let (rest, seams) = crate::ball_seam::parted(body, v, others.clone(), blended, reach);
     if rest.is_empty() && blended.len() == 2 {
         return Ok((others, Vec::new()));
     }

@@ -50,8 +50,6 @@ enum Ends {
     /// All three edges, cut (row PF7490): the arcs' corner is not solved. A defect, the pole told
     /// beside it.
     Corner,
-    /// Refused by another name: the seam is an edge of some corner of it off the pole.
-    Later,
 }
 
 fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs, case: &str) -> Ends {
@@ -90,7 +88,7 @@ fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs, case: &str) -> 
                 _ => panic!("{case}: {e:?}"),
             }
         }
-        _ => Ends::Later,
+        _ => panic!("{case}: {e:?}"),
     }
 }
 
@@ -127,7 +125,7 @@ fn checked(b: &Brep, proofs: Proofs, case: &str) -> f64 {
 /// the rounded upright, the same section in the planes square to the rolling ball's path round it.
 #[test]
 fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
-    use Ends::{Built, Corner, Later, Open, Rail};
+    use Ends::{Built, Corner, Open, Rail};
     // the three edges, both arcs, one arc, the upright
     let volumes = [
         (
@@ -175,26 +173,20 @@ fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
         let up = [0.0, 0.0, if joined { 60.0 } else { 25.0 }];
         for seam in [0.0, 30.0, 90.0, 200.0] {
             let body = on_pole(joined, seam);
-            // the seam runs on along the arc past its far end
-            let (x_on, y_on) = (seam == 0.0, seam == 90.0);
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 for (picks, want) in [
                     (
                         &[ARC_X, ARC_Y, up][..],
-                        match (joined, seam) {
-                            (_, 0.0 | 90.0) => Later,
-                            (true, 30.0) => Built(all),
-                            (true, _) => Open,
+                        match (joined, seam < 100.0) {
+                            (true, true) => Built(all),
+                            (true, false) => Open,
                             (false, _) => Corner,
                         },
                     ),
-                    (
-                        &[ARC_X, ARC_Y],
-                        if x_on || y_on { Later } else { Built(arcs) },
-                    ),
-                    (&[ARC_X], if x_on { Later } else { Built(arc) }),
-                    (&[ARC_Y], if y_on { Later } else { Built(arc) }),
-                    (&[ARC_X, up], if x_on { Later } else { Rail }),
+                    (&[ARC_X, ARC_Y], Built(arcs)),
+                    (&[ARC_X], Built(arc)),
+                    (&[ARC_Y], Built(arc)),
+                    (&[ARC_X, up], Rail),
                     (&[up], Built(upright)),
                 ] {
                     let case =
@@ -517,6 +509,61 @@ fn a_seam_goes_with_the_band_that_takes_its_pole_and_is_crossed_by_one_that_does
                         checked(&made, Proofs::Prove, &case)
                     });
                     assert!((got - want).abs() < 2e-6, "{case}: {got}, {want}");
+                }
+            }
+        }
+    }
+}
+
+/// One arc of the post's foot, the ball's seam on that arc's circle and running on past the arc's
+/// end: the rail runs beside the seam, which is laid again where it was. Turned by a thousandth of a
+/// degree the seam lies on a circle of its own, a micron off, and is an edge of that end as before.
+/// Both have the volume of the integral, at home, moved and turned. Turned by a billionth, the
+/// Boolean lays the arc on the seam's own circle: the first case. The ball as a net builds the same
+/// or refuses the end: a net's seam is not read as a ball's.
+#[test]
+fn a_seam_on_an_asked_arcs_circle_is_no_edge_of_its_end_and_one_beside_it_is() {
+    let circle = |b: &Brep, e: scx_brep::EdgeId| match b.edge(e).expect("an edge").shape() {
+        EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            ..
+        } => (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm()),
+        x => panic!("{x:?}"),
+    };
+    for (joined, want) in [(true, 534_725.903_581), (false, 504_690.444_263)] {
+        for (i, place) in PLACES.iter().enumerate() {
+            for (seam, same) in [(0.0, true), (1e-9, true), (1e-3, false)] {
+                let (s, c) = fmath::sin_cos(f64::to_radians(seam));
+                let b = placed(place, joined, [0.0, 0.0, 1.0], [c, s, 0.0]);
+                let pick = place.at(ARC_X);
+                let own = b
+                    .edges()
+                    .find(|e| {
+                        let mut f = e.fins().map(|f| f.face);
+                        matches!(e.shape(), EdgeShape::Curve { .. }) && f.next() == f.next()
+                    })
+                    .expect("the ball's seam")
+                    .id();
+                let (arc, line) = (circle(&b, edge_at(&b, pick)), circle(&b, own));
+                let one =
+                    arc.0 == line.0 && arc.2 == line.2 && (arc.1 == line.1 || arc.1 == -line.1);
+                assert_eq!(one, same, "joined {joined}, place {i}, seam {seam}");
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let case = format!("joined {joined}, place {i}, seam {seam}, {proofs:?}");
+                    let got = rounded(&b, &[pick], 2.0, proofs, false)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    let v = checked(&got, proofs, &case);
+                    assert!((v - want).abs() < 2e-6, "{case}: {v}");
+                }
+                if seam == 0.0 {
+                    let case = format!("joined {joined}, place {i}, the net");
+                    match rounded(&net_of(&b), &[pick], 2.0, Proofs::Prove, true) {
+                        Ok(got) => {
+                            let v = checked(&got, Proofs::Prove, &case);
+                            assert!((v - want).abs() < 2e-6, "{case}: {v}");
+                        }
+                        Err(e) => assert_eq!(e.name(), "blend_corner", "{case}: {e:?}"),
+                    }
                 }
             }
         }

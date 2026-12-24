@@ -2,8 +2,8 @@
 //! Where a ball's own seam at a corner is no edge of it (rows `PF7447`, `PF7490`).
 //!
 //! The seam of a ball's face runs from the face's boundary to a pole, with the face on both its
-//! sides. A round's rail crosses it as it crosses any edge, and it is left where it is, but in two
-//! places, both read from the body before anything is drawn:
+//! sides. A round's rail crosses it as it crosses any edge, and it is left where it is, but in three
+//! places, all read from the body before anything is drawn:
 //!
 //! - **The corner is itself on a pole** ([`at_pole`]). Every meridian ends there, so the seam has no
 //!   direction of its own to be crossed in: the same corner has it along one of its edges, or
@@ -12,6 +12,8 @@
 //!   ball's boundary runs on smoothly ([`in_band`]). The rail passes beyond the pole and never
 //!   meets the seam. A closed edge's vertex has the same rule ([`crate::short_seam`], the pin's
 //!   `seams_short_of_rails`).
+//! - **The seam runs on along an asked arc**, both on one stored circle ([`along`]). The rail runs
+//!   beside the two and does not cross them. A seam near that circle and not on it is crossed.
 //!
 //! There the corner reads its edges without the seam ([`parted`]). The blend is built so, and the
 //! seam is laid again on the ball's own line at its longitude, from the pole to where it first
@@ -46,10 +48,27 @@ pub(crate) struct BallSeam {
     pub(crate) here: Option<Vec<EdgeId>>,
 }
 
-/// `seam`, an edge at the corner `v` on a ball's pole, as the ball's own seam from there to the
-/// other pole; `None` where it is not one.
-pub(crate) fn at_pole(body: &Brep, v: VertexId, seam: EdgeId) -> Option<BallSeam> {
-    own(body, v, seam).filter(|s| s.here.is_some())
+/// `seam`, an edge at the end `v` of the asked `edge`, as a ball's own seam that is no edge of that
+/// end: `v` on the ball's pole, or the seam along `edge` ([`along`]); `None` where it is not one.
+pub(crate) fn at_end(body: &Brep, v: VertexId, seam: EdgeId, edge: EdgeId) -> Option<BallSeam> {
+    own(body, v, seam).filter(|s| s.here.is_some() || along(body, v, seam, edge))
+}
+
+/// Whether `seam` runs on from `edge` past its end `v`, both arcs of one circle: centre, radius and
+/// plane equal as stored, the plane's normal either way.
+#[allow(clippy::float_cmp)]
+fn along(body: &Brep, v: VertexId, seam: EdgeId, edge: EdgeId) -> bool {
+    let circle = |e: EdgeId| match body.edge(e)?.shape() {
+        EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            ..
+        } => Some((c.frame().origin(), c.radius().mm(), c.frame().z().as_vec())),
+        _ => None,
+    };
+    let (Some((o, r, z)), Some((p, q, w))) = (circle(seam), circle(edge)) else {
+        return false;
+    };
+    o == p && r == q && (z == w || z == -w) && crate::plan::continues_at(body, edge, seam, v)
 }
 
 /// `seam`, an edge at `v`, as a ball's own seam from there to a pole; `None` where it is not one.
@@ -167,24 +186,35 @@ fn in_band(body: &Brep, v: VertexId, s: &BallSeam, reach: Reach) -> bool {
     })
 }
 
-/// `seam` at `v` as a ball's own seam that is no edge there for a round of `reach` (module
-/// docs).
-pub(crate) fn no_edge(body: &Brep, v: VertexId, seam: EdgeId, reach: Reach) -> Option<BallSeam> {
-    own(body, v, seam).filter(|s| s.here.is_some() || in_band(body, v, s, reach))
+/// `seam` at `v` as a ball's own seam that is no edge there for rounds of `reach` on the `asked`
+/// edges there (module docs).
+pub(crate) fn no_edge(
+    body: &Brep,
+    v: VertexId,
+    seam: EdgeId,
+    asked: &[EdgeId],
+    reach: Reach,
+) -> Option<BallSeam> {
+    own(body, v, seam).filter(|s| {
+        s.here.is_some()
+            || asked.iter().any(|&e| along(body, v, seam, e))
+            || in_band(body, v, s, reach)
+    })
 }
 
 /// The corner `v`'s `others`, its edges besides the asked ones, parted into those that are and
-/// the balls' own seams among them that are not, for a round of `reach` ([`no_edge`]).
+/// the balls' own seams among them that are not, for rounds of `reach` on `asked` ([`no_edge`]).
 pub(crate) fn parted(
     body: &Brep,
     v: VertexId,
     others: Vec<EdgeId>,
+    asked: &[EdgeId],
     reach: Reach,
 ) -> (Vec<EdgeId>, Vec<BallSeam>) {
     let mut seams = Vec::new();
     let mut rest = Vec::with_capacity(others.len());
     for x in others {
-        match no_edge(body, v, x, reach) {
+        match no_edge(body, v, x, asked, reach) {
             Some(s) => seams.push(s),
             None => rest.push(x),
         }
@@ -208,7 +238,7 @@ pub(crate) fn run(body: &Brep, edge: EdgeId, reach: Reach) -> Vec<EdgeId> {
                 .filter(|e| e.id() != x && !matches!(e.shape(), EdgeShape::Collapsed))
                 .map(scx_brep::Edge::id)
                 .collect();
-            let (rest, seams) = parted(body, v, others, reach);
+            let (rest, seams) = parted(body, v, others, &[], reach);
             if let ([next], false) = (&rest[..], seams.is_empty())
                 && !run.contains(next)
             {
