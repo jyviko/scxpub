@@ -155819,3 +155819,32 @@ round rolled past the edge and said nothing: seven recorded calls, 9296.0766 for
 - tests: `a_mitre_that_owes_two_proofs_states_both`, `a_decision_over_several_deferrals_warns_of_the_lost_one_alone`, `every_debt_of_a_record_is_stated`,
   `a_record_that_owes_several_proofs_keeps_them`, `a_set_holds_every_kind_each_way`, `a_record_is_ten_words`.
 - sampled: no new site. retries: none. pin-shape: the pin records no debts.
+## PF7983 and PF7982 as built (2026-12-24): the copies of a closed net count what rounds
+
+**PF7983.** `NurbsSurface::repeated` lays a periodic net out over several periods. A knot moved by whole periods rounds, and the
+bounds took it as exact: a closed triangle with a knot at `h = 2^-32 + 2^-53` stated 0 in copy 1, where its point is 2.38e-5 mm and its
+slope 4.8e-7 of itself off (review 1244C).
+
+- Each knot's move is read exactly (`two_prod`, `two_sum`). Where all are exact nothing changes and the bounds are the end rows' alone.
+  Else the largest is `Repeated::shift`, and `knots_moved` bounds the points, both partials and the mixed one (derivation in its doc: the
+  surface as a function of the basis values, de Boor's ratios on spans moved by the shift). A cut's knot counts both the end it closes and the
+  start it opens, so a rounded period is in it.
+- At a knot of full multiplicity the partial along jumps. Between the knot's two places, a rounding of the parameter apart, the copy
+  is past the corner and the net is not, and no small bound holds. `shift` says so, and what the difference is there: the copies' own jump. `slopes` and `twist` are
+  bounds side by side, not at one parameter there, and say so. Counted into the slopes for the whole net, a corner would leave a face over its seam with no angle bound at all.
+- No bound where the shift is not under a quarter of the shortest span: `None`, as for weights too far apart.
+- Reader: scx-tess `grid::unrolled`, which adds the gap to its chord and the slopes to its tilt. No change there but its doc.
+
+**PF7982.** scx-blend `unroll::unrolled` made its copies with `NurbsSurface::new` from `P` and `w`. On numerators `1.5 (C + x) + d` over 1.5, `C =
+2^40`, `d = 2^-12`, every copy, the middle one too, was `2 d / 3` (1.6e-4 mm) from the face, and `copy_gap` stated 0. Both crates now lay
+copies with one function, `NurbsSurface::laid`, which keeps the stored homogeneous points; `copy_gap` measures those as well.
+It squared them as they are: the triangle above with every weight `2^-600`, the same surface, had a gap of 0 too (review 1248T). They are
+scaled first by the one power of two that takes the largest to 1 (`scx_nurbs::homogeneous_near_one`); numbers that do not scale exactly
+have no bound, and the support is not unrolled.
+
+- sampled: none. retries: none.
+- slow-downs: `repeated` where a knot rounds, once a face over its seam: 9x2 rational 28.0k to 30.3k instructions, polynomial 9.9k to 12.5k;
+  40x40 435k to 498k and 119k to 167k (the net's reach and weights are read). Knots that move exactly: their moves alone.
+- Tests: scx-nurbs-surface `a_copy_s_knots_that_round_are_counted`, `the_bounds_hold_on_curved_copies_whose_knots_round`,
+  `a_corner_that_straddles_a_moved_knot_is_bounded_side_by_side`; scx-blend `the_copies_hold_the_face_s_homogeneous_points`,
+  `a_copy_s_gap_is_the_same_at_any_scale_of_the_weights`.
