@@ -246,7 +246,7 @@ mod tests {
                 let on = window(&round(0.0), one);
                 let there = window(&round(0.0), other);
                 let (whole, gap) = on.run_on_over(&there, there.domain()).unwrap();
-                assert!(gap < 2e-12, "{one:?} {other:?}: {gap}");
+                assert!(gap < 1e-11, "{one:?} {other:?}: {gap}");
                 assert!(whole.domain().x_min() == 0.0 && whole.domain().x_max() == 1.0);
                 let moved = window(&round(1e-7), other);
                 let (_, gap) = on.run_on_over(&moved, moved.domain()).unwrap();

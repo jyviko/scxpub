@@ -156592,6 +156592,7 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - The guard's own limit, apart from that proof: `Work::runs_past_tangent` reads a new edge at its ends and middle, skips edges a step ends, and only refuses. A new edge off the face between
   those three points is not seen by it, and its silence proves nothing.
 - Control: with either wall's step dropped the edit is refused at that wall's edge, on a cylinder and on a net (`replace.rs::a_wall_passed_on_a_round_without_its_step_is_refused`).
+
 ## PF7169, PF7170 and PF7171 as built (2026-12-23): rounds that close on a point where their faces are tangent
 
 - **The user's shapes.** Three crossed cylinders whose 24 edges run from a point where the two walls are tangent, rounded by a radius that
@@ -157910,3 +157911,24 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
   first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
 - sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
+
+## PF7670 and PF7671 as built (12-24): a net round open in pieces, and an elliptic one
+
+- Fault 1 (PF7670): a round split in two and then stretched has a net for each piece, written over its own window of the one surface (`Draft::transform`). The two records differ, so
+  `shell::one_opening` did not see one surface, and a wall whose plane meets the round on the other piece was refused: walls under 1.45 on the round split at 11.
+- Now `shell::one_nets` runs the first open net on over its neighbour (`NurbsSurface::run_on_over`) and puts both faces on it (`scx_blend::put_on_net`) where the two are proved one: a certified
+  bound at equal parameters over the neighbour's own uv box, not over its whole net, since a window that ends past a quarter's end has another pace there (7e-5 to 1e-3 mm). The bound was 4e-12 to
+  8e-12, most of it the comparison's own rounding. It may be a thousandth of the resolution, the share `draft::curve_join` moves an unrecorded edge by, and it is added to the records that state
+  an accuracy. The rim, two curves of two windows, is made one again (`join_curves_at`).
+- The pin (`open_splits::join`) reads each net as its cylinder and compares those, and keeps the split in what is left of the face; scx does not keep it, as on cylinders since PF7356.
+- Fault 2 (PF7671): walls that pass each other before the round end square only where the open net was read as a cylinder. An elliptic cylinder stretched along its short axis is one too, and a
+  stretch keeps planes, tangents, the order round the axis and the heights along it, so `across` asks its questions there (`replace/oval.rs`). A square end is placed before the stretch. The stretch
+  is a guess from five points; `recognize_kinds` on the stretched net proves it.
+- Fault 3, behind it: the cavity's end arc on the open net the body shares was left undecided by the search for its feet on that net. An edge that bounds a face on the same net lies on it by what
+  a body is, so stage 2 takes it whole where its pcurve stays in the other face's box (`contact.rs::on_own_net`), for the pairs a stated fact covers.
+- The pin (bce254529d, run 12-24, 72 stretched cases): the 50 whose walls pass are at the closed form scx is held to (stretched by 2, wall 4: 9218.1593; by 1.1, wall 3: 4589.3907); the other 22 it cuts square
+  (`bug:elliptic-round-opening-cut-square`), not ported.
+- Tests: `shell_open_net_round.rs` (every wall built, at its closed form, whole and split, stretched along the round, and across it by 1.0001 and 2), `oval.rs::an_elliptic_round_is_drawn_out_to_a_cylinder`,
+  `slice_gap.rs::two_windows_of_one_round_run_on_over_each_other`. Sampled: none new. Retries: none new.
+- Cost: one net comparison per pair of open net faces side by side, and one more recognition per open net that is no cylinder.
+- Not joined: nets of one surface on different parameters. An elliptic net with another open piece across an edge that could not be joined is not read as a round, and is refused as before.

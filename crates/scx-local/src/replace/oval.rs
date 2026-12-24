@@ -172,3 +172,66 @@ fn stretch(net: &Surface, over: &Extent2d, along: Vec3) -> Option<(Affine, Affin
     let (map, normals) = (by(widest, o), by(1.0 / widest, Point3::ORIGIN));
     (map.is_finite() && normals.is_finite()).then_some((map, normals, widest))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_num::fmath::hypot;
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::*;
+
+    /// The arc `p` with the middle weight `w` drawn 30 along z, as a net over the unit box.
+    fn drawn(p: [[f64; 2]; 3], w: f64) -> Surface {
+        let points = p
+            .iter()
+            .flat_map(|[x, y]| [[*x, *y, 0.0], [*x, *y, 30.0]])
+            .collect();
+        let knots = |degree: usize| {
+            let ends = [0.0, 1.0].iter();
+            let all = ends.flat_map(|k| vec![*k; degree + 1]).collect();
+            KnotVector::new(degree, all).unwrap()
+        };
+        let weights = Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap();
+        let points = Net::new(3, 2, points).unwrap();
+        let net = NurbsSurface::new(knots(2), knots(1), points, Some(weights)).unwrap();
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    fn read_as_round(net: &Surface) -> Option<OpenRound> {
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let near = Accuracy::new(Length::from_mm(1e-6)).unwrap();
+        let mut budget = Budget::unlimited();
+        read(net, &over, Vec3::Z, near, &mut budget, &Stop::new()).unwrap()
+    }
+
+    /// A quarter of an ellipse is drawn out along its short axis to a cylinder of its long one, a
+    /// quarter circle is a cylinder as it is, and a parabola is neither.
+    #[test]
+    fn an_elliptic_round_is_drawn_out_to_a_cylinder() {
+        let half = 0.5_f64.sqrt();
+        for (a, b) in [(10.0, 5.0), (5.0, 10.0), (5.0, 5.0005)] {
+            let net = drawn([[a, 0.0], [a, b], [0.0, b]], half);
+            let round = read_as_round(&net).unwrap();
+            let oval = round.oval.as_ref().unwrap();
+            let (long, short) = (a.max(b), a.min(b));
+            assert!((oval.widest - long / short).abs() < 1e-9, "{a} {b}");
+            assert!((round.cylinder.radius().mm() - long).abs() < 1e-6);
+            // the tangent plane at the middle of the arc is the ellipse's own there
+            let p = net.point(scx_num::vector2d::Point2::new(0.5, 0.5));
+            let (_, n) = oval.tangent(&round.cylinder, p).unwrap();
+            let (x, y) = (p.x / (a * a), p.y / (b * b));
+            let size = hypot(x, y);
+            assert!((n.dot(Vec3::new(x / size, y / size, 0.0)).abs() - 1.0).abs() < 1e-9);
+        }
+        let circle = drawn([[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]], half);
+        assert!(read_as_round(&circle).unwrap().oval.is_none());
+        let parabola = drawn([[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]], 1.0);
+        assert!(read_as_round(&parabola).is_none());
+    }
+}
