@@ -21,6 +21,7 @@
 use std::sync::Arc;
 
 use scx_num::domain::ParamDomain;
+use scx_num::eft::fma;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -181,6 +182,45 @@ fn jet2<T, const D: usize>((p, d): ([T; 2], [[T; 2]; D])) -> CurveJet2<D, T> {
     }
 }
 
+/// Whether the pole `h / w` of a curve's stored numerator and weight, `w > 0`, stands no farther than
+/// `tol` from the line through `a` and `b`: `|(h - w a) x (b - a)| <= w tol |b - a|`, by its
+/// squares. Read in intervals, and in exact sums where those leave it open (a pole on the line
+/// at no tolerance, say). `false` for a `tol` below 0 or not finite.
+fn pole_within(h: Point3, w: f64, [a, b]: [Point3; 2], tol: f64) -> bool {
+    let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+    if !(tol >= 0.0 && tol.is_finite() && w.is_finite() && finite(h) && finite(a) && finite(b)) {
+        return false;
+    }
+    let by = |x: f64, a: f64| Ivl::from(x) - Ivl::from(w) * Ivl::from(a);
+    let off = Vec3::new(by(h.x, a.x), by(h.y, a.y), by(h.z, a.z));
+    let less = |b: f64, a: f64| Ivl::from(b) - Ivl::from(a);
+    let along = Vec3::new(less(b.x, a.x), less(b.y, a.y), less(b.z, a.z));
+    let bar = Ivl::from(w) * Ivl::from(tol);
+    let far = off.cross(along).norm_squared();
+    let near = bar * bar * along.norm_squared();
+    if far.hi <= near.lo {
+        return true;
+    }
+    if far.lo > near.hi {
+        return false;
+    }
+    // perf: exact sums, only for a pole the intervals cannot place
+    let of = Expansion::of;
+    let by = |x: f64, a: f64| of(x).sub(&of(w).mul(&of(a)));
+    let [x, y, z] = [by(h.x, a.x), by(h.y, a.y), by(h.z, a.z)];
+    let less = Expansion::difference;
+    let [p, q, r] = [less(b.x, a.x), less(b.y, a.y), less(b.z, a.z)];
+    let squared =
+        |x: &Expansion, y: &Expansion, z: &Expansion| x.mul(x).add(&y.mul(y)).add(&z.mul(z));
+    let far = squared(
+        &y.mul(&r).sub(&z.mul(&q)),
+        &z.mul(&p).sub(&x.mul(&r)),
+        &x.mul(&q).sub(&y.mul(&p)),
+    );
+    let bar = of(w).mul(&of(tol));
+    far.sub(&bar.mul(&bar).mul(&squared(&p, &q, &r))).sign() <= 0
+}
+
 impl Curve {
     /// The parameter's domain: [`ParamDomain::Unbounded`] for a line, a parabola and a
     /// hyperbola, [`ParamDomain::TURN`] for a circle and an ellipse, [`ParamDomain::Bounded`] by its knots for a NURBS
@@ -215,12 +255,14 @@ impl Curve {
     }
 
     /// The start and unit direction of the line this curve lies on over `interval`, within
-    /// `tol`: a line as it is, or a NURBS curve with positive weights whose control points
-    /// all lie within `tol` of the line through its ends and run along it one way. With
-    /// positive weights the curve is a convex combination of its control points (the strong
-    /// convex hull property), so it stands no farther from the line than they do, and points
-    /// running one way cover the segment between its ends once. `None` for anything else,
-    /// and for ends at one place.
+    /// `tol`: a line as it is, or a NURBS curve with positive weights whose stored poles all lie
+    /// within `tol` of the line through its ends and run along it one way. A point of the curve is
+    /// the quotient of one blend of the stored numerators and weights, so with positive weights it is
+    /// a convex combination of the poles `H / w` (the strong convex hull property) and stands no
+    /// farther from the line than they do ([`pole_within`], decided exactly), and poles running one
+    /// way cover the segment between its ends once. A rational curve's control points do not say it:
+    /// `H` is their rounded product with `w` (row PF7990). `None` for anything else, and for ends at
+    /// one place.
     #[must_use]
     pub fn line_within(&self, interval: Extent1d, tol: f64) -> Option<(Point3, Vec3)> {
         let unit = |v: Vec3| {
@@ -230,24 +272,23 @@ impl Curve {
         match self {
             Self::Line(l) => Some((l.point(interval.min()), unit(l.direction())?)),
             Self::Nurbs(n) => {
-                if n.weights()
-                    .is_some_and(|w| w.iter().any(|w| w.is_nan() || *w <= 0.0))
-                {
-                    return None;
-                }
                 let (a, b) = (self.point(interval.min()), self.point(interval.max()));
                 let dir = unit(b - a)?;
                 let mut last = f64::NEG_INFINITY;
-                for p in n.points() {
-                    let w = Point3::new(p[0], p[1], p[2]) - a;
-                    let along = w.dot(dir);
-                    let off = (w - dir * along).length();
-                    if off.is_nan() || off > tol || along < last - tol {
-                        return None;
-                    }
+                let mut runs = |h: &[f64; 3], w: f64| {
+                    let h = point3(*h);
+                    // `w` times the pole from `a`, each coordinate rounded once
+                    let off = Vec3::new(fma(-w, a.x, h.x), fma(-w, a.y, h.y), fma(-w, a.z, h.z));
+                    let along = off.dot(dir) / w;
+                    let on = along >= last - tol && pole_within(h, w, [a, b], tol);
                     last = last.max(along);
-                }
-                Some((a, dir))
+                    on
+                };
+                let straight = match (n.weighted_points(), n.weights()) {
+                    (Some(h), Some(w)) => h.iter().zip(w).all(|(h, &w)| w > 0.0 && runs(h, w)),
+                    _ => n.points().iter().all(|p| runs(p, 1.0)),
+                };
+                straight.then_some((a, dir))
             }
             _ => None,
         }
