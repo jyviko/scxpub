@@ -874,9 +874,10 @@ impl Against<'_> {
     /// Whether the sheet is proved to have no point within the reach of `p`, which stands `h`
     /// from one of its faces along one line. That line's own reading says nothing of the sheet
     /// beside it, which may rise to `p` there. Read are the faces beside the cut and those over
-    /// joins not proved farther than twice `h` from `p`, as a walk's step takes them
-    /// ([`Sheet::widen`]). `p` is within `off` of the point meant ([`rounding_at`]), and every
-    /// distance is held past that too. `seen` counts the boxes read.
+    /// joins of two faces not proved farther than twice `h` from `p`, as a walk's step takes them
+    /// ([`Sheet::widen`]); a face only past an edge of three or more is not. `p` is within `off`
+    /// of the point meant ([`rounding_at`]), and every distance is held past that too. `seen`
+    /// counts the boxes read.
     ///
     /// perf: a split of two nets told by it takes 2.2 to 2.5 times what one told by the walks
     /// alone took, and one of planes over a fold 3.3 times (row PF6666).

@@ -149698,15 +149698,18 @@ Tests and evidence only; no kernel code.
   held the old refusal), `a_dip_is_read_from_the_face_not_from_its_nets_hidden_return`. Lab: the five points now expect the refusal by name.
 - A point past the reach is read from the same sheet, so the foot on the whole net, which may be the part outside the face, does not decide it.
 - A point past the reach is a witness only with two proofs (review 1234C): its height on the side asked of, enclosed along one direction from
-  that sheet, and `Against::clear`: no point of the faces beside the cut, or of those over joins near it, is within the reach of it, their uv
-  boxes halved until each is farther or off the face. The height alone is not enough: a sheet that rises beside the foot by 1.05 coincidences
+  that sheet, and `Against::clear`: no point of the faces beside the cut, or of those reached from them over near joins of two faces, is within
+  the reach of it, their uv boxes halved until each is farther or off the face. An edge of three or more faces is no join here: a face only past
+  one is not read. The height alone is not enough: a sheet that rises beside the foot by 1.05 coincidences
   within half of one comes within 0.75 of a point 1.1 over it. A point that fails goes unused and the search goes on; none left is unproved.
   The elementary surfaces' witnesses take the same second proof, which matters for a tool of several faces.
 - A face over a join is left out of that proof only where the join is proved farther than twice the height (review 1236O): boxes of the edge's
   parts, rounded down, past the records of the edge, its images and its ends (`near_edge`, `Sheet::spare`). The foot search used before gives
   none for a foot beside a curve's end, leaving it to the vertex, which may stand off the curve by its record: the face past such a join was
-  dropped. A join not told in 256 parts counts as near. `off_face` had the same fault and reads edges the same way: a box holding points of the
-  face was dropped as off it. The rounding a point is evaluated with counts in its clearance (`rounding_at`).
+  dropped. A join not told in 256 parts counts as near. The rounding a point is evaluated with counts in its clearance (`rounding_at`).
+- A box is off a face only where the face's trims are proved to stay clear of it with the whole of it outside (`off_face`, by `side_of_cell`; reviews
+  1236O and 1239W). It was read from its middle, outside the trim, and the edges, farther than its corners: a trim may stand off its edge by its
+  record, or end short of the next one, and a box over that part of the face was dropped with any dip there. A box not told is halved.
 - The first box's place on the tool needs evidence that it is on the face: the foot shown inside, or, near the boundary, the image of an edge of
   the face within the reach (`place_on`). A foot whose side is not told is none.
 - Cost, instructions of a whole lab run in G, release, main then this, Sample (Prove): `flat_touch_nurbs` 0.425, 0.430 (0.425, 0.430);
@@ -149717,7 +149720,7 @@ Tests and evidence only; no kernel code.
 - Cost of a witness, the split alone, G, main then this: a dip that deepens along the line to 1.5e-5, two nets, 0.308, 0.763 (the flat cut) and
   0.424, 0.936 (the tube cut): main shows no depth there and is told by a walk from another place. With the flat's net coming back beyond its
   face, the tube cut: main refuses at 0.348, this cuts at 0.962. Planes over a fold (`a_shallow_strip_is_read_on_over_its_join`, eight
-  operations with their set-up): 0.042, 0.138; about 70 points near the fold are found within the reach of another face, 30 to 41 boxes each.
+  operations with their set-up): 0.042, 0.138; 62 points near the fold are found within the reach of another face, 29 to 41 boxes each.
 - sampled: none. retries: none. slow-downs: 21% on `flat_dip_9e6_nurbs`, up to 1.3% on the other refusals; 2.2 to 3.3 times where a witness is
   sought.
 
