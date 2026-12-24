@@ -157519,3 +157519,22 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The pin (c72e97cac7): Offset Face builds the counterbore, 9194.4847487 (0.632G); its fillet refuses it (`trim_leaks`).
 - Tests: `keep_features.rs` (a counterbore, a hole wider at its foot, a countersink, a counterbore crossed by another hole, one ending in a tunnel); `offset_over_features.rs`.
   Sampled: none. Retries: none. Slow-downs: two Booleans more, as for any cut with a face outside its mouth's walls.
+## PF8155 and PF8169 as built (12-24, PRs #390 and #392 by voki6): a joint is read from its stored controls, in the curve check as in the corner list
+
+- Case (#390): two cubic spans with a triple inner knot, handles 5e-6 long either side, moved 630000 along x. The curve check went from Passes to Undecided (Kink): it took each side's tangent
+  from the derivative's basis sum in world coordinates, as wide as the rounding there over the handle. `unsmooth_corners` took it from the difference of two control points and passed.
+- Now both read one list, `corners`, from the control points (`joint_tangents`). A knot held more than the degree times still reads the jets. No limit or tolerance changes.
+- Case (#392): a rational curve stores `w P` and the weights and is evaluated from them; `P` is the rounded quotient, and `joint_tangents` read `P`. Weights 1, 3, 1 and handles of 1e-5 at 524288:
+  the points turn by 0.99975 degrees and the curve by 1.0002, or by 1.0004 and 0.99997.
+- The PR enclosed both readings and left the joint undecided where they straddle the limit. As built only the stored numerators are read, less the joint's `P`, with what that move rounds
+  (`less_point`). They are the curve, so the second reading could only turn an answer into no answer.
+- The two land together: #390 alone would have given the curve check the rounded points of rational curves, where the jets were undecided.
+- Held to exact rationals (de Boor on the numerators and weights, then the quotient rule): degrees 1 to 5, plain and with weights 1e-3 to 41, uneven knots, handles 1e-9 to 1, up to 1e7 out.
+  Every tangent encloses and every verdict is the exact one; none is undecided.
+- On the corpora no rational joint moves: at least 68608 read by the difftest progress suites, and points, numerators and jets agree on each.
+- The pin's test 8 on the curve of #390 at 0.99 and 1.01 degrees, handles 1e-7 to 1e-2, 0 to 1e7 out: the same answers. It misses the kink of #392: docs/12
+  `pin-short-rational-leg-kink-rounded-away`.
+- Left: the jets of a rational curve still take derivatives from `P` (`jet_span`), one with a point from the numerators.
+- Cost, instructions a call: the check of the curve of #390 306.0 k -> 281.6 k. The corner list on a plain joint 3663 -> 3696; on a rational one 3923 -> 6382 at the origin, 7355 at 630000.
+- sampled: none. retries: none. Tests: `shape_check::tests::a_short_joint_keeps_its_kink_verdict_after_translation`, `a_far_joint_reads_as_its_exact_curve_does`,
+  `a_joint_near_the_limit_turns_as_its_numerators_do_not_as_its_points`, `a_rational_joint_turns_as_its_stored_numerators_do`.
