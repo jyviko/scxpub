@@ -238,7 +238,8 @@ fn spans_about(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Extent2d> {
 /// the last two bound as well how far a coefficient of a piece moves with the piece's ends: it is the
 /// polynomial's polar form at the ends, `p` along u and `q` along v, and one of them moved by `by`
 /// changes it by at most `by` times the largest difference of neighbours over the span's width.
-/// `None` where the net cannot be read ([`Held::over`]).
+/// `None` where the net cannot be read ([`Held::over`]) or a span moved in is not proved to have a
+/// width.
 #[allow(clippy::cast_precision_loss)]
 fn way(n: &NurbsSurface<3>, spans: &Extent2d, by: [f64; 2]) -> Option<(f64, [f64; 2])> {
     let (mut most, mut parts) = (0.0_f64, [0.0_f64; 2]);
@@ -264,6 +265,11 @@ fn way(n: &NurbsSurface<3>, spans: &Extent2d, by: [f64; 2]) -> Option<(f64, [f64
         for (((degree, stride), by), width) in ways {
             if by == 0.0 {
                 continue;
+            }
+            // Below the scale of 1e-300 the enclosed width of a real span may reach 0 or less:
+            // divided by it the term would drop out, not bound.
+            if width.lo <= 0.0 || !width.lo.is_finite() {
+                return None;
             }
             let (mut turn, mut turns) = (0.0_f64, [0.0_f64; 2]);
             for (k, (h, w)) in about.iter().enumerate() {
@@ -310,8 +316,9 @@ fn way(n: &NurbsSurface<3>, spans: &Extent2d, by: [f64; 2]) -> Option<(f64, [f64
 /// the evaluator returns past the domain is that surface's at a parameter it has rounded once more
 /// (`NurbsSurface::home`), which nothing here pays for.
 ///
-/// The two maps of the piece onto the domain are affine, so they are farthest apart at an end of it, and the way between them may cross a knot: it is
-/// bounded over every whole span it reaches. The surface is then no one polynomial over the piece,
+/// The two maps of the piece onto the domain are affine, so they are farthest apart at an end of
+/// it, and the way between them may cross a knot: it is bounded over every whole span it reaches.
+/// The surface is then no one polynomial over the piece,
 /// and nothing bounds the coefficients: infinite. `None` where it reaches past the domain, or a
 /// knot where the surface may part.
 fn strayed(n: &NurbsSurface<3>, uv: &Extent2d, from: &Extent2d) -> Option<(f64, [f64; 2])> {

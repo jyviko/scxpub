@@ -865,3 +865,36 @@ fn a_piece_on_another_copy_counts_the_shift_that_rounded() {
         assert!(made.err[0] < 1e-13 * heavy, "{:e}", made.err[0]);
     }
 }
+
+/// Row PF7345 (review 1269Y): the same tube with parameters 2^-960 as large. Its steep span is
+/// 3.7e-301 wide, less than what an enclosed difference is widened by, so the width is not proved
+/// positive: no figure is given for the piece, nor for the last place of a parameter on that span,
+/// which is worth 2^-18 along x. A figure that covers would do as well; one that leaves the span
+/// out may not come back.
+#[test]
+fn a_span_too_narrow_to_enclose_is_not_left_out_of_the_bound() {
+    use super::super::net::{Net as Piece, grain};
+    let e = f64::EPSILON / 2.0;
+    let h = 1.0 / 274_877_906_944.0;
+    for wide in [1.0, f64::from_bits((1023 - 960) << 52)] {
+        let n = tube([0.0625 + e, 0.0625 + h], [wide, 1.0]);
+        let off = (0.5 - (0.5 * h - e) / (h - e)).abs();
+        let uv = window([1.0625 * wide, 0.0, (1.0625 + h) * wide, 1.0]);
+        let made = Piece::of(&n, &uv).map(|made| made.delta);
+        assert!(
+            made.is_none_or(|d| d >= off),
+            "{wide:e}: {made:?} under {off:e}"
+        );
+        let Surface::Nurbs(net) = &n else {
+            panic!("a net");
+        };
+        let steep = window([(0.0625 + e) * wide, 0.0, (0.0625 + h) * wide, 1.0]);
+        let step = grain(net, &steep);
+        assert!(
+            step.is_none_or(|x| x >= 1.0 / 262_144.0),
+            "{wide:e}: {step:?}"
+        );
+        // At the common scale both are given.
+        assert_eq!([made.is_some(), step.is_some()], [wide >= 1.0; 2]);
+    }
+}

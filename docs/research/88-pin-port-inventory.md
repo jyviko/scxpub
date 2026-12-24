@@ -160445,8 +160445,6 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - Not landed: reading the wrapped arcs off the body and planning the pass once, which changes no figure here (row PF8539).
 - sampled: none new. retries: none. slow-downs: none. pin-shape: none.
 
-
-
 ## PF7345 and PF7251 as built (12-23): a pair is proved in the frame it is given in, or in one it moves to exactly
 
 **The frame.** A pair far from the origin is proved in a frame of its own. Main moved both surfaces there and dropped
@@ -160495,7 +160493,7 @@ window, `Net::of` reads the stored numbers there, and `strayed` adds how far the
 exactly and bounded over every whole span it reaches. An exact shift adds nothing. Where a knot is crossed the surface is no one
 polynomial over the piece, and no bound of its coefficients is stated, so no slopes are proved from it. Where the distance reaches past the
 domain's end there is no net. The speed is taken as ratios free of the parameters' and the weights' scale: their
-product overflowed with parameters of 2^550 and weights of 2^500, and the term came out 0 (t2, 1268F). `Net::delta` covers the exact
+product overflowed with parameters of 2^550 and weights of 2^500, and the term came out 0 (t2, 1268F). A span whose enclosed width is not positive (parameters of 2^-960) gives no figure at all (1269Y). `Net::delta` covers the exact
 periodic surface, not a point the evaluator returns past the domain, whose parameter `NurbsSurface::home` rounds once more; no reader of
 `delta` takes it for one.
 
