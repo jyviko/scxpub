@@ -6,6 +6,7 @@
 use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
 use scx_brep::op::{Removal, Removed};
+use scx_num::expansion::Expansion;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use support::{Round, Side, Wall};
@@ -38,6 +39,22 @@ pub(super) enum Event {
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
+
+// A plane's chart origin can lie far along it. Carry the differences
+// and products together until the one rounding.
+fn projection(x: Point3, p: Point3, n: Vec3) -> Expansion {
+    let term = |a, b, w| Expansion::difference(a, b).mul(&Expansion::of(w));
+    term(x.x, p.x, n.x)
+        .add(&term(x.y, p.y, n.y))
+        .add(&term(x.z, p.z, n.z))
+}
+
+/// Subtracting world coordinates first can round a short chord away
+/// when a replacement chart starts far along the plane. Round only
+/// the normal component, after the tangential terms cancel.
+pub(super) fn travel(target: Point3, old: Point3, n: Vec3) -> f64 {
+    projection(target, old, n).quotient(&Expansion::of(1.))
+}
 
 /// A flat on the outer wall of a ball or of a frustum between two square
 /// ends, clear of every other side cut. A ball has one reach in the
