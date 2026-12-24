@@ -251,3 +251,69 @@ fn slots_end(stood: &Frame) {
         }
     }
 }
+
+/// The same slot 1.8 wide under a top that rises `0.3` a millimetre along it, `z = 10 + 0.3 (y - 8)`
+/// (rows `PF1992`, `PF6877`): the arc's wedge turns from square at its ends to 17 degrees off it, so
+/// the chamfer 1 is held at every station. Its top foot runs 1 off the rim in the sloping plane, and
+/// past the arc's open end crosses the line of the side left as it is 62.3 degrees of the arc on.
+/// Taken off, integrated apart from the kernel (each wall foot 1 along the cylinder's own section in
+/// the plane square to the rim; the same to 1e-10 over 24, 48 and 80 stations, and with a level top
+/// the closed form above): over the arc 1.8036751510, past its end down to the side's plane
+/// 0.4910465671, and along the straight side `(8 sqrt(1.09) + 0.1) / 2`.
+#[test]
+fn a_held_chamfer_s_rail_ends_past_its_run_on_a_sloping_top() {
+    let (r, d, straight, k) = (0.9, 1.0, 8.0, 0.3);
+    let slot = op(
+        &block([-r, 0.0, -1.0], [2.0 * r, straight, 22.0]),
+        &within(Proofs::Prove, |cx| {
+            scx_make::cylinder(&at([0.0, straight, -1.0]), mm(r), mm(22.0), cx)
+        })
+        .unwrap()
+        .body,
+        BooleanOp::Union,
+    );
+    let q = fmath::hypot(1.0, k);
+    let above = Frame::new(
+        Point3::new(-20.0, straight - 30.0 / q, 10.0 - 30.0 * k / q),
+        Vec3::new(0.0, -k, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let above = within(Proofs::Prove, |cx| {
+        scx_make::block(&above, [mm(40.0), mm(60.0), mm(30.0)], cx)
+    })
+    .unwrap()
+    .body;
+    let sloped = op(
+        &block([-10.0, -10.0, 0.0], [20.0, 20.0, 20.0]),
+        &above,
+        BooleanOp::Subtract,
+    );
+    let body = op(&sloped, &slot, BooleanOp::Subtract);
+    let twin = nurbs_twin(&body, &[]).unwrap().body;
+    let whole = 400.0 * (10.0 - 8.0 * k)
+        - 2.0 * r * (10.0 * straight - 0.5 * k * straight * straight)
+        - (5.0 * PI * r * r + k * 2.0 * r * r * r / 3.0);
+    let want = whole - 1.803_675_151_0 - 0.491_046_567_1 - 0.5 * (straight * q + k / 3.0);
+    let area = (straight * q + PI * (r + d) * q) * d * 2.0_f64.sqrt();
+    let room = body.resolution().approx().mm() * area;
+    assert!(room < 1e-3, "{room}");
+    for (form, b) in [("own", &body), ("twin", &twin)] {
+        let top = |p: Point3| (p.z - 10.0 - k * (p.y - straight)).abs() < 1e-7;
+        let mut picked = edges(b, |p| {
+            top(p) && (p.x - r).abs() < 1e-7 && (-1e-7..=straight + 1e-7).contains(&p.y)
+        });
+        picked.extend(edges(b, |p| {
+            top(p) && p.y > straight - 1e-7 && (fmath::hypot(p.x, p.y - straight) - r).abs() < 1e-7
+        }));
+        assert!(picked.len() >= 2, "{form}: {picked:?}");
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let ask = BlendAsk {
+                edges: picked.clone(),
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            };
+            holds(form, b, ask, (want, room, Some(12)), proofs);
+        }
+    }
+}
