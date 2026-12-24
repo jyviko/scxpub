@@ -160592,7 +160592,7 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 ### PF8419 as built (12-24): a crossing that ends at nothing is no longer dropped in silence
 
 The block [-2.5, 2.5]^2 x [-5, 0] less a ball of radius 0.975 about the origin, its axis tilted `2e-5` off the block's top, its seam at 1.1 or 2.0: the block came back uncut and checked clean,
-and the union was as much too large (1.9412 mm3). The pin (d917cbe37f) is right. It is now refused by name (`open_section`); PF8331 builds it.
+and the union was as much too large (1.9412 mm3). The pin (d917cbe37f) is right. It builds since PF8331, and a cut lost that way is refused by name (`open_section`).
 
 - **The cause.** The circle on the top passes the pole `1.95e-5` off, inside the zone, and the seam crosses it `2.19e-5` off, outside. `pole_points` made the circle's nearest point as a second
   merged point, `9.9e-6` from the seam's crossing. No edge is that short, so the circle was left open between the two, and `Build::trace` dropped both its halves from both faces as dangling.
