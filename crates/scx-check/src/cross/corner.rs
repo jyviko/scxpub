@@ -471,7 +471,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::point_rounding;
-use scx_nurbs_surface::{ParamAxis, PoleFactor};
+use scx_nurbs_surface::{Boundary, ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
 
@@ -746,8 +746,14 @@ fn leaving(
         return None;
     }
     // The parameter, measured from the vertex's end, where each piece starts; the last piece
-    // ends at the other end.
-    let from_end = |x: f64| if at_start { t0 + x } else { t1 - x };
+    // ends at the other end itself, which `t0 + (t1 - t0)` rounds past or short of (row `PF6988`:
+    // over `[-1, 2^-54]` it is 0, and a return after it was not seen).
+    let from_end = |x: f64| match at_start {
+        true if x >= span => t1,
+        true => (t0 + x).min(t1),
+        false if x >= span => t0,
+        false => (t1 - x).max(t0),
+    };
     let mut cuts = vec![0.0];
     let mut len = first;
     while let Some(&last) = cuts.last()
@@ -776,7 +782,12 @@ fn leaving(
         && let (Some(&x0), Some(&x1)) = (cuts.get(pieces - 1), cuts.last())
         && x1 - x0 > finest
     {
-        cuts.insert(pieces, 0.5 * (x0 + x1));
+        let m = 0.5 * (x0 + x1);
+        // Neighbouring numbers are not cut: the run takes every piece.
+        if m <= x0 || m >= x1 {
+            break;
+        }
+        cuts.insert(pieces, m);
         pieces += 1;
         run = (0..pieces).take_while(|&k| near(&cuts, k)).count();
     }
@@ -800,6 +811,10 @@ fn leaving(
                 return false;
             }
             let m = 0.5 * (y0 + y1);
+            // Neighbouring numbers are not cut: the piece is not proved past `r`.
+            if m <= y0 || m >= y1 {
+                return false;
+            }
             stack.push((y0, m));
             stack.push((m, y1));
         }
@@ -810,9 +825,9 @@ fn leaving(
     }
     let reach = *cuts.get(run)?;
     let (a, b) = if at_start {
-        (t0, t0 + reach)
+        (t0, from_end(reach))
     } else {
-        (t1 - reach, t1)
+        (from_end(reach), t1)
     };
     // The run's directions, piece by piece (row `PF2939`): one box of the derivative over a
     // run along which the edge turns holds every direction between its turned ends and far
@@ -1995,7 +2010,7 @@ const NEAR_HALVINGS: u32 = 4;
 /// halving.
 // perf: up to four image enclosures per cell the ball's sphere crosses, per halving (row
 // PF2380).
-fn near_part(s: &Surface, bx: Extent2d, c: Point3, reach: f64) -> Option<Extent2d> {
+pub(super) fn near_part(s: &Surface, bx: Extent2d, c: Point3, reach: f64) -> Option<Extent2d> {
     let mut kept: Option<Extent2d> = None;
     let mut cells = vec![(bx, 0_u32)];
     while let Some((cell, depth)) = cells.pop() {
@@ -6482,6 +6497,71 @@ pub(super) fn collapsed_along(f: Face<'_>, vertex: VertexId) -> Option<ParamAxis
         })
 }
 
+/// `uv`, the box face `f` is asked over, taken all round each pole of its net at one of `ends`,
+/// the ends of the edges it shares with `other` (`cross` module doc, "Round a net's pole", row
+/// `PF4788`): over the net's whole domain along the collapsed side, and out to that side. `uv`
+/// itself where `f` is no net, its loop passes none of `ends` across a collapsed edge, or
+/// `other`'s does too there; and where `own`, the face's box before its rim strips and narrow
+/// ends are cut off, reaches the side and `uv` does not: that end was cut off because it scores
+/// within the allowance, and the pole with it. Where `own` runs the whole side, `uv` keeps its
+/// range along it. It always holds `uv`.
+pub(super) fn round_poles(
+    f: Face<'_>,
+    other: Face<'_>,
+    ends: &[VertexId],
+    own: Extent2d,
+    uv: Extent2d,
+) -> Extent2d {
+    let Surface::Nurbs(net) = f.surface() else {
+        return uv;
+    };
+    let whole = net.domain();
+    ends.iter()
+        .filter(|&&v| !collapsed_at(other, v))
+        .filter_map(|&v| Some((collapsed_along(f, v)?, foot(f, v)?)))
+        .fold(uv, |uv, (along, at)| {
+            // The pole's side as a point of its own line: the end across that the foot is nearer.
+            let mid = whole.mid();
+            let (side, corner) = match along {
+                ParamAxis::U if at.y < mid.y => (Boundary::VMin, whole.min()),
+                ParamAxis::U => (Boundary::VMax, whole.max()),
+                ParamAxis::V if at.x < mid.x => (Boundary::UMin, whole.min()),
+                ParamAxis::V => (Boundary::UMax, whole.max()),
+            };
+            if !f.surface().collapsed_side(side) {
+                return uv;
+            }
+            // The pole's end of the face, cut off the box: nothing is asked there.
+            let reaches = |b: Extent2d| match along {
+                ParamAxis::U => b.y_interval().contains_value(corner.y, 0.0),
+                ParamAxis::V => b.x_interval().contains_value(corner.x, 0.0),
+            };
+            if reaches(own) && !reaches(uv) {
+                return uv;
+            }
+            // How far the box is asked along the side.
+            let run = |own: Extent1d, whole: Extent1d, uv: Extent1d| {
+                if own.min() <= whole.min() && own.max() >= whole.max() {
+                    uv
+                } else {
+                    whole
+                }
+            };
+            let line = match along {
+                ParamAxis::U => {
+                    let x = run(own.x_interval(), whole.x_interval(), uv.x_interval());
+                    [x.min(), x.max()].map(|x| Point2::new(x, corner.y))
+                }
+                ParamAxis::V => {
+                    let y = run(own.y_interval(), whole.y_interval(), uv.y_interval());
+                    [y.min(), y.max()].map(|y| Point2::new(corner.x, y))
+                }
+            };
+            let [p, q] = line;
+            Extent2d::from_corners(p, q).map_or(uv, |side| uv.union(side))
+        })
+}
+
 /// The least uv box holding `foot` and every box of `toward` (a tube's dropped end runs'
 /// pcurve enclosures at the vertex, row `PF2307`), cut to `uv`. A hole that holds it leaves
 /// no part of a dropped run outside it. `None` where `toward` is empty.
@@ -7570,6 +7650,42 @@ mod tests {
         }
         let back = Extent1d::new(t0, t0 + core::f64::consts::TAU - 0.001).unwrap();
         assert!(leaving(&c, back, true, v, r).is_none());
+    }
+
+    /// Row PF6988: an edge over `[-1, hi]` that leaves the ball before 0 and is back at the vertex
+    /// between 0 and `hi` has no run there, though `hi` is 2^-54 and `-1 + (hi - -1)` is 0; one that
+    /// goes on out has one. From its start, and from its end with its knots reflected.
+    #[test]
+    fn an_edge_that_comes_back_past_its_rounded_length_has_no_run() {
+        use scx_num::extent1d::Extent1d;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let v = Point3::new(0.0, 0.0, 3.0);
+        let mut wrong = Vec::new();
+        for hi in [fmath::powi(2.0, -54), 1.0] {
+            for at_start in [true, false] {
+                let of = |third: [f64; 3]| {
+                    let mut knots = vec![-1.0, -1.0, 0.0, 0.5 * hi, hi, hi];
+                    let mut points = vec![[0.0, 0.0, 3.0], [0.2, 0.2, 3.1], third, [0.4, 0.4, 3.1]];
+                    let mut over = Extent1d::new(-1.0, hi).unwrap();
+                    if !at_start {
+                        knots.reverse();
+                        for t in &mut knots {
+                            *t = -*t;
+                        }
+                        points.reverse();
+                        over = Extent1d::new(-hi, 1.0).unwrap();
+                    }
+                    let knots = KnotVector::new(1, knots).unwrap();
+                    let c = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+                    leaving(&c, over, at_start, v, 0.01)
+                };
+                let got = [[0.0, 0.0, 3.0], [0.3, 0.3, 3.1]].map(|p| of(p).is_some());
+                if got != [false, true] {
+                    wrong.push((hi, at_start, got));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]

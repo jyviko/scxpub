@@ -877,6 +877,7 @@ mod rim_lost;
 mod rim_point;
 mod rim_saddle;
 mod rim_seed;
+mod rim_sliver;
 mod rim_start;
 mod rim_touch;
 mod rims;
@@ -889,6 +890,7 @@ mod slot_corner;
 mod survey_ceiling;
 mod tangent;
 mod through_share;
+mod tiny_windows;
 mod tube_top;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.
