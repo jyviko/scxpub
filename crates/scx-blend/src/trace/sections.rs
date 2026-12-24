@@ -435,6 +435,7 @@ impl Rolling<'_> {
             exit_past_end: None,
             to_crossing: [0.0; 2],
             fold: None,
+            rim: self.run.rim(),
             proofs: self.run.proofs(),
             creased: None,
         };

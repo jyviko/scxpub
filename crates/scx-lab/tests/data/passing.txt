@@ -283,6 +283,8 @@ scx hole_rim_over_round rim_chamfer_4
 scx hole_rim_over_round rim_chamfer_4_nurbs
 scx hole_rim_over_round rim_chamfer_nurbs
 scx hole_rim_over_round rim_chamfer_nurbs_prove
+scx hole_rim_over_round through_10
+scx hole_rim_over_round through_10_nurbs
 scx hole_rim_over_round through_9
 scx hole_rim_over_round through_9_nurbs
 scx hole_rim_over_round through_max
