@@ -7702,3 +7702,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: Transform Face on a chamfered pin works in one direction and fails in the next, with nothing on the model to tell them apart.
 - scx (PF8035): builds them all. The wall that stays fixes where the shared rim starts, and the moved wall's own seam is laid to end there.
 - Row: none (scx right). Evidence: crates/scx-local/tests/replace.rs `eccentric_rims_keep_a_common_seam_vertex`.
+### `smaller-corner-round-into-a-larger-rim-takes-too-much`
+
+**On a plain box, rounding the upright corner edges at 3 after the top rim at a larger radius removes too much at the corners.**
+- Input: a box 50 x 30 x 14, its top rim rounded R 4 or 8 and its four upright edges r 3, in one blend.
+- Truth: what a ball of 3 rolling inside the box rounded R cannot reach along the four corner edges, by a Gauss integral with no kernel (24 points against 12): 97.575330 at R 4, 86.142011 at R 8.
+- solidcore (its own test of #36890, pin c72e97cac7): 97.858437 and 87.557549, 0.28 and 1.42 mm3 too much, asserted there as right.
+- What a user sees: a corner cut slightly deeper than the ball leaves it.
+- scx: 97.575330 and 86.142011.
+- Row: none (scx right). Seen: pin c72e97cac7, its test's figures; not run again here.
