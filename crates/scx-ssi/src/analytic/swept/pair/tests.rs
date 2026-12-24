@@ -336,6 +336,40 @@ fn two_rulings_over_one_point_are_two_meetings() {
     assert_eq!(both_ways(&flat([0.0, 4.0]), &b), [None, None]);
 }
 
+/// A profile crosses a flat wall at `x = -3` and `x = 3` nm, nearer than the tolerance, and
+/// between them only above the wall: two rulings, `[0, 100]` and `[75, 175]` nm high, or both
+/// `[0, 100]` where the profile comes back to the height it left. Both are answered or neither,
+/// never one for the two.
+#[test]
+fn two_rulings_near_one_another_are_not_one() {
+    let nm = |p: [f64; 3]| p.map(|x| 1e-6 * x);
+    let a = [[-1000.0, 0.0, 0.0], [1000.0, 0.0, 0.0]].map(nm);
+    let a = polyline(&a, nm([0.0, 0.0, 200.0]));
+    for (last, z) in [(-250.0, [75.0, 175.0]), (-400.0, [0.0, 100.0])] {
+        let b = [
+            [-4.0, -20.0, -400.0],
+            [-2.0, 20.0, 400.0],
+            [2.0, -20.0, 400.0],
+            [4.0, 20.0, last],
+        ];
+        let b = polyline(&b.map(nm), nm([0.0, 0.0, 100.0]));
+        for got in both_ways(&a, &b) {
+            let Some(mut got) = got else {
+                continue;
+            };
+            assert_eq!(got.len(), 2, "{last}: {got:?}");
+            got.sort_by(|p, q| p[0][0].total_cmp(&q[0][0]));
+            for (line, (x, z)) in got.iter().zip([(-3.0, [0.0, 100.0]), (3.0, z)]) {
+                for (p, z) in line.iter().zip(z) {
+                    let want = nm([x, 0.0, z]);
+                    let off = p.iter().zip(want).map(|(p, w)| (p - w).abs());
+                    assert!(off.fold(0.0, f64::max) < 1e-12, "{p:?} for {want:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The second of two branches over one point turns back at a corner on the flat wall, which it
 /// touches and does not cross: the first branch's crossing there does not answer for it.
 #[test]

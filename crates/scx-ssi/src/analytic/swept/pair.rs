@@ -39,10 +39,11 @@
 //! # One meeting found twice
 //!
 //! A meeting on a cut, or that near one, is found from the pieces either side. Two are one only
-//! where both profiles run from the one to the other beside it. A profile need not lie square
-//! to the sweep, so two of its branches may pass one point seen along it at different heights:
-//! those are two meetings where their stretches of the sweep are apart, and else the pair falls
-//! through. Only what is left after the cut to the heights both walls have there is compared,
+//! where both profiles run from the one to the other beside it, in space, and the heights both
+//! walls have there end alike, within the tolerance. A profile need not lie square to the
+//! sweep, so two of its branches, or one that leaves in height and comes back, may pass one
+//! point seen along it: those are two meetings where their stretches of the sweep are apart, and
+//! else the pair falls through; neither is cut to the other or joined with it. Only what is left after the cut to the heights both walls have there is compared,
 //! and one counted in another must cross or touch the same way.
 
 use scx_curve::{Curve, Line};
@@ -466,15 +467,19 @@ impl View {
                     continue;
                 }
                 let apart = t[0].max(s[0]) - t[1].min(s[1]) > self.tol;
-                let one = self.beside(a, 0, &m, k) && self.beside(b, 1, &m, k);
-                if one && !apart {
+                let alike = t
+                    .iter()
+                    .zip(s.iter())
+                    .all(|(x, y)| (x - y).abs() <= self.tol);
+                let beside = self.beside(a, 0, &m, k).zip(self.beside(b, 1, &m, k));
+                if alike && beside.is_some_and(|(x, y)| x.max(y) <= self.tol) {
                     k.sines.extend(m.sines);
                     if !k.holds() {
                         return None;
                     }
                     continue 'found;
                 }
-                if one || !apart {
+                if beside.is_some() || !apart {
                     return None;
                 }
             }
@@ -484,22 +489,27 @@ impl View {
         Some(kept)
     }
 
-    /// Whether the profile of `c`, operand `i`, runs from `m` to `k` beside `k`: straight, or
-    /// over its seam where it is closed.
-    fn beside(&self, c: &Wall, i: usize, m: &Found, k: &Found) -> bool {
+    /// How far along the sweep the profile of `c`, operand `i`, leaves `k` on its way there from
+    /// `m`, straight or over its seam where it is closed; `None` where it does not stay beside
+    /// `k` seen along the sweep.
+    fn beside(&self, c: &Wall, i: usize, m: &Found, k: &Found) -> Option<f64> {
         let get = |f: &Found| Some((*f.meet.at.get(i)?, *f.points.get(i)?));
-        let (Some((p, _)), Some((q, o))) = (get(m), get(k)) else {
-            return false;
-        };
+        let ((p, _), (q, o)) = (get(m)?, get(k)?);
         let far = 2.0 * (m.meet.reach + self.tol);
-        let near = |lo: f64, hi: f64| {
-            let part = || c.sw.profile.trimmed(Extent1d::new(lo, hi)?).ok();
-            let within = |&x: &[f64; 3]| self.flat(vc(x) - o).length() <= far;
-            lo >= hi || part().is_some_and(|part| part.points().iter().all(within))
+        // the stretch lies in the hull of its points
+        let near = |lo: f64, hi: f64| -> Option<f64> {
+            if lo >= hi {
+                return Some(0.0);
+            }
+            let part = c.sw.profile.trimmed(Extent1d::new(lo, hi)?).ok()?;
+            part.points().iter().try_fold(0.0_f64, |most, &x| {
+                let off = vc(x) - o;
+                (self.flat(off).length() <= far).then(|| most.max(off.dot(self.e).abs()))
+            })
         };
         let (lo, hi) = (p.min(q), p.max(q));
-        if near(lo, hi) {
-            return true;
+        if let Some(most) = near(lo, hi) {
+            return Some(most);
         }
         let domain = c.sw.profile.knot_vector().ends();
         let (s0, s1) = if c.period.is_some() {
@@ -509,7 +519,10 @@ impl View {
         };
         let ends = c.read(s0, Approach::Above).zip(c.read(s1, Approach::Below));
         let closed = ends.is_some_and(|([x, _], [y, _])| (x - y).length() <= self.tol);
-        closed && near(s0, lo) && near(hi, s1)
+        if !closed {
+            return None;
+        }
+        Some(near(s0, lo)?.max(near(hi, s1)?))
     }
 
     fn size(&self, x: &Piece) -> f64 {

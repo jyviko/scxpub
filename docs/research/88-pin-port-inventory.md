@@ -153984,8 +153984,9 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 - Seen along the sweep, but not taken to lie square to it (area-lab-pair-walls-1): two pieces are apart along a direction only where their hulls
   over the walls' whole heights are, in outward rounding. Two walls square to one another and swept 16384 along `(1, 1, 0)` have their middles at
   one point; the direction between them was the rounding's, along the sweep, and the crossing was lost.
-- Two meetings are one where both profiles run from the one to the other beside it, after the cut to the heights both walls have. Two branches of
-  a profile over one point are two rulings where their heights are apart, and else the pair is left to the general method. Every meeting left is
+- Two meetings are one where both profiles run from the one to the other beside it in space, height included, and the heights both walls have
+  there end alike within the tolerance. Two branches of a profile over one point are two rulings where their heights are apart, and else the
+  pair is left to the general method: neither is dropped for the other, and their heights are never joined. Every meeting left is
   held to its contact, one counted in another together with it: a corner on a closed wall's seam is judged from both its sides.
 - Bounded before the first halving: `MAX_PIECES` spans a wall, `MAX_PAIRS` pairs, and no window too short beside its parameters to be halved.
   A piece's second derivative is read on its own span only, found from both its ends.
