@@ -7657,3 +7657,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (c72e97cac7, the application's fixes on, run through `transform_face`): 28 of the 36 turns refused ("the offset is refused" or "the face can't be moved by this amount"), all 12 with the seam at 0; the 8 built are right, and putting each back is refused. The island's plane turns and comes back in all 36. Upright, 4 of 24 turns of the outer plane are refused.
 - scx (PR #364, PF7946): builds the turns and the way back. Before it, one upright turn (0.02 about (8, 0, 9.25)) came out a clean solid of 9391.93, not 9096.27.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/direct/lip.rs.
+
+### `pin-short-rational-leg-kink-rounded-away`
+
+**solidcore's kink test (test 8) misses a corner of a rational spline far from the origin where the corner's leg is so short that its derivative sum rounds the turn to zero.**
+- Input: a quadratic on knots 0 0 0 1 1 2 2 2, stored points `(w x, w y)` (-1, 630000), (-1e-9, 630000), (0, 630000), (7e-10, 441000), (1, 630000), weights 1, 1, 1, 0.7, 1.
+- Truth: 441000 less 630000 times the double 0.7 is not zero. From the stored numbers, exactly, the leg after the joint rises 5.6e-11 over 1.4e-9 of derivative: a turn of 2.3 degrees.
+- solidcore: the derivative above the joint is (1.4e-9, 0, 0), and test 8 passes. (Test 12, a slow curve, does fire.)
+- scx (PF8169): `Kink`, from the two control points' difference.
+- Evidence: scx-curve `shape_check::tests::a_rational_joint_turns_as_its_stored_numerators_do`. Seen: pin d917cbe37f.
