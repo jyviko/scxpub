@@ -71,6 +71,7 @@ mod interference;
 mod intersect;
 mod join;
 mod join_slit;
+mod leaning_rims;
 mod lens_near_pole;
 mod lens_widths;
 mod like_features;
