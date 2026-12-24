@@ -490,6 +490,7 @@ mod sphere_pole_named;
 mod sphere_rim_beside_seam;
 mod sphere_rim_seam;
 mod spindle_round;
+mod spline_edge_speed;
 mod spline_groove_chamfer;
 mod spline_peak_prism;
 mod spline_prism_rim;
