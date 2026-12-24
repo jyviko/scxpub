@@ -155514,3 +155514,20 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+### `PF7804`: a plane section ending a hair from its widest point (pin #35118), as built
+
+- **The pin's PR needs no port.** Its cases (a unit ball's equator clipped at `2^-40` and `2^-50` from its far point) pass here
+  already: exact pairs by the closed form, nets by the traced rims. `scx-ssi/tests/plane_terminals.rs` keeps them, at r 1 and 100,
+  exact and nets, both orders, at the ball's seam and a quarter turn on.
+- **The same place refused in a Boolean.** A block whose top runs through the centre of a ball of 100 and whose side stops 1e-9 to
+  9e-6 short of the far point was `Defect(Seeds)` for common, join and cut. The cap the side cuts off is thinner than the resolution,
+  so the closed form reads that pair as a touch and gives no curve, while the top's circle ends at two crossings up to 0.08 apart.
+  The edge between them was left to the missing curve (PF2234), and the circle stayed open.
+- **Rule.** Before an edge's dip into a ball is left to another curve, the closed form of the edge's planes with the ball is asked at
+  the pair's own accuracy. Where it makes no curve, the edge itself bounds the ball. A touch point on an edge both faces already share
+  is no pinch either.
+- **Left.** The ball less the block in that band is refused `ThinnerThanResolution` in most cases: the edge lying on the ball reads as
+  one with a wall under it, and the guards have no bound for a straight edge on a ball. The pin builds nearly all of these.
+- sampled: none. retries: none. slow-downs: one closed form per plane of an edge that dips into a ball between two crossings, not
+  measured.

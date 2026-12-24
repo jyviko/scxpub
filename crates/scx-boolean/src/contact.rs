@@ -3509,7 +3509,14 @@ fn wider_than_resolution(ops: Operands<'_>, reach: f64) -> bool {
 /// meets the sphere at its crossings only (the pin: a block edge grazing a small sphere has
 /// no vertex where the sphere's seam passes over it). Near a crossing the point may be that
 /// crossing's, so it is kept.
-// perf: one closed-form root pair per sphere face of `ed`, only where a straight edge is near.
+///
+/// That holds where another curve closes the dip ([`crate::faceface::dip_closed`]). Where a face of `x`
+/// only touches the ball, `x` stands for that face's arc and does meet `ed` there (PF7804: a
+/// ball's seam crossed by a block's edge 1e-9 to 9e-6 inside it had no point on the edge, and the
+/// ball's loop ran over its own seam uncut).
+// perf: one closed-form root pair per sphere face of `ed`, only where a straight edge is near; one
+// closed form per face of that edge where it is inside.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn inside_own_ball(
     ops: Operands<'_>,
     side: Side,
@@ -3517,21 +3524,27 @@ fn inside_own_ball(
     x: EdgeId,
     t: f64,
     reach: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let Some(xe) = ops.of(side.other()).edge(x) else {
-        return false;
+        return Ok(false);
     };
     let EdgeShape::Curve { curve, .. } = xe.shape() else {
-        return false;
+        return Ok(false);
     };
     if !matches!(curve, Curve::Line(_)) {
-        return false;
+        return Ok(false);
     }
-    ed.fins().any(|fin| {
-        ops.of(side)
-            .face(fin.face)
-            .is_some_and(|w| crate::faceface::deep_between_crossings(curve, t, w.surface(), reach))
-    })
+    for fin in ed.fins() {
+        if let Some(w) = ops.of(side).face(fin.face)
+            && crate::faceface::deep_between_crossings(curve, t, w.surface(), reach)
+            && crate::faceface::dip_closed(ops, (side.other(), xe), w, budget, stop)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// PF3553: whether the other side's straight edge `x` at `t` stands inside the ball of a
@@ -4624,10 +4637,15 @@ fn on_face(
                     // before (12-10 (e)).
                     let tangent = contact == HitContact::Tangent;
                     let rim = list.len();
-                    list.retain(|x| {
-                        !inside_own_ball(ops, side, ed, x.0, x.1, reach)
+                    let mut kept = Vec::with_capacity(rim);
+                    for x in core::mem::take(list) {
+                        if !inside_own_ball(ops, side, ed, x.0, x.1, reach, budget, stop)?
                             || (tangent && shallow_in_own_ball(ops, side, ed, x.0, x.1))
-                    });
+                        {
+                            kept.push(x);
+                        }
+                    }
+                    *list = kept;
                     own_ball = rim > 0 && list.is_empty();
                 }
                 if own_ball {
