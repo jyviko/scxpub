@@ -33,9 +33,10 @@
 //! step over the moved face; past a boss's top it would be a pit. A move that leaves either is
 //! refused ([`MoveRefusal::PassesEnd`], row PF8465): the space made without the gap is the cure.
 //! So is one past the foot of a wall at the face's outer outline, a shelf or a notch in the part's
-//! side, whose foot would stand the same way. That takes a boss sunk into its plate too: its pocket
-//! would be right, but only a foot shown to run all round it in one plate would tell it from a shelf.
-//! Not so what stands on such a wall, its foot all round it a hole in the wall ([`stands_on`]): the wall
+//! side, whose foot would stand the same way. Not so a boss sunk into what it stands on, or on
+//! through it: where one face has the foot of all the walls as a hole in it ([`stands_in`]), the
+//! pocket the space cuts is the move.
+//! Nor what stands on such a wall, its foot all round it a hole in the wall ([`stands_on`]): the wall
 //! goes on past it, so the space ends there on the boss's own foot, which stays whole over the
 //! moved face. A bevel runs in under a post so (row PF8580). That holds only while the wall is as it
 //! was: where the space of another face moved with it comes to the wall, such a foot is refused too
@@ -100,7 +101,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::Convexity;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, Entity, EntityChanges, Face, FaceId, Origin, VertexId};
+use scx_brep::{Brep, EdgeId, Entity, EntityChanges, Face, FaceId, Loop, Origin, VertexId};
 use scx_make::Span;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
@@ -140,8 +141,8 @@ struct Space {
     /// between, its area at most, and its thickness at most (mm² and mm).
     web: Option<(Removal, f64, f64)>,
     /// Its sides on faces that run the way it goes: the walls of a hole in the face or of a boss on
-    /// it, and where it cuts those its outline ends on. Such a face is all the wall there is, so
-    /// nothing of these sides may stand in the result (module docs).
+    /// it, and where it cuts those its outline ends on, but for a boss's. Such a face is all the
+    /// wall there is, so nothing of these sides may stand in the result (module docs).
     gaps: BTreeSet<FaceId>,
     /// Where it adds, its other sides on walls that run the way it goes, those the moved face's
     /// outline ends on. One stands where the wall is open: over the mouth of a bore in it.
@@ -356,6 +357,7 @@ fn space(
     }
     let z = p.frame().z().as_vec();
     let add = (far > 0.0) == (out > 0.0);
+    let boss = !add && stands_in(body, face);
     let (mut gaps, mut fills) = (BTreeSet::new(), BTreeSet::new());
     let mut feet = BTreeMap::new();
     for (i, (lp, walls)) in face.loops().zip(&made.faces.walls).enumerate() {
@@ -374,12 +376,12 @@ fn space(
             }
             lies.insert(side, n);
             if runs_along(part, edge.id(), add) {
-                if i > 0 || !add {
+                if i > 0 || !(add || boss) {
                     gaps.insert(side);
                     if i == 0 {
                         feet.insert(side, inner_edges(part, n));
                     }
-                } else {
+                } else if add {
                     fills.insert(side);
                 }
             }
@@ -502,6 +504,32 @@ fn keeps_clear(body: &Brep, wall: FaceId, spaces: &[Space], own: usize) -> bool 
     })
 }
 
+/// Whether `end` is the end of a boss whose foot runs all round it in one face: a hole of that face
+/// is bounded by the walls at `end`'s outline, all of them and no other face.
+fn stands_in(body: &Brep, end: Face<'_>) -> bool {
+    let across = |l: Loop<'_>| -> BTreeSet<FaceId> {
+        let own = l.face().id();
+        l.uses()
+            .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>())
+            .filter(|&n| n != own)
+            .collect()
+    };
+    let Some(walls) = end.loops().next().map(across) else {
+        return false;
+    };
+    let Some(&wall) = walls.first() else {
+        return false;
+    };
+    beside(body, wall)
+        .into_iter()
+        .filter(|g| *g != end.id() && !walls.contains(g))
+        .filter_map(|g| body.face(g))
+        .any(|g| {
+            g.loops()
+                .any(|l| across(l) == walls && l.record().is_outer(g.surface()) == Some(false))
+        })
+}
+
 /// Whether the face across `edge` runs the way the moved face goes: into the material where the
 /// move cuts (`add` false), out of it where it adds. One that cannot be read counts as doing so.
 fn runs_along(body: &Brep, edge: EdgeId, add: bool) -> bool {
@@ -558,7 +586,7 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
 /// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it or the foot of a
-/// wall at its outline,
+/// wall at its outline that is no boss's,
 /// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where a space
 /// is made and its Boolean fails, and the defects of the body read.
 pub fn moved_through<K>(

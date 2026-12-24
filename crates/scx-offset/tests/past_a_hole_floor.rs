@@ -4,9 +4,9 @@
 //! The space the face sweeps has a gap where the hole is, and the material under the floor stayed
 //! in the gap as a step over the moved face: 13536.9006 mm3 for 13533.6796, the body clean. The
 //! move is refused by name, in Offset Face and in the plain move; short of the floor it builds.
-//! What stands on the face's outer loop, a shelf, an open notch or the plate under a boss, is another
-//! matter in Offset Face: the face cuts its own footprint and what it passes stays (ruling D129, row
-//! PF7643). The plain move refuses that too (row PF8482).
+//! What stands on the face's outer loop is another matter. A boss sunk into its plate cuts its own
+//! footprint in both. So does a face past a shelf or an open notch in Offset Face, and what it passes
+//! stays (ruling D129, row PF7643); the plain move refuses those (row PF8482).
 //! What stands wholly on the wall beside the face is no end of that wall and stays (row PF8580).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -471,8 +471,8 @@ fn a_knob_grown_onto_a_pad_in_the_same_move_is_refused() {
 }
 
 /// A boss sunk into its plate past a void. Of planes alone, Offset Face builds the pocket it leaves,
-/// whole or as a notch where the boss is flush with the plate's side, and so past a ball. The plain
-/// move refuses what it sweeps (row PF8482).
+/// whole or as a notch where the boss is flush with the plate's side. Past a ball, and from a round
+/// boss, both commands build the pocket: the foot runs all round the boss in the plate's top.
 #[test]
 fn a_boss_sunk_into_its_plate_past_a_void() {
     let plate = block([0.; 3], [40., 40., 20.]);
@@ -491,11 +491,11 @@ fn a_boss_sunk_into_its_plate_past_a_void() {
         }
     }
     let square = less(&boss(15.), &[ball([20., 20., 14.], 2.)]);
-    cuts_its_footprint(&square, &[level(&square, 30.)], -22., 30800.);
+    builds(&square, &[level(&square, 30.)], -22., 30800.);
     let round = joined(&plate, &rod([20., 20., 20.], 6., 20.), BooleanOp::Union);
     let round = less(&round, &[ball([20., 20., 30.], 3.)]);
     let pocket = PI * 36. * 5.;
-    cuts_its_footprint(&round, &[level(&round, 40.)], -25., 32000. - pocket);
+    builds(&round, &[level(&round, 40.)], -25., 32000. - pocket);
 }
 
 /// A step's lower face raised past the riser, a bar over the riser on the way: the step stands the
