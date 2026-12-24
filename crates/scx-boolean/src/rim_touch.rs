@@ -127,7 +127,7 @@ fn along(p: &Point, side: Side, e: Edge<'_>) -> Option<f64> {
 ///
 /// - another point `q` of `e`, a touch, is on the rim, no other point of `e` between them;
 /// - `e` lies all the way from `q` to `p` on the capped wall `w`, read by stage 2 within its reach;
-/// - `e` is in one wall `g` alone (its seam), and `w` and `g` are two rods side by side;
+/// - `e` is a seam of one wall `g`, used once each way, and `w` and `g` are two rods side by side;
 /// - `w` and `g` touch along a line that holds the whole piece, and cross nowhere, by the closed form;
 /// - no other point of `g` is inside the cap: the section leaves it over the rim at both ends.
 ///
@@ -183,12 +183,7 @@ fn stands_past_a_rim(
     let Some(ed) = own.edge(e) else {
         return Ok(false);
     };
-    // the seam of one whole wall
-    let mut walls_at = ed.fins().map(|fin| fin.face);
-    let Some(g) = (walls_at.next())
-        .filter(|&g| walls_at.all(|f| f == g))
-        .and_then(|g| own.face(g))
-    else {
+    let Some(g) = seam_of(ed).and_then(|g| own.face(g)) else {
         return Ok(false);
     };
     // the caps the crossing is on: a face, or those a rim bounds
@@ -260,6 +255,15 @@ fn stands_past_a_rim(
     Ok(false)
 }
 
+/// The face `ed` is a seam of: its two uses are that face's, one each way. An open wall's free edge has one use,
+/// and is where the wall ends.
+fn seam_of(ed: Edge<'_>) -> Option<FaceId> {
+    match ed.fins().collect::<Vec<_>>().as_slice() {
+        [x, y] if x.face == y.face && x.sense != y.sense => Some(x.face),
+        _ => None,
+    }
+}
+
 /// Whether the point `x` is on the face `g` of `side`, or its boundary, and inside the face `cap` of the other:
 /// not on the cap's own boundary.
 fn within(ops: Operands<'_>, x: &Point, side: Side, g: FaceId, cap: FaceId) -> bool {
@@ -275,8 +279,7 @@ fn within(ops: Operands<'_>, x: &Point, side: Side, g: FaceId, cap: FaceId) -> b
     of_g && (on(x, side.other()).iter()).any(|o| matches!(*o, On::Face { face, .. } if face == cap))
 }
 
-/// A cylinder's wall and a flat cap that ends it: the cap's one loop runs along edges it shares with that wall
-/// alone, so the cap is the whole of its plane inside the wall.
+/// A cylinder's wall and a flat cap that ends it: every edge of the cap's one loop has two uses, the cap's and that wall's, so the cap is the whole of its plane inside the wall.
 #[derive(Clone, Copy)]
 struct Rod<'a> {
     cap: Face<'a>,
@@ -289,20 +292,20 @@ impl<'a> Rod<'a> {
         if !matches!(cap.surface(), Surface::Plane(_)) || cap.loops().count() != 1 {
             return None;
         }
-        let mut walls: Vec<FaceId> = Vec::new();
+        // each edge has two uses, the cap's and the one wall's: a free edge has no wall across it, and the cap
+        // may go on past the wall there
+        let mut wall = None;
         for r in cap.uses().map(scx_brep::Use::edge) {
-            let across = r.fins().map(|fin| fin.face).filter(|&f| f != cap.id());
-            // an edge the cap has on both its sides is no rim
-            if r.fins().filter(|fin| fin.face == cap.id()).count() != 1 {
+            let across = match r.fins().collect::<Vec<_>>().as_slice() {
+                [x, y] if x.face == cap.id() && y.face != cap.id() => y.face,
+                [x, y] if y.face == cap.id() && x.face != cap.id() => x.face,
+                _ => return None,
+            };
+            if *wall.get_or_insert(across) != across {
                 return None;
             }
-            walls.extend(across);
         }
-        walls.sort_unstable();
-        walls.dedup();
-        let &[wall] = walls.as_slice() else {
-            return None;
-        };
+        let wall = wall?;
         let wall = ops.of(side).face(wall)?;
         matches!(wall.surface(), Surface::Cylinder(_)).then_some(Self { cap, wall })
     }

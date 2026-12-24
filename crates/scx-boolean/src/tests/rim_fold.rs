@@ -8,6 +8,7 @@ use core::f64::consts::PI;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -25,7 +26,7 @@ const R: f64 = 5.0;
 const LEVEL: f64 = 20.0;
 
 fn rod(x: f64, foot: f64, tall: f64, turn: f64) -> Brep {
-    let seam = Vec3::new(turn.cos(), turn.sin(), 0.0);
+    let seam = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
     let frame = Frame::new(pt([x, 0.0, foot]), Vec3::Z, seam).unwrap();
     let [r, h] = [R, tall].map(Length::from_mm);
     cylinder(&frame, r, h, &Document::default()).unwrap().body
@@ -47,8 +48,8 @@ fn upright(corner: [f64; 3], size: [f64; 3]) -> Brep {
 
 /// All above the plane through `(R, 0, LEVEL)` that falls away from the axis at 73 degrees.
 fn above() -> Brep {
-    let slope = 73.0_f64.to_radians().tan();
-    let l = slope.hypot(1.0);
+    let slope = fmath::tan(73.0_f64.to_radians());
+    let l = fmath::hypot(slope, 1.0);
     let up = Vec3::new(slope / l, 0.0, 1.0 / l);
     let along = Vec3::new(1.0 / l, 0.0, -slope / l);
     let half = 400.0;
@@ -67,7 +68,7 @@ fn above() -> Brep {
 fn sheet(b: &Brep, keep: impl Fn(&Surface) -> bool) -> Brep {
     let gone: Vec<FaceId> = (b.faces())
         .filter(|f| !keep(f.surface()))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     b.without_faces(&gone, &Document::default()).unwrap()
 }
