@@ -1139,6 +1139,34 @@ fn analytic(
             .copied()
             .filter(|g| moves == Moves::Offset || !asked.contains_key(g))
             .collect();
+        // Rounds meeting in balls run on as one chain round every edge at the corner. Only
+        // those on a moved face come off, with the balls they end on: a rim's rounds, not the
+        // upright ones below the balls, which run on to the moved top (row `PF7800`).
+        let (members, left) = if moves == Moves::Offset
+            && chain.kinds().iter().any(|k| matches!(k, RoundKind::Sphere))
+        {
+            let beside = |g: FaceId, ruled: bool, of: &dyn Fn(&FaceId) -> bool| {
+                body.face(g).is_some_and(|h| {
+                    h.uses()
+                        .filter(|u| !ruled || rules(h.surface(), u.edge().shape()))
+                        .any(|u| u.edge().fins().any(|n| n.face != g && of(&n.face)))
+                })
+            };
+            let ball = |g: &FaceId| {
+                body.face(*g)
+                    .is_some_and(|h| matches!(h.surface(), Surface::Sphere(_)))
+            };
+            let on: BTreeSet<FaceId> = members
+                .iter()
+                .copied()
+                .filter(|g| !ball(g) && (*g == f || beside(*g, true, &|n| asked.contains_key(n))))
+                .collect();
+            members.into_iter().partition(|g| {
+                on.contains(g) || (ball(g) && beside(*g, false, &|n| on.contains(n)))
+            })
+        } else {
+            (members, Vec::new())
+        };
         let alone = members == [f];
         // A chain asked whole (a shell's rounds beside the face that stays) is offset round by
         // round, each as itself or dropped, as the pin's extended offset offsets every asked
@@ -1210,7 +1238,7 @@ fn analytic(
             if needs_common && common.is_empty() {
                 return Err(unsupported(f, BlendWhy::Chain));
             }
-            ends.retain(|n| !sides.contains(n) && !members.contains(n));
+            ends.retain(|n| !sides.contains(n) && !members.contains(n) && !left.contains(n));
             let cut = |n: &FaceId| {
                 body.face(*n).is_some_and(|g| {
                     g.uses().any(|u| {

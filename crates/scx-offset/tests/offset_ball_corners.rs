@@ -59,3 +59,27 @@ fn a_rim_with_ball_corners_follows_the_moved_top() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A wall of the same block moved: its two upright rounds, its rim round and the two balls between
+/// them go with it. The body grows by the wall's outline, two of its corners rounded, times the
+/// move.
+#[test]
+fn a_wall_between_ball_corners_moves_with_its_rounds() {
+    let b = rounded(12.0);
+    let outline = 44.0 * 40.0 - (2.0 - PI / 2.0) * 144.0;
+    let mut wrong = Vec::new();
+    for by in [6.0, -5.0] {
+        let want = vol(&b) + by * outline;
+        match offset_at(&b, &[([42.0, 22.0, 14.0], by)]) {
+            Err(e) => wrong.push(format!("by {by}: {e:?}")),
+            Ok(made) => {
+                let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+                let clean = report.is_clean() && report.class == Class::Solid;
+                if !clean || rel(vol(&made), want) > 1e-9 || counts(&made) != counts(&b) {
+                    wrong.push(format!("by {by}: {} for {want}, {report:?}", vol(&made)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
