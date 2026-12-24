@@ -1925,7 +1925,7 @@ pub(crate) fn runs_on(body: &Brep, x: EdgeId, y: EdgeId, v: VertexId) -> bool {
 
 /// [`own_seam`] where the seam is an edge of the end: a ball's at its pole is not ([`crate::ball_seam`]).
 fn side_seam(body: &Brep, face: FaceId, v: VertexId) -> Option<scx_brep::Edge<'_>> {
-    own_seam(body, face, v).filter(|x| crate::ball_seam::no_edge(body, v, x.id()).is_none())
+    own_seam(body, face, v).filter(|x| crate::ball_seam::at_pole(body, v, x.id()).is_none())
 }
 
 /// The edge at `v` whose two fins are both on `face`: the face's own seam ending there.

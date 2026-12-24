@@ -1,11 +1,17 @@
 // Written for solidcorex. Apache-2.0.
-//! A ball's own seam at a corner on the ball's pole is no edge of it (rows `PF7447`, `PF7490`).
+//! Where a ball's own seam at a corner is no edge of it (rows `PF7447`, `PF7490`).
 //!
 //! The seam of a ball's face runs from the face's boundary to a pole, with the face on both its
-//! sides. A round's rail crosses it as it crosses any edge, and it is left where it is. At a corner
-//! that is itself on a pole every meridian ends, so the seam has no direction of its own to be
-//! crossed in: the same corner has it along one of its edges, or between two, or out over the ball,
-//! as the chart was laid. That is read from the body before anything is drawn.
+//! sides. A round's rail crosses it as it crosses any edge, and it is left where it is, but in two
+//! places, both read from the body before anything is drawn:
+//!
+//! - **The corner is itself on a pole** ([`at_pole`]). Every meridian ends there, so the seam has no
+//!   direction of its own to be crossed in: the same corner has it along one of its edges, or
+//!   between two, or out over the ball, as the chart was laid.
+//! - **The pole it runs to is inside the band** a round takes off the ball, at a vertex where the
+//!   ball's boundary runs on smoothly ([`in_band`]). The rail passes beyond the pole and never
+//!   meets the seam. A closed edge's vertex has the same rule ([`crate::short_seam`], the pin's
+//!   `seams_short_of_rails`).
 //!
 //! There the corner reads its edges without the seam ([`parted`]). The blend is built so, and the
 //! seam is laid again on the ball's own line at its longitude, from the pole to where it first
@@ -24,6 +30,8 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_surface::Surface;
 
+use crate::plan::Reach;
+
 /// A ball's own seam that ends at a corner, and what it is laid again from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BallSeam {
@@ -40,7 +48,7 @@ pub(crate) struct BallSeam {
 
 /// `seam`, an edge at the corner `v` on a ball's pole, as the ball's own seam from there to the
 /// other pole; `None` where it is not one.
-pub(crate) fn no_edge(body: &Brep, v: VertexId, seam: EdgeId) -> Option<BallSeam> {
+pub(crate) fn at_pole(body: &Brep, v: VertexId, seam: EdgeId) -> Option<BallSeam> {
     own(body, v, seam).filter(|s| s.here.is_some())
 }
 
@@ -100,20 +108,113 @@ fn own(body: &Brep, v: VertexId, seam: EdgeId) -> Option<BallSeam> {
     })
 }
 
+/// Whether the pole `s` runs to from `v` lies inside the band a round of `reach` takes off
+/// the ball, the ball's boundary running on smoothly through `v`.
+///
+/// The edges of the ball's face at `v` are then two, one the other's tangent. The band beside one
+/// is where the round's ball, touching the ball's face, reaches past the face across that edge
+/// ([`crate::short_seam::ball_off`], the closed edge's rule: a plane or a cylinder, in closed form);
+/// it is asked at the pole, strictly between the planes square to the edge at its ends. The rail,
+/// where that ball just touches, then passes beyond the pole. The ball has to reach on both sides
+/// of the ball's face, so whichever way the edge bends, and by more than the zone: at the band's
+/// rim, and against any other surface, the seam stays an edge.
+fn in_band(body: &Brep, v: VertexId, s: &BallSeam, reach: Reach) -> bool {
+    // no ball, no band known: a chamfer's, a net's section
+    let (Some(at), Some(size)) = (body.vertex(v), reach.ball()) else {
+        return false;
+    };
+    let beside: Vec<_> = at
+        .edges()
+        .filter(|e| e.id() != s.seam && !matches!(e.shape(), EdgeShape::Collapsed))
+        .filter(|e| e.fins().any(|f| f.face == s.face))
+        .collect();
+    let [a, b] = beside[..] else {
+        return false;
+    };
+    if !crate::plan::continues_at(body, a.id(), b.id(), v) {
+        return false;
+    }
+    let (Some(ball), Some(pole)) = (
+        body.face(s.face).and_then(|f| match f.surface() {
+            Surface::Sphere(ball) => Some(ball),
+            _ => None,
+        }),
+        body.vertex(s.pole).map(scx_brep::Vertex::point),
+    ) else {
+        return false;
+    };
+    let Some(out) = (pole - ball.frame().origin()).normalized() else {
+        return false;
+    };
+    // the pole between the edge's ends, each seen along the edge from it
+    let beside = |e: &scx_brep::Edge<'_>| {
+        [e.start(), e.end()].into_iter().all(|w| {
+            crate::runout::leaving(body, e.id(), w.id())
+                .is_some_and(|d| (pole - w.point()).dot(d) > 0.0)
+        })
+    };
+    let zone = body.resolution().zone().mm();
+    let reaches = |g: &Surface| {
+        [*out, -*out].into_iter().all(|m| {
+            crate::short_seam::ball_off(g, pole, m, size, zone).is_some_and(|d| d < size - zone)
+        })
+    };
+    [a, b].iter().any(|e| {
+        beside(e)
+            && e.fins()
+                .filter(|f| f.face != s.face)
+                .any(|f| body.face(f.face).is_some_and(|g| reaches(g.surface())))
+    })
+}
+
+/// `seam` at `v` as a ball's own seam that is no edge there for a round of `reach` (module
+/// docs).
+pub(crate) fn no_edge(body: &Brep, v: VertexId, seam: EdgeId, reach: Reach) -> Option<BallSeam> {
+    own(body, v, seam).filter(|s| s.here.is_some() || in_band(body, v, s, reach))
+}
+
 /// The corner `v`'s `others`, its edges besides the asked ones, parted into those that are and
-/// the balls' own seams among them that are not ([`no_edge`]).
+/// the balls' own seams among them that are not, for a round of `reach` ([`no_edge`]).
 pub(crate) fn parted(
     body: &Brep,
     v: VertexId,
     others: Vec<EdgeId>,
+    reach: Reach,
 ) -> (Vec<EdgeId>, Vec<BallSeam>) {
     let mut seams = Vec::new();
     let mut rest = Vec::with_capacity(others.len());
     for x in others {
-        match no_edge(body, v, x) {
+        match no_edge(body, v, x, reach) {
             Some(s) => seams.push(s),
             None => rest.push(x),
         }
     }
     (rest, seams)
+}
+
+/// The edges that are one with `edge` but for the balls' own seams that end between them, `edge`
+/// among them, in no order: at each vertex between two, nothing else ends.
+pub(crate) fn run(body: &Brep, edge: EdgeId, reach: Reach) -> Vec<EdgeId> {
+    let mut run = vec![edge];
+    let mut i = 0;
+    while let Some(&x) = run.get(i) {
+        i += 1;
+        for v in body.edge(x).map_or_default(|e| e.ends().to_vec()) {
+            let Some(at_v) = body.vertex(v) else {
+                continue;
+            };
+            let others = at_v
+                .edges()
+                .filter(|e| e.id() != x && !matches!(e.shape(), EdgeShape::Collapsed))
+                .map(scx_brep::Edge::id)
+                .collect();
+            let (rest, seams) = parted(body, v, others, reach);
+            if let ([next], false) = (&rest[..], seams.is_empty())
+                && !run.contains(next)
+            {
+                run.push(*next);
+            }
+        }
+    }
+    run
 }

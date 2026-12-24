@@ -13701,7 +13701,7 @@ fn mixed_passes(
         )
         .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
-        let found = wraps(body, &p, &part);
+        let found = wraps(body, &at, &p, &part);
         if !found.is_empty() {
             // an arc whose faces are not told apart: neither its wrap nor `off_round` could be read
             if let Some(vertex) = (found.iter())
@@ -13928,6 +13928,9 @@ struct Wrap {
     /// The ask the arc joins: that of the first of `asked`.
     ask: usize,
     arc: EdgeId,
+    /// The edges that are that one arc, `arc` among them: more than one where a ball's own seam
+    /// ends on it (row `PF7490`).
+    pieces: Vec<EdgeId>,
     /// The asked edge that runs on into the arc at each of its ends.
     asked: [EdgeId; 2],
 }
@@ -13943,6 +13946,9 @@ struct Wrap {
 /// leave the arc sharp between them, a corner the asked sequence does not make. An arc
 /// with one end on an asked round keeps the cap (row `BL11`).
 ///
+/// A ball's own seam that ends on the arc, on the body `at` of that pass, parts it in edges that
+/// are one arc: each is given (row `PF7490`).
+///
 /// Every such arc is wrapped, whatever its shared face is and wherever its seams lie. The arc is
 /// the concave round's smooth section between the two walls it is tangent to, so the ball rolls
 /// on from wall to round to wall in contact with the shared face all along; where it passes from
@@ -13950,7 +13956,7 @@ struct Wrap {
 /// ([`crate::leave`], row `PF6367`), above or below the link vertex. A shared face that turns
 /// under the ball changes nothing of that (row `PF7721`): a half pipe in a cylinder of radius 20
 /// was filled 0.050 mm3 off the ball's before, and in one of radius 60 with patches that fold.
-fn wraps(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<Wrap> {
+fn wraps(body: &Brep, at: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<Wrap> {
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
     let mut ends: Vec<(EdgeId, usize, EdgeId)> = Vec::new();
     for c in plan.corners() {
@@ -13968,18 +13974,23 @@ fn wraps(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<Wrap> {
     };
     let mut out: Vec<Wrap> = Vec::new();
     for (i, &(arc, ask, asked)) in ends.iter().enumerate() {
+        let pieces = asks.get(ask).map_or_else(
+            || vec![arc],
+            |a| crate::ball_seam::run(at, arc, crate::plan::Reach::of_ask(a)),
+        );
         let other = ends
             .iter()
             .skip(i + 1)
-            .find(|&&(a, k, _)| a == arc && alike(k, ask));
+            .find(|&&(a, k, _)| pieces.contains(&a) && alike(k, ask));
         if let Some(&(_, _, other)) = other
             && !out.iter().any(|w| w.arc == arc)
         {
-            out.push(Wrap {
+            out.extend(pieces.iter().map(|&arc| Wrap {
                 ask,
                 arc,
+                pieces: pieces.clone(),
                 asked: [asked, other],
-            });
+            }));
         }
     }
     out
@@ -14018,13 +14029,14 @@ fn arc_faces(at: &Brep, w: &Wrap) -> Option<[FaceId; 2]> {
 fn off_round(at: &Brep, plan: &Plan, w: &Wrap) -> Option<InsertError> {
     let arc = w.arc;
     let [shared, round] = arc_faces(at, w)?;
-    let seams: Vec<EdgeId> = at
-        .edge(arc)?
-        .ends()
-        .into_iter()
+    let seams: Vec<EdgeId> = w
+        .pieces
+        .iter()
+        .filter_map(|&x| at.edge(x))
+        .flat_map(scx_brep::Edge::ends)
         .filter_map(|v| at.vertex(v))
         .flat_map(|v| v.edges().collect::<Vec<_>>())
-        .filter(|e| e.id() != arc && e.fins().any(|f| f.face == round))
+        .filter(|e| !w.pieces.contains(&e.id()) && e.fins().any(|f| f.face == round))
         .map(scx_brep::Edge::id)
         .collect();
     // off the round at the arc's middle already, where its trace would have begun

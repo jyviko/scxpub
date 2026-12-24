@@ -2,7 +2,7 @@
 //! A blend whose asked edge ends on a ball's pole (PF7287): what builds there, and the name and
 //! witness of what does not.
 
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_blend::{BlendAsk, BlendOptions, InsertError, PoleLink, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -12,6 +12,7 @@ use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{cut, edge_at, frame, mm, round, sound, union, vertex_at, vol, with_cx};
@@ -170,7 +171,7 @@ fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
             ],
         ),
     ];
-    for (joined, r, [_, arcs, arc, upright]) in volumes {
+    for (joined, r, [all, arcs, arc, upright]) in volumes {
         let up = [0.0, 0.0, if joined { 60.0 } else { 25.0 }];
         for seam in [0.0, 30.0, 90.0, 200.0] {
             let body = on_pole(joined, seam);
@@ -181,9 +182,10 @@ fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
                     (
                         &[ARC_X, ARC_Y, up][..],
                         match (joined, seam) {
-                            (true, 200.0) => Open,
-                            (false, 200.0) => Corner,
-                            _ => Later,
+                            (_, 0.0 | 90.0) => Later,
+                            (true, 30.0) => Built(all),
+                            (true, _) => Open,
+                            (false, _) => Corner,
                         },
                     ),
                     (
@@ -360,6 +362,163 @@ fn two_uprights_on_a_balls_seam_keep_it_to_both_poles() {
                 }
             }
             assert!(faces.iter().all(|&n| n == 8), "{faces:?}");
+        }
+    }
+}
+
+/// The ball of radius 50 with the 20 x 20 post out of it at `place` (its corner's edge along the
+/// place's `z`), joined or cut; the ball's axis along `axis`, its seam towards `to`.
+fn placed(place: &Place, joined: bool, axis: [f64; 3], to: [f64; 3]) -> Brep {
+    let (o, up, x) = (
+        place.at([0.0; 3]),
+        place.along([0.0, 0.0, 1.0]),
+        place.along([1.0, 0.0, 0.0]),
+    );
+    let on = frame(o, place.along(axis), place.along(to));
+    with_cx(|cx| {
+        let ball = scx_make::sphere(&on, mm(50.0), cx).expect("a ball").body;
+        let size = [mm(20.0), mm(20.0), mm(75.0)];
+        let post = scx_make::block(&frame(o, up, x), size, cx)
+            .expect("a post")
+            .body;
+        if joined {
+            union(&ball, &post)
+        } else {
+            cut(&ball, &post)
+        }
+    })
+}
+
+/// A place in space: an origin and its `x` and `z`.
+struct Place([f64; 3], [f64; 3], [f64; 3]);
+
+/// At home; moved; moved and turned (the frame of sevenths).
+const PLACES: [Place; 3] = [
+    Place([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+    Place([13.7, -8.3, 21.9], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+    Place(
+        [13.7, -8.3, 21.9],
+        [6.0 / 7.0, 2.0 / 7.0, -3.0 / 7.0],
+        [2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0],
+    ),
+];
+
+impl Place {
+    fn along(&self, p: [f64; 3]) -> [f64; 3] {
+        let Self(_, x, z) = self;
+        let y = [
+            z[1] * x[2] - z[2] * x[1],
+            z[2] * x[0] - z[0] * x[2],
+            z[0] * x[1] - z[1] * x[0],
+        ];
+        [0, 1, 2].map(|i| p[0] * x[i] + p[1] * y[i] + p[2] * z[i])
+    }
+
+    fn at(&self, p: [f64; 3]) -> [f64; 3] {
+        let d = self.along(p);
+        [0, 1, 2].map(|i| self.0[i] + d[i])
+    }
+}
+
+/// `body` with the ball's face as a net, promotion to be left off.
+fn net_of(body: &Brep) -> Brep {
+    let balls: Vec<_> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    scx_bodyq::nurbs_twin_of(body, &balls).expect("a twin").body
+}
+
+/// The edges at `picks` rounded with `r`; `net` leaves promotion off.
+fn rounded(
+    b: &Brep,
+    picks: &[[f64; 3]],
+    r: f64,
+    proofs: Proofs,
+    net: bool,
+) -> Result<Brep, InsertError> {
+    let mut edges: Vec<_> = picks.iter().map(|&p| edge_at(b, p)).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(net);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &asks, &BlendOptions::default(), &mut cx).map(|b| b.done.body)
+}
+
+/// The upright rounded first with 4, which leaves the ball's pole inside its face, `4 (sqrt 2 - 1)`
+/// off the upright's round, with its seam from there to the post's foot; then the foot's three arcs
+/// as one chain. A ball that wide or less leaves the pole outside its band, and the seam is an edge
+/// its rail crosses; a wider one takes the pole, and the seam with it. Either side of that, at home,
+/// moved and turned, the volume is the integral written without the kernel, and so it is with the
+/// ball given as a net. Just beside the limit the volumes are those of the ball with its axis
+/// elsewhere, its seam off the foot.
+#[test]
+fn a_seam_goes_with_the_band_that_takes_its_pole_and_is_crossed_by_one_that_does_not() {
+    let limit = 4.0 * (2f64.sqrt() - 1.0);
+    // on the foot's arcs: the post's two sides, and the round between them by its angle
+    let on = |x: f64, y: f64| [x, y, (2500.0 - x * x - y * y).sqrt()];
+    let foot = |deg: f64| {
+        let (s, c) = fmath::sin_cos(deg.to_radians());
+        on(4.0 - 4.0 * c, 4.0 - 4.0 * s)
+    };
+    let chain = [
+        on(12.0, 0.0),
+        foot(5.0),
+        foot(45.0),
+        foot(85.0),
+        on(0.0, 12.0),
+    ];
+    for (joined, up, wants) in [
+        (true, 60.0, [(1.0, 534_631.700_271), (2.0, 534_656.043_472)]),
+        (
+            false,
+            25.0,
+            [(1.0, 504_872.133_595), (2.0, 504_844.438_246)],
+        ),
+    ] {
+        for (i, place) in PLACES.iter().enumerate() {
+            let picks = chain.map(|p| place.at(p));
+            let start = |axis, to| {
+                let b = placed(place, joined, axis, to);
+                let edge = edge_at(&b, place.at([0.0, 0.0, up]));
+                round(&b, &[edge], 4.0).expect("the upright")
+            };
+            let b = start([0.0, 0.0, 1.0], [0.75f64.sqrt(), 0.5, 0.0]);
+            let net = net_of(&b);
+            for (r, want) in wants {
+                for (body, net) in [(&b, false), (&net, true)] {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let case =
+                            format!("joined {joined}, place {i}, r {r}, net {net}, {proofs:?}");
+                        let got = rounded(body, &picks, r, proofs, net)
+                            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                        let v = checked(&got, proofs, &case);
+                        assert!((v - want).abs() < 2e-6, "{case}: {v}");
+                    }
+                }
+            }
+            if i == 0 {
+                let off = start([1.0, 0.0, 0.0], [0.0, 0.6, -0.8]);
+                for r in [limit - 1e-3, limit + 1e-3] {
+                    let case = format!("joined {joined}, r {r}");
+                    let [got, want] = [&b, &off].map(|b| {
+                        let made = rounded(b, &picks, r, Proofs::Prove, false)
+                            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                        checked(&made, Proofs::Prove, &case)
+                    });
+                    assert!((got - want).abs() < 2e-6, "{case}: {got}, {want}");
+                }
+            }
         }
     }
 }
