@@ -158480,3 +158480,14 @@ keeps its older route.
 sampled: none. retries: none. slow-downs: a body with a net near the end is read again as its analytic faces, whole (`// perf:` in `pull.rs`); another lump near the prism costs one more Boolean (`// perf:` in `shoulder.rs`). Instructions for one call, optimised build with
 debug assertions, main then this branch: side post at 13, direct move 68.9M, 24.8M; face offset 7.5M, 24.8M; boss at 13, 44.9M, 20.5M and 5.4M, 20.6M. Short of flush and on a plain box
 both are within 3% of main. So a face offset past flush costs three to four times main's; solidcore refuses it.
+
+## PF7808 display strip as built (12-24): a spline wall swept along a line is its two rims joined
+
+- Case: a block 8 x 4 x 10 whose spline side (degree 3, 201 control points) has a bump 0.2 high and 0.16 wide (the pin's #36536, #36796, #37355). `display_mesh` at a chord of 0.0027 gave 22,074 triangles, the farthest facet side 0.00298 off, over the test's limit of 1.1 chords. The pin (`plan`) gives 172, 0.00238 off.
+- Now `face::grid_face` lays no lattice in a face that `curved::is_strip` passes: a NURBS face of one ring, swept along a line to within the chord, whose rims joined by `curved::ruled_strip` (the join a cylinder's wall already takes) hold the face's bound, every triangle. Any other face is meshed as before. 116 triangles, 0.00168 off.
+- `ruled_strip` also takes an end of several segments on one line (`curved::end_run`): the wall's straight edges may be divided. Their points are fanned to the first corner past the end. A cylinder's wall with such an end is joined so too, where it went to the Delaunay triangulation.
+- Counts, before to after (201 points, bump at 90): proved 3,428 to 1,980 at 0.0027, 1,468 to 1,050 at 0.01; drawn 22,074 to 116, 6,358 to 76.
+- pin-shape: the pin splits such a wall by `mesher::grid::strip` where both ends are single segments, else lays inner lines and zips them to the sides; here the ends are fanned and no inner line is laid.
+- Shaping (a smallest angle) of this wall is still slow at 201 points: PF8085.
+- sampled: none added (`display_mesh` reads the sag at samples, as before). retries: none. slow-downs: one reading of the net and of the rims' triangles for a face swept along a line that is then latticed.
+- Tests: scx-make `tests/spline_bump.rs`, scx-tess `tests/poles.rs` (#36192, passes unchanged), `curved::tests::cylinder_strip_needs_two_runs_and_distinct_mesh_points` (an end with points on it was refused, now fanned).

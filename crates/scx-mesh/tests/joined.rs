@@ -8,7 +8,7 @@
 use core::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Outcome, PlainCx, Removal, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
@@ -95,6 +95,16 @@ fn volume_of(body: &Brep) -> f64 {
     )
     .unwrap()
     .value
+}
+
+/// How many faces `body` has, and shells round its material (each is counted once more round the
+/// void on its other side, which is left out).
+fn counts(body: &Brep) -> [usize; 2] {
+    let solid = body.regions().filter(|r| r.is_solid());
+    [
+        body.faces().count(),
+        solid.map(|r| r.shells().count()).sum(),
+    ]
 }
 
 /// Every order of `n` things.
@@ -381,6 +391,7 @@ fn solids_clear_of_each_other_are_not_joined() {
             "apart",
             vec![block(), cuboid([25.0; 3], [30.0; 3], true)],
             8125.0,
+            2,
         ),
         (
             "past the resolution",
@@ -389,17 +400,19 @@ fn solids_clear_of_each_other_are_not_joined() {
                 cuboid([20.00002, 5.0, 5.0], [30.00002, 15.0, 15.0], true),
             ],
             9000.0,
+            2,
         ),
         (
             "in the cavity",
             vec![block(), hollow(), cuboid([7.0; 3], [12.0; 3], true)],
             7125.0,
+            3,
         ),
     ];
     let doc = Document::default();
     let deviation = Length::from_mm(1e-3);
     let mut wrong = Vec::new();
-    for (name, shells, want) in &cases {
+    for (name, shells, want, apart) in &cases {
         for (i, m) in meshes(shells).iter().enumerate() {
             let made = run(m, 0.05).map(|r| (matches!(r.form, Form::Joined { .. }), r.body));
             let facets = faceted(m, Fit { deviation }, &mut PlainCx::new().cx(&doc));
@@ -413,9 +426,15 @@ fn solids_clear_of_each_other_are_not_joined() {
                 };
                 let v = volume_of(&body);
                 let full = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full);
-                let list = full.unwrap().list;
-                if joined || (v - want).abs() > 1e-6 || !list.is_empty() {
-                    wrong.push((name, i, format!("joined {joined}, {v}, {list:?}")));
+                let full = full.unwrap();
+                let [_, shells] = counts(&body);
+                let good = !joined && (v - want).abs() <= 1e-6 && shells == *apart;
+                if !(good && full.is_clean()) {
+                    wrong.push((
+                        name,
+                        i,
+                        format!("joined {joined}, {v}, {shells} shells, {:?}", full.list),
+                    ));
                 }
             }
         }
@@ -443,13 +462,13 @@ fn solids_that_touch_are_one_sound_body() {
             "an island on a face",
             vec![block(), b([20.0, 5.0, 5.0], [30.0, 15.0, 15.0])],
             9000.0,
-            11,
+            [11, 1],
         ),
         (
             "part of a face",
             vec![ten(), b([10.0, 5.0, 5.0], [20.0, 15.0, 15.0])],
             2000.0,
-            12,
+            [12, 1],
         ),
         (
             "three in a row",
@@ -459,13 +478,13 @@ fn solids_that_touch_are_one_sound_body() {
                 b([20.0, 0.0, 0.0], [30.0, 10.0, 10.0]),
             ],
             2360.0,
-            16,
+            [16, 1],
         ),
         (
             "within the resolution",
             vec![ten(), b([10.0 + 5e-6, 2.0, 2.0], [20.0, 8.0, 8.0])],
             1360.0,
-            11,
+            [11, 1],
         ),
         (
             "on the wall of a cavity",
@@ -475,19 +494,19 @@ fn solids_that_touch_are_one_sound_body() {
                 b([5.0, 7.0, 7.0], [10.0, 12.0, 12.0]),
             ],
             7125.0,
-            17,
+            [17, 2],
         ),
         (
             "part of an edge",
             vec![ten(), b([10.0, 10.0, 3.0], [20.0, 20.0, 7.0])],
             1400.0,
-            12,
+            [12, 2],
         ),
         (
             "an edge on a face",
             vec![block(), round(4, 4.0, 0.0, [24.0, 10.0], [5.0, 15.0])],
             8320.0,
-            12,
+            [12, 2],
         ),
     ];
     let room = weld(
@@ -497,14 +516,14 @@ fn solids_that_touch_are_one_sound_body() {
     );
     let room = run(&room.unwrap(), 0.05).unwrap().body;
     let mut wrong = Vec::new();
-    for (name, shells, want, faces) in &cases {
+    for (name, shells, want, parts) in &cases {
         for (i, m) in meshes(shells).iter().enumerate() {
             let why = [0.05, 0.002]
                 .into_iter()
                 .find_map(|fit| fault(m, fit, *want, 1e-3))
                 .or_else(|| facet_fault(m, &room, *want));
-            let count = run(m, 0.05).map(|r| r.body.faces().count());
-            if why.is_some() || count.as_ref().ok() != Some(faces) {
+            let count = run(m, 0.05).map(|r| counts(&r.body));
+            if why.is_some() || count.as_ref().ok() != Some(parts) {
                 wrong.push((name, i, why, count));
             }
         }
@@ -515,6 +534,48 @@ fn solids_that_touch_are_one_sound_body() {
         wrong.len(),
         wrong.first()
     );
+}
+
+/// A gap of half the resolution between two solids of a mesh, closed, is said by every read: the
+/// body of `reconstruct` and of `faceted` keeps the removal's record, whose bounds hold the 36 mm2
+/// of the small one's face and the gap over it and are at most both faces', and they and the mesh as a tool warn of it.
+#[test]
+fn a_gap_closed_between_two_solids_is_said() {
+    let gap = [
+        cuboid([0.0; 3], [10.0; 3], true),
+        cuboid([10.0 + 5e-6, 2.0, 2.0], [20.0, 8.0, 8.0], true),
+    ];
+    let doc = Document::default();
+    let fit = Fit {
+        deviation: Length::from_mm(1e-3),
+    };
+    let room = weld(&cuboid([-20.0; 3], [40.0; 3], true), Weld::Exact, &doc);
+    let room = run(&room.unwrap(), 0.05).unwrap().body;
+    let kept = |b: &Brep| {
+        matches!(b.removed(), [r] if r.how == Removal::Closed
+            && (36.0 - 1e-6..=136.0).contains(&r.area)
+            && (36.0 * 5e-6 * (1.0 - 1e-6)..=136.0 * 1.001e-5).contains(&r.bound))
+    };
+    let closed = WarningKind::FeatureRemoved {
+        how: Removal::Closed,
+    };
+    let warned = |all: &[Warning]| all.iter().any(|w| w.kind == closed);
+    for (i, m) in meshes(&gap).iter().enumerate() {
+        let r = run(m, 0.05).unwrap();
+        assert!(kept(&r.body), "{i}: {:?}", r.body.removed());
+        assert!(warned(&r.warnings()), "{i}: {:?}", r.warnings());
+        let f = faceted(m, fit, &mut PlainCx::new().cx(&doc)).unwrap().made;
+        assert!(kept(&f.body), "{i}: {:?}", f.body.removed());
+        assert!(warned(&f.warnings()), "{i}: {:?}", f.warnings());
+        let mut plain = PlainCx::new();
+        let cut = mesh_boolean(&room, m, BooleanOp::Subtract, fit, &mut plain.cx(&doc));
+        let cut = cut.unwrap().done;
+        assert!(
+            warned(&cut.report.warnings),
+            "{i}: {:?}",
+            cut.report.warnings
+        );
+    }
 }
 
 /// Round bars of radius 3 (64 sides), each made a cylinder, that touch: standing on a block, lying
@@ -534,13 +595,13 @@ fn a_round_bar_that_touches_is_joined() {
             "standing",
             vec![block(), round(64, 3.0, 0.0, [10.0, 10.0], [20.0, 30.0])],
             8000.0 + 10.0 * nine_pi,
-            8,
+            [8, 1],
         ),
         (
             "lying",
             vec![block(), round(64, 3.0, 0.0, [23.0, 10.0], [5.0, 15.0])],
             8000.0 + 10.0 * nine_pi,
-            9,
+            [9, 2],
         ),
         (
             "side by side",
@@ -549,7 +610,7 @@ fn a_round_bar_that_touches_is_joined() {
                 round(64, 3.0, TAU / 2.0, [6.0, 0.0], [2.0, 8.0]),
             ],
             16.0 * nine_pi,
-            6,
+            [6, 2],
         ),
         (
             "in its hole",
@@ -559,15 +620,15 @@ fn a_round_bar_that_touches_is_joined() {
                 round(64, 3.0, 0.0, [10.0, 10.0], [5.0 + 1e-7, 12.0]),
             ],
             8000.0 - 3.0 * nine_pi,
-            9,
+            [9, 2],
         ),
     ];
     let mut wrong = Vec::new();
-    for (name, shells, want, faces) in &cases {
+    for (name, shells, want, parts) in &cases {
         for (i, m) in meshes(shells).iter().enumerate() {
             let why = fault(m, 0.05, *want, 1e-3);
-            let count = run(m, 0.05).map(|r| r.body.faces().count());
-            if why.is_some() || count.as_ref().ok() != Some(faces) {
+            let count = run(m, 0.05).map(|r| counts(&r.body));
+            if why.is_some() || count.as_ref().ok() != Some(parts) {
                 wrong.push((name, i, why, count));
             }
         }
