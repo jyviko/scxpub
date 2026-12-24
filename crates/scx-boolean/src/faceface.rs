@@ -91,6 +91,7 @@ use crate::own_crossing::OwnCrossings;
 use crate::points::{Point, VertexTouch};
 use crate::pole_join;
 use crate::reading::{Answer, Readings, Touching};
+use crate::rim_touch;
 use crate::sampled;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -2987,27 +2988,15 @@ fn along_a_touch(
                         }) => return Err(BooleanError::Cancelled),
                         Ok(_) | Err(_) => continue,
                     }
-                    budget.charge(1)?;
-                    let g = other.face;
-                    let (sides, extents, accs) = match mine.side {
-                        Side::A => (
-                            [w.surface(), g.surface()],
-                            [&we, &ge],
-                            [w.accuracy(), g.accuracy()],
-                        ),
-                        Side::B => (
-                            [g.surface(), w.surface()],
-                            [&ge, &we],
-                            [g.accuracy(), w.accuracy()],
-                        ),
-                    };
-                    let [p, r] = accs;
-                    let rims = analytic::Rims::default();
-                    let met = ops.closed_form_lens(sides, extents, p, r, rims, lens)?;
-                    if let Closed::Solved(Intersection::Pieces { curves, points }) = met
-                        && !(curves.is_empty() && points.is_empty())
-                        && curves.iter().all(|c| c.contact == Contact::Tangent)
-                    {
+                    let met = rim_touch::walls(
+                        ops,
+                        mine.side,
+                        (w, &we),
+                        (other.face, &ge),
+                        lens,
+                        budget,
+                    )?;
+                    if matches!(met, rim_touch::Walls::Touch(_)) {
                         return Ok(Some((mine.side, e)));
                     }
                 }
@@ -3078,7 +3067,7 @@ fn leaves_over(
 
 /// An upper bound on how far any point of `curve` over `t` is from `p`: the start's distance and
 /// the length. `None` where the length has no finite bound.
-fn farthest(curve: &Curve, t: Extent1d, p: Point3) -> Option<f64> {
+pub(crate) fn farthest(curve: &Curve, t: Extent1d, p: Point3) -> Option<f64> {
     let start = curve.point(t.min()).distance(p);
     let length = curve.length_bracket(t, start).ok()?.upper;
     Some((start + length) * (1.0 + gamma(8))).filter(|x| x.is_finite())

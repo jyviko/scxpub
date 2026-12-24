@@ -12,7 +12,7 @@
 //! (a crease or a smooth joint) meet along it; a fold whose bends part separates at second
 //! order; a fold whose bends tie is [`Undecided::FacesTangent`], and the pair is not
 //! searched, unless the closed forms prove the faces one surface ("Tied folds on one
-//! surface"). A tangent joint (a blend on its support) is so decided from the edge alone.
+//! surface") or a net shows them parting ("A slow parting at higher order"). A tangent joint (a blend on its support) is so decided from the edge alone.
 //! An edge of more fins (a sheet standing on a solid's edge) is read on the pair's own two
 //! fins (row `PF1963`): how two faces leave an edge is theirs alone, so a crease or smooth
 //! joint there is classified and banded as on a two-fin edge. A pair whose two fins there do
@@ -474,6 +474,15 @@
 //! and depth; else the pair is undecided. A finer ask that runs out of budget leaves the pair as
 //! any ask that does.
 //!
+//! **A crossing with no place** (row `PF7605`). A branch the surfaces cross along may claim its
+//! distance from both surfaces alone, as the surfaces traced stood off the stored ones
+//! ([`Withheld::Displaced`]): where they are nearly tangent that does not say where the stored ones
+//! cross, which may be any way along either. It is no touch, and there is no curve to score, so
+//! the pair is unsettled as above: the other branches' proved crossings are found, and none
+//! leaves the pair undecided, never clean. A branch through a crossing strip
+//! ([`Withheld::Strip`], PF3776) is not read so: the surfaces traced are the stored ones and the
+//! strip is a place within the coincidence of both, read as one place, as it was before the row.
+//!
 //! Every ask that names no shared piece is asked once, as before the row: asked
 //! finely at once, the rounds of ordinary bodies cost ten to thirty times as much.
 //!
@@ -514,7 +523,18 @@
 //! than it: a box thinner than its reach, whose wide faces a heal brought onto one edge),
 //! there is no side to tell: the pair is read by the coincident rule above, as it was
 //! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
-//! other tied pair, a NURBS face's included, stays [`Undecided::FacesTangent`].
+//! other tied pair stays [`Undecided::FacesTangent`], unless a net shows the two parting
+//! (below).
+//!
+//! **A slow parting at higher order** (row `PF7486`). A plane and a NURBS face that leaves it
+//! with its bend along it too (a cubic spline wall past the last span that lies in the plane,
+//! `c s^3` from it) tie by their bends, and yet part: over the net from the shared
+//! edge through its first span that goes on past a cut's rounding, the height is within the
+//! rounding of the coordinates over one stretch from the edge and of one strict sign past
+//! it, so the face is off the plane there
+//! ([`side::leaves_slowly`]). Such an edge is read as one whose bends part: a slow joint, the
+//! pair searched. As stored on the axes the bends tie at exactly 0; turned, the rounding of a
+//! bend had parted them.
 //!
 //! **Flat faces as their planes** (row `PF2832`). Two faces that each lie in a plane and
 //! continue each other across a smooth joint (a swept bar's flat side and its bend's flat
@@ -645,7 +665,14 @@
 //! is the allowance; the edge distance and the short-cut in uv bound scores from above by zero
 //! at best and are not asked.
 //!
-//! A pair of faces of one shell is not asked. Separate shells without a shared vertex retain
+//! Two faces that leave a shared vertex at a small angle stay within the allowance of each other
+//! for some way past what the vertex's reach holds. That is excused only where every edge of the
+//! two is proved to leave the other face (module `rims`): then no point of a crossing line is a
+//! contact but the vertex's own, and what tangent contacts there are stand alone. A pair with an
+//! edge not proved to leave keeps its touch, or stays undecided (row `PF6547`).
+//!
+//! A pair of faces of one shell is not asked, but by [`Touching::Any`]
+//! ([`faces_touch_pairs`](crate::faces_touch_pairs)). Separate shells without a shared vertex retain
 //! the complete rim in the general intersector, unless their cells prove the two faces apart
 //! (module `parted`; not asked where both faces fill the uv boxes the intersector is asked
 //! over), further than any touch. At a shared vertex the corner strips still bound the pinch
@@ -693,7 +720,9 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis, closure};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced};
+use scx_ssi::general::{
+    self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced, Withheld,
+};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
@@ -741,14 +770,28 @@ pub(crate) use self::band::speeds;
 /// loosely, and the box then passes the cone's end (row `PF6786`, by 0.263 of a height of 5). Past
 /// it the walls may meet as they do not on the face: a rod's far crossing of a cone runs on there
 /// into the crescent beside their shared ruling, and the pair had no closed form.
-/// perf: the extent of each pcurve of a cone's or such a torus's face, once a face; other kinds
-/// keep their box.
-fn asked_box(f: Face<'_>) -> Option<Extent2d> {
+/// On a cylinder, pulling a space curve's box back through a rotated frame can
+/// overstate the axial range by more than the gap to a cap. The extended cylinder
+/// then meets the cap plane beyond the trim. Request the region enclosure for
+/// these charted curves against a plane only. Changing the domain
+/// against another curved surface can move a branch endpoint at a
+/// contact or a pole. Preserve those domains and ordinary line trims.
+/// perf: the pcurve extents are cached per face.
+fn asked_box(f: Face<'_>, against_plane: bool) -> Option<Extent2d> {
     let bx = f.uv_box()?;
     // a turn is 1 in both directions; past it by more than its rounding
     let past = |w: f64| w - 1.0 > 1e-9;
     let loose = match f.surface() {
         Surface::Cone(_) => true,
+        Surface::Cylinder(_) if against_plane => f.uses().any(|u| {
+            matches!(
+                u.geom(),
+                UseGeom::Pcurve {
+                    curve: Curve2::OnChart(_),
+                    ..
+                }
+            )
+        }),
         Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
         _ => false,
     };
@@ -818,11 +861,25 @@ pub(crate) const WITHIN: f64 = 1.0 / 16.0;
 /// [`NEAR`], the width the verdict already leaves to [`Why::AtAllowance`].
 pub(crate) const RIM: f64 = NEAR;
 
-/// Every crossing of two faces of `body`, and with `touch` every pair of shells that touch
+/// Which pairs of faces that share no edge are asked whether they touch, besides whether they
+/// cross (module doc, "Shells touching").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Touching {
+    /// None.
+    Unasked,
+    /// Those with no shell in common: shells of one body meet only on topology they share.
+    ShellsApart,
+    /// Every one, whatever its shells: for a caller joining bodies, to know whether one face
+    /// runs along an edge of the other (row `PF6547`).
+    Any,
+}
+
+/// Every crossing of two faces of `body`, and every pair that touches of those `touch`
+/// names
 /// (see the module doc). Never a false finding, and never an error but the stop.
 pub(crate) fn run(
     body: &Brep,
-    touch: bool,
+    touch: Touching,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -834,7 +891,7 @@ pub(crate) fn run(
 pub(crate) fn run_pairs(
     body: &Brep,
     pairs: &[(FaceId, FaceId)],
-    touch: bool,
+    touch: Touching,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -848,7 +905,7 @@ pub(crate) fn run_pairs(
 pub(crate) fn run_pairs_marched(
     body: &Brep,
     pairs: &[(FaceId, FaceId)],
-    touch: bool,
+    touch: Touching,
     march: March,
     budget: &mut Budget,
     stop: &Stop,
@@ -864,7 +921,7 @@ pub(crate) fn run_pairs_marched(
 pub(crate) fn run_pairs_lifted(
     body: &Brep,
     pairs: &[(FaceId, FaceId)],
-    touch: bool,
+    touch: Touching,
     march: March,
     lifts: Lifts,
     budget: &mut Budget,
@@ -878,7 +935,7 @@ pub(crate) fn run_pairs_lifted(
 pub(crate) fn run_pairs_capped(
     body: &Brep,
     pairs: &[(FaceId, FaceId)],
-    touch: bool,
+    touch: Touching,
     march: March,
     lifts: Lifts,
     cap: u64,
@@ -994,12 +1051,13 @@ fn crease_clean<'b>(
     shared: &[EdgeId],
     zone: f64,
     spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
+    most: band::crease::Cells,
     budget: &mut Budget,
     asked: &mut crate::gaps::PairAsked,
 ) -> bool {
     let allowed = asked.allowed;
     on_share(budget, asked, |own| {
-        band::crease::plane_crease_clean(faces, shared, allowed, zone, spans, own)
+        band::crease::plane_crease_clean(faces, shared, allowed, zone, spans, most, own)
     })
 }
 
@@ -2136,7 +2194,7 @@ fn pair<'n, 'b: 'n>(
     body: &'b Brep,
     a: Face<'b>,
     b: Face<'b>,
-    touch: bool,
+    touch: Touching,
     speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
     spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
@@ -2198,8 +2256,12 @@ fn pair<'n, 'b: 'n>(
         allowed: Length::from_mm(allowed),
         why,
     };
-    let (Some(ea), Some(eb), Some(ba), Some(bb)) = (asked_box(a), asked_box(b), bounds_a, bounds_b)
-    else {
+    let (Some(ea), Some(eb), Some(ba), Some(bb)) = (
+        asked_box(a, matches!(b.surface(), Surface::Plane(_))),
+        asked_box(b, matches!(a.surface(), Surface::Plane(_))),
+        bounds_a,
+        bounds_b,
+    ) else {
         out.undecided.push(open(Why::Enclosure));
         return Ok(());
     };
@@ -2249,6 +2311,12 @@ fn pair<'n, 'b: 'n>(
                 slow = true;
                 slow_edges.push(e);
             }
+            // Bends that tie part at a higher order where the net shows it (module doc, "A slow
+            // parting at higher order").
+            Some(Fold::Tied) if side::leaves_slowly([a, b], [ea, eb], edge, zone) => {
+                slow = true;
+                slow_edges.push(e);
+            }
             Some(Fold::Tied) | None => {
                 tied = tied.or(Some(e));
             }
@@ -2293,7 +2361,12 @@ fn pair<'n, 'b: 'n>(
     // within the allowance of that face's boundary, so no crossing.
     let accs_mm = accs.map(|acc| acc.length().mm());
     let faces = [a, b];
-    let check_contact = touch && shared.is_empty() && apart_shells(a, b);
+    let check_contact = shared.is_empty()
+        && match touch {
+            Touching::Unasked => false,
+            Touching::ShellsApart => apart_shells(a, b),
+            Touching::Any => true,
+        };
     // Faces of shells apart that share no vertex: whether they touch is their distance
     // (module doc, shells touching).
     let by_distance = check_contact && corners_of().is_empty();
@@ -2380,7 +2453,19 @@ fn pair<'n, 'b: 'n>(
     let mut creased = !plane(a) && !plane(b);
     if band::crease::across_the_box([a, b], &shared, allowed, spans) {
         creased = true;
-        if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
+        let most = band::crease::Cells::Most;
+        if crease_clean([a, b], &shared, zone, spans, most, budget, &mut out.asked) {
+            return Ok(());
+        }
+    } else if !slow && tied.is_none() && !creases.is_empty() && (plane(a) || plane(b)) {
+        // A plane and a net that leave each other at a crease along a side of the net: the
+        // heights over the plane decide it in some cells, where the bands beside it cut the
+        // edge into pieces and prove every pair of them (row PF7708). Chosen from the faces'
+        // kinds and folds, before anything is asked.
+        // perf: PF7708: a pair these cells leave undecided (at most `FEW_CELLS` of them) pays
+        // for them and is banded and asked as before.
+        let few = band::crease::Cells::Few;
+        if crease_clean([a, b], &shared, zone, spans, few, budget, &mut out.asked) {
             return Ok(());
         }
     }
@@ -2481,7 +2566,7 @@ fn pair<'n, 'b: 'n>(
     // and no curve known (module doc, "Narrow asks across a crossing").
     let mut unsettled = false;
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
-        (Vec::new(), Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), band::Trims::of(body, &shared))
     } else {
         let within = Length::from_mm(allowed * WITHIN);
         // The rim strips (module doc): two units, one a face.
@@ -2695,8 +2780,11 @@ fn pair<'n, 'b: 'n>(
             bands,
             trims: banded_trims,
             short,
-        } = if general::in_closed_form(a.surface(), b.surface(), res, within) {
-            band::Banded::default()
+        } = if general::in_closed_form(a.surface(), &ea, b.surface(), &eb, res, within) {
+            band::Banded {
+                trims: band::Trims::of(body, &shared),
+                ..Default::default()
+            }
         } else {
             // Each face as its bands read it (`by_definition` above): its definition, no
             // pad, or its net.
@@ -3121,7 +3209,15 @@ fn pair<'n, 'b: 'n>(
             // The crease proof where it was not tried before the strips (above).
             if !creased {
                 creased = true;
-                if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
+                if crease_clean(
+                    [a, b],
+                    &shared,
+                    zone,
+                    spans,
+                    band::crease::Cells::Most,
+                    budget,
+                    &mut out.asked,
+                ) {
                     return Ok(());
                 }
             }
@@ -3210,6 +3306,9 @@ fn pair<'n, 'b: 'n>(
     };
     // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
     // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
+    // Nor can a crossing's whose place is not claimed: it leaves the pair unsettled (module doc,
+    // "A crossing with no place").
+    unsettled |= traced.iter().flat_map(|t| &t.branches).any(unplaced);
     let fitted: Vec<(Curve, &Branch, Length)> = traced
         .iter()
         .flat_map(|t| &t.branches)
@@ -3239,7 +3338,9 @@ fn pair<'n, 'b: 'n>(
         }
         for tr in &traced {
             for br in &tr.branches {
-                if let CurveBound::ToSurfaces(d) = br.certificate.curve {
+                if let CurveBound::ToSurfaces(d) = br.certificate.curve
+                    && !unplaced(br)
+                {
                     t.curves
                         .push((Curve::Nurbs(br.curve.clone()), d, br.curve.domain()));
                 }
@@ -3544,17 +3645,18 @@ fn pair<'n, 'b: 'n>(
         Some(rims::Rims::Clear) => items.clear(),
         Some(rims::Rims::Open(..)) | None => {}
     }
-    let left_open = |out: &mut Found| {
-        if let Some(rims::Rims::Open(why, _)) = &asked {
+    let left_open = |asked: &Option<rims::Rims<'_>>, out: &mut Found| {
+        if let Some(rims::Rims::Open(why, _)) = asked {
             out.undecided.push(touch_open(*why));
         }
         Ok(())
     };
     if items.is_empty() && touch.curves.is_empty() && touch.points.is_empty() {
-        return left_open(out);
+        return left_open(&asked, out);
     }
     // The faces do not cross: whether their shells touch (module doc). Every item scored for
     // the crossing, and the contacts besides.
+    let crossings = items.len();
     for c in &touch.curves {
         items.push(Item {
             claim: claim_of(c.1),
@@ -3566,17 +3668,35 @@ fn pair<'n, 'b: 'n>(
         kept: kept(corners_of(), allowed),
         ..pair
     };
-    let touched = pair.touch(&items, &touch.points, budget, stop)?;
+    let mut touched = pair.touch(&items, &touch.points, budget, stop)?;
+    // A closed form's crossing line may stay by both faces for some way past a shared vertex they
+    // leave at a small angle: the rims say whether they leave (module doc, "Shells touching").
+    // perf: PF6547: the rims' search on a pair whose closed form does not clear it of a touch.
+    let asked = if asked.is_none() && !matches!(touched, Outcome::Clean) {
+        let (rims, at) = (pair.bounds.each_ref().map(|b| &***b), [allowed, size]);
+        match rims::ask(body, [a, b], rims, corners_of(), at, budget, stop) {
+            Ok(r) => {
+                if matches!(r, rims::Rims::Clear) {
+                    items.drain(..crossings);
+                    touched = pair.touch(&items, &touch.points, budget, stop)?;
+                }
+                Some(r)
+            }
+            Err(h) => return halt(h, touch_open, out),
+        }
+    } else {
+        asked
+    };
     let reach = Length::from_mm(allowed);
     match touched {
-        Outcome::Clean => return left_open(out),
+        Outcome::Clean => return left_open(&asked, out),
         Outcome::Over { witness, .. }
             if asked.as_ref().is_some_and(|r| {
                 let (rims, at) = (pair.bounds.each_ref().map(|b| &***b), [allowed, pair.width]);
                 r.vertex_owns(witness, rims, at, budget, stop)
             }) =>
         {
-            return left_open(out);
+            return left_open(&asked, out);
         }
         Outcome::Over { witness, .. } => out.list.push(Finding::ShellsTouch {
             a: ia,
@@ -3592,6 +3712,12 @@ fn pair<'n, 'b: 'n>(
         }),
     }
     Ok(())
+}
+
+/// Whether the stored surfaces cross along `b` at a place it does not claim (module doc, "A
+/// crossing with no place").
+fn unplaced(b: &Branch) -> bool {
+    b.withheld() == Some(Withheld::Displaced)
 }
 
 /// The answer an ask is read by once its finer one is in, and whether it leaves the place
@@ -8605,7 +8731,7 @@ mod tests {
                 kept: Vec::new(),
                 corners: Vec::new(),
                 runs: Vec::new(),
-                trims: Vec::new(),
+                trims: band::Trims::default(),
                 claim: 0.0,
                 locals: OnceCell::new(),
                 flat: [None, None],
@@ -8757,7 +8883,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -9003,7 +9129,7 @@ mod tests {
                 kept: Vec::new(),
                 corners,
                 runs: Vec::new(),
-                trims: Vec::new(),
+                trims: band::Trims::default(),
                 claim: item.claim,
                 locals: OnceCell::new(),
                 flat: [None, None],
@@ -9084,7 +9210,7 @@ mod tests {
             kept: Vec::new(),
             corners,
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: item.claim,
             locals: OnceCell::from(Vec::new()),
             flat: [None, None],
@@ -9167,7 +9293,7 @@ mod tests {
                 kept: Vec::new(),
                 corners: vec![Corner { recorded, ..corner }],
                 runs: Vec::new(),
-                trims: Vec::new(),
+                trims: band::Trims::default(),
                 claim: item.claim,
                 // no local ball: the seam vertex is a ring's, which proves its own ball (PF2850);
                 // this reads what the record alone holds
@@ -9694,7 +9820,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -9778,7 +9904,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -9926,7 +10052,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.01,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10020,7 +10146,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10108,7 +10234,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10218,7 +10344,7 @@ mod tests {
             kept: vec![(q, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10493,7 +10619,7 @@ mod tests {
             kept: vec![(q, 3.0 * allowed)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10628,7 +10754,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10728,7 +10854,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10805,7 +10931,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -10928,7 +11054,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -11011,7 +11137,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -11103,7 +11229,7 @@ mod tests {
             kept: Vec::new(),
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
             flat: [None, None],
@@ -11445,7 +11571,7 @@ mod tests {
             kept: Vec::new(),
             corners: corners(&body, fa, fb),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat,
@@ -11579,7 +11705,7 @@ mod tests {
             kept: vec![(v, rv)],
             corners: Vec::new(),
             runs: Vec::new(),
-            trims: Vec::new(),
+            trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
             flat: [None, None],

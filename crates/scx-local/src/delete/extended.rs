@@ -2080,19 +2080,15 @@ fn pole_run(
     if !matches!(surface, Surface::Sphere(_) | Surface::Cone(_)) {
         return Ok(None);
     }
-    let Some((i, j)) = seam_uses(face.record()) else {
-        return Ok(None);
-    };
-    let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
+    let lp = nth(&face.record().loops, b.lp)?;
     let n = lp.uses.len();
-    // The gap use alone between the seam's two uses, one way round.
-    let s = if (i + 2) % n == j && (i + 1) % n == b.pos {
-        i
-    } else if (j + 2) % n == i && (j + 1) % n == b.pos {
-        j
-    } else {
+    // The gap use alone between two uses of one piece of the seam, one way round. Other cuts can
+    // part the seam farther from the gap: the face still ends at this rim, all the way round.
+    let s = (b.pos + n - 1) % n;
+    let (before, after) = (nth(&lp.uses, s)?, nth(&lp.uses, (b.pos + 1) % n)?);
+    if n < 3 || before.edge != after.edge || before.sense == after.sense {
         return Ok(None);
-    };
+    }
     // The seam's end at the gap, in uv, and the pole the band runs to.
     let su = nth(&lp.uses, s)?;
     let UseGeom::Pcurve { curve, interval } = &su.geom else {

@@ -505,33 +505,79 @@ fn a_steep_departure_ends_the_strip_at_its_knot() {
     assert_eq!(most, 1.0);
 }
 
-/// The pin's `tangential_departure_declines`: a quadratic generator in the plane over
-/// `[0, 1]` leaving it tangentially (control heights `0, 0, h`), within the tolerance past
-/// the end over far more than a steep departure's run: the general method.
+/// A quadratic generator over the control heights `h` on the plane, `x` its parameter,
+/// with a knot at `x = 1`.
+fn leaving_over(h: [f64; 4]) -> Closed<Intersection> {
+    let c = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        [0.0, 0.5, 1.5, 2.0]
+            .iter()
+            .zip(h)
+            .map(|(&x, z)| [x, 0.0, z])
+            .collect(),
+        None,
+    )
+    .unwrap();
+    let (s, se) = swept(c, Vec3::Y, [-1.0, 1.0]);
+    let over = rect(-50.0, -50.0, 50.0, 50.0);
+    intersect(&s, &se, &ground(), &over, acc(), res())
+}
+
+/// The control heights of the pin's `tangential_departure_declines`: in the plane over `[0, 1]` as
+/// stored and leaving it tangentially (`0, 0, 0, h`), within the tolerance
+/// past the knot over far more than a steep departure's run: the strip to the knot, `1 x 2`,
+/// and its end the directrix there, tangent (PF7486). Every height past the knot has the
+/// sign of `h`, so nothing past it is on the plane. The pin leaves it to its general method,
+/// which reads the strip there (#36480).
 #[test]
-fn tangential_departure_declines() {
-    for h in [1e-3, 1.0, 1e3] {
-        let c = NurbsCurve::new(
-            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
-            vec![
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [1.5, 0.0, 0.0],
-                [2.0, 0.0, h],
-            ],
-            None,
-        )
-        .unwrap();
-        let (s, se) = swept(c, Vec3::Y, [-1.0, 1.0]);
-        let got = intersect(
-            &s,
-            &se,
-            &ground(),
-            &rect(-50.0, -50.0, 50.0, 50.0),
-            acc(),
-            res(),
-        );
-        assert!(general(&got), "h {h:e}: {got:?}");
+fn a_tangential_departure_ends_the_strip_at_its_knot() {
+    for h in [1e-3, 1.0, -1.0, 1e3] {
+        let got = leaving_over([0.0, 0.0, 0.0, h]);
+        let Closed::Solved(Intersection::Mixed {
+            overlaps,
+            curves,
+            points,
+        }) = got
+        else {
+            panic!("h {h:e}: {got:?}");
+        };
+        assert!(points.is_empty(), "h {h:e}: {points:?}");
+        assert_eq!(curves.len(), 1, "h {h:e}: {curves:?}");
+        assert_eq!(curves[0].contact, Contact::Tangent, "h {h:e}");
+        for p in ends(&curves[0]) {
+            assert!(near(p, [1.0, p.y, 0.0]), "h {h:e}: {p:?}");
+        }
+        let strip: f64 = overlaps.iter().map(|x| area(&x.on_b).abs()).sum();
+        assert!((strip - 2.0).abs() <= 1e-12, "h {h:e}: {strip}");
+    }
+}
+
+/// A span near the plane (a height of 1e-10, within the tolerance and past the working precision)
+/// is the strip `1 x 2` too, and ends at its knot 5e-11 off the plane. Leaving to the other
+/// side, it crosses the plane past the knot, at `x = 1 + s` with `s^2 1e-3 = 5e-11 (1 - s)^2`
+/// (the last span's Bezier heights are `5e-11, 0, -1e-3`): a directrix of its own.
+#[test]
+fn a_tangential_departure_from_a_span_beside_the_plane_keeps_its_crossing() {
+    let r = 5e-8_f64.sqrt();
+    let crossing = 1.0 + r / (1.0 + r);
+    for near in [1e-10, -1e-10] {
+        for (end, xs) in [(1e-3, vec![1.0]), (-1e-3, vec![1.0, crossing])] {
+            let got = leaving_over([0.0, near, 0.0, end * near.signum()]);
+            let Closed::Solved(Intersection::Mixed {
+                overlaps, curves, ..
+            }) = got
+            else {
+                panic!("{near:e}, {end:e}: {got:?}");
+            };
+            let strip: f64 = overlaps.iter().map(|x| area(&x.on_b).abs()).sum();
+            assert!((strip - 2.0).abs() <= 1e-12, "{near:e}, {end:e}: {strip}");
+            let mut at: Vec<f64> = curves.iter().map(|c| ends(c)[0].x).collect();
+            at.sort_by(f64::total_cmp);
+            assert_eq!(at.len(), xs.len(), "{near:e}, {end:e}: {at:?}");
+            for (a, x) in at.iter().zip(xs) {
+                assert!((a - x).abs() <= 1e-9, "{near:e}, {end:e}: {a} for {x}");
+            }
+        }
     }
 }
 
@@ -2007,4 +2053,65 @@ fn a_tangent_curve_answers_for_its_own_length_alone() {
     }
     // a gap between two of them where the wall still crosses
     assert!(doubted(&[[0.0, 3.2], [3.4, 4.0]], 0.0, whole, 5.0).is_some());
+}
+
+/// A wall in the plane over a whole span whose next one has the heights `[0, 0, -d, 3 d]`: it
+/// dips to `-d / 9` and crosses the plane halfway along that span. Whatever the size of the
+/// coordinates along the plane, the strip is no answer without that crossing; where the dip is
+/// within the tolerance the strip's end is not proved and the general method has the pair
+/// (PF7486). Both ways along, over a short span too.
+#[test]
+fn a_wall_that_dips_past_its_strip_and_crosses_back_loses_no_crossing() {
+    let mut faults = Vec::new();
+    for x in [0.0, 1e9] {
+        let floor = plane(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X);
+        for (d, width) in [
+            (0.0008, 1.0),
+            (5e-6, 1.0),
+            (0.0008, 1.0 / 64.0),
+            (5e-6, 1.0 / 64.0),
+        ] {
+            for sign in [1.0, -1.0] {
+                for back in [false, true] {
+                    let end = 1.0 + width;
+                    let mut points: Vec<[f64; 3]> = [
+                        (0.0, 0.0),
+                        (1.0 / 3.0, 0.0),
+                        (2.0 / 3.0, 0.0),
+                        (1.0, 0.0),
+                        (1.0 + width / 3.0, 0.0),
+                        (1.0 + width * 2.0 / 3.0, -d),
+                        (end, 3.0 * d),
+                    ]
+                    .iter()
+                    .map(|&(t, z)| [x + t, 0.0, sign * z])
+                    .collect();
+                    let mut knot = 1.0;
+                    if back {
+                        points.reverse();
+                        knot = width;
+                    }
+                    let knots = vec![0.0, 0.0, 0.0, 0.0, knot, knot, knot, end, end, end, end];
+                    let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None);
+                    let (s, se) = swept(c.unwrap(), Vec3::Y, [-1.0, 1.0]);
+                    let over = rect(-50.0, -50.0, 50.0, 50.0);
+                    let got = intersect(&s, &se, &floor, &over, acc(), res());
+                    let half = x + 1.0 + 0.5 * width;
+                    let kept = match &got {
+                        Closed::General => true,
+                        Closed::Solved(Intersection::Mixed { curves, .. }) => {
+                            curves.iter().any(|c| (ends(c)[0].x - half).abs() <= 1e-6)
+                        }
+                        _ => false,
+                    };
+                    if !kept {
+                        faults.push(format!(
+                            "x {x:e}, d {d:e}, width {width}, sign {sign}, back {back}: {got:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "\n{}", faults.join("\n"));
 }

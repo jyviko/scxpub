@@ -354,8 +354,8 @@ fn a_replacement_plane_is_the_same_through_any_of_its_points() {
     let cases = [
         // Short of the circle by 2^-19: 6e-5 of radius, and the land stays.
         (short, Some((4, disc(0.) + frustum(10., cut, short)))),
-        // Across the circle: which side holds is within rounding, so it is refused.
-        (0., None),
+        // Across the circle by 7e-14 either way: the shaft cut there.
+        (0., Some((3, disc(0.)))),
         // Touches the circle at its highest point, and well past it.
         (-10. * lean, Some((3, disc(0.)))),
         (-0.25, Some((3, disc(-0.25)))),
@@ -378,7 +378,9 @@ fn a_replacement_plane_is_the_same_through_any_of_its_points() {
                 (valid(&made.body, cx) - volume).abs() < 1e-6,
                 "{at:e} from {x}"
             );
-            assert_eq!(made.body.face(cap).unwrap().surface(), &asked);
+            let kept = made.changes.faces.kept(cap);
+            assert_eq!(kept.len(), 1, "{at:e} from {x}");
+            assert_eq!(made.body.face(kept[0]).unwrap().surface(), &asked);
             no_tool(&made.changes);
         }
     }
@@ -445,6 +447,79 @@ fn an_oblique_translation_passes_only_what_it_surely_passes() {
             let want = 100. * core::f64::consts::PI * (travel - 0.25 + h + 10.);
             assert!((valid(&made.body, cx) - want).abs() < 1e-5);
             no_tool(&made.changes);
+        }
+    }
+}
+
+/// The same land standing on the z axis and `2^17` beside it. The cap stops `2^-30` short of the
+/// land's far circle, which leaves it `2^-15` wide, over three times the resolution: it has not
+/// been passed, and stays as a fourth face, wherever the shaft stands.
+#[test]
+fn a_steep_land_is_passed_or_not_wherever_the_shaft_stands() {
+    let two = |n: i32| scx_num::fmath::powi(2., n);
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let h = two(-12) - two(-31);
+    for x in [0., two(17)] {
+        let f = Frame::new(Point3::new(x, 0., 0.), -Vec3::Y, Vec3::X).unwrap();
+        let b = turned_in(
+            &f,
+            &[
+                [0., -h - 10.],
+                [10., -h - 10.],
+                [10., -h],
+                [10. - 32768. * h, 0.],
+                [0., 0.],
+            ],
+            cx,
+        );
+        let cap = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.))
+            .unwrap();
+        for (by, gone) in [(-h + two(-30), false), (-h - 0.25, true)] {
+            let v = Vec3::Z * by;
+            let to = cap
+                .surface()
+                .transformed(&Affine::translation(v))
+                .unwrap()
+                .0;
+            for made in [
+                direct::move_faces(&b, &[cap.id()], Motion::Translate(v), cx),
+                direct::move_faces(&b, &[cap.id()], Motion::Offset(mm(by)), cx),
+                direct::replace_faces(&b, &[(cap.id(), to)], cx),
+            ] {
+                let made = made.unwrap();
+                let top = by + h;
+                // The far circle of the land, and the rim of the cap when it stops above that.
+                let (mut rings, want) = if gone {
+                    (vec![10.], 100. * core::f64::consts::PI * (10. + top))
+                } else {
+                    let r = 10. - 32768. * top;
+                    (
+                        vec![r, 10.],
+                        1000. * core::f64::consts::PI + frustum(10., r, top),
+                    )
+                };
+                rings.push(10.);
+                assert_eq!(made.body.faces().len(), rings.len() + 1, "{by:e} at {x:e}");
+                let mut radii: Vec<f64> = made
+                    .body
+                    .vertices()
+                    .map(|v| scx_num::fmath::hypot(v.point().x - x, v.point().y))
+                    .collect();
+                radii.sort_by(f64::total_cmp);
+                assert_eq!(radii.len(), rings.len(), "{by:e} at {x:e}");
+                for (r, ring) in radii.iter().zip(&rings) {
+                    assert!((r - ring).abs() < 1e-7, "{radii:?}, {by:e} at {x:e}");
+                }
+                assert!(
+                    (valid(&made.body, cx) - want).abs() < 1e-6,
+                    "{by:e} at {x:e}"
+                );
+                no_tool(&made.changes);
+            }
         }
     }
 }

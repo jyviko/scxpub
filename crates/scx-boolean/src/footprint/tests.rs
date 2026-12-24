@@ -248,6 +248,88 @@ fn a_gap_under_a_flaring_post_holds_the_wedge_past_its_wall() {
     }
 }
 
+/// A foot that tilts by 0.1 over a plate, 9e-6 off it at its low edge, its side there leaning out
+/// by 5. They share what is under the resolution, 1e-5 long. A thicker film reaches wider and a
+/// wider one is thicker: at this tilt (past 0.036) that has no end of its own, and what the two
+/// bodies are across ends it. The film holds the wedge under the side, twice what the shared part
+/// does, and no more than the box round both bodies, 2 by 1 by 10, grown by four times the most
+/// the faces part in it on each side.
+#[test]
+fn a_film_that_tilts_is_no_thicker_than_the_bodies_are_across() {
+    let (g, tilt, lean, zone) = (9e-6, 0.1, 5.0, 1e-5);
+    let (long, side, deep) = (6e-4, 3e-4, 1.0);
+    let post = prism(
+        &[
+            [0.0, g],
+            [long, g + tilt * long],
+            [long, 5.0],
+            [side, 5.0],
+            [side, g + side / lean],
+        ],
+        deep,
+    );
+    let plate = prism(&[[-1.0, -5.0], [1.0, -5.0], [1.0, 0.0], [-1.0, 0.0]], deep);
+    let foot = Brep::faces(&post)
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let n = p.frame().z().as_vec();
+                (n.x.abs() - tilt * n.z.abs()).abs() < 1e-6 && n.z.abs() > 0.5
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let near = (zone - g) / tilt;
+    let shared = Shared {
+        area: near * deep * 1.01,
+        corners: Vec::new(),
+    };
+    let ops = Operands {
+        a: &plate,
+        b: &post,
+    };
+    let got = film_volume(ops, [level(&plate, 0.0), foot], &shared, None);
+    let gone = deep * (0.5 * (g + zone) * near + 0.5 * lean * g * g);
+    assert!(
+        shared.area * zone < 0.5 * gone,
+        "a control that shows nothing"
+    );
+    let thick = zone + tilt * (4.0_f64 + 1.0 + 100.0).sqrt();
+    let most = (2.0 + 8.0 * thick) * (1.0 + 8.0 * thick) * thick;
+    assert!(got >= gone && got <= 1.01 * most, "{got} {gone} {most}");
+}
+
+/// PF7598: a lump under the same post, stated by the foot's area and how far the faces part: under
+/// the resolution, where the area times the resolution is less than it holds, and three times as thick.
+#[test]
+fn a_lump_beside_a_flaring_wall_holds_the_wedge_past_it() {
+    let (wide, lean, rise, zone) = (0.1, 1000.0, 4e-5, 1e-5);
+    let plate = prism(&[[-1.0, -5.0], [1.0, -5.0], [1.0, 0.0], [-1.0, 0.0]], 1.0);
+    let foot = wide * wide;
+    for g in [9.9e-6, 3e-5] {
+        let post = prism(
+            &[
+                [0.0, g],
+                [wide, g],
+                [wide, 5.0],
+                [lean * rise, 5.0],
+                [lean * rise, g + rise],
+            ],
+            wide,
+        );
+        let gone = foot * g + 0.5 * lean * g * g * wide;
+        let deep = g.max(zone);
+        assert!(foot * deep < gone, "{g}: a control that shows nothing");
+        let ops = Operands {
+            a: &plate,
+            b: &post,
+        };
+        let got = lump_volume(ops, [level(&plate, 0.0), level(&post, g)], foot, deep);
+        // No more than twice all of the plate, that thick.
+        assert!(got >= gone && got <= 4.0 * deep, "{g}: {got} {gone}");
+    }
+}
+
 /// t2's shelf (1238D): a pocket's floor 2e-6 over a plate's underside, and past an upright step a
 /// shelf 1.4e-5 over it. The step shows the film nothing, and the film goes on over the shelf; not
 /// over a second shelf that no part of the film comes on.

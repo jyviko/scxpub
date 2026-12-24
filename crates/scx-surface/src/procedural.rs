@@ -3534,6 +3534,25 @@ impl Procedural {
     /// [`SurfaceError::Nurbs`] only on overflow; [`SurfaceError::Procedural`] with
     /// [`ProceduralError::Inexact`] (`Unsupported`) for a sweep, whose net is not exact.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
+        self.image(over, |n| crate::to_nurbs::restrict(n, over))
+    }
+
+    /// [`Procedural::to_nurbs`] over a box that encloses a trimmed region
+    /// ([`Surface::to_nurbs_about`](crate::Surface::to_nurbs_about)).
+    pub(crate) fn to_nurbs_about(
+        &self,
+        over: &Extent2d,
+        trim: &crate::to_nurbs::Enclosed,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
+        self.image(over, |n| crate::to_nurbs::restrict_about(n, over, trim))
+    }
+
+    /// The exact net that covers `over`, cut to it by `cut`.
+    fn image(
+        &self,
+        over: &Extent2d,
+        cut: impl Fn(&NurbsSurface<3>) -> Result<NurbsSurface<3>, SurfaceError>,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
         if matches!(
             self.def,
             Definition::Sweep(_)
@@ -3553,7 +3572,7 @@ impl Procedural {
         if !(ur || vr)
             && let Some((n, _)) = self.net_over(over)
         {
-            return crate::to_nurbs::restrict(n, over);
+            return cut(n);
         }
         let have = self.net.domain();
         let cover = |axis, want: Extent1d, pd: ParamDomain, have: Extent1d| {
@@ -3586,7 +3605,7 @@ impl Procedural {
         let uq = along(ParamAxis::U, ur, over.x_interval(), d.u, have.x_interval())?;
         let vq = along(ParamAxis::V, vr, over.y_interval(), d.v, have.y_interval())?;
         let (n, _) = build(&self.def, uq, vq).map_err(SurfaceError::Procedural)?;
-        crate::to_nurbs::restrict(&n, over)
+        cut(&n)
     }
 
     /// Whether `want` along `axis`, inside the domain `pd`, passes a quarter arc's break by a

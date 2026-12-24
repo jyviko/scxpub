@@ -86,7 +86,7 @@ impl Work<'_, '_> {
         let into = (into - *along * into.dot(*along)).normalized()?;
         // Tangent there: the plane holds the direction round the round. One that turns from it by
         // `a` meets the section again `2 bend sin a` on; half of that is what
-        // [`super::parallel_circle_cut`] holds to the same tolerance.
+        // [`super::continues_circle_cut`] holds to the same tolerance.
         (into.dot(*before).abs() * bend <= self.tol).then_some(*into)
     }
 }

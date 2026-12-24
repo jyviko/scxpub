@@ -142,6 +142,7 @@ mod nurbs_ray;
 mod offset;
 mod one_plane;
 pub mod one_to_one;
+pub mod parting;
 pub mod patch;
 mod pcurve;
 mod pieces;
@@ -218,7 +219,7 @@ pub use gap::{
     edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap, pcurve_edge_gap_then,
     pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_seen_gap, pcurve_trim_seen_gap,
     point_curve_gap, point_patch_reach, sampled_curve_curve_gap, sampled_curve_surface_gap,
-    seam_angle, sheet_surface_gap, vertex_curve_gap, wave_gap,
+    seam_angle, seam_proved_within, sheet_surface_gap, vertex_curve_gap, wave_gap,
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,

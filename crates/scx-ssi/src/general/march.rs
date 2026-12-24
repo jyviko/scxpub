@@ -190,7 +190,7 @@ use crate::error::SsiError;
 
 mod certify;
 
-pub(super) use certify::rounding_floor;
+pub(super) use certify::{inv4, jacobian, radius, reach, rounding_floor};
 
 /// How the march takes a branch's spans: the decision site
 /// [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert) (row PF3302, research 104
