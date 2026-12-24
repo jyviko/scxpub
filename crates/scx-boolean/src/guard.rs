@@ -1740,6 +1740,56 @@ fn section_off_round(frame: &scx_num::frame::Frame) -> f64 {
     (e / (Ivl::from(2.0) - e)).hi
 }
 
+/// The height of the place at `t` on `curve` over the wall `of`, enclosed: over a plane along its
+/// normal, over a cylinder or a ball from its axis or centre less the radius, positive outside
+/// whatever way the face looks. An enclosure off 0 proves the place's side of the wall as stored
+/// (the plane its two axes span; a round one as far out of round as its frame's axes leave it,
+/// [`section_off_round`], [`ball_off_round`]), and no foot is formed on it. `None` for any other
+/// surface.
+///
+/// The place is taken from the wall's origin first ([`scx_curve::Curve::point_about`]), so what rounds is as
+/// large as its distance from there, not as the coordinates.
+pub(crate) fn height_over_wall(of: &Surface, curve: &scx_curve::Curve, t: f64) -> Option<Ivl> {
+    let from = |o: Point3| curve.point_about(Ivl::from(t), o);
+    let stored =
+        |f: &scx_num::frame::Frame| [f.x(), f.y(), f.z()].map(|a| a.as_vec().map(Ivl::from));
+    let round = |far: Ivl, r: f64, off: f64| {
+        let off = (Ivl::from(r) * Ivl::from(off)).hi;
+        far - Ivl::from(r) + Ivl::new(-off, off)
+    };
+    let h = match of {
+        Surface::Plane(p) => {
+            let [x, y, _] = stored(p.frame());
+            let n = x.cross(y);
+            from(p.frame().origin()).dot(n) / n.norm()
+        }
+        Surface::Cylinder(c) => {
+            let [_, _, z] = stored(c.frame());
+            let far = from(c.frame().origin()).cross(z).norm() / z.norm();
+            round(far, c.radius().mm(), section_off_round(c.frame()))
+        }
+        Surface::Sphere(s) => {
+            let far = from(s.frame().origin()).norm();
+            round(far, s.radius().mm(), ball_off_round(s.frame()))
+        }
+        _ => return None,
+    };
+    h.is_finite().then_some(h)
+}
+
+/// The most a ball of radius 1 in `frame` stands off the sphere of radius 1 along any ray from its
+/// centre, no less than it by rounding: [`section_off_round`]'s reading for the matrix of all three
+/// axes as stored, `e` its Gram matrix's greatest row sum less the identity.
+fn ball_off_round(frame: &scx_num::frame::Frame) -> f64 {
+    let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(|a| a.as_vec().map(Ivl::from));
+    let row = |a: Vec3<Ivl>, b: Vec3<Ivl>, c: Vec3<Ivl>| {
+        let own = (a.norm_squared() - Ivl::from(1.0)).mag();
+        (Ivl::from(own) + Ivl::from(a.dot(b).mag()) + Ivl::from(a.dot(c).mag())).hi
+    };
+    let e = Ivl::from(row(x, y, z).max(row(y, z, x)).max(row(z, x, y)));
+    (e / (Ivl::from(2.0) - e)).hi
+}
+
 /// The edges bounding the draft face `f`, each `None` where it has no shape.
 fn drafted_edges<'e>(
     f: scx_brep::Face<'e, scx_brep::Drafting<'e>>,
