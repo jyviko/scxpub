@@ -19,7 +19,9 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Contact, CurveSurfaceHit, Surface};
 
+use super::super::SideReach;
 use super::super::loops::Side;
+use super::super::march::Rule;
 use super::super::rim_curves::{crossing_reach, strip_foot};
 use super::super::rims::{
     Bends, Kind, Rims, Stretch, are_parallel, is_long, is_near, normal, rims, sides_touch,
@@ -83,13 +85,17 @@ pub(super) fn wall(f: &Frame, x: [f64; 2], z: [f64; 2]) -> Patch {
 }
 
 fn ask(a: &Patch, b: &Patch) -> Rims {
+    ask_by(a, b, Rule::CERTIFIED)
+}
+
+fn ask_by(a: &Patch, b: &Patch, rule: Rule) -> Rims {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     rims(
         [&a.0, &b.0],
         [&a.1, &b.1],
         res(),
         res().zone(),
-        scx_num::cert::Proofs::Prove,
+        rule,
         &mut budget,
         &stop,
     )
@@ -121,6 +127,20 @@ fn each(make: impl Fn(&Frame) -> [Patch; 2], check: impl Fn(&Frame, [&Patch; 2],
         assert!(r.undecided.is_empty(), "{:?}", r.undecided);
         check(f, pair, first, r);
     });
+}
+
+/// [`each_side`]'s patches and orders, asked by `rule`.
+fn each_by(
+    rule: Rule,
+    make: impl Fn(&Frame) -> [Patch; 2],
+    check: impl Fn([&Patch; 2], usize, &Rims),
+) {
+    for f in frames() {
+        let [a, b] = make(&f);
+        for (pair, first) in [([&a, &b], 0), ([&b, &a], 1)] {
+            check(pair, first, &ask_by(pair[0], pair[1], rule));
+        }
+    }
 }
 
 /// The pcurves' images are the curve to the reach stated, the ends are theirs, and the twin's
@@ -519,6 +539,96 @@ fn the_reach_is_the_distance_computed() {
     }
 }
 
+/// Row PF7452: an upright patch's foot over a floor whose `x` runs unevenly along its own
+/// parameter, so the foot's image on it is no line and is fitted. Asked to the whole coincidence
+/// it is a stretch wherever it stands within that of the floor; asked to half, only to there.
+#[test]
+fn a_side_off_the_patch_is_a_stretch_as_far_as_asked_where_its_image_is_fitted() {
+    for (off, half, whole) in [
+        (0.0, 1, 1),
+        (0.4, 1, 1),
+        (0.6, 0, 1),
+        (0.9, 0, 1),
+        (1.1, 0, 0),
+    ] {
+        let make = |f: &Frame| {
+            let x = [-2.0, 0.7, 2.0];
+            let uneven = patch(f, [0.0, 1.0], [-1.0, 1.0], |i, j| {
+                [x[i], line([-1.0, 1.0], j), 0.0]
+            });
+            [wall(f, [-1.0, 1.0], [off * TOL, 1.0]), uneven]
+        };
+        for (sides, stretches) in [(SideReach::Half, half), (SideReach::Whole, whole)] {
+            each_by(Rule::CERTIFIED.with_sides(sides), make, |pair, first, r| {
+                assert_eq!(r.stretches.len(), stretches, "{off}: {:?}", r.stretches);
+                assert!(r.undecided.is_empty(), "{off}: {:?}", r.undecided);
+                for s in &r.stretches {
+                    holds(pair, s);
+                    assert_eq!(
+                        (s.on, s.kind),
+                        ((first, Side::VLow), Kind::Crossing),
+                        "{off}"
+                    );
+                    assert!((s.over.length() - 2.0).abs() < 1e-9, "{off}: {:?}", s.over);
+                }
+            });
+        }
+    }
+}
+
+/// Row PF7452: the foot rises off the uneven floor as `1.2 x^2` coincidences, so it leaves the
+/// coincidence at `x = 0.9129`, where no image has room to be fitted. The stretch ends a little
+/// short of there, still past `x = 0.8957`, where the foot is `0.963` of it up.
+#[test]
+fn a_stretch_to_the_whole_coincidence_ends_with_room_for_its_image() {
+    let make = |f: &Frame| {
+        let x = [-2.0, 0.7, 2.0];
+        let uneven = patch(f, [0.0, 1.0], [-1.0, 1.0], |i, j| {
+            [x[i], line([-1.0, 1.0], j), 0.0]
+        });
+        let rise = [1.2 * TOL, -1.2 * TOL, 1.2 * TOL];
+        let foot = patch(f, [-1.0, 1.0], [0.0, 1.0], |i, j| {
+            [line([-1.0, 1.0], i), 0.0, rise[i] + line([0.0, 1.0], j)]
+        });
+        [foot, uneven]
+    };
+    each_by(
+        Rule::CERTIFIED.with_sides(SideReach::Whole),
+        make,
+        |pair, first, r| {
+            let [s] = r.stretches.as_slice() else {
+                panic!("{:?}", r.stretches)
+            };
+            holds(pair, s);
+            assert_eq!(s.on, (first, Side::VLow));
+            for x in [-s.over.min(), s.over.max()] {
+                assert!((0.8957..0.9129).contains(&x), "{:?}", s.over);
+            }
+        },
+    );
+}
+
+/// Row PF7452: a foot that crosses the floor's own side at `x = 0`, within `0.3` of the
+/// coincidence of it over its whole length, runs along that side: it is one stretch, not two
+/// that end where the two lines meet.
+#[test]
+fn a_side_that_runs_along_the_patchs_own_side_is_not_ended_where_they_meet() {
+    let make = |f: &Frame| {
+        let foot = patch(f, [-1.0, 1.0], [0.0, 1.0], |i, j| {
+            let x = line([-1.0, 1.0], i);
+            [x, 0.3 * TOL * x, line([0.0, 1.0], j)]
+        });
+        [foot, floor(f, [-2.0, 2.0], [0.0, 1.0], 0.0)]
+    };
+    each_side(make, |_, _, first, r| {
+        let on: Vec<_> = r.stretches.iter().filter(|s| s.on.0 == first).collect();
+        let [s] = on.as_slice() else {
+            panic!("{:?}", r.stretches)
+        };
+        assert!((s.over.length() - 2.0).abs() < 1e-9, "{:?}", s.over);
+    });
+}
+
 /// The pin's limits, just inside and just outside.
 #[test]
 fn the_limits_of_a_stretch() {
@@ -572,7 +682,7 @@ fn only_two_nurbs_patches_have_an_answer() {
         [&a.1, &pe],
         res(),
         res().zone(),
-        scx_num::cert::Proofs::Prove,
+        Rule::CERTIFIED,
         &mut budget,
         &stop,
     )
@@ -584,7 +694,7 @@ fn only_two_nurbs_patches_have_an_answer() {
         [&a.1, &b.1],
         res(),
         res().zone(),
-        scx_num::cert::Proofs::Prove,
+        Rule::CERTIFIED,
         &mut none,
         &stop,
     );
@@ -595,7 +705,7 @@ fn only_two_nurbs_patches_have_an_answer() {
         [&a.1, &b.1],
         res(),
         res().zone(),
-        scx_num::cert::Proofs::Prove,
+        Rule::CERTIFIED,
         &mut budget,
         &stop,
     );
@@ -1045,7 +1155,7 @@ fn a_curved_side_met_by_the_pins_seeds_crosses_where_the_certified_search_finds_
             [&a.1, &b.1],
             res(),
             res().zone(),
-            proofs,
+            Rule::CERTIFIED.under(proofs),
             &mut budget,
             &stop,
         )

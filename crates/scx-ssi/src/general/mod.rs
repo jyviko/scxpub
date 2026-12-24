@@ -627,6 +627,18 @@ pub fn intersect_crossing(
     )
 }
 
+/// How far off the other surface a surface's side may stand, along its whole length, and be the
+/// curve the two cross in (a stretch of `rims`, row PF7452).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideReach {
+    /// Half the coincidence: past it the section beside the side is traced.
+    Half,
+    /// The whole coincidence: the side is on both surfaces to there, and stands for the section
+    /// beside it. What lies between the two is then left thinner than the coincidence, for a
+    /// caller whose result has no such part on its own.
+    Whole,
+}
+
 /// [`intersect_crossing`] under the caller's `proofs`: the decision site
 /// [`DecisionSite::MarchCert`] in the Boolean (row PF3302, research 105 §8.1). Under [`Proofs::Sample`] the
 /// march takes each span by the pin's span test instead of its proof (the march's `Rule`; the
@@ -634,7 +646,8 @@ pub fn intersect_crossing(
 /// marked: a caller records `Basis::Decided` owing [`Owed::MarchCert`] on what it builds from
 /// it, the face pair included where nothing is left of it. Under [`Proofs::Prove`] and
 /// [`Proofs::Defer`] (a decision runs as under Prove there) it is [`intersect_crossing`]'s
-/// answer, unmarked, bit for bit.
+/// answer, unmarked, bit for bit. `sides` is how near the other surface a side has to be to
+/// stand for the section beside it ([`intersect_crossing`] asks [`SideReach::Half`]).
 ///
 /// # Errors
 ///
@@ -652,6 +665,7 @@ pub fn intersect_crossing_under(
     within: Length,
     sampled: bool,
     proofs: Proofs,
+    sides: SideReach,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Decision<(Traced, Option<Owed>)>, Refusal> {
@@ -665,7 +679,7 @@ pub fn intersect_crossing_under(
             (res, within),
             sampled,
             None,
-            rule,
+            rule.with_sides(sides),
             budget,
             stop,
         )
@@ -699,6 +713,7 @@ pub fn intersect_crossing_kept<'s>(
     within: Length,
     sampled: bool,
     proofs: Proofs,
+    sides: SideReach,
     kept: &mut KeptCells<'s>,
     budget: &mut Budget,
     stop: &Stop,
@@ -713,7 +728,7 @@ pub fn intersect_crossing_kept<'s>(
             (res, within),
             sampled,
             Some(&mut **store),
-            rule,
+            rule.with_sides(sides),
             budget,
             stop,
         )

@@ -515,6 +515,7 @@ fn kept_crossing_asks_give_the_same_answer_work_mark_and_cut() {
                         zone(),
                         false,
                         proofs,
+                        super::SideReach::Half,
                         &mut plain,
                         &Stop::new(),
                     )
@@ -532,6 +533,7 @@ fn kept_crossing_asks_give_the_same_answer_work_mark_and_cut() {
                         zone(),
                         false,
                         proofs,
+                        super::SideReach::Half,
                         &mut kept,
                         &mut used,
                         &Stop::new(),
@@ -558,6 +560,7 @@ fn kept_crossing_asks_give_the_same_answer_work_mark_and_cut() {
                         zone(),
                         false,
                         proofs,
+                        super::SideReach::Half,
                         &mut b0,
                         &Stop::new(),
                     );
@@ -573,6 +576,7 @@ fn kept_crossing_asks_give_the_same_answer_work_mark_and_cut() {
                         zone(),
                         false,
                         proofs,
+                        super::SideReach::Half,
                         &mut kept,
                         &mut b1,
                         &Stop::new(),
@@ -906,6 +910,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
         walls: None,
         read: None,
         displaced: false,
+        stretch: false,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(

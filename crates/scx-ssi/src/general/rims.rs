@@ -18,8 +18,10 @@
 //! - its middle is on no stretch found before;
 //! - it has a pcurve on each patch whose image is within the tolerance of it, at every
 //!   parameter. That distance is computed ([`pcurve_edge_gap`]), never assumed. The other patch's
-//!   is held to the approximation tolerance; a range that has none so near, along which the two
-//!   read as one wall with a film between, is only proposed ([`Rims::films`]).
+//!   is held to the approximation tolerance, else, where the caller asks sides to the whole of
+//!   it ([`SideReach::Whole`], row PF7452), to the tolerance; a range that has
+//!   none within the first, along which the two read as one wall with a film between, is only
+//!   proposed ([`Rims::films`]).
 //!
 //! The pin also drops a range whose ends' distances from the other patch differ by more than
 //! a factor of 100 (`find_boundary_start_points_under`'s `size_ratio`), reading a side that
@@ -64,7 +66,9 @@ use scx_surface::{
     SurfaceError, fit_pcurve, intersect_curve_ranged_under, pcurve_edge_gap, point_curve_gap,
 };
 
+use super::SideReach;
 use super::loops::Side;
+use super::march::Rule;
 use super::net::up;
 use super::rim_point::runs_across;
 use crate::error::SsiError;
@@ -74,6 +78,15 @@ pub(super) use rise::{in_contact, in_one_contact, is_an_end};
 
 /// The sides in the pin's order.
 const SIDES: [Side; 4] = [Side::ULow, Side::VLow, Side::UHigh, Side::VHigh];
+
+/// The part of the tolerance a stretch's ends leave for its image on the other patch
+/// ([`Work::with_room`]): a choice of method. More of it ends the stretch sooner and leaves more of
+/// the section to be traced; less leaves the fit less to work with.
+const ROOM: f64 = 1.0 / 32.0;
+
+/// The halvings that place such an end: a thousandth of the range, as no more is asked of it than
+/// to stand within the room.
+const ROOM_CUTS: u32 = 10;
 
 /// Where along a stretch its kind is read, in order, until both surfaces answer (the pin's
 /// `CURVE_TYPE_FRACTIONS`).
@@ -560,9 +573,10 @@ fn point_sides(s: &Surface, e: &Extent2d) -> [bool; 4] {
 }
 
 /// The sides of `s[0]` over `e[0]` and of `s[1]` over `e[1]`, each against the other patch
-/// (module docs). `None` unless both surfaces are NURBS. `proofs` is the mode the sides'
+/// (module docs). `None` unless both surfaces are NURBS. `rule` gives the mode the sides'
 /// meetings are asked under ([`Curve::meetings_under`]): under [`Proofs::Sample`] a side that
-/// runs along a rim is read at the pin's samples (row PF4388).
+/// runs along a rim is read at the pin's samples (row PF4388); and how far off the other patch
+/// a side is a stretch on it ([`SideReach`], row PF7452).
 ///
 /// # Errors
 ///
@@ -572,11 +586,11 @@ pub(super) fn rims(
     e: [&Extent2d; 2],
     res: Resolution,
     tol: Length,
-    proofs: Proofs,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Rims>, SsiError> {
-    rims_on(s, e, ALL_SIDES, res, tol, proofs, budget, stop)
+    rims_on(s, e, ALL_SIDES, res, tol, rule, budget, stop)
 }
 
 /// [`rims`] on the sides `on` only, in the same order: the stretches and points of those
@@ -595,7 +609,7 @@ pub(super) fn rims_on(
     on: SideSet,
     res: Resolution,
     tol: Length,
-    proofs: Proofs,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Rims>, SsiError> {
@@ -609,7 +623,8 @@ pub(super) fn rims_on(
         tol,
         approx: up(res.approx().mm() + (tol - res.zone().mm())),
         res,
-        proofs,
+        proofs: rule.proofs(),
+        sides: rule.sides(),
         budget,
         stop,
         out: Rims::default(),
@@ -879,6 +894,8 @@ struct Work<'w> {
     res: Resolution,
     /// The mode the sides' meetings are asked under ([`rims`]).
     proofs: Proofs,
+    /// How far off the other patch a side is a stretch on it.
+    sides: SideReach,
     budget: &'w mut Budget,
     stop: &'w Stop,
     out: Rims,
@@ -1411,7 +1428,12 @@ impl Work<'_> {
 
     /// The range of the side on the other patch, where `over` runs on past the patch's own
     /// side by as much as the tolerance allows: an end that is no corner, and whose foot is on
-    /// a side there, moves to the nearest point the two sides have in common.
+    /// a side there, moves to the nearest point the two sides have in common. A side the range
+    /// runs along ([`Self::follows_side`]) ends it nowhere: where two sides stand apart by a
+    /// little under the tolerance and part slowly, every place they are within it is a common
+    /// point, and the nearest one found is no end of anything (row PF7452: a loft's circle
+    /// beside a cone's of the same radius, `2e-5` aside, within `1e-5` of it for 100 mm, was
+    /// ended 13 mm short, past the touch the section comes down at).
     fn clipped(&mut self, rim: &Rim, over: Extent1d) -> Result<Extent1d, Cut> {
         let mut to = [over.min(), over.max()];
         for (t, corner) in to.iter_mut().zip([rim.ivl.min(), rim.ivl.max()]) {
@@ -1426,7 +1448,9 @@ impl Work<'_> {
                     ParamAxis::U => uv.x,
                     ParamAxis::V => uv.y,
                 };
-                if (held - c).abs() > EFF_ZERO_SQRT * rim.other.e.max_dimension() {
+                if (held - c).abs() > EFF_ZERO_SQRT * rim.other.e.max_dimension()
+                    || self.follows_side(rim, over, axis, c, ivl)?
+                {
                     continue;
                 }
                 let met = self.side_meetings(rim, side, axis, c, ivl)?;
@@ -1502,18 +1526,87 @@ impl Work<'_> {
         Ok(())
     }
 
+    /// `over` without what its ends stand off the other patch by more than the tolerance less
+    /// [`ROOM`]: a range that ends where the side leaves the tolerance has no room there for any
+    /// image within it (row PF7452: a fit asked of one, `1e-5` off at its ends, ran for minutes).
+    /// The section beside what is left out is traced as any other. `None` where the range's
+    /// middle is no nearer. An end at the side's own is moved as any other.
+    fn with_room(&mut self, rim: &Rim, over: Extent1d) -> Result<Option<Extent1d>, Cut> {
+        let near = self.tol * (1.0 - ROOM);
+        let mid = over.mid();
+        if self.foot(rim.other, rim.curve.point(mid))?.1 > near {
+            return Ok(None);
+        }
+        let mut to = [over.min(), over.max()];
+        for t in &mut to {
+            if self.foot(rim.other, rim.curve.point(*t))?.1 <= near {
+                continue;
+            }
+            // perf: a search of the patch for each halving, at such an end only.
+            let (mut on, mut off) = (mid, *t);
+            for _ in 0..ROOM_CUTS {
+                let x = 0.5 * (on + off);
+                if self.foot(rim.other, rim.curve.point(x))?.1 <= near {
+                    on = x;
+                } else {
+                    off = x;
+                }
+            }
+            *t = on;
+        }
+        Ok(Extent1d::new(to[0], to[1]))
+    }
+
+    /// Whether `rim` over `over` runs along the other patch's side at `c` of `axis` over `ivl`:
+    /// the middle half of the range is proved within the tolerance of that side. The ends are
+    /// left out, as a range may end where it leaves the tolerance. What is not proved is said not
+    /// to run along it, and is ended and cut as any other. The three points read first only spare
+    /// the proof where one of them is off the side.
+    fn follows_side(
+        &mut self,
+        rim: &Rim,
+        over: Extent1d,
+        axis: ParamAxis,
+        c: f64,
+        ivl: Extent1d,
+    ) -> Result<bool, Cut> {
+        let line = Curve::Nurbs(Arc::new(
+            rim.other.n.iso(axis, c).map_err(|_| Cut::Undecided)?,
+        ));
+        for f in [0.25, 0.5, 0.75] {
+            let p = rim.curve.point(over.min() + f * over.length());
+            let foot = line
+                .invert_within(p, Some(&ivl), self.budget, self.stop)?
+                .into_foot();
+            if foot.distance > self.tol {
+                return Ok(false);
+            }
+        }
+        // perf: a bound over the half, for a range with all three points on the side only.
+        let quarter = 0.25 * over.length();
+        let middle =
+            Extent1d::new(over.min() + quarter, over.max() - quarter).ok_or(Cut::Undecided)?;
+        Ok(rim
+            .curve
+            .proved_near(&middle, &line, &ivl, self.tol, &[], self.budget, self.stop)?)
+    }
+
     /// The parameters inside `over` where `rim` crosses a side of the other patch, in order.
     /// A pcurve on the other patch cannot run past its side, and the pin's ranges are solved
     /// in that patch's parameters, so each ends there (`find_boundary_start_points_under`
     /// adds one boundary curve per range): on a closed patch, at its seam, where the side
     /// goes on from the twin side. A crossing within the tolerance of an end of `over`, or
     /// of one found before, is that point. Each crossing is a point meeting of the two
-    /// curves ([`Curve::meetings`]); a side the curve runs along is no crossing.
+    /// curves ([`Curve::meetings`]); a side the curve runs along ([`Self::follows_side`]) is no
+    /// crossing, whatever points of it the meetings name.
     fn crossings(&mut self, rim: &Rim, over: Extent1d) -> Result<Vec<f64>, Cut> {
         let mut out: Vec<(f64, Point3)> = Vec::new();
         let ends = [over.min(), over.max()].map(|t| rim.curve.point(t));
         for side in SIDES {
             let (axis, c, ivl) = rim.other.held(side);
+            if self.follows_side(rim, over, axis, c, ivl)? {
+                continue;
+            }
             let line = rim
                 .other
                 .n
@@ -1576,21 +1669,41 @@ impl Work<'_> {
         // Along one wall read twice the side stands off the other patch by the film between the
         // two readings, one place up to the coincidence (row PF4990), and its pcurve there by
         // that and the approximation. Such a range is only proposed ([`Rims::films`]).
-        let is_film = own.is_none();
+        // Where the two are not one wall there, the range is a stretch to the tolerance for a
+        // caller that asks so, as every side is on the patch to there (row PF7452: a loft's circle 7e-6 off a cone was no
+        // stretch, and the section beside it was traced).
+        let mut is_film = false;
         let (there, far, twin) = if let Some(own) = own {
             own
         } else {
             let pair = ordered(rim.on.0, [rim.this.s, rim.other.s]);
             let at = ordered(rim.on.0, [rim.this_uv(over.mid()), qm]);
-            if !is_coincident_at(pair, at) {
-                return Ok(());
+            is_film = is_coincident_at(pair, at);
+            if !is_film {
+                if self.sides == SideReach::Half {
+                    return Ok(());
+                }
+                let Some(part) = self.with_room(rim, over)? else {
+                    return Ok(());
+                };
+                if part != over {
+                    return if is_long(&part, &rim.ivl) {
+                        self.one_stretch(rim, part)
+                    } else {
+                        self.short(rim, part)
+                    };
+                }
             }
             // The side is decided without it: what cannot be read of a film proposes none.
-            // perf: a second fit, for a range with none at the approximation that reads as one
-            // place at its middle; the wider bar is the film's, chosen by that reading.
-            let bar = up(self.approx + film).min(self.tol);
+            // perf: a second fit, for a range with none at the approximation; the wider bar is
+            // the film's or the stretch's, chosen by the reading at the range's middle.
+            let bar = if is_film {
+                up(self.approx + film).min(self.tol)
+            } else {
+                self.tol
+            };
             match self.other_pcurve(rim, over, feet, bar) {
-                Ok(Some(film)) => film,
+                Ok(Some(found)) => found,
                 Ok(None) | Err(Cut::Undecided) => return Ok(()),
                 Err(end) => return Err(end),
             }

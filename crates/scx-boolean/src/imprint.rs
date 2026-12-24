@@ -479,6 +479,7 @@ pub(crate) fn imprint(
     b.dangling = dangling;
     b.opened.clone_from(&ff.opened);
     b.crossed.clone_from(&ff.crossed);
+    b.far_sides.clone_from(&ff.far_sides);
     b.at.reserve(found.points.len());
     b.vertices(found)?;
     b.split(found)?;
@@ -847,6 +848,9 @@ struct Build<'a> {
     /// The pairs of leaning cylinders kept as their crossing ([`FaceFace::crossed`]), `a`'s
     /// face first: [`Build::crevice_walls`] reads them as it reads [`Self::opened`].
     crossed: BTreeSet<[FaceId; 2]>,
+    /// The pairs a side of one stands for the section of past half the coincidence off the
+    /// other ([`FaceFace::far_sides`]), `a`'s face first: [`Build::fit_proofs`] reads them.
+    far_sides: Vec<[FaceId; 2]>,
     /// The folds of the decision site `WallsOrder`'s sampled arm ([`Build::paired`]): its
     /// basis and the kept edges, for [`Imprint::decided`].
     decided: Vec<(Basis, Vec<EdgeId>)>,
@@ -880,6 +884,7 @@ impl<'a> Build<'a> {
             dropped: BTreeSet::new(),
             opened: BTreeSet::new(),
             crossed: BTreeSet::new(),
+            far_sides: Vec::new(),
             decided: Vec::new(),
         }
     }
@@ -1891,6 +1896,21 @@ impl Build<'_> {
         }
     }
 
+    /// How the pcurves fitted on `operand`'s face `f` are proved: the caller's way, but whole where
+    /// a side of the other operand's face stands for their section past half the coincidence off
+    /// `f`. A fit made on its samples states twice the farthest it saw, which for such an edge is
+    /// more than the sum it is held to ([`certified`]; row PF7452: a loft's circle 1e-5 off a
+    /// cone, its fit within 2.5e-5 stated 4.3e-5 and the cone refused).
+    // perf: those faces' fits pay their spans' proofs under Sample too.
+    fn fit_proofs(&self, operand: scx_brep::Operand, f: FaceId) -> Proofs {
+        let first = operand == Side::A.operand();
+        let far = self
+            .far_sides
+            .iter()
+            .any(|&[a, b]| f == if first { a } else { b });
+        if far { Proofs::Prove } else { self.proofs }
+    }
+
     /// `write`'s loops of `operand`'s face `f` on `surface`. An edge the writer finds off the
     /// surface by more than its accuracy, and by no more than the coincidence of the two
     /// entities, meets the face there by the operands' own accuracies: how far it lies off is
@@ -2800,7 +2820,7 @@ impl Build<'_> {
                     .iter()
                     .map(|l| l.iter().map(|(p, s, _)| (p.edge, *s)).collect())
                     .collect();
-                let proofs = self.proofs;
+                let proofs = self.fit_proofs(operand, f);
                 let (lr, fitted) = self
                     .write_loops(
                         view.surface(),
@@ -3016,7 +3036,7 @@ impl Build<'_> {
         }
         // Each cycle written alone, a cut with no exact pcurve fitted once for both of its
         // cycles (BO24).
-        let proofs = self.proofs;
+        let proofs = self.fit_proofs(operand, f);
         let (alone, fitted) =
             self.write_loops(surface, operand, f, budget, stop, |d, doc, budget| {
                 d.fitted_loops_alone(surface, &seqs, given, doc, proofs, budget, stop)

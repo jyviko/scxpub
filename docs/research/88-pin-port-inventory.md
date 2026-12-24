@@ -161557,3 +161557,23 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+
+
+## PF7452 as built (2026-12-24, area-lab-taper-loft-10): a side up to the whole coincidence off a patch is the curve in a common and a join
+
+- The case: a loft from a circle to a slot, and a cone off the same circle, its axis 6e-6 to 2.2e-5 aside. The circle stands up to that far off the
+  cone. It was a stretch only to half the coincidence; past it the section beside it was traced, and the pair refused. solidcore builds all three.
+- `general::SideReach`: how far off the other patch a side stands for the section, `Half` as before or `Whole`. The Boolean asks `Whole` for a selection
+  that cannot keep a part of one operand cut off by the other (`mouth::Pinch::parts`): a union, an intersection. A subtract, a symmetric difference and
+  an arrangement kept for any selection ask `Half`.
+- Why the operation decides: with `Whole` the cut had the two walls crossing beside the circle (`FacesCross`, 6e-6 to 1.3e-5). PF7964 is the row for it.
+- Such a circle is kept as it stands (`Certificate::stretch`), at the distance proved for it, and not re-traced. The fits on the two faces of such a pair are
+  proved whole under Sample (`Build::fit_proofs`): with the rule on every fit, the cut at 1e-5 and -7e-6 built with its walls in the wrong order.
+- For every operation: a side that follows the patch's own side neither ends nor cuts the range (`Work::follows_side`, proved over the middle half);
+  a span ending at a touch concedes no more than its distance from
+  the walls, and its branch then claims the walls alone (`CurveBound::ToSurfaces`).
+- Results (Sample, one run an offset, 3e-6 to 3e-5): common and join build at each but 1.1e-5, no definite finding, some pairs undecided or unchecked. The
+  cut is refused at 6e-6 to 1.1e-5 and 2e-5 to 2.2e-5, else builds with no definite finding; from 1.3e-5 two `LoopsCross` stay undecided.
+- Open: at 1.5e-5 to 2e-5 the walls' second curve in the common and the join is recorded 3.2e-5 to 4.2e-5 wide. Not traced.
+- sampled: the conceded span rests on the march's own debts (`RimStripWidth`, `MarchCert`), no new one. retries: none.

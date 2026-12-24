@@ -188,6 +188,32 @@ fn a_cone_beside_the_lofts_circle_within_the_resolution_is_cut_out_of_it() {
     });
 }
 
+/// Row PF7452: the cone's axis a whole resolution beside the loft's, so the loft's circle stands
+/// up to that off the cone's wall. It is on both walls to there, and is the curve the two cross
+/// in. Refused before (`Pcurve`): the circle past half the resolution was no such curve.
+#[test]
+fn a_cone_a_whole_resolution_beside_the_lofts_circle_is_common_with_it_and_joined() {
+    with_proofs(Proofs::Sample, |cx| {
+        let (w, c) = (walls(0.0, cx), cone_beside(1e-5, cx));
+        holds(&w, &c, &[BooleanOp::Intersect, BooleanOp::Union], cx);
+    });
+}
+
+/// The same cone cut out of the loft leaves a part of the loft thinner than the resolution beside
+/// the circle, which no rule here takes off rightly yet (row PF7964): it is refused, or clean.
+/// With the circle for the curve the walls crossed beside it; traced beside it, they stood in
+/// the wrong order round it.
+#[test]
+fn a_cone_a_whole_resolution_beside_the_lofts_circle_is_never_cut_out_of_it_wrong() {
+    with_proofs(Proofs::Sample, |cx| {
+        let (w, c) = (walls(0.0, cx), cone_beside(1e-5, cx));
+        if let Ok(cut) = boolean(&w, &c, BooleanOp::Subtract, cx) {
+            let report = check(&cut.body, cx, Scope::Full).unwrap();
+            assert!(report.is_clean(), "{report:?}");
+        }
+    });
+}
+
 #[test]
 fn the_tapered_join_holds_two_metres_from_the_origin() {
     with_proofs(Proofs::Sample, |cx| {

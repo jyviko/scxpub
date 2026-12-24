@@ -4975,6 +4975,7 @@ fn branch(
             walls: None,
             read: None,
             displaced: false,
+            stretch: false,
         },
     }))
 }

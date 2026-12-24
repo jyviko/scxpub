@@ -438,6 +438,9 @@ pub(crate) struct FaceFace {
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
     pub(crate) strips: Vec<([FaceId; 2], general::Strip)>,
+    /// The pairs a side of one stands for the section of past half the coincidence off the
+    /// other ([`is_far_side`]): stage 5 proves the fits on these faces whole.
+    pub(crate) far_sides: Vec<[FaceId; 2]>,
     /// Where an edge or a vertex of one side touches the inside of a face of the other at a
     /// merged point no pair's touch names ([`edge_touches`], PF3336): for the build alone to
     /// hold as a lone vertex in that face where both sides keep a piece there.
@@ -5014,6 +5017,22 @@ fn apart(
     Ok(None)
 }
 
+/// Whether the certificate is of a side the two surfaces cross along that stands for their
+/// section past half the coincidence off one of them, within the whole of it (row PF7452).
+fn is_far_side(c: &Certificate, res: Resolution) -> bool {
+    is_past_half(c, res) && c.is_side_within(res.zone())
+}
+
+/// Whether the certificate, as it is judged, is past half the coincidence off a surface.
+fn is_past_half(c: &Certificate, res: Resolution) -> bool {
+    let tol = res.approx();
+    let (to, on) = c.judged(res.zone());
+    to > tol
+        || on
+            .iter()
+            .any(|o| matches!(o, OnSurface::Within(w) if *w > tol))
+}
+
 /// A pair's answer as this stage reads it, from the closed forms or the general
 /// intersector: curves (each with whether it is closed), isolated points and coincident
 /// pieces.
@@ -5199,11 +5218,11 @@ impl Found {
             let c = &b.certificate;
             // judged by what the pin's span test read where the sampled arm took the spans,
             // unless the recorded bounds pass the zone (ruling 12-13 (A), row PF3824)
-            let (to, on) = c.judged(res.zone());
-            let loose = to > tol
-                || on
-                    .iter()
-                    .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
+            // A side the two cross along, past the bar and within the zone, is no solution of
+            // the two and has none to be re-traced to: it is the curve, at the distance its
+            // certificate proves (row PF7452: a loft's circle 7e-6 off a cone, `Uncertified`).
+            let side = is_far_side(c, res);
+            let loose = is_past_half(c, res) && !side;
             // A speck (every control point within `tol` of its first, PF2728) whose pcurves
             // both hold within `tol`, only its curve's bound loose: no span of a section at the
             // resolution, nothing a refit could carry. It goes on as traced, stating its
@@ -5283,6 +5302,7 @@ impl Found {
             } else if decided.is_some()
                 && contact == Contact::Transversal
                 && !speck
+                && !side
                 && !general::runs_along_seam(&b.pcurves, surfaces, res.zone().mm())
             {
                 // The march's sampled arm (MarchCert's fork, PF3302) emits the branch as the
@@ -7502,6 +7522,8 @@ struct Ask {
     sampled: bool,
     /// The caller's proofs: under [`Proofs::Sample`] the march's spans are sampled.
     proofs: Proofs,
+    /// How near a rim stands for the section beside it ([`crate::mouth::Pinch::parts`]).
+    sides: general::SideReach,
     /// Stage 3's proved crossings of one face's rim with the other's surface
     /// ([`rim_crossings`]).
     crossings: Vec<general::RimCrossing>,
@@ -7866,6 +7888,16 @@ fn pairs<'o>(
     }
     let mut readings = found.readings.clone();
     let twins = crate::twin_faces::TwinFaces::of(ops, &found.pairs);
+    // A rim past half the coincidence off the other wall stands for their section only in a
+    // selection that keeps no part of one operand cut off by the other (row PF7452: a cone
+    // 7e-6 aside of a loft's round end; cut out of the loft it left the two walls crossing
+    // beside the rim, `FacesCross`). A subtract, and an arrangement kept for any selection,
+    // trace the section there instead.
+    let sides = if found.pinch.is_some_and(|p| !p.parts()) {
+        general::SideReach::Whole
+    } else {
+        general::SideReach::Half
+    };
     for (at, &(fa, fb)) in found.pairs.iter().enumerate() {
         stop.check()?;
         // A pair standing for one operand's own two faces meets only where stage 2 found
@@ -8256,6 +8288,7 @@ fn pairs<'o>(
                     within,
                     sampled,
                     proofs,
+                    sides,
                     crossings: crossings.clone(),
                 };
                 let (traced, owed, decided) = asked
@@ -8272,11 +8305,11 @@ fn pairs<'o>(
                         let decision = match own {
                             Some([x, y]) => general::intersect_crossing_kept(
                                 x, &wa, y, &wb, acc, gaps, &crossings, res, within, sampled,
-                                proofs, kept, budget, stop,
+                                proofs, sides, kept, budget, stop,
                             ),
                             None => general::intersect_crossing_under(
                                 na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled,
-                                proofs, budget, stop,
+                                proofs, sides, budget, stop,
                             ),
                         };
                         let (traced, owed) = decision
@@ -8293,6 +8326,13 @@ fn pairs<'o>(
                 // (PF7882) left out as read at stations.
                 out.sampled
                     .extend(traced.debts().map(|owed| ([fa, fb], owed)));
+                if traced
+                    .branches
+                    .iter()
+                    .any(|b| is_far_side(&b.certificate, res))
+                {
+                    out.far_sides.push([fa, fb]);
+                }
                 out.strips
                     .extend(traced.strips.iter().map(|&t| ([fa, fb], t)));
                 if read {
@@ -17234,6 +17274,7 @@ mod asked_tests {
             within: Length::from_mm(within),
             sampled: false,
             proofs: scx_num::cert::Proofs::Prove,
+            sides: scx_ssi::general::SideReach::Half,
             crossings: Vec::new(),
         }
     }

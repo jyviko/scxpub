@@ -721,6 +721,13 @@ pub struct Certificate {
     /// where every span was proved, or the branch was built by another method: the bounds are
     /// what is judged.
     pub read: Option<Reading>,
+    /// Whether the branch is a side of one surface along which the two cross, standing for the
+    /// section beside it (a crossing stretch, row PF3006), asked for to the whole coincidence
+    /// ([`SideReach::Whole`](super::SideReach::Whole), row PF7452). `curve` and `on_surface`
+    /// are then the side's own distance from the surfaces, proved over its whole length, and
+    /// the curve is no solution of the two: where it stands past half the coincidence off one
+    /// there is nothing nearer to re-trace it to, and up to the whole coincidence it is on both.
+    pub stretch: bool,
     /// The surfaces traced stood off the stored ones, and where the stored ones cross along this
     /// branch is not proved ([`Withheld::Displaced`]).
     pub displaced: bool,
@@ -771,6 +778,18 @@ impl Certificate {
         } else {
             bounds
         }
+    }
+
+    /// Whether this is a side the surfaces cross along ([`Self::stretch`]) on both within `zone`:
+    /// the curve is then taken as it stands, however near `zone` it is.
+    #[must_use]
+    pub fn is_side_within(&self, zone: Length) -> bool {
+        self.stretch
+            && self.curve.to_surfaces() <= zone
+            && self.on_surface.iter().all(|o| match o {
+                OnSurface::Exact => true,
+                OnSurface::Within(w) => *w <= zone,
+            })
     }
 
     /// The certificate for the operands the other way round: each side's claims swapped.
@@ -999,6 +1018,7 @@ mod tests {
             walls: None,
             read,
             displaced: false,
+            stretch: false,
         };
         let read = Reading {
             curve: mm(4e-7),

@@ -4397,6 +4397,7 @@ impl Work<'_, '_> {
             within * TRACE_ASK,
             false,
             proofs,
+            general::SideReach::Half,
             self.budget,
             self.stop,
         )

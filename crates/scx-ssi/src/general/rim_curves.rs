@@ -66,7 +66,7 @@ use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Strip, Touch, Traced,
 };
-use super::{Known, key, settled};
+use super::{Known, SideReach, key, settled};
 use crate::error::SsiError;
 
 /// A point the sides' search found where a curve of the intersection starts ([`Class::Start`]).
@@ -289,7 +289,7 @@ pub(super) fn rim_stretches(
         pair.e,
         res,
         Length::from_mm(tol),
-        pair.proofs(),
+        pair.rule,
         budget,
         stop,
     )?;
@@ -688,7 +688,7 @@ impl Pair<'_> {
             self.e,
             self.res,
             Length::from_mm(self.tol),
-            self.proofs(),
+            self.rule,
             budget,
             stop,
         )
@@ -707,7 +707,7 @@ impl Pair<'_> {
             on,
             self.res,
             Length::from_mm(self.tol),
-            self.proofs(),
+            self.rule,
             budget,
             stop,
         )
@@ -1469,6 +1469,7 @@ impl Pair<'_> {
                 walls: None,
                 read: None,
                 displaced: false,
+                stretch: cross && self.rule.sides() == SideReach::Whole,
             },
         })
     }

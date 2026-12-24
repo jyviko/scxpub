@@ -180,6 +180,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::patch::{Jet, Patch};
 
+use super::SideReach;
 use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
 use super::rim_curves::{band, on_branch, stands_for, strip_foot};
@@ -221,6 +222,8 @@ pub(crate) struct Rule {
     /// How many points the search of a span over a face's corner places at most
     /// ([`Rule::corner_tries`]).
     corner_tries: usize,
+    /// How far off the other surface a side may stand and be a stretch on it.
+    sides: SideReach,
 }
 
 /// [`Rule::corner_tries`], but in a test that sets it. Each halving of the stretch nearest the face
@@ -236,6 +239,7 @@ impl Rule {
         starts: false,
         proofs: Proofs::Prove,
         corner_tries: CORNER_TRIES,
+        sides: SideReach::Half,
     };
 
     /// Every span proved: the Prove arm.
@@ -245,6 +249,7 @@ impl Rule {
         starts: false,
         proofs: Proofs::Prove,
         corner_tries: CORNER_TRIES,
+        sides: SideReach::Half,
     };
 
     /// The sampled arm, made only with the fork's licence (research 105 §3.1).
@@ -255,6 +260,7 @@ impl Rule {
             starts: false,
             proofs: Proofs::Prove,
             corner_tries: CORNER_TRIES,
+            sides: SideReach::Half,
         }
     }
 
@@ -307,6 +313,17 @@ impl Rule {
     /// (`field::nearest_cross`).
     pub(crate) const fn corner_tries(self) -> usize {
         self.corner_tries
+    }
+
+    /// This rule, a side a stretch on the other surface up to `sides` off it.
+    pub(crate) const fn with_sides(self, sides: SideReach) -> Self {
+        Self { sides, ..self }
+    }
+
+    /// How far off the other surface a side is still a stretch on it: [`SideReach::Half`]
+    /// unless set by [`Rule::with_sides`].
+    pub(crate) const fn sides(self) -> SideReach {
+        self.sides
     }
 
     /// The mode the pair is asked under: [`Proofs::Prove`] unless set by [`Rule::under`].

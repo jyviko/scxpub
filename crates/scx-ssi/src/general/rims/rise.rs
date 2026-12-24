@@ -46,7 +46,8 @@ use scx_surface::{Surface, end_reach};
 use super::super::loops::Side;
 use super::super::net::up;
 use super::{
-    Cut, Kind, Patch, Rim, RimPoint, Rims, SIDES, Stretch, StretchEnd, Work, on_side, ordered,
+    Cut, Kind, Patch, Rim, RimPoint, Rims, SIDES, SideReach, Stretch, StretchEnd, Work, on_side,
+    ordered,
 };
 use crate::error::SsiError;
 
@@ -196,6 +197,7 @@ fn on_rim<T>(
         approx: tol.mm(),
         res,
         proofs: Proofs::Prove,
+        sides: SideReach::Half,
         budget,
         stop,
         out: Rims::default(),
@@ -972,6 +974,7 @@ mod reach_tests {
             approx: TOL,
             res: Resolution::new(Length::from_mm(TOL)).unwrap(),
             proofs: Proofs::Prove,
+            sides: SideReach::Half,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
             out: Rims::default(),
@@ -1061,6 +1064,7 @@ mod reach_tests {
             approx: 0.5 * TOL,
             res: Resolution::new(Length::from_mm(TOL)).unwrap(),
             proofs: Proofs::Prove,
+            sides: SideReach::Half,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
             out: Rims::default(),
@@ -1147,6 +1151,7 @@ mod reach_tests {
             approx: 0.5 * TOL,
             res: Resolution::new(Length::from_mm(TOL)).unwrap(),
             proofs: Proofs::Prove,
+            sides: SideReach::Half,
             budget: &mut Budget::unlimited(),
             stop: &Stop::new(),
             out: Rims::default(),

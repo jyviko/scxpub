@@ -99,6 +99,13 @@ impl Pinch {
             .all(|m| self.solid(m))
     }
 
+    /// Whether the selection may keep a part of one operand cut off by the other's wall: the
+    /// material of one alone solid, and of both together not (a subtract, a symmetric
+    /// difference). A union keeps both, and an intersection neither alone.
+    pub(crate) fn parts(self) -> bool {
+        !self.solid(Membership::BOTH) && (self.solid(Membership::A) || self.solid(Membership::B))
+    }
+
     /// Whether the selection keeps the walls of `side`'s operand where they stand inside
     /// the other operand (`inside`) or outside it: the cells either side of them differ.
     pub(crate) fn keeps_walls(self, side: Side, inside: bool) -> bool {
