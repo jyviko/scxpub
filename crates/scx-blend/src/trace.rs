@@ -14017,12 +14017,7 @@ impl<'a> Tracer<'a> {
         // at the end of a held chamfer's edge its rails may turn, where it starts to narrow into
         // the next edge's tangent end, and past it this edge's faces may have no section of the
         // asked length: the span ends there by its own side's rate (row PF1992)
-        // (not at a tangent end, where the chamfer closes and the leg with it: [`Tracer::close`])
-        let ends = self.blend.held_along() && self.edge_t.contains(&t1) && {
-            let [a, b] = self.edge_t;
-            let [below, above] = self.blend.narrows();
-            !(if t1 == a.min(b) { below } else { above })
-        };
+        let ends = self.blend.held_along() && self.edge_t.contains(&t1);
         let knot = if self.knots_by_newton() {
             // the knot as the pin's sampled trace solves it, Newton's feet with no proof
             // (row PF3872); a station is proved from the same seed only where an exit reads one
