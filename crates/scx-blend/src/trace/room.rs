@@ -847,7 +847,7 @@ mod tests {
                 [top, lift, 2.0],
             ];
             let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
-            Surface::Nurbs(std::sync::Arc::new(
+            Surface::Nurbs(Arc::new(
                 NurbsSurface::new(k.clone(), k, net, None).unwrap(),
             ))
         };
@@ -887,9 +887,7 @@ mod tests {
                 })
                 .collect();
             let net = scx_nurbs_surface::Net::new(2, rows.len(), points).unwrap();
-            Surface::Nurbs(std::sync::Arc::new(
-                NurbsSurface::new(along, up, net, None).unwrap(),
-            ))
+            Surface::Nurbs(Arc::new(NurbsSurface::new(along, up, net, None).unwrap()))
         };
         let rows = [0.0, 5.0, 5.0 + 5e-7, 5.0 + 1e-6, 10.0];
         assert!(flat_net(&wall(&rows, &[0.0; 5])));
