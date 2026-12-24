@@ -3963,7 +3963,7 @@ pub(crate) fn blend_past_touching(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     if !opts.any_mitre_first() {
-        return blend_as(body, asks, opts, Entry::Asked, cx);
+        return blend_as(body, asks, opts, cx);
     }
     // MitreFirst (row `PF2086`, pin #27140): the blend with every such turn mitred; where
     // that is refused, for any reason but a stop (a size too large included: a swept turn can
@@ -3972,7 +3972,7 @@ pub(crate) fn blend_past_touching(
     // the choice as asked, read as the mitre where a turn is built (`corner::asked_turn`), as
     // the pin's `pass_on` reads it: the setback corner style takes a MitreFirst turn as it
     // takes Auto's (row `PF5594`), an explicitly asked mitre being built as asked.
-    let mitred = blend_as(body, asks, opts, Entry::Asked, cx);
+    let mitred = blend_as(body, asks, opts, cx);
     let rounds = asks.iter().all(|a| {
         a.section == scx_surface::blend::Section::Circle
             && matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
@@ -3984,13 +3984,7 @@ pub(crate) fn blend_past_touching(
             // the pin's own retry (`blend_impl_in`'s MitreFirst arm, RD77): the whole blend
             // again with Auto's turns, its result owing PinRetry
             // perf: where the mitre is refused the blend runs twice (RD77, PF2086)
-            match blend_as(
-                body,
-                asks,
-                &opts.mitre_first_as(TurnChoice::Auto),
-                Entry::Asked,
-                cx,
-            ) {
+            match blend_as(body, asks, &opts.mitre_first_as(TurnChoice::Auto), cx) {
                 Ok(mut done) => {
                     let mark = cx.scratch.owed_mark();
                     cx.scratch.owe(Owed::PinRetry, None);
@@ -4016,25 +4010,11 @@ fn larger_fit(mitred: InsertError, swept: InsertError) -> InsertError {
     }
 }
 
-/// Which pass of a blend [`blend_as`] runs: the steps before the build differ for the
-/// Roll-over's second pass, as the pin's `pass` reads its `roll_over` step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Entry {
-    /// The blend asked, or a pass of it other than the one below.
-    Asked,
-    /// The Roll-over's second pass: its concave chain, blended on the first pass's body
-    /// (`crate::rollover::cusp::roll`; the pin's `RollOverStep::Concave`). A single open
-    /// round's seam turn ([`crate::seam_pieces::off_open_round`]) is not taken there, as the
-    /// pin takes it only on a pass with no Roll-over step.
-    ConcaveChain,
-}
-
-/// [`blend_with`] as the pass `pass`.
+/// [`blend_with`] with the turns and setbacks `opts` gives, and nothing chosen for it.
 pub(crate) fn blend_as(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
@@ -4049,10 +4029,10 @@ pub(crate) fn blend_as(
     // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
     let split = crate::blended_fans::split(body, asks, cx)?;
     let (body, blended) = match &split {
-        None => (body, blend_asked(body, asks, opts, pass, cx)),
+        None => (body, blend_asked(body, asks, opts, cx)),
         Some(s) => (
             &s.body,
-            blend_asked(&s.body, asks, opts, pass, cx)
+            blend_asked(&s.body, asks, opts, cx)
                 .and_then(|done| crate::blended_fans::join(s.changes.clone(), &s.points, done, cx)),
         ),
     };
@@ -4149,7 +4129,6 @@ fn flat_corner(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    pass: Entry,
     found: &crate::flat_corner::FlatCorner,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
@@ -4171,7 +4150,7 @@ fn flat_corner(
         done,
         mut made,
         fills,
-    } = blend_asked(&healed, &on, opts, pass, cx)?;
+    } = blend_asked(&healed, &on, opts, cx)?;
     for m in &mut made {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
         // the blend in the two picks' place answers for the first, the larger round's
@@ -4202,7 +4181,6 @@ fn blend_asked(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a swept turn is a ball's: every ask a circular round, decided before anything is read
@@ -4236,7 +4214,7 @@ fn blend_asked(
         return crate::past_voids::blend_past(
             body,
             &reached,
-            |on, cx| blend_asked(on, asks, opts, pass, cx),
+            |on, cx| blend_asked(on, asks, opts, cx),
             cx,
         );
     }
@@ -4255,8 +4233,7 @@ fn blend_asked(
                 edge_turns: clean.turns,
                 ..opts.clone()
             };
-            let Blended { done, made, fills } =
-                blend_asked(&clean.body, &clean.asks, &opts, pass, cx)?;
+            let Blended { done, made, fills } = blend_asked(&clean.body, &clean.asks, &opts, cx)?;
             let changes = clean.changes.then(done.changes, &done.body, |o| o);
             return Ok(Blended::new(
                 Done::new(done.body, changes, done.report),
@@ -4276,7 +4253,7 @@ fn blend_asked(
         let tol = cx.doc.resolution().approx().mm();
         match crate::flat::flatten(body, &nets, tol, cx) {
             Ok((flat, first)) => {
-                let Blended { done, made, fills } = blend_asked(&flat, asks, opts, pass, cx)?;
+                let Blended { done, made, fills } = blend_asked(&flat, asks, opts, cx)?;
                 let changes = first.then(done.changes, &done.body, |o| o);
                 return Ok(Blended::new(
                     Done::new(done.body, changes, done.report),
@@ -4293,7 +4270,7 @@ fn blend_asked(
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
     // `PF3962`), decided from closed forms before anything is read
     if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {
-        return flat_corner(body, asks, opts, pass, &found, cx);
+        return flat_corner(body, asks, opts, &found, cx);
     }
     // the pin's refusal of a round too small to change the part or to build, before the
     // edges are prepared (`refuse_rounds_too_small`)
@@ -4343,7 +4320,7 @@ fn blend_asked(
     match bands_before(body, asks, opts, cx)? {
         Before::Clear => {}
         Before::Refused(refused) => return Err(refused),
-        Before::Tied(tie) => return blend_tied(body, asks, opts, pass, &tie, cx),
+        Before::Tied(tie) => return blend_tied(body, asks, opts, &tie, cx),
     }
     // a boss or cut standing in a round's band, kept (row `PT202`, the pin's
     // `keep_features_in_bands`): the blend of the body without it, then the Booleans
@@ -4357,7 +4334,7 @@ fn blend_asked(
     }
     // the splits of one surface where asked edges meet, taken out first (row `PF898`)
     let Some(clean) = clean else {
-        return blend_clean(body, asks, opts, pass, cx);
+        return blend_clean(body, asks, opts, cx);
     };
     let Blended {
         done,
@@ -4370,7 +4347,6 @@ fn blend_asked(
             edge_turns: clean.turns,
             ..opts.clone()
         },
-        pass,
         cx,
     )?;
     for m in &mut made {
@@ -4391,7 +4367,6 @@ fn blend_clean(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // two faces of one cylinder or cone split at its seam, an asked edge cut by the split
@@ -4402,7 +4377,7 @@ fn blend_clean(
     // adds, at each end of the chain, the edges at each side edge's far end and, where one is
     // a seam split of the face the blend ends on, one length enclosure of the side edge
     if let Some(off) = crate::seam_pieces::off_seam_splits(body, asks, cx)? {
-        let Blended { done, made, fills } = blend_clean(&off.body, &off.asks, opts, pass, cx)?;
+        let Blended { done, made, fills } = blend_clean(&off.body, &off.asks, opts, cx)?;
         let changes = off.changes.then(done.changes, &done.body, |o| o);
         let report = reported(&done.body, done.report.work);
         return Ok(Blended::new(
@@ -4425,21 +4400,6 @@ fn blend_clean(
     // reaches: turned clear first (pin #19691)
     if let Some(off) = crate::seam_pieces::off_short_pieces(body, asks, opts, cx) {
         return blend_off(off, opts, 0, cx);
-    }
-    // an open round beside a cylinder whose seam its End or band may reach: the seam turned
-    // into the widest gap the round's edges leave first, and put back after on each face
-    // where the blend left its edges as the turn did, else left turned (pin #24782; one
-    // unbranched chain of one radius too, its seam to the middle of the widest gap clear of
-    // the face's other loops, row PF6107); not on the Roll-over's second pass (the pin's
-    // `roll_over == RollOverStep::No`). Turned or not, a seam the
-    // trim still crosses is cut there after (`seams_across`)
-    // perf: PF6107: the test reads each asked edge's faces' loops once; where a cylinder's
-    // seam is off the middle of the gap, a turn and an attempt to turn it back
-    if pass == Entry::Asked
-        && let Some(open) = crate::seam_pieces::open_round(body, asks, opts)
-        && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, &open, asks, cx)
-    {
-        return blend_turned_back(off, &turned, opts, blend_placed, cx);
     }
     blend_supported(body, asks, opts, cx)
 }
@@ -4488,23 +4448,7 @@ fn blend_off(
     work: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    blend_off_by(off, opts, work, blend_placed, cx)
-}
-
-/// One blend of a body: [`blend_placed`], or [`blend_once`] for a pass of
-/// [`overflow_first`].
-pub(crate) type BlendBy =
-    fn(&Brep, &[BlendAsk], &BlendOptions, &mut Cx<'_>) -> Result<Blended, InsertError>;
-
-/// [`blend_off`] blended by `by`.
-fn blend_off_by(
-    off: crate::seam_pieces::Off,
-    opts: &BlendOptions,
-    work: u64,
-    by: BlendBy,
-    cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = by(&off.body, &off.asks, opts, cx)?;
+    let Blended { done, made, fills } = blend_placed(&off.body, &off.asks, opts, cx)?;
     let changes = off.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work + done.report.work);
     Ok(Blended::new(
@@ -4512,30 +4456,6 @@ fn blend_off_by(
         made,
         fills,
     ))
-}
-
-/// [`blend_off`] of an open round on its turned body, blended by `by`; after it each turned seam is
-/// put back where [`crate::seam_pieces::seams_back`] finds it may be (face by face: one whose edges the
-/// blend moved stays turned), and a seam the blend's edges cross then is cut there
-/// ([`seams_across`], rows `PF6107`, `PF7087`).
-pub(crate) fn blend_turned_back(
-    off: crate::seam_pieces::Off,
-    turned: &[scx_brep::seam::Turned],
-    opts: &BlendOptions,
-    by: BlendBy,
-    cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
-    let blended = blend_off_by(off, opts, 0, by, cx)?;
-    let Some((body, back)) = crate::seam_pieces::seams_back(&blended.done.body, turned, cx) else {
-        return seams_across(blended, cx);
-    };
-    let Blended { done, made, fills } = blended;
-    let changes = done.changes.then(back, &body, |o| o);
-    let report = reported(&body, done.report.work);
-    seams_across(
-        Blended::new(Done::new(body, changes, report), made, fills),
-        cx,
-    )
 }
 
 /// [`blend_with`] on a body whose chains split no seam: a law cut at its breaks first.
@@ -8743,11 +8663,10 @@ fn blend_tied(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
-    pass: Entry,
     tie: &Tie,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blend_asked(body, &tie.rest, opts, pass, cx)?;
+    let Blended { done, made, fills } = blend_asked(body, &tie.rest, opts, cx)?;
     let chain_of = |ask: usize| tie.plan.chains().iter().position(|c| c.ask() == ask);
     let made = made
         .into_iter()
@@ -10582,10 +10501,6 @@ fn blend_metered(
 /// `Pass::earlier`): where what is left meets them it is blended as one blend with them, no
 /// asked edge ending smoothly into an edge of theirs ([`crate::plan::plan_after`]).
 ///
-/// A lead of one open round takes the single open round's seam turn
-/// ([`crate::seam_pieces::off_open_round`], put back after where it may be; row `PF1972`), as the pin's
-/// one-edge `together` pass is its ordinary `pass`.
-///
 /// A round mitred to a lead round at a face's concave corner goes first with it, through
 /// every pair ([`mitred_asks`], row `PF1438`, the pin's `coupled`); where that takes every ask,
 /// the asks go together.
@@ -10758,21 +10673,11 @@ fn overflow_first(
                 .note_warning(not_flat(vertex, NoFlatCorner::Passes));
         }
     }
-    // a lead of open rounds beside a cylinder whose seam its End may reach takes the seam
-    // turn as any open round does (row PF1972, the pin's `together` pass is its `pass`,
-    // `chain_seams::seam_turns_for_open_round`); a seam its trim still crosses is cut there
-    // (row PF7087)
-    let open = crate::seam_pieces::open_round(body, &lead_asks, opts);
-    let off = open
-        .as_ref()
-        .and_then(|o| crate::seam_pieces::off_open_round(body, o, &lead_asks, cx));
-    let first = match (off, &open) {
-        (Some((off, turned)), _) => blend_turned_back(off, &turned, opts, blend_once, cx),
-        // what follows is blended on this body: a seam its trim crosses is cut first
-        (None, Some(_)) => blend_once(body, &lead_asks, opts, cx).and_then(|b| seams_across(b, cx)),
-        (None, None) => blend_once(body, &lead_asks, opts, cx),
-    }
-    .map_err(|e| as_main(asks_as_given(e, &lead_places)))?;
+    // what follows is blended on this body: a closed face's seam its trim crosses is cut there
+    // first (rows PF7082, PF7087)
+    let first = blend_once(body, &lead_asks, opts, cx)
+        .and_then(|b| seams_across(b, cx))
+        .map_err(|e| as_main(asks_as_given(e, &lead_places)))?;
     // what the lead left of each other asked edge (the pin reads it by the edge's tag); row
     // PF3138 (review fix): where the lead cut an edge longer than the reach at which the
     // insert makes two new vertices one down to pieces each within it ([`short_of_reach`]),
