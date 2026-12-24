@@ -154696,3 +154696,46 @@ projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a 
   refused early takes up to 3.3 times as long (23 to 76 ms). `booleans/4505` with net walls, the case with most of the runs that do not prove:
   115.6 s before, 115.3 s after.
 - sampled: none. retries: none new. slow-downs: a second enclosure on spans the first leaves open (`// perf:` at the site). pin-shape: none.
+
+## PF7660 as built (2026-12-23, area-round-touch-1): a plane on a curvature-continuous round's contact line
+
+- The case: a plate 40 by 30 by 10 with one spline side, that side's top edge rounded, and a profile standing on the top plane. The tool's
+  bottom plane and the round share the round's contact line, where tangent and curvature agree. With a circular round it built. With a
+  curvature-continuous one every union, subtraction and intersection was refused: `a span through ... could not be certified`, or on the s
+  shaped side `a region of size 2.0 ... is neither proved apart nor loop-free`. A block that seemed to stay clear of the s plate's round does
+  cross its contact line, which dips to y 10 at x 27: the same touch, no second cause.
+- The rule that proves such a pair clear was here already (`tangent_along::stands_clear`, PF2714: a net on one side of the plane of its rim
+  meets it only along the rim, which stage 2 tests against the plane face) with two limits. It read only a stored net, and a blend's face is
+  procedural; and it tried only a crossing and a circular section's tangency. Now stage 4 hands it the net the pair is read through
+  (`NetRead`, with its gap), and it tries contacts up to order 5, the least first. A curvature-continuous round has four control rows in the
+  plane (contact of order 3), all others on one side: the sign is proved from the rows, before any search.
+- Against another net held flat, the other face's distance past the plane is bounded on both sides, so the band's height can prove it too.
+- The band is a height criterion. The proof has two bars, either enough: the two meet within a quarter of the reach of the rim, or the net
+  stays within a quarter of the reach of the plane wherever they can meet. For the higher orders it is mostly the second, and there the
+  distance from the rim that goes with it can be past the first bar.
+- The heights are read from what the surface is evaluated from (area-lab-round-touch-2). A rational net is evaluated from its stored
+  numerators, the products of weight and point, rounded. The rows' heights were read from the points alone. 2^40 from the origin three rows
+  whose points lie in the plane have numerators 2^-13 to the other side; the surface then crosses the plane well inside the face, and the pair
+  was passed over as clear. Each row's height is now an interval that holds the point's and the stored numerator's over its weight, in every
+  place a height is used (the rows in the plane, the least and most of the others and their sign, the row beside the rim). The numerator is
+  taken about the plane's origin with its product held whole, so near the origin the interval is as narrow as the rounding itself. Where it is
+  too wide the pair is searched, as any other.
+- pin-shape: other than the pin. The pin finds the line by a sampled tangent-curve pass (`tangent_curves.rs` `find_tangent_curves`) and merges
+  the runs beside edges (`edge_along_face.rs` `merge_runs_beside_edges`). Here the existing proof is extended; nothing is traced.
+- Volumes, against an integral made outside the kernel, joined with a prism 10 high over the flat top: the arch side 21467.0581, 20957.7591,
+  20423.5450 at radius 1, 2, 3; the s side 15394.0879, 14762.6951, 14105.7676.
+- Still refused, on main as well:
+  - The flat top extruded down through the plate, whose wall crosses the round along their shared rim: at radius 2 on the arch, and at 2 and 3
+    on the s side. On the s side at 2 the circular round is refused too. On the arch at radius 1 it builds now.
+  - The s plate with every face a net: `NURBS geometry is not intersected yet (edge on surface)`, with a circular round too.
+  - Under Prove the round itself, along a spline wall (the blend's `Net`, cause `Joint` at 0). The tests make it under Sample.
+- The Full check finds nothing on any of these bodies. A block across the contact line leaves pairs undecided (`SsiRefused`, `Procedural`, which
+  circular rounds leave too; on the arch also `RadialOrder`, `Tangent`, and at radius 1 `FacesCross`, `Precision`).
+- sampled: none. retries: none.
+- slow-downs: the arch cut downwards at radius 2 is refused after 62 s, where main refused it after 0.1 s: the touch no longer stops it, and
+  the search of the wall against the round does. Main spends 56 s so on the s plate's circular round. Held by the slow-tier test
+  `a_prism_under_the_flat_top_beside_a_curvature_round_of_radius_2_is_refused` for row PF7839, which owns the cost.
+- Tests: `tangent_along` `a_smooth_rounds_net_stands_clear_of_a_flat_face_on_its_rail`,
+  `rows_in_the_plane_whose_stored_numerators_leave_it_prove_nothing`, `rational_rows_in_the_plane_near_the_origin_are_proved_clear`;
+  `scx-blend` `plate_extended_up`; the case lab's `spline_plate` points `arch_curvature` and `s_curvature`, now a match with solidcore in volume
+  and area, 8 faces for its 9. The arch's NURBS twin builds with 11 faces (PF7546); the `s` plate's is still refused (PF7771).
