@@ -410,6 +410,20 @@
 //! taken, so no band proved before changes; where neither does the pair is asked whole as
 //! before.
 //!
+//! **Long edges** (row `PF8294`). While a piece is longer than the bands reach from the edge, a
+//! finer cut has it meet less of the edge; once it is shorter, the pairs whose boxes meet span
+//! the same arc at every count ("Narrow bands on a closed edge"). On an edge long enough
+//! [`MAX_PIECES`] is reached first: a bevel's rail 65 mm round a torus's turned slit (one edge since
+//! the torus keeps its own seams, row `PF7095`) has pieces of 0.128 mm there against a reach of
+//! 0.085, and is proved at 1024. So where a face is procedural, an open edge that no search above
+//! proves and whose pieces are still longer than the reach is cut finer, until they are not or up
+//! to [`MAX_FINER`] ([`finest_long`]), at the full width and through the edge or the link the first
+//! search read. Those counts are charged to the edge's share of the pair's budget, as a crease's
+//! are ("Runs the corner covers"); where they prove none the pair is left as before. Decided from
+//! the edge before anything is asked. A short edge stays at [`MAX_PIECES`]: cut finer whatever its
+//! length, a crease 0.36 mm long got a band of thousands of boxes, and the asks around them ran
+//! to the pair's cap where the pair asked whole is decided.
+//!
 //! **Procedural nets** (row `PF1620`). A procedural face other than a blend's is read as its
 //! net, within the net's bound (its pad) of the face's points at the same parameters (the
 //! `cross` module doc, "Procedural faces as their nets"). Every image the proof reads is the
@@ -551,12 +565,14 @@ const APART: f64 = 4096.0;
 /// The first count of pieces along the edge.
 const FIRST_PIECES: usize = 8;
 
-/// The most pieces along the edge: past it the band is not taken.
+/// The most pieces along the edge a search tries first: past it only a long edge is cut finer, up
+/// to [`MAX_FINER`] (module doc, "Long edges").
 const MAX_PIECES: usize = 512;
 
 /// The most pieces along the edge where a band proved at [`MAX_PIECES`] or fewer is cut
 /// finer, for a tube's dropped end run to come within the other face's narrow end (row
-/// `PF1811`, `band_of`), and the finest a graded cut's end pieces are (row `PF1983`, [`Cut`]).
+/// `PF1811`, `band_of`), the finest a graded cut's end pieces are (row `PF1983`, [`Cut`]), and
+/// the finest a long edge is cut (row `PF8294`).
 /// A choice of method like [`MAX_PIECES`]: the band first proved is taken where no finer
 /// cut does it.
 const MAX_FINER: usize = 4 * MAX_PIECES;
@@ -1557,6 +1573,8 @@ struct Laid<'a> {
     curve: &'a Curve,
     span: (f64, f64),
     theta: f64,
+    /// The bands' reach from the edge (mm).
+    reach: f64,
     refused_unbanded: bool,
     /// Both sides were floored side bands, tubed instead (row `PF1541`, module doc,
     /// "Floored sides").
@@ -1863,6 +1881,7 @@ fn laid_along<'a>(
         curve,
         span: (t0, t1),
         theta,
+        reach,
         refused_unbanded,
         floored,
         defined: false,
@@ -1890,6 +1909,7 @@ fn band_of(
         curve,
         span: (t0, t1),
         theta,
+        reach,
         refused_unbanded,
         floored,
         defined,
@@ -2001,6 +2021,7 @@ fn band_of(
         |sides: &[Side<'_>; 2],
          plane: Option<&PlaneOf>,
          via: Option<&Images<'_>>,
+         counts: Counts,
          budget: &mut Budget|
          -> Option<[Strip; 2]> {
             let mut first = None;
@@ -2047,8 +2068,11 @@ fn band_of(
             // (`beyond`, below): the finer counts go no further than [`MAX_PIECES`] and are
             // charged to the edge's share, and the finest proved is kept once it runs out.
             let mut for_ball = false;
-            let mut n = FIRST_PIECES;
-            while n <= MAX_PIECES || (first.is_some() && !for_ball && n <= MAX_FINER) {
+            let (mut n, most) = match counts {
+                Counts::First => (FIRST_PIECES, MAX_PIECES),
+                Counts::Finer(most) => (2 * MAX_PIECES, most),
+            };
+            while n <= most || (first.is_some() && !for_ball && n <= MAX_FINER) {
                 let mut prove = |budget: &mut Budget| {
                     proved(
                         curve,
@@ -2064,7 +2088,7 @@ fn band_of(
                         budget,
                     )
                 };
-                let v = if for_ball {
+                let v = if for_ball || matches!(counts, Counts::Finer(_)) {
                     match finer.prove(budget, prove) {
                         Some(v) => v,
                         None => break,
@@ -2352,11 +2376,11 @@ fn band_of(
             .as_ref()
     };
     let mut sides = sides;
-    if let Some(found) = search(&sides, None, via.as_ref(), budget) {
+    if let Some(found) = search(&sides, None, via.as_ref(), Counts::First, budget) {
         return Some(found);
     }
     if let Some(pl) = plane()
-        && let Some(found) = search(&sides, Some(pl), via.as_ref(), budget)
+        && let Some(found) = search(&sides, Some(pl), via.as_ref(), Counts::First, budget)
     {
         return Some(found);
     }
@@ -2368,6 +2392,10 @@ fn band_of(
     // perf: row PF2563: a pair refused unbanded whose tube proves at no count is searched
     // over every count again, narrowed: the fillets pin tests' progress run 16.294e12 ->
     // 16.447e12 instructions (+0.94%), the fillets corpus 5.132e12 -> 5.153e12 (+0.41%).
+    if !refused_unbanded {
+        return None;
+    }
+    let full = sides.clone();
     let mut narrowed = false;
     for s in &mut sides {
         if let Kind::Tube(t) = &mut s.kind {
@@ -2375,14 +2403,15 @@ fn band_of(
             narrowed = true;
         }
     }
-    if !refused_unbanded {
-        return None;
-    }
-    if narrowed
-        && let Some(found) = search(&sides, None, via.as_ref(), budget)
-            .or_else(|| search(&sides, Some(plane()?), via.as_ref(), budget))
-    {
-        return Some(found);
+    if narrowed {
+        if let Some(found) = search(&sides, None, via.as_ref(), Counts::First, budget) {
+            return Some(found);
+        }
+        if let Some(pl) = plane()
+            && let Some(found) = search(&sides, Some(pl), via.as_ref(), Counts::First, budget)
+        {
+            return Some(found);
+        }
     }
     // Still none, on a pair refused unbanded: the images are linked where they were not, and
     // the counts searched once more with the sides as the last search left them (module doc,
@@ -2392,19 +2421,52 @@ fn band_of(
     // only on a procedural pair whose band no other search proves, then the banded pair's
     // asks (F21's rib round against the mitre net, decided; F21's whole cost at PF3808's site
     // above). The fillets, booleans and their pin tests' census: 2 bodies decided, none worse.
-    if via.is_some() {
+    if via.is_none()
+        && let Some(linked) = Images::kept(
+            &sides[0],
+            &sides[1],
+            (edge.id(), (t0, t1)),
+            closed,
+            allowed,
+            links,
+            budget,
+        )
+        && let Some(found) = search(&sides, None, Some(&linked), Counts::First, budget)
+    {
+        return Some(found);
+    }
+    // None at any count up to [`MAX_PIECES`]: an open edge whose pieces are still longer than the
+    // bands reach is cut finer, at the tubes' full width, on the edge's share (module doc, "Long
+    // edges", row PF8294).
+    // perf: row PF8294: one or two more proofs of the band for such an edge.
+    let most = finest_long(curve, (t0, t1), reach);
+    if closed || most == MAX_PIECES {
         return None;
     }
-    let linked = Images::kept(
-        &sides[0],
-        &sides[1],
-        (edge.id(), (t0, t1)),
-        closed,
-        allowed,
-        links,
-        budget,
-    )?;
-    search(&sides, None, Some(&linked), budget)
+    search(&full, None, via.as_ref(), Counts::Finer(most), budget)
+}
+
+/// The finest count a long edge is cut to (module doc, "Long edges"): [`MAX_PIECES`], doubled to
+/// [`MAX_FINER`] while its pieces are longer than the bands' `reach` (mm). The length is that of
+/// 128 chords, which sizes the cut and proves nothing.
+fn finest_long(curve: &Curve, (t0, t1): (f64, f64), reach: f64) -> usize {
+    let at = |k: usize| curve.point(even_at((t0, t1), 128, k));
+    let long: f64 = (0..128).map(|k| at(k).distance(at(k + 1))).sum();
+    let mut n = MAX_PIECES;
+    while n < MAX_FINER && long > reach * n as f64 {
+        n *= 2;
+    }
+    n
+}
+
+/// The counts of pieces one search of [`band_of`] tries, each twice the last.
+#[derive(Clone, Copy)]
+enum Counts {
+    /// From [`FIRST_PIECES`] to [`MAX_PIECES`], on the pair's budget.
+    First,
+    /// Past [`MAX_PIECES`] to this many, on the edge's share ([`Finer`]; module doc, "Long
+    /// edges").
+    Finer(usize),
 }
 
 /// How much finer (`2^m`) a graded block ([`Cut`]) of `k` of `n` equal pieces is cut at its
@@ -4504,6 +4566,7 @@ mod tests {
                 curve,
                 span: (0.0, 1.0),
                 theta: core::f64::consts::PI,
+                reach,
                 refused_unbanded: true,
                 floored: false,
                 defined: false,
@@ -4713,6 +4776,30 @@ mod tests {
         );
         assert_eq!(first[first.len() - 59..], even[6..]);
         assert!(first.contains(&0.25), "{first:?}");
+    }
+
+    /// Row PF8294: an edge is cut past the first ceiling only while its pieces are longer than the
+    /// bands reach: 65.33 mm against 0.0846 (the slit's rail, 772 reaches long) to 1024, 4.71 mm
+    /// against 0.041 (115 reaches) not at all, and no edge past the last ceiling.
+    #[test]
+    fn only_an_edge_long_against_its_bands_is_cut_finer() {
+        for (long, reach, want) in [
+            (65.33, 0.0846, 1024),
+            (4.71, 0.041, MAX_PIECES),
+            (0.36, 0.107, MAX_PIECES),
+            (512.0, 1.0, MAX_PIECES),
+            (513.0, 1.0, 1024),
+            (1025.0, 1.0, MAX_FINER),
+            (1e6, 1.0, MAX_FINER),
+        ] {
+            let line = scx_curve::Line::new(scx_num::vector3d::Point3::ORIGIN, Vec3::X);
+            let line = Curve::Line(line.unwrap_or_else(|_| unreachable!()));
+            assert_eq!(
+                finest_long(&line, (0.0, long), reach),
+                want,
+                "{long} {reach}"
+            );
+        }
     }
 
     /// The search for a cut whose runs are held (row `PF6275`), each cut's band its levels at

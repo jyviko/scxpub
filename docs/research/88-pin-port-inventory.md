@@ -159521,7 +159521,7 @@ analytic pocket does; before, it was refused `blend_unrolled`.
   than two periods, or a band of more than `MOST_TURNED` (2048) boxes, gets no copies and is asked as before.
 - Decided: 15 degrees, s 1.5. The pin's check asks no pair of faces.
 - 20 degrees, s 1.5 (PF8294) was decided while each long rail was three edges. PF7095 joins them into one 65 mm edge, whose band is proved at 1024 pieces; the
-  search stops at 512 (`MAX_PIECES`). Measured with a higher limit: decided in both modes.
+  search stops at 512 (`MAX_PIECES`). Measured with a higher limit: decided in both modes. Decided since, see PF8294 as built.
 - Control: a fold of one bevel put up through the torus face 0.7 mm from its rail, in the strip a turn over from the band, is still found, in both
   modes (`groove_on_host::a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found`).
 - Not this cause, still open: 15 degrees at s 1.412966, 2.4e-5 past the wrap, where the two long rails pass so near each other that neither gets a band (PF7774; decided since, see there);
@@ -160198,3 +160198,21 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Open.** The body itself: the space made without the gap gives it. The direct move of the offset crate (`direct::move_faces`) builds these by a cut with the whole plane.
 - **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
 - **slow-downs:** one convexity reading per edge of a hole of the moved face or its outline, only where the space is made. **retries:** none. **sampled:** none.
+
+## PF8294 as built (2026-12-24): a long edge's band is cut finer where the pair has no other proof
+
+- The case: the torus slit of PF7435 (half angle 5, zA 6.15) turned 20 degrees, both rims chamfered 1.5. The body was at the truth, 69010.71035, and the
+  full check left the torus against one bevel undecided. That bevel's rail is one edge 65 mm long since PF7095, and its band is proved at 1024 pieces; no
+  search went past 512 (`MAX_PIECES`).
+- The change (scx-check `cross/band.rs`, module doc "Long edges"): on a pair with a procedural face, an open edge that no search up to 512 proves, and whose pieces are
+  still longer than the bands reach from the edge (`APART` allowances over the sine of the faces' angle), is cut finer until they are not, or up to 2048 (`MAX_FINER`), at the tubes' full
+  width. The rail's pieces are 0.128 mm at 512 against a reach of 0.085, so it is tried at 1024. The counts are charged to the edge's share of the pair's budget. Read from the edge
+  before anything is asked. Every band proved before is found first and is the same.
+- Why not every edge: tried so first, on any edge no search proves. A crease 0.36 mm long (`lean_boss_round_past_rod_end`) and one of 4.71 mm (`unequal_nets`, a bowed side) then got bands of 2,122 and
+  3,995 boxes, and of 1,318, and their pairs, decided when asked whole, ran to the pair's cap (`Ceiling`). Their pieces at 512 are 0.0007 and 0.0092 mm against reaches of 0.107 and 0.041: under
+  the reach a finer cut does not shrink what a piece meets.
+- Decided: 20 degrees, s 1.5, in both modes. The rail's finer count is within 11,258 units of the check's 862,000.
+- Other pairs: none of the difftest progress runs' edges (rig, fillets, booleans and their pin tests, 9,292 checks under Sample) is long enough, so their checks do the same work.
+  On any edge no search proves it was 95 edges and 0.037 percent more work under Prove.
+- The pin's check asks no pair of faces.
+- sampled: none. retries: none; the finer counts are the same proof at a stated sizing, before anything is asked. slow-downs: one or two more proofs of the band on such an edge (`// perf:` in `band.rs`).
