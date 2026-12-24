@@ -828,7 +828,7 @@ fn raise_films(
         .fold(0.0_f64, f64::max);
     // The height over a plane grows by the tangent, no more than twice the sine here.
     let deep = reach + 2.0 * tilt * whole.size().length();
-    let longer = Frame::new(on.origin() + way * (2.0 * deep), n, on.x().as_vec()).ok();
+    let longer = Frame::new(on.origin() + way * (2.0 * deep), n, on.x().as_vec());
     let longer = match longer {
         Some(to) => space(body, f, &Surface::Plane(Plane::new(to)), None, cx)?,
         None => None,

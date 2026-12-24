@@ -152927,5 +152927,12 @@ pin-shape: none.
   with a round hole elsewhere (the pin refuses both).
   scx-offset `a_riser_the_zone_tall_to_one_ulp_builds_decided`: a tread moved to 4e-11 of a zone short of leaving a riser of the zone lands on
   the top with its warning, as Offset Face does; the move refused `GapDoesNotClose`.
+- **The Boolean's own record of such a gap, until PF7541.** It states the area on one face times the zone, short where the space's walls
+  lean (2.5e-10 mm3 of 0.0039 between walls 39 wide at 1:4). `swept.rs` `raise_films` raises every record a sweep's Boolean adds
+  (`Draft::raise_removed`): the space made longer past its end by twice the film's depth, its box along the end plane, times that depth (the
+  coincidence reach, and the flat faces' tilt against the end over both bodies). Not covered: a film at a face that is not flat or leans more
+  than 1e-3, or along the space's sides. PF7541 bounds these in the Boolean and takes the function away.
+- Moved to 4.99, 5, 5.49, 5.5 and 5.51 below a pocket's floor 5 over the underside, on planes and on nets:
+  `a_floor_moved_past_the_underside_takes_nothing_off_below_it` (SolidCraft saw 57130 for 57200).
 - Tests: scx-local `tests/sc_b36_through.rs`, scx-offset `tests/flat_through.rs`, scx-step `tests/write.rs` and `tests/write/pmi.rs`.
 - sampled: none. retries: none. slow-downs: a flat face moved beside a face that reaches into its way pays the space and one Boolean.
