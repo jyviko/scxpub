@@ -2118,7 +2118,8 @@ fn a_wall_that_dips_past_its_strip_and_crosses_back_loses_no_crossing() {
 
 /// A wall in the plane over a span as stored, asked past its knot alone, in a frame turned in space
 /// (PF7402 with PF7486): leaving as the cube of the way it is within the rounding of the plane for ten
-/// tolerances, and the line at the knot answers for that. One that dips past the plane and crosses back
+/// tolerances, and the line at the knot, or where extents drawn in by less than the tolerance
+/// begin, answers for that. One that dips past the plane and crosses back
 /// halfway keeps its doubt, and so does one that comes from no span
 /// in the plane and crosses it `1e-14^(1/3) = 2.2e-5` past the knot.
 #[test]
@@ -2136,7 +2137,12 @@ fn a_line_that_ends_a_strip_answers_for_the_rounding_past_it() {
         ("dips", [0.0, 0.0, 0.0, 0.0, 0.0, -1e-3, 3e-3], true),
         ("no strip", [1.0, 0.0, 0.0, -1e-14, 0.0, 0.0, 1.0], true),
     ] {
-        for side in [1.0, -1.0] {
+        for (side, from) in [
+            (1.0, 1.0),
+            (-1.0, 1.0),
+            (1.0, 1.0 + 4e-10),
+            (-1.0, 1.0 + 4e-10),
+        ] {
             let points: Vec<[f64; 3]> = thirds
                 .iter()
                 .zip(heights)
@@ -2150,18 +2156,18 @@ fn a_line_that_ends_a_strip_answers_for_the_rounding_past_it() {
             )
             .unwrap();
             let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-            let line = NurbsCurve::new(knots, vec![at(1.0, 0.0, 0.0), at(1.0, 2.0, 0.0)], None);
+            let line = NurbsCurve::new(knots, vec![at(from, 0.0, 0.0), at(from, 2.0, 0.0)], None);
             let line = line.unwrap();
-            let image = [[1.0, 0.0], [1.0, 1.0]];
+            let image = [[from, 0.0], [from, 1.0]];
             let got = super::beside::beside(
                 &net,
-                &rect(1.0, 0.0, 2.0, 1.0),
+                &rect(from, 0.0, 2.0, 1.0),
                 &floor,
                 &rect(-50.0, -50.0, 50.0, 50.0),
                 TOL,
                 &[(&line, &image)],
             );
-            assert_eq!(got.is_some(), open, "{name} {side}: {got:?}");
+            assert_eq!(got.is_some(), open, "{name} {side} {from}: {got:?}");
         }
     }
 }

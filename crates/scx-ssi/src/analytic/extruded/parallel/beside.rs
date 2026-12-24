@@ -340,7 +340,9 @@ impl Strip<'_> {
     /// the rounding of the coordinates over one stretch from the knot and off the plane past it, so
     /// the contact is the strip's end. A wall turned in space needs it: its heights in that
     /// stretch, cubic in the way from the knot, are under the rounding for ten tolerances. The span
-    /// in the plane is read from the net, whether the extents keep it or not.
+    /// in the plane is read from the net, whether the extents keep it or not, and so is the knot: extents drawn
+    /// in by a tolerance stop short of it, and the curve on them is still within the tolerance of its
+    /// ruling.
     // perf: a few heights a knot of the wall; a wall with no span in the plane reads one span at each.
     fn parted(&self, [u0, u1]: [f64; 2]) -> Vec<[f64; 2]> {
         let mut knots = self.nets[0].knots().to_vec();
@@ -359,9 +361,6 @@ impl Strip<'_> {
         let (mut from, mut to) = (u0, u1);
         for w in knots.windows(3) {
             let &[a, k, b] = w else { continue };
-            if !(u0 <= k && k <= u1) {
-                continue;
-            }
             if k < to && off([a, k], [k, u1]) && held(k) {
                 to = k;
             }
