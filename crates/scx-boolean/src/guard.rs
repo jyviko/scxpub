@@ -327,6 +327,12 @@ pub(crate) fn thin_at_contacts(
             // within the resolution of its wall) by their moves off that axis
             // ([`circle_spread`]).
             (scx_curve::Curve::Circle(c), Some((sa, sb))) => circle_spread(c, &[sa, sb]),
+            // PF7888: the helix a screw wall and a cylinder on its axis touch along
+            // ([`helix_spread`]).
+            (_, Some((Surface::Procedural(w), Surface::Cylinder(c))))
+            | (_, Some((Surface::Cylinder(c), Surface::Procedural(w)))) => {
+                helix_spread(&sec.curve, sec.t, w, c)
+            }
             // PF3347: any other straight section (a cylinder beside a cone along its
             // generator) by its surfaces' leans along it.
             (_, Some((sa, sb))) => {
@@ -938,6 +944,45 @@ fn line_spread(
         };
     }
     reach * lean
+}
+
+/// How much more than at its middle the wall between a screw wall `w` and a cylinder `c` on the
+/// screw's axis may stand along a section `curve` over `t` of the two (PF7888). The screw's own
+/// motion carries both onto themselves, and a section of the two with it, so with the axes one
+/// the wall is as high all along. The cylinder's axis stands off the screw's by at most their
+/// distance at the screw's origin and their angle over the section's reach from it, and the
+/// wall's surface off its definition by its bound: a height is read off each at both places.
+/// Infinite for a wall that is no screw, one whose radius grows with the turn, and a curve
+/// with no control points to bound its reach by.
+fn helix_spread(
+    curve: &scx_curve::Curve,
+    t: scx_num::extent1d::Extent1d,
+    w: &scx_surface::Procedural,
+    c: &scx_surface::Cylinder,
+) -> f64 {
+    let scx_surface::Definition::Sweep(sweep) = w.definition() else {
+        return f64::INFINITY;
+    };
+    let scx_surface::Motion::Screw(m) = sweep.motion() else {
+        return f64::INFINITY;
+    };
+    let scx_curve::Curve::Nurbs(n) = curve else {
+        return f64::INFINITY;
+    };
+    if m.law().is_some() || !(t.min() < t.max()) {
+        return f64::INFINITY;
+    }
+    let (o, k) = (m.origin(), m.axis().as_vec());
+    let z = c.frame().z().as_vec();
+    let rel = o - c.frame().origin();
+    // The section lies in the hull of its control points.
+    let reach = n
+        .points()
+        .iter()
+        .map(|&p| Point3::from_array(p).distance(o))
+        .fold(0.0, f64::max);
+    let off = (rel - z * rel.dot(z)).length() + z.cross(k).length() * reach;
+    2.0 * (off + w.bound() + NORMAL_ROUNDING * (reach + rel.length()))
 }
 
 /// How much deeper than at one point the wall between two surfaces of revolution may stand
