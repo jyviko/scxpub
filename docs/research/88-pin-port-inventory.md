@@ -156670,6 +156670,12 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
     curve, its residual widened by both `off` and its Jacobian by the displacement's own partials, so it holds for the net as stored.
     Where a span does not close (a tangent node, a pole, a graze) the crossing is not claimed: the branch claims `ToSurfaces` and
     keeps its contact (`walls` present and empty, as PF3776 writes a branch through a crossing strip).
+- That bound is as good as the residuals it starts from: a proof where the march proved them, still owed where its sampled arm read them.
+- A pcurve continued past its net's domain takes the displacement's bound over its own image, which is larger than `off` there
+  (`Moved::along`); one whose control points the domain holds takes `off`. Past the domain `definitions` are dropped.
+- The check (`scx-check` `cross.rs`, module doc "A crossing with no place"): a branch the surfaces cross along that claims only its
+  distance from them has no curve to score and is no touch. It was left out, and a pair with nothing else read as clean. It now leaves
+  the pair unsettled (PF7236's path): a proved crossing beside it is found, and with none the pair is undecided for its precision.
 - An empty answer stays a proof: pieces are dropped only where they are apart by more than the coincidence.
 - Not changed: a pair with no such side is answered bit for bit as before; what an ordinary net's move rounds is stated in the
   module doc and not added.
@@ -156677,7 +156683,8 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   `a_chamfer_past_its_round_corners_is_checked_whole_away_from_the_origin` (five places to 23 m, built there, and built at the
   origin and placed there; turned as well to 2.3 m). `general::tests::restated`, at `x = 2^36`: one side moved, both, a plane
   leaning `1e-2`, `1e-3` (proved again, `2.2e-3` and `2.7e-2` where `3.8e-6` over the lean is the shift) and `1e-4` (not claimed),
-  and an ordinary far net, whose bounds are pinned to the bit.
+  and an ordinary far net, whose bounds are pinned to the bit. `faces_cross_unplaced` (the check): two faces of one shell crossing where no
+  place is claimed, in both orders; the same faces with a steeper lean and at the origin; and one with a second, placed crossing.
 - Open, not this cause (row PF7698): the same body turned by a general rotation and placed from 11 m out leaves up to eight such pairs
   undecided. It does so with the move by the points put back too, with the same pairs. The poles are one point there, bit
   for bit; what else parts is not known.

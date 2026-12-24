@@ -17,7 +17,7 @@ use scx_brep::{
     VertexRecord,
 };
 use scx_check::{Finding, Findings, Undecided, Why, faces_cross};
-use scx_curve::{Curve, Curve2, Line2};
+use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -88,16 +88,19 @@ fn leaning(far: f64, lean: f64, ys: [f64; 2]) -> Side {
     }
 }
 
-/// The open sheet of the two faces, in one shell, in that order.
+/// The two faces in that order, in one shell: a wire from a corner of one to a corner of the other
+/// joins them, which bounds neither.
 fn body(sides: [&Side; 2]) -> Brep {
     let doc = Document::default();
     let mut d = Draft::new();
     let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let mut firsts = Vec::new();
     for Side { surface, uv, turns } in sides {
         let [[u0, u1], [v0, v1]] = *uv;
         let at = |u: f64, v: f64| surface.point(Point2::new(u, v));
         let corners = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
         let vs = corners.map(|[u, v]| d.add_vertex(VertexRecord::new(at(u, v))).unwrap());
+        firsts.push(vs[0]);
         // each side in the chart along its growing parameter, through the turns
         let mut along = |across: bool, on: f64, ends: [usize; 2]| {
             let ts = if across {
@@ -149,7 +152,15 @@ fn body(sides: [&Side; 2]) -> Brep {
         d.add_face(FaceRecord::new(surface.clone(), [shell, shell], loops))
             .unwrap();
     }
-    d.finish(&doc).unwrap().0
+    let ends = [firsts[0], firsts[1]];
+    let [p, q] = ends.map(|v| d.vertex(v).unwrap().point());
+    let shape = EdgeShape::Curve {
+        curve: Curve::Line(Line::new(p, q - p).unwrap()),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    let wire = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+    d.shell_mut(shell).unwrap().wires.push(wire);
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
 /// The pair as the intersector answers it, asked as the check asks it.
