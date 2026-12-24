@@ -156590,3 +156590,16 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Not carried: the names of the kept cut's own faces (`Origin::Free`, as for a through cut since PF2614).
 - Tests: `keep_features.rs` (four blind cuts, a leaning blind one, five leaning or tapered through, astride, a curved support refused);
   `offset_over_features.rs`. Sampled: none. Retries: none. Slow-downs: two Booleans more for a cut that leaves its mouth's column (`// perf:`).
+
+
+## PF7800 slice 2 as built (12-24): a bent sheet's face moves in past its outside round
+
+- Case: solidcore #37215 and #37279. A bend has a round on each side. The top moved into the sheet takes the inside round off with it, and the sharp corner
+  left until that round is back may stand past the outside round, which stays: the move was refused though the finished sheet does not cross itself.
+- `blends/behind.rs` chooses it before the move, from the geometry: a round behind a carried one that its sharp corner passes, where it stands or where it
+  goes, comes off first and is put back last. The pin moves first and tries again with the rounds behind off where the loops cross; no retry here.
+- `delete/chord.rs`: a straight round between planes heals past its rails and outside its cylinder, so a face inside either is clear of the heal (a bend's
+  inside round, its outside one deleted).
+- Scope: cylinder rounds between planes. A torus bend is as before. An inside round that would leave the outside one on the finished sheet is refused.
+- The pin (c72e97cac7) builds all 24 rows, and refuses the two forms with every face a net that were asked.
+- Tests: `offset_bent_sheet.rs`. Sampled: none. Retries: none. Slow-downs: a second delete and blend, only where the corner passes (`// perf:`).
