@@ -1536,6 +1536,11 @@ mod tests {
             point: Point3::new(0.0, 0.0, 0.0),
             uv: [Point2::new(0.5, 0.5), Point2::new(0.0, 0.0)],
             err: RES,
+            by: RES,
+            held: 0.0,
+            chart: None,
+            crossed: 0,
+            owes: false,
         };
         let arm = |x: f64, y: f64| {
             let at = |t: f64| {
@@ -1610,6 +1615,11 @@ mod tests {
             point: Point3::ORIGIN,
             uv: [Point2::new(0.0, 0.0); 2],
             err: RES,
+            by: RES,
+            held: 0.0,
+            chart: None,
+            crossed: 0,
+            owes: false,
         };
         let judged = |speed: f64, then: f64| {
             let s = two_speeds(speed, -0.007_875, then);
