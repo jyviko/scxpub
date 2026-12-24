@@ -493,6 +493,7 @@ mod stepped_arc_roll_over;
 mod stepped_chamfers;
 mod still_ball;
 mod strip_below_resolution;
+mod strip_beside_round;
 mod strip_step;
 mod sub_reach;
 mod swallowed_shells;
