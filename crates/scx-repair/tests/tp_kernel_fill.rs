@@ -725,7 +725,10 @@ fn rims_of_one_or_two_arcs_read_their_edges_held_form() {
                 Some(185.205_894_725_268_3),
             ],
         ),
-        ("snow", snow, [Some(411.387_707_899_829_8), None, None]),
+        // The pin refuses all three since its #27981 ("the patch's equations are singular"): the
+        // ring's cuts beside the arcs' own knots. The area is scx's own, its sides fitted (row
+        // PF7479); it was the pin's 411.3877078998 on the cuts of before.
+        ("snow", snow, [Some(407.101_316_478_746_2), None, None]),
     ];
     for ((name, (segs, mid), pins), near) in cases.into_iter().zip([1e-6, 3e-5, 3e-4]) {
         let (open, rim) = arc_prism(&segs, &d);
