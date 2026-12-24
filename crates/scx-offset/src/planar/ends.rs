@@ -46,11 +46,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 
 use super::{
-    Arranged, Cover, In, SAME_DIR, SQUARE, ZERO, arrange, clip, exhausted, get, inputs, sampled,
+    Arranged, Cover, In, SAME_DIR, SQUARE, arrange, clip, exhausted, get, inputs, sampled,
     topology, wind,
 };
 use crate::error::OffsetError;
-use scx_surface::Surface;
 
 /// A loop of the body: its face and its place in it.
 type At = (FaceId, usize);
@@ -433,7 +432,7 @@ impl<'b> Front<'b> {
 }
 
 /// The loops across the edge of `u`.
-fn across<'b>(u: Use<'b>) -> impl Iterator<Item = Loop<'b>> {
+fn across(u: Use<'_>) -> impl Iterator<Item = Loop<'_>> {
     let from = u.fin();
     u.edge()
         .uses()
