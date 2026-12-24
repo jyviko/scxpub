@@ -1166,7 +1166,7 @@ fn a_narrow_wall_past_the_tangent_line_keeps_its_crossing() {
 /// distance over that slope, the cone's half angle and the plane's normal and point. A cone of
 /// reversed sense runs down, `up` -1, and the plane with it.
 fn cone_along_a_plane(up: f64) -> (f64, f64, Vec3, Point3) {
-    let unit = TOL * f64::hypot(1.0, 0.125);
+    let unit = TOL * fmath::hypot(1.0, 0.125);
     let slope = 0.125 + 1.4 * unit / 8.0;
     (
         unit,
