@@ -154483,6 +154483,11 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   inside a dip under the tolerance, short of the other root. Beside a run of several roots a side counts only past the tolerance; else the call
   goes to the certified search. A closed curve's run goes on across its start, as in the certified answer: roots either side of the start were
   two runs, a crossing each.
+- A seam at 0.1 degrees from another's touch (x, y, z at 0, 0, 0.1) is read as the touch it is, where a second root at a cell's wall made it a
+  crossing, found 1e-7 along from the exact place. scx-boolean's `edge_dips` took the 2e-15 it stands past the face there for a dip and asked its gap
+  to 7e-14, under what a distance rounds to: a search without end. `curve_surface_gap` now ends undecided on an allowance rounding
+  cannot reach, and `dip_depth` classes by what was proved of the whole stretch: a dip proved under the resolution but neither within nor past the
+  inputs' own accuracy is `Dip::Unread`, named and recorded.
 - Not ported: `classify_curve_surface_xsect_point`'s one more guess near a first root, in the curve search (the ray fire has it).
 - 32 seam settings of the three spindles, volume 3764.9297755 wherever built, none wrong:
 
