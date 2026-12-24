@@ -642,7 +642,8 @@ fn a_rise_and_a_dip_beside_a_strip_keep_their_lines_when_turned() {
         let [a, b, c] = xs[..] else {
             panic!("{what}: {xs:?}");
         };
-        assert!(a.abs() < 1e-5, "{what}: {xs:?}");
+        // turned, the coordinates' rounding moves where the cube leaves the plane by some 1e-5
+        assert!(a.abs() < 1e-4, "{what}: {xs:?}");
         assert!((b - along(crossing)).abs() < 1e-4, "{what}: {xs:?}");
         assert!(c > 1.0 && c < 2.2, "{what}: {xs:?}");
     }
@@ -1533,30 +1534,19 @@ fn a_spent_search_is_not_asked_again() {
         climb: scx_num::interval::Ivl::from(0.0),
         fine: None,
     };
-    let (over, normal) = (
-        Extent1d::new(0.0, 1.0).unwrap(),
-        Vec3::Y.normalized().unwrap(),
-    );
+    let over = Extent1d::new(0.0, 1.0).unwrap();
     let mut spent = Budget::new(0);
+    assert_eq!(at.turns(over, &mut spent).err(), Some(super::Left::Unread));
     assert_eq!(
-        at.turns(over, normal, &mut spent).err(),
-        Some(super::Left::Unread)
-    );
-    assert_eq!(
-        at.closer([0.0, 1.0], &[], normal, &mut spent).err(),
+        at.closer([0.0, 1.0], &[], &mut spent).err(),
         Some(super::Left::Unread)
     );
     let mut budget = Budget::new(super::PIECE_BUDGET);
-    let turns = at.turns(over, normal, &mut budget).unwrap();
+    let turns = at.turns(over, &mut budget).unwrap();
     let used = budget.used();
     // the touch at 10 from the origin is under a double's rounding for longer than 1e-9
     assert_eq!(at.met(&turns).err(), Some(super::Left::Sign));
-    assert_eq!(
-        at.closer([0.0, 1.0], &[], normal, &mut budget)
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(at.closer([0.0, 1.0], &[], &mut budget).unwrap().len(), 1);
     assert!(used > 0 && budget.used() > used);
 }
 

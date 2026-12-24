@@ -15,7 +15,7 @@
 //! spans (a polynomial or rational span in a plane over an interval is in it everywhere), so
 //! the ranges are the whole spans inside an `Along` stretch whose control points are within
 //! `room` ([`lying`], the in-plane answer's bound); an `Along` stretch holding none is a
-//! touch, at its extreme height (the zeros of [`Property::Across`]), or, with places on both
+//! touch, at its extreme height ([`Fine::turns`]), or, with places on both
 //! sides of the plane, each of its crossings ([`Heights::met`]): a dip past the plane and back
 //! within the tolerance is its two crossings, never one contact, as a trim of either face may
 //! part them and no trim is seen here (PF6749).
@@ -53,7 +53,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Line, Property, PropertyError, Zero};
+use scx_curve::{Curve, Line, Property, Zero};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -61,7 +61,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::bezier::{Hb, spans};
@@ -208,7 +208,7 @@ pub(super) fn parallel(
         }
     }
     let told = at.told((roots, touches), slopes, &ranges, |e| {
-        at.turns(e, normal, &mut budget)
+        at.turns(e, &mut budget)
     });
     let told = told.and_then(|sols| match sols.iter().find(|m| !at.claims(m)) {
         None => Ok(sols),
@@ -225,7 +225,7 @@ pub(super) fn parallel(
         let mut near = Vec::new();
         for [a, b] in close {
             let over = Extent1d::new(a, b).ok_or(Left::Unread)?;
-            near.extend(at.least(&at.turns(over, normal, &mut budget)?)?);
+            near.extend(at.least(&at.turns(over, &mut budget)?)?);
         }
         Ok(at.merged(sols, near))
     });
@@ -233,7 +233,7 @@ pub(super) fn parallel(
         Ok(sols) => sols,
         // The heights' rounding hides what no one ruling stands for: they are read more closely, on
         // what is left of the same budget. The stretches about the ranges are told already.
-        Err(Left::Sign) => at.closer([u0, u1], &held, normal, &mut budget).ok()?,
+        Err(Left::Sign) => at.closer([u0, u1], &held, &mut budget).ok()?,
         Err(_) => return None,
     };
     sols.sort_by(|x, y| x.t.total_cmp(&y.t));
@@ -577,20 +577,20 @@ impl Heights<'_> {
         self.gap(m.t) + m.reach <= self.tol
     }
 
-    /// The places where the height may turn over `e` ([`Self::places`]).
-    fn turns(
-        &self,
-        e: Extent1d,
-        normal: UnitVec3,
-        budget: &mut Budget,
-    ) -> Result<Vec<Place>, Left> {
-        let across = Property::Across(normal);
-        let zeros = self
-            .curve
-            .property_zeros(e, across, EFF_ZERO, budget, &Stop::new());
-        zeros
-            .map(|z| self.places(&z, e))
-            .map_err(|_: PropertyError| Left::Unread)
+    /// The places where the height may turn over `e` ([`Self::places`]), found on the heights to
+    /// twice the precision whichever way the places are read then: a wall that leaves the plane as
+    /// a cube is flat to a double's rounding for longer than a tolerance (PF8063).
+    fn turns(&self, e: Extent1d, budget: &mut Budget) -> Result<Vec<Place>, Left> {
+        let made;
+        let fine = if let Some(fine) = &self.fine {
+            fine
+        } else {
+            let f = self.plane.frame();
+            made = Fine::new(self.sweep.generator, f.origin(), *f.z()).ok_or(Left::Unread)?;
+            &made
+        };
+        let flat = fine.turns([e.min(), e.max()], budget);
+        flat.map(|flat| self.places(flat, e)).ok_or(Left::Unread)
     }
 
     /// The lines at the zeros the search answered: its crossings `roots`, its `touches`, and the
@@ -679,7 +679,6 @@ impl Heights<'_> {
         &self,
         [u0, u1]: [f64; 2],
         held: &[[f64; 2]],
-        normal: UnitVec3,
         budget: &mut Budget,
     ) -> Result<Vec<Met>, Left> {
         let f = self.plane.frame();
@@ -702,7 +701,7 @@ impl Heights<'_> {
             if a >= b {
                 continue;
             }
-            let turns = at.turns(Extent1d::new(a, b).ok_or(Left::Unread)?, normal, budget)?;
+            let turns = at.turns(Extent1d::new(a, b).ok_or(Left::Unread)?, budget)?;
             let (found, met) = at.met(&turns)?;
             crossings.extend(found);
             contacts.extend(met);
@@ -944,20 +943,16 @@ impl Heights<'_> {
         p.height.mid().abs() <= self.room
     }
 
-    /// Where the height may turn over `e`, in order, and `e`'s ends: its flat places `flat` (the
-    /// zeros of [`Property::Across`], every one of which that search answers) and its knots.
+    /// Where the height may turn over `e`, in order, and `e`'s ends: its flat places `flat`
+    /// ([`Fine::turns`], which leaves none out) and its knots.
     /// Between two places next to each other the height rises all the way or falls all the way.
-    fn places(&self, flat: &[Zero], e: Extent1d) -> Vec<Place> {
+    fn places(&self, flat: Vec<[f64; 2]>, e: Extent1d) -> Vec<Place> {
         let knots = self.sweep.generator.knots().iter().copied();
         let points = knots
             .filter(|&t| e.min() < t && t < e.max())
             .chain([e.min(), e.max()])
             .map(|t| [t, t]);
-        let mut at: Vec<[f64; 2]> = flat
-            .iter()
-            .map(|z| [z.start(), z.end()])
-            .chain(points)
-            .collect();
+        let mut at: Vec<[f64; 2]> = flat.into_iter().chain(points).collect();
         at.sort_by(|x, y| x[0].total_cmp(&y[0]).then(y[1].total_cmp(&x[1])));
         // a knot or an end inside a flat stretch is of it
         at.dedup_by(|x, last| x[1] <= last[1]);
