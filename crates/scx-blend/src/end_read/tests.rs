@@ -276,10 +276,9 @@ fn bezier<const D: usize>(points: &[[f64; D]]) -> NurbsCurve<D> {
     NurbsCurve::new(knots(p, &at), points.to_vec(), None).unwrap()
 }
 
-/// The body of two sheets that share an edge from the origin to `to`: the edge's curve over
-/// `[0, 1]`, and each sheet's net, the edge's pcurve, its other edges from `to` round to the origin
-/// (each a curve, none at a pole's side, and its pcurve, run from the origin's side), and whether its loop runs the other
-/// way.
+/// A sheet of [`joined`]: its net, the shared edge's pcurve, its other edges from that edge's end
+/// round to the origin (each a curve, none at a pole's side, its pcurve and its ends, run from the
+/// origin's side), and whether its loop runs the other way.
 type Side = (
     NurbsSurface<3>,
     Curve2,
@@ -287,6 +286,8 @@ type Side = (
     bool,
 );
 
+/// The body of two sheets that share an edge from the origin to `to`: the edge's curve over
+/// `[0, 1]`, and the sheets.
 fn joined(curve: Curve, to: P, sides: Vec<Side>) -> (Brep, EdgeId) {
     let doc = Document::default();
     let unit = Extent1d::new(0.0, 1.0).unwrap();
