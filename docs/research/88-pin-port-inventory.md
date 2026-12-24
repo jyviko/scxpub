@@ -154251,3 +154251,41 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   name with it off. The pin's twin, whose wall is a curved net, is refused by name either way: the
   route into the walls takes no such wall.
 - sampled: none new. retries: none. splits: none. No pin function was ported.
+
+## PF7383 landing 2, PF4589 as built (12-23): the sampled curve-surface search solves by the pin's local solver
+
+- Under Sample the search from the pin's guesses missed a place where a spindle's seam meets another spindle, so an imprinted loop did not close:
+  `pcurve_loop_winds`, a union refused. Whether it did depended on how the seams stood.
+- **Step cutting.** `Local::local_solve` was Newton with each step clamped to the cell. Where the first step points past the cell's end, which the
+  start stands on, it stays there. It is now the pin's `cs_intersect_local_solve`, by `scx_algo::LocalSolveNd` (already ported): a step that
+  leaves the cell is cut to it, one that does not close the gap is shortened, at last reversed. Accuracy, 20 steps and 6 boundary hits are the pin's.
+- **Between two shallow crossings** Newton gets no direction: the curve dips through the surface and runs level with it. The pin's
+  `saddle_crossing_seeds` reads the curve's height over the surface to second order and starts again at each of its two roots.
+- Unlike the pin, that reading is made at the foot of the curve's point (`foot_at`, tangent-plane steps with `t` held). The pin makes it where its
+  minimizer stops; `closest_pair` here has no step at such a place or walks off to the cell's end, which left the seeds unread.
+- Where Newton met nothing, a closest pair is a new guess only when it is within the tolerance, as in the pin.
+- **A run's reading.** The pin's solver takes a point at its cell's wall within the tolerance as a root, where the clamped Newton found none. Beside a
+  shallow crossing just past the wall that is a second root, 2.6e-5 from the first where a thread's flank crosses a bore's rim; two roots are a run,
+  and a run was a touch, so the thread's vertex stood 8.4e-7 below the end face. A run inside the curve is now read by the curve's sides
+  (`read_roots`): a crossing where they differ, a touch where they do not, placed at its nearest root. One that reaches an end of the curve is a
+  touch, as before.
+- The sides are read outward, before the run from its first root and after it from its last (12-24, review 1241S): a step from one root can end
+  inside a dip under the tolerance, short of the other root. Beside a run of several roots a side counts only past the tolerance; else the call
+  goes to the certified search. A closed curve's run goes on across its start, as in the certified answer: roots either side of the start were
+  two runs, a crossing each.
+- Not ported: `classify_curve_surface_xsect_point`'s one more guess near a first root, in the curve search (the ray fire has it).
+- 32 seam settings of the three spindles, volume 3764.9297755 wherever built, none wrong:
+
+  | | main 0957a33507 | here |
+  |---|---:|---:|
+  | Sample | 12 | 28 |
+  | Prove | 23 | 28 |
+
+  Nothing main builds is refused here. Prove's five are landing 1's. Refused in both modes, on main too: x, y, z at 1, 2, 3; 0.1, 0, 0;
+  359, 1, 0; 3, 2, 1, where two seams stand within 3 degrees of a place the spindles touch (row PF7507).
+- Tests: `nurbs_hits::seeded` `a_solve_started_at_the_cells_end_comes_back_into_the_cell`,
+  `a_solve_started_between_two_shallow_crossings_finds_one` (the pin's own case), `a_crossing_with_a_root_beside_it_is_a_crossing`,
+  `two_roots_of_a_dip_under_the_tolerance_are_a_touch`, `a_run_whose_side_is_not_past_the_tolerance_is_undecided`,
+  `a_run_goes_on_across_a_circles_start`; scx-make `thread_out_of_end.rs`, red without the reading; scx-make `axes_spindles.rs`; the points `axes_seams_30_60_45` and
+  `one_tilt_0_1`, a spindle and its copy leaning 0.1 mm, which now has the pin's 4 faces.
+- The ray fire uses the same solve. sampled: no new site (`CurveSurfaceSeeds`). retries: the pin's second solve and saddle seeds, inside one local solve.
