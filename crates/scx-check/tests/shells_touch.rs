@@ -703,15 +703,18 @@ fn a_bowed_void_edge_through_the_skin_beside_a_shared_corner_touches_it() {
     }
 }
 
-/// Two flat sheets through the points `at`, each on its ring, with no edge in common whatever
+/// Two flat sheets through points of `at`, each on its ring, with no edge in common whatever
 /// vertices they share; as nets where `nets` says.
 fn two_sheets(at: &[[f64; 3]], rings: [&[usize]; 2], nets: bool) -> (Brep, [FaceId; 2]) {
     let doc = Document::default();
     let mut d = Draft::new();
     let pts: Vec<Point3> = at.iter().map(|&[x, y, z]| Point3::new(x, y, z)).collect();
-    let v: Vec<VertexId> = pts
-        .iter()
-        .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+    let v: BTreeMap<usize, VertexId> = rings
+        .concat()
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|i| (i, d.add_vertex(VertexRecord::new(pts[i])).unwrap()))
         .collect();
     let faces = rings.map(|ring| {
         let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
@@ -721,7 +724,7 @@ fn two_sheets(at: &[[f64; 3]], rings: [&[usize]; 2], nets: bool) -> (Brep, [Face
                 let curve = Curve::Line(Line::new(pts[a], pts[b] - pts[a]).unwrap());
                 let interval = Extent1d::new(0.0, 1.0).unwrap();
                 let shape = EdgeShape::Curve { curve, interval };
-                let e = d.add_edge(EdgeGeom::new(shape, [v[a], v[b]])).unwrap();
+                let e = d.add_edge(EdgeGeom::new(shape, [v[&a], v[&b]])).unwrap();
                 (e, Sense::Forward)
             })
             .collect();
@@ -856,6 +859,32 @@ fn a_sheet_leaving_a_shared_corner_at_a_small_angle_does_not_touch() {
                 !found.is_empty() || !open.is_empty(),
                 touch,
                 "rise {rise}, nets {nets}: {found:?} {open:?}"
+            );
+        }
+    }
+}
+
+/// A ramp up a step `h` high and the step's wall at the ramp's side: the ramp's edge runs in the
+/// wall's plane, over the step, from one corner of the wall to another. It meets the wall at the two
+/// corners alone.
+#[test]
+fn a_ramp_over_a_step_meets_its_wall_only_at_the_corners() {
+    for h in [2.0, 0.5, 0.05] {
+        let at = [
+            [5.0, 0.0, 10.0],
+            [10.0, 0.0, 10.0 - h],
+            [10.0, 10.0, 10.0 - h],
+            [5.0, 10.0, 10.0],
+            [5.0, 0.0, 10.0 - h],
+            [10.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0],
+        ];
+        for nets in [false, true] {
+            let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &[0, 4, 1, 5, 6, 7]], nets));
+            assert!(
+                found.is_empty() && open.is_empty(),
+                "h {h}, nets {nets}: {found:?} {open:?}"
             );
         }
     }
