@@ -157910,3 +157910,93 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
   first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
 - sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
+
+## PF6593 + PF6587 + PF6617 + PF6696 + PF7137 as built (12-22): a blend ends on its walls the same way at both ends
+- Case: the outer top edge of a window through a wall 3 thick, sides `|y| = 15 + m x`, whole or filled inner corners, blended past the corner's depth and past the wall. Built bodies passed the Full check and were wrong: each is a sound solid, and the check does not know the asked edge or setting.
+- Causes, all in the route into the walls: (1) `runs_past_part` was read on each column after the column before was filled, so the columns' order decided which end of the edge a fill stopped; it also filled where the contact line passes the face's own far edge. (2) `WallFoot::CutUnder` gave nothing back at a wall that ends the edge, so the cut ran on to the part's end. (3) A blend past both of its faces was judged on the one the trace names, and a filled corner past a widening side's end lies outside the edge's own span.
+- Now: every column is read before any is filled, and none is filled where the line in from the edge first leaves the part outside every column. A foot that ends a picked edge bounds the blend in both settings: cut under gives back the material past that foot alone, carried on straight (`WallColumn::ends`). Both ends of an edge are planned together (`walled`): where either closes to a point, or the blend was judged to reach a foot on that face. The box below reaches past the part there (3.2 was refused where 4 built). `off_into_material` judges the other face too where its contact is off it, and a foot joined to the end's wall (`WallBand::end_joined`).
+- Changed answers: sides narrowing inwards build the closed form in both settings, at both ends; filled corners under the default stop build at every slope once the chamfer is deeper than the wall (refused, or at 16 cut under, before). A square or widening window with whole corners still names the size that fits.
+- **The corner rule** (Brett, D114): cut under, the blend ends on the plane of the wall its edge ends on or on the corner the wall turns to, whichever leaves the wider
+  cut. A corner that stands proud of the plane is cut under; one that draws back from it is where the blend ends, for past the plane there no wall stands under
+  the face. So what stopping takes is always part of what cutting under takes. The rule was followed at 5 and 14 and not at 16 (1101.5 for 1167.1, slope -1.5
+  turning to -0.3 at 1 deep). By the trace: at 5 the blend itself is refused (`RollWhy::Cap`) and the route into the walls builds it; past the 15 of wall over
+  the window the blend itself builds, capped on the end wall's plane, and that route is never asked. Now `off_into_material` judges a chamfer cut under whose
+  end wall's foot draws back inside the band (`WallBand::draws_back`), so the route into the walls is chosen from the geometry at every size.
+- **On the corner under Stop too, and at square and widening sides**: past the edge's end the route gave back everything on the end wall's side of its
+  plane, so at sides that do not narrow the blend kept a wedge of ceiling over the open window (315 for 318.2, slope 0 turning to -0.3, chamfer 5, either
+  setting). Now no more is given back there than what the run's own walls stand on, where the run bounds the opening (`EndWall::run`; leaning walls by their
+  planes, `EndWall::others`).
+- **Whether a run bounds the opening** (`opening::bound`, after t2's 1230B) is read depth by depth past the end wall's plane, from enclosures of the loop's curves. The walls end the blend where they stand at
+  every depth it has, or where the boundary after them comes back to the plane no farther out than they stand and by no more depth than they take past it (a back that is bent or bevelled). The plane ends it
+  where the run comes back to the picked edge's side round a post, or where no wall stands past the plane at a depth of its own (a step, whose foot runs level with the edge). Else neither is established: no
+  route, and the refusal names the foot, for a round too (`WallBand::follows`). The two answers can still
+  meet with no refusal between: where a run and what is behind it each take about 2 `tol` of the depth, the bodies then differing by that sliver alone, and at a post as deep as the blend. That what is behind may take as
+  much as the walls and no more is a limit chosen, not a boundary found: the greatest depths do not tell what stands at each depth between.
+  Before, the chord of the edges beside one face voted: a back divided at 1/128 of its length, or a bevel at 45 degrees, gave another answer.
+- **How deep a run goes is read on its whole curve** (after t2's 1236U), its deepest points between vertices included, before what it comes back to. It was read at the vertices: a post's round foot, 4 deep, was gone round
+  by a blend of 3.5 when whole and ended it when divided on the way up beyond 3.5. Up to the first point as deep as the blend the run parts the blend's band in two, whatever it does after; there the foot leads on in, so it is kept
+  to that point and carried on straight (`Bound::Across::until`). The same body, then, however the foot is divided. A post less deep than the blend is gone round.
+- Changed with it: a step whose part's end leans in towards the picked edge ends on the plane, as with a square end; it had ended on the walls past 45 degrees.
+- **A foot is read whole** (`opening::comes_past`): whether one draws back is asked of its enclosures inside the band, extremes and roundings included, against one bar, the resolution, whole or split. What
+  no number divides, or is unread after 4096 pieces, is taken as drawing back.
+- Not built: cut under a foot that is a spline and no line, where it draws back. The regions given back are cut in the plane, which takes lines and arcs only
+  (`RegionBooleanError::GeneralCurve`), so the route declines and `IntoMaterial` names the foot. Stopped on it, and past an arc in both settings, it builds.
+- **A run is carried on by its own ends' tangents** (`beyond_open_run`): lines in one line were made one first, which could turn an end, 0.005 at a millimetre. They are
+  made one after, within the resolution, so the whole outline moves by that at most.
+- **Two edges together** (PF7137): the window's outer top and bottom edges, picked together, ran on to the wall's ends (chamfer 5: 1260 for 574.6; round 5:
+  610.99 for 283.05), sound solids of the wrong shape. The same causes (1) and (2); both pick orders build the closed form now. A round picked with another edge
+  rolls past the ceiling's far edge where one picked alone keeps it (PF3892, the pin's rule too), so its closed form is another one.
+- **A corner on the side's own slope**: the wall is two faces in one plane, and the column on their feet had two sides in one plane, refused as
+  `ChainCutTwice` at some sizes and not at others. Such feet are one line of the column's outline, with the lines that carry it on (`straightened`).
+- **A round past a corner that draws back** goes the same way (`round_draws_back`): refused as too large or as running into the material, it is built by the route
+  into the walls where the foot of the wall its edge ends on draws back inside its band. At square sides main cut it off on the plane (115.17928 for 115.65002, round 5).
+  It is judged at each end by itself, by whether the run there bounds the opening (`WallBand::follows`), whatever way the feet turn and however their curves are kept.
+- **One end's walls are enough** (Brett, D132): a chamfer and a round alike follow a recess at one end of the edge to its far wall, with a wall, a recess or nothing at the other end. (They kept to the wall's
+  plane where the other end was open: round 5 took 115.17928 for 121.68177; chamfer 5 was refused, now 345.) A step has no far wall, and a column is gone round: both keep the shelf, PF6353's round and PF7133's chamfer.
+- **The blend says how far past its edge it runs** (`WarningKind::BlendRanPastEnd`, D132): the picked edge, its end, and the distance past the plane of the wall that ends it, read with the decision
+  (`Bound::Across::past`) and given where the route into the walls built the body; with one wall or two, once each end, and only beyond the resolution.
+- **A blend that fits on the ceiling stops at the picked end** (PF7818, ruled 12-24), without a warning (`insert::past_end`): its contact is on the ceiling along the whole edge and up to the end wall's plane. At exact
+  fit it fits still. Once it reaches past the ceiling, that end follows the recess and `BlendRanPastEnd` says how far. Each end is decided by itself; a chamfer of two distances goes by the one on the ceiling; a short wall
+  alone, a step, is no recess. The jump at the size of the ceiling is meant: 135 at 3, 145 just past it beside a recess 5 wide. Before, a round, and a chamfer that stops, were refused naming 0.99 beside a recess 5 wide and
+  built beside one 40 wide. Beside a skin 1 thick, edge 30: chamfers 2.5 and 2.9 take 93.75 and 126.15, rounds 40.23784 and 54.14404, in either setting; the pin's too.
+  The pin and main refuse the exact fit beside a recess (2.99); it is built here, 135 and 57.94250.
+- **An end on a wall is one whichever way the trace read it** (`crease::ends_on_wall`): a contact on the ceiling's far edge, or a chamfer deeper down the front than the ceiling is wide (2.5 there, 5 down), is not
+  traced to the wall, so the crease trim ran it on past the wall and refused (`Cap`). Where the edge runs into the wall and both contacts come to the wall's plane on their faces, it ends there. That builds the exact
+  fit, the two distances, and a step at one end with a recess 5 wide at the other, at the plain section's values. A contact past the ceiling, or over a wall between the edge's ends (PF4948), is as before, and so are two blends that share a face (PF5201): a plain window's chamfer wider than its wall is still refused.
+- **An edge that stands on a wall's top keeps its shelf** (D132; `opening::other_foot`): the column beside a step (PF6353, PF7133) reads on its own face as a recess does, 1 deep, on past the end and back to a far wall. The edge's
+  other face tells them apart, up front: beside a recess it, the wall's front, goes on past the edge's end; at the column it ends on the step's top, a wall's foot there too, and the blend has nothing to lie on farther along.
+- **With one end open, a run that is not read is not followed** (`WallBand::follows`, `round_into_wall::ends_on`). Between two walls the refusal names the foot.
+- **Nets** (after PF6951): the ceiling is read as the plane it is proved to be (`flat::Flats`), and the blend is the one on the body as made. With geometry promotion off no face is so read: the same body, or a refusal by name.
+- A ceiling that goes on wider behind the walls is refused where the wall's own back runs level to it too: how far out the walls stand is read as far as they first are at their deepest. The test for it had the wrong sizes, and
+  built as described the blend took 406.
+- A foot that leaves the edge in the edge's own line (a hole's rim that touches a wall) has no plane across the edge: past the end is then read along the edge (`opening::seen_from`).
+- PF4948's trim on the end wall's plane steps aside, cut under, where the contact is off the ceiling and the foot past the corner draws back (`insert::past_end`): it took the sizes between
+  the corner's depth and the wall's (1.2 with the corner at 1, slope -1.5 turning to -0.3) on the plane, a wedge short (20.736 for 20.7392). The end goes to the route into the walls (`PastEnd::DrawsBack`).
+- **Every picked edge is judged** (`all_judged`): the judgement named the first contact alone, so the walls of a second edge were not planned (the two edges
+  of a bar between windows, chamfer 3.5, refused).
+- A leaning wall's box is taken away to the part's end past the edge, as a square one's (chamfer 3.2 was refused where 5 built).
+- Pin, every fix on. 784a872481, slopes -2 to 0, sizes 2 to 5: chamfers and rounds past the wall are refused, naming 2.59 to 2.6 with filled corners and 2.99 to 3 with whole ones, but for whole square corners, where rounds build, equal to scx's closed form to 4 decimals. Where the pin builds a chamfer it is the cut under one.
+  6fc7c8262c: a proud corner (slope -0.2, 1.05 from 2.6 deep) chamfered 2.9 is cut under it, 124.52407 (stopped would be 124.51642); past a corner that draws back
+  (-1.5 to -0.3 and -0.5 to -0.3 at 1 deep, -1.5 to -1.05 at 2.6) chamfers and rounds up to 16 are refused at every size tried.
+- **Prisms that share a side** (`EndWall::regions`): the pieces given back were Booleans of prisms over regions with a common outline line, refused as
+  `ChainCutTwice`; they are now regions of the face, cut in the plane (`scx_planar::boolean`). That refusal was behind the lopsided, the square and the widening windows.
+- **A face on the strip's plane** (`Strip::cut_by`): a face parallel to it was called unclear, so every reading failed on a part turned by 0.4; now it is clear of the strip or on
+  it, by its distance, and only a tilt too small to place its line and too large to be on it is unclear.
+- **A pick on the column's own face** cuts nothing on that face's outer side, so its band no longer refuses the box there (`wall_foot_setting`: a wall past the one
+  the edge ends on, and two picks across a ridge).
+- splits: whole corners past the wall build where a side narrows and are refused where none does (before this row too).
+- Where the part ends (`past_part.rs`, after t2's 1222cH): the edge is cut where a corner of the part or of a column lies, where their outlines cross and where the contact line crosses either, and read once in each span; on each line in from the edge the exit is read between its crossings with the part and every column. A hair's overlap and a narrow opening are both read. A failed reading is unknown, neither open nor held; a column it leaves undecided declines the route. All readings draw on one budget.
+- `WallBand::off`: a failed query of the second face judges that face instead of passing it over.
+- Whether those places are all there are is carried into the decision (t2's 1222eT). A place read in the open settles the side whatever was not read; that none
+  was found counts only where the places are complete. Lines, circles (their sides, middles and meetings) and a contact by a law are complete: between two places
+  the columns' answer is one, and whether a law's contact passes the part's end there is read down from the law's enclosure (`by_law`), its greatest value too.
+  Not complete: a curve that is no circle in the strip, or a face that passes through its plane.
+- sampled: `Owed::PartEnd` (80, decision). Where the places are not complete, Prove declines the route, and Sample fills a column that holds the part's end at every
+  one of the pin's 16 spans. Readings that differ from place to place (a column's own end is in the strip) or fail decline in both.
+- A radius law whose blend stops on the wall by itself keeps to its edge and is built, as before this row (2 to 3 over 20,
+  a foot that draws back 4: 26.67296 and 27.02713, the closed forms). A law only this route could build is refused before any
+  Boolean: with the wall away the edge runs on, and the law over the longer edge is another law.
+- slow-downs: where the contact is past the part, three picks of the part and of each column at each station, and a crossing of each pair of outline edges in the strip.
+- PF6696 is PF6587's fault on the same input (slope -0.2, cut under), by the printed trace: the pin's retry plans both sides' columns, the first fill stops the blend at one end, the second column is then read on the filled part and left unfilled, and the edge runs from y = -15 to the wall's end at y = 30. Stop plans the same columns and gives back the material of both, which hid it. PF6714 (another unplanned wall inside the return box) is not covered.
+- A third wall in the far stretch the larger box takes: `wall_foot_setting` `a_wall_past_the_one_the_edge_ends_on_is_left_as_it_is`.
+- Tests: scx-blend `window_blend_ends.rs`; `past_part.rs` and `insert.rs` unit tests; `chamfer_past_slivers.rs` (filled corners, default stop, no longer refused).

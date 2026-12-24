@@ -1262,6 +1262,18 @@ pub enum WarningKind {
         /// Where the rail closes, x, y and z.
         at: [Mm; 3],
     },
+    /// The blend of the entity, a picked edge of the body the operation was given, runs on past
+    /// the edge's end `end`, along the edge (row `PF6593`, rulings D114 and D132): the wall the
+    /// edge ends on is cut back farther in (a recess), and the blend goes on there to the wall
+    /// that does stand. Said wherever that is by more than the resolution, once each end; a blend
+    /// that ends on the wall of its edge's end is not named.
+    BlendRanPastEnd {
+        /// The end of the edge, a vertex of the body given.
+        end: VertexId,
+        /// How far past, to within the resolution: from the plane of the wall the edge ends on, square to it in
+        /// the face the blend lies on.
+        by: Mm,
+    },
     /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the
     /// rail runs onto would end it: the rail runs past a crease between two end faces, and the
     /// round past it is thinner than the resolution everywhere, so it is left on the face before
