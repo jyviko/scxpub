@@ -153486,6 +153486,13 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   one that passes it by bounds proved on the pcurve (`net_use::reach`: a line's exact ends, a NURBS curve's control points), with which every box
   is met. The piece of a range with room in it is found from the range's lower end, exactly: the middle of a piece one unit in the last place wide
   rounds onto its upper knot and named the next piece. The use's side picks only for a single coordinate.
+- Up to a line, or along it (area-lab-drafted-ovals-3): a bound on the pcurve says nothing of the side where the pcurve runs along the line. Each
+  polynomial piece of the pcurve is asked on its own (`net_use::Stretch`): it runs along a line where its own control points all hold it, exactly
+  (`Curve2::held_at`), and the face's side is then read from the way the other coordinate goes over the whole run, proved from its two ends, else
+  the use says nothing there. Any other piece meets the line at single parameters and is read on the side it lies on, within its own control
+  points' bounds. A piece whose control points keep within four units in the last place of one coordinate is a run that was rounded: its box is
+  widened over both sides, so no claim rests on the side the rounding picked. Before, a piece that came up to a crease outside the edge gave
+  the piece along the crease the wrong side's normal.
 - Taken by everything that reads a use: `continuity`, `join`, `tangent_along`'s proof (sampled before, beside a drafted wall), `convex_along`.
 - Truths (`scx-taper/tests/seams.rs`): the four seams of a drafted ellipse and of a closed C2 spline G2, both leans, two frames, their rims creases
   at `90 -+ lean`; a line into an ellipse arc G1, its jump of curvature `cos(lean) / (a^2 / b - z t)` to 1e-9. `form_tests`: a generator turning by
