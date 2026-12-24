@@ -1475,7 +1475,9 @@ mod tests {
     /// crosses the other spindle near its middle and near a tip, at under two degrees to its
     /// surface. Near the middle the crossing lies by a corner of four of the surface's leaves,
     /// and at some leans no solve held in its own leaf comes to it (nor does the pin's). Every
-    /// crossing the certified search finds is found, once, on both, and no other.
+    /// crossing the certified search finds is found, once, on both, and no other. Each is a
+    /// crossing: the seam stands hundreds of tolerances off on both sides of it. (The certified
+    /// search calls the shallowest, 2.5e-4 to the surface, a touch.)
     #[test]
     fn a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves() {
         let (major, minor) = (91.0 / 6.0, 109.0 / 6.0);
@@ -1523,8 +1525,8 @@ mod tests {
                     want.len(),
                     "{tilt} {turn}: {got:?} want {want:?}"
                 );
-                for ((g, gc), (w, wc)) in got.iter().zip(&want) {
-                    assert_eq!(gc, wc, "{tilt} {turn}: {got:?} want {want:?}");
+                for ((g, gc), (w, _)) in got.iter().zip(&want) {
+                    assert_eq!(*gc, Contact::Crossing, "{tilt} {turn}: {got:?}");
                     let (h, h2) = (g.to_vec().dot(axis), g.to_vec().dot(axis2));
                     let off = (h - h2).abs().min((h + h2).abs());
                     // the heights part by the lean over the seam's way
