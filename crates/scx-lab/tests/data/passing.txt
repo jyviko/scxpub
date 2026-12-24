@@ -90,7 +90,6 @@ doubt sphere_box edges_all_seam_15_nurbs
 doubt sphere_box edges_all_seam_20_nurbs
 doubt torus_box_corner fold_16_25_r_1_25
 doubt torus_box_corner one_curve_0_75
-doubt torus_box_corner one_curve_0_75_nurbs
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
 doubt torus_groove_rim after_rim_chamfer_0_1
@@ -536,6 +535,7 @@ undecided three_cylinders all_linear_1_2
 undecided three_cylinders all_linear_1_2_nurbs
 undecided three_cylinders all_linear_2_1
 undecided three_cylinders all_linear_2_1_nurbs
+undecided torus_box_corner one_curve_0_75_nurbs
 undecided two_cylinders lean60_chamfer
 undecided two_cylinders lean60_chamfer_nurbs
 undecided two_cylinders seam_beside_corner_15_nurbs

@@ -214,7 +214,7 @@ point one_curve_0_75
   wrong pin
 
 point one_curve_0_75_nurbs
-  note NURBS twin of one_curve_0_75: one upright and one cut curve rounded 0.75 in one blend. Failure: scx refuses the corner. The pin's patch is turned over against its rounds too, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch). No true volume is derived.
+  note NURBS twin of one_curve_0_75: one upright and one cut curve rounded 0.75 in one blend. Open question: scx builds a valid body, its patch one way out along every side; the patch is a fill and no true volume is derived. The pin's patch is turned over against its rounds, so its body is wrong (docs/12 pin-torus-box-one-curve-folded-patch), though the volumes are 8.1e-5 mm3 apart.
   row PF7352
   mode sample
   param edges one_curve
@@ -223,8 +223,9 @@ point one_curve_0_75_nurbs
   param r 0.75
   pin {"area":3872.110051323387,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7586.572208160351}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_corner_solve","node":5,"outcome":"blend_corner_solve","rank":0,"volume":null}
+  scx {"area":3872.110084260548,"edges":24,"faces":8,"outcome":"warned","rank":3,"vertices":15,"volume":7586.572127580539}
   wrong pin
+  undecided scx
 
 point one_curve_half
   note One upright and one cut curve rounded 0.5 in one blend. Both build it, scx 8 faces, the pin 9, 5.1e-5 mm3 apart. No true volume is derived.
