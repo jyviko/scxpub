@@ -131,14 +131,11 @@ const HANGS: [(&str, &str); 0] = [];
 /// #851 knife-edge chamfers: since #33301 the pin measures a knife edge's distances along its
 /// faces, as on any other edge. PF5657 ported it and took them off this list.
 ///
-/// The re-pin to 0711cd35e3 (research 80, "repin-c28 as built") brought the pin's own known
-/// failure #33656: a 3 mm chamfer along an open S-shaped edge whose wedge runs from 58 to 140
-/// degrees. Both kernels hold the 3 mm at one station and remove 442.6 mm³ where the truth is
-/// 492 to 556 (row PF1992).
-const KNOWN: [(&str, &str); 1] = [(
-    "t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1",
-    "bug:equal-chamfer-distance-held-at-one-station",
-)];
+/// The pin's own known failure #33656 (a 3 mm chamfer along an open S-shaped edge whose wedge runs
+/// from 58 to 140 degrees) was listed here while both kernels held the 3 mm at one station and
+/// removed 442.6 mm³ where the truth is 492 to 556. A chamfer held at every station (row PF1992)
+/// is refused there: its rail finds no end (row PF8076).
+const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
