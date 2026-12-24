@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used)]
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -520,6 +520,20 @@ fn a_mirrored_torus_box_with_all_cut_curves_rounded_builds() {
 /// clean, a solid of `faces` faces, the volume `truth` within 1e-8 (row `PF6938`). Geometry
 /// promotion is off for the blend and the check, so no net is read back as its torus or plane.
 fn on_twin(proofs: Proofs, x: f64, picks: &[[f64; 3]], r: f64, faces: usize, truth: f64) {
+    let report = twin_report(proofs, x, picks, r, faces, truth).0;
+    assert!(report.is_clean(), "r {r} at x {x}, {proofs:?}: {report:?}");
+}
+
+/// [`on_twin`], a pair of faces the Full check cannot decide left to the caller: its report, which
+/// has no finding, and the faces the blend made.
+fn twin_report(
+    proofs: Proofs,
+    x: f64,
+    picks: &[[f64; 3]],
+    r: f64,
+    faces: usize,
+    truth: f64,
+) -> (scx_check::Findings, Vec<FaceId>) {
     let doc = Document::default();
     let settings = Settings::new()
         .with_proofs(proofs)
@@ -542,9 +556,10 @@ fn on_twin(proofs: Proofs, x: f64, picks: &[[f64; 3]], r: f64, faces: usize, tru
     let done = scx_blend::blend_with(&twin, &[ask], &scx_blend::BlendOptions::default(), &mut cx)
         .map_err(|e| format!("{what}: {e:?}"))
         .unwrap();
+    let made = done.made.iter().map(scx_blend::MadeFace::face).collect();
     let out = done.done.body;
     let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
-    assert!(report.is_clean(), "{what}: {report:?}");
+    assert!(report.list.is_empty(), "{what}: {report:?}");
     assert_eq!(report.class, Class::Solid, "{what}");
     assert_eq!(out.faces().count(), faces, "{what}");
     let v = vol(&out);
@@ -552,6 +567,7 @@ fn on_twin(proofs: Proofs, x: f64, picks: &[[f64; 3]], r: f64, faces: usize, tru
         (v - truth).abs() < 1e-8 * truth,
         "{what}: {v} against {truth}"
     );
+    (report, made)
 }
 
 /// The upright edges of the NURBS twin rounded 1, in both modes, in place and far off: before
@@ -582,8 +598,33 @@ fn the_uprights_of_a_torus_box_s_twin_round_clean() {
 fn every_edge_of_a_torus_box_s_twin_is_the_rolling_ball_s() {
     let (mut picks, uprights) = every_pick();
     picks.extend(uprights);
+    // the twin's faces keep their ids, and so does the torus under the blend
+    let before = body();
+    let is_torus = |f: FaceId| {
+        before
+            .face(f)
+            .is_some_and(|f| matches!(f.surface(), scx_surface::Surface::Torus(_)))
+    };
     for (r, truth) in [(1.0, 7_545.050_625_303), (0.5, 7_579.967_341_953)] {
         on_twin(Proofs::Sample, 0.0, &picks, r, 25, truth);
+        // the same solid under Prove, whose Full check finds nothing wrong and leaves at most two
+        // pairs undecided, each the torus and a round of this blend (row PF8538)
+        let (report, made) = twin_report(Proofs::Prove, 0.0, &picks, r, 25, truth);
+        assert!(report.undecided.len() <= 2, "r {r}: {report:?}");
+        for u in &report.undecided {
+            let scx_check::Undecided::SsiRefused {
+                a,
+                b,
+                cause: scx_ssi::SsiError::Unresolved { .. },
+            } = u
+            else {
+                panic!("r {r}: {u:?}");
+            };
+            assert!(
+                (is_torus(*a) && made.contains(b)) || (is_torus(*b) && made.contains(a)),
+                "r {r}: {u:?}, made {made:?}"
+            );
+        }
     }
 }
 
@@ -635,7 +676,7 @@ fn every_edge_of_a_torus_cut_by_bulging_walls_is_the_rolling_ball_s() {
         .edges()
         .filter(|e| {
             let fs: Vec<_> = e.fins().map(|f| f.face).collect();
-            let wall = |f: &scx_brep::FaceId| {
+            let wall = |f: &FaceId| {
                 matches!(
                     b.face(*f).unwrap().surface(),
                     scx_surface::Surface::Cylinder(_)

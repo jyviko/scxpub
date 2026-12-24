@@ -26,7 +26,7 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, RollRefusedWhy, Si
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId};
-use scx_check::Scope;
+use scx_check::{Class, Scope};
 use scx_make::{block, cylinder, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -253,6 +253,30 @@ fn wrongs(ways: &[(String, &Brep, &[BlendAsk], f64, f64)]) -> Vec<String> {
     wrong
 }
 
+/// `asks` on `body` build a solid the Full check passes with nothing found and nothing left
+/// undecided, its volume within `within` mm3 of `truth`.
+fn clean_solid(
+    what: &str,
+    body: &Brep,
+    asks: &[BlendAsk],
+    proofs: Proofs,
+    truth: f64,
+    within: f64,
+) {
+    with_cx(proofs, |cx| {
+        let out = blend_with(body, asks, &BlendOptions::default(), cx)
+            .map_err(|e| format!("{what}, {proofs:?}: refused: {e}"))
+            .unwrap()
+            .done
+            .body;
+        let report = scx_check::check(&out, cx, Scope::Full).unwrap();
+        assert!(report.is_clean(), "{what}, {proofs:?}: {report:?}");
+        assert_eq!(report.class, Class::Solid, "{what}, {proofs:?}");
+        let off = vol(&out) - truth;
+        assert!(off.abs() <= within, "{what}, {proofs:?}: off by {off:e}");
+    });
+}
+
 /// `body` between planes and its NURBS twin, the edges of `parts` rounded `r` in one blend,
 /// against `truth`.
 fn all_ways(what: &str, body: &Brep, parts: &[Vec<EdgeId>], r: f64, truth: f64) {
@@ -266,7 +290,8 @@ fn all_ways(what: &str, body: &Brep, parts: &[Vec<EdgeId>], r: f64, truth: f64) 
 
 #[test]
 fn a_post_s_foot_turns_about_its_rounded_uprights_beside_a_notch() {
-    // (6, 6) stands 1 mm from the notch's corner
+    // (6, 6) stands 1 mm from the notch's corner: on nets the top's rail, marched on past its
+    // End at the notch's round, meets the post's foot, where the round never goes (row PF7457)
     for (at, long, r) in [
         ([0.0, 0.0], 40.0, 1.0),
         ([2000.0, 0.0], 2040.0, 1.0),
@@ -279,9 +304,13 @@ fn a_post_s_foot_turns_about_its_rounded_uprights_beside_a_notch() {
         let truth = 200.0 * long - notch_takes(r) + post_holds(r);
         let what = format!("post at {at:?}, r {r}");
         if at == [6.0, 6.0] && r == 1.0 {
-            // its twin is refused, a rail running on past an edge not asked
+            let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
             let one = [round(parts.concat(), r)];
-            all_right(&[(what, &body, &one, truth, 1e-8)]);
+            for (on, b, within) in [("planes", &body, 1e-8), ("nets", &twin, 1e-6)] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    clean_solid(&format!("{what}, {on}"), b, &one, proofs, truth, within);
+                }
+            }
         } else {
             all_ways(&what, &body, &parts, r, truth);
         }
