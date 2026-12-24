@@ -51,6 +51,8 @@ struct Joint<'a> {
     off: f64,
     /// The laws before and after it, each with its own parameter there.
     sides: [(Law<'a>, f64); 2],
+    /// What comparing its two laws said, with no slack.
+    one: Compared,
 }
 
 /// A place that may bound a leg.
@@ -98,6 +100,16 @@ impl Answers {
         }
         false
     }
+}
+
+/// What [`Reading::one_law`] said of the two laws at a joint itself. Both walks, and every set of
+/// answers, ask the same.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Compared {
+    #[default]
+    Unasked,
+    /// One law, two, or open.
+    Told(Option<bool>),
 }
 
 /// The law of each stretch, and the joints where whether it changes is open.
@@ -154,6 +166,12 @@ impl Reading<'_> {
         };
         for slack in slacks.iter().map(|s| s * self.tol) {
             let mut last: Option<Vec<usize>> = None;
+            // What the places' rounding was shared by holds here: it was asked with no slack.
+            let mut compared = if slack == 0.0 {
+                joints.iter().map(|j| j.one).collect()
+            } else {
+                Vec::new()
+            };
             for back in [false, true] {
                 let mut answers = Answers::default();
                 for set in 0.. {
@@ -167,7 +185,7 @@ impl Reading<'_> {
                     // The reading that allows for noise only refuses: it takes open ones for one law.
                     let mut ask = || slack > 0.0 || answers.ask();
                     let whose = self
-                        .grouped(&joints, slack, back, &mut ask, work)
+                        .grouped(&joints, slack, back, &mut ask, &mut compared, work)
                         .map_err(failed)?
                         .whose;
                     // perf: most often both walks give each stretch to the same law.
@@ -272,6 +290,7 @@ impl Reading<'_> {
                 point: self.position(p.told()).unwrap_or_default(),
                 off: p.off.point,
                 sides: [(before, s), (after, t)],
+                one: p.one,
             });
         }
         out
@@ -280,17 +299,20 @@ impl Reading<'_> {
     /// The law each stretch between `joints` belongs to, by the stretch whose law it is: the
     /// longest. Stretch `k` ends at joint `k`. The walk goes from the first on, or `back` from the last,
     /// so a stretch that fits both its neighbours goes with the one the walk comes from. Where
-    /// neither one law nor two is shown, `ask` says whether to take them for one.
+    /// neither one law nor two is shown, `ask` says whether to take them for one. `compared` is what
+    /// another walk of these joints with this slack found.
     fn grouped(
         &self,
         joints: &[Joint<'_>],
         slack: f64,
         back: bool,
         ask: &mut dyn FnMut() -> bool,
+        compared: &mut Vec<Compared>,
         work: &mut Work<'_>,
     ) -> Result<Grouped, SurfaceError> {
         let mut open = Vec::new();
         let n = joints.len();
+        compared.resize(n, Compared::Unasked);
         let mut whose = vec![0; n + 1];
         let turned = |k: usize| if back { n - k } else { k };
         // The law walked along, and the stretches known to follow it.
@@ -309,20 +331,32 @@ impl Reading<'_> {
             } else {
                 (before, after)
             };
-            let rep = stretch(joints, law);
-            let at = if law == turned(k) {
+            // The two laws at the joint themselves, whichever way the walk goes.
+            let own = law == turned(k);
+            let rep = if own {
+                Some(&this.0)
+            } else {
+                stretch(joints, law)
+            };
+            let known = compared.get(which).filter(|_| own);
+            let at = if own {
                 Some(this.1)
             } else {
                 rep.and_then(|rep| rep.locate(self.target, joint.point, reach(joint, slack)))
             };
-            let one = match rep.zip(at) {
-                Some((rep, at)) => {
+            let one = match (known, rep.zip(at)) {
+                // perf: a comparison of two laws is most of the cost of a leg.
+                (Some(Compared::Told(known)), _) => *known,
+                (_, Some((rep, at))) => {
                     let (this, that) = ((rep, at), (&that.0, that.1));
                     let (a, b) = if back { (that, this) } else { (this, that) };
                     self.one_law(a, b, slack, work)?
                 }
-                None => None,
+                (_, None) => None,
             };
+            if own && let Some(slot) = compared.get_mut(which) {
+                *slot = Compared::Told(one);
+            }
             let one = one.unwrap_or_else(|| {
                 open.push(which);
                 ask()
@@ -505,7 +539,9 @@ impl Reading<'_> {
         let joints = self.joints(near, 0..near.len(), |i| near.get(i).is_some_and(asked));
         // Of an open joint both sides take the larger rounding, as if of one law, and each keeps its
         // direction.
-        let Grouped { whose, open } = self.grouped(&joints, 0.0, false, &mut || true, work)?;
+        let mut compared = Vec::new();
+        let Grouped { whose, open } =
+            self.grouped(&joints, 0.0, false, &mut || true, &mut compared, work)?;
         let mut shared = own;
         let ends = |k: usize| {
             let start = k.checked_sub(1).and_then(|k| joints.get(k));
@@ -564,7 +600,7 @@ impl Reading<'_> {
                 .collect()
         };
         let mut told = of(&whose, &open);
-        let other = self.grouped(&joints, 0.0, true, &mut || true, work)?;
+        let other = self.grouped(&joints, 0.0, true, &mut || true, &mut compared, work)?;
         let (here, there) = (breaks(&whose), breaks(&other.whose));
         // perf: most often both walks part the laws at the same joints.
         if here != there {
@@ -591,14 +627,19 @@ impl Reading<'_> {
                 }
             }
         }
-        let ways: Vec<_> = joints.iter().map(|j| j.places).zip(told).collect();
+        let ways: Vec<_> = joints
+            .iter()
+            .map(|j| j.places)
+            .zip(told.into_iter().zip(compared))
+            .collect();
         for (p, off) in near.iter_mut().zip(shared) {
             p.off = off;
         }
-        for (places, way) in ways {
+        for (places, (way, one)) in ways {
             for p in near.get_mut(places[0]..=places[1]).unwrap_or(&mut []) {
                 if asked(p) {
                     p.way = way;
+                    p.one = one;
                 }
             }
         }
