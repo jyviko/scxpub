@@ -155514,3 +155514,19 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF8090, PF8091 as built (12-24): three form twins read as lost, none was
+
+- `report-peg-concave-round-then-front-round-r2#3` and `pt/pt-27e0da6e3b34640f#0`: "held (base not Full-clean)" became "invalid 1 undecided" with
+  PF7317, which made the exact bodies Full-clean. The twins' bodies did not change, nor their one undecided pair: `form_twin::judge` names a
+  twin's undecided pair only beside a clean base. A named debt: two nets that vanish into each other at a touch, (40, 0, 12) and
+  (-36, -90, 10), are not resolved within 5.1e-5 of it. `pt-279bbc6fd03917da#0` and `report-peg-concave-round-r3-then-front-round-r1-5#3` carry
+  the same pair, recorded before.
+- Volumes: the peg's twin 9404.789810812, integrated apart from any kernel over the sections square to the ball centre's path 9404.7898102; the
+  arm's twin 31595.915749444, the exact body 31595.915749438, the pin 31595.915759355 (no independent integral).
+- `bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8` was never held: it had no line, and a call with no line is taken as held. It is
+  refused as its r 1.9 is. Two causes in a row, neither cured here. (1) `trace::radial` gives a narrow corner its radial end section only
+  where its walls are stored as cylinders or planes; a net that is one keeps the edge's plane, which holds no centre. (2) With nets read as
+  their cylinders there, the run gets from t 0.085 to the corner link's other end, t 0.17007, where the ball's foot stands on the end of
+  the corner net's own domain, and the station is not found or meets the knot line there.
+- Test: `t_fillets::rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin`.
