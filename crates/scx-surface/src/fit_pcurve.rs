@@ -24,7 +24,11 @@
 //!   as the pin's march ends a step at each knot. It is cut first at the uv's kinks, where the uv is less smooth than
 //!   the fit: the curve's knots of low continuity and, on a NURBS face, where the curve
 //!   crosses the face's knot lines of low continuity or its seam. Each piece is fitted on
-//!   its own and the pieces joined, C0 at each kink (`fit_by_pieces`).
+//!   its own and the pieces joined, C0 at each kink (`fit_by_pieces`). A pole stretch and the
+//!   piece it joins are held to one direction where they meet, unless the curve turns there
+//!   (`UvSource::joint`).
+//! - **The bend**: on a surface with a pole, a fit seen within the aim whose image bends far
+//!   tighter than the curve does is refined on, for a bounded number of rounds (`Bend`).
 //! - **The acceptance**: every span of every fit is certified by [`pcurve_edge_gap`] (in
 //!   closed form on a NURBS face), the distance in 3-D between the surface's point at the
 //!   fit and the edge's point at the same parameter, to the aim. A fit is returned only when
@@ -90,7 +94,7 @@
 use core::cell::OnceCell;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use scx_curve::{Chart, Curve, Curve2, OnChart};
+use scx_curve::{Chart, Curve, Curve2, OnChart, bounded_radius_tol};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Method, Proofs};
 use scx_num::domain::ParamDomain;
@@ -101,7 +105,7 @@ use scx_num::fmath;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{
     CLOSE, Certified, CurveFn, Ended, FitAim, FitError, Fitted, Joint, MAX_CONTROL_POINTS,
     SpanBound, SpanCertificate, fit_within_by, fit_within_most_by,
@@ -604,6 +608,7 @@ pub fn spline_pcurve(
         },
         priorities: None,
         deferred: false,
+        bend: Bend::of(curve, surface, over),
     };
     let kinks = curve_kinks(curve, over, aim.degree, within);
     let knots = curve_joints(curve, over, aim.degree);
@@ -626,7 +631,7 @@ pub fn spline_pcurve(
                 .map(|&at| Kink {
                     at,
                     corner: true,
-                    along: None,
+                    along: source.joint(surface, at),
                 })
                 .collect();
             let cut = !held.is_empty();
@@ -750,8 +755,8 @@ const KINK_ROOM: f64 = 1e-6;
 struct Kink {
     at: f64,
     corner: bool,
-    /// The unit direction in uv the pieces on both sides are held to there, where they are
-    /// ([`InverseSource::along`]).
+    /// The uv direction the pieces on both sides are held to there, where they are to meet
+    /// without a corner ([`UvSource::joint`], [`InverseSource::along`]).
     along: Option<[f64; 2]>,
 }
 
@@ -1174,7 +1179,7 @@ impl ConeFoot {
         let l = T::lift;
         let (o, x, y) = (self.axes.o, self.axes.x, self.axes.y);
         let d = [q.x - l(o.x), q.y - l(o.y), q.z - l(o.z)];
-        let along = |a: scx_num::vector3d::Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
+        let along = |a: Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
         let (px, py) = (along(x), along(y));
         let rho = (px * px + py * py).sqrt();
         let k = self.slope;
@@ -1219,7 +1224,7 @@ impl Meridian {
         let l = T::lift;
         let (o, x, y) = (self.axes.o, self.axes.x, self.axes.y);
         let d = [q.x - l(o.x), q.y - l(o.y), q.z - l(o.z)];
-        let on = |a: scx_num::vector3d::Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
+        let on = |a: Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
         let (px, py) = (on(x), on(y));
         let a = px * l(self.along.0) + py * l(self.along.1);
         // On the axis the point is the pole: `cos` taken as 0 there.
@@ -1517,6 +1522,31 @@ impl UvSource {
             meridian,
             cone,
         })
+    }
+}
+
+impl UvSource {
+    /// The uv direction of the meridian at the far end `at` of a pole stretch, the way the
+    /// curve runs, where the curve leaves the stretch along it nearly enough: the fit's two
+    /// pieces are held to it there. Fitted apart they would meet at a small corner, where no
+    /// radius of the pcurve's image can be proved (`certify_image`), so the body's check
+    /// would call sharp any such pcurve that turns fast beside another pole.
+    ///
+    /// `None` where the turn from the curve's tangent to the meridian, over the stretch's
+    /// length ([`HOLD`] aims), is past [`CLOSE`] of the aim: the curve passes beside the pole
+    /// there, and the corner is the held `u`'s own.
+    fn joint(&self, surface: &Surface, at: f64) -> Option<[f64; 2]> {
+        let [u, v] = self.eval(at);
+        let jet = surface.jet::<1>(Point2::new(u, v), [Approach::Above; 2]);
+        let meridian = jet.get(0, 1)?;
+        let tangent = self
+            .on_chart
+            .first()?
+            .curve()
+            .jet::<1>(at, Approach::Above)
+            .d[0];
+        let (cross, dot) = (tangent.cross(meridian).length(), tangent.dot(meridian));
+        (cross * HOLD <= CLOSE * dot.abs()).then(|| [0.0, dot.signum()])
     }
 }
 
@@ -2824,6 +2854,61 @@ struct EdgeGap<'a> {
     /// [`FittedPcurve::deferred`] (said of the whole search, so a fit whose last round proved
     /// every span may still be marked deferred, never the other way).
     deferred: bool,
+    /// The bends asked about; `None` on a surface with no pole.
+    bend: Option<Bend>,
+}
+
+/// What a fit's image may not bend tighter than, on a surface with a pole.
+///
+/// Beside a pole the aim is a large part of the distance left to it, so a fit within the aim
+/// may still turn on the spot there: a circle of the unit ball ending `1.6e-5` beside the
+/// pole was fitted within `5e-6` of it by an image with a radius of `3e-5`, where the body's
+/// check asks `1.1e-4`.
+#[derive(Clone, Copy)]
+struct Bend {
+    /// The least radius of curvature a fit's image may have where the curve's own is larger.
+    radius: f64,
+    /// The rounds that may still be refused for a bend ([`BENT_ROUNDS`]).
+    rounds: u32,
+}
+
+/// The least radius asked of a fit's image, in the check's own tolerances
+/// ([`bounded_radius_tol`]) of the curve's box. The check takes the box of the trim's control
+/// points, mapped to the surface at the trim's middle: on a ball up to half a turn each way,
+/// `pi sqrt(2)` radii, where the curve's box may be little over one.
+const BEND_ROOM: f64 = 4.0;
+
+/// The rounds of one search that may be refused for a bend alone. A halving divides a fit's
+/// error in the second derivative by about four, so a smooth curve is followed in a few; a
+/// joint of a NURBS curve too slight to be cut at bends every fit across it, and the search
+/// then ends on the distance alone.
+const BENT_ROUNDS: u32 = 32;
+
+impl Bend {
+    fn of(curve: &Curve, surface: &Surface, over: Extent1d) -> Option<Self> {
+        surface.pole_lines().iter().flatten().next()?;
+        let (mut least, mut most) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for i in 0..=SEEN_OFF {
+            let s = f64::from(i) / f64::from(SEEN_OFF);
+            let p = curve.point(over.min() * (1.0 - s) + over.max() * s);
+            for ((lo, hi), x) in least.iter_mut().zip(&mut most).zip([p.x, p.y, p.z]) {
+                *lo = lo.min(x);
+                *hi = hi.max(x);
+            }
+        }
+        let ([x0, y0, z0], [x1, y1, z1]) = (least, most);
+        let size = fmath::hypot(fmath::hypot(x1 - x0, y1 - y0), z1 - z0);
+        Some(Self {
+            radius: BEND_ROOM * bounded_radius_tol(size, over.max() - over.min()),
+            rounds: BENT_ROUNDS,
+        })
+    }
+}
+
+/// The radius of curvature of a curve with derivatives `d1` and `d2`.
+fn radius(d1: Vec3, d2: Vec3) -> f64 {
+    let speed = d1.length();
+    speed * speed * speed / d1.cross(d2).length()
 }
 
 /// The samples inside each span at which a round is first looked at.
@@ -2891,6 +2976,61 @@ impl EdgeGap<'_> {
             at: most.1,
             rank: rank.max(most.0),
         })
+    }
+
+    /// Whether the image of `pcurve` is seen in `span` to have a radius of curvature under
+    /// `least` and under half the curve's own: a bend the fit made. Read at
+    /// [`EdgeGap::seen`]'s points and at both ends, where a cubic's second derivative is
+    /// largest.
+    fn bent(
+        &self,
+        pcurve: &NurbsCurve<2>,
+        span: &Extent1d,
+        least: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, PcurveFitError> {
+        stop.check().map_err(|_| PcurveFitError::Stopped)?;
+        budget
+            .charge(u64::from(SEEN) + 2)
+            .map_err(PcurveFitError::Exhausted)?;
+        let inner = (1..=SEEN).map(|i| {
+            let s = (f64::from(i) - 0.5) / f64::from(SEEN);
+            (span.min() * (1.0 - s) + span.max() * s, Approach::Above)
+        });
+        let ends = [(span.min(), Approach::Above), (span.max(), Approach::Below)];
+        for (t, side) in ends.into_iter().chain(inner) {
+            let Ok([uv, d1, d2]) = pcurve.derivs::<3>(t, side) else {
+                continue;
+            };
+            let jet = self
+                .surface
+                .jet::<2>(Point2::new(uv[0], uv[1]), [Approach::Above; 2]);
+            let (Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) = (
+                jet.get(1, 0),
+                jet.get(0, 1),
+                jet.get(2, 0),
+                jet.get(1, 1),
+                jet.get(0, 2),
+            ) else {
+                continue;
+            };
+            let first = su * d1[0] + sv * d1[1];
+            let second = suu * (d1[0] * d1[0])
+                + suv * (2.0 * d1[0] * d1[1])
+                + svv * (d1[1] * d1[1])
+                + su * d2[0]
+                + sv * d2[1];
+            let r = radius(first, second);
+            if r >= least {
+                continue;
+            }
+            let own = self.curve.jet::<2>(t, side).d;
+            if r < 0.5 * radius(own[0], own[1]) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The largest distance seen, as [`EdgeGap::seen`], at [`SEEN_PER_CURVE_SPAN`] points
@@ -3032,6 +3172,45 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                     floor: false,
                 })
                 .collect());
+        }
+        // Seen within the aim, but bending where the curve does not: not the last either. The
+        // widest of the bent spans and their neighbours is halved: a fit's ripple comes from a
+        // wide span and bends tightest in the narrow ones beside it, where halving the bent
+        // span itself moves the bend along and never ends it.
+        if let Some(Bend { radius, rounds }) = self.bend
+            && rounds > 0
+            && fit.points().len() < MAX_CONTROL_POINTS
+        {
+            let bent = spans
+                .iter()
+                .map(|span| self.bent(fit, span, radius, budget, stop))
+                .collect::<Result<Vec<_>, _>>()?;
+            if bent.contains(&true) {
+                self.bend = Some(Bend {
+                    radius,
+                    rounds: rounds - 1,
+                });
+                let beside = |k: usize| {
+                    let near = k.saturating_sub(1)..bent.len().min(k + 2);
+                    bent.get(near).is_some_and(|b| b.contains(&true))
+                };
+                let whole = self.over.max() - self.over.min();
+                return Ok(spans
+                    .iter()
+                    .zip(seen)
+                    .enumerate()
+                    .map(|(k, (span, d))| Certified {
+                        bound: f64::INFINITY,
+                        lower: if beside(k) {
+                            within * (1.0 + (span.max() - span.min()) / whole)
+                        } else {
+                            d
+                        },
+                        method: Method::Interval,
+                        floor: false,
+                    })
+                    .collect());
+            }
         }
         // Within the aim, or past it, or straddling it in a bracket an eighth of it wide (or
         // less, [`straddle`]):
