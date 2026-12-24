@@ -110,7 +110,7 @@ fn holds(what: &str, b: &Brep, want: f64, n: [usize; 3]) {
 
 /// The L block of the module docs: the wall 10 thick and the base 30 wide, both `long` along
 /// the foot, the base 10 and the wall 20 along the upright. `V` is the origin.
-fn l_block(t: f64, long: f64) -> Brep {
+pub(crate) fn l_block(t: f64, long: f64) -> Brep {
     let (c, s) = (fmath::cos(t), fmath::sin(t));
     let slab = |from: f64, to: f64, x0: f64, x1: f64| {
         let at = |y: f64, along: f64| [y + along * c, along * s];

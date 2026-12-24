@@ -171,8 +171,9 @@ fn filled(r: [f64; 2], s: [f64; 3], opts: &BlendOptions) {
     // parabola and the crease's two halves)
     assert_eq!(out.faces().len(), 13, "{r:?}");
     assert_eq!(a.made.len(), 2);
-    let [fill] = a.fills.as_slice() else {
-        panic!("{:?}", a.fills);
+    let fills = a.fills();
+    let [fill] = fills.as_slice() else {
+        panic!("{:?}", a.fills());
     };
     assert_eq!(fill.faces().len(), 5);
     assert_eq!(fill.sides().len(), 5);
@@ -202,7 +203,7 @@ fn filled(r: [f64; 2], s: [f64; 3], opts: &BlendOptions) {
         scx_record::encode(out).unwrap(),
         scx_record::encode(&b.done.body).unwrap()
     );
-    assert_eq!(a.fills, b.fills);
+    assert_eq!(a.fills(), b.fills());
 }
 
 #[test]

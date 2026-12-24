@@ -350,7 +350,7 @@ fn unequal_rounds_at_a_corner_are_set_back_by_closed_forms_and_filled() {
     // bounds its volume)
     let out = run(&body, &asks).unwrap();
     sound(&out.done.body);
-    assert_eq!(out.fills.len(), 1);
+    assert_eq!(out.fills().len(), 1);
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
     );
     let out = run_with(&body, &asks, &opts).unwrap();
     sound(&out.done.body);
-    assert_eq!(out.fills.len(), 1);
+    assert_eq!(out.fills().len(), 1);
     let short = BlendOptions {
         setbacks: vec![SetBack {
             edge: y,
@@ -728,7 +728,7 @@ fn law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name() {
             fallback: None,
         }
     );
-    assert_eq!(run(&body, &asks).unwrap().fills.len(), 1);
+    assert_eq!(run(&body, &asks).unwrap().fills().len(), 1);
     for (asks, why) in cases {
         let plan = planned(&body, &asks);
         let corner = three(&plan);
@@ -1051,7 +1051,7 @@ fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_and_are_filled() {
         );
         let out = run(&body, &asks).unwrap();
         sound(&out.done.body);
-        assert_eq!(out.fills.len(), fills);
+        assert_eq!(out.fills().len(), fills);
     }
 }
 

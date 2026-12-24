@@ -910,6 +910,7 @@ pub(crate) fn corner(
         (fits.c, vec![fits.top]),
     ];
     Ok(Solved {
+        shape: crate::made_corner::CornerShape::MixedFlatEnd,
         faces: vec![CornerFace {
             vertex: v,
             surface: plane,

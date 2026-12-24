@@ -35,6 +35,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
 use crate::corner::{CornerEvent, CornerRoute};
+use crate::made_corner;
 use crate::plan::{Character, character};
 use crate::retried::Retried;
 use crate::{Bend, BlendAsk, BlendOptions, Blended, EdgeTurn, InsertError, Plan};
@@ -314,9 +315,22 @@ pub(crate) fn roll(
             report,
         },
         made: second_made,
-        fills: second_fills,
+        corners: second_corners,
     } = second;
     let work = first.done.report.work + report.work;
+    let mut shaped = made_corner::joined(
+        first.corners,
+        second_corners,
+        &first.done.changes,
+        &next,
+        &out,
+    );
+    for c in corners {
+        if let Some(asked) = plan.corner(c.vertex) {
+            let shape = made_corner::mixed_in_passes(plan, asks, asked);
+            made_corner::named(&mut shaped, body, c.vertex, shape, Vec::new());
+        }
+    }
     let changes: Changes = first.done.changes.then(next, &out, |o| o);
     let mut made = first.made;
     let named = corners.first().map(|c| c.concave);
@@ -326,12 +340,10 @@ pub(crate) fn roll(
         }
         m
     }));
-    let mut fills = first.fills;
-    fills.extend(second_fills);
     let both = Blended::new(
         Done::new(out.clone(), changes, crate::insert::reported(&out, work)),
         made,
-        fills,
+        shaped,
     );
     Ok(Rolled::Built(Box::new(renamed(both, plan))))
 }

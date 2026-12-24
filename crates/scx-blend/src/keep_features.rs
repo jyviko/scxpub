@@ -2897,7 +2897,7 @@ struct Round<'a> {
     body: &'a Brep,
     asks: &'a [BlendAsk],
     made: &'a [MadeFace],
-    fills: &'a [crate::MadeFill],
+    corners: &'a [crate::MadeCorner],
 }
 
 impl Round<'_> {
@@ -2919,12 +2919,7 @@ impl Round<'_> {
             b.zip(run)
                 .is_none_or(|(b, run)| run.iter().any(|w| !b.are_disjoint(w, 0.0)))
         };
-        if self
-            .fills
-            .iter()
-            .flat_map(crate::MadeFill::faces)
-            .any(|&f| near(f))
-        {
+        if crate::made_corner::fill_faces(self.corners).any(near) {
             return Ok(true);
         }
         let mut budget = cx.budget();
@@ -2964,7 +2959,7 @@ pub(crate) fn blend_kept(
     let Blended {
         done,
         mut made,
-        mut fills,
+        corners: mut shaped,
     } = blend_step(&deleted.body, asks, opts, cx)?;
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
@@ -3011,7 +3006,7 @@ pub(crate) fn blend_kept(
                 body: &at,
                 asks,
                 made: &made,
-                fills: &fills,
+                corners: &shaped,
             },
             &cuts,
             face,
@@ -3041,7 +3036,7 @@ pub(crate) fn blend_kept(
         };
         let mapped = operand_origins(step.changes, of_body);
         work += spent + step.report.work;
-        carry_made(&mut made, &mut fills, &mapped, &step.body);
+        carry_made(&mut made, &mut shaped, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
         at = step.body;
     }
@@ -3269,7 +3264,7 @@ pub(crate) fn blend_kept(
             }
         };
         let mapped = operand_origins(step.changes, of_tool);
-        carry_made(&mut made, &mut fills, &mapped, &step.body);
+        carry_made(&mut made, &mut shaped, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
         at = step.body;
     }
@@ -3286,7 +3281,7 @@ pub(crate) fn blend_kept(
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         work += filled.report.work + step.report.work;
         let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
-        carry_made(&mut made, &mut fills, &mapped, &step.body);
+        carry_made(&mut made, &mut shaped, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
         at = step.body;
     }
@@ -3363,12 +3358,12 @@ pub(crate) fn blend_kept(
         work += tool.report.work + step.report.work;
         // the cut's walls continued through the fill are new faces
         let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
-        carry_made(&mut made, &mut fills, &mapped, &step.body);
+        carry_made(&mut made, &mut shaped, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
         at = step.body;
     }
     let report = reported(&at, work);
-    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+    Ok(Blended::new(Done::new(at, changes, report), made, shaped))
 }
 
 impl Slopes {
@@ -3970,11 +3965,11 @@ pub(crate) fn operand_origins(mut c: Changes, of: impl Fn(Entity) -> Vec<Origin>
     c
 }
 
-/// The made faces and fills carried across one step: a face kept stays, each piece cut from a
+/// The made faces and corners carried across one step: a face kept stays, each piece cut from a
 /// made face is made as it was, a face gone goes.
 pub(crate) fn carry_made(
     made: &mut Vec<MadeFace>,
-    fills: &mut [crate::MadeFill],
+    corners: &mut [crate::MadeCorner],
     c: &Changes,
     out: &Brep,
 ) {
@@ -3992,8 +3987,8 @@ pub(crate) fn carry_made(
         }
     }
     *made = next;
-    for fill in fills {
-        fill.carried(c, out);
+    for corner in corners {
+        corner.carried(c, out);
     }
 }
 

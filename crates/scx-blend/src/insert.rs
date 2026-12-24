@@ -23,7 +23,7 @@
 //! split side at its middle, and a turn of two ball rounds with one sharp edge, the spring
 //! creased across it (row `BL14f`), and a meeting where chamfers (or rounds of a chord width)
 //! meet rounds, each chamfer's side of the hole its chord (row `BL14g`): the fill's faces are `Unproven`, with only their sides'
-//! G0 bounds proved ([`MadeFill`]). Everything else is refused by name before the draft is
+//! G0 bounds proved ([`MadeCorner`]). Everything else is refused by name before the draft is
 //! written, with the row that builds it ([`InsertError::row`]): a hole the fill does not
 //! take yet, or an end of unequal rounds (`BL14g`), an end that runs out or a smooth end with no
 //! plane cap (`BL10`), any other cliff (`BL12`), an overflow (`BL16`), a corner of another section or size (`BL17`), a procedural
@@ -104,7 +104,6 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
 use scx_surface::blend::Blend;
-use scx_surface::certificate::SpanBound;
 use scx_surface::{
     Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface,
     SurfaceError, curve_curve_gap, pcurve_gap_under, pcurve_of, spline_pcurve, standing_rounding,
@@ -121,6 +120,7 @@ use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::flat::Halt;
 use crate::geom::{Off, chain_faces};
 use crate::keep_features::KeepError;
+use crate::made_corner::{self, CornerShape, MadeCorner};
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
 use crate::plan::Earlier;
 use crate::pole_fault::{DraftFault, PoleLink, unfinished};
@@ -169,20 +169,32 @@ pub struct Blended {
     pub done: Done<NoItems>,
     /// The faces made, in plan order: chain by chain, run by run.
     pub made: Vec<MadeFace>,
-    /// The setback corners filled (row `BL14d`), in plan order.
-    pub fills: Vec<MadeFill>,
+    /// The corners where two or more blends meet at an angle, each with the shape it was built
+    /// in (row `PF8615`). Of a whole blend ([`blend_with`], [`blend_step`]) one for every such
+    /// corner of the body given, by its vertex there.
+    pub corners: Vec<MadeCorner>,
 }
 
 impl Blended {
-    /// The blend that made `done`: the faces `made` and the setback corners `fills`, in plan
-    /// order.
+    /// The blend that made `done`: the faces `made`, in plan order, and the `corners`.
     #[must_use]
     pub(crate) const fn new(
         done: Done<NoItems>,
         made: Vec<MadeFace>,
-        fills: Vec<MadeFill>,
+        corners: Vec<MadeCorner>,
     ) -> Self {
-        Self { done, made, fills }
+        Self {
+            done,
+            made,
+            corners,
+        }
+    }
+
+    /// The corners closed with an N-sided fill (row `BL14d`), in the order of
+    /// [`Blended::corners`].
+    #[must_use]
+    pub fn fills(&self) -> Vec<&MadeCorner> {
+        self.corners.iter().filter(|c| c.is_filled()).collect()
     }
 }
 
@@ -201,61 +213,6 @@ impl Outcome for Blended {
 
     fn into_body(self) -> Brep {
         self.done.body
-    }
-}
-
-/// A setback corner the blend filled (row `BL14d`): the faces of its N-sided fill and the
-/// proved bound of each side's distance from the hole's curve it stands for. The fill has no
-/// exact surface to be measured against, so its accuracy is `Unproven` and no bound is
-/// claimed for it but its sides' (research 80 R16).
-#[derive(Debug, Clone, PartialEq)]
-pub struct MadeFill {
-    vertex: VertexId,
-    faces: Vec<FaceId>,
-    sides: Vec<SpanBound>,
-}
-
-impl MadeFill {
-    /// The corner's vertex in the body the pass read (gone from the blended body).
-    #[must_use]
-    pub const fn vertex(&self) -> VertexId {
-        self.vertex
-    }
-
-    /// The fill's faces, in the blended body: face `i` from side `i`'s middle to side
-    /// `i + 1`'s; of the graph fill or an order-2 fill, the patch at each section, then the
-    /// part at each face.
-    #[must_use]
-    pub fn faces(&self) -> &[FaceId] {
-        &self.faces
-    }
-
-    /// For each side of the hole (side `2i` section `i`, side `2i + 1` spring `i`), the
-    /// proved bound of the distance between its curve and the fill's two edges along it. None
-    /// for the graph fill or an order-2 fill: its sections are the rounds' own and its
-    /// springs are its own curves on the faces.
-    #[must_use]
-    pub fn sides(&self) -> &[SpanBound] {
-        &self.sides
-    }
-
-    /// The fill carried across an edit `c` that made `out`: each face gone, the pieces cut
-    /// from it.
-    pub(crate) fn carried(&mut self, c: &Changes, out: &Brep) {
-        let mut faces = Vec::with_capacity(self.faces.len());
-        for &f in &self.faces {
-            if out.face(f).is_some() {
-                faces.push(f);
-            }
-            faces.extend(
-                c.faces
-                    .created
-                    .iter()
-                    .filter(|(_, os)| os.contains(Origin::Face(f)))
-                    .map(|(p, _)| *p),
-            );
-        }
-        self.faces = faces;
     }
 }
 
@@ -2408,6 +2365,7 @@ pub fn blend_step(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut done = blend_unplaced(body, asks, opts, cx)?;
+    done.corners = made_corner::as_asked(body, asks, done.corners, cx)?;
     // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
     done.done.report.work += crate::nested::placed(body, &done, cx)?;
     Ok(done)
@@ -3713,7 +3671,11 @@ fn fins_noted(
     if fins.is_empty() {
         return Ok(made);
     }
-    let Blended { done, made, fills } = made;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = made;
     let resolution = body.resolution().zone().mm();
     let mut draft = done.body.edit();
     let mut warnings = done.report.warnings;
@@ -3743,7 +3705,7 @@ fn fins_noted(
         Vec::new(),
         done.report.work + budget.used(),
     );
-    Ok(Blended::new(Done::new(out, changes, report), made, fills))
+    Ok(Blended::new(Done::new(out, changes, report), made, corners))
 }
 
 /// The asks of a request with each edge picked once ([`one_pick_each`]), and the given
@@ -4282,12 +4244,16 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
     let (body, back) = draft
         .finish(cx.doc)
         .map_err(unfinished(cx.doc.resolution()))?;
-    let Blended { done, made, fills } = blended;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = blended;
     let changes = done.changes.then(back, &body, |o| o);
     let report = reported(&body, done.report.work);
     let mut done = Done::new(body, changes, report);
     done.settle(cx.scratch, mark);
-    Ok(Blended::new(done, made, fills))
+    Ok(Blended::new(done, made, corners))
 }
 
 /// The blend of `asks` with the narrow flat `found` deleted and its corner rounded or
@@ -4319,7 +4285,7 @@ fn flat_corner(
     let Blended {
         done,
         mut made,
-        fills,
+        corners,
     } = blend_asked(&healed, &on, opts, cx)?;
     for m in &mut made {
         m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
@@ -4330,6 +4296,7 @@ fn flat_corner(
         }
     }
     let first = deleted.changes.then(noted, &healed, |o| o);
+    let corners = made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
     let mut warnings = done.report.warnings;
     warnings.extend(crate::flat_corner::warnings(found));
@@ -4342,7 +4309,7 @@ fn flat_corner(
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     ))
 }
 
@@ -4403,12 +4370,17 @@ fn blend_asked(
                 edge_turns: clean.turns,
                 ..opts.clone()
             };
-            let Blended { done, made, fills } = blend_asked(&clean.body, &clean.asks, &opts, cx)?;
+            let Blended {
+                done,
+                made,
+                corners,
+            } = blend_asked(&clean.body, &clean.asks, &opts, cx)?;
+            let corners = made_corner::traced(corners, &clean.changes);
             let changes = clean.changes.then(done.changes, &done.body, |o| o);
             return Ok(Blended::new(
                 Done::new(done.body, changes, done.report),
                 made,
-                fills,
+                corners,
             ));
         }
     }
@@ -4426,12 +4398,17 @@ fn blend_asked(
         let tol = cx.doc.resolution().approx().mm();
         match crate::flat::flatten(body, &nets, tol, cx) {
             Ok((flat, first)) => {
-                let Blended { done, made, fills } = blend_asked(&flat, asks, opts, cx)?;
+                let Blended {
+                    done,
+                    made,
+                    corners,
+                } = blend_asked(&flat, asks, opts, cx)?;
+                let corners = made_corner::traced(corners, &first);
                 let changes = first.then(done.changes, &done.body, |o| o);
                 return Ok(Blended::new(
                     Done::new(done.body, changes, done.report),
                     made,
-                    fills,
+                    corners,
                 ));
             }
             Err(e) if crate::carry_on::stops(e.kind()) => {
@@ -4451,12 +4428,17 @@ fn blend_asked(
             }
             Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
         };
-        let Blended { done, made, fills } = blend_asked(&flat, asks, opts, cx)?;
+        let Blended {
+            done,
+            made,
+            corners,
+        } = blend_asked(&flat, asks, opts, cx)?;
+        let corners = made_corner::traced(corners, &first);
         let changes = first.then(done.changes, &done.body, |o| o);
         return Ok(Blended::new(
             Done::new(done.body, changes, done.report),
             made,
-            fills,
+            corners,
         ));
     }
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
@@ -4548,7 +4530,7 @@ fn blend_asked(
     let Blended {
         done,
         mut made,
-        fills,
+        corners,
     } = blend_clean(
         &clean.body,
         &clean.asks,
@@ -4561,12 +4543,13 @@ fn blend_asked(
     for m in &mut made {
         m.ask = clean.places.get(m.ask).copied().unwrap_or(m.ask);
     }
+    let corners = made_corner::traced(corners, &clean.changes);
     let changes = clean.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     ))
 }
 
@@ -4596,15 +4579,20 @@ pub(crate) fn blend_clean(
     let made = after_spending(spent, cx, |cx| {
         blend_whole(&off.body, &off.asks, &whole.opts, cx)
     })?;
-    let Blended { done, made, fills } = made;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = made;
     // what the blend said stands, of its picks and of its body, which is the result
     let mut report = done.report;
     whole.name_pieces(&mut report.warnings);
+    let corners = made_corner::traced(corners, &whole.off.changes);
     let changes = whole.off.changes.then(done.changes, &done.body, |o| o);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     ))
 }
 
@@ -4648,13 +4636,18 @@ pub(crate) fn blend_whole(
     // adds, at each end of the chain, the edges at each side edge's far end and, where one is
     // a seam split of the face the blend ends on, one length enclosure of the side edge
     if let Some(off) = crate::seam_pieces::off_seam_splits(body, asks, cx)? {
-        let Blended { done, made, fills } = blend_clean(&off.body, &off.asks, opts, cx)?;
+        let Blended {
+            done,
+            made,
+            corners,
+        } = blend_clean(&off.body, &off.asks, opts, cx)?;
+        let corners = made_corner::traced(corners, &off.changes);
         let changes = off.changes.then(done.changes, &done.body, |o| o);
         let report = reported(&done.body, done.report.work);
         return Ok(Blended::new(
             Done::new(done.body, changes, report),
             made,
-            fills,
+            corners,
         ));
     }
     // a chain that splits a closed face's seam is blended with the seam turned off it and
@@ -4719,13 +4712,18 @@ fn blend_off(
     work: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blend_placed(&off.body, &off.asks, opts, cx)?;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = blend_placed(&off.body, &off.asks, opts, cx)?;
+    let corners = made_corner::traced(corners, &off.changes);
     let changes = off.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work + done.report.work);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     ))
 }
 
@@ -4744,19 +4742,20 @@ pub(crate) fn blend_placed(
     let Blended {
         done,
         mut made,
-        fills,
+        corners,
     } = blend_lawful(&split.body, &split.asks, opts, cx)?;
     for m in &mut made {
         if let Some(&e) = split.back.get(&m.edge) {
             m.edge = e;
         }
     }
+    let corners = made_corner::traced(corners, &split.changes);
     let changes = split.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     ))
 }
 
@@ -4797,7 +4796,7 @@ fn back_on(cut: crate::law_split::Cut, blended: Blended, cx: &mut Cx<'_>) -> Ble
     let Blended {
         mut done,
         mut made,
-        fills,
+        corners,
     } = blended;
     for m in &mut made {
         if let Some(&e) = cut.back.get(&m.edge) {
@@ -4818,9 +4817,10 @@ fn back_on(cut: crate::law_split::Cut, blended: Blended, cx: &mut Cx<'_>) -> Ble
             kind: WarningKind::LawByParameter { why },
         });
     }
+    let corners = made_corner::traced(corners, &cut.changes);
     let changes = cut.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
-    Blended::new(Done::new(done.body, changes, report), made, fills)
+    Blended::new(Done::new(done.body, changes, report), made, corners)
 }
 
 /// [`blend_with`] on a body whose asked laws are each one piece on its edge: in two turns
@@ -5442,8 +5442,13 @@ fn full_round_in_turns(
         x.chain += chains;
         x
     }));
-    let mut fills = first.fills;
-    fills.extend(done.fills);
+    let corners = made_corner::joined(
+        first.corners,
+        done.corners,
+        &first.done.changes,
+        &done.done.changes,
+        &done.done.body,
+    );
     let work = first.done.report.work + done.done.report.work;
     let changes = first
         .done
@@ -5459,7 +5464,7 @@ fn full_round_in_turns(
     Ok(Some(Blended::new(
         Done::new(body, changes, report),
         made,
-        fills,
+        corners,
     )))
 }
 
@@ -5506,7 +5511,7 @@ fn turned_over_in_turns(
 }
 
 /// What `cut`, a Boolean of an intermediate body with a tool built from `alone`, a blend of
-/// `at`, did, named on `at`: its changes, and `alone`'s made faces and fills where the cut
+/// `at`, did, named on `at`: its changes, and `alone`'s made faces and corners where the cut
 /// left them. `via` gives what an entity of the tool is of `alone` (operand 1): itself where
 /// the tool is `alone`'s whole body, its source where the tool is the region it takes away.
 fn project_cut(
@@ -5514,7 +5519,7 @@ fn project_cut(
     alone: &Blended,
     cut: &Done<scx_boolean::NoItems>,
     via: impl Fn(Entity) -> Vec<Origin>,
-) -> (Changes, Vec<MadeFace>, Vec<MadeFill>) {
+) -> (Changes, Vec<MadeFace>, Vec<MadeCorner>) {
     let tool = scx_brep::Operand::from_raw(1);
     // the pieces of a face of the round alone, in the cut
     let pieces = |f: FaceId| -> Vec<FaceId> {
@@ -5540,9 +5545,9 @@ fn project_cut(
             carried.push(MadeFace { face, ..m.clone() });
         }
     }
-    let mut carried_fills = alone.fills.clone();
-    for fill in &mut carried_fills {
-        fill.faces = fill.faces.iter().flat_map(|&f| pieces(f)).collect();
+    let mut corners = alone.corners.clone();
+    for corner in &mut corners {
+        corner.faces = corner.faces.iter().flat_map(|&f| pieces(f)).collect();
     }
     // the round alone's and the body asked's entities stand for the body's they came
     // from, where the passes left them
@@ -5582,7 +5587,7 @@ fn project_cut(
             .collect()
     };
     let mapped = crate::keep_features::operand_origins(cut.changes.clone(), of_tool);
-    (mapped, carried, carried_fills)
+    (mapped, carried, corners)
 }
 
 /// (pin #19065, `blend_corner::crossing_ends`) Equal chamfers whose Ends meet across an
@@ -5692,11 +5697,13 @@ fn intersect_turns(
         // Each pass was built on the original stock. An earlier cut can
         // consume the entire picked edge without consuming the face that
         // the independent pass makes from it.
-        let (mapped, made, fills) =
+        let (mapped, made, corners) =
             project_cut(body, &pass, &cut, |x| vec![Origin::Operand(tool, x)]);
-        crate::keep_features::carry_made(&mut first.made, &mut first.fills, &mapped, &cut.body);
+        crate::keep_features::carry_made(&mut first.made, &mut first.corners, &mapped, &cut.body);
         first.made.extend(made);
-        first.fills.extend(fills);
+        for c in corners {
+            made_corner::put(&mut first.corners, c);
+        }
         first.done.changes = first.done.changes.then(mapped, &cut.body, |o| o);
         first.done.body = cut.body;
         built = Some(first);
@@ -6142,7 +6149,11 @@ fn crossing_in_turns(
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
             Ok(None) | Err(_) => continue,
         };
-        let Blended { done, made, fills } = done;
+        let Blended {
+            done,
+            made,
+            corners,
+        } = done;
         // the pin's rounds in turns, tried after the blend's refusal (RD64, PF1612)
         let mut out = done.body;
         for m in &made {
@@ -6153,7 +6164,7 @@ fn crossing_in_turns(
         return Ok(Some(Blended::new(
             Done::new(out, done.changes, report),
             made,
-            fills,
+            corners,
         )));
     }
     Ok(None)
@@ -6266,7 +6277,11 @@ fn pinched_wall_in_turns(
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
             Ok(None) | Err(_) => continue,
         };
-        let Blended { done, made, fills } = done;
+        let Blended {
+            done,
+            made,
+            corners,
+        } = done;
         // the tongue of no width each pinch leaves the wall between the two turns' cuts,
         // closed ([`crate::pinched_wall::closed_at_pinch`])
         let (mut out, mut changes) = (done.body, done.changes);
@@ -6286,7 +6301,7 @@ fn pinched_wall_in_turns(
         return Ok(Some(Ok(Blended::new(
             Done::new(out, changes, report),
             made,
-            fills,
+            corners,
         ))));
     }
     // Neither order builds. Where a side alone is refused as too large, the rounds together
@@ -6361,7 +6376,7 @@ fn in_turns(
     };
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
-    let (mut made, mut fills) = (Vec::new(), Vec::new());
+    let (mut made, mut corners) = (Vec::new(), Vec::new());
     let mut chains = 0;
     for turn in turns {
         // the turn's asks on `at`, each one's place in `asks`, and the turn rules of its
@@ -6402,11 +6417,18 @@ fn in_turns(
         let Blended {
             done,
             made: m,
-            fills: f,
+            corners: f,
         } = done;
         // A later chamfer may retrim or split a face of an earlier
         // pass even when both rails meet on the original connector.
-        crate::keep_features::carry_made(&mut made, &mut fills, &done.changes, &done.body);
+        crate::keep_features::carry_made(&mut made, &mut corners, &done.changes, &done.body);
+        // a corner of a later turn at a vertex a turn before made of the corner's
+        for mut c in f {
+            if let Some(before) = &changes {
+                c.vertex = made_corner::source(before, c.vertex);
+            }
+            made_corner::put(&mut corners, c);
+        }
         let next = chains + m.iter().map(|x| x.chain + 1).max().unwrap_or(0);
         for mut x in m {
             x.ask = places.get(x.ask).copied().flatten().unwrap_or(x.ask);
@@ -6417,7 +6439,6 @@ fn in_turns(
             made.push(x);
         }
         chains = next;
-        fills.extend(f);
         work += done.report.work;
         changes = Some(match changes {
             None => done.changes,
@@ -6429,7 +6450,7 @@ fn in_turns(
     Ok(Some(Blended::new(
         Done::new(at, changes.unwrap_or_default(), report),
         made,
-        fills,
+        corners,
     )))
 }
 
@@ -6592,20 +6613,24 @@ pub(crate) fn blend_seams(
         // the turn joins a chain's pieces, a chamfer's cut where it starts to narrow with them,
         // so the joined edge is cut there again (row PF1992)
         // perf: PF1992: one more trace alone of a joined edge with a tangent end
-        let Blended { done, made, fills } =
-            match crate::narrow_split::cut(&off.body, &off.asks, cx)? {
-                Some(cut) => {
-                    let made = blend_run_on(&cut.body, &cut.asks, &opts, cx)?;
-                    back_on(cut, made, cx)
-                }
-                None => blend_run_on(&off.body, &off.asks, &opts, cx)?,
-            };
+        let Blended {
+            done,
+            made,
+            corners,
+        } = match crate::narrow_split::cut(&off.body, &off.asks, cx)? {
+            Some(cut) => {
+                let made = blend_run_on(&cut.body, &cut.asks, &opts, cx)?;
+                back_on(cut, made, cx)
+            }
+            None => blend_run_on(&off.body, &off.asks, &opts, cx)?,
+        };
+        let corners = made_corner::traced(corners, &off.changes);
         let changes = off.changes.then(done.changes, &done.body, |o| o);
         let report = reported(&done.body, done.report.work);
         return Ok(Blended::new(
             Done::new(done.body, changes, report),
             made,
-            fills,
+            corners,
         ));
     }
     blend_run_on(body, asks, opts, cx)
@@ -9236,7 +9261,11 @@ fn blend_tied(
     tie: &Tie,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blend_asked(body, &tie.rest, opts, cx)?;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = blend_asked(body, &tie.rest, opts, cx)?;
     let chain_of = |ask: usize| tie.plan.chains().iter().position(|c| c.ask() == ask);
     let made = made
         .into_iter()
@@ -9248,7 +9277,7 @@ fn blend_tied(
         .collect();
     let rest: Vec<EdgeId> = tie.rest.iter().flat_map(|a| a.edges.clone()).collect();
     let taken = taken_whole(body, &done, &rest, &tie.carried);
-    let built = Blended::new(done, made, fills);
+    let built = Blended::new(done, made, corners);
     settle_swallowed(body, &tie.plan, asks, opts, &tie.carried, taken, built, cx)
 }
 
@@ -9772,14 +9801,9 @@ fn others_then_trimmed(
         .made
         .iter()
         .map(|m| (m.face, Some(m.edge)))
-        .chain(
-            first
-                .fills
-                .iter()
-                .flat_map(|m| m.faces.iter().map(|&f| (f, None))),
-        )
+        .chain(made_corner::fill_faces(&first.corners).map(|f| (f, None)))
         .collect();
-    let Some((out, changes, made, fills)) = unroomed(
+    let Some((out, changes, made, corners)) = unroomed(
         &first.done.body,
         &alone,
         &faces,
@@ -9800,7 +9824,8 @@ fn others_then_trimmed(
     if faces.iter().any(|&(f, _)| gone(f)) {
         return Ok(None);
     }
-    crate::room::room(&out, &changes, &made, &fills, budget, cx)?;
+    crate::room::room(&out, &changes, &made, &corners, budget, cx)?;
+    let every = made_corner::joined(first.corners, corners, &first.done.changes, &changes, &out);
     let changes = first.done.changes.then(changes, &out, |o| o);
     let mut all = first.made;
     all.extend(made);
@@ -9817,8 +9842,6 @@ fn others_then_trimmed(
         }
     }
     all.sort_by_key(|m| m.chain);
-    let mut every = first.fills;
-    every.extend(fills);
     let report = reported(&out, budget.used() + first.done.report.work);
     Ok(Some(Blended::new(
         Done::new(out, changes, report),
@@ -9868,9 +9891,9 @@ fn rims_give_way(
         budget,
         in_scratch,
     )?;
-    let (out, changes, new, fills) =
+    let (out, changes, new, corners) =
         crate::groove_ring::merged(&first.done.body, plan, asks, with, &first.made, budget, cx)?;
-    crate::room::room(&out, &changes, &new, &fills, budget, cx)?;
+    crate::room::room(&out, &changes, &new, &corners, budget, cx)?;
     // the rims' rounds, each piece the junction cut one into its own face
     let mut all = Vec::with_capacity(first.made.len() + new.len());
     for m in first.made {
@@ -9895,11 +9918,7 @@ fn rims_give_way(
         }
     }
     all.sort_by_key(|m| m.chain);
-    let mut every = first.fills;
-    for f in &mut every {
-        f.carried(&changes, &out);
-    }
-    every.extend(fills);
+    let every = made_corner::joined(first.corners, corners, &first.done.changes, &changes, &out);
     let work = budget.used().saturating_sub(first.done.report.work);
     let report = reported(&out, work);
     let done = first.done.then(Done::new(out, changes, report));
@@ -11432,14 +11451,14 @@ fn overflow_first(
     let Blended {
         done,
         made,
-        mut fills,
+        mut corners,
         ..
     } = first;
     // the faces the lead made, which the second pass meets as one blend's (the pin's `first`)
     let earlier: Vec<FaceId> = made
         .iter()
         .map(|m| m.face)
-        .chain(fills.iter().flat_map(|f| f.faces.iter().copied()))
+        .chain(made_corner::fill_faces(&corners))
         .collect();
     let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead_places)).collect();
     let (out, changes, work) = if second.is_empty() {
@@ -11459,7 +11478,13 @@ fn overflow_first(
             .map_err(|e| as_main(asks_as_given(e, &places)))
             .map_err(|e| inherited.as_given(e))?;
         made.extend(then.made.into_iter().map(|m| named(m, &places)));
-        fills.extend(then.fills);
+        corners = made_corner::joined(
+            corners,
+            then.corners,
+            &done.changes,
+            &then.done.changes,
+            &then.done.body,
+        );
         let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);
         (
             then.done.body,
@@ -11469,7 +11494,7 @@ fn overflow_first(
     };
     made.sort_by_key(|m| m.chain);
     let report = reported(&out, budget.used() + work);
-    let built = Blended::new(Done::new(out, changes, report), made, fills);
+    let built = Blended::new(Done::new(out, changes, report), made, corners);
     if swallowed.is_empty() {
         return Ok(Some(built));
     }
@@ -11606,7 +11631,7 @@ fn carry_swallowed(
     let Blended {
         done,
         mut made,
-        mut fills,
+        mut corners,
     } = built;
     let (mut at, mut changes, mut work) = (done.body, done.changes, done.report.work);
     let tool = scx_brep::Operand::from_raw(1);
@@ -11723,25 +11748,27 @@ fn carry_swallowed(
         {
             return Err(refuse(edge, SwallowedWhy::Adds));
         }
-        let (mapped, mut carried, carried_fills) = project_cut(&at, &alone, &cut, via);
+        let (mapped, mut carried, carried_corners) = project_cut(&at, &alone, &cut, via);
         for m in &mut carried {
             m.edge = edge;
             m.chain = chain_of(i).unwrap_or(m.chain);
             m.ask = i;
         }
-        crate::keep_features::carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        crate::keep_features::carry_made(&mut made, &mut corners, &mapped, &cut.body);
         if carried.is_empty() {
             empty.push(edge);
         }
         made.extend(carried);
-        fills.extend(carried_fills);
+        for c in carried_corners {
+            made_corner::put(&mut corners, c);
+        }
         changes = changes.then(mapped, &cut.body, |o| o);
         at = cut.body;
     }
     made.sort_by_key(|m| m.chain);
     let report = reported(&at, work);
     Ok((
-        Blended::new(Done::new(at, changes, report), made, fills),
+        Blended::new(Done::new(at, changes, report), made, corners),
         empty,
     ))
 }
@@ -12335,7 +12362,7 @@ fn along_of(body: &Brep, first: &Blended, e: EdgeId, ask: &BlendAsk) -> Vec<Edge
         .made
         .iter()
         .map(|m| m.face)
-        .chain(first.fills.iter().flat_map(|f| f.faces.iter().copied()))
+        .chain(made_corner::fill_faces(&first.corners))
         .collect();
     let Some(ends) = ends_and_middle(edge) else {
         return Vec::new();
@@ -12878,6 +12905,8 @@ fn saddle_passes(
     // the arcs the first pass left, each joining the pieces of one corner's pair along the
     // pair's shared face (the pin's `prepare_second_pass` and `find_arc_chain`)
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
+    // each with its corner
+    let mut rolled: Vec<(EdgeId, VertexId)> = Vec::new();
     if !second.is_empty() {
         let at = &first.done.body;
         for c in &saddle.corners {
@@ -12977,6 +13006,7 @@ fn saddle_passes(
                 );
                 bridged.push((arc, c.pair[0]));
                 origin.push((arc, c.pair[0], asked));
+                rolled.push((arc, c.vertex));
             }
         }
     }
@@ -13000,7 +13030,7 @@ fn saddle_passes(
     let Blended {
         done,
         made,
-        mut fills,
+        mut corners,
     } = first;
     let mut made: Vec<MadeFace> = made
         .into_iter()
@@ -13034,13 +13064,18 @@ fn saddle_passes(
         // ones it split carried to their pieces (the pin's `take_first_pass_faces`)
         crate::keep_features::carry_made(
             &mut made,
-            &mut fills,
+            &mut corners,
             &then.done.changes,
             &then.done.body,
         );
         // the second pass's own plan, read only where it wrapped a round around an arc of its
         // own (row BL32): that face keeps the arc, an edge of neither this body nor the asked
         // one, and is named by the asked edge its chain there runs on from (row PF7198)
+        for c in &saddle.corners {
+            let shape = saddle_shape(body, plan, asks, c);
+            let round = round_of_arcs(&then.made, &rolled, c.vertex);
+            made_corner::named(&mut corners, body, c.vertex, shape, round);
+        }
         let wraps = |m: &MadeFace| {
             origin.iter().all(|(piece, _, _)| *piece != m.edge) && chain_of(m.edge).is_err()
         };
@@ -13085,7 +13120,13 @@ fn saddle_passes(
                 made.push(named(m, &places)?);
             }
         }
-        fills.extend(then.fills);
+        corners = made_corner::joined(
+            corners,
+            then.corners,
+            &done.changes,
+            &then.done.changes,
+            &then.done.body,
+        );
         let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);
         (
             then.done.body,
@@ -13095,7 +13136,7 @@ fn saddle_passes(
     };
     made.sort_by_key(|m| m.chain);
     let report = reported(&out, budget.used() + work);
-    let built = Blended::new(Done::new(out, changes, report), made, fills);
+    let built = Blended::new(Done::new(out, changes, report), made, corners);
     if swallowed.is_empty() {
         return Ok(Passed::Built(Box::new(built)));
     }
@@ -13444,13 +13485,18 @@ fn on_edited(
     cx: &mut Cx<'_>,
     budget: &Budget,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blend_once(edited, asks, opts, cx)?;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = blend_once(edited, asks, opts, cx)?;
+    let corners = made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, budget.used() + done.report.work);
     Ok(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     ))
 }
 
@@ -13523,7 +13569,7 @@ fn passes(
             Some((plan, routes)) => once(body, plan, asks, routes, opts, budget, cx),
             None => once(body, plan, asks, routes, opts, budget, cx),
         };
-        let (out, changes, made, fills) = match tried {
+        let (out, changes, made, corners) = match tried {
             // row BL63c: a round off its face from the start whose links are not lines
             // between planes is traced past its face and cut at the creases on sampled
             // sections; a plan the trim does not take keeps the refusal
@@ -13594,7 +13640,7 @@ fn passes(
                 Done::new(out, changes, report)
             },
             made,
-            fills,
+            corners,
         ));
     }
     // the pin's Mixed corner of rounds (row PT15f, pin #22151) is refused before either
@@ -13654,10 +13700,10 @@ fn mixed_passes(
         .map_err(|vertex| InsertError::MixedOrder { vertex })?;
     if order.count() == 1 {
         let routes = filled(routes, &order);
-        let (out, changes, made, fills) = once(body, plan, asks, &routes, opts, budget, cx)?;
+        let (out, changes, made, corners) = once(body, plan, asks, &routes, opts, budget, cx)?;
         let report = reported(&out, budget.used());
         let done = Done::new(out, changes, report);
-        return Ok(Blended::new(done, made, fills));
+        return Ok(Blended::new(done, made, corners));
     }
     // the convex rounds of a later pass, for the first pass's tangent cliffs
     let convex_edges: Vec<EdgeId> = plan
@@ -13667,7 +13713,21 @@ fn mixed_passes(
         .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole))
         .filter(|&e| order.pass_of(plan, e) != Some(0))
         .collect();
-    let mut passes = Vec::with_capacity(order.count());
+    let mut passes = made_corner::Passes::default();
+    // every face a pass made, as it made it
+    let mut laid: Vec<FaceId> = Vec::new();
+    // each corner the passes take apart, with the shape they give it together
+    let apart: Vec<(VertexId, CornerShape)> = plan
+        .corners()
+        .iter()
+        .zip(routes)
+        .filter(|(c, (_, r))| {
+            let split = |[a, b]: [EdgeId; 2]| order.pass_of(plan, a) != order.pass_of(plan, b);
+            *r == CornerRoute::Built(CornerEvent::Mixed) && !order.fills(c.vertex())
+                || matches!(r, CornerRoute::ThreeTwo { edges } if split(*edges))
+        })
+        .map(|(c, _)| (c.vertex(), made_corner::mixed_in_passes(plan, asks, c)))
+        .collect();
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
     // the 3x2 corners split across the passes (row PF2005): the asked vertex's point and
     // the corner's two rounds
@@ -13675,19 +13735,11 @@ fn mixed_passes(
     let mut at = body.clone();
     for pass in 0..order.count() {
         let mut part = order.asks_in(plan, asks, pass);
+        // each arc this pass's rounds are wrapped about, with its corner of `body`
+        let mut wrapped: Vec<(EdgeId, VertexId)> = Vec::new();
         if part.is_empty() {
             continue;
         }
-        // the faces the pass before made, other rounds of this same blend
-        let laid: Vec<FaceId> = passes
-            .iter()
-            .flat_map(
-                |(_, made, fills): &(Changes, Vec<MadeFace>, Vec<MadeFill>)| {
-                    let filled = fills.iter().flat_map(|f| f.faces.iter().copied());
-                    made.iter().map(MadeFace::face).chain(filled)
-                },
-            )
-            .collect();
         let mut p = crate::plan::plan_beside(
             &at,
             &part,
@@ -13715,6 +13767,7 @@ fn mixed_passes(
                 }
                 let [first, _] = w.asked;
                 bridged.push((w.arc, first));
+                wrapped.extend(arc_corner(body, passes.changes(), &at, w).map(|v| (w.arc, v)));
             }
             p = crate::plan::plan_beside(
                 &at,
@@ -13739,7 +13792,7 @@ fn mixed_passes(
         // different passes: built by the second pass on the first pass's round where
         // `splits_buildable` takes its shape, else refused before the first pass is drawn
         // (decided from the routes and the asked body, never after a pass)
-        if passes.is_empty() {
+        if passes.changes().is_none() {
             for (vertex, edges) in routes.iter().filter_map(|(v, r)| match r {
                 CornerRoute::ThreeTwo { edges: [a, b] }
                     if order.pass_of(plan, *a) != order.pass_of(plan, *b) =>
@@ -13790,7 +13843,7 @@ fn mixed_passes(
         // not blended (#33487), so the vertex is a convex and a concave blend of four edges
         // and refused (`MIXED_CORNER_OF_FOUR_EDGES`, #10876), chamfers too (row PF4852).
         // Decided before the pass is drawn
-        if passes.is_empty() {
+        if passes.changes().is_none() {
             for c in p.corners() {
                 if let Some(t) = crate::cliff::tangent_cliff(&at, &p, c)
                     && let Some(&rim) = t.rim.iter().find(|e| convex_edges.contains(e))
@@ -13819,20 +13872,23 @@ fn mixed_passes(
                 why: SetbackWhy::MixedConvexity,
             });
         }
-        let (out, changes, made, fills) = once(&at, &p, &part, &r, opts, budget, cx)?;
+        let (out, changes, made, corners) = once(&at, &p, &part, &r, opts, budget, cx)?;
         at = out;
-        passes.push((changes, made, fills));
+        laid.extend(made.iter().map(MadeFace::face));
+        laid.extend(made_corner::fill_faces(&corners));
+        // the round wrapped about a corner's concave one is that corner's, told while it is as made
+        let rounds: Vec<MadeCorner> = apart
+            .iter()
+            .filter_map(|&(v, shape)| {
+                let round = round_of_arcs(&made, &wrapped, v);
+                (!round.is_empty()).then(|| MadeCorner::new(body, v, shape, round))?
+            })
+            .collect();
+        passes.end(changes, made, corners, rounds, &at);
     }
-    let mut made = Vec::new();
-    let mut fills = Vec::new();
-    let mut changes: Option<Changes> = None;
-    for (c, m, f) in passes {
-        changes = Some(match changes {
-            None => c,
-            Some(first) => first.then(c, &at, |o| o),
-        });
-        made.extend(m);
-        fills.extend(f);
+    let (changes, mut made, mut corners) = passes.into_parts();
+    for (v, shape) in apart {
+        made_corner::named(&mut corners, body, v, shape, Vec::new());
     }
     let changes = changes.ok_or(InsertError::Full)?;
     // name each face by the chain and the ask of the one plan the caller asked
@@ -13855,7 +13911,7 @@ fn mixed_passes(
     made.sort_by_key(|m| m.chain);
     let report = reported(&at, budget.used());
     let done = Done::new(at, changes, report);
-    Ok(Blended::new(done, made, fills))
+    Ok(Blended::new(done, made, corners))
 }
 
 /// The second pass's end of a 3x2 corner split across the mixed passes (row `PF2005`): the
@@ -13907,13 +13963,17 @@ fn on_first_round(
 /// `b` with the notes made since `mark` (a run-out plan's, PF1204) settled on its body, its report's
 /// warnings read again where any was. Costs nothing where none was made.
 fn settled(b: Blended, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Blended {
-    let Blended { done, made, fills } = b;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = b;
     let (mut body, changes, report) = (done.body, done.changes, done.report);
     let report = match record_owed(&mut body, cx.scratch, mark) {
         Some(_) => reported(&body, report.work),
         None => report,
     };
-    Blended::new(Done::new(body, changes, report), made, fills)
+    Blended::new(Done::new(body, changes, report), made, corners)
 }
 
 /// A blend's report of `work` units: a warning for each entity of `body` that is Sampled
@@ -13929,6 +13989,15 @@ struct Wrap {
     arc: EdgeId,
     /// The asked edge that runs on into the arc at each of its ends.
     asked: [EdgeId; 2],
+}
+
+/// The corner of `body` whose concave round left the arc of `w` on `at`, the body the `passes`
+/// made: the vertex they made either of its ends of.
+fn arc_corner(body: &Brep, passes: Option<&Changes>, at: &Brep, w: &Wrap) -> Option<VertexId> {
+    let ends = at.edge(w.arc)?.ends();
+    ends.into_iter()
+        .map(|v| passes.map_or(v, |c| made_corner::source(c, v)))
+        .find(|&v| body.vertex(v).is_some())
 }
 
 /// The edges the concave pass made (absent from `body`) that the convex pass's `plan` of
@@ -16303,7 +16372,7 @@ fn once(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
     // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
     let (owed, floors) = into_material(body, plan, asks, opts, budget, cx)?;
@@ -16738,6 +16807,45 @@ fn no_room(
     }
 }
 
+/// The faces of `made` over an arc of `arcs` at the corner `vertex` alone, and no asked edge: the
+/// round that turns the corner there.
+fn round_of_arcs(made: &[MadeFace], arcs: &[(EdgeId, VertexId)], vertex: VertexId) -> Vec<FaceId> {
+    let here = |m: &MadeFace| arcs.iter().any(|&(a, v)| a == m.edge && v == vertex);
+    let mut faces: Vec<FaceId> = made.iter().filter(|m| here(m)).map(|m| m.face).collect();
+    faces.retain(|&f| made.iter().all(|m| m.face != f || here(m)));
+    faces.dedup();
+    faces
+}
+
+/// The shape the two passes of a saddle corner `c` of `plan` give it.
+fn saddle_shape(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    c: &corner::saddle::SaddleCorner,
+) -> CornerShape {
+    match c.along {
+        corner::saddle::Along::Arc => {
+            let away = |e| corner::line_away(body, e, c.vertex).map(|(d, _)| d);
+            let square = away(c.odd).is_some_and(|odd| {
+                c.pair
+                    .iter()
+                    .all(|&e| away(e).is_some_and(|d| d.dot(odd).abs() <= 1e-6))
+            });
+            made_corner::round_the_odd(plan, asks, c.odd, c.pair[0], square)
+        }
+        corner::saddle::Along::Mitre { .. } if c.nets => CornerShape::UnequalInPasses,
+        corner::saddle::Along::Mitre { .. } => CornerShape::CurvedRimInPasses,
+    }
+}
+
+/// `face` among the faces of the corner at `vertex`, where it is one of `corners`.
+fn of_corner(corners: &mut [MadeCorner], vertex: VertexId, face: FaceId) {
+    if let Some(c) = corners.iter_mut().find(|c| c.vertex == vertex) {
+        c.faces.push(face);
+    }
+}
+
 /// Whether a routed pass asks that its end sections lie on their end faces.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ends {
@@ -16748,7 +16856,7 @@ enum Ends {
 }
 
 /// What a pass made.
-type Made = (Brep, Changes, Vec<MadeFace>, Vec<MadeFill>);
+type Made = (Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>);
 
 /// How a routed pass ends.
 enum Pass {
@@ -17108,6 +17216,8 @@ fn once_routed(
     let reach = vertex_reach(tol, bound);
     let mut extra = Vec::new();
     let mut points = Vec::new();
+    // the shape each corner is built in (row PF8615), said by what builds it
+    let mut shapes: Vec<(VertexId, CornerShape)> = Vec::new();
     // what a corner's side face, extended, owes (row PF7352)
     let mut rests: Vec<Owed> = Vec::new();
     for (v, route) in routes {
@@ -17162,9 +17272,11 @@ fn once_routed(
                         }
                     })?,
                 );
+                shapes.push((*v, CornerShape::Mitre));
             }
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {
                 budget.charge(1)?;
+                shapes.push((*v, CornerShape::Swept));
                 extra.push(
                     corner::swept_turn(body, &mut all, *v, reach, res, budget, cx.stop)
                         .map_err(solve)?,
@@ -17172,9 +17284,11 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Ball) => {
                 budget.charge(1)?;
-                let made =
-                    corner::ball(body, plan, asks, &mut all, *v, reach, res, budget, cx.stop);
-                extra.extend(made.map_err(solve)?);
+                let (shape, made) =
+                    corner::ball(body, plan, asks, &mut all, *v, reach, res, budget, cx.stop)
+                        .map_err(solve)?;
+                shapes.push((*v, shape));
+                extra.extend(made);
             }
             // a rolling ball's law corner (row PT200): the pieces' touch circles, the corner
             // ball's zone at a dip, the pieces' crossing at a peak
@@ -17184,15 +17298,22 @@ fn once_routed(
                     let made = crate::law_corner::solve(
                         body, plan, &mut all, *v, ends, reach, res, budget, cx.stop,
                     );
-                    extra.extend(made.map_err(solve)?);
+                    let made = made.map_err(solve)?;
+                    // a peak's pieces cross and leave no face: they run on into each other
+                    if made.is_some() {
+                        shapes.push((*v, CornerShape::RollingBall));
+                    }
+                    extra.extend(made);
                 }
             }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
+                shapes.push((*v, CornerShape::ChamferFacet));
                 extra.extend(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
             }
             CornerRoute::Built(CornerEvent::Apex) => {
                 budget.charge(1)?;
+                shapes.push((*v, CornerShape::ChamferApex));
                 // plane chamfers meet in closed form; with a curved support, on their
                 // sections from each support's crossing (the pin's bevel corner)
                 if corner::plane_chamfers(&all, *v) {
@@ -17206,6 +17327,7 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::Bridge) => {
                 for b in plan.bridges().iter().filter(|b| b.vertices[0] == *v) {
                     budget.charge(1)?;
+                    shapes.push((*v, CornerShape::Bridge));
                     extra.push(
                         crate::tight::solve(body, &mut all, b, reach, res, budget, cx.stop)
                             .map_err(solve)?,
@@ -17219,6 +17341,7 @@ fn once_routed(
                 let solved =
                     crate::mixed::corner(body, plan, &mut all, *v, tolerance, res, budget, cx.stop)
                         .map_err(solve)?;
+                shapes.push((*v, solved.shape));
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
@@ -17230,6 +17353,7 @@ fn once_routed(
                     cx.stop,
                 )
                 .map_err(solve)?;
+                shapes.push((*v, solved.shape));
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
@@ -17240,6 +17364,7 @@ fn once_routed(
                     body, plan, asks, &mut all, *v, res, budget, cx.stop,
                 )
                 .map_err(solve)?;
+                shapes.push((*v, solved.shape));
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
@@ -17252,6 +17377,7 @@ fn once_routed(
                     cx.stop,
                 )
                 .map_err(solve)?;
+                shapes.push((*v, solved.shape));
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
@@ -17273,6 +17399,7 @@ fn once_routed(
                     body, plan, asks, &mut all, *v, ring, tolerance, res,
                 )
                 .map_err(solve)?;
+                shapes.push((*v, solved.shape));
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
@@ -17284,6 +17411,7 @@ fn once_routed(
                 let solved =
                     crate::mixed::convex_nxn::corner(body, plan, &mut all, *v, tolerance, res)
                         .map_err(solve)?;
+                shapes.push((*v, solved.shape));
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
@@ -17362,6 +17490,7 @@ fn once_routed(
             (CornerRoute::Built(CornerEvent::Turn(TurnKind::Apart)), _) => {
                 budget.charge(1)?;
                 caps.extend(crate::free_cap::apart_caps(body, plan, *v).ok_or(refused)?);
+                shapes.push((*v, CornerShape::SeparateEnds));
             }
             _ => {}
         }
@@ -17405,7 +17534,15 @@ fn once_routed(
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
     let mut draft = body.edit();
     let mut made = Vec::new();
-    let mut filled = Vec::with_capacity(setbacks.len());
+    for sc in &setbacks {
+        if let Some(c) = plan.corner(sc.vertex) {
+            shapes.push((sc.vertex, made_corner::filled(plan, asks, c)));
+        }
+    }
+    let mut corners: Vec<MadeCorner> = shapes
+        .iter()
+        .filter_map(|&(v, shape)| MadeCorner::new(body, v, shape, Vec::new()))
+        .collect();
     let mut ins = Insert {
         rests: Mutex::new(rests),
         crowded,
@@ -17431,7 +17568,7 @@ fn once_routed(
         tol,
         budget,
         &mut made,
-        &mut filled,
+        &mut corners,
     )?;
     ins.place_short_seam_holes()?;
     let continued = core::mem::take(&mut ins.continued);
@@ -17459,7 +17596,14 @@ fn once_routed(
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // the faces built on one group's shared net (row PF2489) become one face across their
     // plain Joins, as the pin's one fillet geometry per smooth sequence split by supports
-    crate::made_merge::across_shared_nets(&mut draft, &joined, &planar, &mut made, cx);
+    crate::made_merge::across_shared_nets(
+        &mut draft,
+        &joined,
+        &planar,
+        &mut made,
+        &mut corners,
+        cx,
+    );
     // a side edge and its continuation become one edge where nothing else ends at the corner
     // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
     // (`delete_topological_vertex`), joining the two curves; one that does not join keeps
@@ -17519,7 +17663,8 @@ fn once_routed(
     }
     // blend faces on one surface across an edge become one (row PF2302, the pin's
     // `boolean_post_process` at the fillet's finish)
-    let (out, changes) = crate::made_merge::merged(body, out, changes, &mut made, budget, cx)?;
+    let (out, changes) =
+        crate::made_merge::merged(body, out, changes, (&mut made, &mut corners), budget, cx)?;
     let (out, changes) = creased(plan, out, changes, &mut made, budget, cx)?;
     // the retries the pass's corners, caps and spokes took (RD19, RD48, RD50, PF1216), noted on
     // the operation only for the pass that is made: the blend records them on its result
@@ -17549,7 +17694,7 @@ fn once_routed(
             },
         });
     }
-    Ok(Pass::Made(Box::new((out, changes, made, filled))))
+    Ok(Pass::Made(Box::new((out, changes, made, corners))))
 }
 
 /// Notes on the operation, at each face made, what a chamfer held along its faces' sections
@@ -19767,7 +19912,7 @@ impl Insert<'_> {
         tol: f64,
         budget: &mut Budget,
         made: &mut Vec<MadeFace>,
-        filled: &mut Vec<MadeFill>,
+        shaped: &mut [MadeCorner],
     ) -> Result<(), InsertError> {
         // the old edges' ends, before anything is written but the faces rolls consume
         self.cleared = self.rolls.clear(self.draft)?;
@@ -20584,6 +20729,7 @@ impl Insert<'_> {
         // two caps at one vertex (row BL38b) share the spoke on their supports' common edge
         let mut shared = Vec::new();
         for &(v, e, rib, _, wall) in &capped {
+            let had = cap_faces.len();
             let all_caps = self.caps;
             let at: Vec<&Cap> = all_caps.iter().filter(|c| c.vertex == v).collect();
             let cap = match at.as_slice() {
@@ -20604,6 +20750,12 @@ impl Insert<'_> {
                 &mut cap_faces,
                 budget,
             )?;
+            // one built into a wall is the wall's own face, not the corner's
+            if wall.is_none() {
+                for &f in cap_faces.get(had..).unwrap_or_default() {
+                    of_corner(shaped, v, f);
+                }
+            }
         }
         // row PF5338 s4e3b: each cap that cuts a valley's lune in part, on its chain of ribs
         // from the kept rail's end to the fold, its spokes from there to the vertex
@@ -20787,12 +20939,17 @@ impl Insert<'_> {
             spend(budget, self.stop)?;
             touched.extend(cf.contacts.iter().map(|c| c.face));
             contact_edges.extend(contacts.iter().map(|c| c.0));
-            self.add_corner_face(cf, contacts, all, &ids)?;
+            let face = self.add_corner_face(cf, contacts, all, &ids)?;
+            of_corner(shaped, cf.vertex, face);
         }
         // each setback corner's fill, its sides put in the rounds' and faces' gaps
         let mut fill_edges = Vec::new();
         for sc in setbacks {
-            filled.push(self.add_fill(sc, &ids, budget, &mut touched, &mut fill_edges)?);
+            let faces = self.add_fill(sc, &ids, budget, &mut touched, &mut fill_edges)?;
+            if let Some(c) = shaped.iter_mut().find(|c| c.vertex == sc.vertex) {
+                c.faces = faces;
+                c.fill = Some(sc.fill.sides.clone());
+            }
         }
         // each bevel gap its own face (row `PF4342`), once the rounds' faces hold the rails
         let mut gap_edges = Vec::new();
@@ -30038,7 +30195,7 @@ impl Insert<'_> {
         budget: &mut Budget,
         touched: &mut Vec<FaceId>,
         new_edges: &mut Vec<EdgeId>,
-    ) -> Result<MadeFill, InsertError> {
+    ) -> Result<Vec<FaceId>, InsertError> {
         let v = sc.vertex;
         let sheet = &sc.fill.sheet;
         let hole = &sc.fill.hole;
@@ -30291,11 +30448,7 @@ impl Insert<'_> {
             self.draft.derive(id, Origin::Vertex(v))?;
             made.push(id);
         }
-        Ok(MadeFill {
-            vertex: v,
-            faces: made,
-            sides: sc.fill.sides.clone(),
-        })
+        Ok(made)
     }
 
     /// Puts `pieces` (edges with their pcurves on `face`) in place of `face`'s one use of

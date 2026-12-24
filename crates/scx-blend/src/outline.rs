@@ -137,14 +137,14 @@ use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_o
 use crate::own_plane::OwnPlane;
 use crate::retried::Retried;
 use crate::{
-    Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
-    MadeFill, Overflow, Plan, RollWhy,
+    Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeCorner,
+    MadeFace, Overflow, Plan, RollWhy,
 };
 
 mod sampled;
 
 /// What [`keep`] answers: the body, its changes, the made faces and fills (none).
-type Kept = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
+type Kept = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeCorner>);
 
 /// The sine of the angle two directions may make and still count as the same direction (the
 /// pin's `fillet_outline::DIR_TOL`, ported as it is).

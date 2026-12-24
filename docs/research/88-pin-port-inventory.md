@@ -161557,3 +161557,21 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+
+### PF8615 as built (12-25)
+
+**A blend states the shape each corner was built in** (Brett D152). `Blended::corners` has one `MadeCorner` for each vertex of the body given where two or more asked edges meet and do not run on into each
+other: the vertex and its place, a `CornerShape` and the faces of the result made for it. It takes the place of `Blended::fills`, which listed the filled corners alone; `Blended::fills()` reads those from it,
+and `MadeFill` is gone. The pin has no such record.
+
+- **Written where the corner is built** (`insert.rs` `once_routed`, the `Solved` of each mixed corner), after every fallback; no route and no face's kind is read back. A `MitreFirst` turn whose mitre is refused is told swept.
+- **Passes.** Each step that edits the body before the blend, and each pass, gives its corners back at the vertex they were made of (`made_corner::traced`, `joined`, by the vertices' origins), so the caller
+  reads its own vertices. The mixed passes' corners are followed as each pass ends (`made_corner::Passes`): with three passes the last body holds neither a face nor what first replaced it. Where two passes build at one corner the pass that knows both names it (`named`): the mixed passes, the cusp's roll, the saddle passes. Else two shapes at one corner are `Other`.
+- **Names.** Mitre, swept, rolling ball, setback; separate ends; mixed in passes, mixed patch, mixed flat end; unequal patch, unequal in passes; curved rim in passes; chamfer facet, chamfer apex; bridge; other.
+  The rolling ball's are what `CornerChoice::RollingBall` takes: the sphere, the suitcase's torus, the ridge apex, and three rounds of both bends with two equal ones of one bend. The 3 x 2 corner of an inward and an outward round
+  beside a sharp edge is a mixed patch: `three_two` closes it with a smooth three-sided patch, not with a plane as `CornerRoute::ThreeTwo` said (corrected). The flat end is the two chamfers' (`chamfer_pair`).
+- A cube's corner of 2, 2 and 3 is built in passes (10 faces, no patch): `UnequalInPasses`. A boss's corner of 2 and 3 inward and 2 upright is one patch, not two passes.
+- **`Other` is no fault.** A corner cut with whole solids has no step that makes it and names no faces: a plate thinner than its two rounds. Separate ends built into the walls they lie on name none either.
+- sampled: none. retries: none. slow-downs: one tangent comparison at each vertex of two asked edges that has no record. splits: none.
+- Tests: `made_corner` `a_corner_s_face_and_vertex_are_followed_through_three_passes`, on the records alone (no solid of three such passes is known); scx-blend `corner_names`, a body a name, the shape beside the corner's own faces and the volume (closed forms where there is one).
