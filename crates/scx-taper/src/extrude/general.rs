@@ -378,8 +378,7 @@ impl Build<'_> {
     /// method moves it (`CreateTaperExtrude`'s trimmed offsets, `ruled_surface_from_offset`)
     /// when the corner rule is not [`Corner::Extend`] (the pin's `CurveExtension` refuses a curve
     /// that is neither a line nor an arc, `sm_DraftInput`):
-    /// - where the moved segments cross ([`Self::crossing`]) and both are lines, arcs or
-    ///   Béziers (a cubic, a hyperbola arc or a Bézier), each wall is ruled from its
+    /// - where the moved segments cross ([`Self::crossing`]), whatever the two segments are, each wall is ruled from its
     ///   segment to its moved curve cut at the crossing, so the two share the straight seam
     ///   from the joint to it (an arc's from its exact rows, [`Self::arc_rows`], PF1722);
     /// - where they part, each wall is its own and the gap is closed (whatever the two
@@ -478,16 +477,6 @@ impl Build<'_> {
                 };
                 let cross = ta.x * tc.y - ta.y * tc.x;
                 let lines = matches!((s, t), (Segment::Line { .. }, Segment::Line { .. }));
-                let cuttable = |x: &Segment| {
-                    matches!(
-                        x,
-                        Segment::Line { .. }
-                            | Segment::Arc { .. }
-                            | Segment::Cubic { .. }
-                            | Segment::Conic { .. }
-                            | Segment::Bezier(_)
-                    )
-                };
                 let gap = cross * d < 0.0;
                 // two lines meet exactly but under the round rule
                 let chord = if !fold
@@ -543,8 +532,6 @@ impl Build<'_> {
                     // the round's arc lies in the tangent planes' gap: the certificate
                     // reads that
                     cuts.push(CornerCut::Gap { at: at(j), meet: m });
-                } else if !cuttable(s) || !cuttable(t) {
-                    return Err(seam);
                 } else {
                     // closing: the moved curves cross; an arc's wall is ruled from its rows
                     // (PF1722), as the pin rules every wall from its offset
