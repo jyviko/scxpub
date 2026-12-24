@@ -7106,6 +7106,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (Prove and Sample): takes 2.299439336649, one solid, the peg joined, Full clean.
 - Evidence: crates/scx-blend/tests/pin_c28_low_step.rs. Row: none (scx right; PF7423). Seen: pin 0711cd35e3.
 
+### `offset-end-past-an-oblique-flat-s-chord-oversized`
+
+**The end of a round bar, moved out past the place where an oblique side flat leaves the wall, comes back too large, as a clean body with extra faces.**
+
+- Input: a bar of radius 11, 17 long, its axis leaning by 0.04 (sine) in the XZ plane, cut by the planes x = 10.5 and y = 10.5; the end that the x flat reaches least moved out by 4. The flat's chord on that end is gone after 3.78.
+- Truth: the disk less the two flats' segments, integrated along the bar: 7897.553875.
+- solidcore (`offset_faces`): nine faces and 7897.804834, 0.25 too large; its validity check finds nothing. With the flat first moved to 10.64 and the end then out by 1, 0.013 too large. The flat and the end moved together past that place it refuses.
+- scx: 7897.553875 (scx-offset `direct/bar.rs::the_only_flat_on_a_bar_loses_its_chord_to_an_end_that_goes_far` has the same end on a bar without the y flat).
+- Row: none (scx right, PF7830). Seen: pin bce254529d.
+
 ### `offset-cap-past-a-taper-s-chord-oversized`
 
 **The end of a tapered bar, moved out past the last of a side wall's chord, comes back too large, as a clean body with extra faces.**
