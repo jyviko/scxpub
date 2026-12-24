@@ -1251,7 +1251,7 @@ pub fn faces_cross_of_capped(
         let crossed = cross::run_pairs_capped(
             body,
             &pairs,
-            false,
+            Touching::Unasked,
             March::PROVED,
             gaps::Lifts::SEARCHED,
             cap,
