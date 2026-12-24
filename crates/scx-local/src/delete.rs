@@ -9274,7 +9274,7 @@ fn apply(
         let mut geom = EdgeGeom::new(
             EdgeShape::Curve {
                 curve: curve.clone(),
-                interval: *interval,
+                interval: anchored(body, plan, curve, *interval, ends),
             },
             ends,
         );
@@ -9376,11 +9376,11 @@ fn apply(
     }
     for (e, (curve, interval)) in &plan.spokes {
         let geom = draft.edge_mut(*e).ok_or_else(|| absent((*e).into()))?;
+        geom.ends = geom.ends.map(|v| *plan.merges.get(&v).unwrap_or(&v));
         geom.shape = EdgeShape::Curve {
             curve: curve.clone(),
-            interval: *interval,
+            interval: anchored(body, plan, curve, *interval, geom.ends),
         };
-        geom.ends = geom.ends.map(|v| *plan.merges.get(&v).unwrap_or(&v));
         scx_brep::op::rewrite(&mut geom.accuracy, None);
     }
     for (absorbed, survivor) in &plan.merges {
@@ -9575,9 +9575,26 @@ fn apply(
         let regions = crate::remove::Regions::merged(body, &plan.opened);
         crate::remove::reshell_draft(&mut draft, &regions)?;
     }
-    draft
+    let healed = draft
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
+    // One pass over what the heal reports, not the heal again: the uses at these vertices differ
+    // in their pcurves alone, so the faces' exact pcurves are written anew over the joined edge.
+    // perf: a copy of the draft and both faces' pcurves for each such vertex; none elsewhere.
+    for left in healed.left {
+        if let scx_brep::Left {
+            at: scx_brep::Entity::Vertex(v),
+            why: scx_brep::Why::Uses,
+        } = left
+            && body
+                .vertex(v)
+                .is_some_and(|old| old.edges().any(|e| edges.contains(&e.id())))
+            && can_rewrite_joint(&draft, v, &protected).is_some()
+        {
+            // This is optional. The exact writer leaves the draft unchanged on refusal.
+            let _join = draft.join_edges_at_anew(v, cx.doc);
+        }
+    }
     // caps on separate rims can leave the body in lumps (the pin's PlanarCap, PF1196)
     draft.split_lumps().map_err(LocalDefect::Full)?;
     // A feature's own faces closed round its hollow face into it: the region they bound is
@@ -9594,6 +9611,138 @@ fn apply(
         .finish(cx.doc)
         .map_err(|u| LocalDefect::Finish(u.cause))?;
     Ok((made, changes, raised, turned))
+}
+
+/// A new arc on the same stored conic as an incident edge already has
+/// an exact parameter at an unchanged end. Inverting the rounded world
+/// point again can split a single interval after a large translation.
+/// Reuse that parameter only on the same turn and within the intersection
+/// resolution along the curve. A moved vertex has no such anchor.
+///
+/// The new edge records nothing of its end, and the old edge's record does not come with the
+/// parameter. So the end is taken only where it stands within the vertex's own reach (its
+/// record, else the zone): what the vertex states then covers it, and no record is owed.
+fn anchored(
+    body: &Brep,
+    plan: &Plan,
+    c: &Curve,
+    interval: Extent1d,
+    ends: [VertexId; 2],
+) -> Extent1d {
+    let speed = match c {
+        Curve::Circle(k) => k.radius().mm(),
+        Curve::Ellipse(k) => k.semi_x().mm().max(k.semi_y().mm()),
+        _ => return interval,
+    };
+    let at = |v, t: f64| {
+        if plan.points.contains_key(&v) || plan.merges.contains_key(&v) {
+            return None;
+        }
+        let zone = body.resolution().zone();
+        let to = body.vertex(v)?;
+        let reach = to.accuracy().map_or(zone, |r| r.acc.length().max(zone));
+        to.edges().find_map(|e| {
+            let EdgeShape::Curve {
+                curve,
+                interval: old,
+            } = e.shape()
+            else {
+                return None;
+            };
+            if curve != c {
+                return None;
+            }
+            let u = if e.start().id() == v {
+                old.min()
+            } else {
+                old.max()
+            };
+            // The two intervals can name this end one turn apart.
+            // Keep the new arc in the parameter window it was built in.
+            let turn = core::f64::consts::TAU;
+            let u = u + ((t - u) / turn).round() * turn;
+            let dt = (u - t).abs();
+            (dt < core::f64::consts::PI
+                && dt * speed <= body.resolution().xsect().mm()
+                && c.point(u).distance(to.point()) <= reach.mm())
+            .then_some(u)
+        })
+    };
+    let (lo, hi) = (interval.min(), interval.max());
+    let lo = at(ends[0], lo).unwrap_or(lo);
+    let hi = at(ends[1], hi).unwrap_or(hi);
+    Extent1d::new(lo, hi)
+        .filter(|q| q.length() > 0.)
+        .unwrap_or(interval)
+}
+
+/// A cut can leave the retained half of a conic with its original pcurve
+/// and the extended half with a newly projected one. Translation alone can
+/// make their chart coordinates differ in the last bits. Only consider
+/// joints already accepted by the strict link test (same 3D curve, running
+/// intervals and fins), and never bridge a chart wrap or a seam. A spline
+/// can have a real break at a knot on the very same curve.
+fn can_rewrite_joint(draft: &Draft, v: VertexId, protected: &BTreeSet<EdgeId>) -> Option<()> {
+    let mut edges = draft.vertex(v)?.edges();
+    let (a, b) = (edges.next()?, edges.next()?);
+    if edges.next().is_some() || protected.contains(&a.id()) || protected.contains(&b.id()) {
+        return None;
+    }
+    let (a, b) = if a.end()?.id() == v { (a, b) } else { (b, a) };
+    // Leave a complete turn anchored on a seam to the periodic writer.
+    // At a tangency the far end can instead be a real junction with
+    // another cut. Its two trim edges are not a seam.
+    let far = a.start()?;
+    if far.id() == b.end()?.id()
+        && far.edges().any(|edge| {
+            let mut fins = edge.fins();
+            matches!((fins.next(), fins.next()), (Some(x), Some(y)) if x.face == y.face)
+        })
+    {
+        return None;
+    }
+    let EdgeShape::Curve {
+        curve:
+            Curve::Line(_)
+            | Curve::Circle(_)
+            | Curve::Ellipse(_)
+            | Curve::Parabola(_)
+            | Curve::Hyperbola(_),
+        ..
+    } = a.shape()?
+    else {
+        return None;
+    };
+    let mut fins = a.fins();
+    if fins.next()?.face == fins.next()?.face || fins.next().is_some() {
+        return None;
+    }
+    for u in a.uses() {
+        let u = u?;
+        let f = u.face();
+        let other = b.uses().flatten().find(|w| w.face().id() == f.id())?;
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            return None;
+        };
+        let p = curve.point(interval.max());
+        let UseGeom::Pcurve { curve, interval } = other.geom() else {
+            return None;
+        };
+        let q = curve.point(interval.min());
+        let domain = f.surface().domain();
+        if domain
+            .u
+            .period()
+            .is_some_and(|t| (p.x - q.x).abs() >= 0.5 * t)
+            || domain
+                .v
+                .period()
+                .is_some_and(|t| (p.y - q.y).abs() >= 0.5 * t)
+        {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// Writes face `f`'s pcurves, preferring exact analytic trims.

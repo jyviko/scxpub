@@ -840,7 +840,10 @@ fn moved(
                 // its net rounded), which the pin's `CoincidenceCheck` answers before any form
                 // (PF4718). The sides' reading ([`rim_curves::trace`], which finds such a
                 // region) is asked next, and the form's empty answer stands only where that
-                // reading has none.
+                // reading has none and leaves no start (PF7324). So is an answer of touches
+                // alone: the form's touches stand where the sides give no curve or region and
+                // each start they leave is at one of them.
+                // perf: a pair whose form gives touches alone pays the sides' reading.
                 // A crossing of the form's that its own patch refutes (row PF7015: a form fitted
                 // to a helicoid, its curve 1.4e-5 off the patch beside a side the faces share)
                 // is placed by the sides' reading alone, and only where that holds every run
@@ -860,34 +863,57 @@ fn moved(
                     None => (None, None),
                 };
                 let fitted = match fitted {
-                    Some(t)
-                        if !(t.branches.is_empty()
-                            && t.touches.is_empty()
-                            && t.coincident.is_empty()) =>
-                    {
+                    Some(t) if !(t.branches.is_empty() && t.coincident.is_empty()) => {
                         return Ok((t, Some(Owed::FittedForm)));
                     }
-                    empty => empty,
+                    pointed => pointed,
                 };
-                if let Some((t, owed)) =
-                    rim_curves::trace([a, b], [ae, be], acc, res, kept, budget, stop)?
+                let touches = fitted.as_ref().is_some_and(|t| !t.touches.is_empty());
+                let left = match rim_curves::trace([a, b], [ae, be], acc, res, kept, budget, stop)?
                 {
-                    if let Some(r) = &refuted
-                        && !form_runs::held_by(r, &t, [a, b], [ae, be], res, within, budget, stop)?
-                    {
-                        return Err(r.error());
+                    Ok((t, _)) if touches && t.branches.is_empty() && t.coincident.is_empty() => {
+                        rim_curves::Left::new()
                     }
-                    return Ok((t, Some(owed)));
-                }
+                    Ok((t, owed)) => {
+                        if let Some(r) = &refuted
+                            && !form_runs::held_by(
+                                r,
+                                &t,
+                                [a, b],
+                                [ae, be],
+                                res,
+                                within,
+                                budget,
+                                stop,
+                            )?
+                        {
+                            return Err(r.error());
+                        }
+                        return Ok((t, Some(owed)));
+                    }
+                    Err(left) => left,
+                };
                 if let Some(r) = refuted {
                     return Err(r.error());
                 }
+                // A start the sides found is a meeting of the surfaces: an answer below with
+                // no curve or region, and no touch at each of them, has lost one, and the pair
+                // keeps its refusal (row PF7324: a crossing a quarter of the resolution off a
+                // flat patch's side, whose march from the start stalled, was answered as no
+                // intersection).
+                let tol = coincident(res, acc[0], acc[1]).mm();
+                let loses = |t: &Traced| rim_curves::loses(t, &left, tol);
                 if let Some(t) = fitted {
-                    return Ok((t, Some(Owed::FittedForm)));
+                    return if loses(&t) {
+                        Err(e)
+                    } else {
+                        Ok((t, Some(Owed::FittedForm)))
+                    };
                 }
                 if tangent
                     && let Some((t, owed)) =
                         tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
+                    && !loses(&t)
                 {
                     return Ok((t, Some(owed)));
                 }
@@ -897,6 +923,7 @@ fn moved(
                 if matches!(e, SsiError::Unresolved { .. })
                     && let Some((t, owed)) =
                         searched([a, b], [ae, be], acc, res, within, rule, budget, stop)?
+                    && !loses(&t)
                 {
                     return Ok((t, Some(owed)));
                 }
@@ -1264,7 +1291,7 @@ fn traced_here(
 /// middles, `find_interior_curves`), none where no solve lands. The answer is only read
 /// (`Rule::queried`), and owes `Owed::InteriorStart` where pairs were left to seed. Marched
 /// [`Rule::at_starts`] but not held to its starts ([`march::Marched::accounted`]): a start that
-/// gave no curve is not refused here.
+/// gave no curve is refused here only where no start gave a curve, node or touch (row PF7324).
 #[allow(clippy::too_many_arguments)]
 fn leaves_marched(
     [a, b]: [&Surface; 2],
@@ -1305,6 +1332,17 @@ fn leaves_marched(
         budget,
         stop,
     )?;
+    // As in [`settled`]: seeds with no curve, node or touch from them are a lost answer.
+    if m.branches.is_empty()
+        && m.nodes.is_empty()
+        && m.grazed.is_empty()
+        && let Some(s) = seeds.first()
+    {
+        return Err(SsiError::Unresolved {
+            at: s.point,
+            size: Length::from_mm(tol),
+        });
+    }
     Ok(Traced {
         branches: m.branches,
         nodes: m.nodes,
@@ -1870,6 +1908,19 @@ fn settled(
     // perf: each start that gave nothing is measured against every branch, only in the search.
     if search {
         m.accounted(&touches, tol, budget, stop)?;
+    }
+    // A start is a meeting of the two surfaces: where the survey or the search landed on one
+    // and the march came back with no curve, node or touch, the answer has lost it, and is no
+    // answer without curves (rows PF6719, PF7324).
+    if m.branches.is_empty()
+        && m.nodes.is_empty()
+        && touches.is_empty()
+        && let Some(s) = seeds.first()
+    {
+        return Err(SsiError::Unresolved {
+            at: s.point,
+            size: Length::from_mm(tol),
+        });
     }
     Ok((
         Traced {

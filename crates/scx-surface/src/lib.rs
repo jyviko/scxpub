@@ -212,11 +212,12 @@ pub use fit_pcurve::{
 };
 pub use gap::{
     Aim, Bracket, CellPlace, CurveGapSamples, EDGE_FACE_SAMPLES, GapError, GapRoute, GapThen, NEAR,
-    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, curve_curve_gap, curve_surface_gap,
-    curve_surface_gap_then, edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap,
-    pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under, pcurve_seen_gap,
-    pcurve_trim_seen_gap, point_curve_gap, point_patch_reach, sampled_curve_curve_gap,
-    sampled_curve_surface_gap, seam_angle, sheet_surface_gap, vertex_curve_gap,
+    Region, SheetGap, Short, TOL_GAP_GAIN, WholeCell, curve_curve_gap, curve_point_past,
+    curve_surface_end_gaps, curve_surface_gap, curve_surface_gap_then, edge_face_sample_params,
+    knot_span_sample_params, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route,
+    pcurve_gap_under, pcurve_seen_gap, pcurve_trim_seen_gap, point_curve_gap, point_patch_reach,
+    sampled_curve_curve_gap, sampled_curve_surface_gap, seam_angle, sheet_surface_gap,
+    vertex_curve_gap,
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
