@@ -19023,6 +19023,20 @@ struct SeamHit {
     cut: Option<Cut>,
 }
 
+/// The new vertices an edge may be re-ended at ([`Insert::reend_onto`]).
+#[derive(Debug, Clone, Copy)]
+enum Onto {
+    /// The nearest to its curve of those made at the corner for a rail on one of its faces.
+    Nearest,
+    /// This one, whatever old vertex it was made at, on one of its faces (row PF5718: a seam
+    /// cut for its corner, [`SeamCut`]).
+    Cut(VertexId),
+    /// This one, a rail's end on the support beside, on neither of its faces: the edge between
+    /// a round's two end faces runs on along both ([`crate::runout::smooth_seam`], which
+    /// proves it on them, row PF7802).
+    HandedOn(VertexId),
+}
+
 /// A seam to be re-ended at a vertex a rail made for it ([`SeamHit`]), by the re-end at
 /// corner `key`, which carries it across the rail there; `taken` once that is done. Every one
 /// is taken by the time the corners are re-ended, or the insert is refused there.
@@ -19709,7 +19723,7 @@ impl Insert<'_> {
                     let (Some(to), None) = (ends.next(), ends.next()) else {
                         return Err(InsertError::Trim { edge: x, vertex: v });
                     };
-                    self.reend_onto(x, v, v, Some(to), budget)?;
+                    self.reend_onto(x, v, v, Onto::HandedOn(to), budget)?;
                     continue;
                 }
                 if self.rolls.removes(x)
@@ -27088,17 +27102,16 @@ impl Insert<'_> {
         key: VertexId,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        self.reend_onto(x, v, key, None, budget)
+        self.reend_onto(x, v, key, Onto::Nearest, budget)
     }
 
-    /// [`Self::reend`], with `only` the one new vertex it may take (row PF5718: a seam cut
-    /// for its corner, [`SeamCut`]), whatever old vertex it was made at.
+    /// [`Self::reend`], at the new vertices `onto` lets it take.
     fn reend_onto(
         &mut self,
         x: EdgeId,
         v: VertexId,
         key: VertexId,
-        only: Option<VertexId>,
+        onto: Onto,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         if self.reend_across_seams(x, v, key, budget)? {
@@ -27143,12 +27156,12 @@ impl Insert<'_> {
         // where the rails vanish at `v` every edge there ends at their one point, an edge of
         // neither support with them
         let one = self.vanishes(v);
-        for n in self
-            .verts
-            .iter()
-            .filter(|n| only.map_or(n.at == key, |o| n.id == o))
-        {
-            if !one && only.is_none() && !n.faces.iter().any(|f| on.contains(f)) {
+        for n in self.verts.iter().filter(|n| match onto {
+            Onto::Nearest => n.at == key,
+            Onto::Cut(o) | Onto::HandedOn(o) => n.id == o,
+        }) {
+            let handed_on = matches!(onto, Onto::HandedOn(_));
+            if !one && !handed_on && !n.faces.iter().any(|f| on.contains(f)) {
                 continue;
             }
             // a NURBS edge's foot by the certified search (row `BL14h`); the analytic kinds
@@ -27872,7 +27885,7 @@ impl Insert<'_> {
             .edge(seam)
             .and_then(|e| e.ends().iter().position(|&w| w == from))
             .ok_or_else(|| refused.clone())?;
-        self.reend_onto(seam, from, key, Some(vertex), budget)?;
+        self.reend_onto(seam, from, key, Onto::Cut(vertex), budget)?;
         if self.draft.edge(seam).and_then(|e| e.ends().get(k).copied()) != Some(vertex) {
             return Err(refused);
         }

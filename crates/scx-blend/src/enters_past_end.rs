@@ -17,7 +17,8 @@
 //! trace's reach, and asks for each whether its contact is on the face. Between two planes the
 //! rail is a line, and here the question is decided: the face's side edge from each end of
 //! the edge is followed to its first meeting with that line, and the rail is on the face
-//! between the two. No other part of the face counts, however near the line passes it. Where
+//! between the two where it is on it at the middle and meets no other edge of it on the way (a
+//! hole drilled there parts it, and the round is then not this module's). No other part of the face counts, however near the line passes it. Where
 //! that stretch holds the edge's middle, this is not the case at hand: a rail off its face there
 //! is held off by something that stands on the face.
 
@@ -42,7 +43,7 @@ const SEAM_COS: f64 = 1.0 - 1.0e-4;
 /// The parameter of the line edge `e` abreast of the middle of the rail on plane `face` of a
 /// round `r` along it, its other face a plane too, between the side edges that leave `e`'s two
 /// ends (the module docs): from there the rail runs to its end at either. `None` where the rail
-/// does not lie on `face` between them, and where the edge's own middle is abreast of that
+/// does not lie on `face` all the way between them (a hole parts it), and where the edge's own middle is abreast of that
 /// stretch: a rail off its face there has not to come onto it past an end, something else (a
 /// wall across the floor) holds it off.
 ///
@@ -106,8 +107,73 @@ pub(crate) fn rail_middle(
     if to - from <= zone || (from < 0.5 * long && 0.5 * long < to) {
         return Ok(None);
     }
-    let at = f64::midpoint(from, to) / long;
-    Ok(Some(interval.min() + at * interval.length()))
+    // nothing between the two parts the rail from the face: no edge of it meets the rail there
+    // (a hole's rim, a slot's), and the middle is on it
+    for x in body.face(face).into_iter().flat_map(scx_brep::Face::uses) {
+        let Some(side) = body.edge(x.record().edge) else {
+            return Ok(None);
+        };
+        let Some(hits) = meets(body, side, &rail, budget, stop)? else {
+            return Ok(None);
+        };
+        let between = |p: Point3| {
+            let s = (p - p0).dot(along);
+            from + zone < s && s < to - zone
+        };
+        if hits.iter().any(|h| match h {
+            CurveSurfaceHit::Point { point, .. } => between(*point),
+            CurveSurfaceHit::Overlap { .. } => true,
+        }) {
+            return Ok(None);
+        }
+    }
+    let middle = f64::midpoint(from, to);
+    let on = p0 + into * off + along * middle;
+    match scx_bodyq::face_contains(body, face, on, budget, stop) {
+        Ok(true) => Ok(Some(interval.min() + middle / long * interval.length())),
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(TraceError::Stopped),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(TraceError::Exhausted(scx_num::budget::Exhausted { limit }))
+        }
+        Ok(false) | Err(_) => Ok(None),
+    }
+}
+
+/// Where the edge `side` meets the plane `rail`, by the curve's parameter; `None` where it has
+/// no curve or the search does not answer.
+fn meets(
+    body: &Brep,
+    side: scx_brep::Edge<'_>,
+    rail: &Plane,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<CurveSurfaceHit>>, TraceError> {
+    let EdgeShape::Curve { curve, interval } = side.shape() else {
+        return Ok(None);
+    };
+    let size = 2.0
+        * body
+            .bounding_box()
+            .map_or(0.0, |b| (b.max() - b.min()).length())
+        + 1.0;
+    let Some(span) = Extent1d::new(-size, size) else {
+        return Ok(None);
+    };
+    let hits = scx_surface::intersect_curve(
+        curve,
+        interval,
+        &Surface::Plane(*rail),
+        &Extent2d::from_intervals(span, span),
+        body.resolution(),
+        budget,
+        stop,
+    );
+    match hits {
+        Ok(hits) => Ok(Some(hits)),
+        Err(SurfaceError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Where the side edge of `face` from the end `v` of `e` first meets the plane `rail`, with
@@ -146,35 +212,12 @@ fn first_reach(
         let (Some(side), None) = (next.next(), next.next()) else {
             return Ok(None);
         };
-        let EdgeShape::Curve { curve, interval } = side.shape() else {
-            return Ok(None);
-        };
         let forward = side.start().id() == from;
         if forward && side.end().id() == from {
             return Ok(None);
         }
-        let size = 2.0
-            * body
-                .bounding_box()
-                .map_or(0.0, |b| (b.max() - b.min()).length())
-            + 1.0;
-        let Some(span) = Extent1d::new(-size, size) else {
+        let Some(hits) = meets(body, side, rail, budget, stop)? else {
             return Ok(None);
-        };
-        let hits = scx_surface::intersect_curve(
-            curve,
-            interval,
-            &Surface::Plane(*rail),
-            &Extent2d::from_intervals(span, span),
-            body.resolution(),
-            budget,
-            stop,
-        );
-        let hits = match hits {
-            Ok(hits) => hits,
-            Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-            Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
-            Err(_) => return Ok(None),
         };
         // sorted by the curve's parameter
         let first = if forward { hits.first() } else { hits.last() };

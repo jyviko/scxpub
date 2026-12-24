@@ -158172,12 +158172,15 @@ A wall stands on a floor between two barrels, its foot from the bore (20) to the
 
 - `enters_past_end::rail_middle` (pin `clear_rails_entering_face_past_ends`, `trace_reach.rs`): the pin steps a ball past both ends, 32 stations; between two
   planes the rail is a line, so the side edges from the foot's two ends are followed to their first meeting with it, exactly. A part of the floor
-  no side edge leads to does not count. Where the rail lies between the two, the round is traced on the floor carried on past its face.
+  no side edge leads to does not count. Where the rail lies between the two, meets no edge of the floor on the way (a hole drilled there)
+  and is on the floor at its middle, the round is traced on the floor carried on past its face.
   Not where that stretch holds the foot's own middle: there something on the floor holds the rail off (a wall across it), and it is trimmed as before.
 - `geom`: the rail's end at either side is looked for from its own middle. From the far end of the trace the far side of the bore came first.
-- `runout::shape`: two end faces that run on smoothly into each other at the vertex (the barrel and the web tangent to it) are one plain end, cut by the
-  face beside the rail that runs out; `smooth_seam`: the edge between the two runs on to the wall's rail.
-- Result: 9 of 9 at the integral's volume, Full clean (1 before). As NURBS nets the parts are refused at every size, r 10 included, as on main.
+- `runout::one_wall`, `shape`: two end faces at the vertex are one plain end only where they are a plane and a cylinder tangent along the straight edge
+  between them, that line proved in both over the body's whole size; the face beside the rail that runs out cuts the round. Faces that merely agree at the
+  vertex may part above it, where the body does not show it, and keep main's reading; `smooth_seam`: the edge between the two runs on to the wall's rail.
+- `runout::one_end`: a round is traced past its edge only where both its ends are such an end or one end face.
+- Result: the pin's nine cases at the integral's volume, Full clean (1 before). Nothing is claimed for other end faces. As NURBS nets the parts are refused at every size, r 10 included, as on main.
 - Tests: `round_past_edge_end_barrels`. sampled: none. retries: none.
 
 ## PF7637 as built (12-24): an answer with a curve is held to the starts its curves miss

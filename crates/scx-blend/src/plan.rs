@@ -4046,7 +4046,12 @@ fn plan_body(
                     && same.is_none()
                     && !chain.is_closed()
                     && bend == Bend::Concave
-                    && a.section == Section::Circle =>
+                    && a.section == Section::Circle
+                    && body.edge(*edge).is_some_and(|x| {
+                        x.ends()
+                            .iter()
+                            .all(|&v| crate::runout::one_end(body, *edge, v))
+                    }) =>
             {
                 crate::enters_past_end::rail_middle(body, *edge, *face, r.mm(), budget, stop)
                     .map_err(|cause| PlanError::trace(ask, cause))?

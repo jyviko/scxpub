@@ -12,11 +12,15 @@
 use core::f64::consts::PI;
 
 use scx_blend::InsertError;
-use scx_brep::Brep;
+use scx_brep::{Brep, Document, FaceId};
 use scx_num::fmath;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::Surface;
 
 use crate::sc::{
-    block, cut, edge_at, extrude_xy, frame, mm, polygon, round, sound, union, vol, with_cx,
+    block, cut, cylinder, edge_at, extrude_xy, frame, mm, polygon, round, sound, union, vol,
+    with_cx,
 };
 
 /// What a concave round `r` between `x = 0` and `z = 40` adds between the cylinders 20 and 25,
@@ -156,4 +160,115 @@ fn a_far_part_of_the_floor_does_not_hold_the_round() {
     let added = vol(&got) - vol(&b);
     assert!((added - want).abs() < 1e-7 * want, "{added}, want {want}");
     sound("far part", &got);
+}
+
+/// A hole of radius 1 through the slanted floor, on the rail of a round of 10 where it is
+/// halfway between the floor's ends: the ends are where they were, and the rail is not on the
+/// floor from one to the other. Refused, as before the round could be traced past its edge.
+#[test]
+fn a_hole_on_the_rail_s_way_between_the_ends_is_no_floor() {
+    let b = slanted();
+    let e = [0.0, 5.0, 5.0];
+    for at in [[10.0, 15.0], [10.0, 12.0], [10.0, 18.0]] {
+        let hole = cylinder([at[0], at[1], -1.0], [0.0, 0.0, 1.0], 1.0, 10.0);
+        let b = cut(&b, &hole);
+        let got = round(&b, &[edge_at(&b, e)], 10.0).map(|x| vol(&x) - vol(&b));
+        assert!(
+            matches!(got, Err(InsertError::Unrolled { .. })),
+            "hole at {at:?}: {got:?}"
+        );
+    }
+}
+
+/// `b` with its face `f`, a barrel up to `z = 40`, on a cubic net of the same cylinder that
+/// goes on above it: straight up where `bend` is 0, else `bend t^2 (1 - t)` aside in `y`, `t`
+/// from 0 at 40 to 1 at `40 + r`.
+fn barrel_on_a_net(b: &Brep, f: FaceId, r: f64, bend: f64) -> Brep {
+    let twin = scx_bodyq::nurbs_twin_of(b, &[f]).unwrap().body;
+    let mut draft = twin.edit();
+    let rec = draft.face_mut(f).unwrap();
+    let Surface::Nurbs(n) = &rec.surface else {
+        panic!("no net")
+    };
+    let (weights, points) = (n.weights().unwrap(), n.points());
+    assert_eq!((n.degree(ParamAxis::V), points.ncols()), (1, 2));
+    let v = n.knots(ParamAxis::V);
+    let (v0, v1) = (v[1], v[2]);
+    let z = |j: usize| points.get(0, j).unwrap()[2];
+    assert!(
+        (z(1) - 40.0).abs() < 1e-9 && z(0) < 1e-9,
+        "{} {}",
+        z(0),
+        z(1)
+    );
+    let v2 = v1 + (v1 - v0) * r / 40.0;
+    let (mut net, mut ws) = (Vec::new(), Vec::new());
+    for i in 0..points.nrows() {
+        let [x, y, _] = *points.get(i, 0).unwrap();
+        // t^2 (1 - t) is a third of the cubic's third Bernstein polynomial
+        for (z, aside) in [
+            (0.0, 0.0),
+            (40.0 / 3.0, 0.0),
+            (80.0 / 3.0, 0.0),
+            (40.0, 0.0),
+            (40.0 + r / 3.0, 0.0),
+            (40.0 + 2.0 * r / 3.0, bend / 3.0),
+            (40.0 + r, 0.0),
+        ] {
+            net.push([x, y + aside, z]);
+            ws.push(*weights.get(i, 0).unwrap());
+        }
+    }
+    let knots = vec![v0, v0, v0, v0, v1, v1, v1, v2, v2, v2, v2];
+    let u = KnotVector::new(n.degree(ParamAxis::U), n.knots(ParamAxis::U).to_vec()).unwrap();
+    let rows = points.nrows();
+    let made = NurbsSurface::new(
+        u,
+        KnotVector::new(3, knots).unwrap(),
+        Net::new(rows, 7, net).unwrap(),
+        Some(Net::new(rows, 7, ws).unwrap()),
+    )
+    .unwrap();
+    rec.surface = Surface::Nurbs(std::sync::Arc::new(made));
+    draft
+        .finish(&Document::with_resolution(b.resolution()))
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The web and the barrel are one end only as a plane and a cylinder that share the line
+/// between them however far it runs on. On a net the barrel agrees with the web at the foot's
+/// end just the same, and may part from it above, where the body does not show it: 0.0148 aside
+/// here, and back on the line at the round's own height. Neither net is read as one with the
+/// web.
+#[test]
+fn a_barrel_that_may_part_from_the_web_above_the_foot_is_no_one_end() {
+    let b = part(0.0);
+    let r = 18.0;
+    let barrel = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 25.0).abs() < 1e-9)
+                && f.uses().all(|u| {
+                    let e = b.edge(u.record().edge).unwrap();
+                    [e.start(), e.end()]
+                        .iter()
+                        .all(|v| v.point().z <= 40.0 + 1e-9)
+                })
+        })
+        .unwrap()
+        .id();
+    for bend in [0.0, 0.1] {
+        let net = barrel_on_a_net(&b, barrel, r, bend);
+        sound(&format!("net bend {bend}"), &net);
+        let got = round(&net, &[edge_at(&net, [0.0, -22.5, 40.0])], r).map(|x| vol(&x) - vol(&net));
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Unrolled { .. } | InsertError::Geom { .. })
+            ),
+            "bend {bend}: {got:?}"
+        );
+    }
 }

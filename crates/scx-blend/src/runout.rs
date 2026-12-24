@@ -225,10 +225,14 @@ fn shape(
             if sa == sb || fa == fb || !(c.contains(&fa) && c.contains(&fb)) {
                 return None;
             }
-            // row PF7802: two end faces that run on smoothly into each other there (a barrel
-            // and the web tangent to it) are one end, plain: a rail runs out on its own
+            // row PF7802: two end faces that run on into each other along a generator they share
+            // (a barrel and the web tangent to it, [`one_wall`]) are one end, plain: a rail runs out on its own
             // support, and the face on that support's side edge cuts it
-            if smooth_into(body, v, [fa, fb]) {
+            let across = others
+                .iter()
+                .copied()
+                .find(|&e| faces(e).is_some_and(|f| f == c));
+            if across.is_some_and(|e| one_wall(body, v, e, [fa, fb])) {
                 let mut cut = None;
                 for (j, ends) in traced.iter().enumerate() {
                     let s = *supports.get(j)?;
@@ -269,8 +273,8 @@ fn shape(
     }
 }
 
-/// The edge between the two end faces of a plain end at `v` ([`shape`]) that run on smoothly
-/// into each other there (row `PF7802`), and the support whose side edge is on the one that
+/// The edge between the two end faces of a plain end at `v` ([`shape`]) that share it as a
+/// generator ([`one_wall`], row `PF7802`), and the support whose side edge is on the one that
 /// does not cut the round: the edge runs on between the two to the end of that support's rail.
 pub(crate) fn smooth_seam(
     body: &Brep,
@@ -293,7 +297,7 @@ pub(crate) fn smooth_seam(
             if (f == cut || g == cut)
                 && !supports.contains(&f)
                 && !supports.contains(&g)
-                && smooth_into(body, v, [f, g]) =>
+                && one_wall(body, v, x, [f, g]) =>
         {
             Some((x, if f == cut { g } else { f }))
         }
@@ -307,18 +311,81 @@ pub(crate) fn smooth_seam(
     Some((seam, support))
 }
 
-/// Whether faces `f` and `g` touch one plane at vertex `v`, the material on one side of it.
-fn smooth_into(body: &Brep, v: VertexId, faces: [FaceId; 2]) -> bool {
-    let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+/// Whether the straight edge `e`'s end `v` is one a round past its own edge can be cut at (row
+/// `PF7802`): one end face across it, or two that are one wall ([`one_wall`]). Any other end is
+/// left to the routes that read it before.
+pub(crate) fn one_end(body: &Brep, e: EdgeId, v: VertexId) -> bool {
+    let on = |x: EdgeId| -> Vec<FaceId> {
+        body.edge(x)
+            .map_or_default(|x| x.fins().map(|f| f.face).collect())
+    };
+    let Some(vertex) = body.vertex(v) else {
         return false;
     };
-    let outward = |f| {
-        crate::cliff::outward_at(body, f, at).or_else(|| crate::free_cap::outward_at(body, f, v))
+    let supports = on(e);
+    let others: Vec<EdgeId> = vertex
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| x != e)
+        .collect();
+    match others.len() {
+        2 => true,
+        3 => others.iter().any(|&x| match on(x)[..] {
+            [f, g] => {
+                !supports.contains(&f) && !supports.contains(&g) && one_wall(body, v, x, [f, g])
+            }
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Whether `faces` are a plane and a cylinder tangent to it along the straight edge `x` between
+/// them, at whose end `v` both have the material on one side: the line `x` lies on is then in
+/// both surfaces however far it is carried on past `v`. Proved for as far as the body reaches:
+/// at `v` the line stands off each surface by no more than the zone less what its slope against
+/// that surface can add over the body's whole size (its height over the plane is linear, its
+/// distance from the axis grows by no more than its sine against the axis). Any other pair,
+/// however smooth at `v`, may part beyond it, and is none.
+fn one_wall(body: &Brep, v: VertexId, x: EdgeId, faces: [FaceId; 2]) -> bool {
+    let surface = |f| body.face(f).map(scx_brep::Face::surface);
+    let (plane, tube) = match faces.map(surface) {
+        [Some(Surface::Plane(p)), Some(Surface::Cylinder(c))]
+        | [Some(Surface::Cylinder(c)), Some(Surface::Plane(p))] => (p.frame(), c),
+        _ => return false,
     };
-    let [Some(m), Some(n)] = faces.map(outward) else {
+    let (Some(at), Some(way), Some(size)) = (
+        body.vertex(v).map(scx_brep::Vertex::point),
+        body.edge(x)
+            .is_some_and(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            })
+            .then(|| leaving(body, x, v))
+            .flatten(),
+        body.bounding_box().map(|b| (b.max() - b.min()).length()),
+    ) else {
         return false;
     };
-    m.dot(n) > 0.0 && m.cross(n).length() <= crate::crease::SMOOTH * m.length() * n.length()
+    let normal = Vec3::from(plane.z());
+    let axis = Vec3::from(tube.frame().z());
+    let w = at - tube.frame().origin();
+    let radial = w - axis * w.dot(axis);
+    let off_plane = (at - plane.origin()).dot(normal).abs() + size * way.dot(normal).abs();
+    let off_tube = (radial.length() - tube.radius().mm()).abs() + size * way.cross(axis).length();
+    let zone = body.resolution().zone().mm();
+    let [Some(m), Some(n)] = faces.map(|f| crate::cliff::outward_at(body, f, at)) else {
+        return false;
+    };
+    off_plane <= zone
+        && off_tube <= zone
+        && m.dot(n) > 0.0
+        && m.cross(n).length() <= crate::crease::SMOOTH * m.length() * n.length()
 }
 
 /// Whether the side edge at the end's vertex `v` between support `s` and end face `f` ends
