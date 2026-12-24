@@ -978,7 +978,7 @@ fn intersect_here(
         return Err(SsiError::Procedural { operand });
     }
     // A ring torus and a cylinder on parallel (or square, PF1723) axes: the closed form, split at its tangent
-    // nodes (80 BL15s as built). Where the curves meet no tangency the general method
+    // nodes (80 BL15s as built). Where the curves come near no tangency the general method
     // answers first, with far fewer vertices, and the closed form only where it refuses
     // (80 BL15s-perf as built).
     let bar = within.mm().min(res.approx().mm());
