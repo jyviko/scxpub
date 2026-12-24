@@ -108,9 +108,10 @@ fn corners(
         return None;
     };
     let axis = round.frame().z().as_vec();
+    let [s1, s2] = c.supports;
     let [(p1, n1), (p2, n2)] = [
-        outward_plane(body.face(c.supports[0])?)?,
-        outward_plane(body.face(c.supports[1])?)?,
+        outward_plane(body.face(s1)?)?,
+        outward_plane(body.face(s2)?)?,
     ];
     if n1.dot(axis).abs() > PARALLEL || n2.dot(axis).abs() > PARALLEL {
         return None;
@@ -121,7 +122,7 @@ fn corners(
     if square <= PARALLEL {
         return None;
     }
-    let by = |k: usize| asked.get(&c.supports[k]).map_or(0.0, |d| d.mm());
+    let by = |s: FaceId| asked.get(&s).map_or(0.0, |d| d.mm());
     let meet = |d1: f64, d2: f64| {
         let (h1, h2) = ((p1 - o).dot(n1) + d1, (p2 - o).dot(n2) + d2);
         let along = |a: f64, b: f64| (a - cos * b) / square;
@@ -133,7 +134,7 @@ fn corners(
         .filter(|g| *g != c.face && !c.supports.contains(g))
         .collect();
     Some((
-        [meet(0.0, 0.0), meet(by(0), by(1))],
+        [meet(0.0, 0.0), meet(by(s1), by(s2))],
         ends.into_iter().collect(),
     ))
 }
