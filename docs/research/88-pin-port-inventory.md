@@ -156777,7 +156777,8 @@ node missed a bump that way. The other users, each asked whether it must hold a 
 - `chart_box` widens the box until no straight way over the disc can leave it, by the rates of the
   parameters over the box. Sides are rounded outward and the reach is compared with the stored sides.
 - `ball_cover` asks for no chart. A way on the surface within the reach leaves the box over a side only, so
-  each side is proved past the ball by enclosures of the surface over parts of it, or moved out.
+  each side is proved past the ball by enclosures of the surface over parts of it, or moved out. On a
+  plane and a cylinder the first box is shown past it in closed form (`cover::plain`).
 - Both hold the sheet through the point. A part of the surface that comes back within the reach from
   farther off is not held, as before.
 - Where no box is proved the caller refuses, or stays undecided, as it does without a bend or a normal.

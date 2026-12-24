@@ -8,6 +8,9 @@
 //! What is held is the sheet of the surface through the point. Another part of the surface that
 //! comes back within the reach from farther off is not, and no caller may read it as held.
 
+use core::f64::consts::FRAC_2_PI;
+
+use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -102,7 +105,10 @@ const SIDE_HALVINGS: u32 = 7;
 /// whole period of. No chart is asked for: a surface that folds in the box is held too. The first box
 /// is [`ball_box`]'s, whose sides are about twice the reach away; a side not proved past the ball is
 /// moved out to twice as far from `uv`, and the sides are read again.
-// perf: some eight to sixteen enclosures of the surface over a part of a side, for each side.
+///
+/// On a plane and a cylinder the first box is shown to hold the ball in closed form ([`plain`]).
+// perf: none on a plane or a cylinder; elsewhere some eight to sixteen enclosures of the surface over
+// a part of a side, for each side.
 #[must_use]
 pub fn ball_cover(s: &Surface, uv: Point2, reach: f64, own: Option<Extent2d>) -> Option<Extent2d> {
     let first = ball_box(s, uv, reach)?;
@@ -127,11 +133,17 @@ pub fn ball_cover(s: &Surface, uv: Point2, reach: f64, own: Option<Extent2d>) ->
         uv.y - first.y_min(),
         first.y_max() - uv.y,
     ];
-    for _ in 0..=WIDENED {
-        let [a, b, c, e] = far;
+    let within = |[a, b, c, e]: [f64; 4]| {
         let (u0, u1) = ((uv.x - a).max(ends_u.0), (uv.x + b).min(ends_u.1));
         let (v0, v1) = ((uv.y - c).max(ends_v.0), (uv.y + e).min(ends_v.1));
-        let bx = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        Extent2d::from_bounds(u0, v0, u1, v1)
+    };
+    if plain(s, uv, at, reach, far) {
+        return within(far);
+    }
+    for _ in 0..=WIDENED {
+        let bx = within(far)?;
+        let (u0, u1, v0, v1) = (bx.x_min(), bx.x_max(), bx.y_min(), bx.y_max());
         let (all_u, all_v) = (round(d.u, u0, u1), round(d.v, v0, v1));
         let past = |a: [f64; 2], b: [f64; 2]| past(s, (a, b), at, reach);
         let clear = [
@@ -150,6 +162,29 @@ pub fn ball_cover(s: &Surface, uv: Point2, reach: f64, own: Option<Extent2d>) ->
         }
     }
     None
+}
+
+/// Whether the sides of a box, `far` from `uv` (low and high along `u`, then along `v`), are past the
+/// ball of `reach` about `at`, the point at `uv`, by the kind's closed form; false for every other kind.
+///
+/// On a plane a side is as far from the point as its parameter is. On a cylinder of radius `r` so are
+/// the sides across the axis; a side along it, an arc `h` of `u` away, is `2 r sin(h / 2 r) >= 2 h / pi`
+/// away for `h` up to half the turn, and two sides farther than that close it. [`ball_box`]'s sides
+/// stand twice the reach away by the parameters, so `4 / pi` of it at least.
+fn plain(s: &Surface, uv: Point2, at: Point3, reach: f64, far: [f64; 4]) -> bool {
+    let (along_u, size) = match s {
+        Surface::Plane(p) => (1.0, p.frame().origin().to_vec().length()),
+        Surface::Cylinder(c) => {
+            let origin = c.frame().origin().to_vec().length();
+            (FRAC_2_PI, origin + c.radius().mm())
+        }
+        _ => return false,
+    };
+    // an eighth of the reach is left for the rounding of `at`, the box and the frame's axes
+    let least = 1.125 * reach;
+    gamma(32) * (size + uv.x.abs() + uv.y.abs() + at.to_vec().length() + reach) < 0.0625 * reach
+        && far[0].min(far[1]) * along_u >= least
+        && far[2].min(far[3]) >= least
 }
 
 /// Whether the surface over the side from `a` to `b` is proved farther than `reach` from `at`, by its
@@ -261,6 +296,49 @@ mod tests {
         let thin = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
         let bx = ball_cover(&Surface::Cylinder(thin), foot, 3.0, None).unwrap();
         assert!(bx.x_length() > core::f64::consts::TAU, "{bx:?}");
+    }
+
+    /// The closed form on a plane and a cylinder claims a box only where its sides, sampled, are past
+    /// the ball: from balls far thinner than the wall to wider ones, near the origin and far from it.
+    #[test]
+    fn a_plain_wall_s_box_is_past_the_ball_by_its_closed_form() {
+        let mut held = 0;
+        for shift in [0.0, 1e3, 1e9] {
+            let frame = Frame::new(Point3::new(shift, -shift, shift), Vec3::Z, Vec3::X).unwrap();
+            let r = 2.0;
+            let round = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            for s in [Surface::Plane(Plane::new(frame)), Surface::Cylinder(round)] {
+                for reach in [1e-9, 1e-3, 1.0, 2.0, 3.0, 3.9] {
+                    let uv = Point2::new(0.7, -5.0);
+                    let at = s.point(uv);
+                    let bx = ball_box(&s, uv, reach).unwrap();
+                    let (u0, u1, v0, v1) = (bx.x_min(), bx.x_max(), bx.y_min(), bx.y_max());
+                    let far = [uv.x - u0, u1 - uv.x, uv.y - v0, v1 - uv.y];
+                    if !plain(&s, uv, at, reach, far) {
+                        assert!(shift > 0.0 && reach < 1e-2, "{reach} {shift}");
+                        continue;
+                    }
+                    held += 1;
+                    assert_eq!(ball_cover(&s, uv, reach, None).unwrap(), bx);
+                    let turned = s.domain().u.period().is_some_and(|p| u1 - u0 > p);
+                    for i in 0..=64 {
+                        let t = f64::from(i) / 64.0;
+                        let (u, v) = (u0 + (u1 - u0) * t, v0 + (v1 - v0) * t);
+                        for (x, y) in [(u, v0), (u, v1)] {
+                            assert!(s.point(Point2::new(x, y)).distance(at) > reach);
+                        }
+                        for (x, y) in [(u0, v), (u1, v)] {
+                            assert!(turned || s.point(Point2::new(x, y)).distance(at) > reach);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(held >= 24, "{held}");
+        // half the box is not past the ball
+        let s = Surface::Plane(Plane::new(Frame::WORLD));
+        let o = Point2::new(0.0, 0.0);
+        assert!(!plain(&s, o, s.point(o), 1.0, [1.0; 4]));
     }
 
     /// Two walls touch at the middle, one bent away from the other until that one follows it, past
