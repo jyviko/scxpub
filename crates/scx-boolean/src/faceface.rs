@@ -82,7 +82,7 @@ use scx_surface::{
 
 use crate::ball_ring::seam_dip;
 use crate::boolean::Interference;
-use crate::contact::{ByPlace, On, Refusal, Span, Touched, near_face};
+use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
@@ -6543,8 +6543,8 @@ pub(crate) enum CornerOn {
 /// A corner whose edges all leave to one side touches the face at that point alone
 /// ([`edge_touches`]), from outside its material (a cube's corner on a block's top, PF3384) or
 /// from inside it (a cavity's corner on the skin, PF7363). An edge that leaves to neither
-/// and that stage 2 found lying on the face from end to end (`spans`) is a line contact, which the
-/// pieces along it read: a cylinder on a block's top, its seam on the top. One that leaves to
+/// and that stage 2 found lying on the face from end to end (`spans`, no more left out than the
+/// approximation tolerance: [`lies_all_along`]) is a line contact, which the pieces along it read: a cylinder on a block's top, its seam on the top. One that leaves to
 /// neither and starts off the face, past the approximation tolerance, does not meet it here: a
 /// cylinder over a block's narrow mouth, level with the mouth's edges and two tolerances off them
 /// (a merged point holds both). Where such an edge comes onto the face farther on, stage 2 has it.
@@ -6558,6 +6558,7 @@ pub(crate) fn corner_on(
     spans: &[Span],
 ) -> CornerOn {
     let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let approx = ops.a.resolution().approx().mm();
     let above = [Approach::Above; 2];
     let surface = ops.of(side.other()).face(face).map(Face::surface);
     let (Some(surface), Some(vx)) = (surface, ops.of(side).vertex(v)) else {
@@ -6597,13 +6598,12 @@ pub(crate) fn corner_on(
         };
         let middle = curve.point(interval.mid());
         let size = middle.distance(vx.point());
-        let whole = |x: &Span| {
-            let short = |t: f64, end: f64| curve.point(t).distance(curve.point(end));
-            x.side == side
-                && x.edge == ed.id()
-                && x.face == face
-                && short(x.t.min().max(interval.min()), interval.min()) <= ops.capture()
-                && short(x.t.max().min(interval.max()), interval.max()) <= ops.capture()
+        let lies = || {
+            let on = spans
+                .iter()
+                .filter(|x| (x.side, x.edge, x.face) == (side, ed.id(), face))
+                .map(|x| x.t);
+            lies_all_along(curve, *interval, on, approx)
         };
         for (end, t, way) in [
             (ed.start(), interval.min(), 1.0),
@@ -6615,7 +6615,7 @@ pub(crate) fn corner_on(
             match leaves(curve, t, way, size) {
                 Some(true) => to[0] = true,
                 Some(false) => to[1] = true,
-                None if spans.iter().any(whole) => return CornerOn::Through,
+                None if lies() => return CornerOn::Through,
                 None => unproved = true,
             }
         }
@@ -6623,7 +6623,7 @@ pub(crate) fn corner_on(
     let off = vx.point().distance(surface.point(uv));
     match (to, unproved) {
         ([true, true], _) => CornerOn::Through,
-        (_, true) if off > ops.a.resolution().approx().mm() => CornerOn::Apart,
+        (_, true) if off > approx => CornerOn::Apart,
         ([false, false], _) | (_, true) => CornerOn::Unproved,
         _ => CornerOn::Point,
     }
@@ -7104,7 +7104,7 @@ fn touch_lens(
 /// the face side holds it as the pin's isolated vertex (a lone vertex, D5, BO25), the other
 /// side's boundary passes through it already.
 // perf: one pass over the merged points, a face list per edge or vertex point; no geometry.
-fn edge_touches(
+pub(crate) fn edge_touches(
     ops: Operands<'_>,
     points: &[Point],
     spans: &[Span],

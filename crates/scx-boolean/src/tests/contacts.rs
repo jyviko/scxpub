@@ -18,10 +18,12 @@ use std::f64::consts::PI;
 
 use scx_bodyq::{PointClass, classify_point};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Entity, RegionId};
+use scx_brep::{Brep, Document, EdgeId, Entity, FaceId, RegionId};
 use scx_check::{Breach, Contacts, ContractError};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -31,8 +33,12 @@ use scx_testkit::bodies::made::torus;
 
 use super::face_face::{X, Z, ball, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, near, op, volume};
-use super::{cuboid, pt};
-use crate::BooleanOp;
+use super::{cuboid, pt, run};
+use crate::contact::{On, Span};
+use crate::faceface::{CornerOn, FaceFace, corner_on, edge_touches};
+use crate::geom::{Operands, Side};
+use crate::imprint::{Dangling, imprint};
+use crate::{BooleanError, BooleanOp, BooleanUnsupported};
 
 fn sphere_v(r: f64) -> f64 {
     4.0 / 3.0 * PI * r * r * r
@@ -569,11 +575,7 @@ fn one_sided_edge_contacts_build_each_operand() {
 /// The same seam level with the top and two tolerances off it does not meet the top.
 #[test]
 fn a_corner_on_a_face_is_a_point_only_where_every_edge_leaves_to_one_side() {
-    use crate::contact::Span;
-    use crate::faceface::{CornerOn, corner_on};
-    use crate::geom::{Operands, Side};
     use scx_brep::EdgeShape;
-    use scx_num::extent1d::Extent1d;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::Point3;
     use scx_testkit::bodies::made::cylinder;
@@ -632,6 +634,7 @@ fn a_corner_on_a_face_is_a_point_only_where_every_edge_leaves_to_one_side() {
                 t: Extent1d::new(interval.min(), hi).unwrap(),
                 ranged: false,
                 read: 1e-5,
+                stub: 1e-5,
                 bridged: None,
             };
             assert_eq!(read(&lying, &[span]), want, "{side} {hi}");
@@ -646,4 +649,170 @@ fn a_corner_on_a_face_is_a_point_only_where_every_edge_leaves_to_one_side() {
     }
     let standing = rod(up + Vec3::new(0.0, 1e-3, 0.0), x);
     assert_eq!(read(&standing, &[]), CornerOn::Through);
+}
+
+/// A rim that lies on a wall is a line contact only where the spans stage 2 found cover it (row
+/// PF7363, review 1256G). `b`'s rim starts at its seam vertex, on `a`'s wall of radius 2:
+/// - of radius 2 about the same axis, it lies on the wall all round;
+/// - of radius 4 in a plane at 45 degrees to the axis, it has the wall's tangent and its curvature,
+///   `cos^2 45 / 2`, at the vertex, and leaves the wall by its fourth order alone.
+fn rim_on_wall(level: bool, doc: Document) -> (Brep, Brep, scx_brep::VertexId, EdgeId, FaceId) {
+    let wall = cyl([0.0; 3], Z, [-1.0, 0.0, 0.0], 2.0, 20.0, doc);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let (from, axis, r) = if level {
+        ([0.0, 0.0, 10.0], Z, 2.0)
+    } else {
+        ([-2.0, 0.0, 10.0], [0.0, -half, half], 4.0)
+    };
+    let disc = cyl(from, axis, X, r, 1.0, doc);
+    let v = disc
+        .vertices()
+        .find(|v| v.point().distance(pt([2.0, 0.0, 10.0])) < 1e-9)
+        .unwrap();
+    let rim = v.edges().find(|e| e.start().id() == e.end().id()).unwrap();
+    let side = wall
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let (v, rim) = (v.id(), rim.id());
+    (wall, disc, v, rim, side)
+}
+
+fn lying_on(edge: EdgeId, face: FaceId, [lo, hi]: [f64; 2]) -> Span {
+    Span {
+        side: Side::B,
+        edge,
+        face,
+        t: Extent1d::new(lo, hi).unwrap(),
+        ranged: false,
+        read: 1e-5,
+        stub: 1e-5,
+        bridged: None,
+    }
+}
+
+#[test]
+fn a_rim_lies_on_a_wall_only_where_its_spans_cover_it() {
+    let doc = Document::default();
+    // The stretches are short of the capture distance: 2e-3 to 4e-3 of an edge 12.6 or 25.1 long.
+    let (d, turn) = (5e-4, 2.0 * PI);
+    let short: [&[[f64; 2]]; 6] = [
+        &[],
+        &[[turn - d, turn + d]],
+        &[[-d, d]],
+        &[[0.0, d]],
+        &[[turn - d, turn]],
+        &[[0.0, d], [turn - d, turn]],
+    ];
+    let whole: [&[[f64; 2]]; 5] = [
+        &[[0.0, turn]],
+        &[[PI, 3.0 * PI]],
+        &[[turn, 2.0 * turn]],
+        &[[0.0, 4.0], [3.0, turn]],
+        &[[1e-7, turn - 1e-7]],
+    ];
+    // Nearly all of it, but more left out than the tolerance, at the vertex or away from it.
+    let nearly: [&[[f64; 2]]; 3] = [
+        &[[d, turn - d]],
+        &[[d, turn]],
+        &[[0.0, 3.0], [3.0 + d, turn]],
+    ];
+    for level in [true, false] {
+        let (a, b, v, rim, wall) = rim_on_wall(level, doc);
+        let ops = Operands { a: &a, b: &b };
+        let at = b.vertex(v).unwrap().point();
+        let uv = a.face(wall).unwrap().surface();
+        let uv = uv
+            .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .foot()
+            .at;
+        let read = |on: &[[f64; 2]]| {
+            let spans: Vec<Span> = on.iter().map(|&t| lying_on(rim, wall, t)).collect();
+            corner_on(ops, Side::B, v, (wall, uv), &spans)
+        };
+        for on in short.iter().chain(&nearly) {
+            assert_eq!(read(on), CornerOn::Unproved, "level {level} {on:?}");
+        }
+        for on in whole {
+            assert_eq!(read(on), CornerOn::Through, "level {level} {on:?}");
+        }
+        // A whole lap of another face, or of another edge, says nothing of this one.
+        let other = a.faces().find(|f| f.id() != wall).unwrap().id();
+        let lap = lying_on(rim, other, [0.0, turn]);
+        let got = corner_on(ops, Side::B, v, (wall, uv), &[lap]);
+        assert_eq!(got, CornerOn::Unproved, "level {level}");
+    }
+}
+
+/// The contact of [`rim_on_wall`]'s leaning rim, its span a short one across the rim's vertex, goes
+/// through the build's own steps, the point and that span alone stage 2's: where both bodies keep
+/// their faces it is refused by name with its features and its point, and where one keeps none it is
+/// not in the result.
+#[test]
+fn a_contact_not_proved_one_point_is_refused_where_both_sides_are_kept() {
+    let doc = Document::default();
+    let (a, b, v, rim, wall) = rim_on_wall(false, doc);
+    let ops = Operands { a: &a, b: &b };
+    let at = b.vertex(v).unwrap().point();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let uv = a.face(wall).unwrap().surface();
+    let uv = uv
+        .invert(at, None, None, &mut budget, &stop)
+        .unwrap()
+        .foot()
+        .at;
+    let mut found = run(&a, &b).unwrap();
+    found.points = vec![crate::points::Point {
+        at,
+        anchor: Some((Side::B, v)),
+        gap: 0.0,
+        on: [vec![On::Face { face: wall, uv }], vec![On::Vertex(v)]],
+        tangent: false,
+        banded: false,
+        crossed: 0.0,
+    }];
+    let turn = 2.0 * PI;
+    found.spans = vec![lying_on(rim, wall, [turn - 5e-4, turn + 5e-4])];
+    let none = FaceFace::default();
+    let ff = FaceFace {
+        edge_touches: edge_touches(ops, &found.points, &found.spans, &none),
+        ..none
+    };
+    assert!(!ff.edge_touches.is_empty());
+    assert!(ff.edge_touches.iter().all(|t| !t.alone), "{ff:?}");
+    let m = imprint(
+        ops,
+        &found,
+        &ff,
+        doc,
+        Proofs::Prove,
+        Dangling::Dropped,
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    let kept = |sides: &[Side]| -> Vec<(FaceId, Side, FaceId)> {
+        m.pieces
+            .iter()
+            .filter(|((s, _), _)| sides.contains(s))
+            .flat_map(|(&(s, of), fs)| fs.iter().map(move |&f| (f, s, of)))
+            .collect()
+    };
+    let mut touch = |sides: &[Side]| {
+        let mut m = m.clone();
+        let live = kept(sides);
+        crate::cells::touches(ops, &mut m, &ff.edge_touches, &live, &mut budget, &stop)
+    };
+    match touch(&Side::BOTH) {
+        Err(BooleanError::Unsupported(BooleanUnsupported::TouchUnshared { on, at: p })) => {
+            assert_eq!(on, [Entity::Face(wall), Entity::Vertex(v)]);
+            assert!(p.distance(at) < 1e-9, "{p:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    for side in Side::BOTH {
+        assert!(touch(&[side]).is_ok(), "{side:?}");
+    }
 }

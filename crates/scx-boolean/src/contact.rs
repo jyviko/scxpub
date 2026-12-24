@@ -386,6 +386,54 @@ fn span_holds(
         .then_some(true)
 }
 
+/// Whether an edge along `curve` over `interval` lies on a face from end to end, by the `spans` of
+/// it that do: every stretch of the interval outside all of them, whole periods counted
+/// ([`Span::t`]), is no longer than `within`, by the curve's greatest speed there. The distance
+/// between a stretch's ends says nothing of it: once round a closed edge they are one point, and a
+/// short span across its vertex leaves out all the rest (PF7363, review 1256G).
+// perf: one jet enclosure per stretch left out, two at most for one span on an open edge.
+pub(crate) fn lies_all_along(
+    curve: &Curve,
+    interval: Extent1d,
+    spans: impl IntoIterator<Item = Extent1d>,
+    within: f64,
+) -> bool {
+    let (lo, hi) = (interval.min(), interval.max());
+    let period = once_round(curve, interval, within);
+    let mut held: Vec<[f64; 2]> = Vec::new();
+    for t in spans {
+        let Some(period) = period else {
+            held.push([t.min(), t.max()]);
+            continue;
+        };
+        // The turns of the span that reach the interval; one rounded away at an end is a
+        // stretch left out, measured below.
+        let (first, last) = ((lo - t.max()) / period, (hi - t.min()) / period);
+        // Of a span and an interval once round at most, three at most.
+        let turns = [0.0, 1.0, 2.0].map(|k| first.ceil() + k);
+        for turn in turns.into_iter().filter(|k| *k <= last) {
+            held.push([t.min() + turn * period, t.max() + turn * period]);
+        }
+    }
+    held.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let short = |a: f64, b: f64| {
+        let [d] = curve.enclose_jet_over(a, b).d;
+        let speed = Ivl::from(d.x.mag()) + Ivl::from(d.y.mag()) + Ivl::from(d.z.mag());
+        (speed * (Ivl::from(b) - Ivl::from(a))).hi <= within
+    };
+    let mut reached = lo;
+    for [a, b] in held {
+        if a > reached && !short(reached, a.min(hi)) {
+            return false;
+        }
+        reached = reached.max(b);
+        if reached >= hi {
+            return true;
+        }
+    }
+    reached > lo && short(reached, hi)
+}
+
 /// `t`, a parameter of a span of an edge along `curve`, as a parameter of the edge, so that a
 /// contact's place is inside its edge's `interval`, as a hit's is (PF7004: a mitre's ellipse
 /// closed at `5 pi / 2` was read as crossing at 8.36, and the search along it from there to its
