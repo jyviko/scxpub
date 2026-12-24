@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use scx_curve::CurveError;
+use scx_curve::{CurveError, PropertyError};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_nurbs::NurbsError;
@@ -338,6 +338,15 @@ pub enum LoftRefusal {
     PointOffSection {
         /// Which section.
         section: usize,
+    },
+    /// The nearest point of a section in space has no fraction of its curve that reads back as it:
+    /// the curve runs farther between one double and the next than the search answers to, as on a
+    /// knot span far shorter than its curve's interval.
+    PointNotHeld {
+        /// Which section (0 for a curve drawn by itself).
+        section: usize,
+        /// Which of its curves.
+        segment: usize,
     },
     /// The loft has no derivative along or across an end section at a point of it.
     EndNoDerivative {
@@ -738,6 +747,8 @@ pub enum LoftDefect {
     Matching,
     /// A rail point could not be inverted onto a section in space.
     Inversion(CurveError),
+    /// A search along one of the loft's curves could not be asked.
+    Search(PropertyError),
 }
 
 /// Why no loft was made.
@@ -834,6 +845,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Corner { .. }) => "loft_corner",
             Self::Refused(LoftRefusal::JoinsOnPiecewise { .. }) => "loft_joins_on_piecewise",
             Self::Refused(LoftRefusal::PointOffSection { .. }) => "loft_point_off_section",
+            Self::Refused(LoftRefusal::PointNotHeld { .. }) => "loft_point_not_held",
             Self::Refused(LoftRefusal::EndNoDerivative { .. }) => "loft_end_no_derivative",
             Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
             Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
@@ -909,6 +921,7 @@ impl LoftError {
             Self::Defect(LoftDefect::Certificate(_)) => "loft_certificate",
             Self::Defect(LoftDefect::Matching) => "loft_matching",
             Self::Defect(LoftDefect::Inversion(_)) => "loft_inversion",
+            Self::Defect(LoftDefect::Search(_)) => "loft_search",
         }
     }
 }
@@ -1091,6 +1104,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::PointOffSection { section }) => {
                 write!(f, "the point given is not on section {section}")
             }
+            Self::Refused(LoftRefusal::PointNotHeld { section, segment }) => write!(
+                f,
+                "the nearest point is on curve {segment} of section {section}, on a part of it too short for a fraction of the curve to name"
+            ),
             Self::Refused(LoftRefusal::EndNoDerivative { end }) => write!(
                 f,
                 "the loft has no derivative at the point given on the {} section",
@@ -1397,6 +1414,9 @@ impl fmt::Display for LoftError {
             Self::Defect(LoftDefect::Inversion(e)) => {
                 write!(f, "a rail point's nearest point on a section: {e}")
             }
+            Self::Defect(LoftDefect::Search(e)) => {
+                write!(f, "a search along one of the loft's curves: {e}")
+            }
             Self::Defect(LoftDefect::Matching) => {
                 write!(f, "the matched sections have different segment counts")
             }
@@ -1416,6 +1436,7 @@ impl core::error::Error for LoftError {
             Self::Defect(LoftDefect::Fit(e)) => Some(e),
             Self::Defect(LoftDefect::Certificate(e)) => Some(e),
             Self::Defect(LoftDefect::Inversion(e)) => Some(e),
+            Self::Defect(LoftDefect::Search(e)) => Some(e),
             Self::Refused(_)
             | Self::Unbounded { .. }
             | Self::Segment { .. }
@@ -1433,6 +1454,16 @@ impl From<LoftDefect> for LoftError {
 impl From<LoftRefusal> for LoftError {
     fn from(r: LoftRefusal) -> Self {
         Self::Refused(r)
+    }
+}
+
+impl From<PropertyError> for LoftError {
+    fn from(e: PropertyError) -> Self {
+        match e {
+            PropertyError::Exhausted(e) => Self::Exhausted(e),
+            PropertyError::Stopped => Self::Stopped(Stopped),
+            e => Self::Defect(LoftDefect::Search(e)),
+        }
     }
 }
 
