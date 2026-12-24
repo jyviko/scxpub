@@ -1168,7 +1168,9 @@ impl<'a> RailGuide<'a> {
             .iter()
             .zip(here.0)
             .enumerate()
-            .map(|(i, (rail, walked))| rail::headings(rail, walked?, at, RailKnot::of(knots, i)))
+            .map(|(i, (rail, walked))| {
+                rail::headings(&rail.spans().ok()?, walked?, at, RailKnot::of(knots, i))
+            })
             .collect();
         let world = at.0.to_vec().length() + anchor.to_vec().length() + d.length();
         let one = |side: usize| -> Option<SectionMotion> {

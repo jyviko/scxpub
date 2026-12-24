@@ -4,8 +4,8 @@
 //! A rail is a line, a circular arc or a clamped NURBS curve (a polyline is a degree-1
 //! one). Each is taken as rational Bezier spans in homogeneous form: a line is one span of
 //! degree 1, an arc one quadratic span per quarter turn or less (the middle weight
-//! `cos(half the span's angle)`), a NURBS curve its spans after inserting every interior
-//! knot to the degree. The plane through `p` square to the unit `t` meets a span at the
+//! `cos(half the span's angle)`), a NURBS curve its spans, each interior
+//! knot raised to the degree. The plane through `p` square to the unit `t` meets a span at the
 //! roots of its signed distance `(X(s) - p W(s)) . t`, whose Bernstein coefficients are the
 //! control points' own, isolated by [`bernstein_roots`] (the pin's `rail_crossing`).
 //!
@@ -134,12 +134,22 @@ impl RailFault {
 
 /// A rational Bezier span in homogeneous form `(w x, w y, w z, w)` over `[lo, hi]` of the
 /// rail's parameter.
-struct Span {
+pub(crate) struct Span {
     /// The rail is one curve across its start: once differentiable there by its knots, or one arc.
     runs_on: bool,
     lo: f64,
     hi: f64,
     hom: Vec<[f64; 4]>,
+    /// How far each control point's coordinates may be off by how the span was made
+    /// ([`nurbs_spans`]).
+    offs: Vec<f64>,
+}
+
+impl Span {
+    /// The most its control points' coordinates may be off by how it was made.
+    fn made_off(&self) -> f64 {
+        self.offs.iter().copied().fold(0.0, f64::max)
+    }
 }
 
 fn hom(p: Point3, w: f64) -> [f64; 4] {
@@ -218,13 +228,14 @@ impl Rail {
         Some((start - radial, radial))
     }
 
-    fn spans(&self) -> Result<Vec<Span>, RailFault> {
+    pub(crate) fn spans(&self) -> Result<Vec<Span>, RailFault> {
         match self {
             Self::Line { from, to } => Ok(vec![Span {
                 runs_on: false,
                 lo: 0.0,
                 hi: 1.0,
                 hom: vec![hom(*from, 1.0), hom(*to, 1.0)],
+                offs: vec![0.0; 2],
             }]),
             Self::Arc { axis, angle, .. } => {
                 let (foot, radial) = self.radial().ok_or(RailFault::Shape)?;
@@ -242,11 +253,12 @@ impl Rail {
                             lo: a,
                             hi: a + step,
                             hom: vec![hom(on(a), 1.0), hom(mid, w), hom(on(a + step), 1.0)],
+                            offs: vec![0.0; 3],
                         }
                     })
                     .collect())
             }
-            Self::Nurbs(c) => nurbs_spans(c),
+            Self::Nurbs(c) => nurbs_spans(c, 0.0),
         }
     }
 }
@@ -261,48 +273,96 @@ fn quarters(angle: f64) -> usize {
     }
 }
 
-/// A clamped NURBS curve's Bezier spans: each interior breakpoint inserted to the degree.
-fn nurbs_spans(c: &NurbsCurve<3>) -> Result<Vec<Span>, RailFault> {
+/// A clamped NURBS curve's Bezier spans, each from the control points it hangs on (`own` how far
+/// each of their coordinates may be off, of itself): the control point `i` of the span `[a, b]` is
+/// the curve's blossom at `p - i` times `a` and `i` times `b`, by de Boor's triangle.
+///
+/// Each step mixes two points by the shares `(hi - t) / (hi - lo)` and `(t - lo) / (hi - lo)`, each
+/// from its own difference and neither negative: so a weight, a sum of positive terms, is off by
+/// eight roundings a step of itself, and a coordinate by those of the terms it is the sum of,
+/// carried through the steps. The size of what comes out does not say it: a far control
+/// point's term may have cancelled or be out of sight (t2 1246A). A share of nothing leaves the
+/// other point as it is, so a span between knots of full multiplicity is the control points' own.
+fn nurbs_spans(c: &NurbsCurve<3>, own: f64) -> Result<Vec<Span>, RailFault> {
     let p = c.degree();
-    let domain = c.domain();
-    let (lo, hi) = (domain.min(), domain.max());
-    let breaks: Vec<(f64, usize)> = c.knot_vector().breakpoints().collect();
-    let mut full = c.clone();
-    for &(u, m) in &breaks {
-        if u > lo && u < hi && m < p {
-            full = full.insert_knot(u, p - m).map_err(|_| RailFault::Shape)?;
-        }
-    }
-    let points: Vec<[f64; 4]> = match (full.weighted_points(), full.weights()) {
+    let knots = c.knots();
+    let at = |i: usize| knots.get(i).copied().ok_or(RailFault::Shape);
+    let held: Vec<Held> = match (c.weighted_points(), c.weights()) {
         (Some(wp), Some(w)) => wp
             .iter()
             .zip(w)
             .map(|(q, &w)| [q[0], q[1], q[2], w])
-            .collect(),
-        _ => full
-            .points()
-            .iter()
-            .map(|q| [q[0], q[1], q[2], 1.0])
-            .collect(),
-    };
-    let mut out = Vec::with_capacity(breaks.len());
-    for (j, pair) in breaks.windows(2).enumerate() {
-        let (&[(a, m), (b, _)], Some(hom)) = (pair, points.get(j * p..=j * p + p)) else {
-            return Err(RailFault::Shape);
-        };
-        // once differentiable there in homogeneous form: one tangent, where it has any
-        let runs_on = j > 0 && m < p;
+            .collect::<Vec<_>>(),
+        _ => c.points().iter().map(|q| [q[0], q[1], q[2], 1.0]).collect(),
+    }
+    .into_iter()
+    .map(|h| (h, own * widest(&h)))
+    .collect();
+    let mut out = Vec::new();
+    for j in p..c.points().len() {
+        let (a, b) = (at(j)?, at(j + 1)?);
+        if a >= b {
+            continue;
+        }
+        let near = held.get(j - p..=j).ok_or(RailFault::Shape)?;
+        let mut hom = Vec::with_capacity(p + 1);
+        let mut offs = Vec::with_capacity(p + 1);
+        for i in 0..=p {
+            let mut work = near.to_vec();
+            for step in 1..=p {
+                let t = if step <= p - i { a } else { b };
+                let mut next = Vec::with_capacity(work.len());
+                for (k, pair) in work.windows(2).enumerate() {
+                    let &[x, y] = pair else {
+                        return Err(RailFault::Shape);
+                    };
+                    let first = j + step + k - p;
+                    next.push(mixed(x, y, [at(first)?, at(first + p + 1 - step)?], t));
+                }
+                work = next;
+            }
+            let &[(h, off)] = work.as_slice() else {
+                return Err(RailFault::Shape);
+            };
+            if !(off.is_finite() && h.iter().all(|x| x.is_finite())) {
+                return Err(RailFault::Shape);
+            }
+            hom.push(h);
+            offs.push(off);
+        }
         out.push(Span {
-            runs_on,
+            // once differentiable there in homogeneous form: one tangent, where it has any
+            runs_on: !out.is_empty() && at(j + 1 - p)? < a,
             lo: a,
             hi: b,
-            hom: hom.to_vec(),
+            hom,
+            offs,
         });
     }
     if out.is_empty() {
         return Err(RailFault::Shape);
     }
     Ok(out)
+}
+
+/// The point at `t` between `x` at `lo` and `y` at `hi`, with its rounding ([`nurbs_spans`]).
+fn mixed(x: Held, y: Held, [lo, hi]: [f64; 2], t: f64) -> Held {
+    if t <= lo {
+        return x;
+    }
+    if t >= hi {
+        return y;
+    }
+    let (u, v) = ((hi - t) / (hi - lo), (t - lo) / (hi - lo));
+    let ([ax, ay, az, aw], [bx, by, bz, bw]) = (x.0, y.0);
+    let h = [
+        ax * u + bx * v,
+        ay * u + by * v,
+        az * u + bz * v,
+        aw * u + bw * v,
+    ];
+    let terms = widest(&x.0) * u + widest(&y.0) * v;
+    (h, (x.1 * u + y.1 * v) * (1.0 + gamma(8)) + gamma(8) * terms)
 }
 
 /// The point of a rational Bezier span at `s` in `[0, 1]` (de Casteljau, homogeneous).
@@ -676,12 +736,17 @@ impl Runs {
 /// over its weight, in three coordinates (under `2` in length); and the unit vector by twice the
 /// difference's share.
 ///
+/// What the span's making put its coordinates off by comes on top, from the numbers it was made of
+/// ([`nurbs_spans`]): those above are of what came out.
+///
 /// The span's homogeneous points are first sized by one power of two, exactly, the most weight
 /// then in `[1, 2)`: what is told of the rail does not hang on the size its weights have.
-fn heading_at(hom: &[[f64; 4]], s: f64) -> Option<Runs> {
+fn heading_at(span: &Span, s: f64) -> Option<Runs> {
+    let hom = &span.hom;
     if hom.iter().any(|&[_, _, _, w]| w.is_nan() || w <= 0.0) {
         return None;
     }
+    let drawn = hom.iter().map(|&[_, _, _, w]| w).fold(0.0, f64::max);
     let hom = &sized(hom)?;
     let most = hom
         .iter()
@@ -713,7 +778,13 @@ fn heading_at(hom: &[[f64; 4]], s: f64) -> Option<Runs> {
         .map(|&[_, _, _, w]| w)
         .fold(f64::INFINITY, f64::min);
     let rounding = gamma(3 * n * n + 8);
-    let off = 16.0 * rounding * heavy / aw.min(bw) * most / d.length();
+    let made = span.made_off();
+    let made = if made > 0.0 {
+        made * (heavy / drawn)
+    } else {
+        0.0
+    };
+    let off = 16.0 * (rounding * heavy * most + made) / aw.min(bw) / d.length();
     let along = d.normalized()?.as_vec();
     // `D = m aw bw d` at the place, `m` the degree; `D' = A'' W - A W''` by the control points'
     // second differences, none on a line of even weights
@@ -727,7 +798,7 @@ fn heading_at(hom: &[[f64; 4]], s: f64) -> Option<Runs> {
         .windows(3)
         .map(|w| match *w {
             [(a, u), (b, v), (e, w)] => (
-                (a - b * 2.0 + e).length() + 8.0 * rounding * heavy * most,
+                (a - b * 2.0 + e).length() + 8.0 * (rounding * heavy * most + made),
                 (u - v * 2.0 + w).abs() + 8.0 * rounding * heavy,
             ),
             _ => (0.0, 0.0),
@@ -740,7 +811,7 @@ fn heading_at(hom: &[[f64; 4]], s: f64) -> Option<Runs> {
         speed: m * aw * bw * d.length(),
         turning: m * (m - 1.0) * (bent.0 * heavy + wide * bent.1),
         heavy,
-        place_off: 4.0 * rounding * heavy / least * most,
+        place_off: 4.0 * (rounding * heavy * most + made) / least,
     })
 }
 
@@ -778,16 +849,15 @@ pub(crate) type Knots = (usize, usize);
 /// ([`Runs::turned`]): an end of the rail within the resolution of the plane is taken for a
 /// crossing, and stands off it.
 pub(crate) fn headings(
-    rail: &Rail,
+    spans: &[Span],
     walked: Walked,
     (p, t): (Point3, UnitVec3),
     knots: Option<Knots>,
 ) -> Option<[Heading; 2]> {
-    let spans = rail.spans().ok()?;
     let read = |k: usize, s: f64| {
-        let hom = &spans.get(k)?.hom;
-        let runs = heading_at(hom, s)?;
-        let q = point_at(hom, s)?;
+        let span = spans.get(k)?;
+        let runs = heading_at(span, s)?;
+        let q = point_at(&span.hom, s)?;
         // the point's own rounding, and that of the difference and the product
         let size = q.to_vec().length() + p.to_vec().length();
         let beside = (q - p).dot(*t).abs() + runs.place_off + gamma(16) * size;
@@ -801,7 +871,7 @@ pub(crate) fn headings(
         let two = [read(first.checked_sub(1)?, 1.0)?, read(last, 0.0)?];
         return Some(if walked.back { [two[1], two[0]] } else { two });
     }
-    let (k, s) = stands(&spans, walked.at)?;
+    let (k, s) = stands(spans, walked.at)?;
     let one = read(k, s)?;
     Some([one, one])
 }
@@ -830,7 +900,8 @@ fn stands(spans: &[Span], at: f64) -> Option<(usize, f64)> {
 ///
 /// It is a bound, its rounding added and none taken off: how small it is says nothing before the
 /// section's size is on it (t2 1240N). So all of it is read about the first knot, where that
-/// rounding is of the rail's own spans and not of how far they lie from the origin ([`about`]).
+/// rounding is of the rail's own spans and not of how far they lie from the origin ([`about`]), carried
+/// from the control points they were made of ([`nurbs_spans`]).
 /// The crossing is where its parameter says; what that is itself rounded by is any station's.
 /// With `h = T . t`, a point `v` from the crossing, off by `e`, and the tangent off by `o`, the
 /// point's `v - T (v . t) / h` is off by `e (1 + 1 / h)` and `2 |v . t| o / h^2`, `h` its least.
@@ -852,20 +923,12 @@ pub(crate) fn strays(
     };
     let c = point_at(&spans.get(knots.0)?.hom, 0.0)?;
     let near = about(curve, c)?;
-    let n = near.degree();
-    let domain = near.domain();
-    let inserted = near
-        .knot_vector()
-        .breakpoints()
-        .any(|(u, m)| domain.min() < u && u < domain.max() && m < n);
-    let rail = Rail::Nurbs(Arc::new(near));
-    let spans = rail.spans().ok()?;
-    let held = |span: &Span| Leg::of(span, inserted);
+    let spans = nurbs_spans(&near, gamma(4)).ok()?;
     let (k, _) = stands(&spans, walked.at)?;
-    let (from, from_off) = held(spans.get(k)?).at(walked.at)?;
+    let (from, from_off) = Leg::of(spans.get(k)?).at(walked.at)?;
     let mut hull: Vec<(Vec3, f64)> = Vec::new();
     for span in spans.iter().filter(|x| x.lo < hi && x.hi > lo) {
-        for (q, off) in held(span).between(lo, hi)? {
+        for (q, off) in Leg::of(span).between(lo, hi)? {
             hull.push((q - from, off + from_off));
         }
     }
@@ -874,7 +937,7 @@ pub(crate) fn strays(
     }
     let mut most = 0.0_f64;
     let p = Point3::ORIGIN + (p - c);
-    for h in headings(&rail, walked, (p, t), Some(knots))? {
+    for h in headings(&spans, walked, (p, t), Some(knots))? {
         let through = h.along.dot(*t);
         let off = h.off + gamma(8);
         let least = through.abs() - off;
@@ -926,22 +989,14 @@ struct Leg {
 }
 
 impl Leg {
-    /// The points come by at most `n` knot insertions a knot, each an average of three operations
-    /// ([`heading_at`]), where any were `inserted`.
-    fn of(span: &Span, inserted: bool) -> Self {
-        let n = span.hom.len();
-        let made = if inserted { gamma(3 * n * n) } else { 0.0 };
-        let largest = span.hom.iter().map(widest).fold(0.0, f64::max);
-        let points = span
-            .hom
-            .iter()
-            .map(|h| (*h, gamma(4) * widest(h) + made * largest))
-            .collect();
+    fn of(span: &Span) -> Self {
+        let own = span.hom.iter().copied().zip(span.offs.iter().copied());
         Self {
             lo: span.lo,
             hi: span.hi,
-            points,
-            heavy_off: made + gamma(8 * n),
+            points: own.collect(),
+            // eight roundings a step of making it, and as many of cutting it
+            heavy_off: gamma(16 * span.hom.len()),
         }
     }
 
@@ -1021,7 +1076,7 @@ fn one_curve(spans: &[Span], a: usize, b: usize) -> bool {
     let told = |k: usize, s: f64| {
         spans
             .get(k)
-            .and_then(|x| heading_at(&x.hom, s))
+            .and_then(|x| heading_at(x, s))
             .is_some_and(|h| h.off < 0.5)
     };
     (a..b).all(|k| spans.get(k + 1).is_some_and(|x| x.runs_on) && told(k, 1.0) && told(k + 1, 0.0))
@@ -1090,7 +1145,8 @@ pub(crate) fn beside_line(rail: &Rail, start: Point3, t: UnitVec3) -> Option<Nea
             .iter()
             .map(|&[x, y, z, w]| Vec3::new(x / w, y / w, z / w).length())
             .fold(0.0, f64::max);
-        let slack = rounding * (most + start.to_vec().length());
+        let least = weights().fold(f64::INFINITY, f64::min);
+        let slack = rounding * (most + start.to_vec().length()) + 4.0 * span.made_off() / least;
         size = size.max(slack);
         let mut last: Option<Point3> = None;
         for &[x, y, z, w] in &span.hom {
@@ -1650,7 +1706,7 @@ mod tests {
                 for (k, x, turns) in [(1, 4.0, [Vec3::X, rise]), (2, 4.0 + d, [rise, Vec3::X])] {
                     let plane = (Point3::new(x, 0.0, 0.0), t);
                     let at = walk(k as f64);
-                    let got = headings(&rail, at, plane, Some((k, k))).unwrap();
+                    let got = headings(&rail.spans().unwrap(), at, plane, Some((k, k))).unwrap();
                     let want = if back { [turns[1], turns[0]] } else { turns };
                     for (g, w) in got.iter().zip(want) {
                         assert!((g.along - w).length() <= g.off + 1e-15, "{d} {back}: {g:?}");
@@ -1721,6 +1777,51 @@ mod tests {
             };
             let plane = (Point3::new(1.0, far, 0.0), UnitVec3::X);
             assert_eq!(strays(&up, walked, plane, (1, 1)), None, "{far}");
+        }
+    }
+
+    /// A control point `2^36` off that a short span hangs on by a share of `2^-54` (t2 1246A): the rail
+    /// leaves its line by `2^-26` at a sixteenth of the span from its double knot, sixteen times
+    /// what the span is long, though every place it comes out at is no farther than `2^-18`. Drawn
+    /// either way that is in the bound, or nothing is told.
+    #[test]
+    fn a_far_control_point_s_share_of_a_short_span_is_charged() {
+        let (e, h) = (scale_by_pow2(1.0, -54), scale_by_pow2(1.0, -30));
+        let knots = [-1.0, -1.0, -1.0, 0.0, e, e, 1.0, 1.0, 1.0];
+        let points = [
+            [-1.0, 0.0],
+            [0.0, scale_by_pow2(1.0, 36)],
+            [0.0, 0.0],
+            [h, 0.0],
+            [2.0 * h, 0.0],
+            [1.0, 0.0],
+        ]
+        .map(|[x, y]| [x, y, 0.0]);
+        let x = h * (225.0 / 256.0);
+        let leaves = scale_by_pow2(1.0, -26);
+        for turned in [false, true] {
+            let (mut knots, mut points) = (knots, points);
+            if turned {
+                knots.reverse();
+                knots = knots.map(|u| -u);
+                points.reverse();
+            }
+            let rail = curve(2, &knots, &points);
+            // the short span starts off the line, where its own share of the far point is
+            let spans = rail.spans().unwrap();
+            let short = spans.get(1).unwrap();
+            let far = if turned { short.hom[2] } else { short.hom[0] };
+            let want = scale_by_pow2(1.0, -18);
+            assert!((far[1] - want).abs() < 1e-12 * want, "{turned}: {far:?}");
+            assert!(short.made_off() > 0.0 && short.made_off() < 1e-12 * want);
+            let k = if turned { 1 } else { 2 };
+            let at = 15.0 / 16.0 * if turned { -e } else { e };
+            for t in [UnitVec3::X, -UnitVec3::X] {
+                let back = turned != (t == -UnitVec3::X);
+                let plane = (Point3::new(x, 0.0, 0.0), t);
+                let off = strays(&rail, Walked { at, back }, plane, (k, k));
+                assert!(off.is_none_or(|o| o >= 0.99 * leaves), "{turned}: {off:?}");
+            }
         }
     }
 

@@ -152959,6 +152959,10 @@ pin-shape: none.
   a crossing at its knot counts as zero: a step of 2^-18 whose setup lies 2^28 off along `y` strays by its whole height. It
   is read about the knot, so its rounding is that of the rail's own legs, and of how near the knot the crossing is, not the world's.
   The tangent's rounding is in it over what of the tangent runs through the plane; where that is not told the sweep is refused too.
+  A span is made from the control points it hangs on by de Boor's triangle (`rail::nurbs_spans`), each share from its own knot difference and
+  its rounding carried from those numbers through every step, not read off what comes out: a control point 2^36 off holds a share of 2^-54
+  of a short span, and moves it by sixteen times its length. Headings, crossings' places and `beside_line` are charged with it too. A
+  span between knots of full multiplicity is its control points to the bit, with nothing to charge.
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not
