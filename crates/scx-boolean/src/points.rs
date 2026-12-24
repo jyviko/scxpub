@@ -2294,6 +2294,9 @@ fn mean(ps: &[Point3]) -> Point3 {
 /// the other face; stage 4 makes both again), and a scan of the two faces' vertices for each
 /// coincident pair.
 ///
+/// With them come the corners a leaning wall's rim holds past the reach ([`rests_on_rim`],
+/// PF8382).
+///
 /// # Errors
 ///
 /// [`BooleanError::Cancelled`] when `stop` is set; [`pair_accuracy`]'s and the closed form's
@@ -2365,7 +2368,99 @@ pub(crate) fn coincident_corners(
             }
         }
     }
+    // perf: each vertex of one wall against each straight edge of the other's rim, for a
+    // coincident plane pair (a few products each).
+    for (&(fa, fb), &reach) in &same {
+        for (side, f, g) in [(Side::A, fa, fb), (Side::B, fb, fa)] {
+            let (Some(mine), Some(theirs)) =
+                (touched.parts(side, f), touched.parts(side.other(), g))
+            else {
+                continue;
+            };
+            for &v in &mine.vertices {
+                budget.charge(1)?;
+                out.extend(
+                    (theirs.edges.iter())
+                        .filter_map(|&e| rests_on_rim(ops, side, (v, f), (e, g), reach)),
+                );
+            }
+        }
+    }
     Ok(out)
+}
+
+/// PF8382: the corner `v` of the plane wall `f` of `side`, on the straight rim `e` of the other
+/// side's plane wall `g` that `f` lies along within `reach`, where the two are farther apart
+/// than the reach. Walls that lean over the faces beside them stand a gap `h` apart square to
+/// them and their rims farther, along the face beside (`h` over the sine of the angle between
+/// the two). Closing the gap brings the rims together only where the strip of wall between
+/// them, `w` wide, is itself within the reach: read apart, that strip would be a face no body
+/// holds. A wider one is a shoulder of the wall and stays. So the two are one place where
+/// - `e` parts `g` from a plane face that a plane face of `v` lies in along the whole of `e`,
+///   so both rims end at one face beside the walls;
+/// - `h` and `w` are both within the reach: `v` is then within `sqrt(2)` of it from `e`.
+fn rests_on_rim(
+    ops: Operands<'_>,
+    side: Side,
+    (v, f): (VertexId, FaceId),
+    (e, g): (EdgeId, FaceId),
+    reach: f64,
+) -> Option<Contact> {
+    let (own, other) = (ops.of(side), ops.of(side.other()));
+    let plane = |body: &Brep, f: FaceId| match body.face(f)?.surface() {
+        Surface::Plane(p) => Some((p.frame().origin(), Vec3::from(p.frame().z()))),
+        _ => None,
+    };
+    let (vx, ed) = (own.vertex(v)?, other.edge(e)?);
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = ed.shape()
+    else {
+        return None;
+    };
+    let (lo, hi) = (line.point(interval.min()), line.point(interval.max()));
+    let (along, p) = (hi - lo, vx.point());
+    let length = along.length();
+    let s = (p - lo).dot(along) / length;
+    // The foot, at the end itself where it is within the reach of one.
+    if !(s >= -reach && s <= length + reach) {
+        return None;
+    }
+    let s = s.clamp(0.0, length);
+    let foot = lo + along * (s / length);
+    let off = p - foot;
+    let (_, wall) = plane(other, g)?;
+    let h = off.dot(wall);
+    let w = (off - wall * h).length();
+    if off.length() <= reach || h.abs() > reach || w > reach {
+        return None;
+    }
+    // The face beside `g` across `e`, and one of `v`'s in its plane.
+    let beside = ed.fins().map(|fin| fin.face).find(|&x| x != g)?;
+    let (o, n) = plane(other, beside)?;
+    let level = |x: FaceId| {
+        plane(own, x).is_some_and(|(_, m)| {
+            (p - o).dot(n).abs() <= reach && n.cross(m).length() * length <= reach
+        })
+    };
+    if !(vx.edges().flat_map(scx_brep::Edge::fins)).any(|fin| fin.face != f && level(fin.face)) {
+        return None;
+    }
+    let t = interval.min() + (interval.max() - interval.min()) * (s / length);
+    Some(Contact::of(
+        side,
+        Member {
+            on: On::Vertex(v),
+            point: p,
+        },
+        Member {
+            on: On::Edge { edge: e, t },
+            point: foot,
+        },
+        reach,
+        false,
+    ))
 }
 
 /// A vertex where exactly three planar faces meet: its point, and each face with its

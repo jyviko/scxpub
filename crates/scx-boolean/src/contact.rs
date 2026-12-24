@@ -200,7 +200,13 @@ pub(crate) struct Contact {
 
 impl Contact {
     /// The contact with `mine` on `side` and `theirs` on the other.
-    const fn of(side: Side, mine: Member, theirs: Member, reach: f64, tangent: bool) -> Self {
+    pub(crate) const fn of(
+        side: Side,
+        mine: Member,
+        theirs: Member,
+        reach: f64,
+        tangent: bool,
+    ) -> Self {
         let members = match side {
             Side::A => [mine, theirs],
             Side::B => [theirs, mine],
