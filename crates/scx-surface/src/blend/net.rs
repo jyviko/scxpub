@@ -129,6 +129,7 @@ mod lines;
 mod mitre;
 mod revolve;
 pub mod rim;
+mod run_on;
 mod ser;
 mod smooth;
 mod square;
@@ -4325,7 +4326,7 @@ impl Blend {
         for (k, ((b, run), mut knots)) in regions.iter().zip(laid).enumerate() {
             meet_at_ends(&mut knots, tolerance, [k == 0, k + 1 == regions.len()]);
             let pieces = Open::between(&knots).collect();
-            let mut spans = decide(
+            done.extend(decide(
                 b,
                 *run,
                 tolerance,
@@ -4336,13 +4337,26 @@ impl Blend {
                 stop,
                 &mut memo,
                 how,
-            )?;
-            for span in &mut spans {
-                if let SpanProof::Certified { bound } = &mut span.proof {
-                    *bound = with_owed(*bound, span.t, at.beside(k), &owed);
-                }
+            )?);
+        }
+        let tights: Vec<Tight<'_>> = regions
+            .iter()
+            .map(|(blend, along)| Tight {
+                blend,
+                layout,
+                tolerance,
+                fit,
+                along: *along,
+                how,
+            })
+            .collect();
+        let mut done = cut_run_ons(&tights, done, &mut Spend::new(budget, stop), &mut memo)?;
+        for span in &mut done {
+            let mid = 0.5 * (span.t[0] + span.t[1]);
+            let k = tights.iter().position(|r| r.along.contains_value(mid, 0.0));
+            if let (SpanProof::Certified { bound }, Some(k)) = (&mut span.proof, k) {
+                *bound = with_owed(*bound, span.t, at.beside(k), &owed);
             }
-            done.extend(spans);
         }
         build(self, along, tolerance, fit, layout, &done, at.all(), how)
     }
@@ -4781,6 +4795,15 @@ fn finish(
     let done = decide(
         blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how,
     )?;
+    let tight = Tight {
+        blend,
+        layout,
+        tolerance,
+        fit,
+        along,
+        how,
+    };
+    let done = cut_run_ons(&[tight], done, &mut Spend::new(budget, stop), memo)?;
     build(blend, along, tolerance, fit, layout, &done, Vec::new(), how)
 }
 
@@ -5007,6 +5030,57 @@ fn decide(
     collapse_pole_spans(&tight, done, &ends, held, &mut spend, memo)
 }
 
+/// The spans `done` beside a knot past which a contact line runs on straight, each cut once
+/// more where its cubic gives the line a false step in curvature there (module `run_on`, row
+/// `PF7661`). `regions` are the runs the spans were decided over, in order (a net across rail
+/// joints has one between each two, and such a knot is often the joint: the support is ruled on
+/// past its own end there). The two parts are held to the net's allowance as [`decide`] holds a
+/// span; where one is not within it the span stays as laid.
+///
+/// # Errors
+///
+/// [`NetError::Stopped`] where the stop flag is set.
+// perf: one more span at each such end (its two station knots solved again and one or two
+// more), and four curvatures read at each span end
+fn cut_run_ons(
+    regions: &[Tight<'_>],
+    mut done: Vec<Laid>,
+    spend: &mut Spend<'_>,
+    memo: &mut SectionMemo,
+) -> Result<Vec<Laid>, NetError> {
+    let mut i = 1;
+    while i < done.len() {
+        let mut next = i + 1;
+        // one span beside the knot is straight, so at most one of the two is cut
+        for (bent, past, at_end) in [(i, i - 1, false), (i - 1, i, true)] {
+            let (Some(b), Some(p)) = (done.get(bent), done.get(past)) else {
+                continue;
+            };
+            let mid = 0.5 * (b.t[0] + b.t[1]);
+            let Some(tight) = regions.iter().find(|r| r.along.contains_value(mid, 0.0)) else {
+                continue;
+            };
+            let Some([lo, m, hi]) = run_on::cut_beside(tight, (b, p), at_end, memo) else {
+                continue;
+            };
+            if spend.stop.is_set() {
+                return Err(NetError::Stopped);
+            }
+            let mut laid = Vec::with_capacity(2);
+            for (a, b) in [(&lo, &m), (&m, &hi)] {
+                laid.extend(tight.within(a, b, spend, memo).map(|p| Laid::of(a, b, p)));
+            }
+            if laid.len() == 2 {
+                done.splice(bent..=bent, laid);
+                next += 1;
+            }
+            break;
+        }
+        i = next;
+    }
+    Ok(done)
+}
+
 /// The work a decision spends: the caller's budget, one unit a certificate attempted, and
 /// its stop flag. `out` keeps the budget's exhaustion: once a charge has failed, no
 /// certificate is attempted and nothing more is charged.
@@ -5016,7 +5090,15 @@ struct Spend<'a> {
     out: bool,
 }
 
-impl Spend<'_> {
+impl<'a> Spend<'a> {
+    const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            out: false,
+        }
+    }
+
     /// Charges one certificate: `false` where the budget has run out (now or before).
     fn certificate(&mut self) -> bool {
         if !self.out && self.budget.charge(1).is_err() {
@@ -5034,6 +5116,36 @@ struct Tight<'a> {
     fit: NetFit,
     along: Extent1d,
     how: How,
+}
+
+impl Tight<'_> {
+    /// The proof of the span `a..b` as [`decide`] gives it, where it is within the allowance as
+    /// it stands.
+    fn within(
+        &self,
+        a: &Knot,
+        b: &Knot,
+        spend: &mut Spend<'_>,
+        memo: &mut SectionMemo,
+    ) -> Option<SpanProof> {
+        let allow = self.fit.allowance(self.tolerance, self.along, a.t, b.t);
+        if self.how.samples() {
+            let s = estimate(self.blend, self.layout, a, b, memo, self.how);
+            return (s <= allow).then_some(SpanProof::Unproven {
+                sampled: s,
+                why: self.how.unproven(),
+            });
+        }
+        if !spend.certificate() {
+            return None;
+        }
+        match certify(self.blend, self.layout, a, b, &coefs(a, b), allow, memo) {
+            Cert::Within(bound) | Cert::Refine { bound, .. } => {
+                Some(SpanProof::Certified { bound })
+            }
+            Cert::Over(_) | Cert::Failed(_) => None,
+        }
+    }
 }
 
 /// Whether a rail of the span `rows` (its first or last homogeneous control point down `v`,
@@ -6199,8 +6311,20 @@ impl BlendNet {
         let spine = self.blend.spine();
         let cut = cuts(spine, self.along);
         let joint = |t: f64| self.joints.iter().any(|j| j.t == t);
-        let keep = |t: f64| cut.contains(&t) || joint(t) || breaks::at_spine_knot(spine, t);
-        let spans = coarse::coarsen(self.laid().collect(), slack, keep)?;
+        let laid: Vec<Laid> = self.laid().collect();
+        // a contact line that runs on straight with no step in its curvature keeps the span that
+        // holds it so (row PF7661)
+        let smooth: Vec<f64> = laid
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => run_on::smooth_beside(a, b),
+                _ => None,
+            })
+            .collect();
+        let keep = |t: f64| {
+            cut.contains(&t) || joint(t) || breaks::at_spine_knot(spine, t) || smooth.contains(&t)
+        };
+        let spans = coarse::coarsen(laid, slack, keep)?;
         if spans.len() == self.spans.len() {
             return None;
         }
@@ -6816,6 +6940,16 @@ impl BlendNet {
             &mut memo,
             self.how,
         )?;
+        let tight = Tight {
+            blend,
+            layout: self.layout,
+            tolerance: self.tolerance,
+            fit: self.fit,
+            along: open,
+            how: self.how,
+        };
+        let mut spend = Spend::new(budget, stop);
+        let done = cut_run_ons(&[tight], done, &mut spend, &mut memo)?;
         build(
             blend,
             along,

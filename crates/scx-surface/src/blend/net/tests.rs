@@ -2795,9 +2795,15 @@ fn blob(at: Vec3) -> Blend {
     let knots = vec![
         0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0, 6.0, 6.0,
     ];
+    pushed(&pts, knots, at)
+}
+
+/// [`blob`]'s round on the cubic profile of points `pts` and knots `knots`, its inside on its
+/// left.
+fn pushed(pts: &[(f64, f64)], knots: Vec<f64>, at: Vec3) -> Blend {
     let p = |x: f64, y: f64, z: f64| [x + at.x, y + at.y, z + at.z];
     let mut cps = Vec::new();
-    for &(x, y) in &pts {
+    for &(x, y) in pts {
         cps.push(p(x, y, -5.0));
         cps.push(p(x, y, 0.0));
     }
@@ -4908,4 +4914,129 @@ fn a_ball_nearly_as_wide_as_its_round_has_a_proved_net() {
             assert!(off <= bound + 1e-9, "r {r}: {off} > {bound} at {p:?}");
         }
     }
+}
+
+/// A straight stretch of 12 along `x`, then a cubic that leaves its end with the bend `lift` sets
+/// (none at 0, as a fitted spline ends) and turns left; run the other way, mirrored, where
+/// `straight_last`. Rounded by 1 under the plane as [`blob`]; the knot between is at 1.
+fn run_on(lift: f64, straight_last: bool, at: Vec3) -> Blend {
+    let mut pts = vec![
+        (-12.0, 0.0),
+        (-8.0, 0.0),
+        (-4.0, 0.0),
+        (0.0, 0.0),
+        (4.0, 0.0),
+        (8.0, lift),
+        (12.0, 3.0),
+    ];
+    if straight_last {
+        for p in &mut pts {
+            p.0 = -p.0;
+        }
+        pts.reverse();
+    }
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+    pushed(&pts, knots, at)
+}
+
+/// The curvatures per mm either side of `t = 1` of the net's row on the plane, by its own
+/// control points.
+fn plane_bends(n: &BlendNet) -> [f64; 2] {
+    let laid: Vec<Laid> = n.laid().collect();
+    let i = laid.iter().position(|l| l.t[0] == 1.0).unwrap();
+    let foot = |r: &Vec<super::Hom<f64>>| {
+        let [x, y, _, w] = *r.last().unwrap();
+        Vec2::new(x / w, y / w)
+    };
+    let bend = |p: Vec2, q: Vec2, r: Vec2| {
+        let (d, e) = (q - p, r - q);
+        2.0 / 3.0 * (d.x * e.y - d.y * e.x) / fmath::powi(d.length(), 3)
+    };
+    let (a, b) = (&laid[i - 1].rows, &laid[i].rows);
+    [
+        // read from the knot back, which turns the sign
+        -bend(foot(&a[3]), foot(&a[2]), foot(&a[1])),
+        bend(foot(&b[0]), foot(&b[1]), foot(&b[2])),
+    ]
+}
+
+/// The Hermite nets of `b` over its spine, certified and sampled.
+fn hermite_nets(b: &Blend) -> [BlendNet; 2] {
+    [super::How::Certified, super::How::Sampled].map(|how| {
+        b.nurbs_hermite(
+            run(0.0, 2.0),
+            &[],
+            1e-5,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+            how,
+        )
+        .unwrap()
+    })
+}
+
+/// The spans of `n` on the bent side of `t = 1` (`above` it or below) over three times shorter
+/// than the next one on: a cut's, never a division's of a smooth side.
+fn cut_spans(n: &BlendNet, above: bool) -> usize {
+    let mut w: Vec<f64> = n
+        .spans()
+        .iter()
+        .map(super::SpanBound::along)
+        .filter(|e| (e.mid() > 1.0) == above)
+        .map(|e| e.length())
+        .collect();
+    if !above {
+        w.reverse();
+    }
+    w.windows(2).filter(|p| p[1] > 3.0 * p[0]).count()
+}
+
+/// Truth row (PF7661): a side that ends without curvature and runs on straight has a contact
+/// line without curvature there (an offset's is `k / (1 - r k)`), so the net's row on the plane
+/// meets the straight stretch within the step the wall rule takes as none, on either side of the
+/// knot, far from the origin too. One short span is cut for it. A cubic over the
+/// divisions alone steps by 1e-6 and more.
+#[test]
+fn a_contact_line_runs_on_straight_without_a_step_in_its_curvature() {
+    for at in [Vec3::new(0.0, 0.0, 0.0), Vec3::new(2000.0, -300.0, 50.0)] {
+        for straight_last in [false, true] {
+            for n in hermite_nets(&run_on(0.0, straight_last, at)) {
+                let [below, above] = plane_bends(&n);
+                assert!(
+                    below.abs() <= 5e-8 && above.abs() <= 5e-8,
+                    "{below:e} {above:e} at {at:?}, last {straight_last}"
+                );
+                assert_eq!(
+                    cut_spans(&n, !straight_last),
+                    1,
+                    "at {at:?}, last {straight_last}"
+                );
+            }
+        }
+    }
+}
+
+/// A side whose own end is bent has a true step there and keeps it, and its net is cut for
+/// its tolerance alone (PF7661): the lift 0.01 gives the side `2/3 * 4 * 0.01 / 4^3` per mm, the contact line
+/// that over one less it.
+#[test]
+fn a_true_step_in_curvature_stays_a_step() {
+    let side = 2.0 / 3.0 * 0.01 / 16.0;
+    for n in hermite_nets(&run_on(0.01, false, Vec3::new(0.0, 0.0, 0.0))) {
+        let [below, above] = plane_bends(&n);
+        assert!(below.abs() <= 2e-8, "{below:e}");
+        assert!((above - side / (1.0 - side)).abs() <= 1e-4, "{above:e}");
+        assert_eq!(cut_spans(&n, true), 0);
+    }
+}
+
+/// A coarser net keeps the short span that holds the step away (PF7661).
+#[test]
+fn a_coarse_net_runs_on_straight_as_the_fine_one() {
+    let [n, _] = hermite_nets(&run_on(0.0, false, Vec3::new(0.0, 0.0, 0.0)));
+    let c = n.coarsened(0.0);
+    let k = |n: &BlendNet| n.net().knots(ParamAxis::U).to_vec();
+    let next = k(&n).into_iter().find(|&t| t > 1.0).unwrap();
+    assert!(k(&c).contains(&next), "{:?}", k(&c));
 }
