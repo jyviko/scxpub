@@ -1259,6 +1259,22 @@ fn a_gap_of_the_zone_is_closed_and_named_and_none_is_no_web() {
     }
 }
 
+/// A block with a closed hollow and a boss out of its bottom. The boss's end pushed up into the
+/// hollow, or on inside it, takes the boss off and opens the hollow through the bottom. The move
+/// passes only the bottom, which stays as it was, and the hollow, which is no part of the outside.
+#[test]
+fn a_boss_pushed_into_a_hollow_opens_it_through_the_bottom() {
+    let holed = cut(&block([-10.0; 3], [10.0; 3]), &block([-5.0; 3], [5.0; 3]));
+    let b = union(&holed, &block([-3.0, -3.0, -17.0], [3.0, 3.0, -10.0]));
+    let end = level(&b, [0.0, 0.0, -17.0]);
+    for by in [18.0, 21.0] {
+        let made = with_cx(|cx| move_faces(&b, &[end], down(by), cx))
+            .unwrap_or_else(|e| panic!("{by}: {e:?}"));
+        // The block less the hollow and an opening of 6 by 6 through the 5 under it.
+        holds(&made.body, 8000.0 - 1000.0 - 180.0, 6 + 6 + 4);
+    }
+}
+
 /// Row PF8079: a lone block's face pushed onto the far one or past it leaves nothing, and is
 /// refused by name; the body came back with no face. With a box standing apart in the way the box
 /// is the body. In planes, and in their exact NURBS image.

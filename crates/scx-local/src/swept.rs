@@ -495,6 +495,8 @@ fn in_turn<K>(
     let Some(made) = summed(body, &spaces, order, cx)? else {
         return Ok(Swept::Unread);
     };
+    // The sweep runs through what is loose too: where it changes that, its body is the one.
+    passed.extend(&loose);
     if !touches(&made.changes.faces, &passed) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Unread);
@@ -731,6 +733,8 @@ fn through<K>(
     let Some(made) = summed::<K>(body, &spaces, order, cx)? else {
         return Ok(Swept::Clear);
     };
+    // The sweep runs through what is loose too: where it changes that, its body is the one.
+    passed.extend(&loose);
     if !touches(&made.changes.faces, &passed) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
