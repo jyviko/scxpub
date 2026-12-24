@@ -154883,6 +154883,11 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
 - Chamfers are solved in setbacks. In balls' radii a chamfer of 10 round a 30 x 20 top whose ends flare out by 3/4 came back as 5 where the
   loop started at an end: equal setbacks between unequal walls have unequal balls. The same made the size named in a refusal depend on the loop's
   start, on main too.
+- Between planes only: every picked edge joins two planes (a net put on its plane counts), decided before anything is judged. There a
+  band's foot goes linearly with its size, so one ball a thousandth in says where every band lies. On a curved wall it does not: beside a
+  wall of radius 24 a round of `r` has its foot at `d` with `r = d - d^2 / 48`, and the linear reading put a limit of 7.916667 at
+  9.99375. A ring with any other edge is judged by its balls as before this row, and is never taken at its bound; the size its
+  refusal names for a chamfer may still depend on the loop's start there.
 - One ask of two rings, one at its bound and one not, is refused where the two would take different sizes; as two asks it builds.
 - Refused as before: a size past the bound, a face with an inside corner (a plus: a blend alone ends at that corner, so the intersection
   would keep a wedge there; the pin refuses it too), unequal sizes, swept turns and setbacks.

@@ -19,7 +19,8 @@ use scx_num::fmath;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, chamfer, edges_at, extrude_xy, mm, polygon, rel, round, union, vol, with_cx,
+    block, chamfer, common, cylinder, edges_at, extrude_xy, mm, polygon, rel, round, union, vol,
+    with_cx,
 };
 
 /// Every case of a test, printed; those that went wrong said together at its end.
@@ -284,6 +285,79 @@ fn a_strip_between_sharp_walls_is_kept() {
     }
     cases.built("under the limit", made, want, 1e-5);
     cases.done();
+}
+
+/// A 30 x 20 top at `z = 0`, 18 high, two opposite sides inside cylinders of radius 24 whose axes
+/// lie in the top's plane, so square to it there: the ends (`x`), or the long sides (`y`).
+fn round_sided(ends: bool) -> Brep {
+    let up = block([0.0, 0.0, -18.0], [30.0, 20.0, 18.0]);
+    let (dir, near, far) = if ends {
+        ([0.0, 1.0, 0.0], [24.0, -5.0, 0.0], [6.0, -5.0, 0.0])
+    } else {
+        ([1.0, 0.0, 0.0], [-5.0, 24.0, 0.0], [-5.0, -4.0, 0.0])
+    };
+    let one = common(&up, &cylinder(near, dir, 24.0, 40.0));
+    common(&one, &cylinder(far, dir, 24.0, 40.0))
+}
+
+/// The corner of the strip left of `b`'s top at `z = 0` that is low in `x` and in `y`.
+fn strip_corner(b: &Brep) -> [f64; 2] {
+    b.vertices()
+        .map(scx_brep::Vertex::point)
+        .filter(|p| p.z.abs() < 1e-9)
+        .map(|p| [p.x, p.y])
+        .min_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])))
+        .unwrap()
+}
+
+/// Beside a curved side a round's foot does not go linearly with its radius: inside a cylinder of
+/// radius 24 a round of `r` stands `d` in from the edge, `r = d - d^2 / 48`. So no ring with
+/// such a side is taken at a limit read from one ball: a strip that is there stays where the
+/// radius puts it, however thin. The top is 30 x 20, its short sides curved (it closes at 10) or
+/// its long ones (at `95 / 12`).
+#[test]
+fn a_ring_beside_a_curved_side_is_never_moved_to_its_limit() {
+    let curved = |r: f64| 24.0 - (576.0 - 48.0 * r).sqrt();
+    let mut wrong = Vec::new();
+    // (the last strip of the first kind, 1.8e-5 wide, comes back with two vertices in one place, as
+    // before: here it is only not moved)
+    for (ends, size, sound) in [
+        (true, 9.0, true),
+        (true, 10.0 - 3e-5, true),
+        (true, 10.0 - 0.9e-5, false),
+        (false, 7.5, true),
+        (false, 95.0 / 12.0 - 0.9e-5, true),
+    ] {
+        let b = round_sided(ends);
+        let top = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
+        let what = format!("ends curved {ends}, {size}");
+        match round(&b, &top, size) {
+            Err(e) => wrong.push(format!("{what}: refused: {e:.260}")),
+            Ok(o) => {
+                let want = if ends {
+                    [curved(size), size]
+                } else {
+                    [size, curved(size)]
+                };
+                let at = strip_corner(&o);
+                let off = (at[0] - want[0]).abs().max((at[1] - want[1]).abs());
+                let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+                println!("{what}: {at:?}, clean {}", report.is_clean());
+                if off > 1e-7 || (sound && !report.is_clean()) {
+                    wrong.push(format!("{what}: {at:?}, not {want:?}; {report:.200?}"));
+                }
+            }
+        }
+    }
+    // past the long sides' own limit, short of the size one ball read off it (9.99375): no body
+    let b = round_sided(false);
+    let top = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
+    for size in [9.0, 9.99374, 9.99375] {
+        if let Ok(o) = round(&b, &top, size) {
+            wrong.push(format!("{size} on the long sides: volume {}", vol(&o)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Two blocks in one part, their tops chamfered by two asks of one size within the accuracy of the
