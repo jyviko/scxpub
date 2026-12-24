@@ -1122,9 +1122,9 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
     ),
 ];
 
-/// The open sheets the pin opens otherwise by a listed bug: `(case, call, area)`, scx's area
-/// under Prove with nothing Sampled. As with [`PROVED_VOLUMES`], `sampled` on such a line says
-/// that the two modes agree, not that either is right; the holes are still the pin's.
+/// Named open sheets whose area is compared with the one recorded under Prove, in the place of the
+/// pin's, which differs by a listed bug: `(case, call, area)`. `sampled` on such a line says that
+/// Sample agrees with that area and with the pin's holes, and nothing of whether the area is right.
 const PROVED_AREAS: &[(&str, usize, f64)] = &[
     // the pin: 1841.318129, its shared corner weight (bug:g2-setback-fill-hooks, in [`DIFFERS`])
     ("cov-fillet-g2-oblique-three-edge-corner", 3, 1_839.490_138),
@@ -1135,7 +1135,7 @@ const PROVED_AREAS: &[(&str, usize, f64)] = &[
 /// otherwise, so the gate fails it as a built body missing its truth.
 fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     let v = verdict(c, scx);
-    // a Sampled open sheet: sampled where its area is the pin's (or Prove's, [`PROVED_AREAS`]) and
+    // a Sampled open sheet: sampled where its area is the pin's (or the recorded one, [`PROVED_AREAS`]) and
     // its holes as many
     if let Land::Opened {
         area,

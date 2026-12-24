@@ -485,7 +485,8 @@ fn basis(w: &mut dyn Words, b: &Basis) {
             w.word(6);
             w.word(*owed as u64);
         }
-        Basis::Several(debts) => {
+        Basis::Several(several) => {
+            let debts = several.debts();
             w.word(7);
             w.len(debts.iter().count());
             for debt in debts.iter() {

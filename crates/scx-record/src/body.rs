@@ -49,7 +49,9 @@ use scx_brep::{
     VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
-use scx_num::cert::{Basis, Cert, Claim, Debts, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded};
+use scx_num::cert::{
+    Basis, Cert, Claim, Debts, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded, SeveralDebts,
+};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -531,9 +533,9 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
             w.tag(BasisKind::Decided);
             w.tag(owed);
         }
-        Basis::Several(debts) => {
+        Basis::Several(several) => {
             w.tag(BasisKind::Several);
-            let debts: Vec<Basis> = debts.iter().collect();
+            let debts: Vec<Basis> = several.debts().iter().collect();
             w.list(&debts, |w, b| put_debt(w, *b))?;
         }
     }
@@ -924,13 +926,10 @@ fn take_several<R: Source>(r: &mut R) -> Result<Basis, ReadError> {
         })
     })?;
     let debts = (read.iter()).fold(Debts::default(), |all, b| all.with(b.debts()));
-    if read.len() < 2 || !debts.iter().eq(read) {
-        return Err(ReadError::new(
-            at,
-            ReadCause::NonCanonical { record: "debts" },
-        ));
-    }
-    Ok(Basis::Several(debts))
+    SeveralDebts::new(debts)
+        .filter(|_| debts.iter().eq(read))
+        .map(Basis::Several)
+        .ok_or_else(|| ReadError::new(at, ReadCause::NonCanonical { record: "debts" }))
 }
 
 fn take_cert<R: Source>(r: &mut R) -> Result<Cert, ReadError> {

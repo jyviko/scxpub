@@ -25,7 +25,7 @@ use scx_testkit::bodies::Kind;
 mod common;
 
 use common::{body, dec, dec_text, doc, gapped, recorded, round_trip};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, Debts, Owed, SeveralDebts};
 
 #[test]
 fn every_kind_round_trips_to_the_bit() {
@@ -137,10 +137,37 @@ fn a_record_that_owes_several_proofs_keeps_them() {
         let v = back.vertices().next().unwrap();
         assert_eq!(v.accuracy().unwrap().basis, basis);
     }
+    // a set of one debt, or of none, set on a draft is that debt's own basis, or none: no record
+    // the reader refuses can be written
+    let rail = sampled(Owed::RailEnd);
+    assert_eq!(Debts::of(rail).basis(), Some(rail));
+    assert_eq!(SeveralDebts::new(Debts::of(rail)), None);
+    assert_eq!(SeveralDebts::new(Debts::default()), None);
+    for basis in [Debts::of(rail).basis(), Debts::default().basis()] {
+        let b = owing(basis.unwrap_or(Basis::Measured));
+        round_trip(&b, "one or none");
+        assert!(!write_text(&b).unwrap().contains("several"));
+    }
+    // the list in bytes: the basis tag 7, the count, then for each proof the tag 0 (Sampled) and
+    // its kind; one entry and none are refused
+    let bytes = encode(&owing(two)).unwrap();
+    let count = |n: u32| [&[7][..], &n.to_le_bytes()].concat();
+    let [rib, seam] = [Owed::RibTrace, Owed::TraceAtSeam].map(|o| [0, o.record_code()]);
+    let good = [&count(2)[..], &rib, &seam].concat();
+    let at = (bytes.windows(good.len()).position(|w| w == good)).unwrap();
+    for bad in [count(0), [&count(1)[..], &rib].concat()] {
+        let bytes = [&bytes[..at], &bad, &bytes[at + good.len()..]].concat();
+        assert_eq!(
+            dec(&bytes).unwrap_err().cause,
+            ReadCause::NonCanonical { record: "debts" },
+            "{bad:?}"
+        );
+    }
     let text = write_text(&owing(two)).unwrap();
     let list = "several 2 sampled rib_trace sampled trace_at_seam";
     assert!(text.contains(list), "{text}");
     for bad in [
+        "several 0",
         "several 1 sampled rib_trace",
         "several 2 sampled rib_trace sampled rib_trace",
         "several 2 sampled trace_at_seam sampled rib_trace",

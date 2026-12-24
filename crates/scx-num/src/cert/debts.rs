@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! [`Debts`]: every proof one record owes, where it owes several (row PF7569).
+//! [`Debts`]: every proof one record owes; [`SeveralDebts`]: two or more of them, what
+//! [`Basis::Several`] holds (row PF7569).
 
 use super::{Basis, Owed};
 
@@ -27,7 +28,7 @@ impl Debts {
             Basis::Deferred { owed } => (owed, true, false),
             Basis::Sampled { owed } => (owed, false, true),
             Basis::Decided { owed } => (owed, true, true),
-            Basis::Several(debts) => return debts,
+            Basis::Several(several) => return several.debts(),
             Basis::Measured | Basis::Certified(_) | Basis::Unproven(_) | Basis::Stated => {
                 return Self::default();
             }
@@ -110,19 +111,35 @@ impl Debts {
     /// As a basis: `None` where nothing is owed, the debt itself where there is one.
     #[must_use]
     pub fn basis(self) -> Option<Basis> {
-        let mut all = self.iter();
-        let first = all.next()?;
-        Some(if all.next().is_some() {
-            Basis::Several(self)
-        } else {
-            first
-        })
+        match SeveralDebts::new(self) {
+            Some(several) => Some(Basis::Several(several)),
+            None => self.lead(),
+        }
+    }
+}
+
+/// Two or more [`Debts`]: a record that owes one has that debt's own basis and one that owes
+/// none another, so each has one spelling. No other value of this type can be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SeveralDebts(Debts);
+
+impl SeveralDebts {
+    /// `debts`, where they are two or more.
+    #[must_use]
+    pub fn new(debts: Debts) -> Option<Self> {
+        debts.iter().nth(1).map(|_| Self(debts))
+    }
+
+    /// The debts.
+    #[must_use]
+    pub const fn debts(self) -> Debts {
+        self.0
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Basis, Debts, Owed};
+    use super::{Basis, Debts, Owed, SeveralDebts};
 
     const MADE: [fn(Owed) -> Basis; 3] = [
         |owed| Basis::Deferred { owed },
@@ -154,6 +171,11 @@ mod tests {
             }
         }
         assert_eq!(Debts::default().basis(), None);
+        // what the payload of `Several` cannot be: no debt, or one
+        assert_eq!(SeveralDebts::new(Debts::default()), None);
+        for one in MADE {
+            assert_eq!(SeveralDebts::new(one(Owed::RailEnd).debts()), None);
+        }
         assert!(Basis::Measured.debts().is_empty());
     }
 

@@ -268,23 +268,26 @@ fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
         // the pin's 11 less its wall split at the cylinder's seam
         assert_eq!(out.faces().count(), 10, "h {h} r {r}");
         // the split of the roll's region tool owes its own retry, cut away with the tool's edges,
-        // which the result states at body level (row PF3476). An edge of the result states a retry
-        // only beside its own foot's proof, which hid it before row PF7569
-        let owes = |entity: Entity, kind: Owed| {
-            got.done
-                .report
-                .warnings
-                .iter()
-                .any(|w| w.entity == entity && w.kind == WarningKind::Sampled { owed: kind })
+        // which the result states at body level (row PF3476). An edge of the result states one at
+        // h 1, r 1.5 alone, beside its foot's proof, which hid it before row PF7569
+        let warnings = &got.done.report.warnings;
+        let owing = |kind: Owed| -> Vec<Entity> {
+            let of = (warnings.iter()).filter(|w| w.kind == WarningKind::Sampled { owed: kind });
+            of.map(|w| w.entity)
+                .filter(|e| matches!(e, Entity::Edge(_) | Entity::Vertex(_)))
+                .collect()
         };
-        for w in &got.done.report.warnings {
+        let retried = owing(Owed::ScxRetry);
+        if (h, r) == (1.0, 1.5) {
+            let [at @ Entity::Edge(_)] = retried[..] else {
+                panic!("h {h} r {r}: {warnings:?}");
+            };
             assert!(
-                !(matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_))
-                    && owes(w.entity, Owed::ScxRetry))
-                    || owes(w.entity, Owed::NurbsEdgeFoot),
-                "h {h} r {r}: {:?}",
-                got.done.report.warnings
+                owing(Owed::NurbsEdgeFoot).contains(&at),
+                "h {h} r {r}: {warnings:?}"
             );
+        } else {
+            assert!(retried.is_empty(), "h {h} r {r}: {warnings:?}");
         }
     }
 }

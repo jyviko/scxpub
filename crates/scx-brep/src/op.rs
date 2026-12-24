@@ -2124,19 +2124,15 @@ fn recorded(
         }
         // the obligation left unplaced: the note's own, or a deferral its decision displaced
         if let Err(left) = body.owe(n.at, n.basis) {
-            out.push(Warning {
+            // each by how it is owed, never by the note's own kind (row PF7569)
+            let debts = left.debts();
+            let decided = debts.decided().map(|owed| WarningKind::Decided { owed });
+            let sampled = debts.sampled().map(|owed| WarningKind::Sampled { owed });
+            let deferred = debts.deferred().map(|owed| WarningKind::Deferred { owed });
+            out.extend(decided.chain(sampled).chain(deferred).map(|kind| Warning {
                 entity: Entity::Region(crate::RegionId::OUTSIDE),
-                kind: match left {
-                    Basis::Deferred { owed } => WarningKind::Deferred { owed },
-                    Basis::Decided { owed } => WarningKind::Decided { owed },
-                    Basis::Measured
-                    | Basis::Certified(_)
-                    | Basis::Unproven(_)
-                    | Basis::Stated
-                    | Basis::Sampled { .. }
-                    | Basis::Several(_) => WarningKind::Sampled { owed: n.owed },
-                },
-            });
+                kind,
+            }));
         }
     }
     Some(out)

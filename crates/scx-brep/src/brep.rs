@@ -607,8 +607,9 @@ impl Brep {
     /// there); where every one is taken it is not recorded and is returned as `Err`, so the
     /// caller warns of it rather than drop it. A decision joined over a deferral places the
     /// deferral again on the same terms, among the edges named or meeting at the vertex; where
-    /// none is left the decision stays and the displaced deferral is the `Err`, so the warning
-    /// names the proof that was skipped, not the decision (row PF4462). Otherwise `Err(note)`
+    /// none is left the decision stays, and a deferral its record no longer states (one of the
+    /// decision's own kind) is the `Err`, so the warning names the proof that was skipped, not
+    /// the decision (rows PF4462, PF7569). Otherwise `Err(note)`
     /// only for a body with no edge. A decision takes an edge whose record is not `Stated`
     /// before one whose record is (row PF5119): joined over an importer's statement it would
     /// erase it. A Sampled or Decided note is also kept at body level ([`Brep::noted`])
@@ -766,8 +767,10 @@ impl Brep {
     }
 
     /// A decision joined over the deferral `absorbed`: the skipped proof is placed again among
-    /// `edges` ([`Brep::owe_deferred`]); where no slot is left it is named back, so the caller
-    /// warns of that deferral rather than the decision, which stays where it was put.
+    /// `edges` ([`Brep::owe_deferred`]). Where no slot is left, a deferral the joined record
+    /// still states is not lost (row PF7569), and one it does not is named back, so the caller
+    /// warns of that deferral rather than the decision, which stays where it was put: only the
+    /// decision's own kind, which the join raised, so never more than one.
     fn place_again(
         &mut self,
         note: Basis,
@@ -777,7 +780,11 @@ impl Brep {
         if let (Basis::Decided { .. }, Some(deferral)) = (note, absorbed)
             && !self.owe_deferred(edges, deferral)
         {
-            return Err(deferral);
+            let kept = note.join(deferral).debts();
+            let lost = (deferral.debts().iter()).find(|skipped| {
+                (skipped.deferred()).is_some_and(|k| kept.deferred().all(|o| o != k))
+            });
+            return lost.map_or(Ok(()), Err);
         }
         Ok(())
     }

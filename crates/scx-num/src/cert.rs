@@ -19,7 +19,7 @@ use crate::units::{Accuracy, Length};
 mod debts;
 mod fork;
 
-pub use debts::Debts;
+pub use debts::{Debts, SeveralDebts};
 pub use fork::{Decision, Estimate, Licence, Mark, MarkSampled, NoteId, Site, Stamp, Unproved};
 
 /// What a certificate bounds.
@@ -182,7 +182,7 @@ pub enum Basis {
     /// different ones, and by nothing else. A reader of one owed proof ([`Basis::owes`],
     /// [`Basis::decided`], [`Basis::owed`], [`Basis::deferred`]) is told of the leading one
     /// ([`Debts::lead`]); whoever states what a body owes reads them all ([`Basis::debts`]).
-    Several(Debts),
+    Several(SeveralDebts),
 }
 
 /// Whether an operation proves the refinement-only bounds it records, or defers them
@@ -302,7 +302,7 @@ impl Basis {
     #[must_use]
     pub fn lead(self) -> Self {
         match self {
-            Self::Several(debts) => debts.lead().unwrap_or(self),
+            Self::Several(several) => several.debts().lead().unwrap_or(self),
             _ => self,
         }
     }
