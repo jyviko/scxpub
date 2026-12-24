@@ -445,6 +445,15 @@ fn a_top_beside_curved_sides_closes_to_its_ridge() {
                         .0
                         .push(format!("{what}: {moved} moved, {held} recorded"));
                 }
+                // so is the strip's area, a rectangle within the feet at the size asked
+                let [x, y] = round_sided_blended(ends, chamfered, size).1;
+                let rest = (30.0 - 2.0 * x) * (20.0 - 2.0 * y);
+                let area: f64 = o.done.body.removed().iter().map(|r| r.area).sum();
+                if warned && !(rest <= area * (1.0 + 1e-9) && area <= rest * (1.0 + 1e-3)) {
+                    cases
+                        .0
+                        .push(format!("{what}: a strip of {rest}, {area} recorded"));
+                }
                 if said != usize::from(warned) || o.done.body.removed().len() != said {
                     let w = &o.done.report.warnings;
                     cases.0.push(format!("{what}: warned {w:.300?}"));
@@ -452,6 +461,96 @@ fn a_top_beside_curved_sides_closes_to_its_ridge() {
             }
             cases.built(&what, made.map(|o| o.done.body), want, 1e-9);
         }
+    }
+    cases.done();
+}
+
+/// What is recorded of a top that goes is no less than what was there, on shapes a rectangle's
+/// width and length do not measure: a right triangle 30, 40, 50, whose rest `d` short of its
+/// inradius 10 is `6 d^2`, and a top 30 x 20 with ends that flare out by 3/4 a unit down, so its
+/// blends run on past its own edges. Chamfers of `s` keep of the triangle's prism
+/// `600 (20 - s) + s (600 + A + sqrt(600 A)) / 3`, `A = 6 (10 - s)^2`.
+#[test]
+fn what_goes_with_a_top_is_recorded_whole() {
+    let mut cases = Cases::default();
+    let d = 9e-6;
+    let size = 10.0 - d;
+    let triangle = extrude_xy(
+        polygon(&[[0.0, 0.0], [30.0, 0.0], [0.0, 40.0]]),
+        vec![],
+        0.0,
+        20.0,
+    );
+    let prism = |s: f64| {
+        let top = 6.0 * (10.0 - s) * (10.0 - s);
+        600.0 * (20.0 - s) + s * (600.0 + top + (600.0 * top).sqrt()) / 3.0
+    };
+    let outline = [[-15.0, 0.0], [45.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
+    let flared = extrude_xy(polygon(&outline), vec![], 0.0, 20.0);
+    // the ends' chamfers leave their walls at `0.8 s` down, the long sides' at `s`
+    let house = |s: f64| {
+        let section = |z: f64| {
+            let end = (s - 2.0 * z).max(-0.75 * z);
+            (30.0 - 2.0 * end) * (20.0 - 2.0 * (s - z).max(0.0))
+        };
+        // Simpson's rule, exact on each quadratic piece
+        let over = |a: f64, b: f64| {
+            (b - a) * (section(a) + 4.0 * section(0.5 * (a + b)) + section(b)) / 6.0
+        };
+        let turn = s / 1.25;
+        over(0.0, turn) + over(turn, s) + over(s, 20.0)
+    };
+    let tops = [
+        (
+            "triangle",
+            triangle,
+            vec![[15.0, 0.0, 20.0], [15.0, 20.0, 20.0], [0.0, 20.0, 20.0]],
+            [prism(size), prism(10.0)],
+            6.0 * d * d,
+        ),
+        (
+            "flared",
+            flared,
+            vec![
+                [15.0, 20.0, 0.0],
+                [15.0, 20.0, 20.0],
+                [0.0, 20.0, 10.0],
+                [30.0, 20.0, 10.0],
+            ],
+            [house(size), house(10.0)],
+            2.0 * d * (10.0 + 2.0 * d),
+        ),
+    ];
+    for (what, b, picks, [asked, built], strip) in tops {
+        let ask = BlendAsk {
+            edges: edges_at(&b, &picks),
+            size: Size::Chamfer(Chamfer::Equal(mm(size))),
+            section: Section::Chord,
+        };
+        let made = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx));
+        if let Ok(o) = &made {
+            let removed = o.done.body.removed();
+            println!(
+                "{what}: {removed:?}, a strip of {strip}, {} moved",
+                (asked - built).abs()
+            );
+            let warned = (o.done.report.warnings.iter())
+                .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+                .count();
+            let [one] = removed else {
+                cases.0.push(format!("{what}: {removed:?}"));
+                continue;
+            };
+            if warned != 1
+                || !(one.area >= strip && one.area <= strip * (1.0 + 1e-3))
+                || !(one.bound >= (asked - built).abs() && one.bound < 0.1)
+            {
+                cases
+                    .0
+                    .push(format!("{what}: {one:?}, {strip}, {asked}, {built}"));
+            }
+        }
+        cases.built(what, made.map(|o| o.done.body), built, 1e-9);
     }
     cases.done();
 }
