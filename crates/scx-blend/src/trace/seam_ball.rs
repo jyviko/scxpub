@@ -654,8 +654,9 @@ pub(super) fn ends(
 /// ball on the other.
 ///
 /// An end's plane is passed over where both those balls stand off it to one side by more than
-/// they are apart: a quarter turn of the tube stays that near either. A route choice, no
-/// claim: the run is certified by its own march on either spine.
+/// they are apart: a quarter turn of the tube stays that near either. Two balls no further
+/// apart than an intersection's tolerance give the centres no direction, and the edge's planes
+/// stay. A route choice, no claim: the run is certified by its own march on either spine.
 #[allow(clippy::too_many_arguments)]
 fn net_ends(
     body: &Brep,
@@ -690,6 +691,9 @@ fn net_ends(
         return Ok([None, None]);
     };
     let run = c1 - c0;
+    if run.length() <= body.resolution().xsect().mm() {
+        return Ok([None, None]);
+    }
     let forward = |t: Vec3| if t.dot(run) < 0.0 { -t } else { t };
     let jets = [
         curve.jet::<1>(ta, scx_nurbs::Approach::Above),
