@@ -1163,20 +1163,21 @@ fn a_narrow_wall_past_the_tangent_line_keeps_its_crossing() {
 
 /// The cone `rho = 1 + z / 8` over the heights 0 to 8 and a plane along its generator at angle 0,
 /// `0.5` tolerances inside it at the bottom and `0.9` clear of it at the top (row PF7624): the
-/// distance over that slope, the cone's half angle and the plane's normal and point.
-fn cone_along_a_plane() -> (f64, f64, Vec3, Point3) {
+/// distance over that slope, the cone's half angle and the plane's normal and point. A cone of
+/// reversed sense runs down, `up` -1, and the plane with it.
+fn cone_along_a_plane(up: f64) -> (f64, f64, Vec3, Point3) {
     let unit = TOL * f64::hypot(1.0, 0.125);
     let slope = 0.125 + 1.4 * unit / 8.0;
     (
         unit,
         fmath::atan2(1.0, 8.0),
-        v(1.0, 0.0, -slope),
+        v(1.0, 0.0, -slope * up),
         p(1.0 - 0.5 * unit, 0.0, 0.0),
     )
 }
 
-/// The one crossing of `got`, its two ends the lower first.
-fn one_crossing(name: &str, got: &Closed<Intersection>) -> [Point3; 2] {
+/// The one crossing of `got`, its two ends the one nearer the cone's narrow rim first.
+fn one_crossing(name: &str, up: f64, got: &Closed<Intersection>) -> [Point3; 2] {
     let Some(Intersection::Pieces { curves, points }) = got.as_solved() else {
         panic!("{name}: {got:?}");
     };
@@ -1184,7 +1185,7 @@ fn one_crossing(name: &str, got: &Closed<Intersection>) -> [Point3; 2] {
     let c = &curves[0];
     assert_eq!(c.contact, Contact::Transversal, "{name}: {got:?}");
     let mut ends = [c.span.min(), c.span.max()].map(|t| c.curve.point(t));
-    ends.sort_by(|a, b| a.z.total_cmp(&b.z));
+    ends.sort_by(|a, b| (up * a.z).total_cmp(&(up * b.z)));
     ends
 }
 
@@ -1194,15 +1195,16 @@ fn one_crossing(name: &str, got: &Closed<Intersection>) -> [Point3; 2] {
 /// its side, and that is the answer, not a miss (row PF7624).
 #[test]
 fn a_cone_s_wall_past_the_touch_line_keeps_its_crossing() {
-    let (unit, half, n, o) = cone_along_a_plane();
-    let pl = big_plane(o, n, Vec3::Y);
-    let from = (0.3 * unit).sqrt();
     for sense in [Sense::Forward, Sense::Reversed] {
+        let up = sense.sign();
+        let (unit, half, n, o) = cone_along_a_plane(up);
+        let pl = big_plane(o, n, Vec3::Y);
+        let from = (0.3 * unit).sqrt();
         for (u, side) in [([from, 0.1], 1.0), ([-0.1, -from], -1.0)] {
             let k = cone(world(), 1.0, half, sense, u, [0.0, 8.0]);
             let name = format!("{sense:?} {u:?}");
             let got = check(&name, &k, &pl, Expect::Generators);
-            let [low, high] = one_crossing(&name, &got);
+            let [low, high] = one_crossing(&name, up, &got);
             // At the rim the chord half a tolerance deep; at the side the wall's own angle.
             let y = side * (unit * (1.0 - 0.25 * unit)).sqrt();
             assert!(low.z.abs() <= 1e-9, "{name}: {low:?}");
@@ -1223,30 +1225,31 @@ fn a_cone_s_wall_past_the_touch_line_keeps_its_crossing() {
 /// cut off skew to it so that the touch line would end short of the meeting (row PF7624).
 #[test]
 fn a_plane_face_beside_a_cone_s_touch_line_keeps_its_crossing() {
-    let (unit, half, n, o) = cone_along_a_plane();
-    let from = (0.3 * unit).sqrt();
-    let up = v(-n.z, 0.0, 1.0);
     for sense in [Sense::Forward, Sense::Reversed] {
+        let up = sense.sign();
+        let (unit, half, n, o) = cone_along_a_plane(up);
+        let from = (0.3 * unit).sqrt();
+        // Up the wall in the plane.
+        let w = *v(-up * n.z, 0.0, up).normalized().unwrap();
         let k = cone(world(), 1.0, half, sense, TURN, [0.0, 8.0]);
         for side in [1.0, -1.0] {
             // The plane face's `y` runs up the wall, its `x` away from the generator.
             let x = Vec3::Y * side;
-            let toward = if x.cross(up).dot(n) > 0.0 { n } else { -n };
+            let toward = if x.cross(w).dot(n) > 0.0 { n } else { -n };
             let pl = plane_side(frame(o, toward, x), [from, 9.0], [-9.0, 9.0]);
             let name = format!("{sense:?} side {side}");
             let got = check(&name, &k, &pl, Expect::Generators);
-            let [low, high] = one_crossing(&name, &got);
+            let [low, high] = one_crossing(&name, up, &got);
             let y = side * (unit * (1.0 - 0.25 * unit)).sqrt();
             assert!(low.z.abs() <= 1e-9, "{name}: {low:?}");
             assert!((low.y - y).abs() <= 1e-9, "{name}: {low:?} not {y}");
             assert!((high.y - side * from).abs() <= 1e-9, "{name}: {high:?}");
         }
-        // A corner of the plane face across the generator, its side at 45 degrees: the crossing
+        // A plane face whose side leaves the generator at 45 degrees, 2 up the wall: the crossing
         // on one flank runs `1.2e-4` past where the generator leaves the face.
         let (sn, cs) = fmath::sin_cos(0.25 * PI);
-        let w = *up.normalized().unwrap();
         let x = w * cs + Vec3::Y * sn;
-        let pl = plane_side(frame(o, n, x), [0.0, 30.0], [-30.0, 30.0]);
+        let pl = plane_side(frame(o + w * 2.0, n, x), [0.0, 30.0], [-30.0, 30.0]);
         let got = check("skew", &k, &pl, Expect::Generators);
         assert!(
             kinds(&got).iter().all(|k| k.1 == Contact::Transversal) && counts(&got).0 > 0,
