@@ -5620,9 +5620,9 @@ mod side_runs {
 
     type Record = Option<Arc<Recorded>>;
 
-    fn record(mm: f64, basis: Basis) -> Record {
+    fn record(mm: f64, basis: Basis) -> Arc<Recorded> {
         let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
-        Some(Arc::new(Recorded { acc, basis }))
+        Arc::new(Recorded { acc, basis })
     }
 
     /// The joined use's record where [`Draft::kept_run_on`] joins two uses, used one way, of the
@@ -5694,7 +5694,7 @@ mod side_runs {
         assert!(off(0.0) > 4e-4, "{}", off(0.0));
 
         let joins = |at, one_curve| {
-            let both = [record(fine, Basis::Stated), record(fine, Basis::Stated)];
+            let both = [(); 2].map(|()| Some(record(fine, Basis::Stated)));
             run_on(&net, at, both, one_curve).is_some()
         };
         assert!(joins((0.0, 1.0), true));
@@ -5713,7 +5713,7 @@ mod side_runs {
         let owed = Basis::Decided {
             owed: Owed::TangentTrace,
         };
-        let debt = || record(0.0, owed);
+        let debt = || Some(record(0.0, owed));
         let zone = Document::default().resolution().zone().mm();
         let fine = 1.0 / f64::from(1 << 24);
         for (at, unstated_first) in [(0.5, true), (1.5, false)] {
@@ -5732,16 +5732,19 @@ mod side_runs {
             };
             for unstated in [None, debt()] {
                 for stated in [record(fine, Basis::Stated), record(0.0, Basis::Stated)] {
-                    assert_eq!(run(stated, unstated.clone()), None, "{at} {unstated:?}");
+                    assert_eq!(
+                        run(Some(stated), unstated.clone()),
+                        None,
+                        "{at} {unstated:?}"
+                    );
                 }
             }
             assert_eq!(run(None, None), Some(None));
             assert_eq!(run(None, debt()), Some(debt()));
             assert_eq!(run(debt(), None), Some(debt()));
-            let wide = record(2.0 * zone, Basis::Stated);
-            assert_eq!(run(wide.clone(), None), Some(wide));
-            let joined = run(record(2.0 * zone, Basis::Stated), debt());
-            assert_eq!(joined, Some(record(2.0 * zone, owed)));
+            let wide = Some(record(2.0 * zone, Basis::Stated));
+            assert_eq!(run(wide.clone(), None), Some(wide.clone()));
+            assert_eq!(run(wide, debt()), Some(Some(record(2.0 * zone, owed))));
         }
     }
 }
