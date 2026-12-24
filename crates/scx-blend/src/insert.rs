@@ -14509,6 +14509,11 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // the same beside a curved net, whose kept edge is not built: refused, not rolled past (row
+    // PF7881)
+    if let Some(refused) = crate::outline::curved_side(body, plan, asks, opts, budget, cx.stop)? {
+        return Err(refused);
+    }
     // a lone convex round on an open arc rolled past its face's far rim (row PF5931, the
     // closed rim's analytic roll continued until the arc's end face cuts it): built whole
     if let Some(made) = crate::outline::roll_past(body, plan, asks, opts, budget, cx)? {
@@ -15393,9 +15398,11 @@ fn once_routed(
             // row PF4311: or one whose rail misses its side edge on its end face, that edge
             // nearest the rail at the vertex, capped there as at a smooth vertex
             (CornerRoute::Built(CornerEvent::End(EndKind::RunsOut)), [e]) => {
-                if let Some(cap) = corner::runout_cap(body, plan, *v, *e)
-                    .or_else(|| corner::missed_side_cap(body, plan, *v, *e))
-                {
+                let cap = match corner::runout_cap(body, plan, *v, *e) {
+                    Some(cap) => Some(cap),
+                    None => corner::missed_side_cap(body, plan, *v, *e, budget, cx.stop)?,
+                };
+                if let Some(cap) = cap {
                     budget.charge(1)?;
                     caps.push(cap);
                 }

@@ -2158,6 +2158,12 @@ enum Rebuilt {
     /// A path sweep a map placed: the surface held is [`Procedural::new`]'s of its unplaced
     /// sweep, to the bit (its placement the identity's bits), so the placed proof maps that
     /// net and does not fit it again.
+    ///
+    /// A drafted wall a map placed: the surface held is the unplaced wall's, whose net mapped
+    /// once by the whole placement is this one's, so that the next map maps it again and not
+    /// the net already mapped (row PF7730). It is [`Procedural::new`]'s, or that reversed as
+    /// this wall is: a reversed definition fitted again can differ from the net reversed in
+    /// the last bit. Every placed drafted wall holds one.
     Placed(Arc<Procedural>),
 }
 
@@ -2172,6 +2178,15 @@ impl fmt::Debug for Procedural {
             .field("bound", &self.bound)
             .field("ended", &self.ended)
             .finish()
+    }
+}
+
+/// A net's failed map, as the definition's error.
+fn map_error(e: SurfaceError) -> ProceduralError {
+    match e {
+        SurfaceError::Procedural(e) => e,
+        SurfaceError::Nurbs(e) => ProceduralError::Net(e),
+        _ => ProceduralError::NotFinite,
     }
 }
 
@@ -2269,6 +2284,11 @@ impl Procedural {
             .with_net_periods());
         }
         if let Definition::DraftWall(w) = &def {
+            if *w.place() != Affine::IDENTITY {
+                // As a record reads it back: the unplaced wall fitted, its net mapped once.
+                let base = Arc::new(Self::new(w.placed(Affine::IDENTITY))?);
+                return Self::placed_wall(base, w, *w.place()).map_err(map_error);
+            }
             let (net, bound, ended) = draft::fit(w)?;
             return Ok(Self {
                 def,
@@ -2367,12 +2387,7 @@ impl Procedural {
         net: NurbsSurface<3>,
         bound: f64,
     ) -> Result<Self, ProceduralError> {
-        let (mapped, grown) =
-            base::mapped_net(&base.net, base.bound, place).map_err(|e| match e {
-                SurfaceError::Procedural(e) => e,
-                SurfaceError::Nurbs(e) => ProceduralError::Net(e),
-                _ => ProceduralError::NotFinite,
-            })?;
+        let (mapped, grown) = base::mapped_net(&base.net, base.bound, place).map_err(map_error)?;
         let unproved = |bound: f64| ProceduralError::NotAsStated {
             stated: bound,
             bound: f64::INFINITY,
@@ -2485,6 +2500,26 @@ impl Procedural {
             proved: OnceLock::new(),
         }
         .with_net_periods())
+    }
+
+    /// The drafted wall `wall` placed by `place`: `base`'s net mapped once by the whole
+    /// placement, `base` the surface of `wall` with no placement (as [`Self::new`] fits it, or
+    /// that reversed), which the result keeps ([`Rebuilt::Placed`]). However many maps make up
+    /// `place`, the net is the one a record of the wall reads back as (row PF7730), and its
+    /// bound grows by one map's norm. A placement that is the identity again gives `base`.
+    fn placed_wall(base: Arc<Self>, wall: &DraftWall, place: Affine) -> Result<Self, SurfaceError> {
+        if place == Affine::IDENTITY {
+            return Ok(Self::clone(&base));
+        }
+        let (net, bound) = base::mapped_net(&base.net, base.bound, &place)?;
+        Ok(Self {
+            def: Definition::DraftWall(wall.placed(place)),
+            net: Arc::new(net),
+            bound,
+            ended: base.ended,
+            rebuilt: Rebuilt::Placed(base),
+            proved: OnceLock::new(),
+        })
     }
 
     /// Whether the surface is the one its definition builds again, to the bit, as a record
@@ -3708,7 +3743,13 @@ impl Procedural {
             net: Arc::new(self.net.reversed(axis)),
             bound: self.bound,
             ended: self.ended,
-            rebuilt: Rebuilt::Unknown,
+            // a placed wall's unplaced one is reversed with it (never fitted again)
+            rebuilt: match (&self.def, &self.rebuilt) {
+                (Definition::DraftWall(_), Rebuilt::Placed(b)) => {
+                    Rebuilt::Placed(Arc::new(b.reversed(axis).0))
+                }
+                _ => Rebuilt::Unknown,
+            },
             proved: OnceLock::new(),
         };
         (s, UvMap::negating(axis))
@@ -3720,7 +3761,8 @@ impl Procedural {
     /// a screw's pitch and law scaled, its stations kept). The net is built again, except an
     /// in-volume surface's ([`InVolume`]) under any affine map: its fitted net's control
     /// points are mapped and its bound grown by the map's norm and the mapped points'
-    /// rounding, with no refit.
+    /// rounding, with no refit. A drafted wall's is its unplaced net mapped once by the whole
+    /// placement, however many maps placed it.
     ///
     /// # Errors
     ///
@@ -3806,15 +3848,12 @@ impl Procedural {
             Definition::Blend(b) => Definition::Blend(b.transformed(a)?),
             Definition::Offset(o) => Definition::Offset(o.transformed(a)?),
             Definition::DraftWall(w) => {
-                let (net, bound) = base::mapped_net(&self.net, self.bound, a)?;
-                let s = Self {
-                    def: Definition::DraftWall(w.transformed(a)),
-                    net: Arc::new(net),
-                    bound,
-                    ended: self.ended,
-                    rebuilt: Rebuilt::Unknown,
-                    proved: OnceLock::new(),
+                let base = match &self.rebuilt {
+                    Rebuilt::Placed(b) => Arc::clone(b),
+                    // not placed: the wall itself, as fitted or reversed
+                    Rebuilt::Fitted | Rebuilt::Unknown => Arc::new(self.clone()),
                 };
+                let s = Self::placed_wall(base, w, *a * *w.place())?;
                 return Ok((s, UvMap::IDENTITY));
             }
         };
