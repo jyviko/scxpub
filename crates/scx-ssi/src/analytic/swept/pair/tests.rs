@@ -201,6 +201,35 @@ fn a_touch_is_what_parts_within_the_tolerance() {
     assert!(met(&up, &cup(1.0, 0.0, [-0.5, 1.0])).is_none());
 }
 
+/// A wall that leaves its rim on a flat wall upwards, 3.0e-6 at most, and goes down through it
+/// 6.0e-3 on (PF7411: `y(v) = 0.006 v - 3.012 v^2 + 1.006 v^3` at `x = 4 - 3 v`) meets it at both,
+/// which one ruling for the touch is not: the pair is left to the general method, whichever end of
+/// the wall the rim is and in either order. So it is with a joint of the wall between the rim and
+/// the highest place (`v` about 1e-3), between that and the crossing, or at either.
+#[test]
+fn a_wall_that_bows_off_its_rim_and_goes_through_is_no_touch() {
+    let flat = wall(&[[-10.0, 0.0], [10.0, 0.0]], None, [-10.0, 10.0]);
+    let p = [[4.0, 0.0], [3.0, 0.002], [2.0, -1.0], [1.0, -2.0]];
+    let mut q = p;
+    q.reverse();
+    let crossing = (3.012 - f64::sqrt(3.012 * 3.012 - 4.0 * 1.006 * 0.006)) / 2.012;
+    let highest = (6.024 - f64::sqrt(6.024 * 6.024 - 4.0 * 3.018 * 0.006)) / 6.036;
+    for (points, turned) in [(p, false), (q, true)] {
+        let whole = wall(&points, None, [-12.0, 12.0]);
+        let mut walls = vec![whole.clone()];
+        for v in [5e-4, highest, 1.5e-3, crossing, 0.3] {
+            let at = if turned { 1.0 - v } else { v };
+            walls.push(whole.insert_knot(ParamAxis::U, at, 1).unwrap());
+        }
+        for flare in &walls {
+            for (a, b) in [(&flat, flare), (flare, &flat)] {
+                let got = contacts(a, b);
+                assert!(got.is_none(), "{got:?}");
+            }
+        }
+    }
+}
+
 /// Profiles apart, heights apart, sweeps apart; and a corner that touches a line from one side,
 /// which is no crossing.
 #[test]

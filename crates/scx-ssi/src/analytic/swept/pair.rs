@@ -34,7 +34,11 @@
 //! of `h` past an extremum that is more (two crossings within the tangent angle, however near one
 //! another; their contact is `Tangent`, by the angle), or the
 //! end of a piece that near and within the tangent angle; two profiles that end where they
-//! meet, one either side, meet there alone whatever `h''` is. A pair with neither is halved. What
+//! meet, one either side, meet there alone whatever `h''` is. A wall that ends on the
+//! other, bows off it within the tolerance and goes through it beyond (row PF7411: a flare that
+//! leaves its rim 3e-6 upwards and goes through 6e-3 on) meets it at both places, and one ruling
+//! for the touch is neither: such a pair falls through to the general method, which answers the rim
+//! and the crossing. A pair with neither is halved. What
 //! is left undecided at [`MIN_SPLIT`] or after [`HALVINGS`] falls through to the general
 //! method: profiles that run together, or cross within the tangent angle and are not proved to
 //! bend apart, and one that touches the other at its own corner. So do walls of more than
@@ -140,8 +144,14 @@ impl Piece {
 /// How a meeting is placed, the surest first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
-    /// The extremum of a touch.
+    /// The extremum of a touch, where the profiles meet.
     Extremum,
+    /// The end of a wall that lies on the other (row PF7411).
+    Rim,
+    /// The extremum of a touch, off the other profile within the tolerance.
+    Bow,
+    /// One with a wall's end on the other in the same piece.
+    Arch,
     /// A piece's end no further than the tolerance from one.
     Level,
     /// A zero.
@@ -169,9 +179,12 @@ struct Meet {
 
 impl Meet {
     /// How far off `k` this one may be `k` again. Two zeros are two crossings, unless both are
-    /// beside one extremum within the tolerance.
+    /// beside one extremum within the tolerance; and a touch may reach back to a wall's end on the
+    /// other.
     fn reach_to(&self, k: &Self) -> f64 {
-        if k.place <= Place::Level {
+        if k.place == Place::Rim {
+            self.stretch.max(k.stretch)
+        } else if k.place <= Place::Level {
             self.stretch
         } else {
             self.reach
@@ -526,7 +539,7 @@ impl View {
         });
         let mut kept: Vec<(Found, [f64; 2])> = Vec::new();
         'found: for (m, t) in found {
-            if !m.holds() {
+            if !m.holds() || m.meet.place == Place::Arch {
                 return None;
             }
             for (k, s) in &mut kept {
@@ -557,6 +570,15 @@ impl View {
                         .as_ref()
                         .is_some_and(|((x, _), (y, _))| x.max(*y) <= self.tol)
                 {
+                    // the wall leaves its end on the other and comes back through it (module docs)
+                    let rises = match m.meet.place {
+                        Place::Bow | Place::Zero => true,
+                        Place::Level => m.meet.gap > self.w,
+                        _ => false,
+                    };
+                    if k.meet.place == Place::Rim && rises && (p - q).length() > self.tol {
+                        return None;
+                    }
                     k.sines.extend(m.sines);
                     if !k.holds() {
                         return None;
@@ -782,23 +804,41 @@ impl View {
             gap: h.abs(),
             contact: Contact::Tangent,
             reach: match place {
-                Place::Extremum => self.tol,
+                Place::Extremum | Place::Bow | Place::Arch => self.tol,
                 Place::Level => 2.0 * self.tol,
                 // two pieces that share it place it as near as the slope lets the slack
-                Place::Zero => self.tol.max(4.0 * self.w / s.abs()).min(stretch),
+                Place::Rim | Place::Zero => self.tol.max(4.0 * self.w / s.abs()).min(stretch),
                 Place::End => stretch,
             },
             stretch: match place {
-                Place::Extremum => self.tol,
+                Place::Extremum | Place::Bow | Place::Arch => self.tol,
                 Place::Level => 2.0 * self.tol,
-                Place::Zero | Place::End => stretch,
+                Place::Rim | Place::Zero | Place::End => stretch,
             },
             place,
+        };
+        // `p` is found by steps, so a rounding off the end: the two are told by their points
+        let ends = |c: &Wall, r: &Piece, p: f64| {
+            let near = |(on, e): (bool, f64)| {
+                let to = c.at(r, e).zip(c.at(r, p));
+                on && to.is_some_and(|([g, _], [h, _])| self.flat(g - h).length() <= self.w)
+            };
+            r.ends.into_iter().zip(r.range).any(near)
+        };
+        let rim = |r: &(f64, f64, [f64; 2])| {
+            let [p, q] = r.2;
+            r.0.abs() <= self.w && (ends(a, x, p) || ends(b, y, q))
         };
         if left.1 * right.1 < 0.0 {
             let slope = |t: f64| read(t).map(|r| r.1);
             let found = read(super::root(&slope, lo, hi)?)?;
-            return (found.0.abs() <= self.tol).then(|| flat(found, Place::Extremum));
+            if found.0.abs() <= self.w {
+                return Some(flat(found, Place::Extremum));
+            }
+            return (found.0.abs() <= self.tol).then(|| match (rim(&left), rim(&right)) {
+                (false, false) => flat(found, Place::Bow),
+                _ => flat(found, Place::Arch),
+            });
         }
         // an extremum at a cut may show its slope's change on neither side of it
         let level =
@@ -812,7 +852,9 @@ impl View {
         } else {
             (right, left)
         };
-        let (at, place) = if near.0.abs() <= self.w {
+        let (at, place) = if rim(&near) {
+            (near, Place::Rim)
+        } else if near.0.abs() <= self.w {
             (near, Place::Zero)
         } else if near.0 * far.0 < 0.0 {
             let height = |t: f64| read(t).map(|r| r.0);
