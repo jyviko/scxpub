@@ -292,6 +292,7 @@ scx post_cross_cut_seam chamfer_1_seam_180
 scx post_cross_cut_seam chamfer_1_seam_180_nurbs
 scx post_cross_cut_seam ring_seam_100
 scx post_cross_cut_seam ring_seam_101
+scx post_cross_cut_seam ring_seam_265_nurbs
 scx post_cross_cut_seam ring_seam_272_nurbs
 scx post_cross_cut_seam ring_seam_274_nurbs
 scx post_cross_cut_seam ring_seam_276_nurbs
@@ -303,6 +304,9 @@ scx post_cross_cut_seam ring_seam_86_nurbs
 scx post_cross_cut_seam ring_seam_87_nurbs
 scx post_cross_cut_seam ring_seam_88_nurbs
 scx post_cross_cut_seam ring_seam_91
+scx post_cross_cut_seam ring_seam_91_nurbs
+scx post_cross_cut_seam ring_seam_93_nurbs
+scx post_cross_cut_seam ring_seam_95_nurbs
 scx post_cross_cut_seam ring_seam_95_r1_45
 scx post_cross_cut_seam ring_seam_98
 scx post_cross_cut_seam seam_100
