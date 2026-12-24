@@ -300,7 +300,7 @@ point chamfer_both_nurbs
   expect match
 
 point round_convex
-  note The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported. Known, a measured failure: 8 of the 16 corner patches turn back over themselves (the Full check proves the folds since PF7027, on planes and on the NURBS twin alike; nets evaluated outside the kernel agree).
+  note The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported. Known, a measured failure: 8 of the 16 corner patches turn back over themselves (the Full check proves the folds since PF7027; nets evaluated outside the kernel agree).
   row PF7557
   mode sample
   param blend round
@@ -313,7 +313,7 @@ point round_convex
   scx {"area":2802.065499759353,"edges":516,"faces":220,"outcome":"invalid","rank":1,"vertices":298,"volume":9915.150241999887}
 
 point round_convex_nurbs
-  note NURBS twin of round_convex: The cubes' own 44 convex edges rounded 1 at the exact turn: scx builds (220 faces: 40 planes, 44 cylinders, 16 corner spheres, 120 NURBS patches at the 10 crossings); the pin refuses CornerUnsupported. Known, a measured failure: 8 of the 16 corner patches turn back over themselves (the Full check proves the folds since PF7027, on planes and on the NURBS twin alike; nets evaluated outside the kernel agree).
+  note NURBS twin of round_convex: the cubes' own 44 convex edges rounded 1 at the exact turn. scx builds the same 220 faces and the pin refuses CornerUnsupported. Known, a measured failure, as on planes: 8 of the 16 corner patches turn back over themselves (the Full check proves the folds since PF7027; nets evaluated outside the kernel agree).
   row PF7557
   mode sample
   param blend round

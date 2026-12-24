@@ -50,7 +50,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::Support;
-use scx_surface::{Recognized, Surface, SurfaceError, recognize};
+use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 
 use crate::end_sheet::{Sheet, SheetExit};
 use crate::retried::Retried;
@@ -2052,12 +2052,20 @@ pub(crate) fn outward(body: &Brep, g: FaceId) -> Option<Vec3> {
     let Surface::Plane(p) = face.surface() else {
         return None;
     };
+    outward_of(body, g, p)
+}
+
+/// The unit outward normal of face `g`, whose surface is the plane `p` or proved one
+/// ([`crate::flat::Flats::plane`], its normal the surface's own).
+pub(crate) fn outward_of(body: &Brep, g: FaceId, p: &Plane) -> Option<Vec3> {
     let n = Vec3::from(p.frame().z());
-    Some(if face.shell(FaceSide::Front).region().is_solid() {
-        -n
-    } else {
-        n
-    })
+    Some(
+        if body.face(g)?.shell(FaceSide::Front).region().is_solid() {
+            -n
+        } else {
+            n
+        },
+    )
 }
 
 /// The unit tangent of edge `x` leaving its end `w`.
