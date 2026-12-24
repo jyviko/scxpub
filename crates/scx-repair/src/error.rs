@@ -1523,7 +1523,7 @@ impl scx_brep::Located for LoopCause {
         match self {
             Self::SlitKept { face, edges } => {
                 let mut out = face.loci();
-                out.extend(edges.iter().flat_map(|e| e.loci()));
+                out.extend(edges.iter().flat_map(scx_brep::Located::loci));
                 out
             }
         }
