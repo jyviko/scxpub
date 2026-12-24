@@ -929,6 +929,21 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
     if !merged && healed.faces.is_empty() {
         return None;
     }
+    // The rim's pieces beside a stretched round are two curves, each over its own window, which the
+    // heal does not join: what the split cut is one curve again.
+    if nets.is_some() {
+        let ends: BTreeSet<VertexId> = body
+            .edges()
+            .filter(|e| e.fins().all(|fin| ball(fin.face).is_some()))
+            .flat_map(|e| [e.start().id(), e.end().id()])
+            .collect();
+        for v in ends {
+            if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
+                // one refused leaves its vertex on the rim, as the heal does
+                let _joined = draft.join_curves_at(v, cx.doc);
+            }
+        }
+    }
     draft.finish(cx.doc).ok()
 }
 
