@@ -221,6 +221,7 @@ mod sheet_side;
 mod slot_ends_on_spline_wall;
 mod spire;
 mod spline_body;
+mod spline_bump;
 mod spline_flare;
 mod spline_side_flush;
 mod split_by_sheets;
