@@ -1173,7 +1173,7 @@ impl Piece {
 /// How far past the middle of `[lo, hi]`, as a fraction of it, the midpoint computed for it
 /// is: 0 where that is exact, else to a relative error under `2 eps`. Over an interval a few
 /// floating point values long it is a good part of it.
-fn off_half(lo: f64, hi: f64) -> f64 {
+pub(crate) fn off_half(lo: f64, hi: f64) -> f64 {
     let (s, e) = two_sum(lo, hi);
     // What the sum lost, and its half (in the subnormals); one of them is 0.
     let lost = e + (s - 2.0 * (0.5 * s));
@@ -1211,7 +1211,12 @@ pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec
 
 /// [`halved`], but `off` past the middle ([`off_half`]): where the piece's `uv` is halved, so
 /// that each part's net is the surface over the part's own `lo` and `hi`, its error included.
-fn halved_at(net: &[Hb], degrees: (usize, usize), along_u: bool, off: f64) -> (Vec<Hb>, Vec<Hb>) {
+pub(crate) fn halved_at(
+    net: &[Hb],
+    degrees: (usize, usize),
+    along_u: bool,
+    off: f64,
+) -> (Vec<Hb>, Vec<Hb>) {
     if off == 0.0 {
         // perf: [`near_mid`]'s own point there.
         return halved(net, degrees, along_u);
@@ -1271,15 +1276,19 @@ fn halved_bicubic(
     (lower.to_vec(), upper.to_vec())
 }
 
-/// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v` at the fraction `s` in
-/// `(0, 1)` of its rectangle.
+/// A net of degrees `(du, dv)` over `lo..hi` in `u` (`along_u`) or in `v`, split there at the
+/// parameter `t` between them: each part's net is the surface over the exact `lo..t` and
+/// `t..hi`, its error included. The step takes its fraction from the parameters ([`lerp`]),
+/// so the fraction's rounding is charged; a fraction rounded before it is not, where the
+/// step is taken from the far end (row PF8274).
 pub(crate) fn split_at(
     net: &[Hb],
     degrees: (usize, usize),
     along_u: bool,
-    s: f64,
+    t: f64,
+    (lo, hi): (f64, f64),
 ) -> (Vec<Hb>, Vec<Hb>) {
-    split_net(net, degrees, along_u, |a, b| lerp(a, b, s, 0.0, 1.0))
+    split_net(net, degrees, along_u, |a, b| lerp(a, b, t, lo, hi))
 }
 
 /// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v`, each line by de

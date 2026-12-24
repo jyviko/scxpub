@@ -314,7 +314,7 @@ fn split_whole(
     (lower, upper)
 }
 
-/// Row SD157: the nets halved, and split at a fraction, in place are the levels made whole,
+/// Row SD157: the nets halved, and split at a parameter, in place are the levels made whole,
 /// bit for bit, along either parameter, on every knot and weight kind.
 #[test]
 fn a_net_split_in_place_is_de_casteljaus_levels_made_whole() {
@@ -329,9 +329,9 @@ fn a_net_split_in_place_is_de_casteljaus_levels_made_whole() {
                 let (a, b) = halved_at(net, degrees, along_u, off);
                 let (x, y) = split_whole(net, degrees, along_u, |p, q| near_mid(p, q, off));
                 assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
-                let s = 0.3125;
-                let (a, b) = split_at(net, degrees, along_u, s);
-                let (x, y) = split_whole(net, degrees, along_u, |p, q| lerp(p, q, s, 0.0, 1.0));
+                let (t, lo, hi) = (0.9, 0.1, 3.0);
+                let (a, b) = split_at(net, degrees, along_u, t, (lo, hi));
+                let (x, y) = split_whole(net, degrees, along_u, |p, q| lerp(p, q, t, lo, hi));
                 assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
             }
         }

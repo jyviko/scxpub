@@ -19,7 +19,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::nurbs_invert::{Hb, Patch, halved, patches, split_at};
+use crate::nurbs_invert::{Hb, Patch, halved_at, off_half, patches, split_at};
 
 use crate::surface::Surface;
 
@@ -185,11 +185,16 @@ impl BezierPatch {
     }
 
     /// The two halves of the patch, split at the middle of its `u` range (`along_u`) or of
-    /// its `v` range.
+    /// its `v` range as computed: each half's hull holds the surface over the half's own `uv`.
     #[must_use]
     pub fn halves(&self, along_u: bool) -> (Self, Self) {
         let p = &self.patch;
-        let (a, b) = halved(&p.net, p.degrees, along_u);
+        let off = if along_u {
+            off_half(p.lo.x, p.hi.x)
+        } else {
+            off_half(p.lo.y, p.hi.y)
+        };
+        let (a, b) = halved_at(&p.net, p.degrees, along_u, off);
         let m = if along_u {
             Point2::new(0.5 * (p.lo.x + p.hi.x), p.hi.y)
         } else {
@@ -203,8 +208,9 @@ impl BezierPatch {
         (self.part(p.lo, m, a), self.part(n, p.hi, b))
     }
 
-    /// The part of the patch over its rectangle's overlap with `uv`; `None` where they do
-    /// not overlap in a rectangle of positive size.
+    /// The part of the patch over its rectangle's overlap with `uv`, the rounding of the cuts
+    /// in its bounds ([`split_at`]): its hull holds the surface over the exact overlap. `None`
+    /// where they do not overlap in a rectangle of positive size.
     #[must_use]
     pub fn clipped(&self, uv: &Extent2d) -> Option<Self> {
         let mut out = self.clone();
@@ -244,7 +250,7 @@ impl BezierPatch {
                 Point2::new(p.lo.x, t),
             )
         };
-        let (x, y) = split_at(&p.net, p.degrees, along_u, (t - a) / (b - a));
+        let (x, y) = split_at(&p.net, p.degrees, along_u, t, (a, b));
         (self.part(p.lo, lower_hi, x), self.part(upper_lo, p.hi, y))
     }
 
@@ -445,6 +451,90 @@ mod tests {
         Surface::Nurbs(Arc::new(
             NurbsSurface::new(ku, kv, net, Some(w)).unwrap_or_else(|e| panic!("{e}")),
         ))
+    }
+
+    /// The sheet `x = k (t - at)` over `lo..hi` in `u` (`along_u`) or in `v`, the other
+    /// parameter `y` from 0 to 1: a line of degree `d` whose control points are exact.
+    fn slope(along_u: bool, d: usize, (lo, hi): (f64, f64), at: f64, k: f64) -> Surface {
+        let ends = |d: usize, lo: f64, hi: f64| {
+            let knots = [vec![lo; d + 1], vec![hi; d + 1]].concat();
+            KnotVector::new(d, knots).unwrap_or_else(|e| panic!("{e}"))
+        };
+        let x = |i: usize| k * ((lo - at) + (hi - lo) * i as f64 / d as f64);
+        let (line, across) = (ends(d, lo, hi), ends(1, 0.0, 1.0));
+        let (rows, cols) = if along_u { (d + 1, 2) } else { (2, d + 1) };
+        let pts = (0..rows)
+            .flat_map(|i| (0..cols).map(move |j| if along_u { (i, j) } else { (j, i) }))
+            .map(|(i, j)| [x(i), j as f64, 0.0])
+            .collect();
+        let net = Net::new(rows, cols, pts).unwrap_or_else(|e| panic!("{e}"));
+        let (u, v) = if along_u {
+            (line, across)
+        } else {
+            (across, line)
+        };
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(u, v, net, None).unwrap_or_else(|e| panic!("{e}")),
+        ))
+    }
+
+    /// Row PF8274: a patch cut at a parameter near its end holds the surface at the cut. The
+    /// sheet `x = 2^20 (t - at)` over `0..3` is at the origin at `t = at`, so its distance from
+    /// there is nought over either part cut at `at`. The share `at / 3` is rounded, and its
+    /// error, not charged, was more than the bound of a point made from the near end.
+    #[test]
+    fn a_patch_cut_near_its_end_holds_the_surface_at_the_cut() {
+        let k = 1_048_576.0;
+        for along_u in [true, false] {
+            for d in [1, 3] {
+                for step in 2..30 {
+                    let short = 0.5_f64.powi(step);
+                    for at in [short, 3.0 - short] {
+                        let s = slope(along_u, d, (0.0, 3.0), at, k);
+                        for (a, b) in [(0.0, at), (at, 3.0)] {
+                            let uv = if along_u {
+                                Extent2d::from_bounds(a, 0.0, b, 1.0)
+                            } else {
+                                Extent2d::from_bounds(0.0, a, 1.0, b)
+                            }
+                            .unwrap_or_else(|| panic!("box"));
+                            let floor =
+                                s.distance_floor(Point3::new(0.0, 0.0, 0.0), Some(&uv), 0.0);
+                            assert_eq!(floor, Some(0.0), "{along_u} {d} {at} {a}..{b}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A half's hull holds the surface over the half's own `uv`, where the middle of the range
+    /// is rounded too: over three steps of the numbers there the middle is a sixth of the
+    /// range off.
+    #[test]
+    fn a_half_holds_the_surface_over_its_own_box() {
+        let step = 1.0 / 4_294_967_296.0;
+        let lo = 1_048_576.0;
+        let hi = lo + 3.0 * step;
+        let at = 0.5 * (lo + hi);
+        for along_u in [true, false] {
+            let s = slope(along_u, 1, (lo, hi), at, 1.0 / step);
+            let patches = s.bezier_patches().unwrap_or_else(|| panic!("patches"));
+            assert_eq!(patches.len(), 1);
+            for patch in &patches {
+                let (a, b) = patch.halves(along_u);
+                for half in [a, b] {
+                    let uv = half.uv().unwrap_or_else(|| panic!("uv"));
+                    let hull = half.hull().unwrap_or_else(|| panic!("hull"));
+                    let x = hull.range_along(Vec3::new(1.0, 0.0, 0.0));
+                    let pick = |q: Point2| if along_u { q.x } else { q.y };
+                    for t in [pick(uv.min()), pick(uv.max())] {
+                        let truth = (t - at) / step;
+                        assert!(x.lo <= truth && truth <= x.hi, "{along_u} {t}: {x:?}");
+                    }
+                }
+            }
+        }
     }
 
     fn hull_bits(h: &Hull) -> Vec<u64> {
