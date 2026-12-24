@@ -9,7 +9,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use scx_brep::op::{Outcome, PlainCx, Scratch, WarningKind};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Face};
 use scx_check::{Class, Scope, Undecided};
 use scx_make::loft::{
     Centerline, CenterlinePiece, LoftError, LoftRefusal, Section, loft_centerline,
@@ -24,6 +24,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 type Lofted = Result<Made<scx_make::loft::LoftFaces>, MakeError>;
 
@@ -313,7 +314,19 @@ fn a_tube_turns_round_with_a_spline_s_sharp_bends() {
             let doc = Document::default();
             let mut held = PlainCx::new();
             let full = scx_check::check(&made.body, &mut held.cx(&doc), Scope::Full).unwrap();
-            let walls = |u: &Undecided| matches!(u, Undecided::SsiRefused { .. });
+            let walls: Vec<_> = made
+                .body
+                .faces()
+                .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+                .map(Face::id)
+                .collect();
+            assert_eq!(walls.len(), 2, "{what}");
+            let walls = |u: &Undecided| match u {
+                Undecided::SsiRefused { a, b, .. } => {
+                    a != b && walls.contains(a) && walls.contains(b)
+                }
+                _ => false,
+            };
             let sound = full.list.is_empty() && full.class == Class::Solid;
             assert!(
                 sound && full.undecided.iter().all(walls),

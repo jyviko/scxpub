@@ -692,6 +692,13 @@ pub enum LoftRefusal {
         /// The span: the bend is between sections `span` and `span + 1`.
         span: usize,
     },
+    /// Two sections of a loft so near each other along its centerline, or a bend so near a joint
+    /// between them, that the stations between cannot be spaced: the fractions of the length run out
+    /// of numbers.
+    CenterlineSpacing {
+        /// The span: between sections `span` and `span + 1`.
+        span: usize,
+    },
     /// A loft along a centerline that does not reach section `section`'s plane.
     CenterlineMissesPlane {
         /// The section.
@@ -923,6 +930,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::CenterlineStops { .. }) => "loft_centerline_stops",
             Self::Refused(LoftRefusal::CenterlineFrame { .. }) => "loft_centerline_frame",
             Self::Refused(LoftRefusal::CenterlineBend { .. }) => "loft_centerline_bend",
+            Self::Refused(LoftRefusal::CenterlineSpacing { .. }) => "loft_centerline_spacing",
             Self::Refused(LoftRefusal::CenterlineMissesPlane { .. }) => {
                 "loft_centerline_misses_plane"
             }
@@ -1389,6 +1397,11 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::CenterlineBend { span }) => write!(
                 f,
                 "the centerline bends too sharply between sections {span} and {} for a section to turn round",
+                span + 1
+            ),
+            Self::Refused(LoftRefusal::CenterlineSpacing { span }) => write!(
+                f,
+                "sections {span} and {} leave no room along the centerline to space the sections between them",
                 span + 1
             ),
             Self::Refused(LoftRefusal::CenterlineMissesPlane { section }) => write!(

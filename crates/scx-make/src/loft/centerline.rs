@@ -485,6 +485,10 @@ const MOST_TURN: f64 = core::f64::consts::PI / 18.0;
 /// The most times an even step is halved for a bend: a millionth of the step is left (the pin's).
 const MOST_HALVINGS: u32 = 20;
 
+/// The most times a step is halved in all, so also for the step beside it alone: from two even steps
+/// down to twice the shortest a joint and [`MOST_HALVINGS`] leave.
+const MOST_SPLITS: u32 = 2 * MOST_HALVINGS + 2;
+
 /// The longest a step may be against the one beside it: twice, and the rounding of a halving.
 const MOST_RATIO: f64 = 2.0 + 1e-6;
 
@@ -495,7 +499,9 @@ const MOST_RATIO: f64 = 2.0 + 1e-6;
 /// `stations_in_bends`). Before the halving, and only where a step turns too far, a station is moved
 /// onto each joint of the centerline's pieces: a joint inside a step is where the skin strays most.
 /// The turn is what the tangent goes through on the way, so a step that ends as it began, round a
-/// small loop, is seen. Also whether the frame of one of them, or of either section, owes the pin's
+/// small loop, is seen. The stations are distinct and in order between `a` and `b`; where no number is
+/// left between two of them for a halving, or a step is to be halved more than [`MOST_SPLITS`] times,
+/// the span is refused ([`LoftRefusal::CenterlineSpacing`]). Also whether the frame of one of them, or of either section, owes the pin's
 /// retry.
 fn stations_between(
     centerline: &Centerline,
@@ -542,6 +548,14 @@ fn stations_between(
             on.push(u);
         }
     }
+    let no_room = || refused(LoftRefusal::CenterlineSpacing { span });
+    let mut last = a;
+    for &(u, ..) in &steps {
+        if (u - last) * (b - a).signum() <= 0.0 {
+            return Err(no_room());
+        }
+        last = u;
+    }
     loop {
         stop.check()?;
         let mut from = start;
@@ -559,7 +573,8 @@ fn stations_between(
                 return Err(refused(LoftRefusal::CenterlineBend { span }));
             }
             if turns || beside {
-                let middle = 0.5 * (from.0 + u);
+                let middle = halfway(from.0, u).filter(|_| halved < MOST_SPLITS);
+                let middle = middle.ok_or_else(no_room)?;
                 next.push((middle, centerline.turned_at(middle)?, halved + 1));
                 next.push((u, station, halved + 1));
             } else {
@@ -578,6 +593,12 @@ fn stations_between(
     steps.pop();
     let between = steps.into_iter().map(|(u, s, _)| (u, s.station));
     Ok((between.collect(), retried))
+}
+
+/// The number halfway between `p` and `q`, where one is strictly between them.
+fn halfway(p: f64, q: f64) -> Option<f64> {
+    let middle = 0.5 * (p + q);
+    (p.min(q) < middle && middle < p.max(q)).then_some(middle)
 }
 
 /// A centerline loft's plan with its caps' planes back where they were given, its skin and
@@ -627,4 +648,50 @@ fn placed(c: &NurbsCurve<3>, to: impl Fn(Point3) -> Point3) -> Result<NurbsCurve
 
 fn refused(r: LoftRefusal) -> MakeError {
     LoftError::Refused(r).into()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Two sections one number apart along a line leave no station between them, and two numbers
+    /// apart just one, either way round: refused by the span or given, never split for ever.
+    #[test]
+    fn sections_with_no_number_between_them_are_refused() {
+        let line = CenterlinePiece::Path(crate::Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(100.0, 0.0, 0.0),
+        });
+        let res = scx_brep::Document::default().resolution();
+        let stop = Stop::new();
+        let line = Centerline::new(&[line], res, &mut Budget::unlimited(), &stop).unwrap();
+        let (a, next) = (0.5_f64, 0.5_f64.next_up());
+        for ends in [[a, next], [next, a]] {
+            for n in [1, 2, 16] {
+                let got = stations_between(&line, 3, ends, n, &stop);
+                assert!(
+                    matches!(
+                        got,
+                        Err(MakeError::Loft(LoftError::Refused(
+                            LoftRefusal::CenterlineSpacing { span: 3 }
+                        )))
+                    ),
+                    "{n} from {ends:?}"
+                );
+            }
+        }
+        let after = next.next_up();
+        assert_eq!(
+            [halfway(a, next), halfway(next, a), halfway(a, a)],
+            [None; 3]
+        );
+        assert_eq!([halfway(a, after), halfway(after, a)], [Some(next); 2]);
+        for ends in [[a, after], [after, a]] {
+            let (got, _) = stations_between(&line, 3, ends, 1, &stop).unwrap();
+            let at: Vec<f64> = got.iter().map(|s| s.0).collect();
+            assert_eq!(at, [next], "{ends:?}");
+            assert!(stations_between(&line, 3, ends, 2, &stop).is_err());
+        }
+    }
 }
