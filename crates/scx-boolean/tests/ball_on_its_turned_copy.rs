@@ -79,3 +79,32 @@ fn a_ball_combines_with_a_copy_turned_about_its_pole_whose_seam_passes_beside_th
     let found = check(&left.body, &mut cx, Scope::Full).unwrap();
     assert!(found.is_clean(), "{:?} {:?}", found.list, found.undecided);
 }
+
+/// The same turn about the axis at 4 rad: the shared ball had one trim the full check found at
+/// fault, its volume right, before the circles beside a pole were held to their loops.
+#[test]
+fn a_ball_and_a_copy_turned_about_another_axis_share_a_ball_that_checks_clean() {
+    let a: f64 = 1e-5;
+    let z = 0.75;
+    let (r, p) = (f64::sqrt(1.0 - z * z), 4.0_f64);
+    let k = Vec3::new(r * p.cos(), r * p.sin(), z);
+    let centre = Point3::ORIGIN + (Vec3::Z - turned(Vec3::Z, k, a));
+    let copy = ball(&Frame::new(centre, turned(Vec3::Z, k, a), turned(Vec3::X, k, a)).unwrap());
+
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let shared = boolean(&ball(&Frame::WORLD), &copy, BooleanOp::Intersect, &mut cx).unwrap();
+    let volume = scx_mass::volume(
+        &shared.body,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((volume - 4.0 * PI / 3.0).abs() < 1e-9, "{volume}");
+    let found = check(&shared.body, &mut cx, Scope::Full).unwrap();
+    assert!(found.is_clean(), "{:?} {:?}", found.list, found.undecided);
+}

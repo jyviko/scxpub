@@ -160328,6 +160328,7 @@ another angle round the pole.
   two solids of 12.18879 (truth 11.14157), which the Full check does find. The pin (d917cbe37f) refuses at `2e-5` and at `1.1e-5` (`Status(1001)`).
 - Tests: the PR's; `the_turned_cube_combines_with_the_balls_seam_outside_it_and_far_from_the_origin`, `a_cube_turned_by_a_hundredth_combines_with_a_ball_held_as_a_net` (`scx-boolean`); `a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds`
   (`scx-surface`). One of the PR's tests stays ignored, with its cause (`Defect(Piece)`).
+  `a_ball_and_a_copy_turned_about_another_axis_share_a_ball_that_checks_clean`: a check finding on main, none here.
 - slow-downs: the operation alone, Sample, release, M instructions, this row against main: turn `1e-5`, 80 to 121 and 74 to 110 (two axes); `2e-5`, 141 to 171; `1e-4`, 128 to 140; `1e-6`,
   unchanged at 9. The pin takes 2790 to 3220, 2780, 592 and 97. The volume of the
   intersection, asked at 1e-3 to 1e-9, costs between 0.7 and 1.1 times main's; at 1e-11 up to 20 times (286 to 5857 at `1e-5` about y).
