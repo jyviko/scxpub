@@ -850,9 +850,9 @@ fn sections_whose_knots_nearly_agree_stay_as_drawn() {
 
 /// PF7529's review: a section bent by `2^-14` mm at its middle, against a straight one drawn with
 /// its ends alone, on straight rails up the ends. The bend is on the sheet where it was drawn, at
-/// the origin and `2^23` mm out, with the bent section first or last (16 mm apart: nearer, the middles out
-/// there part by too little to say which way the loft runs). The far one was taken for a
-/// rounding of its place and left out.
+/// the origin and `2^23` mm out, with the bent section first or last (16 mm apart:
+/// nearer, the middles out there part by too little to say which way the loft runs). The far one
+/// was taken for a rounding of its place and left out.
 #[test]
 fn a_bend_in_a_section_far_from_the_origin_stays_on_the_loft() {
     let h = fmath::powi(2.0, -14);
