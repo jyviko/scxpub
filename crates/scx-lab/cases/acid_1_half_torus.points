@@ -2,8 +2,7 @@ points 1
 pin c72e97cac7
 
 point notch_rounds
-  note Measured failure: scx refuses the shell, the pin builds it. The smallest body refused: notch and rim rounds, void closed. Derived volume 4350.647, allowance 0.3 (the round's run round the notch is left out).
-  row PF7686
+  note The smallest body scx refused before PF7686: notch and rim rounds, void closed. Derived volume 4350.647, allowance 0.3 (the round's run round the notch is left out).
   mode sample
   param boss none
   param notch yes
@@ -11,12 +10,10 @@ point notch_rounds
   param rounds yes
   param wall 0.6
   pin {"area":14502.15354704362,"edges":38,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":4350.598107474313}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":6,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  expect match
 
 point boss_notch_rounds
-  note Measured failure: scx refuses the shell, the pin builds it. The acid test's stage 5: boss, notch and rounds, open at the boss's end. Derived volume 4355.072, allowance 0.3 (the round's run round the notch is left out).
-  row PF7686
+  note The acid test's stage 5: boss, notch and rounds, open at the boss's end. Derived volume 4355.072, allowance 0.3 (the round's run round the notch is left out).
   mode sample
   param boss seam
   param notch yes
@@ -24,12 +21,10 @@ point boss_notch_rounds
   param rounds yes
   param wall 0.6
   pin {"area":14518.22279349478,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726889}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":8,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  expect match
 
 point boss_45_notch_rounds
-  note Measured failure: scx refuses the shell, the pin builds it. As boss_notch_rounds with the boss turned 45 degrees off the plane y 0: its place plays no part. Derived volume 4355.072, allowance 0.3.
-  row PF7686
+  note As boss_notch_rounds with the boss turned 45 degrees off the plane y 0: its place plays no part. Derived volume 4355.072, allowance 0.3.
   mode sample
   param boss 45_deg
   param notch yes
@@ -37,8 +32,7 @@ point boss_45_notch_rounds
   param rounds yes
   param wall 0.6
   pin {"area":14518.22279349478,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726889}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":8,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  expect match
 
 point rounds
   note Control: the rim rounds and no notch, void closed. Derived volume 4350.694.
