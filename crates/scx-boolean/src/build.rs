@@ -3543,13 +3543,14 @@ fn spliced(
             // line: a pole with none there, a period across it or not, has no turn to choose,
             // and keeps what was written (the writer's own way for one that is not given is
             // `open_pole`'s straight step along the side, where the net is proved collapsed).
-            let periods = {
-                let d = surface.domain();
-                [d.u.period(), d.v.period()]
-            };
+            let domain = surface.domain();
             let placed = |e, line: Vec2| {
-                let along = if line.x.abs() >= line.y.abs() { 0 } else { 1 };
-                line != Vec2::ZERO && periods[along].is_some() && is_collapsed(m, e)
+                let along = if line.x.abs() >= line.y.abs() {
+                    domain.u
+                } else {
+                    domain.v
+                };
+                line != Vec2::ZERO && along.period().is_some() && is_collapsed(m, e)
             };
             for &f in faces.iter().filter(|&&f| one_face || f == survivor) {
                 let view = m.draft.face(f).ok_or_else(defect)?;
