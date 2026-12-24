@@ -1109,7 +1109,7 @@ fn moved_inside(b: Extent2d, k: usize, by: f64) -> Option<Extent2d> {
 /// What [`moved_inside`] leaves open between two of `boxes` that share a side across axis `k`:
 /// where that side's move rounds, the two copies stop a rounding short of each other, and the
 /// strip between them, as long as the boxes run beside each other, is in their two bands. Left
-/// out, it was an ask a rounding wide across the edge, which the intersector refuses.
+/// out, it is an ask a rounding wide across the edge.
 fn joints(boxes: &[Extent2d], k: usize, by: f64) -> Vec<Extent2d> {
     // (from, to) along `k`, then across it
     let sides = |b: &Extent2d| {

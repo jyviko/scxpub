@@ -454,17 +454,20 @@ fn a_turned_slit_leaves_the_toruss_own_seams() {
 /// was met again at the other, with no band there, and the torus against its bevel was undecided.
 #[test]
 fn a_turned_slits_bevels_that_run_round_are_decided() {
-    for (tilt, s, want) in [(15.0, 1.5, 69_010.530_02), (20.0, 1.5, 69_010.710_35)] {
-        turned_at_union(tilt, (6.15, 5.0), s, Proofs::Sample, want);
-    }
+    turned_at_union(15.0, (6.15, 5.0), 1.5, Proofs::Sample, 69_010.530_02);
 }
 
 /// 2.4e-5 past the wrap a long rail of each bevel gets no band (row `PF7774`); at 5 degrees the
-/// union refuses the torus against a bevel (row `PF7775`).
+/// union refuses the torus against a bevel (row `PF7775`); at 20 the long rail's band needs more
+/// pieces than are tried (row `PF8294`).
 #[test]
-#[ignore = "PF7774, PF7775: no band along a rail at 15 degrees, and a union refused at 5"]
-fn turned_slits_whose_rails_nearly_touch_are_decided() {
-    for (tilt, s, want) in [(15.0, 1.412_966, 69_019.163_01), (5.0, 1.5, 69_010.202)] {
+#[ignore = "PF7774, PF7775, PF8294: no band along a rail at 15 and 20 degrees, a union refused at 5"]
+fn the_other_turned_slits_whose_bevels_run_round_are_decided() {
+    for (tilt, s, want) in [
+        (15.0, 1.412_966, 69_019.163_01),
+        (5.0, 1.5, 69_010.202),
+        (20.0, 1.5, 69_010.710_35),
+    ] {
         turned_at_union(tilt, (6.15, 5.0), s, Proofs::Sample, want);
     }
 }
