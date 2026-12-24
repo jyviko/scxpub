@@ -16,7 +16,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -295,12 +295,38 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
             }
         };
         let ask = BlendAsk {
-            edges: rim,
+            edges: rim.clone(),
             size: Size::Chamfer(size),
             section: Section::Chord,
         };
         let out = with_cx(|cx| blend(body, &[ask], cx).unwrap_or_else(|e| panic!("{what}: {e:?}")));
         full_clean(&out.done.body, what);
+        // its history: each made face comes from the rim's edges, all of them named, and each
+        // face the body had is one face still
+        let origins = |f: FaceId| match out.done.changes.faces.origins(f) {
+            Some(o) => o.as_slice().to_vec(),
+            None => vec![Origin::Face(f)],
+        };
+        let made: Vec<FaceId> = out.made.iter().map(scx_blend::MadeFace::face).collect();
+        let mut named: Vec<EdgeId> = Vec::new();
+        let mut kept: Vec<FaceId> = Vec::new();
+        for f in out.done.body.faces().map(|f| f.id()) {
+            for o in origins(f) {
+                match o {
+                    Origin::Edge(e) if made.contains(&f) => named.push(e),
+                    Origin::Face(old) if !made.contains(&f) => kept.push(old),
+                    o => panic!("{what}: {f:?} from {o:?}"),
+                }
+            }
+        }
+        named.sort_unstable();
+        named.dedup();
+        kept.sort_unstable();
+        let (mut asked, mut had) = (rim, body.faces().map(|f| f.id()).collect::<Vec<_>>());
+        asked.sort_unstable();
+        had.sort_unstable();
+        assert_eq!(named, asked, "{what}: the edges its made faces name");
+        assert_eq!(kept, had, "{what}: the faces kept");
         let got = before - vol(&out.done.body);
         println!("{what}: removed {got}, off {:+e}", got - removed);
         assert!(
