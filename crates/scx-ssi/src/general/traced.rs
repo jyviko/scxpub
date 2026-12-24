@@ -432,7 +432,10 @@ pub struct Certificate {
     /// strip", option (A)), with the span's proved bound in mm (its residuals on both
     /// surfaces, rounding included). Points, not parameters, so they hold through a reversal.
     /// `None` where the branch has no such span; empty where a step that remade its curve
-    /// dropped them (the branch still runs through the strip: [`Branch::contact`]).
+    /// dropped them (the branch still runs through the strip: [`Branch::contact`]). A tube read at
+    /// its nodes marks so the pieces its selected crossing goes on through (`tube.rs`, "Crossings
+    /// of a pair so read"). In either case the mark says which curve goes on, not that the
+    /// surfaces are proved to cross there.
     pub walls: Option<WallSpans>,
     /// Where the march's sampled arm took the branch's spans by the pin's span test (the
     /// decision site `MarchCert` under `Proofs::Sample`, rows PF3784, PF3824): what that test

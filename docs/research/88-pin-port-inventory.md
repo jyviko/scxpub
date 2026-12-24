@@ -157035,3 +157035,41 @@ off the origin; the search told a bracket out of reach only at 32 roundings, 1.6
 - Tests: `contact_line.rs` (closed forms, unit ceilings, rods of radius 0.05, 5 and 5000 near and far), `profile.rs`, `contact.rs` (a full heap).
 - Left: walls that are NURBS twins of parallel cylinders still close by cells only.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF7390 as built (12-24): a bend and the line beside it are one pipe wherever they stand
+
+- **What was wrong.** SolidCraft's bent pipe (#30355) built where it is drawn and was refused, or ran on for minutes, once its path
+  was turned or moved. A bend's torus and the line's cylinder have one radius, and what makes them touch (axes square, spines
+  meeting) then holds only to the rounding of their numbers. That gap parts the true curves at a node by its root, some 1e-4 mm,
+  while the surfaces stay within the gap of each other. `scx_ssi`'s closed form (`general/tube.rs`) asked for the equalities.
+- **What tells one pair from the other** is how near the two spines pass where they cross: two tubes of one radius touch just where
+  their spines meet. Where that is within the numbers' own rounding (`stored`: 4 eps of the two origins' lengths, and the forward
+  errors) the pair is read as the touching, secant or square one, or parallel at a node.
+- **The tilt is not asked of the rounding.** The last bend rises 0.8 mm on a radius of 1046, so its axis leaned by up to
+  4e-13 at the places traced. Over its reach that is up to 5e-10, twenty times the rounding, and under 4e-13 where the line meets it. The tilt over the
+  curves' travel along the line must keep within a quarter of the bar, and every point is charged it.
+- **Each of the two crossings is asked for itself.** The spines cross at two places, and a tilt that leaves one open may tell the
+  other: a rod of 1 through (-10, 0, 0) at a tilt of 1e-9 passes a ring of 10 there and is 2e-8 off it at (10, 0, 0). The form is
+  the pair's about the first only, so `in_closed_form` and the dispatch take the extents: where they may hold curves about a place
+  that is told, the general method answers. Near a touch both places are on one loop, and both must be open. The two are told
+  apart by the line's length, and by the ring's turn unless the hole is closed to where the curves come within the bar of the
+  plane between them: a ring of 0.25 + 2^-49 and 0.125 has them 2e-8 from it, on either side as far as the turn tells.
+- **The claim.** Spans that prove a crossing of the two real surfaces (the charge over the normals' sine, within the bar) are a
+  branch of their own, `CurveBound::ToIntersection`. What lies beside a node is claimed of the surfaces alone
+  (`CurveBound::ToSurfaces`), split off at a seam node, which a Boolean joins again. `Certificate::walls` marks there that the
+  selected crossing's curve goes on; it proves no crossing, and covers a whole clipped run where no span proves one. The walk keeps a quarter of the bar for that charge. The points' distances to both real surfaces are measured, and the spans' bounds carry the charge. The rounding's bound chooses
+  which pairs are read so, up front; it is not part of the claim. It grows with the distance from the origin: 5e-12 mm where the
+  path is drawn, 2.5e-11 mm at 11,400 mm.
+- **Two things a pair read as square needs.** `rho - R` is `r cos tau` itself, since the root of `r^2 - Z^2` loses half its digits at
+  a node (5.7e-6 bounded for a tube of 31, past the bar of 5e-6). And the normals tell a direction only past the gap the pair is read
+  across (`Walk::read_across`): without it a curve at a tilt of 1e-10 leaves its node 0.65 rad off its own direction.
+- **Built.** Four sizes (33.8, 40, 47.6, 62) at nine set places and forty places drawn at random up to 12,000 mm out, ten a size:
+  76 of 76, each with 12 faces at the volume of an integral made without the kernel. The slowest took 31 s on a loaded machine.
+- **Left.** (1) The warnings differ by place: `ScxRetry` and `TracedSpan` at some turned places, from a bend's torus against a mitre
+  plane (PF7859), and `FeatureRemoved` at 14 of the 76, a sub-resolution piece the mitre's Boolean drops. (2) The rounding of a
+  direction depends on the length it was drawn over, which the pair does not know; the node's height carries it.
+- **Cost**, instructions:u of the whole process without the volume, release, one core, G. The open path in place, d 40: main
+  10.96, here 10.96, the pin 12.96. Turned 0.7 and moved 1000: main no answer in 60 s, here 12.91, the pin 10.98. A closed path of
+  seven pieces in place: before PF6845 8.03, main 8.07, here 8.08, the pin 13.91; turned and moved: main 17.61, here 12.43, the pin
+  refuses it (`closed-pipe-refused-once-moved`, docs/12).
+- sampled: none new. retries: none new; PF7859's stays.

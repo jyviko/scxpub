@@ -427,6 +427,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 - [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
 - [`slight-twist-crossing-answered-as-a-touch`](#slight-twist-crossing-answered-as-a-touch): a flat patch and a net twisting 1e-4 about its side cross along a millimetre, and the intersector gives one corner point.
+- [`closed-pipe-refused-once-moved`](#closed-pipe-refused-once-moved): a round pipe swept round a closed path builds where it is drawn and is refused turned and moved.
 - [`sheared-patch-curvature-misread`](#sheared-patch-curvature-misread): on a face whose parameters lean far along it, the round's test of the face's curvature reads a wrong curvature, the block's volume is read wrong, and a round that fits is refused.
 - [`pin-raised-top-join-on-a-curvature-round-nets-refused`](#pin-raised-top-join-on-a-curvature-round-nets-refused): a rounded plate's flat top pulled up and joined, over a curvature-continuous round, is refused when the faces are NURBS.
 - [`drum-rim-six-holes-shell-wall-folds`](#drum-rim-six-holes-shell-wall-folds): a drum whose rounded rim six holes break out through is refused a shell (`WallFolds`) that builds without the rounds, and with one or two holes.
@@ -7437,6 +7438,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (`offset_faces`): nine faces and a volume 16 too large; moved out by 4, 37 too large. By 2, just where the chord goes, it refuses. The same with two walls that meet (chord lost at 0.08, wrong from there on), and with two walls opposite each other. Its validity check finds nothing.
 - scx: 6582.409104 and five faces (scx-offset `direct/bar.rs::a_cap_passes_every_event_of_a_tapering_rim` covers the walls that meet).
 - Row: none (scx right, PF7683). Seen: pin bce254529d.
+
+### `closed-pipe-refused-once-moved`
+
+**A round pipe swept round a closed path builds where it is drawn, and is refused once the path is turned and moved.**
+- Input: a disc of diameter 40 swept from the origin by a line to (100, 0, 0), a quarter arc about (100, 0, 50) to (150, 0, 50), lines to (150, 300, 50) and (150, 300, -200), a quarter arc about (150, 150, -200) to (0, 150, -200), and lines to (0, 0, -200) and home; then the same turned 0.7 rad about (1, 2, 3) and moved by (600, -640, 480).
+- Truth: a rigid motion changes no volume. In place both kernels give 1,651,350.6029.
+- solidcore (pin bce254529d): in place 1,651,350.6029, 15 faces. Moved: refused, "SMLib sweep corner: SmApiBoolean: unported: upstream `smsurf_GetSurfaceCache`".
+- scx: 1,651,350.6029 with 13 faces at both, and at (7000, 100, -9000).
+- Evidence: research 88, "PF7390 as built" (a probe of both kernels).
+- Row: none (scx right). Seen: pin bce254529d.
 
 ### `mitre-box-gouges-the-line-before-the-bend`
 
