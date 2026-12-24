@@ -519,6 +519,21 @@ fn picked_face(made: &Made, f: FaceId, set: &Picked) -> bool {
         .is_some_and(|t| t.iter().any(|&o| Case::picks(set, o)))
 }
 
+/// The faces of `made` that `picks` take, in id order; `None` where one takes none.
+fn pushed_faces(case: &Case, made: &Made, picks: &[Pick]) -> Option<Vec<FaceId>> {
+    let mut all = BTreeSet::new();
+    for &p in picks {
+        let set = case.picked(p);
+        let ids = made.body.faces().map(scx_brep::Face::id);
+        let taken: Vec<FaceId> = ids.filter(|&f| picked_face(made, f, &set)).collect();
+        if taken.is_empty() {
+            return None;
+        }
+        all.extend(taken);
+    }
+    Some(all.into_iter().collect())
+}
+
 /// The edges of `made` between a face `a` picks and another face `b` picks, in id order.
 fn joint(made: &Made, a: &Picked, b: &Picked) -> Vec<EdgeId> {
     let from = |f: FaceId, set: &Picked| picked_face(made, f, set);
@@ -845,6 +860,23 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 body,
                 ..from.clone()
             })
+        }
+        Some(Node::Pushed(p)) => {
+            let m = get(p.body)?;
+            let faces =
+                pushed_faces(case, m, &p.faces).ok_or_else(|| lab_refusal(i, "lab_no_faces"))?;
+            let done = crate::push::build(p, &m.body, &faces, cx)
+                .map_err(|e| not_made!(i, e, no_entities))?;
+            let tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
+            let (owed, warnings) = debt_of(&done.report.warnings);
+            Ok(Made {
+                owed,
+                warnings,
+                body: done.body,
+                tags,
+                rounds: BTreeSet::new(),
+            }
+            .live())
         }
         Some(Node::Sheet(s)) => crate::sheet::build(s, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Trim { body, tool, keep }) => {
@@ -1439,6 +1471,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),
+            Some(Node::Pushed(p)) => todo.push(p.body),
             _ => {}
         }
     }

@@ -17,6 +17,8 @@
 //! | `extruded(frame, profile, height)` / `raised(shape, point, normal, height)` | `crate::extruded::make`: each spline's spans one curve by `sweep::join_profile_pieces`, `sweep::extrude`, capped |
 //! | `chord_round` / `curvature_round` | `blend_ordered` with `Blend::Chord` / `Blend::Curvature` |
 //! | `turned(shape, point, axis, deg)` | `Body::transform` of a copy by the turn, the matrix scx takes |
+//! | `push(shape, face, d)` | `offset::transform_face`, a move of `d` along the face's normal, no turn (one face) |
+//! | `offset_faces(shape, faces, d)` | `offset::offset_faces` |
 //! | `sheet(frame, path, width)` | `crate::sheet::make`: `sweep::extrude` of the path's curve, no caps |
 //! | `trim(sheet, tool, points)` | `trim::trim_sheet` |
 //! | `split(body, tool, point)` | `crate::sheet::split`: `trim::split_sheet` for a sheet, `split::split_body_by_sheet` for a solid, the piece at the point |
@@ -66,6 +68,7 @@ use scx_lab::case::{
     same_plane,
 };
 use scx_lab::nurbs::{Conversion, Converted};
+use scx_lab::push::{Pushed, Way};
 use scx_lab::run::{NotMade, Outcome};
 use solidcore_ops as ops;
 use solidcore_ops::Order;
@@ -843,6 +846,11 @@ fn build(
             body.transform(&m).map_err(|e| pin_error(i, &e))?;
             Ok(body)
         }
+        Some(Node::Pushed(p)) => {
+            let m = get(p.body)?;
+            pushed(case, i, p, &m)?;
+            Ok(m)
+        }
         Some(Node::Sheet(s)) => primitive(i, &IDENTITY, Names::None, || crate::sheet::make(s)),
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
@@ -1139,6 +1147,63 @@ fn joined_origins(body: &Body, pairs: &[(Origins, Origins)]) -> ops::Result<()> 
     body.attach(&order, made)
 }
 
+/// Moves the faces `p` picks of `m` ([`scx_lab::push`]): the pin's `offset_faces`, or for a
+/// direct move its `transform_face`, which takes one face.
+fn pushed(case: &Case, i: usize, p: &Pushed, m: &Body) -> Result<(), NotMade> {
+    let (record, order) = m.to_record().map_err(|e| pin_error(i, &e))?;
+    let carried = m.carried::<Origins>(&order).map_err(|e| pin_error(i, &e))?;
+    let mut faces = BTreeSet::new();
+    for &pick in &p.faces {
+        let set = case.picked(pick);
+        let of = 0..record.faces.len();
+        let taken: Vec<usize> = of.filter(|&f| picked_face(&carried, f, &set)).collect();
+        if taken.is_empty() {
+            return Err(lab_refusal(i, "lab_no_faces"));
+        }
+        faces.extend(taken);
+    }
+    let faces: Vec<usize> = faces.into_iter().collect();
+    match p.way {
+        Way::Offset => {
+            ops::offset::offset_faces(m, &order, &faces, p.by).map_err(|e| pin_error(i, &e))
+        }
+        Way::Push => {
+            let ([face], [pick]) = (faces.as_slice(), p.faces.as_slice()) else {
+                return Err(NotMade {
+                    kind: "unsupported".to_string(),
+                    ..lab_refusal(i, "lab_pin_moves_one_face")
+                });
+            };
+            let n = outward(case, *pick).ok_or_else(|| lab_refusal(i, "lab_face_has_no_normal"))?;
+            let by = n.map(|c| c * p.by);
+            ops::offset::transform_face(m, &order, *face, by, [0.0; 3], [0.0, 0.0, 1.0], 0.0)
+                .map(|_| ())
+                .map_err(|e| pin_error(i, &e))
+        }
+    }
+}
+
+/// The outward normal of a primitive's named plane face.
+fn outward(case: &Case, pick: Pick) -> Option<[f64; 3]> {
+    let Pick::Face(node, name) = pick else {
+        return None;
+    };
+    let (Node::Block { at, .. } | Node::Cylinder { at, .. }) = case.nodes.get(node)? else {
+        return None;
+    };
+    let f = scx_lab::run::frame(at)?;
+    let n = match name {
+        FaceName::PlusX => f.x().as_vec(),
+        FaceName::MinusX => -f.x().as_vec(),
+        FaceName::PlusY => f.y().as_vec(),
+        FaceName::MinusY => -f.y().as_vec(),
+        FaceName::PlusZ => f.z().as_vec(),
+        FaceName::MinusZ => -f.z().as_vec(),
+        FaceName::Side => return None,
+    };
+    Some(n.to_array())
+}
+
 /// The nodes the pin must build: the shown one and every expectation's, with their operands.
 fn needed(case: &Case) -> BTreeSet<usize> {
     let mut todo: Vec<usize> = case
@@ -1162,6 +1227,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),
+            Some(Node::Pushed(p)) => todo.push(p.body),
             _ => {}
         }
     }
