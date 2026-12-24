@@ -474,7 +474,9 @@
 //! the inner one, whose bound takes the whole slope (the breakout of a leaning ring's hole,
 //! row `PF8397`: slopes of 20, an inner disc of 4.8e-7). Where the two planes come
 //! near parallel the gradients, and with them the cone, are read ever wider, and the disc
-//! falls back to the inner one. A face's other edges lie past the ball, but
+//! falls back to the inner one. By the same step the face from `V'` toward a common point of
+//! the ball keeps within `r sqrt(1 + g^2)` of `V`, so a piece of a trim past that bounds none of
+//! them, though on a steep face it may lie over `V'`. A face's other edges lie past the ball, but
 //! the strip beside one may reach into it: there the ball's bound takes its `t (1 + s)` too,
 //! or, past the allowance, the ball stops short of the strip ([`Rims::beside_far`]). A face
 //! read by its pole factor has no convex domain, and `p` is bounded there by its height:
@@ -3048,7 +3050,8 @@ impl<'a> Rims<'a> {
     }
 
     /// An arc holding the directions from `V'`, in the plane, of every point of face `k`'s trims
-    /// along [`Rims::uses`] at least `m.inner` and at most `m.r` from it: the hull of their
+    /// along [`Rims::uses`] at least `m.inner` and at most `m.r` from it, and within
+    /// `away` of the vertex in space: the hull of their
     /// pieces' boxes', each piece halved until its box is seen within [`TRIM_DEGREES`].
     // perf: a pcurve's box and its image's box per piece, where a strip is asked for only.
     fn trim_arc(
@@ -3056,6 +3059,7 @@ impl<'a> Rims<'a> {
         k: usize,
         x: scx_brep::Use<'a>,
         out: bool,
+        away: f64,
         m: &Reach<'_>,
     ) -> Option<(f64, f64)> {
         let s = self.surfaces.get(k)?;
@@ -3073,15 +3077,14 @@ impl<'a> Rims<'a> {
                 // A piece too long to enclose is halved as one seen too wide.
                 let image = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
                     .and_then(|uv| s.box_over(uv));
-                // Past the ball in space, as an edge's pieces are ([`leaving`]): on a face
-                // steep over the plane a far piece may lie over the vertex.
+                // On a face steep over the plane a piece far off may lie over the vertex.
                 if let Some(b) = &image
                     && let near = [
                         Ivl::new(b.x_min(), b.x_max()),
                         Ivl::new(b.y_min(), b.y_max()),
                         Ivl::new(b.z_min(), b.z_max()),
                     ]
-                    && box_lower(m.v, &near) > m.r
+                    && box_lower(m.v, &near) > away
                 {
                     continue;
                 }
@@ -3149,13 +3152,20 @@ impl<'a> Rims<'a> {
             let mut unshared = Dirs::none();
             let mut whole = [Dirs::none(), Dirs::none()];
             for (k, (ways, jumps)) in self.ways.iter().zip(&self.jumps).enumerate() {
+                // The face from `V'` toward a common point of the ball lies this near `V`
+                // (module doc, "A face ends at its trims").
+                let &(grad, lift) = self.heights.get(k)?;
+                let away = match m.pole_regions.get(k)? {
+                    Some(_) => f64::INFINITY,
+                    None => m.r / disc_along(grad, 1.0, cone) + lift,
+                };
                 for (i, (&(w, u), j)) in ways.iter().zip(jumps).enumerate() {
                     if j.is_some_and(|j| j.reach(m.v) >= m.inner) {
                         return None;
                     }
                     let arcs = [
-                        self.trim_arc(k, w, true, m)?,
-                        self.trim_arc(k, u, false, m)?,
+                        self.trim_arc(k, w, true, away, m)?,
+                        self.trim_arc(k, u, false, away, m)?,
                     ];
                     whole.get_mut(k)?.join(&sector(arcs, *self.ccw.get(k)?)?);
                     for (slot, (from, len)) in arcs.into_iter().enumerate() {
