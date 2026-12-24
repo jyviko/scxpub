@@ -584,7 +584,7 @@ fn repaired(
     let tol = acc.length().mm();
     let ends: Vec<Point3> = f
         .uses()
-        .map(|u| u.edge())
+        .map(scx_brep::Use::edge)
         .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
         .map(|e| e.start().point())
         .collect();
@@ -607,7 +607,7 @@ fn poles_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
         Vec3::from(b.frame().z()) * b.radius().mm(),
     );
     f.uses()
-        .map(|u| u.edge())
+        .map(scx_brep::Use::edge)
         .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
         .all(|e| {
             let d = e.start().point() - o;

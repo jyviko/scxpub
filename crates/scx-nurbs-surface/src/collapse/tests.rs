@@ -749,7 +749,7 @@ fn rows_rounding_is_read_off_the_stored_products() {
             assert_eq!(off.get(i, 0), Some(&if i == 1 { e } else { [0.0; 3] }));
             assert_eq!(off.get(i, 1), Some(&[0.0; 3]));
         }
-        let far = e.iter().map(|e| (e / MID).powi(2)).sum::<f64>().sqrt();
+        let far = e.iter().map(|e| (e / MID) * (e / MID)).sum::<f64>().sqrt();
         assert!(r.by >= far * (1.0 - 1e-15) && r.by <= far * (1.0 + 1e-14));
     }
     // the other row is no point, and between the rows there is no row
