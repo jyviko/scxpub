@@ -3126,13 +3126,23 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
 fn turned_sides(b: &Brep) -> Vec<Vec<usize>> {
     use scx_brep::{EdgeShape, UseGeom};
     use scx_num::vector3d::Vec3;
+    // the surface's normal points out of the body where the shell behind the face is solid's
+    let out = |f: scx_brep::Face<'_>| {
+        let [front, _] = f.record().sides;
+        let region = b.shell(front).and_then(|s| b.region(s.record().region));
+        if region.is_some_and(scx_brep::Region::is_solid) {
+            -1.0
+        } else {
+            1.0
+        }
+    };
     let normal = |u: scx_brep::Use<'_>, f: f64| {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
             panic!("a side with no pcurve");
         };
         let at = curve.point(interval.min() + f * (interval.max() - interval.min()));
         let above = [scx_nurbs::Approach::Above; 2];
-        Vec3::from(u.face().surface().normal(at, above).unwrap())
+        Vec3::from(u.face().surface().normal(at, above).unwrap()) * out(u.face())
     };
     b.faces()
         .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
@@ -3183,8 +3193,8 @@ fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
         let c = cs.first().expect("the case is in the pin tests' corpus");
         let (land, turned) = scx_run_read(c, |b, _| turned_sides(b));
         assert_eq!(land.category(), "built", "{key}: {}", land.why());
-        // one patch, its three sides, none turned over anywhere
-        assert_eq!(turned, Some(vec![vec![0; 3]]), "{key}");
+        // two patches of three sides, none turned over anywhere
+        assert_eq!(turned, Some(vec![vec![0; 3]; 2]), "{key}");
         if let Land::Built {
             contract, volume, ..
         } = &land

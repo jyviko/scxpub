@@ -34,7 +34,8 @@ use crate::corner::CornerError;
 /// within a 2^24th of zero, against its curvature there, is not told from one that touches it.
 const SPLITS: u32 = 12;
 
-/// [`ThreeTwoStep::Folded`] where a side of the patch `net` (on the unit square, polynomial)
+/// [`ThreeTwoStep::Folded`] where a side of the patch `net` (on the unit square, its
+/// weights 1 to rounding)
 /// is shown with both senses against its support in `on`; [`ThreeTwoStep::SenseUndecided`]
 /// where the search ends without showing one sense or both (module docs). Read first at the
 /// ends and middles of [`FIELD_PIECES`] even pieces and at the quarter points of the patch's
@@ -45,9 +46,6 @@ pub(super) fn one_sense(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), CornerError> {
-    if net.weights().is_some() {
-        return Err(CornerError::Patch);
-    }
     for side in [0, 2, 3] {
         let Some((support, pc)) = on.get(side).and_then(Option::as_ref) else {
             continue;
@@ -160,6 +158,15 @@ impl Piece {
 /// is their difference times a positive constant.
 fn pieces(net: &NurbsSurface<3>, side: usize) -> Option<Vec<Piece>> {
     let points = net.points();
+    // the fill's weights are 1 but for its knot insertions' rounding: how far off, which moves
+    // a control point by that share of its size
+    let off = net.weights().map_or(0.0, |w| {
+        let apart = w.points().iter().map(|w| (w - 1.0).abs());
+        apart.fold(0.0_f64, f64::max)
+    });
+    if off > gamma(1024) {
+        return None;
+    }
     let axis = if side < 2 { ParamAxis::U } else { ParamAxis::V };
     let row = |k: usize| -> Option<Vec<[f64; 3]>> {
         if side < 2 {
@@ -201,7 +208,7 @@ fn pieces(net: &NurbsSurface<3>, side: usize) -> Option<Vec<Piece>> {
             .map(|c| point(c).length())
             .fold(0.0_f64, f64::max);
         // a control point stands within a few roundings per knot inserted of its own place
-        let slip = gamma(8 * (p.len() + 1)) * size;
+        let slip = (gamma(8 * (p.len() + 1)) + 4.0 * off) * size;
         out.push(Piece {
             from,
             to,

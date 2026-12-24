@@ -100,6 +100,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -1808,8 +1809,8 @@ fn hermite(
 /// larger offset. The pcurve is the line itself. `None` where an end stands off by more than
 /// `tol` or no count holds the fit.
 ///
-/// Two crossings are one cut only where the round moves next to nothing between them, by the
-/// bounds of its partials there; how near they lie in the line's parameter says nothing.
+/// Every knot line crossed cuts the line, however near the next: a short piece can hold a
+/// whole bump of the round.
 fn line_image(round: &Surface, uv: [Point2; 2], ends: [Point3; 2], tol: f64) -> Option<Made> {
     let line = Line2::new(uv[0], uv[1] - uv[0]).ok()?;
     let along = line.direction();
@@ -1837,7 +1838,8 @@ fn line_image(round: &Surface, uv: [Point2; 2], ends: [Point3; 2], tol: f64) -> 
         Surface::Procedural(p) => Some(p.net()),
         _ => None,
     };
-    let mut cuts = vec![0.0, 1.0];
+    // each crossing's parameter, and what rounding can put it off by
+    let mut cuts = vec![(0.0, 0.0), (1.0, 0.0)];
     for (axis, a, d) in [
         (ParamAxis::U, uv[0].x, along.x),
         (ParamAxis::V, uv[0].y, along.y),
@@ -1846,35 +1848,38 @@ fn line_image(round: &Surface, uv: [Point2; 2], ends: [Point3; 2], tol: f64) -> 
             continue;
         };
         let (lo, hi) = (a.min(a + d), a.max(a + d));
-        cuts.extend(net.knot_lines(axis, lo, hi).map(|k| (k.at - a) / d));
+        cuts.extend(net.knot_lines(axis, lo, hi).map(|k| {
+            let slip = gamma(4) * (k.at.abs() + a.abs()) / d.abs();
+            ((k.at - a) / d, slip)
+        }));
     }
-    cuts.retain(|t| (0.0..=1.0).contains(t));
-    cuts.sort_by(f64::total_cmp);
-    // A cut is left out only where the round moves by no more than half the fit's allowance
-    // from the last cut kept (one crossing of two knot lines, read twice): the most it moves
-    // so is added to the fit's distance. A piece however short in parameters is otherwise kept.
+    cuts.retain(|(t, _)| (0.0..=1.0).contains(t));
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // the most the round moves along the line from a to b
     let moved = |a: f64, b: f64| -> f64 {
-        let (p, q) = (line.point(a), line.point(b));
-        let speeds = net.zip(Extent2d::spanning(p, q));
-        speeds
+        net.zip(Extent2d::spanning(line.point(a), line.point(b)))
             .and_then(|(n, r)| scx_surface::no_width::partial_bounds(n, &r))
             .map_or(f64::INFINITY, |([su, sv], _)| {
-                (b - a)
-                    * (su * along.x.abs() + sv * along.y.abs() + off[0].length() + off[1].length())
+                let ends = off[0].length() + off[1].length();
+                (b - a) * (su * along.x.abs() + sv * along.y.abs() + ends)
             })
     };
+    // Two crossings are one only where rounding cannot tell their parameters apart (a corner
+    // of two knot lines, crossed in both) and the round moves next to nothing between them:
+    // what it moves is added to the fit's distance. Any other piece, however short, is kept.
     let mut left_out = 0.0_f64;
     cuts.dedup_by(|b, a| {
-        if b == a {
-            return true;
+        if b.0 - a.0 > a.1 + b.1 {
+            return false;
         }
-        let far = moved(*a, *b);
-        let same = far <= 0.05 * tol;
+        let far = if b.0 > a.0 { moved(a.0, b.0) } else { 0.0 };
+        let same = far <= 0.01 * tol;
         if same {
             left_out = left_out.max(far);
         }
         same
     });
+    let mut cuts: Vec<f64> = cuts.into_iter().map(|(t, _)| t).collect();
     if let Some(last) = cuts.last_mut() {
         *last = 1.0;
     }
