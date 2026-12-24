@@ -157437,7 +157437,7 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The other way about, an edge may stand out past its faces' trims, and it counts as part of the face. The faces' own cells do not hold it, so until a
   side's edges are in the search every bracket is lowered by how far they may stand off (`trim::stray`: over the edges, the least gap proved for a use on a
   face asked for; no proof, no lower bound), on a stopped search too. Where that leaves the aim open, the edges are brought in and the search goes on.
-  Where a trim of the side has no box, so that no cell may be set aside there, the stored edges come in alone: the cells hold the trims.
+  Where a trim of the side has no box, so that no cell may be set aside there, the stored edges that may stand off come in alone, in stretches where one has no box as a whole: the cells hold the trims.
 - The image of an edge that runs on past the last knot of its curve is read there too, by the end piece's own coefficients.
 - Tests: the gap proved whatever the record; the disc and the wall, both orders, with a mark, an estimate and a proof, to 1e-8 and against 2 - 2.75e-7; a trim's bounds over generated bodies; an image's distance from an axis, for a cubic on, outside and inside its cylinder, and for a line past its last knot; a disc
   trimmed short of its stored edge beside a plane, both orders, every record, at every budget up to 64 units; two such discs side by side, up to 200.

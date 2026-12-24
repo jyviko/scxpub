@@ -817,14 +817,16 @@ impl<'a> Strays<'a> {
         self.body.map_or(0.0, |b| trim::stray(b, self.faces))
     }
 
-    /// The edges alone, without their trims: what the faces' cells do not hold, where none of those was set aside.
-    /// `None` where one has no box.
+    /// The edges that may stand off their faces, alone, without their trims: what the faces' cells do not hold, where
+    /// none of those was set aside. `None` where one has no box, even in stretches.
     fn edges(self) -> Option<Vec<Part<'a>>> {
-        let of = self.body.map(|b| edges_of(b, self.faces));
-        of.unwrap_or_default()
-            .into_iter()
-            .map(|e| whole_edge(e).map(Part::Piece))
-            .collect()
+        let mut out = Vec::new();
+        for e in self.body.map_or_else(Vec::new, |b| edges_of(b, self.faces)) {
+            if trim::stray_of(e, self.faces) > 0.0 {
+                out.extend(trim::stretches(e)?.into_iter().map(Part::Piece));
+            }
+        }
+        Some(out)
     }
 }
 
