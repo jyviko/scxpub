@@ -7983,7 +7983,7 @@ fn band_try(
             return Ok(None);
         }
         let gap = gap_edge(body, r)?;
-        let NewCurve::Pieces(pieces, _) = work.section(gap, r.face, cap_face, &corners)? else {
+        let NewCurve::Pieces(mut pieces, _) = work.section(gap, r.face, cap_face, &corners)? else {
             return Ok(None);
         };
         // Feet by the operation's inversion, which a traced (NURBS) piece needs.
@@ -8000,10 +8000,18 @@ fn band_try(
                 break;
             }
         }
-        let Some(pc) = through else {
-            return Ok(None);
+        // No one piece holds both ends where the cap's or side's own seam cuts the section
+        // between them (a ball's seam under a wall's lobe, row PF7689): the pieces joined there.
+        let section = if let Some(pc) = through {
+            pc.curve.clone()
+        } else {
+            pieces.retain(|pc| pc.contact != Contact::Tangent);
+            let Some((joint, _)) = work.across_joint(&pieces, [pa, pb]) else {
+                return Ok(None);
+            };
+            joint
         };
-        let Some((run, against)) = side_arc(work, r, &pc.curve, pa, pb)? else {
+        let Some((run, against)) = side_arc(work, r, &section, pa, pb)? else {
             return Ok(None);
         };
         let Some((curve, ivl)) = run.build(work)? else {
@@ -8012,7 +8020,7 @@ fn band_try(
         if again {
             let ends = if against { [pb, pa] } else { [pa, pb] };
             let edge = (curve.clone(), ivl);
-            stretches.push(Stretch::of(work, r.face, &pc.curve, edge, ends)?);
+            stretches.push(Stretch::of(work, r.face, &section, edge, ends)?);
         }
         made.push((*nth(&r.bounds, 0)?, curve, ivl, [va, vb]));
     }
