@@ -157133,3 +157133,17 @@ refused and the test's own stage. Its description names the options that fail to
   some of the twins run for many minutes. Those recorded show their row: PF7833 (`acid_1_half_torus`), PF7834 (`acid_7_holed_cone`), PF7836 (`acid_2_spline_tray`,
   `acid_9_twisted_loft`, the drum's five rings), PF7739 and PF7742 (the drum). PF7835 has the time: the half torus with notch and rounds
   gives no answer in 15 minutes and is named at the failing step in its case; the drum's ring takes over a minute to be refused.
+
+## PF7307 and PF6087 (match_side) as built (2026-12-24)
+
+- `scx_repair::crown_sheet` (the pin's `crown_loop_sheet`, #34060, #37444): the one face of a flat sheet becomes the dome over its own loop,
+  on the sheet's own edges, facing the way it did. `scx_make::dome_loop` is the pin's `loop_dome::dome_loop`, function by function.
+- `scx_surface::match_side` (#35139): which side of a face a surface match moves to meet a picked chain. Its stations count for the length of
+  side round them; the pin counts them alike, and then the answer depends on how the side is parametrized.
+- Cost of `dome_loop` alone, crown 0.25, tangent contact (instructions:u, release, one core, pin d917cbe37f): square 68.6M against the pin's
+  61.3M (1.12x), circle of four arcs 8.63G against 7.91G (1.09x), 100 x 5 slab 27.5G against 25.5G (1.08x), triangle 4.84G against 6.07G
+  (0.80x). Heights agree to every printed digit; on the triangle the two kernels end on different fits (deviation 1.2e-5 against 5.2e-6 mm,
+  both within the 2.8e-5 asked).
+
+sampled: `Owed::MatchedFill` on the dome's face (pending; each edge's gap is certified). retries: where no dome is found the crowned height
+field fills the loop, owing `Owed::PinRetry`, the pin's own (RD111).
