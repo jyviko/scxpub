@@ -161557,3 +161557,25 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+### PF8449 as built (12-25): a seam that dips into another spindle by less than the resolution crosses it twice
+
+- Three spindles 40 long and 10 across on z, x and y, the x one's seam 0.01 degrees from where the first two touch. The seam stands 8.7e-4 mm
+  beside the touch and dips 7e-8 mm into the z spindle, between two crossings 1.7e-3 mm apart. Every such union from 0.003 to 0.1 degrees was
+  refused, `pcurve_loop_winds`, in Sample and Prove; the general intersector had the section right, with both crossings of the seam.
+- **First wrong decision.** The curve against surface search gave the dip as one tangent point. No point stood where the section crosses the
+  seam, so the section went over it uncut, and the face's loop wound round. PF6889 is the same fault on two balls.
+- **Now.** An edge along a meridian of one recorded spindle torus is read against a face on another by the difference of the two tori's forms along its
+  arc (`SpindlePair::meridian_crossings`, the first piece of PF7135's work to land), in every mode. The difference is a cubic whose coefficients are formed exactly, so it keeps its own size
+  however near the two tori are. The section itself is still the general method's.
+- **What is proved.** A stretch between two crossings keeps its sign by more than the form's rounding and what either surface's recorded distance from
+  its torus can make (`Difference::past`). At a crossing the sign changes, and the form rises or falls all along the bracket, an eighth of the
+  resolution either way: one crossing of the tori. That the surfaces, each within its recorded distance of its torus, cross once there is not proved;
+  several inside that bracket are read as one place. What is not decided (an end by the other part, a touch, two crossings nearer than the
+  brackets) goes to the search, as before.
+- Measured, both modes: the closed integrals 2767.778173020 for two and 3764.929775500 for three with the x seam at 0.001, 0.01 and 0.1 degrees. solidcore builds 0.01 and 0.1, and fails
+  0.001 and 0.05 (docs/12).
+- **Not cured.** With the y seam at 0.01 degrees too the second union stalls beside (8.7e-4, 8.7e-4, 5): two seams beside one touch; solidcore builds it. Of two spindles 20 long and 6
+  across, a seam a hair beside the touch is refused still where the section is; tracing the section on the form is PF7135 and PF7136.
+- Tests: scx-ssi `a_seam_beside_a_touch_is_proved_to_cross_twice`, `a_dip_no_deeper_than_the_record_is_not_proved`, `the_cubic_is_the_two_quartics_difference_exactly`; scx-make
+  `spindles_join_with_a_seam_a_hair_beside_a_touch`.
+- Sampled: none new. Retries: none.

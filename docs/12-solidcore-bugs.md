@@ -7397,6 +7397,18 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   scx-lab `cases/spindles.points` hold the raw faces, 2, 8, 16 and 32 for both forms, and do not show the difference.
 - Row: PF7134. Seen: pin 6fc7c8262c, 0711cd35e3.
 
+### `three-spindles-seam-beside-a-touch-refused`
+
+**Three crossing spindles cannot be joined at some places of one's seam beside the point where two of them touch, though they can at places nearer and farther.**
+- Input: the arc of radius 42.5 about (-37.5, 0) from (0, -20) through (5, 0) to (0, 20), turned 360 degrees about its chord, on z, x and y (case lab `spindles`, bodies
+  `axes`); z joined with x, then with y. The x spindle's seam stands 0.001, 0.01, 0.05 or 0.1 degrees round from the touch at (0, 5, 0), the others at 0.
+- Truth: the seam bounds nothing, so one body: 2767.778173020 for two, 3764.929775500 for three (the closed integrals).
+- solidcore (pin d917cbe37f, the application's fixes on, run): right at 0.01 and 0.1; at 0.05 the first union fails with status 1001; at 0.001 the second is refused, "the
+  intersection loop is left open across the cut".
+- Not looked for: the cause.
+- scx (PF8449): right at all four, Sample and Prove.
+- Row: none (scx right). Seen: pin d917cbe37f.
+
 ### `pushed-control-point-refused-before-it-folds`
 
 **solidcore refuses a flat top whose inner control point is moved in its own plane from the point where the control net leaves the face, though the surface does not fold until later.**
