@@ -897,32 +897,20 @@ pub(crate) fn strays(
 /// The curve seen from `c`: each control point's place from it, off by two roundings of itself and
 /// none of the world's.
 fn about(curve: &NurbsCurve<3>, c: Point3) -> Option<NurbsCurve<3>> {
-    let c = [c.x, c.y, c.z];
     let knots = curve.knot_vector().clone();
-    match (curve.weighted_points(), curve.weights()) {
-        (Some(points), Some(weights)) => {
-            let points = points
-                .iter()
-                .zip(weights)
-                .map(|(q, &w)| {
-                    core::array::from_fn(|i| {
-                        let (x, c) = (q.get(i), c.get(i));
-                        let (x, c) = (x.copied().unwrap_or(0.0), c.copied().unwrap_or(0.0));
-                        let (whole, rest) = two_prod(c, w);
-                        (x - whole) - rest
-                    })
-                })
-                .collect();
-            NurbsCurve::from_homogeneous(knots, points, weights.to_vec()).ok()
-        }
-        _ => {
-            let from = |q: &[f64; 3]| {
-                let v = Point3::new(q[0], q[1], q[2]) - Point3::new(c[0], c[1], c[2]);
-                [v.x, v.y, v.z]
-            };
-            NurbsCurve::new(knots, curve.points().iter().map(from).collect(), None).ok()
-        }
-    }
+    let (Some(points), Some(weights)) = (curve.weighted_points(), curve.weights()) else {
+        let from = |q: &[f64; 3]| [q[0] - c.x, q[1] - c.y, q[2] - c.z];
+        return NurbsCurve::new(knots, curve.points().iter().map(from).collect(), None).ok();
+    };
+    let from = |(q, &w): (&[f64; 3], &f64)| {
+        let less = |x: f64, c: f64| {
+            let (whole, rest) = two_prod(c, w);
+            (x - whole) - rest
+        };
+        [less(q[0], c.x), less(q[1], c.y), less(q[2], c.z)]
+    };
+    let points = points.iter().zip(weights).map(from).collect();
+    NurbsCurve::from_homogeneous(knots, points, weights.to_vec()).ok()
 }
 
 /// A homogeneous control point, and how far each of its three coordinates may be off.
