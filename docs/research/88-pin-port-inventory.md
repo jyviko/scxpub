@@ -156581,6 +156581,8 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   its walls do below. The set is PF2614's `R0 \ (C \ B)`; where the cut's walls leave the mouth's column, what its deletion filled is taken away as well.
 - Whether they leave it is read over the cut's whole depth, to the zone (`cut_inside`): an angle read over the mouth's size alone let a pocket 100 deep
   under a mouth of 1, leaning by 5e-6, be filled by 0.025 mm3 at its foot. A cut not told to stay inside is taken away by itself, right for any.
+  A cone is told by its apex: on the side of the mouth the cut lies on, it only narrows. One that widens at all is taken away by itself: a closed exit may be
+  widest away from its one vertex.
 - The pin (c72e97cac7): Offset Face builds the blind and the leaning holes, to 2.4e-11; its fillet fills a blind hole and refuses the five leaning or tapered.
 - Kept as refusals: a cut on a curved support, or a mouth not made of segments (`SealedCut`); a counterbored hole through the body (its bore's delete does not
   close, `GapDoesNotClose`, as before).

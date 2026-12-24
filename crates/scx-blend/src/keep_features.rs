@@ -2557,27 +2557,16 @@ fn inside_column(
             if !walls.contains(&f) || !along(c.frame().z().into()) {
                 return false;
             }
-            // narrowing away from the support: every point of the face no farther from the
-            // axis than the rim's
-            let (centre, axis): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
-            let off = |p: Point3| {
-                let w = p - centre;
-                (w - axis * w.dot(axis)).length()
-            };
-            let o = frame.origin();
-            let pts: Vec<(f64, f64)> = face
+            // narrowing away from the support: its apex on the side of the support's plane the
+            // face lies on. The radius only falls from the mouth to there, so no point of the face
+            // is farther from the axis than the rim, inside its edges either (a closed exit's
+            // vertex is not its deepest point). One that widens at all is not told.
+            let height = |p: Point3| (p - frame.origin()).dot(up);
+            let far = face
                 .uses()
-                .map(|u| {
-                    let p = u.start().point();
-                    ((p - o).dot(up), off(p))
-                })
-                .collect();
-            let rim = pts
-                .iter()
-                .filter(|(h, _)| h.abs() <= zone)
-                .map(|(_, r)| *r)
-                .fold(f64::NEG_INFINITY, f64::max);
-            rim.is_finite() && pts.iter().all(|(_, r)| *r <= rim + zone)
+                .map(|u| height(u.start().point()))
+                .fold(0.0, |a: f64, h| if h.abs() > a.abs() { h } else { a });
+            far.abs() > zone && height(c.pole().point) * far.signum() > 0.0
         }
         _ => false,
     }
@@ -3947,6 +3936,86 @@ impl scx_brep::Located for KeepError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// A hole of 0.5 whose walls widen by 1.5e-5 for each unit down, out through a sloping
+    /// underside 0.5 deep on one side of it and 5.5 on the other. Its exit is one closed edge, 7.5e-6
+    /// wider than the mouth at the shallow side and 8 zones at the deep one: it is not inside the
+    /// mouth's prism whichever side its one vertex is on. Narrowing as much, it is.
+    #[test]
+    fn a_cone_that_widens_past_its_exit_s_vertex_is_not_inside_its_mouth_s_prism() {
+        use scx_boolean::{BooleanOp, boolean};
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let top = Frame::new(Point3::new(0.0, 0.0, 0.0), up, x).unwrap();
+        let low = Frame::new(Point3::new(0.0, 0.0, -20.0), up, x).unwrap();
+        let block = scx_make::block(&low, [40.0, 30.0, 20.0].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        let (mid, mid_y) = (20.0, 15.0);
+        let across = Frame::new(Point3::new(mid, mid_y + 0.8, 0.0), -Vec3::Y, x).unwrap();
+        let outline = [
+            [-1.5, -21.0],
+            [1.5, -21.0],
+            [1.5, -5.7],
+            [0.54, -5.7],
+            [-0.54, -0.3],
+            [-1.5, -0.3],
+        ]
+        .map(|[a, b]| Point2::new(a, b));
+        let sides = (0..6)
+            .map(|i| Segment::line(outline[i], outline[(i + 1) % 6]))
+            .collect();
+        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+        let under = extrude(&region, &across, Span::new(mm(0.0), mm(1.6)), &mut cx)
+            .unwrap()
+            .body;
+        let plate = boolean(&block, &under, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        for grows in [1.5e-5, -1.5e-5] {
+            for seam in [-1.0, 1.0] {
+                let foot = Frame::new(Point3::new(mid, mid_y, -10.0), up, x * seam).unwrap();
+                let radii = [0.5 + 10.0 * grows, 0.5 - 5.0 * grows].map(mm);
+                let tool = scx_make::cone(&foot, radii, mm(15.0), &mut cx)
+                    .unwrap()
+                    .body;
+                let b = boolean(&plate, &tool, BooleanOp::Subtract, &mut cx)
+                    .unwrap()
+                    .body;
+                let wall: Vec<_> = b
+                    .faces()
+                    .filter(|f| matches!(f.surface(), Surface::Cone(_)))
+                    .collect();
+                let [wall] = wall.as_slice() else {
+                    panic!("one wall: {}", wall.len());
+                };
+                let rims: BTreeSet<_> = wall
+                    .uses()
+                    .map(scx_brep::Use::edge)
+                    .filter(|e| {
+                        [e.start(), e.end()]
+                            .iter()
+                            .all(|v| v.point().z.abs() < 1e-9)
+                    })
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                let exit = wall.uses().map(|u| u.start().point().z).fold(0.0, f64::min);
+                let depth = 3.0 + 2.5 * seam;
+                assert!((exit + depth).abs() < 1e-3, "the exit's vertex at {exit}");
+                let walls = BTreeSet::from([wall.id()]);
+                let footbox = Extent3d::hull([
+                    Point3::new(mid - 0.5, mid_y - 0.5, 0.0),
+                    Point3::new(mid + 0.5, mid_y + 0.5, 0.0),
+                ])
+                .unwrap();
+                let inside = cut_inside(&b, &walls, (&walls, &rims), (up, &top), footbox, 1e-5);
+                assert_eq!(inside, grows < 0.0, "growing {grows}, seam at {seam}");
+            }
+        }
+    }
 
     /// Row PF7002: a boss with an arm out over the block's edge whose end hangs 1 below the block's
     /// top does not stand above it, however the part is turned; one whose arm ends 1 above does, and

@@ -1183,6 +1183,70 @@ fn a_deep_cut_leaning_by_a_hair_is_not_filled_at_its_foot() {
     }
 }
 
+/// A hole of 0.5 through the body whose walls widen by 1.5e-5 for each unit down, out through a
+/// sloping underside, its exit one closed edge 0.5 deep at one side and 5.5 at the other: nothing of
+/// what lies outside the mouth's prism is filled, whichever side the exit's one vertex is on. Told
+/// by the volume (2e-4 lies out there) and by a point 4 deep between the prism and the wall.
+#[test]
+fn a_hole_widening_by_a_hair_is_not_filled_at_its_sloping_exit() {
+    let step = op(
+        &the_block(),
+        &block([0.0, 0.0, 20.0], [40.0, 10.0, 10.0]),
+        BooleanOp::Union,
+    );
+    let across = Frame::new(
+        Point3::new(20.0, 12.8, 20.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let outline = [
+        [-1.5, -21.0],
+        [1.5, -21.0],
+        [1.5, -5.7],
+        [0.54, -5.7],
+        [-0.54, -0.3],
+        [-1.5, -0.3],
+    ]
+    .map(|[x, z]| Point2::new(x, z));
+    let sides = (0..6)
+        .map(|i| Segment::line(outline[i], outline[(i + 1) % 6]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    let under = made::extrude(&region, &across, Span::new(mm(0.0), mm(1.6)), &doc)
+        .unwrap()
+        .body;
+    let plate = op(&step, &under, BooleanOp::Subtract);
+    for seam in [-1.0, 1.0] {
+        let foot = Frame::new(
+            Point3::new(20.0, 12.0, 10.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(seam, 0.0, 0.0),
+        )
+        .unwrap();
+        let radii = [0.500_15, 0.499_925].map(mm);
+        let tool = made::cone(&foot, radii, mm(15.0), &doc).unwrap().body;
+        let b = op(&plate, &tool, BooleanOp::Subtract);
+        let out = round(&b, vec![pick(&b, [20.0, 10.0, 20.0])], 3.0)
+            .unwrap()
+            .done
+            .body;
+        sound(&out);
+        let want = volume_of(&b) + 40.0 * spandrel(3.0) - fill_over_disc();
+        let v = volume_of(&out);
+        assert!((v - want).abs() < 5e-5, "seam {seam}: {v} against {want}");
+        let p = Point3::new(20.500_03, 12.0, 16.0);
+        let class =
+            scx_bodyq::classify_point(&out, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(
+            class,
+            scx_bodyq::PointClass::In(RegionId::OUTSIDE),
+            "seam {seam}"
+        );
+    }
+}
+
 /// A boss the concave round's fill covers in part stands through it as a boss clear of the
 /// fill does (ruled 12-05: one re-apply rule for every kept boss): the step, its fill, and
 /// the boss's part above the fill. Where the fill covers the boss's foot, it meets the boss's
