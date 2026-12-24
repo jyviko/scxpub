@@ -7384,3 +7384,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin c72e97cac7, all fixes on): a solid of 10 faces whose volume is off by 9.1e-5 and 7.3e-4, a tenth of what is missing. The same bodies scaled by 0.25, 4 or 16, and r 0.6, come out right.
 - scx (row PF7969): builds these and the quarter size, 9 faces, to the closed form. Scaled by 4 and more it refuses them, `MeetsOtherFaces`.
 - Evidence: scx-offset `tests/direct/apex.rs`. Seen: pin c72e97cac7.
+
+
+
+
+### `shell-ball-notch-ceiling-gone-refused`
+
+**Shelling half a ball with a round notch in its rim is refused where the wall is thick enough that the notch's ceiling leaves no inner face.**
+- Input (beside row PF7686's half torus): the half ball of radius 10 on z = 0, a notch of radius 1 about the upright axis at y = 10, its ceiling at z = 2; a closed shell with a wall of 2.
+- Truth: the ceiling's offset is empty from a wall of `sqrt(24) - 3`, 1.899, on, where the sunk ball stands no higher than it over the grown notch; the inner shell is then the floor, the notch's wall and the ball alone. By the body's slices square to the axis less its offset's: 1414.530113.
+- solidcore (pin bce254529d, every fix on): refuses, `OffsetRefused { face: 0, why: LoopGapUncertified }`. At a wall of 1, where the ceiling stays, it builds 821.253713, the truth. It builds the same notch in a half torus at every wall tried.
+- scx: builds 1414.530113, 7 faces, Full clean, and 821.253713 at 1.
+- Evidence: `a_notch_in_a_ball_loses_its_ceiling_too` in crates/scx-offset/tests/acid_shells.rs. Row: none (scx right). Seen: pin bce254529d.

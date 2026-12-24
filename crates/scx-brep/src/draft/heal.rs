@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::extent1d::Extent1d;
@@ -59,7 +59,7 @@ use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::pcurve::{
-    ExactLoop, KeptUses, PcurveWriteError, gap_budget, placed, pole_segment, use_ends,
+    ExactLoop, FitCause, KeptUses, PcurveWriteError, gap_budget, placed, pole_segment, use_ends,
 };
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, Fin, LoopRecord, UseGeom};
 use crate::slit::{places, under_half_a_wrap};
@@ -158,6 +158,10 @@ pub enum Refusal {
     NotACandidate,
     /// The candidate was left, for this reason.
     Left(Why),
+    /// The budget ran out while a face's pcurves were fitted: no answer about the candidate.
+    Exhausted(Exhausted),
+    /// The stop flag was set while a face's pcurves were fitted: no answer either.
+    Stopped,
 }
 
 impl fmt::Display for Refusal {
@@ -168,6 +172,8 @@ impl fmt::Display for Refusal {
                 f.write_str("not two faces on one surface or two edges on one curve")
             }
             Self::Left(w) => write!(f, "left: {w}"),
+            Self::Exhausted(x) => x.fmt(f),
+            Self::Stopped => f.write_str("stopped"),
         }
     }
 }
@@ -1278,7 +1284,8 @@ impl Draft {
     /// # Errors
     ///
     /// As [`Draft::join_curves_at`]; [`Why::Uses`] also where a fit is not proved or is
-    /// raised. The draft is unchanged.
+    /// raised; [`Refusal::Exhausted`] and [`Refusal::Stopped`] where `budget` or `stop` cut a
+    /// fit short. The draft is unchanged.
     pub fn join_curves_at_fitting(
         &mut self,
         vertex: VertexId,
@@ -1308,16 +1315,24 @@ impl Draft {
         let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
         let join = self.apply_join(plan, &mut stars);
         for f in faces {
-            let ok = match self.write_pcurves_under(f, doc, proofs) {
-                Ok(()) => true,
-                Err(PcurveWriteError::NeedsFit { .. }) => self
-                    .write_pcurves_fitting(f, doc, Proofs::Prove, budget, stop)
-                    .is_ok_and(|fitted| fitted.iter().all(|u| u.proved && u.raise.is_none())),
-                Err(_) => false,
+            let refused = match self.write_pcurves_under(f, doc, proofs) {
+                Ok(()) => None,
+                Err(PcurveWriteError::NeedsFit { .. }) => {
+                    match self.write_pcurves_fitting(f, doc, Proofs::Prove, budget, stop) {
+                        Ok(fitted) if fitted.iter().all(|u| u.proved && u.raise.is_none()) => None,
+                        Err(PcurveWriteError::Fit { cause, .. }) => Some(match cause {
+                            FitCause::Exhausted(x) => Refusal::Exhausted(x),
+                            FitCause::Stopped => Refusal::Stopped,
+                            _ => Refusal::Left(Why::Uses),
+                        }),
+                        _ => Some(Refusal::Left(Why::Uses)),
+                    }
+                }
+                Err(_) => Some(Refusal::Left(Why::Uses)),
             };
-            if !ok {
+            if let Some(why) = refused {
                 *self = backup;
-                return Err(Refusal::Left(Why::Uses));
+                return Err(why);
             }
         }
         Ok(join)
@@ -2496,7 +2511,7 @@ impl crate::Located for Refusal {
         match self {
             Self::Absent(c0) => c0.loci(),
             Self::Left(c0) => c0.loci(),
-            Self::NotACandidate => Vec::new(),
+            Self::NotACandidate | Self::Exhausted(_) | Self::Stopped => Vec::new(),
         }
     }
 }
