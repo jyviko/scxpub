@@ -178,7 +178,7 @@ pub enum LocalDefect {
     /// A face's pcurves could not be written.
     Pcurves(PcurveWriteError),
     /// A sphere face taken to be run on over the flats that cut it off, whose cap could not be
-    /// written ([`crate::cap_run_on`]).
+    /// written ([`crate::ball_run_on`]).
     Cap {
         /// The sphere face.
         face: FaceId,

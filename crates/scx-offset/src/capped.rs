@@ -7,14 +7,12 @@
 //! circle to the ball, or to the flat where that comes first, and leaves a ring of the face it
 //! meets, as it does under a whole dome, under a flat open alone, and under a cone band with its
 //! flat. That is the body less the cavity of the body with the dome run on over the flat, so the
-//! cavity's source is made from the body with the dome written whole ([`scx_local::cap_run_on`]:
-//! the cap its other rim bounds, so neither the flat's rim nor the ball's old seam and poles are
-//! left in the way of the wall's new rim), before the faces of [`crate::drop`] go. Decided up front
-//! from the faces, for a dome that one circle bounds beside its flats and whose ball has its poles
-//! on that circle's axis; any other is offset as it is, and is not built today (`PF7214`). The
-//! route is the same whichever of the two the wall reaches, so the shell changes smoothly with the
-//! height of the cut and not at all with how the dome is split (`crate::shell::one_dome` joins it
-//! first).
+//! cavity's source is made from the body with the dome run on over it ([`scx_local::ball_run_on`]:
+//! the ball's part that its other rim bounds, with the ball's own seam laid on it, so the flat's rim
+//! is not left in the way of the wall's new rim), before the faces of [`crate::drop`] go. Decided up
+//! front from the faces, for a ball with its poles anywhere (row `PF7666`). The route is the same
+//! whichever of the two the wall reaches, so the shell changes smoothly with the height of the cut
+//! and not at all with how the dome is split (`crate::shell::one_dome` joins it first).
 //!
 //! The pin stops the wall at the tangent circle for a cut up to 13.1 of the ball's 15 and runs it
 //! on for one at 13.5 (its `a_split_dome_cut_off_below_the_crossing_is_bridged_as_a_whole_one`,
@@ -62,7 +60,7 @@ pub(crate) fn run_on(
     let mut out: Option<RunOn> = None;
     for (dome, flats) in domes {
         let now = out.as_ref().map_or(body, |o| &o.body);
-        let ran = scx_local::cap_run_on(now, dome, &flats, cx).map_err(OffsetError::Local)?;
+        let ran = scx_local::ball_run_on(now, dome, &flats, cx).map_err(OffsetError::Local)?;
         let Some((made, changes)) = ran else {
             continue;
         };
