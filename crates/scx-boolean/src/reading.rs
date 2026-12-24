@@ -113,10 +113,14 @@ pub(crate) struct Answer {
     pub(crate) touch: Option<Touching>,
     /// Each side's bound, in mm: 0 for a face that is its own surface.
     pub(crate) gaps: [f64; 2],
+    /// The surfaces the closed forms were asked of: each side's reading, or its own surface.
+    pub(crate) surfaces: [Surface; 2],
 }
 
 impl Answer {
-    /// What is proved of its curves; `None` where the surfaces read are the faces' own.
+    /// What is proved of its curves, their distance from each face; `None` where the surfaces
+    /// read are the faces' own. How far a crossing of two faces read as planes is, which is more,
+    /// stage 5 writes on the edge (`Build::read_shift`, row PF8316).
     pub(crate) fn bound(&self) -> Option<CurveBound> {
         let [a, b] = self.gaps;
         let d = a.max(b);
@@ -397,6 +401,7 @@ impl Readings {
             other => other,
         };
         Ok(Some(Answer {
+            surfaces: [a.surface.clone(), b.surface.clone()],
             met,
             in_both: shared,
             touch,

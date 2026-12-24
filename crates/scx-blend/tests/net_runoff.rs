@@ -314,6 +314,43 @@ fn plain_bowed(r0: f64, r1: f64, bow: f64) -> f64 {
     whole(90.0) + 2.0 / 3.0 * bow * HIGH * 20.0 - (t2 + (t2 - t1) / 3.0)
 }
 
+/// How far `e` is from the crossing of its two faces in `body`, at most, to first order in its
+/// distances from them on their images of it; `None` where they touch along it, or an image is none.
+fn off_crossing(body: &Brep, e: EdgeId) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let on: Vec<_> = body
+        .faces()
+        .flat_map(|f| f.uses().map(move |u| (f, u)))
+        .filter(|(_, u)| u.record().edge == e)
+        .collect();
+    let mut most = 0.0_f64;
+    for k in 0..=64 {
+        let t = interval.min() + interval.length() * f64::from(k) / 64.0;
+        let off: Vec<_> = on
+            .iter()
+            .filter_map(|(f, u)| {
+                let UseGeom::Pcurve { curve: image, .. } = u.geom() else {
+                    return None;
+                };
+                let at = image.point(t);
+                let n = f.surface().normal(at, [Approach::Above; 2])?.as_vec();
+                Some((n, (curve.point(t) - f.surface().point(at)).dot(n)))
+            })
+            .collect();
+        let [(n, a), (m, b)] = off[..] else {
+            return None;
+        };
+        let sin = n.cross(m).length();
+        if sin < 1e-3 {
+            return None;
+        }
+        most = most.max((a * a + b * b - 2.0 * a * b * n.dot(m)).max(0.0).sqrt() / sin);
+    }
+    Some(most)
+}
+
 /// What `body` states of its edges against what is measured of them on the faces it has: each
 /// use's bound against the edge's distance from its image on that face, and each edge's own
 /// against its distance from the faces' crossing, to first order in both distances. The edges
@@ -1046,6 +1083,50 @@ fn a_flat_side_beside_a_curved_top_does_the_same_as_a_plane_and_as_a_net() {
 }
 
 /// The truths themselves, against the figures an independent program gives.
+/// Row `PF8316`: two nets a Boolean reads as the planes they are nearest to cross off the
+/// planes' line by both distances at once, and the edge states that, not the larger of the two.
+#[test]
+fn an_edge_between_two_nets_read_as_planes_states_its_distance_from_their_crossing() {
+    for (top, end) in [(3e-6, 3e-6), (-3e-6, 3e-6), (5e-6, -3e-6), (-5e-6, -5e-6)] {
+        let p = prism_ended([top, 0.0], end);
+        let mut both = 0;
+        for e in p.body.edges() {
+            let Some(states) = e.accuracy().and_then(Recorded::stated) else {
+                continue;
+            };
+            let (states, is) = (states.length().mm(), off_crossing(&p.body, e.id()).unwrap());
+            assert!(
+                states >= is,
+                "{top:e} {end:e} {:?}: {is} over {states}",
+                e.id()
+            );
+            // here the top is 0.68 of its bow off its plane and the end 0.07; the end's bound is
+            // over its whole face, 0.68 of its bow, and the two planes are square to one another
+            let far = f64::hypot(0.68 * top, 0.07 * end);
+            let bound = f64::hypot(0.68 * top, 0.68 * end);
+            both += usize::from((is - far).abs() < 1e-3 * far && states < 1.001 * bound);
+        }
+        assert_eq!(both, 1, "{top:e} {end:e}: the top's edge at the end");
+    }
+}
+
+/// Row `PF8316`: the same edge on the body a round rolls past, which keeps the figure and owes
+/// a proof besides ([`overstated`] reads every edge).
+#[test]
+fn a_round_past_the_side_of_two_bowed_nets_overstates_no_edge() {
+    let size = Size::Radius(Length::from_mm(12.0));
+    for (top, end) in [(3e-6, 3e-6), (-3e-6, -3e-6)] {
+        let p = Prism {
+            promote: false,
+            ..prism_ended([top, 0.0], end)
+        };
+        for proofs in PROOFS {
+            let got = p.blended(size.clone(), proofs, EdgeOverflow::RollPast);
+            assert!(got.is_ok(), "{top:e} {end:e} {proofs:?}: {got:?}");
+        }
+    }
+}
+
 #[test]
 fn the_truths_are_the_independent_figures() {
     for (got, want) in [
