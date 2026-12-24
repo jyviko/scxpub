@@ -88218,6 +88218,8 @@ so the bound is 1931 now (the first CI run failed on it: 1931 > 1907).
   pin-shape: none.
 ## PF2789 as built (12-06, merge-cap-1): clause (f), merged points and chained collapses capped at twice the coincidence
 
+(12-24: PF8437 made one exception to the cap, contacts of one proved crossing of the same two edges; docs/09 §2.)
+
 Brett's 12-10 sub-resolution ruling, clause (f): merge components are computed once per op from the input positions; a spread above a small multiple (~2x) of the resolution is refused, not chained. docs/09 §2 "Merged points" said the spread is a `Measured` accuracy "never a `Defect`"; it now states the refusal.
 
 - **Merged points** (`scx-boolean` `points.rs`, `spread`, run on every group `split_chains` returns, before the point is made). Each contact has a place: the vertex one of its members reads as (`as_vertex`, `a` first), else the midpoint of its two members. Tangent contacts are left out: their hit is placed only to within the stretch the two edges stay within reach along, and `one_touch` joins them only where that stretch is proved. Places farther apart than twice the largest reach among the group's contacts refuse `BooleanRefusal::SpreadPastCoincidence { at }`, naming the two contacts farthest apart (vertex, else `a` member, with operand). The factor 2 is the ruling's.
@@ -160198,3 +160200,12 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Open.** The body itself: the space made without the gap gives it. The direct move of the offset crate (`direct::move_faces`) builds these by a cut with the whole plane.
 - **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
 - **slow-downs:** one convexity reading per edge of a hole of the moved face or its outline, only where the space is made. **retries:** none. **sampled:** none.
+
+## PF8437 slice 1 as built (2026-12-24): several contacts along one crossing of two edges
+
+- **Case.** A torus slit (R 35, r 10, half 10, zA 7) turned by ±0.001 degrees, both rims chamfered 0.599512, Sample. The two parts' rails pass `3e-6` apart at 0.24 radians at the groove's root. Each of the four faces beside them finds a contact at a place of its own, `2.1e-5` apart in all, past the merge's cap of twice the reach, so the union was refused (`SpreadPastCoincidence`, PF2789).
+- **Rule** (`scx-boolean/src/one_crossing.rs`, asked by `points::merge` only of a group past that cap): one exception to PF2789's cap, for one event. All contacts name the same two edges; the edges are proved within the reach over the whole stretch between the contacts (`piece_near`, both ways) with its ends on opposite sides; the squared separation is proved strictly convex in the two parameters over the stretch, curvature included, with its minimum bracketed inside, so the edges have one nearest pair there; neither curve has a knot inside the stretch; and no other contact or vertex lies within the vertex's ball. The point is placed at that nearest pair by Newton's steps, inside the bracket. Its gap is measured: the farthest a contact's member, or either edge's point there, stands from it, never more than the capture distance. Anything not proved is refused as before, and a group under the cap is not asked.
+- **What it does not say.** Two skew edges can cross once in projection and still have two nearest places (the 1268P review's spline, a local maximum between them). Those stay refused: `two_nearest_places_are_not_one_crossing`.
+- **Result.** The 432-slit Sample grid, run before the uniqueness proof was added: 418 to 420 built, the other 430 result lines the same. Both new bodies 69068.073485, clean under the full check; truth 69068.073453, the ray integral outside the kernel. With the proof the two slits are held by `a_barely_turned_slits_rails_cross_once_at_the_root`.
+- **Open.** The two k 0.6 slits: their contacts fall into three merged points, each under the cap, so the rule is not asked and the walk still loses its way. The slits at half 5, zA 8 and half 5, zA 7, tilt 2 are not cured and not traced.
+- `retries:` none. `slow-downs:` none on a group under the cap; past it the proof, on cases refused before; not measured. `sampled:` none new.

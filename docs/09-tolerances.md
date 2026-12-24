@@ -159,7 +159,11 @@ covers every edge and p-curve end the merge moves. A component whose contacts' p
 midpoint of the two members; tangent hits, placed only along their stretch, left out) spread
 farther apart than twice the largest coincidence among its contacts is refused by name
 (`BooleanRefusal::SpreadPastCoincidence`), not chained into one point (Brett's 12-10
-sub-resolution ruling, clause (f), PF2789). Likewise a chain of lens or strip collapses may carry an
+sub-resolution ruling, clause (f), PF2789). One exception, for a single event (PF8437, the coordinator's
+12-24 ruling): contacts that all name the same two edges, where the edges are proved to stay within the
+coincidence of each other over the whole stretch between the contacts and to have one nearest pair
+of points there. They are one point at that pair, its gap the farthest a contact stands from it, at most
+the capture distance, and no other vertex or contact within its ball. Likewise a chain of lens or strip collapses may carry an
 edge's geometry at most twice the coincidence of the edges it joins in total
 (`BooleanRefusal::CollapsedPastResolution`).
 
