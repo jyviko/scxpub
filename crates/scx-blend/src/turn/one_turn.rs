@@ -53,13 +53,18 @@ fn cut_to_turn(spine: &Spine, over: Extent1d, at: f64, zone: f64) -> Option<Exte
     // the run's first turn and its last
     let first = Extent1d::new(run.min(), on(run.min())?.min(run.max()))?;
     let last = Extent1d::new(back(run.max())?.max(run.min()), run.max())?;
-    // one end stands half a turn on from `at`, as far as the run goes, and that place's pass before it
-    // is the other: `at`'s own next pass lies past the end, so the stretch holds it
-    let end = on(at).map_or(at + 0.5 * first.length(), |next| 0.5 * (at + next));
-    let turn = if end >= run.max() {
-        last
-    } else {
+    // one end stands half a turn on from `at`, or back from it where the run stops short of a turn
+    // on, and that place's other pass is the other end; past the run's own ends, its end turns
+    let turn = if let Some(next) = on(at) {
+        let end = 0.5 * (at + next);
         back(end).map_or(Some(first), |start| Extent1d::new(start, end))?
+    } else {
+        let start = back(at).map_or(at - 0.5 * last.length(), |before| 0.5 * (before + at));
+        if start <= run.min() {
+            first
+        } else {
+            on(start).map_or(Some(last), |end| Extent1d::new(start, end.min(run.max())))?
+        }
     };
     if !(turn.min() <= at
         && at <= turn.max()
