@@ -2671,12 +2671,7 @@ impl Blend {
         let dx = if ends {
             self.side_dx(t, x, side, near)?
         } else {
-            match self.sampled_dx(t, x, side, near) {
-                // beside a tangent end a held chamfer's faces have no section of its distances
-                // past that end, which one of the two neighbours then stands on (row PF1992)
-                Err(_) if self.held_along() => self.side_dx(t, x, side, near)?,
-                dx => dx?,
-            }
+            self.sampled_dx(t, x, side, near)?
         }
         .ok_or(RailError::NoBox { t: [t, t] })?;
         self.knot_with(at, side, x, dx)
