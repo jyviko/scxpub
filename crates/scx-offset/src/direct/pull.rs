@@ -43,6 +43,7 @@ use super::shoulder::{
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
+use scx_brep::{Face, Origin};
 use scx_local::blend::Recognised;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
@@ -340,6 +341,143 @@ pub(crate) fn past_flush(
     made.report.closed = passed(b, &ends, &made);
     cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
     Ok(Some(made))
+}
+
+/// The one end of `asks`, moved in past the floors of holes in it and past nothing at its outline: the
+/// end comes to each floor in turn, the two are one face there, and that face goes on. So no post is
+/// left under a hole. `None` where the ask is not such a one.
+///
+/// Each stage is a cut of the footprint there ([`advance`]), so an end of a hole that is no parallel
+/// face, and would leave a post, is refused as in any other pull.
+///
+/// perf: a prism and a Boolean for each level passed.
+///
+/// # Errors
+///
+/// The Booleans, the crossing check, and [`scx_local::MoveRefusal::PassesEnd`].
+pub(super) fn through_holes(
+    b: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let &[(id, d)] = asks else {
+        return Ok(None);
+    };
+    let Some(end) = b.face(id).filter(|_| only_in_holes(b, asks)) else {
+        return Ok(None);
+    };
+    let zone = b.resolution().zone().mm();
+    let stock = own_faces(b, end);
+    let mut budget = cx.budget();
+    let mut made: Option<Done<Moved>> = None;
+    let mut left = -d.mm();
+    for _ in 0..=b.faces().len() {
+        if left <= zone {
+            break;
+        }
+        let kept = made.as_ref().map(|m| m.changes.faces.kept(id));
+        let at = match kept.as_deref() {
+            None => id,
+            Some(&[at]) => at,
+            Some(_) => return Err(super::topology(&[id])),
+        };
+        let own = made
+            .as_ref()
+            .map_or_else(|| stock.clone(), |m| carried(m, &stock));
+        let on = made.as_ref().map_or(b, |m| &m.body);
+        let next = on.face(at).and_then(|f| level(f, on, -1.));
+        let Some(Levels { next, .. }) = next else {
+            return Err(super::topology(&[id]));
+        };
+        let go = if left + zone < next { left } else { next };
+        let after = advance(on, (at, &own), -go, cx, &mut budget)?;
+        // Compared before it is taken off: the difference can round to above the zone.
+        left = if left <= go + zone { 0. } else { left - go };
+        made = Some(match made {
+            None => after,
+            Some(m) => join_steps(m, at, after),
+        });
+    }
+    let Some(mut made) = made.filter(|_| left <= zone) else {
+        return Err(super::topology(&[id]));
+    };
+    made.report.closed = passed(b, &[(id, d.mm())], &made);
+    cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    Ok(Some(made))
+}
+
+/// `first`, which left the end as `cap`, and then `step`. Where a step takes the cap into a floor, the
+/// composition alone would name what the cap came from as material of the floor. The faces that
+/// travelled whole as the cap are the floor from there on, so a selection follows it.
+fn join_steps(first: Done<Moved>, cap: FaceId, step: Done<Moved>) -> Done<Moved> {
+    let before = &first.changes.faces;
+    let onto = step.changes.faces.merged.iter();
+    let onto = onto
+        .filter(|m| m.absorbed.contains(&cap))
+        .map(|m| m.survivor);
+    let transfer = onto.zip(before.origins(cap)).next().map(|(on, origins)| {
+        let whole = origins.iter().filter_map(|&o| match o {
+            Origin::Face(f) if before.kept(f) == [cap] => Some(f),
+            _ => None,
+        });
+        (on, whole.collect::<BTreeSet<_>>())
+    });
+    let mut result = first.then(step);
+    let faces = &mut result.changes.faces;
+    if let Some((on, whole)) = transfer
+        && let Some(m) = faces.merged.iter_mut().find(|m| m.survivor == on)
+    {
+        m.taken
+            .retain(|o| !matches!(o, Origin::Face(f) if whole.contains(f)));
+        faces.removed.retain(|f| !whole.contains(f));
+        m.absorbed.extend(whole);
+        m.absorbed.sort_unstable();
+        m.absorbed.dedup();
+    }
+    result
+}
+
+/// Whether the ends of `asks`, all moved in, pass a parallel face only across the walls of holes in
+/// them, one at least well past it, and reach nothing at their outlines.
+fn only_in_holes(b: &Brep, asks: &[(FaceId, Length)]) -> bool {
+    let zone = b.resolution().zone().mm();
+    let mut any = false;
+    for &(id, d) in asks {
+        let travel = -d.mm();
+        let Some((end, (p, out))) = b.face(id).and_then(|f| Some((f, outward_plane(f)?))) else {
+            return false;
+        };
+        // How far behind the end a face parallel to it lies.
+        let behind = |f: Face<'_>| {
+            let (q, n) = outward_plane(f)?;
+            let z = (p - q).dot(out);
+            (n.cross(out).length() <= 64. * f64::EPSILON && z > zone).then_some(z)
+        };
+        for l in end.loops() {
+            let hole = l.record().is_outer(end.surface()) == Some(false);
+            let walls: BTreeSet<FaceId> = l
+                .uses()
+                .flat_map(|u| u.edge().fins().map(|f| f.face).collect::<Vec<_>>())
+                .filter(|&w| w != id)
+                .collect();
+            let across = walls.iter().filter_map(|&w| b.face(w)).flat_map(neighbours);
+            for f in across.filter(|&g| g != id).filter_map(|g| b.face(g)) {
+                if hole {
+                    any |= behind(f).is_some_and(|z| z < travel - zone);
+                    continue;
+                }
+                // A round at the foot counts as the face it runs to.
+                let round = !matches!(f.surface(), Surface::Plane(_));
+                let foot = || neighbours(f).into_iter().filter_map(|g| b.face(g));
+                if behind(f).is_some_and(|z| z <= travel + zone)
+                    || (round && foot().filter_map(behind).any(|z| z <= travel + zone))
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    any
 }
 
 /// The ends of `asks` whose pull in `made` left their lump of `b` in more

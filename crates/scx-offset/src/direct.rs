@@ -747,9 +747,15 @@ fn construct(
         return Ok(include(followed(made), prior));
     }
     // A planar end pulled back past a face it becomes flush with. No
-    // bevel ends here: its walls are square to it.
+    // bevel ends here: its walls are square to it. One that passes such faces only in its holes
+    // takes them along.
     if let Some(asks) = levels(body, faces, request)
-        && let Some(made) = cx.metered(&mut remaining, |cx| pull::past_flush(body, &asks, cx))?
+        && let Some(made) = cx.metered(&mut remaining, |cx| {
+            match pull::through_holes(body, &asks, cx)? {
+                None => pull::past_flush(body, &asks, cx),
+                made => Ok(made),
+            }
+        })?
     {
         let parted = pull::parted(body, &asks, &made);
         if !parted.is_empty() {
