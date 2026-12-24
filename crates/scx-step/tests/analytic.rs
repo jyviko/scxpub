@@ -3522,6 +3522,72 @@ fn a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole() {
 }
 
 /// The ellipsoid of [`a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`]
+/// cut flat at x = -3.5, beside its meridian from pole to pole written as a bound of its own,
+/// out and back: the spline's seam, which is no slit to leave out, whichever of the spline's
+/// parameters goes round the axis. The rim is a circle of radius 4 that goes round no pole. The
+/// edge stays, no [`Note::SlitDropped`] is given, and the solid is the ellipsoid less the cap,
+/// `a b c pi (4 / 3 - (1 - h)^2 (2 + h) / 3)` with `h = 0.6`.
+#[test]
+fn the_meridian_of_a_cut_spline_ellipsoid_stays_whichever_parameter_goes_round() {
+    let (a, r, h) = (7.5, 5.0, 0.6);
+    let f = Frame::new(
+        Point3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ball
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let want = a * r * r * PI * (4.0 / 3.0 - (1.0 - h) * (1.0 - h) * (2.0 + h) / 3.0);
+    let mut failed = Vec::new();
+    // The exchanged net's normal is turned.
+    for (round, net, same_sense) in [("u", n.clone(), true), ("v", n.swapped(), false)] {
+        let mut w = W::default();
+        let ellipsoid = stretched_rational(&mut w, &net, a / r);
+        let ends = [-r, r].map(|z| w.vertex([1.0, 2.0, z]));
+        let ax = w.axis([1.0, 2.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let k = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(r)));
+        let meridian = w.add(format!("EDGE_CURVE('',#{},#{},#{k},.T.)", ends[0], ends[1]));
+        let cut = [1.0 - a * h, 2.0, 0.0];
+        let k = w.circle(cut, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.8 * r);
+        let v = w.vertex([cut[0], 2.0 + 0.8 * r, 0.0]);
+        let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+        let (o, out, back) = (w.oe(rim, true), w.oe(meridian, true), w.oe(meridian, false));
+        let bounds = [
+            w.bound(&[o], true, true),
+            w.bound(&[out, back], false, true),
+        ];
+        let side = w.face(&bounds, ellipsoid, same_sense);
+        let o = w.oe(rim, false);
+        let bound = w.bound(&[o], true, true);
+        let plane = w.plane(cut, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let flat = w.face(&[bound], plane, true);
+        let shell = closed_shell(&mut w, &[side, flat]);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        match try_built(&w.file(&[solid])) {
+            Ok(s) => {
+                let dropped = s
+                    .notes
+                    .iter()
+                    .any(|n| matches!(n, Note::SlitDropped { .. }));
+                let v = vol(&s);
+                if dropped || counts(&s)[3] != 2 || (v - want).abs() > 1e-6 * want {
+                    failed.push(format!(
+                        "round {round}: {:?} volume {v} for {want}, {:?}",
+                        counts(&s),
+                        s.notes
+                    ));
+                }
+            }
+            Err(e) => failed.push(format!("round {round}: {e} ({})", e.name())),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The ellipsoid of [`a_closed_spline_ellipsoid_bounded_by_a_slit_along_its_column_is_whole`]
 /// with its slit on another meridian, the circle arc in the plane x = 1, a quarter turn from
 /// the column. The pin takes only the column; scx runs the slit on along the iso line through
 /// it, cut there, and the face is whole (`4/3 pi a b c`). A slit on the equator, which is no

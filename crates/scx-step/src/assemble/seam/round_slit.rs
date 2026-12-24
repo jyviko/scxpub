@@ -44,7 +44,7 @@ use scx_surface::{Sphere, Surface};
 
 use super::about::Perpendicular;
 use super::slit::slit_path;
-use super::{Assembler, Result, Seam, Work, poles, revolution, through_pole};
+use super::{Assembler, Result, Seam, Work, closed_at_two_poles, poles, revolution, through_pole};
 use crate::import::{BuildError, Note, Waits};
 
 /// The most points along a face's slits tried for the upper pole (the pin's
@@ -351,7 +351,8 @@ impl Assembler<'_> {
     /// and whose every edge has exactly its two uses in the body, out and
     /// back along it (a use anywhere else, a rim of this face or a `VERTEX_LOOP`'s face
     /// included, keeps it). A face of slits alone is left as it is, and so is a surface other
-    /// than a sphere closed at two poles, where a slit can be the seam. The face's own loops are
+    /// than a sphere closed at two poles, whichever parameter goes round, where a slit can be
+    /// the seam. The face's own loops are
     /// looked at first; the body's uses are counted only where it has both a slit and a rim,
     /// for its slits' edges alone, the count charged to the work's budget.
     pub(super) fn inner_slits(&self, fi: usize, work: &mut Work<'_>) -> Result<Vec<usize>> {
@@ -360,7 +361,7 @@ impl Assembler<'_> {
         };
         // Most faces have one loop, and no surface is asked for its poles.
         let sphere = matches!(f.surface, Surface::Sphere(_));
-        if f.loops.len() < 2 || (!sphere && poles(&f.surface).len() > 1) {
+        if f.loops.len() < 2 || (!sphere && closed_at_two_poles(&f.surface)) {
             return Ok(Vec::new());
         }
         let mut slits: Vec<usize> = Vec::new();

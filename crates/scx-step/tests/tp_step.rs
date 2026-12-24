@@ -10949,11 +10949,28 @@ fn a_branched_slit_in_a_face_takes_nothing_from_it() {
         let solid = w.add(format!("MANIFOLD_SOLID_BREP('Part',#{shell})"));
         let ex = w.file(&[solid]);
         for (how, r) in [("plain", try_built(&ex)), ("app", app_built(&ex))] {
-            if solid_of(&r, 6, 4000.0, 1e-9) {
-                full_clean(r.as_ref().unwrap());
-            } else {
+            if !solid_of(&r, 6, 4000.0, 1e-9) {
                 failed.push(format!("{label} {how}: {}", told(&r)));
+                continue;
             }
+            let s = r.as_ref().unwrap();
+            full_clean(s);
+            // The top, the last face written, and as many edges as the slit has branches.
+            let dropped: Vec<(u64, usize)> = s
+                .notes
+                .iter()
+                .filter_map(|n| match n {
+                    Note::SlitDropped { face, edges } => Some((*face, *edges)),
+                    _ => None,
+                })
+                .collect();
+            let top = *faces.last().unwrap();
+            assert_eq!(
+                dropped,
+                [(top, branches.len())],
+                "{label} {how}: {:?}",
+                s.notes
+            );
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

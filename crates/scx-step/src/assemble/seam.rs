@@ -159,6 +159,22 @@ fn poles(surface: &Surface) -> Vec<Pole> {
     }
 }
 
+/// Whether `surface` closes at two poles, of a spline whichever parameter goes round: [`poles`]
+/// names those of one closed round `u`, and one closed round `v` is asked at its sides in `u`,
+/// as [`Assembler::seam_face`] asks before it exchanges the two.
+fn closed_at_two_poles(surface: &Surface) -> bool {
+    match surface {
+        Surface::Nurbs(n)
+            if n.period(ParamAxis::U).is_none() && n.period(ParamAxis::V).is_some() =>
+        {
+            [Boundary::UMin, Boundary::UMax]
+                .into_iter()
+                .all(|side| pole_of_side(n, side).is_some())
+        }
+        _ => poles(surface).len() > 1,
+    }
+}
+
 /// The procedural revolution `surface` is (the pin's placed revolution, `Kind::Revolved`).
 fn revolution(surface: &Surface) -> Option<&Revolution> {
     match surface {
