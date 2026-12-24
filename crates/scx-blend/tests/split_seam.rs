@@ -10,10 +10,10 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, TakenWhole, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -833,6 +833,87 @@ fn a_seam_beside_the_ring_s_round_keeps_its_place() {
         let end = 15.0 - rail_over(seam, r);
         assert_cut(&out, far, count, &[under, &[[last, end]]].concat());
     }
+}
+
+/// The seam ends on the cut's own edge, and the cut has taken the seam's short end above it: the
+/// vertex that end stood on parts the edge and has no other edge (row `PF7705`). The two pieces are
+/// one edge to the round, so the piece beside the corner, 0.25 long at 83 degrees, needs no section of
+/// its own. The seam keeps its place and ends at the rail; the solid is that of the post with its seam
+/// on the far side. Still open: the round is two faces, parted where the seam meets it, for the one
+/// face it has with the seam elsewhere (18 faces, 39 edges, 26 vertices).
+#[test]
+fn a_vertex_the_seam_left_on_the_cut_is_no_corner() {
+    for (r, seams) in [(1.45, &[83.0, 276.0][..]), (2.0, &[83.0, 86.0, 277.0][..])] {
+        let far = vol(&crossed(&RING, 180.0, r).unwrap());
+        for &seam in seams {
+            let out = crossed(&RING, seam, r).unwrap_or_else(|e| panic!("{r}, {seam}: {e}"));
+            let end = 15.0 - rail_over(seam, r);
+            assert_cut(&out, far, (19, 42, 28), &[[0.0, 0.4], [1.0, end]]);
+        }
+    }
+}
+
+/// The ring's round, whose edge the bare vertex parts, asked together with a cube's corner beside it: a
+/// round of 21 on one edge that takes the other two edges' rounds of 5 away whole, left out as asked. Both
+/// are named by a warning, as without the ring (row `PF3045`), and the two solids are those of each
+/// asked alone.
+#[test]
+fn a_pick_a_wider_round_takes_is_named_beside_a_bare_vertex() {
+    let ring = with_cx(|cx| cut_post(&RING, 83.0, cx));
+    let (b, corner) = with_cx(|cx| {
+        let at = Frame::new(Point3::new(100.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let cube = scx_make::block(&at, [mm(20.0); 3], cx).unwrap().body;
+        let b = boolean(&ring, &cube, BooleanOp::Union, cx).unwrap().body;
+        let along = |d: Vec3| {
+            let mid = Point3::new(100.0, 0.0, 0.0) + d * 10.0;
+            let mut on = b.edges().filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                curve.point(interval.mid()).distance(mid) < 1e-9
+            });
+            on.next().unwrap().id()
+        };
+        let corner = [Vec3::X, Vec3::Y, Vec3::Z].map(along);
+        (b, corner)
+    });
+    let [x, y, z] = corner;
+    let ask = |edges: Vec<EdgeId>, r: f64| BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(cut_edges(&b), 2.0),
+        ask(vec![x], 21.0),
+        ask(vec![y], 5.0),
+        ask(vec![z], 5.0),
+    ];
+    let opts = BlendOptions {
+        taken_whole: TakenWhole::Drop,
+        ..BlendOptions::default()
+    };
+    let out = with_cx(|cx| blend_with(&b, &asks, &opts, cx).unwrap().done);
+    let taken: Vec<Entity> = out
+        .report
+        .warnings
+        .iter()
+        .filter(|w| {
+            let why = NotHonoured::TakenByRound { by: Some(x) };
+            w.kind == WarningKind::PickNotHonoured { why }
+        })
+        .map(|w| w.entity)
+        .collect();
+    assert_eq!(taken, [Entity::Edge(y), Entity::Edge(z)]);
+    assert_eq!(out.body.faces().count(), 19 + 5);
+    let ring = vol(&crossed(&RING, 83.0, 2.0).unwrap());
+    // the cube with its R21 alone, SolidCraft's figure
+    let want = ring + 6_107.529;
+    assert!(
+        (vol(&out.body) - want).abs() < 1e-3,
+        "{} {want}",
+        vol(&out.body)
+    );
 }
 
 /// Farther round, and on the ring's other side, where the wall has a gap clear of the round, the seam
