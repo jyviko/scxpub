@@ -1399,8 +1399,8 @@ fn a_steep_arc_beside_a_rising_plane_is_refused() {
 
 /// A slanted underside beside a stepped one (row `PF7331`): the slanted plane holds the step's level
 /// edge, which ends short of the rail. Where the step falls the round ends on the slanted plane,
-/// whichever wing is which. Where it rises, or where the undersides are split through the vertex,
-/// the round is refused by name, never built with an open or wrong end.
+/// whichever wing is which, and split through the vertex or not (row `PF7669`). Where it rises the
+/// round is refused by name, never built with an open or wrong end.
 #[test]
 fn a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it() {
     for d in [5.0, -5.0, 20.0, -20.0] {
@@ -1426,7 +1426,7 @@ fn a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it() {
                 ),
             ] {
                 fills(&b, fill, ends);
-                assert!(rounded(&split(&b), Proofs::Sample).is_err(), "{d} {s}");
+                fills(&split(&b), fill, ends);
             }
         }
         for s in [-5.0, -20.0] {
@@ -1438,6 +1438,23 @@ fn a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A level underside beside a stepped one (row `PF7669`): the level plane holds the step's level edge,
+/// and the round ends level all over, whichever wing is which, split through the vertex or not.
+#[test]
+fn a_round_past_a_short_level_edge_ends_on_the_level_plane_beside_it() {
+    let ends = [
+        Point3::new(5.0 + R, 5.0, 0.0),
+        Point3::new(5.0, 5.0 + R, 0.0),
+    ];
+    for s in [5.0, 20.0, 30.0] {
+        let step = Under::Step(s);
+        for b in [wings(Under::Flat, step), wings(step, Under::Flat)] {
+            fills(&b, upright(), ends);
+            fills(&split(&b), upright(), ends);
         }
     }
 }

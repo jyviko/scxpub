@@ -1584,10 +1584,22 @@ fn auto_route(
             };
             // faces between two end faces, the end on one curved one's surface (row PF6777)
             let held = || matches!(corner.hold(), Some(crate::free_cap::EndHold::Crowded(_)));
+            // faces between two plane end faces, one's plane holding the other's side edge, which
+            // is too short for a cap on both (row PF7669): the crease trim's, built or refused
+            // there
+            let short = || match blended {
+                [e] => {
+                    corner.others().len() > 3
+                        && supports(e).is_some_and(|s| {
+                            crate::free_cap::plane_over_side(body, corner, s).is_some()
+                        })
+                }
+                _ => false,
+            };
             // both side edges lean and one is a curve: nothing closes the end (row PF6777)
             if corner.hold() == Some(crate::free_cap::EndHold::Nothing) {
                 via(event, SetbackWhy::NoEndSurface)
-            } else if corner.others().len() == 2 || two || plane() || held() || free() {
+            } else if corner.others().len() == 2 || two || plane() || held() || free() || short() {
                 CornerRoute::Built(event)
             } else {
                 via(event, SetbackWhy::Crowded)

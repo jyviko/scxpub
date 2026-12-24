@@ -900,14 +900,14 @@ pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
                     .find_map(|(end, v)| {
                         let corner = plan.corner(v)?;
                         let supports = corner::split_faces(plan, r, end);
-                        let holds = match corner.hold() {
-                            Some(EndHold::Two(f)) => f,
-                            Some(EndHold::Crowded(h)) if h.meets != h.on => h.face,
+                        let (holds, flat) = match corner.hold() {
+                            Some(EndHold::Two(f)) => (f, false),
+                            Some(EndHold::Crowded(h)) if h.meets != h.on => (h.face, false),
                             Some(EndHold::Crowded(_) | EndHold::Nothing) => return None,
-                            None => plane_over_side(body, corner, supports)?,
+                            None => (plane_over_side(body, corner, supports)?, true),
                         };
                         let (_, ends) = corner::end_faces(body, corner.others(), supports)?;
-                        if one_wall(body, ends, &reach_of(body)?) {
+                        if !flat && one_wall(body, ends, &reach_of(body)?) {
                             return None;
                         }
                         let past = |l: &&crate::leave::Leave| {
@@ -926,9 +926,12 @@ pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
     })
 }
 
-/// Of two plane end faces with one edge between them, the one whose plane holds the other's side
-/// edge, where the other's does not hold its own (row `PF7331`: a slanted wing beside a stepped
-/// one). `None` at any other end.
+/// Of two plane end faces, the one whose plane holds the other's side edge, where the other's does
+/// not hold its own (row `PF7331`: a slanted wing beside a stepped one), however many faces the
+/// vertex has between the two (row `PF7669`: undersides split through it): they are not beside the
+/// round. With faces between, two in one plane hold each other's, and the one with the longer side
+/// edge is given; with one edge between, `None` there (row `PF7332` ends that round). `None` at any
+/// other end.
 pub(crate) fn plane_over_side(
     body: &Brep,
     corner: &Corner,
@@ -939,19 +942,19 @@ pub(crate) fn plane_over_side(
     }
     let tol = body.resolution().approx().mm();
     let (middle, ends) = corner::end_faces(body, corner.others(), supports)?;
-    if middle.len() != 1 {
-        return None;
-    }
+    let side = |g: FaceId| {
+        corner.others().iter().find_map(|&y| {
+            let y = body.edge(y).filter(|_| !middle.contains(&y))?;
+            y.fins().any(|fin| fin.face == g).then_some(y)
+        })
+    };
     // whether the plane of `f` holds the straight side edge of `g`
     let holds = |f: FaceId, g: FaceId| -> Option<bool> {
         let Surface::Plane(p) = body.face(f)?.surface() else {
             return None;
         };
         let (o, n) = (p.frame().origin(), Vec3::from(p.frame().z()));
-        let side = corner.others().iter().find_map(|&y| {
-            let y = body.edge(y).filter(|_| !middle.contains(&y))?;
-            y.fins().any(|fin| fin.face == g).then_some(y)
-        })?;
+        let side = side(g)?;
         Some(
             is_line(side, tol)
                 && [side.start().point(), side.end().point()]
@@ -962,6 +965,11 @@ pub(crate) fn plane_over_side(
     match (holds(ends[0], ends[1])?, holds(ends[1], ends[0])?) {
         (true, false) => Some(ends[0]),
         (false, true) => Some(ends[1]),
+        (true, true) if middle.len() > 1 => {
+            let long = |f: FaceId| Some(side(f)?.start().point().distance(side(f)?.end().point()));
+            let first = long(ends[0])? >= long(ends[1])?;
+            Some(if first { ends[0] } else { ends[1] })
+        }
         _ => None,
     }
 }

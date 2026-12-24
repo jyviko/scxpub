@@ -4993,7 +4993,8 @@ fn end_cut(
     }
     // one plane end face's plane holds the other's short side edge (row PF7331)
     if held.is_none()
-        && short
+        && es.len() >= 4
+        && r.taper.is_none()
         && r.turned.is_none()
         && let Some(cut) = held_plane_cap(body, plan, r, v, tol)
     {
