@@ -20,6 +20,13 @@
 //! which the net is built, run on (a vanishing other end keeps its closing piece, row
 //! `PF1924`).
 //!
+//! A ball's run keeps the former limit: half the parameter its spans ran over as traced (however
+//! far it was run on past the other end since), and no further than the run's own limit there. Its
+//! net then has its rows where it had them before the held chamfer's room. The planned end is a
+//! round number on a body of round sizes, and so were the rows shared out up to it: a foot's round
+//! of 1 beside an upright's net of 8 ran along the row at 1, where no crossing of the line is
+//! proved ([`Blend::runs_along`]), and was sampled under Prove (row PF7198's `pass_order` tests).
+//!
 //! [`trace_past`]: super::trace_past
 
 use super::room::EndCut;
@@ -32,7 +39,12 @@ use scx_surface::blend::{Blend, RailSpan, rail_curve_closed};
 use crate::TraceError;
 use crate::chain::curve_of;
 
-/// `run` with its spans marched on past its `end` (0 or 1, the module docs), no farther than
+/// A ball's open end is traced on past by this share of the trace's span (the pin's
+/// `surface_extension_factor`).
+pub(crate) const EXTENSION: f64 = 0.5;
+
+/// `run` with its spans marched on past its `end` (0 or 1, the module docs), `traced` being the
+/// run as it was before any end was run on, no farther than
 /// its planned end where the end faces' planes `planned` cut it ([`EndCut`]). `None` where there is nothing to run on: a
 /// closed-form run (its ends are its faces' edges), a run that closes on a vertex at that
 /// end, spans already at the run's limit, or a march that does not go on (its first station
@@ -43,7 +55,7 @@ use crate::chain::curve_of;
 /// The budget's and the stop's.
 pub(crate) fn past_end(
     body: &Brep,
-    run: &Run,
+    [run, traced]: [&Run; 2],
     end: usize,
     planned: Option<&EndCut>,
     tol: f64,
@@ -55,12 +67,20 @@ pub(crate) fn past_end(
         Err(_) => Ok(None),
         ok => ok,
     };
-    typed(march_past(body, run, end, planned, tol, budget, stop))
+    typed(march_past(
+        body,
+        [run, traced],
+        end,
+        planned,
+        tol,
+        budget,
+        stop,
+    ))
 }
 
 fn march_past(
     body: &Brep,
-    run: &Run,
+    [run, traced]: [&Run; 2],
     end: usize,
     planned: Option<&EndCut>,
     tol: f64,
@@ -74,9 +94,11 @@ fn march_past(
     if run.closed.is_some() || run.closes.get(end).is_some_and(Option::is_some) {
         return Ok(None);
     }
-    let Some(room) = run.room() else {
+    let held = run.blend.held_along();
+    let room = run.room().filter(|_| held);
+    if held && room.is_none() {
         return Ok(None);
-    };
+    }
     let (lo, hi) = (first.t()[0], last.t()[1]);
     let (dir, from) = if end == 0 {
         (-1.0, *first)
@@ -87,7 +109,16 @@ fn march_past(
     // perf: PF1992, the march runs on while both feet stay in their supports' grown domains
     // (no longer to the run's reach, PF5697, nor half its span before it): longer run-on legs
     // and nets at every such end where a support is broad
-    let limit = room.caps.get(end).copied().unwrap_or(t0);
+    let limit = if let Some(room) = &room {
+        room.caps.get(end).copied().unwrap_or(t0)
+    } else {
+        let (Some(a), Some(b)) = (traced.spans.first(), traced.spans.last()) else {
+            return Ok(None);
+        };
+        let lim = run.lims.get(end).copied().unwrap_or(t0);
+        let want = t0 + dir * EXTENSION * (b.t()[1] - a.t()[0]);
+        if (want - lim) * dir > 0.0 { lim } else { want }
+    };
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);
     }
@@ -116,9 +147,9 @@ fn march_past(
         exits: run.exits,
         exit_past_end: run.exit_past_end,
         proofs: run.proofs,
-        grown: Some(room.grown),
+        grown: room.as_ref().map(|r| r.grown),
         flat_past: [[None; 2]; 2],
-        planned,
+        planned: planned.filter(|_| held),
         far_edge: [None; 2],
         free_end: false,
     };
@@ -132,13 +163,13 @@ fn march_past(
         .station_from(t0, seeds)
         .map_err(|cause| TraceError::Station { edge: e, cause })?;
     // the room in the turn of the feet the march leaves from
-    let room = room.aligned(station.near().uv);
+    let room = room.map(|r| r.aligned(station.near().uv));
     let tracer = Tracer {
-        grown: Some(room.grown),
+        grown: room.as_ref().map(|r| r.grown),
         ..tracer
     };
     // a foot already outside its grown domain at the spans' end: no room past it
-    if !room.holds(station.near().uv) {
+    if room.is_some_and(|r| !r.holds(station.near().uv)) {
         return Ok(None);
     }
     budget.charge(1)?;

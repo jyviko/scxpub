@@ -5265,16 +5265,29 @@ fn run_on(
 ) -> Result<Option<(Run, Extent1d)>, GeomError> {
     // the march stops at the planned end, as the pin's sections past an end do
     let cut = crate::trace::room::EndCut::new(planned.0, planned.1);
-    let on = crate::trace::past_end(ctx.body, run, end, cut.as_ref(), ctx.tol, budget, stop)
-        .map_err(|cause| match cause {
-            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-            _ => GeomError::Stopped,
-        })?;
+    let on = crate::trace::past_end(
+        ctx.body,
+        [run, ctx.run],
+        end,
+        cut.as_ref(),
+        ctx.tol,
+        budget,
+        stop,
+    )
+    .map_err(|cause| match cause {
+        crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+        _ => GeomError::Stopped,
+    })?;
     // the net runs on over the marched leg as far as its spans keep both feet in their grown
     // domains, proved over each span (t2 1221zzRL): the march's clipped predictor does not
     // establish the corrected span's containment, and the same rule reads reused spans
     // ([`spans_on`])
     Ok(on.map(|on| {
+        // a ball's net runs as far as its march went ([`crate::trace::past_end`])
+        if !run.blend().held_along() {
+            let wide = marched(&on, wide, end).unwrap_or(wide);
+            return (on, wide);
+        }
         let from = if end == 0 { wide.min() } else { wide.max() };
         let to = on
             .room()
@@ -5291,7 +5304,18 @@ fn run_on(
     }))
 }
 
-/// `wide` run on at `end` over `run`'s own spans past `along`, as far as they carry both feet
+/// `wide` run on at `end` to where `on`'s spans end.
+fn marched(on: &Run, wide: Extent1d, end: usize) -> Option<Extent1d> {
+    let (first, last) = (on.spans().first()?, on.spans().last()?);
+    if end == 0 {
+        Extent1d::new(first.t()[0].min(wide.min()), wide.max())
+    } else {
+        Extent1d::new(wide.min(), last.t()[1].max(wide.max()))
+    }
+}
+
+/// `wide` run on at `end` over `run`'s own spans past `along`: a ball's by at most half of `along`,
+/// as [`crate::trace::past_end`] marches it; a held chamfer's as far as they carry both feet
 /// inside their supports' grown domains and within the run's own limits there
 /// ([`crate::trace::Run::room`], row PF1992): the same rule as the march past an open end, so
 /// the net's room does not depend on whether the trace already reached it (t2 1221zzQZ).
@@ -5302,6 +5326,20 @@ fn spans_on(
     end: usize,
     planned: (&[Frame], Point3),
 ) -> Extent1d {
+    if !run.blend().held_along() {
+        let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
+            return wide;
+        };
+        let most = crate::trace::EXTENSION * along.length();
+        let over = if end == 0 {
+            let to = first.t()[0].max(along.min() - most);
+            Extent1d::new(to.min(wide.min()), wide.max())
+        } else {
+            let to = last.t()[1].min(along.max() + most);
+            Extent1d::new(wide.min(), to.max(wide.max()))
+        };
+        return over.unwrap_or(wide);
+    }
     let Some(room) = run.room() else {
         return wide;
     };

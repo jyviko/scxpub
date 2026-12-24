@@ -59,7 +59,7 @@ mod seam_ball;
 mod sections;
 pub(crate) use ball_regular::section_at as ball_section_at;
 pub(crate) use joined_run::{JoinedRun, joined_run};
-pub(crate) use past_end::past_end;
+pub(crate) use past_end::{EXTENSION, past_end};
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
     joins_at_crossing_on as roll_on_joins_at_crossing_on, next_of as roll_on_next,
@@ -6244,6 +6244,13 @@ fn run<R: Reach>(
             let most = t + dir * closing.filter(|_| !shared).unwrap_or(f64::INFINITY);
             *l = if (o - most) * dir > 0.0 { most } else { o };
             *c = *l;
+        }
+    }
+    // a chamfer held up to a tangent end is capped in the plane square to the edge there; past it
+    // the wedge has turned over and holds no section
+    for ((l, c), t) in lims.iter_mut().zip(&mut caps).zip([ta, tb]) {
+        if kept[usize::from(t > tm)] {
+            (*l, *c) = (t, t);
         }
     }
     // a law past an end is traced no farther than five extension factors of its interval
