@@ -778,7 +778,19 @@ fn cylinders(
     {
         for k in curves {
             k.near = Length::from_mm(near);
-            k.on_surfaces = Some(Length::from_mm(pair.off_walls()));
+            // Read off the ellipse as it is written, whatever its plane, centre and frame were
+            // rounded by. A point of the ideal one is on one wall with `|y'| = |y|`, so `d` and the
+            // radii's difference at most off the other: rounds of 15 whose axes a rounding parts by
+            // `8e-14`, 0.46 rad apart, have branches `2.3e-6` from ellipses on both walls to `1e-12`.
+            let off = |w: &Revolution, r: f64| {
+                scx_surface::conic_off_wall(&k.curve, (w.axes.o, w.axes.z), Length::from_mm(r))
+            };
+            k.on_surfaces = match (ra.form, rb.form) {
+                (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) => {
+                    off(ra, r1).zip(off(rb, r2)).map(|(a, b)| a.max(b))
+                }
+                _ => None,
+            };
         }
     }
     answer

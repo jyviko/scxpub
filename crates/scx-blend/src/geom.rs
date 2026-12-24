@@ -698,8 +698,8 @@ pub struct Rib {
     /// gap of the curve's distance from the surface ([`scx_brep::chart_gap`]), as a
     /// Boolean's section records them (`QK3c`). Both of the rib's uses record it (01 §2.1:
     /// a form not exact on its surface carries a bound, even inside the resolution, so the
-    /// volume closes the gap between the two faces). A closed form that states its distance from the
-    /// surfaces records that. `None` for an exact or marched rib.
+    /// volume closes the gap between the two faces). For a closed form that states its distance from the
+    /// surfaces, the enclosed gaps of the pcurves written for it. `None` for an exact or marched rib.
     pub(crate) stands: Option<Length>,
     /// A tangent end's rib solved at the end surface's standoff `lambda0` from that end
     /// (`rib_march::Standoff`, the pin's `TangentEndRib::standoff`): its pcurve on the end
@@ -6006,16 +6006,19 @@ struct CutPiece {
     /// A traced piece's certificate (its curve's bound from both surfaces, which the rib's
     /// edge records, [`Rib::sampled`]; row PF1568) and, where the tracing took a retry
     /// (PF1216: [`Owed::ScxRetry`], the branch written by the dense cubic after the march's
-    /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. A closed
-    /// form's piece has the distance it states from the surfaces
-    /// ([`scx_ssi::analytic::IntersectionCurve::on_surfaces`]), `None` where it is exact.
+    /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. `None`
+    /// for a closed form's piece.
     traced_bound: Option<(CurveBound, Option<Owed>)>,
     /// Where the tracing's sampled arm ran (the decision site `MarchCert`, row PF3784, under
     /// [`Proofs::Sample`]): the basis its mark records, `Basis::Decided` owing
     /// [`Owed::MarchCert`], which the rib's edge records ([`Rib::sampled`]).
     decided: Option<Basis>,
-    /// The pcurves' certified distance from the curve ([`Rib::stands`]), `None` for an exact piece.
+    /// A traced piece's pcurves' certified distance from its curve ([`Rib::stands`]).
     stands: Option<Length>,
+    /// How far a closed form that is not the section stands from the two surfaces
+    /// ([`scx_ssi::analytic::IntersectionCurve::on_surfaces`]): the rib's edge records it, and its
+    /// uses the gaps of the pcurves written for it. `None` for a trace and for an exact piece.
+    walls: Option<Length>,
 }
 
 impl Ctx<'_> {
@@ -6166,6 +6169,33 @@ impl Ctx<'_> {
     /// it needs no bound of the net's.
     fn closes_on(&self, s: &Support, face: FaceId, curve: &Curve, over: Extent1d) -> bool {
         self.swap(face).is_none() && pcurve_of(curve, s.surface(), over, self.res).is_ok()
+    }
+
+    /// The certified same-parameter gap of a closed form's use, with what evaluating its two curves
+    /// rounds by: in closed form for a cylinder's sinusoid, whose bound is of its rounding, and searched for
+    /// any other form ([`enclosed`]).
+    // perf: a search only for a use of a curve that states a distance from its surfaces, none for a
+    // cylinder's (row PF7179)
+    fn use_gap(
+        &self,
+        surface: &Surface,
+        pc: &Curve2,
+        curve: &Curve,
+        over: Extent1d,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Length, GeomError> {
+        let gap = match (surface, pc) {
+            (Surface::Cylinder(wall), Curve2::AngleWave(wave)) => {
+                scx_surface::wave_gap(wall, wave, curve)
+                    .ok_or(GeomError::Tolerance)?
+                    .mm()
+            }
+            _ => enclosed(surface, pc, curve, over, self.tol, budget, self.stop)
+                .map_err(|e| self.off(face, self.tol, e))?,
+        };
+        let rounding = scx_surface::standing_rounding(curve, surface, over);
+        Ok(Length::from_mm(round_up(gap + rounding)))
     }
 
     /// The same-parameter gap of a closed form `pc` to a sampled net's row `curve` on `surface`,
@@ -9884,8 +9914,10 @@ impl Ctx<'_> {
             // both surfaces (row PF1568; recording none would claim it exact), Certified, or
             // Sampled owing the tracing's own retry where it took one (PF1216), or Decided
             // where the march's sampled arm took its spans (MarchCert, PF3784; a Decided basis
-            // dominates the join)
+            // dominates the join). A closed form off its surfaces records what was enclosed of it, and
+            // on its uses the gaps of these pcurves, whose own chart it need not run along
             let sampled = match piece.traced_bound {
+                None => piece.walls.map(on_walls).transpose()?,
                 Some((bound, owed)) => Some(Arc::new(Recorded {
                     acc: Accuracy::new(bound.to_surfaces()).ok_or(GeomError::Tolerance)?,
                     basis: {
@@ -9896,7 +9928,14 @@ impl Ctx<'_> {
                         piece.decided.map_or(basis, |d| d.join(basis))
                     },
                 })),
-                None => None,
+            };
+            let stands = match piece.walls {
+                None => piece.stands,
+                Some(_) => {
+                    let on = self.use_gap(surface, &on_blend, &piece.curve, over, f, budget)?;
+                    let end = self.use_gap(fs, &on_face, &piece.curve, over, f, budget)?;
+                    Some(on.max(end))
+                }
             };
             return Ok(Rib {
                 curve: piece.curve,
@@ -9905,7 +9944,7 @@ impl Ctx<'_> {
                 on_face: Some(on_face),
                 sampled,
                 grown,
-                stands: piece.stands,
+                stands,
                 standoff: None,
                 corner: None,
             });
@@ -10306,21 +10345,14 @@ impl Ctx<'_> {
             {
                 Ok(curves
                     .into_iter()
-                    .map(|p| {
-                        let chart = |off: Length| {
-                            [surface, fs]
-                                .into_iter()
-                                .filter_map(|s| scx_brep::chart_gap(s, off))
-                                .fold(off, Length::max)
-                        };
-                        CutPiece {
-                            curve: p.curve,
-                            traced: None,
-                            loose: false,
-                            traced_bound: p.on_surfaces.map(|d| (CurveBound::ToSurfaces(d), None)),
-                            decided: None,
-                            stands: p.on_surfaces.map(chart),
-                        }
+                    .map(|p| CutPiece {
+                        curve: p.curve,
+                        traced: None,
+                        loose: false,
+                        traced_bound: None,
+                        decided: None,
+                        stands: None,
+                        walls: p.on_surfaces,
                     })
                     .collect())
             }
@@ -10392,6 +10424,7 @@ impl Ctx<'_> {
                         traced_bound: Some((c.curve, retried)),
                         decided,
                         stands: Some(Length::from_mm(stands)),
+                        walls: None,
                     });
                 }
                 Ok(out)
@@ -11476,6 +11509,20 @@ pub(crate) enum Off {
     Exhausted(Exhausted),
     /// The search was stopped.
     Stopped,
+}
+
+/// The record of a closed form enclosed within `off` of both its surfaces
+/// ([`scx_ssi::analytic::IntersectionCurve::on_surfaces`]).
+fn on_walls(off: Length) -> Result<Arc<Recorded>, GeomError> {
+    Ok(Arc::new(Recorded {
+        acc: Accuracy::new(off).ok_or(GeomError::Tolerance)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: off,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    }))
 }
 
 /// The record of a `curve` over `over` proved within `tol` of each surface at its pcurve

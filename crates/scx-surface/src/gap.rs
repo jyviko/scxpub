@@ -5425,6 +5425,9 @@ mod nurbs;
 mod sampled;
 mod seam;
 mod sheet;
+mod whole_turn;
+
+pub use whole_turn::{conic_off_wall, wave_gap};
 
 #[cfg(test)]
 mod tests;

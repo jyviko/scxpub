@@ -558,12 +558,17 @@ fn a_nodes_curves_say_how_far_they_stand_off_the_walls() {
                     c.near
                 );
                 let on = c.on_surfaces.unwrap().mm();
-                assert!(on >= d && on <= most, "{d:e}: {on:e}");
+                // `d` off one wall or the other, or half of it off each.
+                assert!(on >= 0.5 * d && on <= most, "{d:e}: {on:e}");
+                let rounding = 64.0 * f64::EPSILON * (p.h + q.h);
                 let (t0, t1) = (c.span.min(), c.span.max());
                 for i in 0..=400 {
                     let x = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 400.0);
                     let off = p.off(x).0.abs().max(q.off(x).0.abs());
-                    assert!(off <= on, "{d:e}: {off:e} off a wall, past {on:e}");
+                    assert!(
+                        off <= on + rounding,
+                        "{d:e}: {off:e} off a wall, past {on:e}"
+                    );
                 }
             }
         }

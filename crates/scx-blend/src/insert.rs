@@ -30108,7 +30108,7 @@ pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
         basis: Basis::Certified(Cert {
             claim: Claim::PcurveOnSurface,
             bound: length,
-            method: Method::Krawczyk,
+            method: Method::Interval,
             reads: Reads::NONE,
         }),
     }))

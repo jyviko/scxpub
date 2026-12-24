@@ -316,16 +316,6 @@ impl Pair {
         Some(if m > 0.0 { near } else { 0.0 })
     }
 
-    /// How far a node's ellipses may stand from either wall, on their whole length. A point of one lies on
-    /// a wall, with `|y'| = |y|`, so its distance from the other's axis differs from its own radius
-    /// by `d` at most; the plane's rounding moves it by no more than itself. Not [`Self::node`]'s
-    /// distance: rounds of 15 whose axes a rounding parts by `8e-14`, 0.46 rad apart, have branches
-    /// `2.3e-6` from ellipses that are on both walls to `5e-12`.
-    pub(super) fn off_walls(&self) -> f64 {
-        let [ra, rb] = self.r;
-        (rb - ra) + self.d + self.tilt + self.rounding
-    }
-
     /// Whether the branches cross, within the tolerance, at one neck and pass each other at the
     /// other: one rod inside the other and touching it, `d = r_b - r_a`.
     pub(super) fn touches(&self, tol: f64) -> bool {
