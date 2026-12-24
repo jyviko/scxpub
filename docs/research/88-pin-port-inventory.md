@@ -163441,6 +163441,10 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `edge-crossing-beside-a-corner-of-leaves-missed`); its union has the vertex from elsewhere, not traced. So its `nearby_intersection`, its
   iso step at inner C0 sides and its iso/curve solve, all parts of that search, are not what was missing, and stay unported.
 - A root is still kept only within the tolerance, and roots within it of each other are one, by the rules that were there. Prove is unchanged.
+- A leaf and a piece of the curve are also no pair where their boxes along their own shapes (`PseudoBox`) miss, as in the pin
+  (`pseudo_box.are_disjoint` in `SmCSIGlobalSolver::LocalSolve`): 14 and 18 % fewer instructions on the two searches below.
+- Cost, user instructions of one cold search, the seam of a spindle leaning 0.1 and 0.3 mm on the other's face, three runs each on one core:
+  14.8 and 15.3 million, against 9.3 and 9.6 before this row and 19.0 and 14.3 in the pin, whose search returns one hit of the two.
 - One spindle on another, leaning 0.1, 0.2, 0.3, 0.5 and 1 mm, turned 20, 45, 77, 90 and 135 degrees: all 25 joined under Sample, 4 faces,
   no finding, each volume Prove's within 5e-14 of it (relative).
 - The pin's solve also turns to the closest pair's equations where it stalls within half a degree of the tangent plane
