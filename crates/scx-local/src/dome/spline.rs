@@ -330,6 +330,10 @@ mod tests {
         }
     }
 
+    fn power_of_two(n: i64) -> f64 {
+        f64::from_bits(u64::try_from(1023 + n).unwrap() << 52)
+    }
+
     /// Two parabolas that meet at the origin, one of weights `first`, one of weights `second`.
     fn two_parabolas(first: [f64; 3], second: [f64; 3]) -> [NurbsCurve<3>; 2] {
         let a = [[-2.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0; 3]];
@@ -344,7 +348,7 @@ mod tests {
     /// whose quotient is infinite.
     #[test]
     fn weights_far_apart_join_as_they_are() {
-        let (low, high) = (2.0_f64.powi(-500), 3.0 * 2.0_f64.powi(573));
+        let (low, high) = (power_of_two(-500), 3.0 * power_of_two(573));
         for (first, second) in [(low, high), (high, low)] {
             let joined = join(&two_parabolas([first; 3], [second; 3])).unwrap();
             for (t, want) in [(0.5, [-1.0, 0.0]), (1.5, [0.75, 0.25]), (2.0, [1.0, 1.0])] {
@@ -362,7 +366,7 @@ mod tests {
     #[test]
     fn weights_no_double_holds_are_refused() {
         for sign in [-1, 1] {
-            let (end, far) = (2.0_f64.powi(500 * sign), 2.0_f64.powi(600 * sign));
+            let (end, far) = (power_of_two(500 * sign), power_of_two(600 * sign));
             let pieces = two_parabolas([end; 3], [1.0, 1.0, far]);
             assert_eq!(join(&pieces), Err(JoinFault::Range { piece: 1 }), "{sign}");
         }
