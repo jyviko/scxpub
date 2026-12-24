@@ -7692,3 +7692,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (c72e97cac7, the application's fixes on, run through `transform_face`): 28 of the 36 turns refused ("the offset is refused" or "the face can't be moved by this amount"), all 12 with the seam at 0; the 8 built are right, and putting each back is refused. The island's plane turns and comes back in all 36. Upright, 4 of 24 turns of the outer plane are refused.
 - scx (PR #364, PF7946): builds the turns and the way back. Before it, one upright turn (0.02 about (8, 0, 9.25)) came out a clean solid of 9391.93, not 9096.27.
 - Row: none (scx right). Evidence: crates/scx-offset/tests/direct/lip.rs.
+### `chamfered-post-wall-moves-only-along-its-seam`
+
+**The round wall or the chamfer of a post can be moved sideways in one direction only: along the seam nobody sees.**
+
+- Input: a post of radius 10 and height 17 with its top rim chamfered by 0.75; the round wall, or the chamfer's cone, moved by 0.12 or 0.5 square to the axis. The same with both rims chamfered (any of the three walls), and for two cones, radii 12, 10 and 6 at heights 0, 8 and 17.
+- Truth: by symmetry the volume is the same in every direction: 5323.251647 at 0.12 and 5319.551462 at 0.5 for the first post (an integral over the two walls; scx to 1e-9).
+- solidcore (bce254529d, the application's fixes on, run): of 0, 37, 90, 180 and 250 degrees it builds 90 alone, the direction of the walls' seams, with the right volume. The others are refused: "an edge of its offset closes to nothing" or "a bridge across a gap in its offset".
+- What a user sees: Transform Face on a chamfered pin works in one direction and fails in the next, with nothing on the model to tell them apart.
+- scx (PF8035): builds them all. The wall that stays fixes where the shared rim starts, and the moved wall's own seam is laid to end there.
+- Row: none (scx right). Evidence: crates/scx-local/tests/replace.rs `eccentric_rims_keep_a_common_seam_vertex`.

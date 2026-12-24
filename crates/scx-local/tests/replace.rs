@@ -2044,3 +2044,137 @@ fn a_nurbs_wall_whose_every_neighbour_moves_runs_on_ruled_past_both_ends() {
         assert_eq!(class(&done.body), Class::Solid);
     }
 }
+
+/// A cylindrical post with a conical chamfer. Move either wall
+/// transversely. By rotational symmetry the volume must be the same
+/// as when moving along the original seam's radial direction.
+#[test]
+fn eccentric_rims_keep_a_common_seam_vertex() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(10., 0.),
+        q(10., 16.25),
+        q(9.25, 17.),
+        q(0., 17.),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+            .unwrap()
+            .body
+    });
+    let mut tested = 0;
+    for f in body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cone(_) | Surface::Cylinder(_)))
+    {
+        let id = f.id();
+        let shifted = |axis| {
+            let move_by = Affine::translation(axis * 0.12);
+            let support = f.surface().transformed(&move_by).unwrap().0;
+            replace(&body, &[(id, support)]).unwrap()
+        };
+        let reference = shifted(Vec3::X);
+        let moved = shifted(Vec3::Y);
+        close(vol(&reference.body), vol(&moved.body));
+        assert!(
+            body.faces()
+                .all(|g| moved.changes.faces.kept(g.id()) == [g.id()])
+        );
+        assert!(
+            body.edges()
+                .all(|e| moved.changes.edges.kept(e.id()) == [e.id()])
+        );
+        assert_eq!(moved.body.vertices().len(), body.vertices().len());
+        let back = replace(&moved.body, &[(id, f.surface().clone())]).unwrap();
+        close(vol(&body), vol(&back.body));
+        for b in [&moved.body, &back.body] {
+            let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+            assert!(check.is_clean());
+            assert_eq!(check.class, Class::Solid);
+        }
+        tested += 1;
+    }
+    assert_eq!(tested, 2);
+}
+
+/// PF8035: a post chamfered at both rims stands on its axis. Its round wall has a fixed seam at
+/// either end, a chamfer has one; each is moved sideways, across the seams too, from just past
+/// the resolution to half a millimetre. The volume hangs on how far, not on which way.
+#[test]
+fn a_wall_between_two_chamfers_moves_any_way_by_any_step() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., 0.),
+        q(9.25, 0.),
+        q(10., 0.75),
+        q(10., 16.25),
+        q(9.25, 17.),
+        q(0., 17.),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
+            .unwrap()
+            .body
+    });
+    let walls: Vec<_> = body
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .map(|f| (f.id(), f.surface().clone()))
+        .collect();
+    assert_eq!(walls.len(), 3);
+    for (id, wall) in &walls {
+        for by in [2e-5, 3e-5, 0.5] {
+            let mut volumes = Vec::new();
+            for degrees in [0_f64, 37., 90., 250.] {
+                let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+                let to = Affine::translation(Vec3::new(c, s, 0.) * by);
+                let moved = replace(&body, &[(*id, wall.transformed(&to).unwrap().0)])
+                    .unwrap_or_else(|e| panic!("{id:?} {by} {degrees}: {e:?}"));
+                let back = replace(&moved.body, &[(*id, wall.clone())])
+                    .unwrap_or_else(|e| panic!("{id:?} {by} {degrees} back: {e:?}"));
+                close(vol(&back.body), vol(&body));
+                for b in [&moved.body, &back.body] {
+                    let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+                    assert!(check.is_clean(), "{id:?} {by} {degrees}: {check:?}");
+                    assert_eq!(b.vertices().len(), body.vertices().len());
+                }
+                volumes.push(vol(&moved.body));
+            }
+            for v in &volumes {
+                close(*v, volumes[0]);
+            }
+            // the walls of 0.5 mm, by an integral over the three of them
+            if by > 0.1 {
+                let want = if matches!(wall, Surface::Cylinder(_)) {
+                    5298.395413
+                } else {
+                    5302.321791
+                };
+                assert!((volumes[0] - want).abs() < 2e-6, "{} {want}", volumes[0]);
+            }
+        }
+    }
+}
