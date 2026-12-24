@@ -649,6 +649,26 @@ impl<'a> Piece<'a> {
     }
 }
 
+/// `uses` without the slits among them: an edge run out and straight back along one pcurve. The two
+/// runs, and the steps between them and the rest of the loop, are each other's reverse, so they
+/// change the count of no place. Followed as pieces they would be read apart: a slit that slants
+/// little across the rows (a coil's helix on the rod it touches, row PF7888) is many zones wide in a
+/// row for the least it is moved across it.
+fn unslit(uses: &[EdgeUse]) -> Vec<&EdgeUse> {
+    let mut kept: Vec<&EdgeUse> = Vec::with_capacity(uses.len());
+    for u in uses {
+        let back = kept
+            .last()
+            .is_some_and(|k| k.edge == u.edge && k.sense != u.sense && k.geom == u.geom);
+        if back {
+            kept.pop();
+        } else {
+            kept.push(u);
+        }
+    }
+    kept
+}
+
 /// The loops of `face` in pieces: each use broken at its pcurve's knots, and the straight steps
 /// over the joints' gaps and the pcurves' breaks, which close each loop as [`overlaps`] does.
 /// `None` once they are more than [`FOLLOWED_PIECES`].
@@ -656,7 +676,7 @@ fn pieces_of(face: &FaceRecord) -> Option<Vec<Piece<'_>>> {
     let mut pieces: Vec<Piece<'_>> = Vec::new();
     for l in &face.loops {
         let first = pieces.len();
-        for u in &l.uses {
+        for u in unslit(&l.uses) {
             match &u.geom {
                 UseGeom::Point(p) => pieces.push(Piece::step(*p, *p)),
                 UseGeom::Pcurve { curve, interval } => {
