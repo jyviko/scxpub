@@ -155803,6 +155803,7 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
 
+
 ## PF7883 as built (2026-12-24, area-lab-radial-order-1): the normal of a drafted conic wall, enclosed
 
 - **Before:** the Full check left the order of the faces undecided, `RadialOrder` with `Why::Enclosure`, at every seam and rim beside a wall drafted from a conic: 7 of the 18 edges of the tapered oval alone, more on the join. Volumes right.
@@ -157133,3 +157134,18 @@ refused and the test's own stage. Its description names the options that fail to
   some of the twins run for many minutes. Those recorded show their row: PF7833 (`acid_1_half_torus`), PF7834 (`acid_7_holed_cone`), PF7836 (`acid_2_spline_tray`,
   `acid_9_twisted_loft`, the drum's five rings), PF7739 and PF7742 (the drum). PF7835 has the time: the half torus with notch and rounds
   gives no answer in 15 minutes and is named at the failing step in its case; the drum's ring takes over a minute to be refused.
+
+## PF7215 as built, part 1 (2026-12-24): a profile of thousands of spans is offset as a turn
+
+- The pin's #28777 offsets a turned spline by turning its profile's offset. `offset_revolved` does that already (PF7475 has the
+  pin's two user cases), so this part takes what the same change cured beside it.
+- The revolved offset's checks draw their halvings from a pool of the number of pieces between the profile's breaks and `MAX_PIECES`
+  (4096) more. The limit was `MAX_PIECES` with those pieces counted in it, so a wall of 6,000 spans was `Undecided` at once and went
+  to the general net.
+- Tests ported with it: the profile's joints (tangent and curvature, and from degree 4 the curvature's slope), and the far and the long
+  ellipse, which main did right already.
+- Left: a net's very short side taken for a pole; a profile meeting the axis at an angle, moved away from it, which is refused
+  (`Apex`) where the pin leaves a rim.
+- Not taken: the pin's tests of its own budgets, cancel polls and record bounds, which have no counterpart here.
+
+sampled: none. retries: none. slow-downs: more halvings before `Undecided` on a profile of many spans, one a span; not measured.
