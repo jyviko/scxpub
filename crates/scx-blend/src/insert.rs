@@ -10018,6 +10018,16 @@ fn unroomed(
             Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
                 return Err(InsertError::Plan(e));
             }
+            // row PF1992: a chamfer held to its distances whose feet run back along its faces: no
+            // trim takes it, and the fold says why where the leave off its face does not
+            Err(
+                e @ PlanError::Trace {
+                    ask,
+                    cause: crate::TraceError::Folds { .. },
+                },
+            ) if kept.is_empty() && asks.get(ask).is_some_and(|a| a.size.held_law(a.section)) => {
+                return Err(InsertError::Plan(e));
+            }
             Err(_) => return Ok(None),
         };
     crate::crease_trim::crease_trim(body, &past, kept, budget, cx)

@@ -69,7 +69,10 @@ fn a_round_into_a_hollow_names_the_pin_fit_less_its_margin() {
 
 /// [163] as SolidCraft asks it: the upright edge's tangent chain (2 edges) chamfered. The pin
 /// builds no size (SolidCraft's "no distance tried builds"); scx builds up to just under the
-/// rounds' radius, Full clean, and from 2 on refuses with the trace's reason. Beyond the pin.
+/// rounds' radius, Full clean, and from 2 on refuses it. Beyond the pin.
+/// Where the upright edge runs into the rounds' crease, that ellipse (semi-axes 2 and 2 sqrt 2)
+/// bends by `1 / sqrt 2` per mm, into the corner, and each foot stands `d / sqrt 2` that way: it
+/// moves on at the rate `1 - d / 2`, none at 2, and past it the chamfer folds.
 #[test]
 fn a_chained_chamfer_into_a_rounded_corner_builds_below_the_radius() {
     let cube = block([0.0, 0.0, 0.0], [20.0, 20.0, 20.0]);
@@ -85,7 +88,12 @@ fn a_chained_chamfer_into_a_rounded_corner_builds_below_the_radius() {
         let removed = vol(&rounded) - vol(&b);
         assert!((removed - want).abs() < 2e-5, "d = {d}: {removed}");
     }
-    for (d, name) in [(2.0, "trace_stands_still"), (4.0, "trace_too_tight")] {
+    for (d, name) in [
+        (2.0, "blend_too_large"),
+        (2.01, "blend_too_large"),
+        // SolidCraft's call: each foot starts off its face, on a round the edge is no line for
+        (4.0, "blend_unrolled"),
+    ] {
         let e = blend(&rounded, &[chamfer_ask(edges.clone(), d)]).expect_err("built");
         assert_eq!(e.name(), name, "d = {d}: {e}");
     }
