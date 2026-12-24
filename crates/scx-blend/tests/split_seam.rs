@@ -845,17 +845,16 @@ fn a_seam_with_a_gap_beside_the_round_keeps_its_place() {
     }
 }
 
-/// The post with no slot (row `PF7082`; the first is Brett's report, the seam at 280 degrees): the
-/// seam stands where it was given. Past the round it runs the post's whole height; under the round,
-/// up to the rail, the two sides of the post alike.
+/// The post with no slot (row `PF7082`): a seam that does not end on the cut's edge stands where it was
+/// given. Past the round it runs the post's whole height; under the round, up to the rail, the two sides
+/// of the post alike. (One that ends on the cut's edge, as at 280 degrees, the Boolean has moved before
+/// the round, `scx_boolean`'s `seam_off`, row `PF5460`.)
 #[test]
 fn a_seam_of_a_plain_post_keeps_its_place() {
     let far = vol(&crossed(&PLAIN, 180.0, 2.0).unwrap());
     // the pin's volume, to its record's digits
     assert!((far - 4_304.522_871).abs() < 1e-5, "{far}");
     for (seam, under) in [
-        (280.0, false),
-        (80.0, false),
         (120.0, false),
         (240.0, false),
         (100.0, true),
