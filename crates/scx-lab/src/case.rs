@@ -100,6 +100,10 @@ pub enum BlendKind {
     Round,
     /// An equal-distance chamfer.
     Chamfer,
+    /// A circular round sized by the width of its chord (PF7661).
+    Chord,
+    /// The curvature-continuous round of the area a ball of the given radius takes off (PF7661).
+    Curvature,
 }
 
 /// A primitive's face, named by its outward normal in the primitive's frame (a box's six,
@@ -343,6 +347,10 @@ pub enum Node {
     },
     /// A tapered extrusion of a profile ([`crate::taper`]).
     Tapered(crate::taper::Tapered),
+    /// A profile pulled straight up ([`crate::extruded`], PF7661).
+    Extruded(crate::extruded::Extruded),
+    /// The outline of a shape's flat face pulled up from it ([`crate::extruded::Raised`]).
+    Raised(crate::extruded::Raised),
     /// A loft from one profile to another ([`crate::loft`]).
     Loft(crate::loft::Loft),
     /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
@@ -767,6 +775,8 @@ impl Case {
                     | Node::Torus { .. }
                     | Node::Block { .. }
                     | Node::Tapered(_)
+                    | Node::Extruded(_)
+                    | Node::Raised(_)
                     | Node::Loft(_)
                     | Node::Swept(_)
                     | Node::Revolved(_)
@@ -856,6 +866,8 @@ impl Case {
             | Node::Torus { .. }
             | Node::Block { .. }
             | Node::Tapered(_)
+            | Node::Extruded(_)
+            | Node::Raised(_)
             | Node::Loft(_)
             | Node::Swept(_)
             | Node::Revolved(_)

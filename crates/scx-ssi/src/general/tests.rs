@@ -877,6 +877,7 @@ mod rim_lost;
 mod rim_point;
 mod rim_saddle;
 mod rim_seed;
+mod rim_sliver;
 mod rim_start;
 mod rim_touch;
 mod rims;
