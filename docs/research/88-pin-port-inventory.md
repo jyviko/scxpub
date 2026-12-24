@@ -161557,3 +161557,23 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+
+## PF7500 slice 4a as built (2026-12-24): a tapered pocket's floor, and faces on flat nets
+
+Replaces two lines of slice 2 above: "refused by name (`EdgeVanishes`) at 4 and 9" for tops on nets, and the pocket's floor under "Still refused, slice 4". `offset_faces` only.
+
+- **The pocket.** A pocket's floor pushed to the point or ridge its walls meet in, or past it, or closed by its walls moved in, is the tapered top of row `PF7962` turned over. The same route takes it
+  (`scx-offset` `lens.rs`, `used_up::shut_among_planes`): every normal and distance is read into the solid (`Tip::side` -1), every edge of the floor has to be concave, and the tip left is of air. The finished body
+  is held to the same two checks (`tip_alone`, `tip_clear`): nothing of the body may stand in the tip, before the move or after it. So a pocket whose point would come out through the underside or into a hollow is refused, by the
+  floor's name or `NoRoom`. The warning is slice 2's: `EndedShort` with `Ended::Opening`, or `FaceUsedUp`.
+- **Flat nets.** `scx_brep::Face::outward_flat` gives the plane and outward normal of a plane face, or of a net whose control points all stand within a thousandth of the zone of one plane, no weight under zero:
+  the net lies in their hull. The closing, the checks of the tip and the warning's `clear` and `reached` read it, and so does `scx_local`'s `planar_end`, which tells whether four or more straight spokes meet in a tip.
+  Any other net is refused as before.
+- Pin d917cbe37f, planes, `offset_faces` and `transform_face`: builds the pocket at 3.9 of 4 and refuses at 4 and 9 (`EdgeVanishes`), 3 to 5 sides; `NoRoom` where the block is 8 deep. So this is past the pin.
+- Truth, a block 30 x 30 x 20 less a pocket 5 from its axis at the mouth, 6 deep, its walls meeting 10 down: 18000 less 433.012702 (3 sides), 333.333333 (4), 302.726053 (5), at 4 and at 9. The ridge, 16 x 10 at the mouth: 18000 - 1900/3.
+- Changed expectation: `a_top_on_a_net_pushed_to_its_point_is_refused_by_name` held the refusal; now `a_top_on_a_net_pushed_to_and_past_its_point` holds the closed form.
+- Tests (`scx-offset` `used_up.rs`, each body built under both proof modes with the same warnings, Full check clean): three to five sides, at 3.9, 4 and 9, on planes, with the floor or the top and bottom on nets, and with every face on one; the ridge; the
+  walls moved in; the refusals.
+
+sampled: none. retries: none. slow-downs: each flat net beside a moved face has its control points read once or more per offset; not measured.

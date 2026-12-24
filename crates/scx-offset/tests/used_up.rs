@@ -115,10 +115,21 @@ fn sides(b: &Brep) -> Vec<FaceId> {
     on.into_iter().map(|(_, f)| f).collect()
 }
 
-/// `b` with `faces` offset by `d`: the sound solid of volume `want`, and what it warns.
+/// `b` with `faces` offset by `d`: the sound solid of volume `want`, and what it warns; the
+/// same under both proof modes.
 fn moved(b: &Brep, asks: &[(FaceId, f64)], want: f64) -> (Brep, Vec<Warning>) {
+    let [proved, sampled] = [Proofs::Prove, Proofs::Sample].map(|p| moved_by(b, asks, want, p));
+    assert_eq!(proved.1, sampled.1);
+    proved
+}
+
+fn moved_by(b: &Brep, asks: &[(FaceId, f64)], want: f64, proofs: Proofs) -> (Brep, Vec<Warning>) {
     let asks: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
-    let done = with_cx(|cx| offset_faces(b, &asks, Join::Extend, cx)).unwrap();
+    let d = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let done = offset_faces(b, &asks, Join::Extend, &mut cx).unwrap();
     let got = volume(
         &done.body,
         RelAccuracy::new(1e-11).unwrap(),
@@ -490,6 +501,35 @@ fn a_tapered_pockets_floor_pushed_to_and_past_its_point() {
         let ends = (Some(4.0), 9.0);
         short(&past, floor, (point, point), ends, Ended::Opening);
     }
+}
+
+/// A pocket 16 by 10 at its mouth, whose two long walls meet along a line 10 down and 6 long: its
+/// floor pushed past it ends the opening on the middle of that ridge.
+#[test]
+fn a_tapered_pockets_floor_pushed_past_a_ridge() {
+    let block = cuboid([-15.0, -15.0, -20.0], [15.0, 15.0, 0.0]);
+    let b = op(&block, &tapered(8.0, 5.0, 0.0, -1.0), BooleanOp::Subtract);
+    let floor = level(&b, -6.0);
+    let (body, said) = moved(&b, &[(floor, -9.0)], 18000.0 - 1900.0 / 3.0);
+    let [w] = &said[..] else { panic!("{said:?}") };
+    let WarningKind::EndedShort {
+        at,
+        reached: Some(reached),
+        lost,
+        what,
+        ..
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    close(at, [0.0, 0.0, -10.0]);
+    assert!((reached.mm() - 4.0).abs() < 1e-9);
+    assert_eq!((lost, what), (Some(floor), Ended::Opening));
+    let low: Vec<_> = body
+        .vertices()
+        .filter(|v| (v.point().z + 10.0).abs() < 1e-9)
+        .collect();
+    assert_eq!(low.len(), 2);
 }
 
 /// The pocket's walls moved into it by 2.5, its floor asked nothing: it closes on the way, and
