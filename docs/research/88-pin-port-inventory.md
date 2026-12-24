@@ -157027,7 +157027,9 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   5.6 ms. The two agree to the decade where a piece stands off by `1e-10` or more. Below that the sampled figure is up to `3.3e-11`
   under the search's upper end, which is a bound's width and not a distance found; no least width is added.
 - **What share the search was**: up to 71 % of a small fillet (48 of 68 ms), 30 % of a socket rim's beside a channel, 17 % of a tube joint's.
-  Nearly all of it is in the Blend's `made_merge::across_shared_nets`.
+  Two callers in the Blend hold nearly all of it. `made_merge::across_shared_nets` (761 ms, 15 joins, the largest shares) hands on its
+  proofs and so takes the samples. `insert::once_routed` joins a side edge to its continuation by `join_curves_at`, which has no proofs and
+  always proves: its 316 ms in 25 joins, up to 17 % of a tube joint's fillet, stay under Sample too.
 - tests: `crates/scx-brep/tests/heal.rs`, `a_joint_knot_s_removal_counts_how_far_pieces_that_state_nothing_stand_off` (no use bound, the first
   piece's, the second's; Prove, Sample, and Sample past the resolution), `a_certificate_of_two_faces_one_by_one_does_not_speak_of_where_they_meet`
   (now both joins). sampled: `off_face`, `PcurveEdgeGap`, prove and sample. retries: none. slow-downs: under Prove 0.05 to 0.13 s a
