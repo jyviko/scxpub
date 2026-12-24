@@ -129,6 +129,7 @@ use crate::rollover::normal_at;
 use crate::setback::flat_on::normal_inside;
 use crate::strip::{StripRail, Stripped, carried_on, rail_of};
 use crate::strip_end::leaving;
+use crate::taken_whole::Taken;
 use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
 use crate::{
@@ -4341,9 +4342,12 @@ fn blend_asked(
         return Err(refused);
     }
     // a convex polygon face its blends take whole, refused naming the depth that leaves some
-    // of it (pin #2401, `refuse_polygons_taken_whole`)
-    if let Some(refused) = crate::taken_whole::taken_whole(body, asks, cx)? {
-        return Err(refused);
+    // of it (pin #2401, `refuse_polygons_taken_whole`); at that depth itself mitred blends
+    // build the face's ridge or apex (row `PF7618`)
+    match crate::taken_whole::taken_whole(body, asks, mitres_free(opts), cx)? {
+        Taken::No => {}
+        Taken::AtLimit(sizes) => return blend_at_limit(body, asks, &sizes, opts, cx),
+        Taken::Refused(refused) => return Err(refused),
     }
     // picks whose bands take a strip or a short edge between them whole: their prisms cut
     // together (row `PF7422`, the pin's `plan_past_swallowed_edges`), decided from the lines
@@ -8781,6 +8785,87 @@ fn could_tie(body: &Brep, asks: &[BlendAsk], tol: f64) -> bool {
                 })
         })
     })
+}
+
+/// Whether `opts` leaves two blends that meet at a vertex their mitre: no swept turn, setback
+/// or corner style asked (the pin builds a face at its limit under `Corners::Filled` with no
+/// swept turn and no turn of an edge's own).
+fn mitres_free(opts: &BlendOptions) -> bool {
+    opts.setbacks.is_empty()
+        && opts.edge_turns.is_empty()
+        && opts.turn != TurnChoice::Swept
+        && opts.corner == crate::CornerChoice::Auto
+        && opts.corner_at.is_empty()
+}
+
+/// Row `PF7618`: the blends of `asks` where they take a polygon face whole at its limit
+/// ([`Taken::AtLimit`]), each ask at the size `sizes` gives it: each edge's blend alone, the bodies
+/// intersected ([`carry_swallowed`], `A ∩ B`), which leaves the face's ridge or apex.
+///
+/// # Errors
+///
+/// A blend's own refusal, or the intersection's ([`InsertError::Swallowed`]).
+// perf: one blend an edge and one Boolean an edge but the first, as the pin's own route
+fn blend_at_limit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    sizes: &[Option<Length>],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .zip(sizes)
+        .map(|(a, size)| BlendAsk {
+            edges: a.edges.clone(),
+            size: match (&a.size, *size) {
+                (own, None) => own.clone(),
+                (crate::Size::Radius(_), Some(size)) => crate::Size::Radius(size),
+                (_, Some(size)) => crate::Size::Chamfer(crate::Chamfer::Equal(size)),
+            },
+            section: a.section,
+        })
+        .collect();
+    // blends asked together roll past a face lower than their size; one asked alone keeps that
+    // face's far edge, another shape
+    let opts = BlendOptions {
+        edge_overflow: crate::EdgeOverflow::RollPast,
+        ..opts.clone()
+    };
+    let mut budget = cx.budget();
+    let plan = crate::plan::plan_after(
+        body,
+        &asks,
+        Earlier::default(),
+        cx.doc.resolution().approx(),
+        &mut budget,
+        cx.stop,
+        cx.settings.proofs,
+    )
+    .map_err(InsertError::Plan)?;
+    let mut each = asks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| a.edges.iter().map(move |&e| (i, e)));
+    let Some((ask, edge)) = each.next() else {
+        return Err(InsertError::Plan(PlanError::NoEdges { ask: 0 }));
+    };
+    let Some(first) = asks.get(ask) else {
+        return Err(InsertError::Plan(PlanError::NoEdges { ask: 0 }));
+    };
+    let one = [BlendAsk {
+        edges: vec![edge],
+        size: first.size.clone(),
+        section: first.section,
+    }];
+    let mut built = blend_once(body, &one, &opts, cx)?;
+    let chain = plan.chains().iter().position(|c| c.ask() == ask);
+    for m in &mut built.made {
+        m.ask = ask;
+        m.chain = chain.unwrap_or(m.chain);
+    }
+    let rest: Vec<(usize, EdgeId)> = each.collect();
+    carry_swallowed(body, &plan, &asks, &opts, &rest, built, cx).map(|(out, _)| out)
 }
 
 /// Row `PF3953`: the blend of `asks` on `body` with the equal chamfers `tie` carries tied:
@@ -15614,10 +15699,23 @@ fn once_routed(
             turned.extend(c.blended().iter().copied());
         }
     }
+    // the corners whose rounds of a changing radius end on one ball beside curved faces (row
+    // PF7169)
+    let balls: Vec<VertexId> = plan
+        .corners()
+        .iter()
+        .zip(routes)
+        .filter(|(c, (_, r))| {
+            *r == CornerRoute::Built(CornerEvent::Ball)
+                && corner::quadric_ball::takes_laws(body, plan, asks, c)
+        })
+        .map(|(_, (v, _))| *v)
+        .collect();
     let nets = crate::geom::NetPlan {
         stations: &[],
         turned: &turned,
         proofs: cx.settings.proofs,
+        balls: &balls,
     };
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
@@ -16058,7 +16156,16 @@ fn once_routed(
     let gaps_gone = core::mem::take(&mut ins.gaps_gone);
     let feet_shared = core::mem::take(&mut ins.feet_shared);
     retried.append(&mut ins.retried);
-    let rests = core::mem::take(ins.rests.get_mut().unwrap_or_else(PoisonError::into_inner));
+    let mut rests = core::mem::take(ins.rests.get_mut().unwrap_or_else(PoisonError::into_inner));
+    // the last piece of a changing round before a point where its faces are tangent (row PF7169)
+    let folds = plan.chains().iter().filter_map(|c| c.trace());
+    if let Some(owed) = folds
+        .flat_map(super::trace::Trace::runs)
+        .find_map(super::trace::Run::fold)
+        && !rests.contains(&owed)
+    {
+        rests.push(owed);
+    }
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // the faces built on one group's shared net (row PF2489) become one face across their
     // plain Joins, as the pin's one fillet geometry per smooth sequence split by supports
@@ -23220,6 +23327,28 @@ impl Insert<'_> {
             })
     }
 
+    /// The pcurve of `face`'s own seam `e` on the side whose use the loop leaves a gap beside at
+    /// `e`'s end `at` (row `PF7170`): the side a piece of the seam on from `at` runs on. `None`
+    /// where neither side has a gap there.
+    fn seam_side_at_gap(&self, e: EdgeId, face: FaceId, at: VertexId) -> Option<Curve2> {
+        let rec = self.draft.face(face)?.record();
+        for (l, ends) in rec.loops.iter().zip(self.use_ends(rec)) {
+            let n = l.uses.len();
+            for (k, u) in l.uses.iter().enumerate().filter(|(_, u)| u.edge == e) {
+                let [from, to] = (*ends.get(k)?)?;
+                let next = (*ends.get((k + 1) % n)?)?;
+                let last = (*ends.get((k + n - 1) % n)?)?;
+                if (to == at && next[0] != at) || (from == at && last[1] != at) {
+                    let UseGeom::Pcurve { curve, .. } = &u.geom else {
+                        return None;
+                    };
+                    return Some(curve.clone());
+                }
+            }
+        }
+        None
+    }
+
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<corner::SpokePiece, InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
@@ -23564,7 +23693,10 @@ impl Insert<'_> {
                     .fins()
                     .map(|f| f.face)
                     .find(|f| *f != s.face);
-                other.ok_or_else(|| bad.clone())?
+                // a support's own seam (row `PF7170`: a valley's half that ends where the seams
+                // of both its faces meet it) has the support on both its sides: the piece lies
+                // between the cap and the support past the vertex
+                other.unwrap_or(s.face)
             } else {
                 s.face
             };
@@ -23580,6 +23712,7 @@ impl Insert<'_> {
             // end face's plane, built into it, whose step face lies beneath that wall (row
             // PF3985, `free_cap::step`)
             if s.kind == SpokeKind::Split
+                && host != s.face
                 && one
                 && (wall.is_none() || cap.on.is_some())
                 && stepped.is_none()
@@ -23597,7 +23730,11 @@ impl Insert<'_> {
                 .surface
                 .clone();
             let on_next = of_next.and_then(|run| {
-                let pc = self.pcurve_on(s.next, host)?;
+                let pc = if s.kind == SpokeKind::Split && host == s.face {
+                    self.seam_side_at_gap(s.next, host, p)?
+                } else {
+                    self.pcurve_on(s.next, host)?
+                };
                 Some(match run {
                     PieceRun::Along => pc,
                     PieceRun::Against => pc.reversed(),
@@ -24830,18 +24967,7 @@ impl Insert<'_> {
         Ok(())
     }
 
-    /// How a new edge's `curve` over `interval` stands from its pcurve `pc` on `surface`, for
-    /// [`Insert::owe_between`]: the sample site [`scx_num::cert::BoundSite::PcurveEdgeGap`]
-    /// ([`pcurve_gap_under`], row PF3744).
-    ///
-    /// - Prove arm: the certified search, [`between_sections`] for a Join's line or conic
-    ///   section and [`between_samples`] for a spline.
-    /// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry"
-    ///   off (`sampled_trim_raise_distance`): a use seen within `reach` at samples states
-    ///   twice the largest distance seen, at least the fine width of an exact use (a
-    ///   thousandth of the zone), as [`Between::Within`], stamped
-    ///   `Deferred { PcurveEdgeGap }`. One not seen within `reach` is searched as under Prove,
-    ///   so an [`InsertError::Unbounded`] refusal is always proved.
+    /// [`section_gap`] under the insert's own mode and zone.
     fn gap_between(
         &self,
         surface: &Surface,
@@ -24849,28 +24975,7 @@ impl Insert<'_> {
         reach: Length,
     ) -> scx_num::cert::Estimate<Between> {
         let zone = self.res.zone();
-        let spline = matches!(curve, Curve::Nurbs(_));
-        let est = pcurve_gap_under(
-            self.proofs,
-            (surface, pc, curve, &interval),
-            reach,
-            || {
-                Ok::<_, core::convert::Infallible>(if spline {
-                    between_samples(surface, pc, curve, interval, zone, reach)
-                } else {
-                    between_sections(surface, pc, curve, interval, zone, reach)
-                })
-            },
-            // at least the fine width of an exact use, a thousandth of the zone (the width
-            // [`Between::Exact`] is searched to): a record of the zone itself would widen the
-            // face's accuracy and narrow the Full check's rim strips by it
-            |twice| {
-                let fine = zone / 1024.0;
-                Between::Within(if twice < fine { fine } else { twice })
-            },
-        );
-        let Ok(est) = est;
-        est
+        section_gap(self.proofs, surface, (pc, curve, interval), zone, reach)
     }
 
     /// Continues each end face's surface over every box the ends' cuts ran on to past its domain
@@ -28357,6 +28462,12 @@ impl Insert<'_> {
                     // is checked to ([`Insert::owe_between`]), not the pin's slip reach alone
                     let join = matches!(f.ends().get(k), Some(FaceEnd::Join { .. }));
                     let reach = slip_reach(join, res, tol);
+                    // what [`Insert::owe_between`] takes a gap up to. None for an edge whose
+                    // uses all take a distance noted for it once the faces are in, over any
+                    // record made here (`stood`, `held`)
+                    let noted = (self.stood.iter().any(|s| s.0 == id))
+                        || self.held.iter().any(|h| h.0 == id);
+                    let held = (!noted).then(|| if join { reach } else { res.zone().mm() });
                     // D64 for a whole lune: the common section is the owner's rib (t2
                     // 1218zzDO, a Join's shape); each piece ends on its own rib's iso, the
                     // owner's its own section's, with that rib's own record as its edge would
@@ -28380,9 +28491,15 @@ impl Insert<'_> {
                         }
                         return Ok(vec![u]);
                     }
-                    if let Some(got) =
-                        against_rib(f, rib, edge_curve(id), res, (tol, reach), budget, stop)
-                    {
+                    if let Some(got) = against_rib(
+                        f,
+                        rib,
+                        edge_curve(id),
+                        (res, self.proofs),
+                        (tol, reach, held),
+                        budget,
+                        stop,
+                    ) {
                         let (geom, bound) = got?;
                         let mut u = EdgeUse::new(id, sense, geom);
                         u.bound = bound;
@@ -31553,8 +31670,8 @@ fn against_rib(
     f: &BlendFace,
     rib: &Rib,
     edge: Option<(&Curve, Extent1d)>,
-    res: Resolution,
-    (tol, reach): (f64, f64),
+    (res, proofs): (Resolution, Proofs),
+    (tol, reach, held): (f64, f64, Option<f64>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Result<Placed, InsertError>> {
@@ -31563,7 +31680,8 @@ fn against_rib(
     let span = rib.over();
     let [p0, p1] = [rib.curve().point(span.min()), rib.curve().point(span.max())];
     if (start - p1).length() >= (start - p0).length() {
-        return with_rib(f, rib, curve, over, res, (tol, reach), budget, stop);
+        let (res, reaches) = ((res, proofs), (tol, reach, held));
+        return with_rib(f, rib, curve, over, res, reaches, budget, stop);
     }
     // the edge's pcurve is taken as the reversed edge's (which runs from this face's rib's
     // start, as its own pcurve does: from a pole it is the meridian leaving it) run back
@@ -31663,16 +31781,18 @@ fn against_rib(
 /// edge's own on this face, as for an interval that is not the rib's. That route is chosen
 /// from the slip test up front; where no lifted trim is proved the pin keeps the slipped line,
 /// and so does this, for the gap's own check to judge ([`Insert::owe_between`]). The pin's
-/// second fit at the slip reach is not ported. An interval that is not the rib's has no line
-/// to keep: a fit refused there is refused by name ([`InsertError::Side`]).
+/// second fit at the slip reach is not ported. Over an interval that is not the rib's the line
+/// is run over the edge's ([`on_line`]) and kept, with its gap's record, where no sample stands past
+/// `held`, what the gap's own check takes; a gap proved past it is refused, by the name of a fit
+/// refused where the line slips ([`InsertError::Side`]).
 #[allow(clippy::too_many_arguments)]
 fn with_rib(
     f: &BlendFace,
     rib: &Rib,
     curve: &Curve,
     over: Extent1d,
-    res: Resolution,
-    (tol, reach): (f64, f64),
+    (res, proofs): (Resolution, Proofs),
+    (tol, reach, held): (f64, f64, Option<f64>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Result<Placed, InsertError>> {
@@ -31688,6 +31808,15 @@ fn with_rib(
     let own = over == rib.over() || own;
     if own && !slips(image, curve, over, reach) {
         return None;
+    }
+    // over another interval, the rib's line run over the edge's: the pin's line joins the
+    // section's ends over the section's own interval, whatever the round's (row `PF7872`: a pair
+    // rolled over an odd round's joint stood 5.5e-6 to 7.3e-6 mm apart there)
+    if !own
+        && let Some(held) = held
+        && let Some(on) = on_line(f.surface(), rib, (curve, over), held, (res, proofs))
+    {
+        return Some(on.map_err(|_| InsertError::Side { edge: f.lead() }));
     }
     let placed = match (pcurve_of(curve, f.surface(), over, res), f.surface()) {
         (Ok(pc), _) => Some(Ok((
@@ -31744,6 +31873,102 @@ const GAP_ROUNDINGS: f64 = 8.0;
 fn slip_reach(join: bool, res: Resolution, tol: f64) -> f64 {
     let pin = SLIP_REACH * tol;
     if join { pin.min(res.xsect().mm()) } else { pin }
+}
+
+/// How a new edge's `curve` over `interval` stands from its pcurve `pc` on `surface`, for
+/// [`Insert::owe_between`] and [`on_line`]: the sample site [`scx_num::cert::BoundSite::PcurveEdgeGap`]
+/// ([`pcurve_gap_under`], row PF3744).
+///
+/// - Prove arm: the certified search, [`between_sections`] for a Join's line or conic
+///   section and [`between_samples`] for a spline.
+/// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry"
+///   off (`sampled_trim_raise_distance`): a use seen within `reach` at samples states
+///   twice the largest distance seen, at least the fine width of an exact use (a
+///   thousandth of the zone), as [`Between::Within`], stamped
+///   `Deferred { PcurveEdgeGap }`. One not seen within `reach` is searched as under Prove,
+///   so an [`InsertError::Unbounded`] refusal is always proved.
+fn section_gap(
+    proofs: Proofs,
+    surface: &Surface,
+    (pc, curve, interval): (&Curve2, &Curve, Extent1d),
+    zone: Length,
+    reach: Length,
+) -> scx_num::cert::Estimate<Between> {
+    let spline = matches!(curve, Curve::Nurbs(_));
+    let est = pcurve_gap_under(
+        proofs,
+        (surface, pc, curve, &interval),
+        reach,
+        || {
+            Ok::<_, core::convert::Infallible>(if spline {
+                between_samples(surface, pc, curve, interval, zone, reach)
+            } else {
+                between_sections(surface, pc, curve, interval, zone, reach)
+            })
+        },
+        // at least the fine width of an exact use, a thousandth of the zone (the width
+        // [`Between::Exact`] is searched to): a record of the zone itself would widen the
+        // face's accuracy and narrow the Full check's rim strips by it
+        |twice| {
+            let fine = zone / 1024.0;
+            Between::Within(if twice < fine { fine } else { twice })
+        },
+    );
+    let Ok(est) = est;
+    est
+}
+
+/// `rib`'s pcurve, where it is a line, run at an even rate over `over` in place of the rib's own
+/// interval, both in one sense. `None` for any other pcurve.
+fn line_over(rib: &Rib, over: Extent1d) -> Option<Line2> {
+    let Curve2::Line(l) = rib.on_blend() else {
+        return None;
+    };
+    let rate = rib.over().length() / over.length();
+    let from = rib.over().min() - rate * over.min();
+    Line2::new(l.point(from), l.direction() * rate).ok()
+}
+
+/// `rib`'s line run over the `edge`'s interval ([`line_over`]) as the edge's use on `surface`, with
+/// the record of how far it stands from the edge. `None` where there is no such line, or where it
+/// slips past `held` at a sample ([`slips`]): the samples choose the line, and say nothing of the gap
+/// between them. The gap is searched here over the whole edge ([`section_gap`]), whatever the
+/// edge's kind, its own record or the face's end: [`Insert::owe_between`] passes over an edge
+/// with a record, and one that is no spline outside a join or where its ends and middle meet.
+///
+/// # Errors
+///
+/// The gap, where it is proved past `held`.
+fn on_line(
+    surface: &Surface,
+    rib: &Rib,
+    (curve, over): (&Curve, Extent1d),
+    held: f64,
+    (res, proofs): (Resolution, Proofs),
+) -> Option<Result<Placed, Bracket>> {
+    let line = line_over(rib, over)?;
+    if slips(|t| surface.point(line.point(t)), curve, over, held) {
+        return None;
+    }
+    let pc = Curve2::Line(line);
+    let reach = Length::from_mm(held);
+    let (between, stamp) =
+        section_gap(proofs, surface, (&pc, curve, over), res.zone(), reach).into_parts();
+    let bound = match (between, stamp.into_basis()) {
+        (Between::Off(gap), _) => return Some(Err(gap)),
+        // seen at samples (BoundSite::PcurveEdgeGap): recorded as seen, Deferred
+        (Between::Within(gap), Some(basis)) => {
+            Accuracy::new(gap).map(|acc| Arc::new(Recorded { acc, basis }))
+        }
+        (Between::Within(gap) | Between::Exact(gap), _) => certified(gap.mm()).ok(),
+        (Between::Undecided | Between::NotHere, _) => None,
+    };
+    let geom = UseGeom::Pcurve {
+        curve: pc,
+        interval: over,
+    };
+    // a gap neither proved nor seen owes its proof
+    Some(Ok((geom, bound.or_else(|| undecided(reach)))))
 }
 
 /// Whether `image`, a join's section on its face over the interval `over` of the edge `curve`
@@ -31966,7 +32191,7 @@ pub(crate) fn owe_vertex(draft: &mut Draft, id: VertexId, gap: f64, owed: Owed) 
 /// [`owe_vertex`] for any basis that is not a bound (Sampled, or Deferred passed on by
 /// `Insert::pass_on`): joined into the vertex's record ([`Basis::join`]), or the vertex's
 /// record at `gap` where it has none. Whether it had none.
-fn mark_vertex(draft: &mut Draft, id: VertexId, gap: f64, basis: Basis) -> bool {
+pub(crate) fn mark_vertex(draft: &mut Draft, id: VertexId, gap: f64, basis: Basis) -> bool {
     let Some(rec) = draft.vertex_mut(id) else {
         return false;
     };
@@ -35617,6 +35842,112 @@ mod tests {
         assert!(!slips(|t| one.point(t), &one, over, SLIP_REACH * tol));
         // the arcs are nowhere a millimetre apart
         assert!(!slips(|t| one.point(t), &two, over, 1.0));
+    }
+
+    /// Row `PF7872` (t2 1248H): a rib's line run over another interval than its own carries its gap's
+    /// record, on a straight edge `(t, 0, 0)` too that meets it at its ends and its middle.
+    /// The section stands off by the cubic `high s (1 - s) (s - 1/2)`, at most `high sqrt(3) / 36`.
+    #[test]
+    fn a_line_over_another_interval_records_its_gap() {
+        use std::sync::Arc;
+
+        use super::{Rib, on_line, stands_apart};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::cert::{Basis, Owed, Proofs};
+        use scx_num::units::Resolution;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+
+        let span = |a, b| Extent1d::new(a, b).unwrap();
+        let res = Resolution::default();
+        // a net ruled along z in u, its row `(x, y)` over -1 to 0 in v
+        let sheet = |knots: Vec<f64>, degree: usize, row: &[[f64; 2]]| {
+            let points = [0.0, 1.0]
+                .into_iter()
+                .flat_map(|z| row.iter().map(move |p| [p[0], p[1], z]))
+                .collect();
+            let net = Net::new(2, row.len(), points).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let along = KnotVector::new(degree, knots.iter().map(|k| k - 1.0).collect()).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(across, along, net, None).unwrap(),
+            ))
+        };
+        let cubic = |high: f64| {
+            let b = high / 6.0;
+            let row = [[0.0, 0.0], [1.0 / 3.0, -b], [2.0 / 3.0, b], [1.0, 0.0]];
+            sheet([[0.0; 4], [1.0; 4]].concat(), 3, &row)
+        };
+        let edge = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let rib = Rib {
+            grown: None,
+            curve: Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap()),
+            over: span(-1.0, 0.0),
+            on_blend: Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap()),
+            on_face: None,
+            sampled: None,
+            stands: None,
+            standoff: None,
+            corner: None,
+        };
+        let over = span(0.0, 1.0);
+        let [zone, join] = [res.zone().mm(), res.xsect().mm()];
+        let peak = 3.0_f64.sqrt() / 36.0;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let on = |s: &Surface, held| on_line(s, &rib, (&edge, over), held, (res, proofs));
+            // 4.6875e-6 at a quarter, inside the zone; and 1.5e-5, inside a join's reach alone
+            for (gap, held) in [(1e-4 * peak, zone), (1e-4 * peak, join), (1.5e-5, join)] {
+                let s = cubic(gap / peak);
+                let Some(Ok((geom, Some(record)))) = on(&s, held) else {
+                    panic!("{proofs:?} {gap:e}: no record");
+                };
+                let super::UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                } = &geom
+                else {
+                    panic!("{geom:?}");
+                };
+                assert_eq!(*interval, over);
+                let quarter = (s.point(pc.point(0.25)) - edge.point(0.25)).length();
+                assert!(
+                    (quarter - 0.046_875 * gap / peak).abs() < 1e-15,
+                    "{quarter:e}"
+                );
+                // [`Insert::owe_between`]'s three points see none of it
+                assert!(!stands_apart(&s, pc, &edge, over, res.zone()));
+                let held_to = record.acc.length().mm();
+                assert!(
+                    held_to >= gap * (1.0 - 1e-12) && held_to <= held,
+                    "{proofs:?} {gap:e}: {held_to:e}"
+                );
+                // twice what the samples see is past a join's reach at 1.5e-5: searched
+                let deferred = Basis::Deferred {
+                    owed: Owed::PcurveEdgeGap,
+                };
+                if proofs == Proofs::Sample && gap < 1e-5 {
+                    assert_eq!(record.basis, deferred);
+                } else {
+                    assert!(matches!(record.basis, Basis::Certified(_)), "{record:?}");
+                }
+            }
+            // past the reach at a sample: no line, the trim is fitted
+            assert!(on(&cubic(1.5e-5 / peak), zone).is_none());
+            assert!(on(&cubic(1e-3), join).is_none());
+            // past it between two of the samples alone (a quarter and 0.3125): refused
+            let knots = vec![0.0, 0.0, 0.0, 0.255, 0.275, 0.29, 0.31, 1.0, 1.0, 1.0];
+            let row: Vec<[f64; 2]> = (0..7)
+                .map(|i| {
+                    let x = 0.5 * (knots[i + 1] + knots[i + 2]);
+                    [x, if i == 3 { 1e-4 } else { 0.0 }]
+                })
+                .collect();
+            let bump = sheet(knots, 2, &row);
+            let got = on(&bump, join);
+            assert!(matches!(got, Some(Err(_))), "{proofs:?}: {got:?}");
+        }
     }
 
     /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row

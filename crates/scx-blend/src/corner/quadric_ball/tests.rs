@@ -2,8 +2,11 @@
 //! The ball's centre about the corner's vertex, on faces set by hand.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::{Quadric, centre};
+use super::{Leg, LegSize, Quadric, centre};
+use scx_curve::Curve;
+use scx_num::vector3d::Point3;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 
 fn sq(x: f64) -> f64 {
     x * x
@@ -371,4 +374,85 @@ fn a_ball_whose_foot_is_off_its_face_is_not_taken() {
         assert!(apex_ball(base, order, &[], 1.0).is_some(), "{order:?}");
         assert!(apex_ball(base, order, &[], 1.5).is_none(), "{order:?}");
     }
+}
+
+/// A round on the parabola `(t, t^2, 0)` over `over`, its vertex at the end `from`.
+fn on_a_parabola(curve: &Curve, over: [f64; 2], from: f64) -> Leg<'_> {
+    Leg {
+        curve,
+        over,
+        from,
+        vertex: Point3::new(from, sq(from), 0.0),
+        size: LegSize::Radius(1.0),
+    }
+}
+
+/// `(t, t^2, 0)` over `[a, b]` as a Bezier arc on that parameter.
+fn parabola([a, b]: [f64; 2]) -> Curve {
+    let points = vec![
+        [a, sq(a), 0.0],
+        [0.5 * (a + b), a * b, 0.0],
+        [b, sq(b), 0.0],
+    ];
+    let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+    Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+}
+
+/// Row PF7169 (t2 1223O): on `(t, t^2, 0)` the plane square to the edge at `t` holds the centre
+/// `(-4, 2.5, 0)` where `2 t^3 - 4 t + 4 = 0`, whose one real root, -1.77, is off the edge.
+/// Newton from the vertex at 1.5 runs 1, 0, 1, 0, .. inside it, four mm off that plane at 0: no
+/// station. A centre straight above the point at `t = 1` has the station 1, on the same edge.
+#[test]
+fn a_station_newton_does_not_settle_on_is_none() {
+    let over = [-0.5, 1.5];
+    let curve = parabola(over);
+    let leg = on_a_parabola(&curve, over, 1.5);
+    assert_eq!(leg.station(v(-5.5, 0.25, 0.0), 5e-6), None);
+    // the edge's normal at (1, 1), (-2, 1), 0.1 of it
+    let above = v(1.0 - 0.2 - 1.5, 1.0 + 0.1 - 2.25, 0.0);
+    let t = leg.station(above, 5e-6).unwrap();
+    assert!((t - 1.0).abs() < 1e-12, "{t}");
+}
+
+/// At the edge's centre of curvature, `(0, 1/2)` for the parabola's bottom, the plane square to
+/// the edge does not move past the centre (`2 t^3 = 0`, a triple root): it holds the centre
+/// there, and is no station.
+#[test]
+fn a_station_at_the_centre_of_curvature_is_none() {
+    let over = [-1e-5, 1.0];
+    let curve = parabola(over);
+    let leg = on_a_parabola(&curve, over, over[0]);
+    let c = v(1e-5, 0.5 - 1e-10, 0.0);
+    assert_eq!(leg.station(c, 5e-6), None);
+    // below it the station is the bottom itself
+    let t = leg.station(v(1e-5, 0.25 - 1e-10, 0.0), 5e-6).unwrap();
+    assert!(t.abs() < 1e-12, "{t}");
+}
+
+/// An edge that stands still has no plane square to it (t2 1230A): on `(3 t^2, 3 t^3, 0)` over
+/// `[-1, 1]` Newton from the vertex at 1 toward the centre `(-3, 16, 0)` steps to the cusp at 0,
+/// where the miss is zero, the plane's rate 18 and the speed zero.
+#[test]
+fn a_station_where_the_edge_stands_still_is_none() {
+    let points = vec![
+        [3.0, -3.0, 0.0],
+        [-1.0, 3.0, 0.0],
+        [-1.0, -3.0, 0.0],
+        [3.0, 3.0, 0.0],
+    ];
+    let knots = KnotVector::new(3, vec![-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let curve = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+    let leg = Leg {
+        curve: &curve,
+        over: [-1.0, 1.0],
+        from: 1.0,
+        vertex: Point3::new(3.0, 3.0, 0.0),
+        size: LegSize::Radius(1.0),
+    };
+    assert_eq!(leg.station(v(-6.0, 13.0, 0.0), 5e-6), None);
+    // the same edge has the station 0.9 for a centre square to it there: the point (2.43, 2.187),
+    // the edge's direction (5.4, 7.29)
+    let above = v(2.43 - 0.3645 - 3.0, 2.187 + 0.27 - 3.0, 0.0);
+    let t = leg.station(above, 5e-6).unwrap();
+    assert!((t - 0.9).abs() < 1e-12, "{t}");
 }

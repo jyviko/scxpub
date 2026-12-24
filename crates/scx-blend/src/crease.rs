@@ -4199,12 +4199,12 @@ fn section(
                     return Ok(Err(RollWhy::NotExact));
                 };
                 let folds = b
-                    .balls_fold(run, tol, cx.stop)
+                    .balls_fold(run, tol, [false; 2], cx.stop)
                     .map_err(|_| InsertError::Stopped)?;
                 // a linear rolling-ball law is its cone (above); a cross-section law's
                 // sections are square to the edge, linear or not
                 let rolling = x.round() == LawRound::RollingBall;
-                if (rolling && linear(x.values())) || folds.is_some() {
+                if (rolling && linear(x.values())) || !folds.is_clear() {
                     return Ok(Err(RollWhy::Section));
                 }
                 Some(Taper::Net {

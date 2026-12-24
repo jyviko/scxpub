@@ -1015,6 +1015,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 proposed: None,
                 grown: None,
                 riding: BTreeMap::new(),
+                rounds: BTreeMap::new(),
                 noded: Vec::new(),
                 node_runs: Vec::new(),
                 held: crate::delete::Held::WORLD,

@@ -6,13 +6,21 @@
 use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
 use scx_brep::op::{Removal, Removed};
+use scx_num::expansion::Expansion;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use support::{Side, Wall};
+use support::{Round, Side, Wall};
 
+pub(super) mod net;
+pub(super) mod ring;
 mod support;
 
 pub(super) enum Event {
+    /// The flat ends on a net, which may stand for a cylinder.
+    Net,
+    /// As `Gone`, off the wall of a ball or a ring, whose seam the flat may
+    /// part: it is joined again where the flat was.
+    Leaves(FaceId, Option<Removed>),
     /// No chord is left. Unless the plane is known to miss the wall, the
     /// segment it still cuts, no higher than the resolution anywhere.
     Gone(Option<Removed>),
@@ -32,6 +40,148 @@ pub(super) enum Event {
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
+
+/// Whether a plane of normal `n` runs along `axis`.
+pub(super) fn along(n: Vec3, axis: Vec3) -> bool {
+    n.dot(axis).abs() <= EPS
+}
+
+// A plane's chart origin can lie far along it. Carry the differences
+// and products together until the one rounding.
+fn projection(x: Point3, p: Point3, n: Vec3) -> Expansion {
+    let term = |a, b, w| Expansion::difference(a, b).mul(&Expansion::of(w));
+    term(x.x, p.x, n.x)
+        .add(&term(x.y, p.y, n.y))
+        .add(&term(x.z, p.z, n.z))
+}
+
+/// Subtracting world coordinates first can round a short chord away
+/// when a replacement chart starts far along the plane. Round only
+/// the normal component, after the tangential terms cancel.
+pub(super) fn travel(target: Point3, old: Point3, n: Vec3) -> f64 {
+    projection(target, old, n).quotient(&Expansion::of(1.))
+}
+
+/// A flat on the outer wall of a ball or of a frustum between two square
+/// ends, clear of every other side cut. A ball has one reach in the
+/// direction of the cut. On a frustum it is affine along the axis, so its
+/// two end disks suffice. What the flat leaves is read as on a bar.
+fn outer_flat(
+    b: &Brep,
+    id: FaceId,
+    wall: scx_brep::Face<'_>,
+    [from, to]: [Side; 2],
+    d: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Event> {
+    if d <= 0. {
+        return None;
+    }
+    let zone = b.resolution().zone().mm();
+    let sense = match wall.surface() {
+        Surface::Sphere(s) => s.sense().sign(),
+        Surface::Cone(c) => c.sense().sign(),
+        _ => return None,
+    };
+    let patch = |f: scx_brep::Face<'_>| {
+        f.surface() == wall.surface()
+            && f.shell(FaceSide::Front).region().is_solid() != (sense > 0.)
+            && f.shell(FaceSide::Back).region().is_solid() == (sense > 0.)
+    };
+    if !patch(wall) {
+        return None;
+    }
+    // Short of the centre, as any cut here is short of the axis.
+    let short = |[most, rim]: [Ivl; 2]| most.is_finite() && most.hi + zone < rim.lo;
+    if let Surface::Sphere(s) = wall.surface() {
+        let ball = Round::ball(s.frame(), s.radius().mm());
+        if !short(ball.height(from)) {
+            return None;
+        }
+        return ring::leave(b, id, wall, &ball, [from, to], patch, tick);
+    }
+    let Surface::Cone(c) = wall.surface() else {
+        return None;
+    };
+    let axis = c.frame().z().as_vec();
+    let mut caps = [None, None];
+    for f in b.faces() {
+        tick()?;
+        if f.id() == id || patch(f) {
+            continue;
+        }
+        let end = outward_plane(f)?;
+        if axis.cross(end.1).length() > EPS {
+            continue;
+        }
+        let disk = Wall::taper(c.frame(), [c.radius().mm(), c.slope()], end);
+        let slot = caps.get_mut(usize::from(axis.dot(end.1) > 0.))?;
+        if disk.radius().lo <= zone || slot.replace((f.id(), end, disk)).is_some() {
+            return None;
+        }
+    }
+    let [Some(lo), Some(hi)] = &caps else {
+        return None;
+    };
+    let ends = [lo, hi];
+    if (hi.1.0 - lo.1.0).dot(axis) <= zone {
+        return None;
+    }
+    let mut left = Ivl::from(f64::NEG_INFINITY);
+    let mut change = false;
+    for (cap, end, disk) in ends {
+        let [h, _] = disk.height(*end, to);
+        if !h.is_finite() || !short(disk.height(*end, from)) {
+            return None;
+        }
+        left = Ivl::new(left.lo.max(h.lo), left.hi.max(h.hi));
+        // A chord stands until the plane touches the end's rim. Beside that
+        // point the cut runs on past the end by its height over the slope, far
+        // more than the resolution, so there is no half zone here as on a bar.
+        if h.lo <= 0. {
+            for u in b.face(id)?.uses() {
+                tick()?;
+                change |= u.edge().fins().any(|fin| fin.face == *cap);
+            }
+        }
+    }
+    let gone = left.hi <= zone;
+    if !gone && !change {
+        return None;
+    }
+    for f in b.faces() {
+        tick()?;
+        if f.id() == id || patch(f) {
+            continue;
+        }
+        if f.loops().len() != 1 {
+            return None;
+        }
+        if ends.iter().any(|e| e.0 == f.id()) {
+            continue;
+        }
+        let other = outward_plane(f)?;
+        // The two weights, as for a bar.
+        let across = [other.1, from.1].map(|w| axis.cross(w).length());
+        if ![[1., 1.], across].into_iter().any(|by| {
+            ends.iter()
+                .all(|(_, end, disk)| disk.apart(*end, from, other, by, zone))
+        }) {
+            return None;
+        }
+    }
+    Some(if gone {
+        // The wider end's disk holds the wall's section at every station.
+        let wide = if lo.2.radius().hi >= hi.2.radius().hi {
+            &lo.2
+        } else {
+            &hi.2
+        };
+        Event::Gone(ring::removed(left, wide.segment(left, to.1, [lo.1, hi.1]))?)
+    } else {
+        Event::Shorten
+    })
+}
 
 /// Read a single trimmed outer cylinder. Healing on an outward
 /// stroke also needs two square ends.
@@ -63,8 +213,19 @@ pub(super) fn event(
         }
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
+            Surface::Nurbs(_) if moving.is_none() && d > 0. => return Some(Event::Net),
+            Surface::Torus(_) if moving.is_none() => {
+                return ring::restore(b, id, g, [from, to], d, tick);
+            }
             Surface::Cylinder(c) => cylinder = Some(c),
-            Surface::Cone(_) if moving.is_none() => return rim(b, id, g, p, n, d, tick),
+            Surface::Cone(c)
+                if moving.is_none() && c.frame().z().as_vec().cross(n).length() <= EPS =>
+            {
+                return rim(b, id, g, p, n, d, tick);
+            }
+            Surface::Cone(_) | Surface::Sphere(_) if moving.is_none() => {
+                return outer_flat(b, id, g, [from, to], d, tick);
+            }
             Surface::Plane(_) if ends.len() < 3 => ends.push(g.id()),
             Surface::Plane(_) => {}
             _ => return None,
@@ -146,7 +307,7 @@ pub(super) fn event(
     // Both chord tests use the *final* axial interval. The old
     // end also participates in the clearance test below.
     if let Some((end, _)) = moving {
-        let station = |(q, m): Side| (q - c.frame().origin()).dot(m) / axis.dot(m);
+        let station = |(q, m): Side| travel(q, c.frame().origin(), m) / axis.dot(m);
         if !ends.contains(&end)
             || original.is_none()
             || station(z.1) - station(a.1) <= zone
@@ -245,11 +406,7 @@ pub(super) fn event(
         // Silent only where the plane is known to touch the wall or miss
         // it. Anything else is material the result adds, or may add: its
         // record says so, from above.
-        Event::Gone(if left.hi > 0. {
-            Some(closed(wall.segment(left, to.1, [a.1, z.1])?))
-        } else {
-            None
-        })
+        Event::Gone(ring::removed(left, wall.segment(left, to.1, [a.1, z.1]))?)
     } else {
         Event::Shorten
     })
@@ -271,7 +428,7 @@ fn slide(b: &Brep, id: FaceId, n: Vec3, cap: Side, target: Side) -> Option<f64> 
         }
     }
     let (q, m) = cap;
-    let out = (target.0 - q).dot(m);
+    let out = travel(target.0, q, m);
     (out > 0.).then(|| (out * m.dot(n)).min(0.))
 }
 
@@ -736,6 +893,25 @@ mod tests {
                 panic!()
             };
             assert!(reach((clear.frame().origin(), Vec3::Z)).hi < -zone);
+        }
+    }
+
+    #[test]
+    fn an_end_s_place_holds_wherever_its_chart_starts_along_it() {
+        let u = core::f64::consts::FRAC_1_SQRT_2;
+        let axis = Vec3::new(u, 0., u);
+        let at = Frame::new(Point3::new(-1., 0., 0.), axis, Vec3::Y).unwrap();
+        let wall = Wall::new(&at, 11.);
+        // The end through (-0.5, 0, 0.5), read against a plane along the bar, 11 off its axis.
+        let side = Vec3::new(-u, 0., u);
+        let tangent = Point3::new(-0.5, 0., 0.5) + side * 11.;
+        for d in [0., 1e9, -1e9] {
+            for n in [axis, -axis] {
+                let [past, _] = wall.height((Point3::new(d, 0., -d), n), (tangent, side));
+                // Enclosed, and by no more than the rounding of a start that far away.
+                assert!(past.lo <= 1e-14 && past.hi >= -1e-14, "{past:?}");
+                assert!(past.hi - past.lo <= 1e-6, "{past:?}");
+            }
         }
     }
 }

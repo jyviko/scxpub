@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A shell open at a round held as a net (row PF7518): right or refused.
+//! A shell open at a round held as a net (row PF7518): right where the net is a cylinder, and right or
+//! refused where it is not.
 
 #![allow(
     clippy::unwrap_used,
@@ -157,15 +158,26 @@ fn whole_and_split() -> Vec<(&'static str, Brep)> {
 }
 
 /// A block with a round, stretched by `by` across the round and by `long` along it, shelled open
-/// at the round: right or refused at every wall, never closed on the net past the round's
-/// tangent lines (at walls of 2.5 to 4 the block twice as long gave 6092.42 to 8127.56 for
-/// 6936.92 to 9653.08, a sound solid).
+/// at the round: never closed on the net past the round's tangent lines (at walls of 2.5 to 4 the
+/// block twice as long gave 6092.42 to 8127.56 for 6936.92 to 9653.08, a sound solid).
+///
+/// Stretched along the round alone the net is a cylinder, and every wall is built; but one
+/// thinner than 1.45 on the round split at 11, whose plane meets the round on the other piece's
+/// net (row PF7670), may be refused. Stretched across it the round is elliptic, not read as a
+/// round: whole, walls that do not reach each other run on to it; the others are right or refused.
 #[test]
 fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
     let mut wrong = Vec::new();
     for (what, b) in whole_and_split() {
         let faces = rounds(&b);
         for (long, by) in [(2.0, 1.0), (1.0, 1.0001), (1.0, 2.0)] {
+            let cylinder = by == 1.0;
+            // whether the wall `t` has to build, by whether the walls run on to the round
+            let must = |t: f64, run_on: bool| match what {
+                "whole" => cylinder || run_on,
+                "split in halves" => cylinder,
+                _ => cylinder && t > 1.45,
+            };
             let net = stretched(&b, [long, by, 1.0], 0.0);
             assert!(matches!(
                 net.face(faces[0]).unwrap().surface(),
@@ -193,8 +205,7 @@ fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
                             wrong.push(format!("{what}: {sound:?}, {v} for {want}"));
                         }
                     }
-                    // walls that do not reach each other run on to a whole round
-                    Err(e) if what.starts_with("whole") && top > side => {
+                    Err(e) if must(t, top > side) => {
                         wrong.push(format!("{what}: {e:?}"));
                     }
                     Err(_) => {}

@@ -276,7 +276,7 @@ pub(super) fn paired(
         let Surface::Plane(t) = &target else {
             return None;
         };
-        let d = (t.frame().origin() - p).dot(n);
+        let d = flat::travel(t.frame().origin(), p, n);
         if !d.is_finite()
             || d.abs() <= b.resolution().zone().mm()
             || t.frame().z().as_vec().cross(n).length() > 64. * f64::EPSILON
@@ -344,7 +344,7 @@ fn with_cap(
         (_, Some(Surface::Plane(t)))
             if t.frame().z().as_vec().cross(n).length() <= 64. * f64::EPSILON =>
         {
-            (t.frame().origin() - p).dot(n)
+            flat::travel(t.frame().origin(), p, n)
         }
         _ => return Ok(None),
     };
@@ -402,6 +402,56 @@ fn with_cap(
     {
         return Ok(None);
     }
+    // A flat that goes out across the wall runs its flanks on past their
+    // trims, where a net has nothing to give. Where both are proved to be the
+    // one cylinder of their rim, the edit is that cylinder's for the whole
+    // stroke. An end runs along the rulings, which a net holds exactly, so it
+    // keeps its nets unless a chord goes.
+    let event = if matches!(event, Some(flat::Event::Net)) {
+        if let Some((stock, changes, c)) = flat::net::stock(b, id, cx, &mut budget)?
+            && (flat::along(n, c.frame().z().as_vec())
+                || scan(cx, &mut budget, |tick| {
+                    flat::event(&stock, id, (p, n), to, d, None, tick)
+                })?
+                .is_some())
+        {
+            let made = cx.metered(&mut budget, |cx| {
+                super::construct(&stock, &[id], request, None, cx)
+            })?;
+            let mut made = Done::<Moved>::new(stock, changes, Report::empty(0)).then(made);
+            made.report = Report {
+                work: budget.used(),
+                ..made.report
+            };
+            return Ok(Some(made));
+        }
+        None
+    } else {
+        event
+    };
+    let event = if let Some(flat::Event::Leaves(wall, left)) = event {
+        if let Some(draft) = flat::ring::rejoin(b, id, wall, (p, n), cx, &mut budget)? {
+            let (body, changes) = draft.finish(cx.doc).map_err(|_| super::topology(&[id]))?;
+            let mut made = Done::new(body, changes, Report::empty(0));
+            if let Some(left) = left {
+                made = without(made, id, left, cx)?;
+            }
+            cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+            made.report = Report {
+                work: budget.used(),
+                ..made.report
+            };
+            return Ok(Some(made));
+        }
+        // A ring's local deletion has no closure for one neighbour, so a seam
+        // that does not join there leaves the edit to replacement.
+        let ring = b
+            .face(wall)
+            .is_none_or(|f| matches!(f.surface(), Surface::Torus(_)));
+        (!ring).then_some(flat::Event::Gone(left))
+    } else {
+        event
+    };
     if let Some(flat::Event::PastFlat(side)) = event {
         let plane = b
             .face(side)
@@ -495,7 +545,7 @@ fn with_cap(
         if let Cut::Windows(count) = cut {
             // Only isolated inner loops meet the cut, clear of every seam and pole. Keep all
             // other faces in place. The route is chosen here: a refusal of it is final.
-            let mut made = super::window::local(b, &[id], request, cx, &mut budget)?;
+            let mut made = super::window::local(b, &[id], request, true, cx, &mut budget)?;
             if made.body.face(id).map(|f| f.loops().len()) != Some(count + 1) {
                 return Err(super::topology(&[id]));
             }

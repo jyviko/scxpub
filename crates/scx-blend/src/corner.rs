@@ -1226,6 +1226,7 @@ fn rolling_ball_route(
     // (`law_coons` shares the Ball route and stays refused)
     if !equal_sizes(plan, asks, blended)
         && !crate::law_ball::takes(body, plan, asks, corner)
+        && !quadric_ball::takes_laws(body, plan, asks, corner)
         && !suitcase_rolls(body, plan, asks, corner)
     {
         return refused(RollingBallWhy::UnequalRadii);
@@ -1472,6 +1473,7 @@ fn auto_route(
         } else if event == CornerEvent::Ball
             && !blended.iter().any(|&e| opts.asked(e, v).is_some())
             && (crate::law_ball::takes(body, plan, asks, corner)
+                || quadric_ball::takes_laws(body, plan, asks, corner)
                 || crate::law_coons::takes(body, plan, asks, corner))
         {
             // three law rounds ending on one ball (row `PF1244`): its sphere; or one round

@@ -296,7 +296,8 @@ fn a_long_bevel_offset_is_measured_at_both_ends_of_its_ridge() {
         loops.push(vec![i, i + 5, j + 5, j]);
     }
     let bar = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
-    let post = scx_make::cylinder(&frame(0., -3., -5.), mm(12.), mm(20.), cx)
+    // It meets both walls at x = 12.
+    let post = scx_make::cylinder(&frame(0., -5., -5.), mm(13.), mm(20.), cx)
         .unwrap()
         .body;
     let b = scx_boolean::boolean(&bar, &post, scx_boolean::BooleanOp::Union, cx)

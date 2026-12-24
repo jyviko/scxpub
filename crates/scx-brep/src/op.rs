@@ -19,11 +19,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use scx_num::budget::{Budget, Stop};
 pub use scx_num::cert::Proofs;
 use scx_num::cert::{
-    Basis, BoundSite, Debts, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled, NoteId,
-    Owed, Recorded, Site, Stamp, Unproved,
+    Basis, BoundSite, Cert, Debts, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled,
+    NoteId, Owed, Recorded, Site, Stamp, Unproved,
 };
 use scx_num::hash::{Rng, mix};
-use scx_num::units::Accuracy;
+use scx_num::units::{Accuracy, Length};
 
 use crate::{Brep, Changes, Document, EdgeId, Entity, FaceId, VertexId};
 
@@ -1998,6 +1998,33 @@ pub fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
             basis: sampled,
         },
     })
+}
+
+/// The record of an edge made of two on one curve and of the piece between them: the larger of
+/// theirs, on the basis of both, and no less than `off`, how far the whole of it stands from its
+/// faces. No certificate of a part is one of the whole, so none is kept as proved. `None` where
+/// neither has one: the edge lies within the body's resolution, as they do.
+#[must_use]
+pub fn spanning(
+    a: Option<&Arc<Recorded>>,
+    b: Option<&Arc<Recorded>>,
+    off: Length,
+) -> Option<Arc<Recorded>> {
+    let larger = crate::draft::larger(a, b)?;
+    let acc = Accuracy::new(larger.acc.length().max(off))?;
+    let basis = match larger.basis {
+        Basis::Certified(c) | Basis::Unproven(c) => Basis::Unproven(Cert {
+            bound: c.bound.max(acc.length()),
+            ..c
+        }),
+        other @ (Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => other,
+    };
+    Some(Arc::new(Recorded { acc, basis }))
 }
 
 /// Writes `new` over the record in `slot`, the record of an entity an operation keeps (an
