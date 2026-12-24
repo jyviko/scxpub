@@ -421,7 +421,9 @@ fn a_post_of_nets_is_read_as_its_planes() {
 /// A pull that goes on from an earlier one's body gives the body of the whole pull. The boss's
 /// end is a pocket's floor by then, whose walls reach no face ahead: taken on through the
 /// block's top the offset opens it and the direct move refuses, as for any blind pocket, so the
-/// boss stops short of 27 here.
+/// boss stops short of 27 here. At 20 the post's three walls outside the block and its far end are
+/// used up, as in one pull: the step's sides, on the same planes, face the other way. The
+/// pocket's walls run on (row PF7500).
 #[test]
 fn a_second_pull_goes_on_from_the_first() {
     for (post, area, outer) in [(boss(), 36., 0.), (side_post(), 48., 96.)] {
@@ -436,7 +438,9 @@ fn a_second_pull_goes_on_from_the_first() {
                 let made = pulled_to(&half, &at(&half, first - 17.), by - first, far - first);
                 let want = 8000. - area * (by.min(27.) - 7.) + outer * (20. - by).max(0.);
                 near(volume(&made.body), want, &format!("by {first}, to {by}"));
-                assert!(made.said.is_empty(), "by {first}, to {by}: {:?}", made.said);
+                let gone = [(20. - first, 4)];
+                let gone = &gone[..usize::from(outer > 0. && by >= 20.)];
+                used(&made, gone, &format!("by {first}, to {by}"));
                 assert_eq!(made.kept, [usize::from(by < 27.)]);
             }
         }
@@ -444,7 +448,8 @@ fn a_second_pull_goes_on_from_the_first() {
 }
 
 /// The foot of an L, 5 thick, its top pushed down to its bottom and past it: the foot goes, the
-/// upright 5 x 20 x 20 stays.
+/// upright 5 x 20 x 20 stays. The foot's end wall is used up at 5 (row PF7500); its sides and its
+/// bottom are the upright's too.
 #[test]
 fn a_foot_pushed_through_leaves_the_upright() {
     let foot = block([0., 0., 0.], [30., 20., 5.]);
@@ -455,7 +460,11 @@ fn a_foot_pushed_through_leaves_the_upright() {
         let made = pulled_to(&b, &top, by, 5.);
         near(volume(&made.body), v, &format!("by {by}"));
         assert_eq!(made.kept, [kept], "by {by}");
-        assert!(made.said.is_empty(), "by {by}: {:?}", made.said);
+        used(
+            &made,
+            &[(5., 1)][..usize::from(by >= 5.)],
+            &format!("by {by}"),
+        );
     }
 }
 
@@ -669,7 +678,7 @@ fn a_block_pushed_through_itself_leaves_another_lump_whole() {
         }
         let made = pulled_to(&b, &at(&b, -10.), 19., 20.);
         near(volume(&made.body), 464., &format!("{lo:?} by 19"));
-        assert!(made.said.is_empty(), "{lo:?} by 19: {:?}", made.said);
+        used(&made, &[], &format!("{lo:?} by 19"));
     }
 }
 

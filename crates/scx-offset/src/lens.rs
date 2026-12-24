@@ -2456,7 +2456,8 @@ mod tests {
     /// a chord and an arc, and over it the ball and the level plane meet at `x = 8`. The ball
     /// taken in 3.5 closes the flat at `10 - √85 = 0.78046`, no even way to `x = 2.5`: a ratio
     /// says `3.5 / 5.5`. So the flat is named and no distance is told (row `PF7500`). The flat
-    /// itself moved out goes evenly: closed after 1 of 2.
+    /// itself moved out goes evenly: closed after 1 of 2. The level plane alone taken down 2.5
+    /// closes it too, at `√51 - 6 = 1.14143`, no more evenly.
     #[test]
     fn a_ball_taken_in_closes_a_flat_at_no_told_distance() {
         let doc = Document::default();
@@ -2491,6 +2492,11 @@ mod tests {
             closed.after.map(Mm::mm)
         };
         assert_eq!(told(round, -3.5), None);
+        let lid = b
+            .faces()
+            .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.z > 0.5))
+            .unwrap();
+        assert_eq!(told(lid.id(), -2.5), None);
         assert!((told(flat.id(), 2.0).unwrap() - 1.0).abs() < 1e-9);
     }
 

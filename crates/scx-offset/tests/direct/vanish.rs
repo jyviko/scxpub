@@ -188,7 +188,7 @@ fn the_end_of_a_triangular_frustum_can_reach_its_apex() {
     }
 }
 
-/// A 6 x 6 boss 5 high on a 20 cube, its top pulled down onto the cube and 2 past it: its four
+/// A 6 x 6 boss 5 high on a 20 cube, its top pulled down onto the cube and 2 past it, a pocket: its four
 /// sides go at one distance and touch, so one warning, after 5, names the first of them.
 #[test]
 fn the_sides_of_a_boss_pulled_into_its_stock_are_said_once() {
@@ -211,7 +211,7 @@ fn the_sides_of_a_boss_pulled_into_its_stock_are_said_once() {
         .map(scx_brep::Face::id)
         .min()
         .unwrap();
-    for (down, want) in [(4., 8036.), (5., 8000.), (7., 7200.)] {
+    for (down, want) in [(4., 8036.), (5., 8000.), (7., 7928.)] {
         let out = direct::move_faces(&b, &[top], Motion::Offset(mm(-down)), cx).unwrap();
         assert!((valid(&out.body, cx) - want).abs() < 1e-7, "{down}");
         if down < 5. {

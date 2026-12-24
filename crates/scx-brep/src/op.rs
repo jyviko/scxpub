@@ -2357,13 +2357,18 @@ impl Closure {
             let mut on: BTreeSet<usize> =
                 pieces.iter().map(|p| p.0).filter(|&i| closes(i)).collect();
             let piece = pieces.iter().find(|p| on.contains(&p.0));
-            let Some(&(_, u)) = piece.or(pieces.first()) else {
+            let Some(&(_, u)) = piece.or_else(|| pieces.first()) else {
                 continue;
             };
-            let met: BTreeSet<FaceId> = u.met.iter().filter_map(|&f| source(f)).collect();
+            let mut met: Vec<FaceId> = Vec::new();
+            for f in u.met.iter().filter_map(|&f| source(f)) {
+                if !met.contains(&f) {
+                    met.push(f);
+                }
+            }
             let mut faces = vec![UsedUp {
                 face,
-                met: met.into_iter().collect(),
+                met,
                 ..u.clone()
             }];
             let mut first = on.iter().filter_map(|&i| after(i)).reduce(f64::min);
@@ -2939,29 +2944,32 @@ mod tests {
             let of = of.iter().map(|&o| Origin::Face(id(o))).collect();
             (id(f), crate::Origins::new(of))
         };
-        let mut before = EntityChanges::default();
-        before.created = vec![
-            made(10, &[2, 3]),
-            made(11, &[1]),
-            made(12, &[4]),
-            made(13, &[5]),
-        ];
-        before.removed = [2, 3, 4, 5].map(id).to_vec();
-        before.split = vec![crate::Split {
-            from: id(1),
-            pieces: vec![id(1), id(11)],
-        }];
+        let before = EntityChanges {
+            created: vec![
+                made(10, &[2, 3]),
+                made(11, &[1]),
+                made(12, &[4]),
+                made(13, &[5]),
+            ],
+            removed: [2, 3, 4, 5].map(id).to_vec(),
+            split: vec![crate::Split {
+                from: id(1),
+                pieces: vec![id(1), id(11)],
+            }],
+            ..EntityChanges::default()
+        };
         // The whole history, with `left` of wall 1 there at the end.
         let both = |left: &[u32]| {
-            let mut c = EntityChanges::default();
-            c.removed = [2, 3, 4, 5, 7].map(id).to_vec();
-            if !left.contains(&1) {
-                c.removed.insert(0, id(1));
+            let one = (!left.contains(&1)).then_some(1);
+            EntityChanges {
+                created: left
+                    .contains(&11)
+                    .then(|| made(11, &[1]))
+                    .into_iter()
+                    .collect(),
+                removed: one.into_iter().chain([2, 3, 4, 5, 7]).map(id).collect(),
+                ..EntityChanges::default()
             }
-            if left.contains(&11) {
-                c.created = vec![made(11, &[1])];
-            }
-            c
         };
         let tol = 1e-3;
         // Each event as its walls and its distance; a face stands at the place of its number.
@@ -2981,7 +2989,7 @@ mod tests {
                     after: after.map(Mm::new),
                 })
                 .collect();
-            let mut out: Vec<(Vec<(FaceId, f64)>, Option<f64>)> =
+            let mut out: Vec<(Vec<_>, Option<f64>)> =
                 Closure::of_input(&closed, &before, &both(left), tol)
                     .into_iter()
                     .map(|c| {

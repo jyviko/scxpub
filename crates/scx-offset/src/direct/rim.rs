@@ -268,7 +268,7 @@ fn passed(
                 let left = target.above(stop);
                 !left.is_finite() || left.lo <= zone
             });
-            let at = body.edge(rim)?.middle()?;
+            let at = q + ring.frame().x().as_vec() * ring.radius().mm();
             let used = UsedUp {
                 face: other,
                 at: [at.x, at.y, at.z].map(Mm::new),

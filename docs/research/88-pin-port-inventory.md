@@ -152588,8 +152588,12 @@ The rule of slice 2 for `scx_offset::direct`: `move_faces`, `replace_faces` and 
 - **Steps inside a direct move leave it unsaid.** `scx_local::move_faces_unread`, `_alone` and `_through` state it for them, so nothing is said twice. Where `end.rs` raises a body past the end
   asked for and cuts it back, what closed on the raised body is dropped: it may stand past the cut.
 - **Five routes state it:** a conical land a cap travels off (`rim.rs`), a face that closes on its rails or at its corners (`direct/vanish.rs`, with the place and the distance from its own closed form), a bevel moved out
-  past its ridge (`return_bevel.rs`), a support driven through a step (`shoulder.rs`: the walls beside it that it passed whole, after their height; a wall whose far rim is not
-  level has `after: None`), and the local move's own passes. A tapered pocket's floor pushed past its point ends the `Opening`.
+  past its ridge (`return_bevel.rs`), planar ends driven through a step or pulled back past flush
+  (`shoulder.rs` `passed`, for `move_end` and `pull.rs`, so the face offset says the same), and the local move's own passes. A tapered pocket's floor pushed past its point ends the `Opening`.
+- **An end's way** is read once, on the body the edit was given, against the whole history: every face with nothing left that lies within the way, after its height, the rounds at the foot too. The ends
+  themselves are not told. `after` is `None` where a rim is neither straight nor level (a round at the foot), and where several ends come near a face and differ in how far they went to pass it.
+- **One face of the input is told once.** `Done::then` states what a step used up by the faces the first step was given (`Closure::of_input`): a face cut in two on the way is told when no piece is left,
+  whichever kept its id, with the last piece and at its distance. Pieces that go at one distance join their events; a piece that went untold or at no told distance leaves `after: None`.
 - `slide.rs` stretches a region and closes nothing.
 - **A piece gone whole** (`PieceGone`, for all four entries: the two moves, the replacement, the face offset): the operand had several separate pieces, a face of one was picked, and no face
   of that piece is left. Said once, with the middle of the piece's box and the number of its faces, in place of any `FaceUsedUp` or `EndedShort` for them. A single piece pushed away

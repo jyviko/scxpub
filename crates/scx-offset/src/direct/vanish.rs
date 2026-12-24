@@ -475,7 +475,7 @@ fn rail_meeting<'a>(
         across: along,
         ends,
     };
-    Some((line, met.map(|f| f.id())))
+    Some((line, met.map(scx_brep::Face::id)))
 }
 
 /// A bevel running along the generator of a cylinder meets a plane
