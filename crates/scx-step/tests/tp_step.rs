@@ -11499,8 +11499,8 @@ fn a_seam_through_a_rim_vertex_0_9_mm_off_closes_the_cylinder() {
 /// SolidCraft's `a_rounded_cylinder_with_a_rim_vertex_0_9_mm_off_is_never_refused` and
 /// `a_rounded_cylinder_with_a_rim_vertex_moved_0_824_mm_off_its_rim_comes_in_closed` (#36732): a
 /// cylinder of radius 50 and height 70, its top rim rounded 10, with one rim vertex moved 0.9 mm.
-/// It is never refused; the vertex between wall and round leaves the surfaces as they are, so
-/// there it comes in closed with the part's own volume.
+/// SolidCraft asks that it is never refused, as a solid within 1 mm or as surfaces. The surfaces
+/// are the part's own wherever the vertex is, so here each comes in closed with its volume.
 #[test]
 fn a_rounded_cylinder_with_a_rim_vertex_0_9_mm_off_is_never_refused() {
     let exact =
@@ -11537,14 +11537,7 @@ fn a_rounded_cylinder_with_a_rim_vertex_0_9_mm_off_is_never_refused() {
             for (section, text) in [("spline", text), ("circle", &round_circle)] {
                 let ex = parse(&text.replace(&line, &moved)).unwrap().exchange;
                 let got = app_built(&ex);
-                let fine = match &got {
-                    Ok(b) if b.kind == SolidOrSheet::Solid => {
-                        let within = if vertex == 25 { 0.1 } else { 36_500.0 };
-                        (vol(b) - exact).abs() < within
-                    }
-                    Ok(b) => vertex != 25 && b.surfaces.is_some(),
-                    Err(_) => false,
-                };
+                let fine = solid_of(&got, 4, exact, 1e-9);
                 if !fine {
                     failed.push(format!("#{vertex} {section} {by:?}: {}", told(&got)));
                 }
