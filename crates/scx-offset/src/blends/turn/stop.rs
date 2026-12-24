@@ -435,6 +435,18 @@ fn end_bevel(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
     if sides != [true, true] || d <= zone || (radius - cyl.radius().mm() - d).abs() > zone {
         return None;
     }
+    // A bevel looks out between the two faces it joins. The same cone the
+    // other way round is a flare or an undercut drawn on the body: it
+    // stays a cone, and no chord may be put in its place.
+    let out = |f| scx_local::outward_normal(b, f);
+    let from_axis = |(p, n): (scx_num::vector3d::Vec3, scx_num::vector3d::Vec3)| {
+        let arm = p - cyl.frame().origin().to_vec();
+        n.dot(arm - axis * arm.dot(axis))
+    };
+    let (skin, wall) = (out(id)?, out(round.face)?);
+    if from_axis(skin) * from_axis(wall) <= 0. || skin.1.dot(out(cap)?.1) <= 0. {
+        return None;
+    }
     // At a right angle the setback is the ball radius. Preserve it
     // just like a stored chord when a tilt changes the wedge.
     Some(Carried {
