@@ -152279,12 +152279,13 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   `past_coincidence` looks at the window within two coincidences in the chart, not at another sheet of the surface.
 - **Result** (volumes against quadrature apart from the kernel, full check clean, both modes unless said). Ring cuts: a ball of 14.2 at
   0.2, 0.3, 0.5, 0.75 and 1.5, of 14 at 0.4, 0.6 and 1; 14.2 at 0.05 and 0.1 under Sample, at 6 under Prove. Every edge of the ball at the
-  touch rounded 0.05 to 0.75. Rounds that cross below the touch, R 13.4 at 1.8, 1.805, 1.81,
+  touch rounded 0.05 to 0.75. Rounds that cross below the touch, R 13.4 at 1.805, 1.81,
   1.82, 1.83, 1.85, 1.9, 2, 2.1, 2.2, 3, 4 and 6.
 - Main (abc695dc05) at R 13.4: 1.8 a faulty body under Sample; 1.805 to 1.85 refused in both modes; 1.9 and 2.2 under Sample alone.
 - Still refused by name: 14.2 at 0.05 and 0.1 under Prove, at 6 under Sample; 14 at 0.35 under both; 14.2 off centre at 0.4 (PF6454).
-  R 13.4 at 1.793 and 1.795, a hair past where the rounds begin to cross (1.792): a faulty body under Sample as on main, refused
-  under Prove (PF7547).
+  Rounds whose lens is no deeper than 2e-5 (R 13.4, 1.7917 to 1.8012) are refused by name before anything is cut (PF7547). Before that
+  refusal was merged this code built 1.8 in both modes at the volume of the integral; 1.793 and 1.795 stayed faulty under Sample and
+  refused under Prove.
 - The slanted cut's `flat_left_low_round_1` (lab, Sample): the body is 7.66e-5 mm3 under the integral 17956.9281377, which three grids
   give alike to 1e-7; the volume's own error is 3.6e-8. The two images of its longest blend edge, 79 long, are up to 3.4e-6 apart,
   within the 3.7e-6 recorded. That is the size of the difference and more; it is not derived exactly.
