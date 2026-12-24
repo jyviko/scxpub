@@ -230,6 +230,42 @@ fn a_wall_that_bows_off_its_rim_and_goes_through_is_no_touch() {
     }
 }
 
+/// A wall 1 long whose two ends lie on a flat wall and that stands 3e-6 off it at a joint halfway,
+/// where its slope turns with no level place beside it: the ends are two rulings, 1 apart, or the
+/// pair is left to the general method. One end never stands for both, whichever way the wall's
+/// profile runs and in either order.
+#[test]
+fn two_ends_on_the_other_wall_are_not_one() {
+    let up = [0.0, 0.0, 1.0];
+    let flat = swept(
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[[-1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        up,
+    );
+    let mut p = [
+        [0.0, 0.0, 0.0],
+        [0.25, 2.25e-6, 0.0],
+        [0.5, 3e-6, 0.0],
+        [0.75, 2.25e-6, 0.0],
+        [1.0, 0.0, 0.0],
+    ];
+    for _ in 0..2 {
+        let arch = swept(2, &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0], &p, up);
+        for (a, b) in [(&flat, &arch), (&arch, &flat)] {
+            let Some(mut got) = met(a, b) else {
+                continue;
+            };
+            got.sort_by(|x, y| x[0][0].total_cmp(&y[0][0]));
+            assert_eq!(got.len(), 2, "{got:?}");
+            for (line, x) in got.iter().zip([0.0, 1.0]) {
+                assert!((line[0][0] - x).abs() < 1e-9, "{line:?}");
+            }
+        }
+        p.reverse();
+    }
+}
+
 /// Profiles apart, heights apart, sweeps apart; and a corner that touches a line from one side,
 /// which is no crossing.
 #[test]

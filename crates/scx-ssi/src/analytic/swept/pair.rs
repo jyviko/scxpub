@@ -38,7 +38,8 @@
 //! other, bows off it within the tolerance and goes through it beyond (row PF7411: a flare that
 //! leaves its rim 3e-6 upwards and goes through 6e-3 on) meets it at both places, and one ruling
 //! for the touch is neither: such a pair falls through to the general method, which answers the rim
-//! and the crossing. A pair with neither is halved. What
+//! and the crossing of that flare. So does one whose walls end on each other at two places with no
+//! more than the tolerance between them all the way: neither end stands for the other. A pair with neither is halved. What
 //! is left undecided at [`MIN_SPLIT`] or after [`HALVINGS`] falls through to the general
 //! method: profiles that run together, or cross within the tangent angle and are not proved to
 //! bend apart, and one that touches the other at its own corner. So do walls of more than
@@ -179,8 +180,9 @@ struct Meet {
 
 impl Meet {
     /// How far off `k` this one may be `k` again. Two zeros are two crossings, unless both are
-    /// beside one extremum within the tolerance; and a touch may reach back to a wall's end on the
-    /// other.
+    /// beside one extremum within the tolerance. About a wall's end on the other the longer reach of
+    /// the two is asked, to see what the wall does past it: what joins it from beyond the tolerance
+    /// is not counted in it but hands the pair off ([`View::once`]).
     fn reach_to(&self, k: &Self) -> f64 {
         if k.place == Place::Rim {
             self.stretch.max(k.stretch)
@@ -570,13 +572,14 @@ impl View {
                         .as_ref()
                         .is_some_and(|((x, _), (y, _))| x.max(*y) <= self.tol)
                 {
-                    // the wall leaves its end on the other and comes back through it (module docs)
-                    let rises = match m.meet.place {
-                        Place::Bow | Place::Zero => true,
+                    // the wall leaves its end on the other and comes back to it, through it or to
+                    // another end (module docs)
+                    let returns = match m.meet.place {
+                        Place::Rim | Place::Bow | Place::Zero => true,
                         Place::Level => m.meet.gap > self.w,
                         _ => false,
                     };
-                    if k.meet.place == Place::Rim && rises && (p - q).length() > self.tol {
+                    if k.meet.place == Place::Rim && returns && (p - q).length() > self.tol {
                         return None;
                     }
                     k.sines.extend(m.sines);
