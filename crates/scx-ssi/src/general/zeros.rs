@@ -755,7 +755,7 @@ fn split1(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
 }
 
 /// The 1D polynomial `c` on `[a, b]` of `[0, 1]`, reparametrised to `[0, 1]`.
-fn restrict1(c: &[f64], a: f64, b: f64) -> Vec<f64> {
+pub(super) fn restrict1(c: &[f64], a: f64, b: f64) -> Vec<f64> {
     let mut p = c.to_vec();
     if a > 0.0 {
         p = split1(&p, a).1;

@@ -996,7 +996,7 @@ fn composed(form: &Fitted, [lx, ly, lz, w]: [&Bounded; 4]) -> Option<Bounded> {
 
 /// `x b` for an exact `x`: the double nearest it, within a few units in its last place
 /// ([`Expansion::quotient`]), the rest carried into the bound. `None` where it is not finite.
-fn times(b: &Bounded, x: &Expansion) -> Option<Bounded> {
+pub(super) fn times(b: &Bounded, x: &Expansion) -> Option<Bounded> {
     let v = x.quotient(&Expansion::of(1.0));
     let rad = up(gamma(4) * v.abs());
     (v.is_finite() && rad.is_finite()).then(|| scale_inexact(b, v, rad))

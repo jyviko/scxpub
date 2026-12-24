@@ -118,3 +118,32 @@ fn a_seam_touching_beside_another_seam_joins() {
         }
     }
 }
+
+/// The x spindle's seam a hair beside a point where the first two touch, from 9e-5 to 9e-3 mm: it
+/// dips into the z spindle by less than the resolution, between two crossings up to 0.017 mm apart
+/// where the pair's curves cross it (row PF8449: read as one touch, the curves went over the seam
+/// uncut and the union was refused, `pcurve_loop_winds`). The pair is Full
+/// clean, either way round.
+#[test]
+fn spindles_join_with_a_seam_a_hair_beside_a_touch() {
+    let doc = Document::default();
+    for turn in [0.001, 0.01, 0.1] {
+        joined_at([turn, 0.0, 0.0]);
+    }
+    let (sz, sx) = (
+        spindle(Vec3::Z, Vec3::X, 0.0, doc),
+        spindle(Vec3::X, Vec3::Y, 0.01, doc),
+    );
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (a, b) in [(&sz, &sx), (&sx, &sz)] {
+            let two = union(a, b, proofs, doc).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let full = scx_check::check(&two, &mut cx, scx_check::Scope::Full).unwrap();
+            // Under Prove some checks of two crossing revolutions stay undecided.
+            let open = matches!(proofs, Proofs::Prove) || full.undecided.is_empty();
+            assert!(full.list.is_empty() && open, "{proofs:?}: {full:?}");
+        }
+    }
+}

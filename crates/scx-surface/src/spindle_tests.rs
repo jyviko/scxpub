@@ -699,3 +699,35 @@ fn a_kinked_joint_far_from_the_origin_is_no_spindle() {
     assert!((v.minor().mm() - 0.5).abs() < 1e-9, "{v:?}");
     assert!(at(0.705).is_none());
 }
+
+/// The recorded torus of a part (rows PF7135, PF7136): the numbers it was built from, a proved
+/// distance of the size of the roundings, and every point of the part within it.
+#[test]
+fn the_recorded_torus_holds_the_part_within_its_proved_distance() {
+    for (major, minor) in [(91.0 / 6.0, 109.0 / 6.0), (0.5, 40.0), (3.0, 3.1)] {
+        for which in [TorusPart::Apple, TorusPart::Lemon] {
+            let p = part(major, minor, which);
+            let crate::Definition::Revolution(r) = p.surface().definition() else {
+                panic!("a revolution");
+            };
+            let t = r.spindle_torus(&p.over()).unwrap();
+            assert_eq!(t.part, which);
+            let size = major + minor;
+            assert!((t.major - major).abs() <= 1e-14 * size, "{t:?}");
+            assert!((t.minor - minor).abs() <= 1e-14 * size, "{t:?}");
+            assert!(t.within <= 1e-13 * size, "{t:?}");
+            for uv in grid(&p) {
+                let w = p.surface().point(uv) - t.origin;
+                let h = w.dot(t.axis);
+                let rho = (w - t.axis * h).length();
+                let side = if which == TorusPart::Apple {
+                    -major
+                } else {
+                    major
+                };
+                let gap = (fmath::hypot(rho + side, h) - minor).abs();
+                assert!(gap <= t.within + 1e-15 * size, "{gap} {t:?}");
+            }
+        }
+    }
+}
