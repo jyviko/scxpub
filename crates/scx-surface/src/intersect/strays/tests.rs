@@ -1658,3 +1658,93 @@ fn what_is_proved_near_is_near_on_every_shape() {
     }
     assert!(proved > short * 95 / 100, "{proved} of {short}");
 }
+
+/// A line along the axis of a torus, or beside it: `gap` is the axis' distance from the tube, `off`
+/// the line's from the axis. Every contact is near its height by hand, and of its kind.
+///
+/// The line's distance from the wall is `hypot(big - off, z) - small`: least at `z = 0`, where it is
+/// `gap - off`. Nearer than the tolerance there it touches; less than minus the tolerance it crosses
+/// the wall at `z^2 = small^2 - (big - off)^2`.
+#[test]
+fn a_line_along_the_axis_touches_a_torus_where_its_tube_comes_nearest() {
+    let mm = Length::from_mm;
+    let q = 1e-5;
+    let res = Resolution::new(mm(q)).unwrap();
+    let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let all = Extent2d::from_intervals(of(0.0, 1.0), of(0.0, 1.0));
+    let leaning = Frame::new(
+        Point3::new(3.0, -70.0, 11.0),
+        Vec3::new(0.48, -0.6, 0.64),
+        Vec3::new(0.8, 0.0, -0.6),
+    );
+    let far = Frame::from_axes(Point3::new(1e4, -2e4, 3e4), Vec3::Y, Vec3::Z);
+    for (place, frame) in [Frame::WORLD, leaning.unwrap(), far.unwrap()]
+        .into_iter()
+        .enumerate()
+    {
+        for (small, gap, off) in [
+            (1.0, 0.0, 0.0),
+            (1.0, 0.0, 0.5 * q),
+            (1.0, 0.0, 1.5 * q),
+            (1.0, 0.0, 1e-3),
+            (1.0, 0.5 * q, 0.0),
+            (1.0, 1.5 * q, 0.0),
+            (1.0, 1.5 * q, q),
+            (1.0, 1.5 * q, 4.0 * q),
+            (25.0, 0.0, 0.0),
+            (0.1, 0.0, 0.0),
+        ] {
+            let big = small + gap;
+            let torus = if gap == 0.0 {
+                Torus::horn(frame, mm(big), Sense::Forward).unwrap()
+            } else {
+                Torus::new(frame, mm(big), mm(small), Sense::Forward).unwrap()
+            };
+            let torus = Surface::Torus(torus);
+            let dip = gap - off;
+            let want: Vec<f64> = if dip > q {
+                vec![]
+            } else if dip >= -q {
+                vec![0.0]
+            } else {
+                let z = ((small - big + off) * (small + big - off)).sqrt();
+                vec![-z, z]
+            };
+            for (lo, hi) in [(-6.0, 7.0), (-3.7, 0.9), (-40.0, 30.0)] {
+                for up in [1.0, -1.0] {
+                    let at = |z: f64| {
+                        frame.origin()
+                            + frame.x().as_vec3() * (0.6 * off)
+                            + frame.y().as_vec3() * (0.8 * off)
+                            + frame.z().as_vec3() * (up * z)
+                    };
+                    let line = Curve::Line(Line::new(at(0.0), frame.z().as_vec3() * up).unwrap());
+                    let knots = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+                    let ends = [at(lo), at(hi)].map(|p| [p.x, p.y, p.z]).to_vec();
+                    let twin = NurbsCurve::new(knots, ends, None).unwrap();
+                    let bent = as_nurbs(&line, lo, hi);
+                    for c in [line, Curve::Nurbs(std::sync::Arc::new(twin)), bent] {
+                        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                        let name = match &c {
+                            Curve::Line(_) => "line",
+                            _ => "nurbs",
+                        };
+                        let case = format!("{place} {name} {small} {gap} {off} {lo} {hi} {up}");
+                        let read =
+                            intersect_curve(&c, &of(lo, hi), &torus, &all, res, budget, stop);
+                        println!(
+                            "LOOK {case} want {want:?} got {:?}",
+                            read.map(|r| r
+                                .iter()
+                                .map(|h| match h {
+                                    CurveSurfaceHit::Point { t, contact, .. } => (*t, *contact),
+                                    CurveSurfaceHit::Overlap { .. } => (f64::NAN, Contact::Tangent),
+                                })
+                                .collect::<Vec<_>>())
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1121,18 +1121,40 @@ impl Cell {
     /// whole cell: a curve along the axis, or near enough. There `rho^2 - (W - e)^2` touches zero
     /// and has no sign, but `rho - W` has one slope.
     fn steep(&self, wall: &Bounded) -> Result<bool, SurfaceError> {
-        let dh = self.h.deriv_u();
-        // Each over `H^2`.
-        let slope = |f: &Bounded| {
-            let fall = defect(f.mul(&dh))?;
-            defect(defect(f.deriv_u().mul(&self.h))?.add_scaled(&fall, -1.0))
-        };
-        let along = slope(wall)?;
+        let along = self.rate(wall)?;
         if sign(&along).is_none() {
             return Ok(false);
         }
-        let out = defect(square(&slope(&self.x)?)?.add(&square(&slope(&self.y)?)?))?;
+        let out = defect(square(&self.rate(&self.x)?)?.add(&square(&self.rate(&self.y)?)?))?;
         Ok(sign(&defect(out.sub(&square(&along)?))?) == Some(false))
+    }
+
+    /// How fast `f / H` changes over the cell, times `H^2`.
+    fn rate(&self, f: &Bounded) -> Result<Bounded, SurfaceError> {
+        let fall = defect(f.mul(&self.h.deriv_u()))?;
+        defect(defect(f.deriv_u().mul(&self.h))?.add_scaled(&fall, -1.0))
+    }
+
+    /// Whether the distance `D` from the circle of radius `big` in the middle of a torus's tube is
+    /// shown to run one way over the whole cell: a curve along the axis, or near enough, on one side
+    /// of the circle's plane.
+    ///
+    /// `D^2 = P^2 + big^2 - 2 big rho`, so `D` has the sign of `P P' - big rho'` for its slope, and
+    /// `rho'` is no more than `sqrt(X'^2 + Y'^2)`, on the axis too, where `rho` has a corner.
+    fn one_way(&self, big: f64) -> Result<bool, SurfaceError> {
+        let (dx, dy, dz) = (
+            self.rate(&self.x)?,
+            self.rate(&self.y)?,
+            self.rate(&self.z)?,
+        );
+        // Over `H^3`, as `P` is over `H`.
+        let along = defect(defect(self.x.mul(&dx))?.add(&defect(self.y.mul(&dy))?))?;
+        let along = defect(along.add(&defect(self.z.mul(&dz))?))?;
+        let (lo, hi) = (along.f.min_coefficient(), along.f.max_coefficient());
+        let least = Ivl::from(lo.max(-hi)) - Ivl::from(along.err);
+        let most = |f: &Bounded| Ivl::from(f.f.max_abs_coefficient()) + Ivl::from(f.err);
+        let across = (most(&dx).square() + most(&dy).square()).sqrt();
+        Ok(least.lo > (Ivl::from(big) * most(&self.h) * across).hi)
     }
 
     /// Against `d` of the torus: between the tori of tube `s = small +- d`. With
@@ -1161,34 +1183,45 @@ impl Cell {
         let within = over.scale(-1.0);
         // Nearer the tube's circle than `s` where `S` is less than nothing.
         let outer = !holds(&within) && !holds(&sum.scale(-1.0));
-        if outer {
+        if outer && holds(&sum) && sign(&within) == Some(false) {
+            return Ok(Side::Far);
+        }
+        let inner = one(small) - one(self.tol);
+        let out = if inner.hi <= 0.0 {
+            None
+        } else {
+            let (sum, out) = past(inner)?;
+            if sign(&sum) == Some(false) || sign(&out) == Some(false) {
+                return Ok(Side::Far);
+            }
             if !holds(&sum) {
                 return Ok(Side::Unclear);
             }
-            if sign(&within) == Some(false) {
-                return Ok(Side::Far);
-            }
+            Some(out)
+        };
+        let read = match (outer, &out) {
+            (false, None) => Side::Near,
+            (false, Some(out)) => settle(&[out]),
+            (true, _) if !holds(&sum) => Side::Unclear,
+            (true, None) => settle(&[&within]),
+            (true, Some(out)) => settle(&[&within, out]),
+        };
+        if read != Side::Unclear
+            || !outer
+            || !out.as_ref().is_none_or(holds)
+            || !self.one_way(big)?
+        {
+            return Ok(read);
         }
-        let inner = one(small) - one(self.tol);
-        if inner.hi <= 0.0 {
-            return Ok(if outer {
-                settle(&[&within])
-            } else {
-                Side::Near
-            });
-        }
-        let (sum, out) = past(inner)?;
-        if sign(&sum) == Some(false) || sign(&out) == Some(false) {
-            return Ok(Side::Far);
-        }
-        if !holds(&sum) {
-            return Ok(Side::Unclear);
-        }
-        Ok(if outer {
-            settle(&[&within, &out])
-        } else {
-            settle(&[&out])
-        })
+        // On the axis `rho` is nothing, so `over` is `S^2`: it touches zero where the curve passes
+        // `s`, and has no sign there. The distance has one slope, so it passes `s` once.
+        let ([w0, w1], [s0, s1]) = (at_ends(&within), at_ends(&sum));
+        let told = |within: Option<bool>, sum: Option<bool>| match (within, sum) {
+            (Some(true), _) | (_, Some(false)) => Some(true),
+            (Some(false), Some(true)) => Some(false),
+            _ => None,
+        };
+        Ok(Side::once([told(w0, s0), told(w1, s1)]))
     }
 
     /// Against `d` as [`Target::distance`] reads these two surfaces: `|F|` over the gradient's
