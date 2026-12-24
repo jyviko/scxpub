@@ -51,8 +51,12 @@ use scx_num::vector3d::Point3;
 use super::diff::{self, Dual2, derivs3};
 use super::{
     POLISH_STEPS, PairEquations, PairZero, Seen, Sys, cross, dot, extents, holds_zero, ivl3, meet,
-    pt, square, square_pair, sub, sum_sq, vc,
+    pt, spread, square, square_pair, sub, sum_sq, vc,
 };
+
+/// The steps an end of a stretch is enclosed in, at most: each at least halves what is left, and
+/// a double has 53 bits.
+const END_STEPS: usize = 60;
 
 /// A stretch proved in one box.
 #[derive(Clone, Copy, Debug)]
@@ -62,8 +66,11 @@ pub(super) struct Piece {
     /// Its ends, `(s, t)`, `from` at the low end of the running parameter.
     from: [f64; 2],
     to: [f64; 2],
-    /// The box it lies in.
+    /// The box it lies in, and in which every answer is on it.
     within: [[f64; 2]; 2],
+    /// Ranges proved to hold the whole of it: the box, or tighter where its ends are enclosed
+    /// ([`stretch`]).
+    cover: [[f64; 2]; 2],
     /// Whether it is proved to the tolerance asked, not a wider one it was left at.
     exact: bool,
 }
@@ -235,11 +242,16 @@ pub(super) enum Stretch {
 
 /// The stretch in `ranges`, if one is proved there, or whether its answers are proved
 /// isolated (module docs).
+///
+/// Its ends are where Newton's steps from its middle lead, as near as they come; for `ends`,
+/// they are enclosed, each to a place no longer than that, or no stretch is given, and so is all
+/// it covers.
 pub(super) fn stretch(
     sys: &Sys<'_>,
     ranges: [[f64; 2]; 2],
     limits: [[f64; 2]; 2],
     tol: f64,
+    ends: Option<f64>,
 ) -> Stretch {
     let (ja, jb) = sys.jets(ranges);
     let (_, j) = sys.equations(&ja, &jb);
@@ -261,7 +273,7 @@ pub(super) fn stretch(
     }
     let Some(piece) = WAYS
         .into_iter()
-        .find_map(|(by_s, first)| along(sys, ranges, limits, tol, by_s, first))
+        .find_map(|way| along(sys, ranges, limits, tol, ends, way))
     else {
         return Stretch::Open;
     };
@@ -285,8 +297,8 @@ fn along(
     ranges: [[f64; 2]; 2],
     limits: [[f64; 2]; 2],
     tol: f64,
-    by_s: bool,
-    first: bool,
+    ends: Option<f64>,
+    (by_s, first): (bool, bool),
 ) -> Option<Piece> {
     let [rs, rt] = ranges;
     let [ls, lt] = limits;
@@ -321,26 +333,30 @@ fn along(
     if !opposite {
         return None;
     }
-    // v at the middle of u, enclosed by interval Newton on the held equation
+    // v at one u, enclosed by interval Newton on the held equation
+    let v_at = |uu: f64, steps: usize| {
+        let mut vi = vw;
+        for _ in 0..steps {
+            let c = vi[0] + (vi[1] - vi[0]) / 2.0;
+            let ((value, _), ..) = at(place([uu, uu], [c, c]));
+            let (_, _, (slope, _), _) = at(place([uu, uu], vi));
+            let n = Ivl::from(c).sub_ulp(value.div_ulp(slope));
+            let next = [n.lo.max(vi[0]), n.hi.min(vi[1])];
+            if matches!(
+                next[0].partial_cmp(&next[1]),
+                None | Some(Ordering::Greater)
+            ) {
+                return None;
+            }
+            if next == vi {
+                break;
+            }
+            vi = next;
+        }
+        Some(vi)
+    };
     let um = u[0] + (u[1] - u[0]) / 2.0;
-    let mut vi = vw;
-    for _ in 0..POLISH_STEPS {
-        let c = vi[0] + (vi[1] - vi[0]) / 2.0;
-        let ((value, _), ..) = at(place([um, um], [c, c]));
-        let (_, _, (slope, _), _) = at(place([um, um], vi));
-        let n = Ivl::from(c).sub_ulp(value.div_ulp(slope));
-        let next = [n.lo.max(vi[0]), n.hi.min(vi[1])];
-        if matches!(
-            next[0].partial_cmp(&next[1]),
-            None | Some(Ordering::Greater)
-        ) {
-            return None;
-        }
-        if next == vi {
-            break;
-        }
-        vi = next;
-    }
+    let vi = v_at(um, POLISH_STEPS)?;
     let ((_, other), ..) = at(place([um, um], vi));
     // along the curve: d(other)/du = k_u + k_v v′, v′ = −h_u / h_v
     let total = ku.sub_ulp(kv.mul_ulp(hu.div_ulp(hv)));
@@ -362,6 +378,41 @@ fn along(
         if !within(meet(bound, taylor)) {
             return None;
         }
+    }
+    if let Some(most) = ends {
+        // perf: two enclosures more a stretch, asked for only by `Curve::pair_crossings`
+        let [a, b] = [v_at(u[0], END_STEPS)?, v_at(u[1], END_STEPS)?];
+        let [this, other] = sys.curves;
+        let along_v = if by_s { other } else { this };
+        if [a, b]
+            .iter()
+            .any(|&[lo, hi]| spread(along_v.point_over(Ivl::new(lo, hi))) > most)
+        {
+            return None;
+        }
+        // all of `v(u)`: between its ends where it runs one way, else as far from the middle's
+        // as its slope takes it
+        let turn = hu.div_ulp(hv);
+        let ends = Ivl::new(a[0].min(b[0]), a[1].max(b[1]));
+        let all = if holds_zero(turn) {
+            let from_middle = Ivl::new(vi[0], vi[1]).sub_ulp(turn.mul_ulp(du));
+            meet(from_middle, Ivl::new(vw[0], vw[1])).hull(ends)
+        } else {
+            ends
+        };
+        let end = |uu: f64, [lo, hi]: [f64; 2]| {
+            let v = lo + (hi - lo) / 2.0;
+            let [[s, _], [t, _]] = place([uu, uu], [v, v]);
+            [s, t]
+        };
+        return Some(Piece {
+            by_s,
+            from: end(u[0], a),
+            to: end(u[1], b),
+            within: boxed,
+            cover: place(u, [all.lo, all.hi]),
+            exact: true,
+        });
     }
     // the ends: Newton on the held equation from the middle's v, kept in the box
     let end = |uu: f64| {
@@ -386,14 +437,16 @@ fn along(
         from: end(u[0]),
         to: end(u[1]),
         within: boxed,
+        cover: boxed,
         exact: true,
     })
 }
 
 /// The pieces joined where they connect, each group one stretch, and the small unproved pairs
 /// `near` holding a stretch's end taken as its ends; the rest of `near` as they are. Where
-/// `long` says which places are too long to be an end, one that reaches past the piece it lies
-/// on is not dropped, and a stretch that takes a long one is not proved.
+/// `long` says which places are too long to be an end, one that reaches past the pieces it lies
+/// on, along them or across, is not dropped, and a stretch that takes a long one is not proved:
+/// it covers that place, and its ends stay where they were proved.
 pub(super) fn settle(
     mut pieces: Vec<Piece>,
     near: Vec<PairZero>,
@@ -404,11 +457,12 @@ pub(super) fn settle(
         .into_iter()
         .filter(|z| {
             let mut on = pieces.iter().filter(|p| across(p, z));
-            if long.is_none() {
-                on.next().is_none()
-            } else {
-                !covered(&on.collect::<Vec<_>>(), z)
-            }
+            let Some(long) = long else {
+                return on.next().is_none();
+            };
+            // across a piece's box every answer is on the piece, past it none need be
+            let long = long(z);
+            !covered(&on.filter(|p| !long || holds(p, z)).collect::<Vec<_>>(), z)
         })
         .collect();
     // union-find over the pieces, swept in order of `s` so only pieces whose `s` ranges
@@ -451,8 +505,8 @@ pub(super) fn settle(
         match stretches.iter_mut().find(|(k, _)| *k == r) {
             Some((_, group)) => {
                 group.exact &= p.exact;
-                *group = join(*group, p.from, p.within);
-                *group = join(*group, p.to, p.within);
+                *group = join(*group, p.from, p.within, p.cover);
+                *group = join(*group, p.to, p.within, p.cover);
             }
             None => stretches.push((r, *p)),
         }
@@ -462,21 +516,24 @@ pub(super) fn settle(
     for z in near {
         let r = z.within.map(|e| [e.min(), e.max()]);
         // a small pair holding a stretch's end continues it
-        let holds = |x: [f64; 2]| {
+        let ends_in = |x: [f64; 2]| {
             let [[s0, s1], [t0, t1]] = r;
             s0 <= x[0] && x[0] <= s1 && t0 <= x[1] && x[1] <= t1
         };
-        match stretches.iter_mut().find(|p| holds(p.from) || holds(p.to)) {
+        match stretches
+            .iter_mut()
+            .find(|p| ends_in(p.from) || ends_in(p.to))
+        {
             Some(p) => {
-                p.exact &= !long.is_some_and(|long| long(&z));
-                *p = join(*p, z.at, r);
+                let long = long.is_some_and(|long| long(&z));
+                p.exact &= !long;
+                *p = join(*p, if long { p.from } else { z.at }, r, r);
             }
             None => out.push(z),
         }
     }
     for p in stretches {
-        let [[a0, a1], [b0, b1]] = p.within;
-        if let Some(within) = extents([[a0, a1], [b0, b1]]) {
+        if let Some(within) = extents(p.cover) {
             out.push(PairZero {
                 at: p.from,
                 within,
@@ -523,6 +580,17 @@ fn across(p: &Piece, z: &PairZero) -> bool {
     }
 }
 
+/// Whether `p`'s box holds the whole of `z` across it.
+const fn holds(p: &Piece, z: &PairZero) -> bool {
+    let [[s0, s1], [t0, t1]] = p.within;
+    let [zs, zt] = z.within;
+    if p.by_s {
+        t0 <= zt.min() && zt.max() <= t1
+    } else {
+        s0 <= zs.min() && zs.max() <= s1
+    }
+}
+
 /// Whether `x` lies within `p`'s box along the running parameter and strictly inside it
 /// across.
 fn on(p: &Piece, x: [f64; 2]) -> bool {
@@ -535,9 +603,9 @@ fn on(p: &Piece, x: [f64; 2]) -> bool {
     }
 }
 
-/// `p` grown to the box `r`, and to the point `x` where it lies past an end along the
-/// running parameter.
-fn join(mut p: Piece, x: [f64; 2], r: [[f64; 2]; 2]) -> Piece {
+/// `p` grown to the box `r`, covering `cover` too, and to the point `x` where it lies past an end
+/// along the running parameter.
+fn join(mut p: Piece, x: [f64; 2], r: [[f64; 2]; 2], cover: [[f64; 2]; 2]) -> Piece {
     let run = |y: [f64; 2]| if p.by_s { y[0] } else { y[1] };
     if run(x) < run(p.from) {
         p.from = x;
@@ -545,8 +613,10 @@ fn join(mut p: Piece, x: [f64; 2], r: [[f64; 2]; 2]) -> Piece {
     if run(x) > run(p.to) {
         p.to = x;
     }
-    let [[a0, a1], [b0, b1]] = p.within;
-    let [[c0, c1], [d0, d1]] = r;
-    p.within = [[a0.min(c0), a1.max(c1)], [b0.min(d0), b1.max(d1)]];
+    let both = |[[a0, a1], [b0, b1]]: [[f64; 2]; 2], [[c0, c1], [d0, d1]]: [[f64; 2]; 2]| {
+        [[a0.min(c0), a1.max(c1)], [b0.min(d0), b1.max(d1)]]
+    };
+    p.within = both(p.within, r);
+    p.cover = both(p.cover, cover);
     p
 }

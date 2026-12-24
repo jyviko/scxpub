@@ -571,6 +571,10 @@ impl Curve {
     /// ends, so a run that ends elsewhere is a contact of high order. That one, and one left at
     /// `tol`, is not `proved`: any number of crossings may lie in it.
     ///
+    /// A stretch's ends are each on both curves to within `tol`, and its `within` is proved to
+    /// hold the whole of it, with every undecided place taken as part of it, which may reach past
+    /// its ends.
+    ///
     /// Two crossings whose ranges meet are given as one only where the two curves are proved to
     /// cross no more than once over both; else both are given, and may be one.
     ///
@@ -678,6 +682,8 @@ fn zero_search(
     let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
     let mut pieces = Vec::new();
     let mut looks = LOOKS;
+    // the ends of a stretch of crossings are enclosed, to the tolerance asked
+    let ends = folds.map(|_| tol);
     // the pairs undecided at the tolerance, searched on below it first come first served, so
     // the widest first and none at the cost of the rest
     let mut later = VecDeque::new();
@@ -748,20 +754,20 @@ fn zero_search(
                 later.push_back((ranges, limits, isolated));
             }
             Normal::Small if isolated => near.push(ranges),
-            Normal::Small => match stretch::stretch(sys, ranges, limits, tol) {
+            Normal::Small => match stretch::stretch(sys, ranges, limits, tol, ends) {
                 Stretch::Line(piece) => pieces.push(piece.left_at(exact)),
                 Stretch::Isolated | Stretch::Open => near.push(ranges),
             },
             // the halvings below the tolerance are spent: answered as at the tolerance
             Normal::Split(_) if below.is_some() && !more => {
-                match stretch::stretch(sys, ranges, limits, tol) {
+                match stretch::stretch(sys, ranges, limits, tol, ends) {
                     Stretch::Line(piece) if !isolated => pieces.push(piece.left_at(exact)),
                     _ => near.push(ranges),
                 }
             }
             Normal::Split(spread) => {
                 let isolated = isolated
-                    || match stretch::stretch(sys, ranges, limits, tol) {
+                    || match stretch::stretch(sys, ranges, limits, tol, ends) {
                         Stretch::Line(_) if more && below.is_none() => {
                             later.push_back((ranges, limits, false));
                             continue;
