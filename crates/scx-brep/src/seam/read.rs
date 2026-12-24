@@ -46,7 +46,8 @@
 //!
 //! At a pole or an apex `c` has no value: an end there stands on the seam's end and has no side.
 
-use std::sync::OnceLock;
+use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
@@ -59,6 +60,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::patch::Jet1;
 use scx_surface::{Aim, GapError, Short, Surface, pcurve_edge_gap};
 
@@ -531,7 +533,7 @@ impl SeamPiece {
             (proved @ Bound::Proved(_), _) | (_, proved) => proved,
         };
         let mut out = Self {
-            wall: wall.clone(),
+            wall: closed_wall(wall).into_owned(),
             curve: curve.clone(),
             pcurve: one.pcurve.clone(),
             interval,
@@ -1260,6 +1262,25 @@ impl SeamEdge {
     }
 }
 
+/// `wall` with the period of each direction its net is proved to close in, though none is recorded
+/// (row `PF7311`): a sphere's NURBS image over its face's box closes and says nothing of it, and its
+/// seam's two uses, a whole domain apart, are one line only modulo that period. A creased net closes
+/// too: the reading is of points, and on each side of the cut they are the net's own.
+// perf: two rows of poles compared for each axis with no period
+fn closed_wall(wall: &Surface) -> Cow<'_, Surface> {
+    let Surface::Nurbs(net) = wall else {
+        return Cow::Borrowed(wall);
+    };
+    let unsaid = |axis| net.period(axis).is_none() && net.closes(axis);
+    if [ParamAxis::U, ParamAxis::V].into_iter().any(unsaid) {
+        Cow::Owned(Surface::Nurbs(Arc::new(
+            NurbsSurface::clone(net).with_periods(),
+        )))
+    } else {
+        Cow::Borrowed(wall)
+    }
+}
+
 /// Whether the two uses of `edge` in a face's `loops` on `wall` hold one line of the chart, not
 /// two a period apart ([`SeamEdge::slit`]).
 #[must_use]
@@ -1273,7 +1294,7 @@ pub fn is_slit(wall: &Surface, loops: &[LoopRecord], edge: EdgeId) -> bool {
             UseGeom::Point(_) => None,
         })
         .collect();
-    let domain = wall.domain();
+    let domain = closed_wall(wall).domain();
     let periods = [domain.u.period(), domain.v.period()];
     match mids.as_slice() {
         [p, q] => [p.x - q.x, p.y - q.y]
