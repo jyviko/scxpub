@@ -52,6 +52,10 @@ pub fn at(h: &H, k: usize) -> f64 {
     h.get(k).copied().unwrap_or(f64::NAN)
 }
 
+/// How far a fraction computed below the least normal number, nought included, can be from its
+/// own value, which is then no more than that number and its rounding.
+pub const SMALL_SHARE: f64 = 2.0 * f64::MIN_POSITIVE;
+
 /// The blossom step at `x` between the knots `tj < tk`: `(1 - s) a + s b` with
 /// `s = (x - tj) / (tk - tj)`, and its error.
 ///
@@ -64,8 +68,21 @@ pub fn at(h: &H, k: usize) -> f64 {
 /// `5 eps t |b - a| + eps |out|` for the fraction `t` used, taken as
 /// `6 eps (t |b - a| + |out|)`; rounded up. `x` lies in `[tj, tk]`, so `r` and `s` are in
 /// `[0, 1]`.
+///
+/// Those relative errors are of normal numbers (t2 1264T). Knots further apart than the
+/// largest number are read halved, which leaves the fractions as they are. A fraction below
+/// the least normal number, or gone to nought, for an `x` between the knots is within
+/// [`SMALL_SHARE`] of its own value, and what that much of the step and of the inputs' errors
+/// comes to is added: nothing beside like ends, and past a tiny weight beside a huge one, so
+/// that such a cut certifies nothing.
 pub fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
-    let (s, r) = ((x - tj) / (tk - tj), (tk - x) / (tk - tj));
+    let shares = |x: f64, tj: f64, tk: f64| ((x - tj) / (tk - tj), (tk - x) / (tk - tj));
+    let (s, r) = if (tk - tj).is_finite() {
+        shares(x, tj, tk)
+    } else {
+        shares(0.5 * x, 0.5 * tj, 0.5 * tk)
+    };
+    let small = tj < x && x < tk && s.min(r) < f64::MIN_POSITIVE;
     let mut out = ([0.0; 4], [0.0; 4]);
     for k in 0..4 {
         let (va, vb) = (at(&a.0, k), at(&b.0, k));
@@ -75,8 +92,11 @@ pub fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
             (vb + r * (va - vb), r)
         };
         let mixed = r * at(&a.1, k) + s * at(&b.1, k);
-        let e = mixed * (1.0 + 8.0 * f64::EPSILON)
+        let mut e = mixed * (1.0 + 8.0 * f64::EPSILON)
             + 6.0 * f64::EPSILON * (t * (vb - va).abs() + v.abs());
+        if small {
+            e += SMALL_SHARE * ((vb - va).abs() + at(&a.1, k) + at(&b.1, k));
+        }
         if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
             *slot = v;
             *err = up(e);
@@ -425,15 +445,23 @@ pub fn patch_deriv_on(
 
 /// `deg (b - a) / (tk - tj)` and its error: the inputs' errors scaled, and the rounding of
 /// the difference, the knots' difference, the quotient and the product (`4 eps` of the
-/// result), with room to spare as `6 eps`; rounded up.
+/// result), with room to spare as `6 eps`; rounded up. A factor below the least normal number,
+/// or nought for knots further apart than the largest number, is within `deg` times
+/// [`SMALL_SHARE`] of its own value: that much of the difference and of the errors is added.
 fn hodograph(a: &Hb, b: &Hb, deg: usize, tj: f64, tk: f64) -> Hb {
     #[allow(clippy::cast_precision_loss)]
     let f = deg as f64 / (tk - tj);
     let mut out = ([0.0; 4], [0.0; 4]);
     for k in 0..4 {
-        let v = f * (at(&b.0, k) - at(&a.0, k));
-        let e = f.abs() * (at(&a.1, k) + at(&b.1, k)) * (1.0 + 8.0 * f64::EPSILON)
+        let step = at(&b.0, k) - at(&a.0, k);
+        let v = f * step;
+        let mut e = f.abs() * (at(&a.1, k) + at(&b.1, k)) * (1.0 + 8.0 * f64::EPSILON)
             + 6.0 * f64::EPSILON * v.abs();
+        if f < f64::MIN_POSITIVE {
+            #[allow(clippy::cast_precision_loss)]
+            let lost = deg as f64 * SMALL_SHARE;
+            e += lost * (step.abs() + at(&a.1, k) + at(&b.1, k));
+        }
         if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
             *slot = v;
             *err = up(e);

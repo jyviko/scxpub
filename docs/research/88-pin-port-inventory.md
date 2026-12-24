@@ -159589,3 +159589,22 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - Why it was missed: the wall's two halves meet at one point only, so no two sheets lie over each other (`fold.rs`) and no two faces cross. A body cut there into lobes that share a vertex is `VertexNotManifold`, as before.
 - Not asked: walls that are not one shape scaled, and edges that are not straight in the wall's parameters there.
 - The pin's check has no such test (docs/12 `loft-walls-cross-between-sections`).
+## PF8274 as built (2026-12-24, area-lab-point-gap-1): a patch is cut at the parameter itself
+
+- **Fault.** `BezierPatch::clipped` (scx-surface `hull.rs`) cut a patch over `a..b` at `s = (t - a) / (b - a)`, rounded, and gave `s` to the
+  blossom step as if exact. The step charges the rounding of the share it uses, `s` or `1 - s`, whichever is less. From the far end that is
+  `1 - s`, and the error of `s` itself is not in its bound: past about 0.8 of the side it can be more than what is charged, at a coordinate
+  near nought. Shown: the sheet `x = 2^20 (t - at)` over `0..3`, cut at `at`; `Surface::distance_floor` from the origin, which is on it, was
+  above nought.
+- **Cure.** `split_at` takes the parameter and the patch's ends, and each step reads its share from them (`lerp`, as `patches_within`
+  and the extraction do), so its rounding is in the bound. The hull holds the surface over the exact box asked.
+- `BezierPatch::halves` called the computed middle of its range the middle. Its parts are now those over their own `uv` (`halved_at`, the
+  inversion's). No reader was found that a wrong half misled: the two readers (`distance_floor`, bodyq's `rise.rs`) keep both halves.
+- **Extreme ranges** (t2 1264T). The step's bound is relative, so it holds for normal numbers only. A share below the least normal number, or
+  gone to nought, for a cut between the ends now adds twice that number times the step (`SMALL_SHARE`): over `0..2^1000` with weights
+  `2^-540` and `2^536` a cut at `2^-76` has no hull, where it had one that missed the sheet by 1/2. Ends further apart than the largest number are
+  halved before the share is taken. The same in the extraction (`lerp`, `hodograph`) and the halves (`off_half`, `near_mid`). Ordinary cuts keep
+  their bits.
+- `Candidates::cut` (scx-ssi `pieces.rs`) asked for 16 ulps more than its piece to make up for the cut; it asks for the piece now.
+- Pin: `BezierPatches::pieces_about` cuts at the same rounded share and widens it by 8 eps each way, which covers it.
+- sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.

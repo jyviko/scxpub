@@ -706,17 +706,7 @@ impl<'s> Candidates<'s> {
         // The one patch the piece is in, not the whole net's: a net of 16000 patches was
         // decomposed for every ask that came here, to cut a few of them (row PF6367).
         let patch = s.bezier_patch_holding(&hull.uv())?;
-        // `clipped` cuts a line of the net at the rounded share `(t - a) / (b - a)` of the patch's
-        // side, off by at most `1.5 eps` of it, and the second cut of a direction carries the first
-        // one's error: together under `6 eps` of the larger end. Cutting this much outside `p`
-        // keeps all of it.
-        let all = patch.uv()?;
-        let slack = |a: f64, b: f64| 16.0 * f64::EPSILON * a.abs().max(b.abs());
-        let (lo, hi) = (all.min(), all.max());
-        let (du, dv) = (slack(lo.x, hi.x), slack(lo.y, hi.y));
-        let (lo, hi) = (p.uv.min(), p.uv.max());
-        let wide = Extent2d::from_bounds(lo.x - du, lo.y - dv, hi.x + du, hi.y + dv)?;
-        patch.clipped(&wide)?.hull()
+        patch.clipped(&p.uv)?.hull()
     }
 
     /// Whether the ranges `ra` and `rb` along `axis` are further apart than the coincidence,
