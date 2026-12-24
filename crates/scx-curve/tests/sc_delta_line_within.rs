@@ -100,6 +100,56 @@ fn a_curve_whose_stored_pole_rounds_off_the_line_is_not_on_it() {
     );
 }
 
+/// Row PF7990, second review: every pole on the x axis, the fourth (weight 3) past the end `h` by
+/// `u / 3`, `u = 2^-14`, where its quotient rounds back to `h`. On the last span at 3/4 the curve is
+/// `5 u / 28` past its end, 1.09e-5, and it comes back. Read either way it runs one way only
+/// within `u / 3`, 2.03e-5.
+#[test]
+fn a_curve_that_passes_its_end_by_a_rounding_and_returns_is_not_one_way() {
+    let u = 1.0 / 16_384.0;
+    let h = 274_877_906_944.0 + u;
+    let whole = Extent1d::new(0.0, 2.0).unwrap();
+    let mut x = [0.0, 0.0, h - u, h, h];
+    let mut w = [1.0, 1.0, 1.0, 3.0, 1.0];
+    for _ in 0..2 {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let p = x.map(|x| [x, 0.0, 0.0]).to_vec();
+        let c = NurbsCurve::new(knots, p, Some(w.to_vec())).unwrap();
+        let far = c.weighted_points().unwrap().iter().zip(w);
+        let far = far.map(|(p, w)| p[0] - w * 274_877_906_944.0);
+        assert_eq!(far.fold(f64::NEG_INFINITY, f64::max), 4.0 * u);
+        let c = Curve::Nurbs(Arc::new(c));
+        for tol in [0.0, CURVE_TOL, 1e-6, 2.03e-5] {
+            assert_eq!(c.line_within(whole, tol), None, "{tol}");
+        }
+        assert!(c.line_within(whole, 2.04e-5).is_some());
+        x.reverse();
+        w.reverse();
+    }
+}
+
+/// A pole back from the farthest before it, not only from the last: each of three steps back is
+/// within the tolerance of the pole before it, and the third is past it from the farthest.
+#[test]
+fn steps_back_that_add_up_past_the_tolerance_are_not_one_way() {
+    let steps = |back: f64| {
+        let x = [
+            0.0,
+            2.0,
+            2.0 - back,
+            2.0 - 2.0 * back,
+            2.0 - 3.0 * back,
+            3.0,
+        ];
+        let knots = [vec![0.0; 6], vec![1.0; 6]].concat();
+        let p = x.map(|x| [x, 0.0, 0.0]).to_vec();
+        let c = NurbsCurve::new(KnotVector::new(5, knots).unwrap(), p, None).unwrap();
+        Curve::Nurbs(Arc::new(c)).line_within(Extent1d::new(0.0, 1.0).unwrap(), 1e-6)
+    };
+    assert!(steps(0.3e-6).is_some());
+    assert_eq!(steps(0.4e-6), None);
+}
+
 /// Poles that turn back along the line cover part of it twice, weighted or not.
 #[test]
 fn a_weighted_curve_that_turns_back_on_its_line_is_not_one_way() {
