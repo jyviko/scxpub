@@ -24,6 +24,7 @@ mod mixed;
 mod post;
 mod rim;
 mod ringed;
+mod round;
 mod stops;
 mod termination;
 
