@@ -886,32 +886,60 @@ fn the_twisted_star_with_every_edge_rounded_is_the_rolled_balls_body() {
     }
 }
 
+/// A scale for how far the volume of `b` lies from the exact one: each round's area times the
+/// distance its net states from the rolled ball's face. That distance is sampled, so this is an
+/// estimate and no bound.
+fn nets_state(b: &scx_brep::Brep) -> f64 {
+    use scx_surface::{Definition, Surface};
+    let stop = scx_num::budget::Stop::new();
+    let accuracy = scx_mass::RelAccuracy::new(1e-6).unwrap_or_else(|_| unreachable!());
+    let mut scratch = scx_brep::op::Scratch::new();
+    let mut sum = 0.0;
+    for f in b.faces() {
+        let Surface::Procedural(p) = f.surface() else {
+            continue;
+        };
+        let Definition::Blend(net) = p.definition() else {
+            continue;
+        };
+        let Some(off) = net.base().sampled() else {
+            continue;
+        };
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let area = scx_mass::face_area(f, accuracy, &mut scratch, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{:?}: {e:?}", f.id()));
+        sum += area.value * off;
+    }
+    sum
+}
+
 /// Rounds that take in a cap of the star swept round a bend whose axis its walls' circles reach
 /// past (PF7124): a wall revolved so is a band of a spindle torus, and with that read, the rounds
 /// along the path on it are the exact tori they are and the cap rounds end on them. Volumes by
 /// slices parallel to the cap, no kernel in them, the same to 1e-6 at two step sizes; at 10 the
 /// tip lies on the axis, and the material past the ball's contact is counted out by a second
 /// integral over the cap. With geometry promotion disabled no wall is read so and the general
-/// route decides, as it did before: it builds the same volume where the corner's walls are ring tori, and names what it
-/// cannot decide where they are not. A body reads back from its record with the same surfaces.
+/// route decides: it builds the same bodies (row PF8340), which the check at Full under Sample finds
+/// sound (under Prove it leaves pairs open). With every edge rounded at 12 its nets are the coarsest
+/// here, and the volume is held to what they state, a sampled estimate, and to 5e-5. A body reads
+/// back from its record with the same surfaces.
 #[test]
 fn cap_rounds_on_walls_past_the_bend_s_axis_are_the_derived_bodies() {
-    use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError};
+    use scx_blend::{BlendAsk, Size};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     let doc = scx_brep::Document::default();
     let stop = scx_num::budget::Stop::new();
     let accuracy = scx_mass::RelAccuracy::new(1e-10).unwrap_or_else(|_| unreachable!());
-    // whether the general route builds it too
-    for (edges, rp, want, general) in [
-        ("root_vertex", 10.0, 1895.532342, false),
-        ("root_vertex", 12.0, 2274.658714, false),
-        ("root_vertex", 30.0, 5686.817946, true),
-        ("all", 12.0, 2270.376137, false),
-        ("all", 30.0, 5677.852553, false),
-        ("hole_vertex", 9.0, 1706.469017, false),
-        ("hole_vertex", 10.0, 1895.615725, false),
-        ("hole_vertex", 12.0, 2274.756336, false),
-        ("hole_vertex", 30.0, 5687.020021, true),
+    for (edges, rp, want) in [
+        ("root_vertex", 10.0, 1895.532342),
+        ("root_vertex", 12.0, 2274.658714),
+        ("root_vertex", 30.0, 5686.817946),
+        ("all", 12.0, 2270.376137),
+        ("all", 30.0, 5677.852553),
+        ("hole_vertex", 9.0, 1706.469017),
+        ("hole_vertex", 10.0, 1895.615725),
+        ("hole_vertex", 12.0, 2274.756336),
+        ("hole_vertex", 30.0, 5687.020021),
     ] {
         let (case, n) = blend_node(&at(&[
             ("edges", text(edges)),
@@ -933,24 +961,35 @@ fn cap_rounds_on_walls_past_the_bend_s_axis_are_the_derived_bodies() {
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
             let made = scx_blend::blend(&body, std::slice::from_ref(&ask), &mut cx);
-            if disabled && !general {
-                let undecided = matches!(
-                    made,
-                    Err(InsertError::Plan(PlanError::Trace {
-                        cause: TraceError::Undecided { .. },
-                        ..
-                    }))
-                );
-                assert!(undecided, "{at}: {:?}", made.map(|_| "built"));
-                continue;
-            }
             let made = made.unwrap_or_else(|e| panic!("{at}: {e:?}"));
             let out = &made.done.body;
             let mut budget = scx_num::budget::Budget::unlimited();
             let v = scx_mass::volume(out, accuracy, &mut scratch, &mut budget, &stop)
                 .unwrap_or_else(|e| panic!("{at}: {e:?}"))
                 .value;
-            assert!((v - want).abs() < 2e-5, "{at}: {v} against {want}");
+            let coarse = disabled && edges == "all" && rp < 20.0;
+            let within = if coarse {
+                nets_state(out).min(5e-5)
+            } else {
+                2e-5
+            };
+            assert!((v - want).abs() < within, "{at}: {v} against {want}");
+            if coarse {
+                // today's answer (row PF8371): four of them are strips 1.1e-3 wide where a root
+                // corner's cap round begins, that the body with promotion, of 98 faces, has not
+                assert_eq!(out.faces().count(), 102, "{at}");
+            }
+            if disabled {
+                let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+                let f = scx_check::check(out, &mut cx, scx_check::Scope::Full)
+                    .unwrap_or_else(|e| panic!("{at}: {}", e.name()));
+                assert!(f.list.is_empty(), "{at}: {:?}", f.list);
+                assert!(
+                    f.undecided.is_empty(),
+                    "{at}: {} left open",
+                    f.undecided.len()
+                );
+            }
             let bytes = scx_record::encode(out).unwrap_or_else(|e| panic!("{at}: {e:?}"));
             let back = scx_record::decode(&bytes, &doc, scx_record::Limits::default())
                 .unwrap_or_else(|e| panic!("{at}: {e:?}"));
