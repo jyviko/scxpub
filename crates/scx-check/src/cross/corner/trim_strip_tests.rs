@@ -1,0 +1,311 @@
+// Written for solidcorex. Apache-2.0.
+//! A face whose trims lie off its edges (module doc, "A face ends at its trims"): what a corner
+//! ball states against the distance of the two faces' common line, known in closed form.
+
+#![allow(clippy::unwrap_used)]
+
+use std::sync::Arc;
+
+use super::*;
+use scx_brep::{
+    Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord, VertexRecord,
+};
+use scx_curve::{Line, Line2};
+use scx_num::cert::{Basis, Recorded};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length};
+use scx_surface::{Cylinder, Plane};
+
+/// The pair's allowance, in mm.
+const REACH: f64 = 0.01;
+/// The upright face's side.
+const SIDE: f64 = 0.1;
+
+fn record(mm: f64) -> Arc<Recorded> {
+    Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Measured,
+    })
+}
+
+/// Where a pair stands and what its two faces are written as, both through the x axis there.
+#[derive(Clone, Copy, Debug)]
+struct Stand {
+    form: Form,
+    /// Turned a third of a turn about `(1, 1, 1)` and moved three metres out.
+    far: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    Plane,
+    Net,
+    /// Cylinders of radius [`BEND`] with their axes along x.
+    Curved,
+}
+
+const PLAIN: Stand = Stand {
+    form: Form::Plane,
+    far: false,
+};
+/// The curved faces' radius, in mm.
+const BEND: f64 = 100.0;
+
+impl Stand {
+    fn all() -> impl Iterator<Item = Self> {
+        let forms = [Form::Plane, Form::Net, Form::Curved];
+        forms
+            .into_iter()
+            .flat_map(|form| [false, true].map(|far| Self { form, far }))
+    }
+
+    fn dir(self, [x, y, z]: [f64; 3]) -> Vec3 {
+        if self.far {
+            Vec3::new(z, x, y)
+        } else {
+            Vec3::new(x, y, z)
+        }
+    }
+
+    fn at(self, p: [f64; 3]) -> Point3 {
+        let o = if self.far {
+            Point3::new(2000.0, -1000.0, 2000.0)
+        } else {
+            Point3::ORIGIN
+        };
+        o + self.dir(p)
+    }
+
+    /// The face through the x axis with normal `n` there.
+    fn face(self, n: [f64; 3]) -> Surface {
+        let normal = self.dir(n);
+        let along = self.dir([1.0, 0.0, 0.0]);
+        let origin = self.at([0.0; 3]);
+        let plane = Plane::new(Frame::new(origin, normal, along).unwrap());
+        match self.form {
+            Form::Plane => Surface::Plane(plane),
+            Form::Net => {
+                let over = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+                Surface::Nurbs(Arc::new(plane.to_nurbs(&over).unwrap()))
+            }
+            // The x axis one radian round from the cylinder's own seam.
+            Form::Curved => {
+                let axis = origin + normal * -BEND;
+                let from = normal * fmath::cos(1.0) - along.cross(normal) * fmath::sin(1.0);
+                let frame = Frame::new(axis, along, from).unwrap();
+                let radius = Length::from_mm(BEND);
+                Surface::Cylinder(Cylinder::new(frame, radius, Sense::Forward).unwrap())
+            }
+        }
+    }
+}
+
+/// The parameters on `surface` ([`Stand::face`]) of its point `(x, c)`, `c` along `n x X`.
+fn uv(surface: &Surface, x: f64, c: f64) -> Point2 {
+    match surface {
+        Surface::Cylinder(s) => s.from_step(Point2::new(1.0 - fmath::asin(c / BEND), x)),
+        _ => Point2::new(x, c),
+    }
+}
+
+/// Two faces sharing only the vertex at the origin, as `stand` has them: a triangle on `z = 0`
+/// about the x axis, and a polygon on `y = 0` whose corners stand `off` from that face, each
+/// `[x, off, z]`. Every edge is straight, its trim straight between its ends' feet, both
+/// recorded within `mm`.
+fn upright(stand: Stand, corners: &[[f64; 3]], mm: f64) -> (Brep, VertexId) {
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let origin = stand.at([0.0; 3]);
+    let tip = d.add_vertex(VertexRecord::new(origin)).unwrap();
+    let far = 2.0 * SIDE;
+    let flat = [[far, 0.0, -far], [far, 0.0, far]];
+    let up = stand.dir([0.0, 1.0, 0.0]);
+    for (n, ring) in [([0.0, 0.0, 1.0], &flat[..]), ([0.0, -1.0, 0.0], corners)] {
+        let surface = stand.face(n);
+        let mut at = vec![(tip, origin, uv(&surface, 0.0, 0.0))];
+        for &[x, off, c] in ring {
+            let foot = uv(&surface, x, c);
+            let p = surface.point(foot) + up * off;
+            at.push((d.add_vertex(VertexRecord::new(p)).unwrap(), p, foot));
+        }
+        let mut uses = Vec::new();
+        for (i, &(a, p, pf)) in at.iter().enumerate() {
+            let (b, q, qf) = at[(i + 1) % at.len()];
+            let interval = Extent1d::new(0.0, 1.0).unwrap();
+            let curve = Curve::Line(Line::new(p, q - p).unwrap());
+            let mut edge = EdgeGeom::new(EdgeShape::Curve { curve, interval }, [a, b]);
+            edge.accuracy = Some(record(mm));
+            let curve = Curve2::Line(Line2::new(pf, qf - pf).unwrap());
+            let mut x = EdgeUse::new(
+                d.add_edge(edge).unwrap(),
+                Sense::Forward,
+                UseGeom::Pcurve { curve, interval },
+            );
+            x.bound = Some(record(mm));
+            uses.push(x);
+        }
+        let loops = vec![LoopRecord::new(uses)];
+        d.add_face(FaceRecord::new(surface, [shell; 2], loops))
+            .unwrap();
+    }
+    let done = d.finish(&Document::default()).map_err(|u| u.cause);
+    (done.unwrap().0, tip)
+}
+
+fn ball(body: &Brep, tip: VertexId) -> Local {
+    let faces: Vec<Face<'_>> = body.faces().collect();
+    let (a, b) = (faces[0], faces[1]);
+    let (ba, bb) = (
+        crate::cross::bounds(a).unwrap(),
+        crate::cross::bounds(b).unwrap(),
+    );
+    local(
+        body,
+        [a, b],
+        [a.surface(), b.surface()],
+        [&ba, &bb],
+        tip,
+        0.0,
+        REACH,
+        0.0,
+        0.0,
+        &Trims::of(body, &[]),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// The square with its low corner `y` off its plane and `low` under the x axis.
+fn lowered(y: f64, low: f64, mm: f64) -> (Brep, VertexId) {
+    upright(
+        PLAIN,
+        &[[SIDE, y, -low], [SIDE, 0.0, SIDE], [0.0, 0.0, SIDE]],
+        mm,
+    )
+}
+
+/// How far `(x, 0, 0)`, on both faces, lies from the square's low edge.
+fn off_low_edge(x: f64, y: f64, low: f64) -> f64 {
+    x * (y * y + low * low).sqrt() / (SIDE * SIDE + y * y + low * low).sqrt()
+}
+
+/// The common line runs between the square's low edge and that edge's trim: a ball about the
+/// corner states at least the line's distance from the edge.
+#[test]
+fn a_common_line_between_an_edge_and_its_trim_is_within_the_bound_stated() {
+    for y in [0.99 * REACH, -0.99 * REACH] {
+        let low = 0.8 * y.abs();
+        let (body, tip) = lowered(y, low, REACH);
+        if let Local::Ball { r, inner, .. } = ball(&body, tip) {
+            let far = off_low_edge(0.98 * r, y, low);
+            assert!(
+                far <= inner,
+                "{far:e} from the edge, {inner:e} stated, {r:e}"
+            );
+        }
+    }
+}
+
+/// The two planes stand at 45 degrees to the ball's, so the strip's bound is `1 + sqrt 2` times
+/// the trim's distance: one it fits the allowance with keeps the ball, however wide the edge's
+/// record, and one past that does not.
+#[test]
+fn a_wide_record_costs_no_ball_where_the_trim_lies_close() {
+    let (y, low) = (0.4 * REACH, 0.1 * REACH);
+    let (body, tip) = lowered(y, low, REACH);
+    let Local::Ball { r, inner, .. } = ball(&body, tip) else {
+        panic!("no ball")
+    };
+    assert!(off_low_edge(r, y, low) <= inner, "{inner:e}");
+    let (body, tip) = lowered(0.42 * REACH, low, REACH);
+    assert!(!matches!(ball(&body, tip), Local::Ball { .. }));
+}
+
+/// A trim as far off its edge, on the square's side away from the common line, costs no ball.
+#[test]
+fn a_strip_away_from_the_common_line_keeps_the_ball() {
+    for y in [0.99 * REACH, -0.99 * REACH] {
+        let slope = 0.2 * SIDE;
+        let (body, tip) = upright(
+            PLAIN,
+            &[[SIDE, 0.0, slope], [SIDE, 0.0, SIDE], [0.0, y, SIDE]],
+            REACH,
+        );
+        assert!(matches!(ball(&body, tip), Local::Ball { .. }), "{y:e}");
+    }
+}
+
+/// An arm of the upright face comes back over the common line, its edge there off the plane by
+/// nearly the allowance: the ball, cut at that edge, reaches past the edge's trim, and a common
+/// point there lies farther from the edge than the inner disc's bound.
+#[test]
+fn a_common_point_past_the_trim_of_an_edge_away_from_the_vertex_is_within_the_bound_stated() {
+    let near = 1.2 * REACH;
+    let both = [0.99 * REACH, -0.99 * REACH];
+    for (stand, y) in Stand::all().flat_map(|s| both.map(|y| (s, y))) {
+        let (body, tip) = upright(
+            stand,
+            &[
+                [0.4 * SIDE, 0.0, SIDE],
+                [near, y, SIDE],
+                [near, y, -SIDE],
+                [3.0 * SIDE, 0.0, -SIDE],
+                [3.0 * SIDE, 0.0, 3.0 * SIDE],
+                [-SIDE, 0.0, 3.0 * SIDE],
+            ],
+            REACH,
+        );
+        if let Local::Ball { r, inner, .. } = ball(&body, tip) {
+            let x = 0.999 * r;
+            let far = fmath::hypot(x - near, y);
+            assert!(
+                x < near || far <= inner,
+                "{stand:?}: {far:e} from the edge, {inner:e} stated, {r:e}"
+            );
+        }
+    }
+}
+
+/// The square's low edge and its trim either side of the common line again, on planes, their
+/// nets and a pair of cylinders, turned and far out: a trim near enough keeps the ball, and no
+/// ball states less than the line's distance.
+#[test]
+fn a_strip_is_held_alike_on_nets_and_curved_faces_turned_and_far_out() {
+    for stand in Stand::all() {
+        let mut balls = 0;
+        for (y, share) in [(0.38, 0.25), (0.99, 0.8), (-0.38, 0.25), (-0.99, 0.8)] {
+            let y = y * REACH;
+            let low = share * y.abs();
+            let square = [[SIDE, y, -low], [SIDE, 0.0, SIDE], [0.0, 0.0, SIDE]];
+            let (body, tip) = upright(stand, &square, REACH);
+            if let Local::Ball { r, inner, .. } = ball(&body, tip) {
+                let far = off_low_edge(0.98 * r, y, low);
+                assert!(far <= inner, "{stand:?}: {far:e}, {inner:e} stated, {r:e}");
+                balls += 1;
+            }
+        }
+        // One of the near ones: the other's edge lies on the common line's far side.
+        assert!(balls > 0, "{stand:?}");
+    }
+}
+
+/// A sliver whose edges, off its plane to either side, lie the other way round than its trims:
+/// the common line runs between the trims, and a ball states at least its distance from both
+/// edges.
+#[test]
+fn a_common_line_in_a_sliver_whose_edges_changed_sides_is_within_the_bound_stated() {
+    let y = 0.99 * REACH;
+    for side in [0.2, 0.4] {
+        for (up, down) in (1..9).flat_map(|i| (1..9).map(move |j| (i, j))) {
+            let (a, b) = (f64::from(up) * 2.2e-3, f64::from(down) * 2.2e-3);
+            for y in [y, -y] {
+                let (body, tip) = upright(PLAIN, &[[side, y, -b], [side, -y, a]], REACH);
+                if let Local::Ball { r, inner, .. } = ball(&body, tip) {
+                    let off = fmath::hypot(y, a.min(b));
+                    let far = 0.98 * r * off / fmath::hypot(side, off);
+                    assert!(far <= inner, "{far:e} stated {inner:e}: {side} {a} {b} {y}");
+                }
+            }
+        }
+    }
+}
