@@ -1,0 +1,112 @@
+// Written for solidcorex. Apache-2.0.
+//! The round ends of a link, which blend no edge (solidcore's #37343, row `PF8061`).
+//!
+//! A link's sides run from a large round end to a small one. The large end turns through more than
+//! half a circle: the faces it touches meet behind it, so there is no sharp corner it rounds. The
+//! small end is the round of the sides' corner, and would follow a side that moves; but the large
+//! end stays, and the small one stays with it. Both are ordinary faces of the move.
+
+use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_num::fmath;
+use scx_num::vector3d::Vec3;
+use scx_surface::{Cylinder, Plane, Surface};
+
+use super::{PIN_TANGENCY_DEG, rules};
+
+/// Under this the sum of the unit directions to the two contacts is rounding: a half round
+/// between parallel faces, which blends no edge either way (`at_an_angle`).
+const PARALLEL: f64 = 1e-6;
+
+/// Whether the cylinder face `f` is a round end of a link: it turns through more than half a
+/// circle between the two faces it touches, or a larger cylinder does so of the same two planes.
+pub(super) fn end_of_link(body: &Brep, f: FaceId) -> bool {
+    let Some(face) = body.face(f) else {
+        return false;
+    };
+    let Surface::Cylinder(c) = face.surface() else {
+        return false;
+    };
+    let mut contacts: Vec<(FaceId, Vec3)> = Vec::new();
+    for u in face
+        .uses()
+        .filter(|u| rules(face.surface(), u.edge().shape()))
+    {
+        for n in u.edge().fins().filter(|n| n.face != f) {
+            let other = body
+                .face(n.face)
+                .is_some_and(|g| g.surface() != face.surface());
+            if other && contacts.iter().all(|k| k.0 != n.face) {
+                contacts.push((
+                    n.face,
+                    outward(c, u.edge().start().point() - c.frame().origin()),
+                ));
+            }
+        }
+    }
+    let &[(s1, r1), (s2, r2)] = contacts.as_slice() else {
+        return false;
+    };
+    let middle = r1 + r2;
+    if middle.length() <= PARALLEL {
+        return false;
+    }
+    // An arc of under half a turn keeps every point on the contacts' side of the axis. One of
+    // more, in however many edges, has the middle or an end of one of them on the other.
+    let behind = face.uses().any(|u| match u.edge().shape() {
+        EdgeShape::Curve { curve, interval } => [0.0, 0.5, 1.0].iter().any(|s| {
+            let p = curve.point(interval.min() + s * interval.length());
+            outward(c, p - c.frame().origin()).dot(middle) < 0.0
+        }),
+        EdgeShape::Collapsed => false,
+    });
+    behind
+        || [s1, s2]
+            .map(|s| plane_of(body, s))
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .is_some_and(|sides| larger_end(body, f, c, &sides, [r1, r2]))
+}
+
+/// The unit direction from `c`'s axis to the point `from` its origin; zero on the axis.
+fn outward(c: &Cylinder, from: Vec3) -> Vec3 {
+    let axis = c.frame().z().as_vec();
+    let off = from - axis * axis.dot(from);
+    let l = off.length();
+    if l > 0.0 { off * (1.0 / l) } else { off }
+}
+
+fn plane_of(body: &Brep, f: FaceId) -> Option<&Plane> {
+    match body.face(f)?.surface() {
+        Surface::Plane(p) => Some(p),
+        _ => None,
+    }
+}
+
+/// Whether another cylinder of `body`, larger than `c` and on an axis beside its own, facing out
+/// as it does, touches both of `sides` from the side `c` touches them from (`contacts`): the
+/// large end, also where a cut has parted it from the sides (the pin's `small_end_of_cut_link`).
+/// Two faces within the pin's tangency of tangent leave `R (1 - cos)` between them.
+fn larger_end(body: &Brep, f: FaceId, c: &Cylinder, sides: &[&Plane], contacts: [Vec3; 2]) -> bool {
+    if c.sense().sign() < 0.0 {
+        return false;
+    }
+    let tol = body.resolution().zone().mm();
+    let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
+    let axis = c.frame().z().as_vec();
+    body.faces().filter(|g| g.id() != f).any(|g| {
+        let Surface::Cylinder(o) = g.surface() else {
+            return false;
+        };
+        let (at, big) = (o.frame().origin(), o.radius().mm());
+        let apart = at - c.frame().origin();
+        o.sense().sign() > 0.0
+            && big > c.radius().mm() + tol
+            && axis.cross(o.frame().z().as_vec()).length() <= slack
+            && (apart - axis * axis.dot(apart)).length() > tol
+            && sides.iter().zip(contacts).all(|(p, to)| {
+                let n = p.frame().z().as_vec();
+                let n = n * n.dot(to).signum();
+                ((p.frame().origin() - at).dot(n) - big).abs() <= tol + big * slack
+            })
+    })
+}

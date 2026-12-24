@@ -259,10 +259,11 @@ fn a_lug_s_tip_follows_its_side_however_it_was_made() {
     none(&bad);
 }
 
-/// A lug whose sides are nearly parallel: they meet far away, and the side moved in cuts the
-/// round tip. At 5 degrees the tip follows, 8.6 mm for a move of 1.5: past the lug's own bore,
-/// which would be gone, so the side cuts the tip there too; a move of 0.3 keeps the bore and takes
-/// the tip along.
+/// A lug whose sides are nearly parallel. At 1 degree they meet too far away to take the round tip
+/// off, and the side moved in cuts it. At 5 degrees the tip follows, 8.6 mm for a move of 1.5:
+/// past the lug's own bore, which would be gone, so the side cuts the tip there; a move of 0.3
+/// keeps the bore and takes the tip along. At 2 degrees it is the same, the tip 21 mm on, where
+/// the pin cuts it bore or none: it does not close so long a corner (`docs/88`, PF8061).
 #[test]
 fn a_side_whose_round_tip_cannot_follow_cuts_the_tip() {
     let mut bad = Vec::new();
@@ -278,7 +279,7 @@ fn a_side_whose_round_tip_cannot_follow_cuts_the_tip() {
             } else {
                 part.clone()
             };
-            let follow = degrees == 5.0 && (bore == 0.0 || d < 1.0);
+            let follow = degrees > 1.0 && (bore == 0.0 || d < 1.0);
             let want = if follow { follows } else { stays } - PI * bore * bore * 8.0;
             let on = [x / 2.0, f64::midpoint(base, y), 4.0];
             if let Some(e) = moved(&part, on, -d, want, Some(counts(&part)[0])) {

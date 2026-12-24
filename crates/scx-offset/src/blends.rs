@@ -66,7 +66,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
-use scx_local::{LocalError, Offsetting};
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -200,6 +200,10 @@ fn found(
         }
         let Some(face) = body.face(f) else { continue };
         if moves == Moves::Turned && asked.contains_key(&f) {
+            continue;
+        }
+        // a link's round ends stay where they are when a side of it moves (row PF8061)
+        if picks == Picks::Read && moves == Moves::Offset && link::end_of_link(body, f) {
             continue;
         }
         if picks == Picks::Read
@@ -1548,7 +1552,75 @@ pub(crate) fn with_blends(
     if carried.is_empty() {
         return Ok(None);
     }
-    carried_offset(body, asks, carried, offsetting, None, cx)
+    let staying = cut_rounds(body, asks, &carried, offsetting);
+    if staying.is_empty() {
+        return carried_offset(body, asks, carried, offsetting, None, cx);
+    }
+    // The pin's own second try (`offset_faces_or_leave_rounds`, #37343, row `PF8061`): a round
+    // that cannot follow the side moved in, its faces meeting nowhere near, or that would take a
+    // hole of the part with it, is cut by the side instead; that failing too, the first stands.
+    // perf: a second offset, only where the first is refused or loses a hole
+    let first = carried_offset(body, asks, carried.clone(), offsetting, None, cx);
+    let again = match &first {
+        Ok(Some(done)) => inner_loops(&done.body) < inner_loops(body),
+        Ok(None) => false,
+        Err(e) => matches!(
+            e,
+            OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+                DeleteRefusal::GapDoesNotClose { .. }
+            )))
+        ),
+    };
+    if !again {
+        return first;
+    }
+    let rest: Vec<Carried> = carried
+        .into_iter()
+        .filter(|c| !staying.contains(&c.face))
+        .collect();
+    let second = if rest.is_empty() {
+        extend_resolved(body, asks, &[], offsetting, cx).map(Some)
+    } else {
+        carried_offset(body, asks, rest, offsetting, None, cx)
+    };
+    match second {
+        Ok(Some(done)) => {
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(Some(done))
+        }
+        Ok(None) | Err(_) => first,
+    }
+}
+
+/// The followed rounds of `carried` a side moved in can cut instead: lone cylinder rounds on a
+/// convex edge, of faces of a body that all move in. Left where it is, any other leaves a step.
+fn cut_rounds(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    carried: &[Carried],
+    offsetting: Offsetting<'_>,
+) -> BTreeSet<FaceId> {
+    if Picks::of(offsetting) != Picks::Read || asks.iter().any(|a| a.1.mm() >= 0.0) {
+        return BTreeSet::new();
+    }
+    carried
+        .iter()
+        .filter(|c| c.route == Route::Reblend && !c.linked && !c.picked)
+        .map(|c| c.face)
+        .filter(|&f| {
+            matches!(
+                body.face(f).map(scx_brep::Face::surface),
+                Some(Surface::Cylinder(c)) if c.sense().sign() > 0.0
+            )
+        })
+        .collect()
+}
+
+/// How many loops the faces of `body` have beside one each: a hole or a pin on a face adds one.
+fn inner_loops(body: &Brep) -> usize {
+    body.faces()
+        .map(|f| f.loops().len().saturating_sub(1))
+        .sum()
 }
 
 /// A step on the body with its blends off and before the move, given the asks left on it:
@@ -1778,6 +1850,7 @@ fn follow<K>(
 }
 
 mod behind;
+mod link;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, heal, prepare_turn};
