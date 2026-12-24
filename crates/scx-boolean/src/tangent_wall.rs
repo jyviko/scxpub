@@ -1,0 +1,371 @@
+// Written for solidcorex. Apache-2.0.
+//! A round against the cylinder or cone its contact line lies on, held by the other body's face
+//! (row PF8516): a boss with its foot rounded, and the same boss drawn longer. The two are
+//! tangent along the round's rim and meet nowhere else, so stage 2's edge-face tests answer the
+//! pair and nothing is left to trace. [`crate::tangent_along`] is the same proof against a plane,
+//! which reads the net's own rows; a curved wall has no control row on it.
+//!
+//! # The proof
+//!
+//! In the wall's frame write `rho` for a point's distance from the axis and `R` for the wall's
+//! radius at the point's height (`r + s z`, `s` the slope, 0 for a cylinder). A point of the net is
+//! `X / w`, so `N = w² (rho² - R²)` is a polynomial of twice the net's degrees over each Bézier
+//! patch, whose Bernstein coefficients are sums of products of the net's own ([`heights`]).
+//!
+//! - Every coefficient of the patches away from the rim has one sign, `s`, and is not 0: no zero of
+//!   `N` there. The patches at the rim are read in pieces along it, each by itself. On a piece let
+//!   the rows from the `k`th on have `s c >= m > 0` and the rows before it `s c >= -e`.
+//! - With `x` the parameter across from the rim, 0 to 1 over the piece, and `d` the degree across,
+//!   the shares of the rows from `k` on add to `P(X >= k)`, `X ~ Bin(d, x)`, so `s N >= -e + m P`. `P` rises with
+//!   `x` and is at least `C(d, k) x^k (1 - x)^(d - k)`.
+//! - A point the two faces share is within `g` of a point of the net (what [`NetRead::strayed`]
+//!   gives, and how far the wall's own points stand off it), where the wall is at most `g` away:
+//!   `|rho - R| cos a <= g`, `a` the half-angle, so `|N| <= n = w² (rho + R) g / cos a`. So `m P <= e + n`
+//!   there, which puts it at `x <= x0`, any `x0` with `m C(d, k) x0^k (1 - x0)^(d - k) > e + n`.
+//! - From the rim to `x0` the net lies along the wall: `s N` is at least `-e` and at most the sum over
+//!   the rows of their greatest coefficient, where above 0, times `C(d, j) x0^j`, and the distance
+//!   from the wall is `|N| cos a / (w² (rho + R))`. Where that and `g` are within the pair's
+//!   coincidence, the two are one place from the rim to wherever they may meet, by the
+//!   pair's own reading, as [`crate::tangent_ball`] has it: the rim is the one place they meet.
+//!
+//! The coefficients are enclosed (the extraction's error bounds carried, the products in `Ivl`).
+//! A net whose distance from its definition is an estimate is not read here
+//! ([`NetRead::of`]), so nothing is owed.
+
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::bezier::{Patch, patches};
+use scx_surface::Surface;
+
+use crate::tangent_along::NetRead;
+use crate::tangent_ball::leaning;
+
+/// The most times a patch at the rim is halved along it.
+const HALVINGS: usize = 6;
+
+/// The wall as the proof reads it: its frame, its radius at the frame's origin and its slope.
+struct Wall {
+    o: Point3,
+    axes: [Vec3; 3],
+    r: Ivl,
+    slope: Ivl,
+    /// The cosine of the half-angle.
+    cos: Ivl,
+    /// How far a point of the face may stand off the wall about the stored axis, for each unit of
+    /// its distance from the origin of the frame ([`leaning`]).
+    lean: Ivl,
+}
+
+impl Wall {
+    fn of(s: &Surface) -> Option<Self> {
+        let (frame, r, slope) = match s {
+            Surface::Cylinder(c) => (c.frame(), c.radius().mm(), 0.0),
+            Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope()),
+            _ => return None,
+        };
+        let one = Ivl::from(1.0);
+        Some(Self {
+            o: frame.origin(),
+            axes: [*frame.x(), *frame.y(), *frame.z()],
+            r: Ivl::from(r),
+            slope: Ivl::from(slope),
+            cos: one / (one + Ivl::from(slope).square()).sqrt(),
+            lean: leaning(frame),
+        })
+    }
+
+    /// `(x, y, R, w)` of a homogeneous point in the wall's frame, each times the weight.
+    fn local(&self, [x, y, z, w]: [Ivl; 4]) -> [Ivl; 4] {
+        let d = [
+            x - w * Ivl::from(self.o.x),
+            y - w * Ivl::from(self.o.y),
+            z - w * Ivl::from(self.o.z),
+        ];
+        let [x, y, z] = self
+            .axes
+            .map(|a| d[0] * Ivl::from(a.x) + d[1] * Ivl::from(a.y) + d[2] * Ivl::from(a.z));
+        [x, y, w * self.r + z * self.slope, w]
+    }
+
+    /// Whether `p` is within `reach` of the wall, as computed: which rims are worth the proof.
+    fn near(&self, p: Point3, reach: f64) -> bool {
+        let [x, y, r, _] = self.local([p.x, p.y, p.z, 1.0].map(Ivl::from));
+        let off = ((x.square() + y.square()).sqrt() - r) * self.cos;
+        off.mig() <= reach
+    }
+}
+
+/// `C(n, k)`, exact at the degrees of a net.
+fn choose(n: usize, k: usize) -> Ivl {
+    Ivl::from((0..k).fold(1.0, |c, i| {
+        #[allow(clippy::cast_precision_loss)] // degrees
+        let (a, b) = ((n - i) as f64, (i + 1) as f64);
+        c * a / b
+    }))
+}
+
+/// `x` to the power `k`.
+fn power(x: Ivl, k: usize) -> Ivl {
+    (0..k).fold(Ivl::from(1.0), |p, _| p * x)
+}
+
+/// A patch as the proof reads it: the coefficients of `N`, `rows[j]` the `j`th row from the side the
+/// patch is read from, each along that side, and what the net's own points give over it.
+struct Heights {
+    rows: Vec<Vec<Ivl>>,
+    /// The weights.
+    w: Ivl,
+    /// The wall's radius at the points' heights.
+    r: Ivl,
+    /// The most distance of a point from the frame's origin.
+    far: f64,
+}
+
+/// [`Heights`] of `patch` read from its side at the least or greatest (`high`) `u` (`along_v`: the
+/// side runs along `v`) or `v`. `None` where a weight or the wall's radius is not proved positive.
+fn heights(patch: &Patch, wall: &Wall, along_v: bool, high: bool) -> Option<Heights> {
+    let (p, q) = patch.degrees;
+    // the degrees across from the side and along it
+    let (da, db) = if along_v { (p, q) } else { (q, p) };
+    let (mut w, mut r, mut far) = (None::<Ivl>, None::<Ivl>, 0.0_f64);
+    let mut net = Vec::with_capacity(da + 1);
+    for i in 0..=da {
+        let i = if high { da - i } else { i };
+        let mut row = Vec::with_capacity(db + 1);
+        for j in 0..=db {
+            let (h, e) = patch.net.get(if along_v {
+                i * (q + 1) + j
+            } else {
+                j * (q + 1) + i
+            })?;
+            let [h0, h1, h2, h3] = *h;
+            let [e0, e1, e2, e3] = *e;
+            let c = wall.local(
+                [(h0, e0), (h1, e1), (h2, e2), (h3, e3)]
+                    .map(|(h, e)| Ivl::from(h) + Ivl::new(-e, e)),
+            );
+            let [x, y, rad, weight] = c;
+            if !weight.is_positive() || !rad.is_positive() {
+                return None;
+            }
+            let at = rad / weight;
+            w = Some(w.map_or(weight, |o| o.hull(weight)));
+            r = Some(r.map_or(at, |o| o.hull(at)));
+            far = far.max((x / weight).mag() + (y / weight).mag() + at.mag());
+            row.push(c);
+        }
+        net.push(row);
+    }
+    let mut rows = vec![vec![Ivl::from(0.0); 2 * db + 1]; 2 * da + 1];
+    for (i, a_row) in net.iter().enumerate() {
+        for (k, b_row) in net.iter().enumerate() {
+            let across = choose(da, i) * choose(da, k) / choose(2 * da, i + k);
+            let out = rows.get_mut(i + k)?;
+            for (j, [ax, ay, ar, _]) in a_row.iter().enumerate() {
+                for (l, [bx, by, br, _]) in b_row.iter().enumerate() {
+                    let along = choose(db, j) * choose(db, l) / choose(2 * db, j + l);
+                    let slot = out.get_mut(j + l)?;
+                    *slot = *slot + across * along * (*ax * *bx + *ay * *by - *ar * *br);
+                }
+            }
+        }
+    }
+    Some(Heights {
+        rows,
+        w: w?,
+        r: r?,
+        far,
+    })
+}
+
+/// The two halves of a row along the rim (de Casteljau at the middle).
+fn halved(row: &[Ivl]) -> [Vec<Ivl>; 2] {
+    let half = Ivl::from(0.5);
+    let mut c = row.to_vec();
+    let (mut low, mut high) = (Vec::new(), Vec::new());
+    while let (Some(a), Some(b)) = (c.first(), c.last()) {
+        low.push(*a);
+        high.push(*b);
+        c = c
+            .windows(2)
+            .map(|w| w.iter().fold(Ivl::from(0.0), |s, x| s + *x) * half)
+            .collect();
+    }
+    high.reverse();
+    [low, high]
+}
+
+/// The most of `|N|` from the rim to wherever `|N| <= n` may hold on a piece at the rim (module
+/// docs), its `rows` times the sign the net leaves the wall to; `None` where no count of rows
+/// proves it.
+fn along_the_wall(rows: &[Vec<Ivl>], n: f64) -> Option<f64> {
+    let d = rows.len().checked_sub(1)?;
+    let ends: Vec<(f64, f64)> = rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+                    (lo.min(c.lo), hi.max(c.hi))
+                })
+        })
+        .collect();
+    let mut best = None::<f64>;
+    for k in 1..=d {
+        let (rim, rest) = ends.split_at_checked(k)?;
+        let m = rest.iter().fold(f64::INFINITY, |m, e| m.min(e.0));
+        if !(m > 0.0 && m.is_finite()) {
+            continue;
+        }
+        let e = rim.iter().fold(0.0_f64, |e, r| e.max(-r.0));
+        let need = Ivl::from(e) + Ivl::from(n);
+        let share = |x: f64| {
+            let x = Ivl::from(x);
+            choose(d, k) * power(x, k) * power(Ivl::from(1.0) - x, d - k)
+        };
+        // the least `x0` tried is where the first term alone would do; the last is a half
+        #[allow(clippy::cast_precision_loss)] // a degree
+        let first = scx_num::fmath::powf((need / (Ivl::from(m) * choose(d, k))).hi, 1.0 / k as f64)
+            .max(1e-9);
+        let Some(x0) = (0..64)
+            .scan(first, |x, _| {
+                *x *= 1.05;
+                Some(*x)
+            })
+            .take_while(|x| *x <= 0.5)
+            .find(|x| (Ivl::from(m) * share(*x)).lo > need.hi)
+        else {
+            continue;
+        };
+        let most = ends.iter().enumerate().fold(Ivl::from(0.0), |s, (j, r)| {
+            s + Ivl::from(r.1.max(0.0)) * choose(d, j) * power(Ivl::from(x0), j)
+        });
+        let most = most.hi.max(e);
+        if most.is_finite() {
+            best = Some(best.map_or(most, |b| b.min(most)));
+        }
+    }
+    best
+}
+
+/// Whether the round read as `read` is proved to meet the cylinder or cone `wall` only along one
+/// of its rims, an edge of its face, to within `reach` (module docs).
+pub(crate) fn stands_clear(read: &NetRead<'_>, wall: &Surface, reach: f64) -> bool {
+    let (Some(wall), Surface::Nurbs(net)) = (Wall::of(wall), read.net()) else {
+        return false;
+    };
+    let Some(gap) = read.strayed() else {
+        return false;
+    };
+    let (d, uv) = (net.domain(), read.uv());
+    let mid = d.min().lerp(d.max(), 0.5);
+    let sides = [
+        (
+            true,
+            false,
+            uv.x_min() <= d.x_min(),
+            Point2::new(d.x_min(), mid.y),
+        ),
+        (
+            true,
+            true,
+            uv.x_max() >= d.x_max(),
+            Point2::new(d.x_max(), mid.y),
+        ),
+        (
+            false,
+            false,
+            uv.y_min() <= d.y_min(),
+            Point2::new(mid.x, d.y_min()),
+        ),
+        (
+            false,
+            true,
+            uv.y_max() >= d.y_max(),
+            Point2::new(mid.x, d.y_max()),
+        ),
+    ];
+    // perf: a point of each rim the face ends at, for a round beside a cylinder or a cone; then, for a
+    // rim that starts on the wall, the net's Bézier patches, which the general intersector
+    // would otherwise build to trace the pair
+    let mut pieces = None;
+    sides.into_iter().any(|(along_v, high, reaches, at)| {
+        reaches
+            && wall.near(read.net().point(at), reach)
+            && clear_from(
+                net,
+                pieces.get_or_insert_with(|| patches(net)),
+                &wall,
+                (along_v, high),
+                gap,
+                reach,
+            )
+    })
+}
+
+/// [`stands_clear`] from the one rim: the one at the least or greatest (`high`) `u` (`along_v`) or `v`.
+fn clear_from(
+    net: &NurbsSurface<3>,
+    pieces: &[Patch],
+    wall: &Wall,
+    (along_v, high): (bool, bool),
+    gap: f64,
+    reach: f64,
+) -> bool {
+    let d = net.domain();
+    let mut sign = None::<f64>;
+    pieces.iter().all(|p| {
+        let at_rim = match (along_v, high) {
+            (true, false) => p.lo.x <= d.x_min(),
+            (true, true) => p.hi.x >= d.x_max(),
+            (false, false) => p.lo.y <= d.y_min(),
+            (false, true) => p.hi.y >= d.y_max(),
+        };
+        let Some(h) = heights(p, wall, along_v, high) else {
+            return false;
+        };
+        // the side the net leaves the wall to, read where it is farthest from the rim
+        let Some(c) = h.rows.last().and_then(|r| r.first()) else {
+            return false;
+        };
+        let s = *sign.get_or_insert(if c.lo > 0.0 { 1.0 } else { -1.0 });
+        let rows: Vec<Vec<Ivl>> = h
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|c| *c * Ivl::from(s)).collect())
+            .collect();
+        if !at_rim {
+            return rows.iter().flatten().all(|c| c.is_positive());
+        }
+        let g = Ivl::from(gap) + wall.lean * Ivl::from(h.far);
+        // `rho + R` at a point within the coincidence of the wall
+        let about = Ivl::from(2.0) * h.r + Ivl::new(-1.0, 1.0) * Ivl::from(reach) / wall.cos;
+        let scale = h.w.square() * about / wall.cos;
+        let n = (scale * g).hi;
+        if !(scale.is_positive() && n.is_finite()) {
+            return false;
+        }
+        // The most of `|N|` that is within the coincidence, less the gap.
+        let room = ((Ivl::from(reach) - g) * Ivl::from(scale.lo)).lo;
+        let mut open = vec![(rows, 0)];
+        while let Some((rows, depth)) = open.pop() {
+            if along_the_wall(&rows, n).is_some_and(|most| most <= room) {
+                continue;
+            }
+            if depth == HALVINGS {
+                return false;
+            }
+            let (low, up) = rows
+                .iter()
+                .map(|r| {
+                    let [a, b] = halved(r);
+                    (a, b)
+                })
+                .unzip();
+            open.push((low, depth + 1));
+            open.push((up, depth + 1));
+        }
+        true
+    })
+}

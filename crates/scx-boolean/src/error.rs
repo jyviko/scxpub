@@ -1222,7 +1222,7 @@ impl fmt::Display for BooleanError {
                 cause,
             }) => write!(
                 f,
-                "operand 0 {a} ({ka}) and operand 1 {b} ({kb}) meet in no closed form yet: {cause}"
+                "operand 0 {a} ({ka}) and operand 1 {b} ({kb}) were not intersected: {cause}"
             ),
             Self::Unsupported(BooleanUnsupported::Pcurve { operand, face }) => {
                 write!(f, "{operand}: {face}: a new loop needs a fitted pcurve")

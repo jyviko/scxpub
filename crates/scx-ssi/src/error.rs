@@ -286,7 +286,7 @@ impl fmt::Display for SsiError {
             ),
             Self::Singular { at, kind } => write!(f, "{kind} at {}", At(at)),
             Self::Uncertified { at } => {
-                write!(f, "a span through {} could not be certified", At(at))
+                write!(f, "a stretch of the crossing through {} could not be traced", At(at))
             }
             Self::Refuted { at, gap } => write!(
                 f,
