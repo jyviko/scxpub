@@ -230,3 +230,53 @@ fn nets_of_two_spindles_a_hair_apart_are_not_one_surface() {
         Err(e) => println!("refused: {e}"),
     }
 }
+
+/// Two nets of the spindle, the second turned as the revolutions above, join into it as they do.
+#[test]
+fn the_nets_turned_join_into_the_spindle() {
+    let doc = Document::default();
+    let a = net(&spindle(3.0, doc), doc);
+    let want = spindle_volume(3.0);
+    for (flip, deg, which) in CASES {
+        let b = turned(&a, flip, deg, doc);
+        let (got, faces) = joined(&a, &b, which, doc)
+            .unwrap_or_else(|e| panic!("flip {flip} turn {deg} {which:?}: {e}"));
+        assert_eq!(faces, 1, "flip {flip} turn {deg} {which:?}");
+        assert!((got - want).abs() <= 1e-7 * want, "{got}, want {want}");
+    }
+}
+
+/// Away from the poles, a quarter of the net and the same quarter turned 30 degrees share the
+/// strip between their sides, and the intersector names it.
+#[test]
+fn quarters_of_two_nets_of_one_spindle_share_a_region() {
+    let doc = Document::default();
+    let a = net(&spindle(3.0, doc), doc);
+    let b = turned(&a, 0.0, 30.0, doc);
+    let res = doc.resolution();
+    let quarter = |body: &Brep| {
+        let (s, e) = wall(body);
+        let part = |i: Extent1d, [lo, hi]: [f64; 2]| {
+            let at = |t: f64| i.min() + t * i.length();
+            Extent1d::new(at(lo), at(hi)).unwrap()
+        };
+        let (u, v) = (e.x_interval(), e.y_interval());
+        let e = Extent2d::from_intervals(part(u, [0.0, 0.25]), part(v, [0.25, 0.75]));
+        (s, e)
+    };
+    let ((sa, ea), (sb, eb)) = (quarter(&a), quarter(&b));
+    let (t, _) = scx_ssi::general::intersect_sampled(
+        &sa,
+        &ea,
+        &sb,
+        &eb,
+        [Accuracy::ZERO; 2],
+        res,
+        res.zone(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(t.coincident.len(), 1);
+    assert!(t.branches.is_empty() && t.touches.is_empty());
+}
