@@ -271,7 +271,7 @@ fn net_cover(
 }
 
 /// `hi` put on the net of `lo` run on over it, both faces of `draft` on nets: that net, where
-/// `hi`'s is proved to be it at the same parameters to three times the records' own rounding,
+/// `hi`'s is proved to be it at the same parameters over the whole face to three times the records' own rounding,
 /// read over the two faces' box `far` ([`scx_nurbs_surface::NurbsSurface::run_on_over`], row
 /// `PF7670`). The pcurves of both stand, and what `hi`'s and its edges' records state grows by
 /// the bound. `lo` keeps its own net, for the caller to put on the new one. `None`, with the
@@ -283,12 +283,13 @@ pub fn put_on_net(
     far: &Extent3d,
 ) -> Option<Surface> {
     let (cover, apart) = {
+        let there = draft.face(hi)?;
         let (Surface::Nurbs(now), Surface::Nurbs(over)) =
-            (draft.face(lo)?.surface(), draft.face(hi)?.surface())
+            (draft.face(lo)?.surface(), there.surface())
         else {
             return None;
         };
-        let (net, apart) = now.run_on_over(over)?;
+        let (net, apart) = now.run_on_over(over, there.uv_box()?.intersect(over.domain())?)?;
         if apart > 3.0 * rounding(far)?.zone().mm() {
             return None;
         }
@@ -365,9 +366,7 @@ pub(crate) fn across_shared_nets(
             draft.face(a).map(|f| f.surface().clone()),
             draft.face(b).map(|f| f.surface().clone()),
         ) {
-            (Some(Surface::Procedural(p)), Some(Surface::Procedural(q))) => {
-                Arc::ptr_eq(&p, &q)
-            }
+            (Some(Surface::Procedural(p)), Some(Surface::Procedural(q))) => Arc::ptr_eq(&p, &q),
             (Some(p), Some(q)) => p == q && one_group(),
             _ => false,
         };

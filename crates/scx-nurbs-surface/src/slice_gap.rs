@@ -96,15 +96,16 @@ impl NurbsSurface<3> {
 
     /// This surface run on over `other`'s domain too, each end as its own end piece
     /// ([`Self::extended`]), and a bound on how far `other` lies from it at any parameter of
-    /// `other`'s, certified: the restriction's distance ([`Self::distance`]) and its insertion
-    /// bound (the [module](self)). On its own domain it is this surface. Two windows of one
-    /// surface on one uv are rounding apart (row `PF7670`: the pieces of a split round, each
-    /// written as a net over its own box).
+    /// `region`, a box in `other`'s domain, certified: the restrictions' distance
+    /// ([`Self::distance`]) and their insertion bounds (the [module](self)). On its own domain it
+    /// is this surface. Two windows of one surface on one uv are rounding apart up to `other`'s
+    /// next knot (row `PF7670`: the pieces of a split round, each written as a net over its own
+    /// box and a little more, which can end past a quarter's end, where the uv has another pace).
     ///
-    /// `None` where either is periodic, the continuation has a weight that is not positive, or
-    /// there is no bound.
+    /// `None` where either is periodic, `region` leaves the domain, the continuation has a weight
+    /// that is not positive, or there is no bound.
     #[must_use]
-    pub fn run_on_over(&self, other: &Self) -> Option<(Self, f64)> {
+    pub fn run_on_over(&self, other: &Self, region: Extent2d) -> Option<(Self, f64)> {
         let axes = [ParamAxis::U, ParamAxis::V];
         if axes
             .iter()
@@ -112,19 +113,21 @@ impl NurbsSurface<3> {
         {
             return None;
         }
-        let over = other.domain();
-        let whole = self.extended(self.domain().union(over)).ok()?;
-        let cut = whole.restrict(&over).ok()?;
-        // At most the degree's insertions at each end of the box, both ways.
-        let insertions: usize = axes.iter().map(|&a| 2 * whole.degree(a)).sum();
-        let least = whole
-            .weights()
-            .map_or(Some(1.0), |w| w.points().iter().copied().reduce(f64::min))?;
-        if least.is_nan() || least <= 0.0 {
-            return None;
-        }
-        let rounding = insertion_gap(&whole, insertions)? / least;
-        let gap = (cut.distance(other).ok()? + rounding) * (1.0 + gamma(2));
+        let whole = self.extended(self.domain().union(other.domain())).ok()?;
+        let apart = whole
+            .restrict(&region)
+            .ok()?
+            .distance(&other.restrict(&region).ok()?)
+            .ok()?;
+        // At most the degree's insertions at each end of the box, both ways, into each.
+        let rounding = |s: &Self| {
+            let insertions: usize = axes.iter().map(|&a| 2 * s.degree(a)).sum();
+            let least = s
+                .weights()
+                .map_or(Some(1.0), |w| w.points().iter().copied().reduce(f64::min))?;
+            (least > 0.0).then_some(insertion_gap(s, insertions)? / least)
+        };
+        let gap = (apart + rounding(&whole)? + rounding(other)?) * (1.0 + gamma(4));
         gap.is_finite().then_some((whole, gap))
     }
 }
@@ -241,10 +244,12 @@ mod tests {
         for (one, other) in [([0.0, 0.4], [0.38, 1.0]), ([0.0, 0.2], [0.7, 1.0])] {
             for (one, other) in [(one, other), (other, one)] {
                 let on = window(&round(0.0), one);
-                let (whole, gap) = on.run_on_over(&window(&round(0.0), other)).unwrap();
+                let there = window(&round(0.0), other);
+                let (whole, gap) = on.run_on_over(&there, there.domain()).unwrap();
                 assert!(gap < 2e-12, "{one:?} {other:?}: {gap}");
                 assert!(whole.domain().x_min() == 0.0 && whole.domain().x_max() == 1.0);
-                let (_, gap) = on.run_on_over(&window(&round(1e-7), other)).unwrap();
+                let moved = window(&round(1e-7), other);
+                let (_, gap) = on.run_on_over(&moved, moved.domain()).unwrap();
                 assert!((0.9e-7..1.2e-7).contains(&gap), "{one:?} {other:?}: {gap}");
             }
         }
