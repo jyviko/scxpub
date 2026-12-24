@@ -59,6 +59,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::carry_on::{own, stopped, stops};
+use crate::chain::seam_continuation;
 use crate::fill_past_rim::{Ruling, SQUARE, faces_profile, frame_square_to, seen, walls_direction};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
@@ -1963,6 +1964,48 @@ fn untouched(own: &[FaceId], before: &Brep, after: &Brep, changes: &Changes) -> 
     })
 }
 
+/// The edges at the walls of `plans` that are neither picked nor of a wall, each with a picked
+/// edge that ends on the wall and the wall. A piece of a picked edge's own curve that only a
+/// seam parts from it ([`seam_continuation`]) counts as picked; one the step cannot read does
+/// not, so the blend is refused, never run over it.
+fn unpicked_past(
+    body: &Brep,
+    picked: &[EdgeId],
+    plans: &[PastOpening],
+) -> Vec<(EdgeId, EdgeId, FaceId)> {
+    let mut whole = picked.to_vec();
+    let mut i = 0;
+    while let Some(&e) = whole.get(i) {
+        i += 1;
+        for v in body.edge(e).into_iter().flat_map(|x| x.ends()) {
+            if let Ok(Some(next)) = seam_continuation(body, e, v)
+                && !whole.contains(&next)
+            {
+                whole.push(next);
+            }
+        }
+    }
+    let mut out: Vec<(EdgeId, EdgeId, FaceId)> = Vec::new();
+    for p in plans {
+        let at_wall = |e: EdgeId| {
+            body.edge(e).is_some_and(|x| {
+                x.ends()
+                    .into_iter()
+                    .any(|v| faces_at(body, v).contains(&p.wall))
+            })
+        };
+        let Some(&edge) = whole.iter().find(|&&e| at_wall(e)) else {
+            continue;
+        };
+        for e in body.edges().map(scx_brep::Edge::id) {
+            if !whole.contains(&e) && at_wall(e) && !faces_of(body, e).contains(&p.wall) {
+                out.push((edge, e, p.wall));
+            }
+        }
+    }
+    out
+}
+
 /// The rounds `asks` built on the part filled within the columns, the openings cut again.
 #[allow(clippy::too_many_lines)]
 fn built(
@@ -2087,6 +2130,33 @@ fn built(
         }
         if inside {
             at.push(e);
+        }
+    }
+    // the pieces of one edge an opening parts are one edge on the filled part: a piece nobody
+    // picked is not blended with the picked one (row PF8589)
+    // perf: PF8589: a read of the filled part's edges for each unpicked edge at the wall
+    for (edge, unpicked, wall) in unpicked_past(body, picked, plans) {
+        let Some(mid) = edge_middle_along(body, unpicked) else {
+            return Ok(None);
+        };
+        let Some(through) = m.run(
+            cx,
+            |cx| edges_through(&filled, mid.0, mid.1, tolerance, over, cx),
+            |_| 0,
+        )??
+        else {
+            return Ok(None);
+        };
+        if through.iter().any(|e| at.contains(e)) {
+            // the retry's refusal stands
+            if retry {
+                return Ok(None);
+            }
+            return Err(InsertError::RunsIntoUnpicked {
+                edge,
+                unpicked,
+                wall,
+            });
         }
     }
     let ask = BlendAsk {
