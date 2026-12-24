@@ -453,7 +453,7 @@ fn an_oblique_translation_passes_only_what_it_surely_passes() {
 
 /// The same land standing on the z axis and `2^17` beside it. The cap stops `2^-30` short of the
 /// land's far circle, which leaves it `2^-15` wide, over three times the resolution: it has not
-/// been passed, wherever the shaft stands.
+/// been passed, and stays as a fourth face, wherever the shaft stands.
 #[test]
 fn a_steep_land_is_passed_or_not_wherever_the_shaft_stands() {
     let two = |n: i32| scx_num::fmath::powi(2., n);
@@ -490,14 +490,30 @@ fn a_steep_land_is_passed_or_not_wherever_the_shaft_stands() {
                 direct::move_faces(&b, &[cap.id()], Motion::Offset(mm(by)), cx),
                 direct::replace_faces(&b, &[(cap.id(), to)], cx),
             ] {
-                if !gone {
-                    // The land stays, and is too low to be built.
-                    assert!(made.is_err(), "{by:e} at {x:e}");
-                    continue;
-                }
                 let made = made.unwrap();
-                assert_eq!(made.body.faces().len(), 3, "{by:e} at {x:e}");
-                let want = 100. * core::f64::consts::PI * (10. + h + by);
+                let top = by + h;
+                // The far circle of the land, and the rim of the cap when it stops above that.
+                let (mut rings, want) = if gone {
+                    (vec![10.], 100. * core::f64::consts::PI * (10. + top))
+                } else {
+                    let r = 10. - 32768. * top;
+                    (
+                        vec![r, 10.],
+                        1000. * core::f64::consts::PI + frustum(10., r, top),
+                    )
+                };
+                rings.push(10.);
+                assert_eq!(made.body.faces().len(), rings.len() + 1, "{by:e} at {x:e}");
+                let mut radii: Vec<f64> = made
+                    .body
+                    .vertices()
+                    .map(|v| scx_num::fmath::hypot(v.point().x - x, v.point().y))
+                    .collect();
+                radii.sort_by(f64::total_cmp);
+                assert_eq!(radii.len(), rings.len(), "{by:e} at {x:e}");
+                for (r, ring) in radii.iter().zip(&rings) {
+                    assert!((r - ring).abs() < 1e-7, "{radii:?}, {by:e} at {x:e}");
+                }
                 assert!(
                     (valid(&made.body, cx) - want).abs() < 1e-6,
                     "{by:e} at {x:e}"
