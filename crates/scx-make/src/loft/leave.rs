@@ -86,11 +86,13 @@ const _: () = assert!(TURNED_BACK < EFF_ZERO_RAD);
 /// The skin's degree across the sections with a leave.
 const DEGREE: usize = 3;
 
-/// The highest degree along the sections of rows raised for a turned end ([`along`]): the
-/// highest at which the proof that the skin is regular can form its squared normal twice over,
-/// `4 (3 d - 1)` within the Bernstein forms' own limit. Rows that would pass it keep the
-/// sections' degree, their ends turned at the control points.
-const RAISED_MOST: usize = (scx_algo::bernstein::MAX_DEGREE / 4 + 1) / 3;
+/// The highest degree along the sections of rows raised for a turned end ([`along`]): the highest
+/// a net may have. The proof that the skin is regular squares its normal twice over, to degree
+/// `4 (3 d - 1)`, within the Bernstein forms' wide limit there (asserted). Rows that would pass it
+/// keep the sections' degree, their ends turned at the control points: two sections of arcs with a
+/// free curve of degree above 10 between them.
+const RAISED_MOST: usize = scx_nurbs::MAX_DEGREE;
+const _: () = assert!(4 * (3 * RAISED_MOST - 1) <= scx_algo::bernstein::MAX_WIDE_DEGREE);
 
 /// How a loft leaves an end section, measured against the loft with no condition there: its
 /// derivative across the section turned by `angle` about the section's tangent and scaled by

@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -36,8 +37,10 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::Segment;
+use scx_surface::Surface;
 use scx_testkit::bodies::check::{Tolerance, violations};
 
 fn level(z: f64) -> Frame {
@@ -650,6 +653,11 @@ fn concave_square(z: f64, sag: f64) -> Section {
 /// [`concave_square`], each side cut at its middle with `split`: the same curve, with a
 /// smooth vertex in the middle of each arc.
 fn concave_square_cut(z: f64, sag: f64, split: bool) -> Section {
+    Section::new(level(z), concave_sides(sag, split))
+}
+
+/// The sides of [`concave_square_cut`] in the section's own plane.
+fn concave_sides(sag: f64, split: bool) -> Vec<Segment> {
     let turn = |k: usize, x: f64, y: f64| match k {
         0 => Point2::new(x, y),
         1 => Point2::new(-y, x),
@@ -662,7 +670,7 @@ fn concave_square_cut(z: f64, sag: f64, split: bool) -> Section {
     } else {
         &[[-10.0, -10.0], [10.0, -10.0]]
     };
-    let sides = (0..4)
+    (0..4)
         .flat_map(|k| {
             ends.windows(2).map(move |e| {
                 Segment::arc(
@@ -673,25 +681,114 @@ fn concave_square_cut(z: f64, sag: f64, split: bool) -> Section {
                 )
             })
         })
-        .collect();
-    Section::new(level(z), sides)
+        .collect()
+}
+
+/// The farthest the walls of `turned` are off those of `free` turned by `angles` about the
+/// sections' tangents, in degrees, at the two ends in turn: read on the bodies' faces, 64 places
+/// a wall. `n` is the first section's normal, towards the last; the sections run
+/// counter-clockwise about it.
+fn off_angle(free: &Brep, turned: &Brep, n: Vec3, angles: [f64; 2]) -> [f64; 2] {
+    let walls = |b: &Brep| -> Vec<Arc<NurbsSurface<3>>> {
+        let of = |s: &Surface| match s {
+            Surface::Nurbs(net) => Some(net.clone()),
+            _ => None,
+        };
+        b.faces().filter_map(|f| of(f.surface())).collect()
+    };
+    let (free, turned) = (walls(free), walls(turned));
+    assert!(!free.is_empty() && free.len() == turned.len());
+    let mut most = [0.0_f64; 2];
+    for (f, t) in free.iter().zip(&turned) {
+        let dom = f.domain();
+        for i in 0..=64 {
+            let u = dom.x_min() + (dom.x_max() - dom.x_min()) * f64::from(i) / 64.0;
+            for (end, v) in [dom.y_min(), dom.y_max()].into_iter().enumerate() {
+                let side = if end == 0 {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                };
+                // the point, the section's tangent and the way into the loft
+                let read = |s: &NurbsSurface<3>| {
+                    let along = if i == 64 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                    let row = s.iso(ParamAxis::V, v).unwrap();
+                    let [p, d] = row.derivs::<2>(u, along).unwrap().map(Vec3::from_array);
+                    let up = s.iso(ParamAxis::U, u).unwrap();
+                    let [_, l] = up.derivs::<2>(v, side).unwrap().map(Vec3::from_array);
+                    (p, d / d.length(), if end == 0 { l } else { l * -1.0 })
+                };
+                let ((p, tangent, l), (q, _, got)) = (read(f), read(t));
+                assert!((p - q).length() < 1e-9 * (1.0 + p.length()), "{p:?} {q:?}");
+                let (into, out) = (if end == 0 { n } else { n * -1.0 }, tangent.cross(n));
+                let (sin, cos) = fmath::sin_cos(angles[end].to_radians());
+                let (a, h) = (l.dot(out), l.dot(into));
+                let want = out * (a * cos + h * sin) + into * (h * cos - a * sin);
+                let got = got - tangent * got.dot(tangent);
+                let off = fmath::atan2(want.cross(got).length(), want.dot(got)).to_degrees();
+                most[end] = most[end].max(off);
+            }
+        }
+    }
+    most
+}
+
+/// Both walls beside every point of both ends stand at the asked angle off the free loft's, read
+/// on the finished bodies' faces: the concave square to the circle at 15 and 30 degrees, its sides
+/// whole and cut at their middles (rows of degree 13 along the sections, which the proof that a
+/// skin is regular did not take), about the origin and far off it on a turned plane. The pin's walls
+/// are up to 7.5 degrees off.
+#[test]
+fn the_angle_holds_with_smooth_vertices_and_away_from_the_origin() {
+    let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
+    let n = Vec3::new(2.0, -1.0, 2.0) / 3.0;
+    let x = Vec3::new(1.0, 2.0, 0.0);
+    let away = Vec3::new(1200.0, -700.0, 350.0);
+    for (at, n, x, within) in [
+        (
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            1e-9,
+        ),
+        (away, n, x, 1e-7),
+    ] {
+        let on = |z: f64| Frame::new(Point3::from_array((at + n * z).to_array()), n, x).unwrap();
+        for split in [false, true] {
+            let disc = Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward);
+            let sections = [
+                Section::new(on(0.0), concave_sides(2.0, split)),
+                Section::new(on(20.0), vec![disc]),
+            ];
+            let turned = leaving(&sections, ends).unwrap().body;
+            assert_valid(&turned);
+            let off = off_angle(&free(&sections), &turned, n, [15.0, 30.0]);
+            assert!(
+                off.iter().all(|&d| d < within),
+                "split {split} at {at:?}: {off:?}"
+            );
+        }
+    }
 }
 
 /// PF6127 (`bug:loft-changes-at-a-smooth-split`): a smooth vertex in the middle of a
 /// section's side changes the loft. The concave square (sag 2) lofted to a circle r 5 at z 20,
 /// the four sides whole or each cut at its middle. Left free: the pin's 3539.690248 whole (the
 /// ruled skin of the exact arcs, integrated apart from both kernels to 3539.690247847) and
-/// 3548.631142 cut. Leaving at 15° and arriving at 30°: whole, 5177.184734, the wall that
-/// holds both angles at every point of its ends, integrated apart from the kernel (the pin's,
-/// turned at the control points and up to 7.5° off, is 5278.116014); cut, the pin's
-/// 5105.367867 within 1e-5, the cut arcs' rows being of a degree whose raised skin the
-/// regularity proof does not take, so its ends are still turned at the control points.
+/// 3548.631142 cut. Leaving at 15° and arriving at 30°, the wall that holds both angles at every
+/// point of its ends, integrated apart from the kernel: whole 5177.184734, cut 5158.620948 (from
+/// the points of the free loft). The pin's, turned at the control points, are 5278.116014 and
+/// 5105.367867, up to 7.5° and 1.1° off the angle.
 #[test]
-fn a_smooth_split_in_a_section_changes_the_loft_as_the_pins_does() {
+fn a_smooth_split_in_a_section_changes_the_loft() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
-    for (split, faces, pin_free, pin, within) in [
-        (false, 6, 3_539.690_248, 5_177.184_734_411, 1e-9),
-        (true, 10, 3_548.631_142, 5_105.367_867, 1e-5),
+    for (split, faces, pin_free, held) in [
+        (false, 6, 3_539.690_248, 5_177.184_734_411),
+        (true, 10, 3_548.631_142, 5_158.620_948),
     ] {
         let sections = [concave_square_cut(0.0, 2.0, split), circle(20.0, 5.0)];
         assert_near(vol(&free(&sections)), pin_free, "left free");
@@ -700,8 +797,8 @@ fn a_smooth_split_in_a_section_changes_the_loft_as_the_pins_does() {
         assert_valid(&b);
         let v = vol(&b);
         assert!(
-            (v - pin).abs() <= within * pin,
-            "split {split}: {v} vs {pin}"
+            (v - held).abs() <= 1e-9 * held,
+            "split {split}: {v} vs {held}"
         );
     }
 }
