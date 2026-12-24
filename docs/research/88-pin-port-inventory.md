@@ -157414,3 +157414,22 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+## PF8111 as built (12-24): a section keeps closed at a tangent rim
+
+- **The fault.** A wall's section that touches the wall's rim from below has its top at the rim's height. Rim and tool are placed apart, so the computed top can stand past the rim's
+  computed height by a rounding (some 1e-10 mm at 1e6 mm). The tracing stopped at the rim, and the closed curve came out open, its ends 4e-4 mm apart: a sliver edge at the contact, two
+  vertices too many, or a refusal. Where the touch is off the wall's seam and far out, the split could also run out of memory.
+- **The cure** (PR #386 by @voki6): `faceface::rim_window` widens the search at that end by `rounding_of_copies` of the operands' size, only where stage 3 states a tangent point of this pair
+  at that height. The height is axial: at 1e6 mm it is 3.6e-9 mm, along a cone's generator more by
+  sqrt(1 + slope²), and near tangency the section's ends can move by much more than it. So the search does cover the extra height; the faces' own trims, which are not moved, still decide what is kept.
+  The amount is no ground for merging contacts.
+- **Widened to every wall whose `v` is a height**, whatever touches it: a cylinder's and a cone's (held at the apex). A ball, a post and a leaning rod at such rims had the same fault.
+- **Not the rim's own height.** Tried in its place, it answered as before the change: the section's top is rounded apart from it as well.
+- **Not the contact tolerance.** Widening by the zone also answered the tools a few 1e-7 to 4e-6 mm past contact that are still refused (`imprint_trace`), but refused ten bodies of a post in a horn
+  that build now.
+- **Checked** against the integral of the sections' common area, taken outside the kernel: turns, placements out to 1.1 x 630 000 mm, offsets from 0 to 1e-3 mm on both sides of contact, and for the cone
+  at a cylinder three scales, both ends and both modes. Every exact contact is right in volume, faces, edges and vertices; none that was right before is lost.
+- **The part outside the tool**, right in volume, pinches to nothing at the touch. It is returned as before, and the check names the vertex (`vertex_not_manifold`); the operation gives no warning (PF6736).
+- Left: a wall that is itself a net ends at its knots and is not widened.
+- pin-shape: none. sampled: none. retries: none. slow-downs: one height per tangent point of a pair with a cylinder or a cone.
+- Tests: scx-boolean `split::a_tangent_rim_does_not_clip_the_wall_section_short`, `split::a_tangent_rim_of_any_wall_does_not_clip_its_section_short`.
