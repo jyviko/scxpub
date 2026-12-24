@@ -416,8 +416,13 @@ fn an_arc_away_from_a_near_touch_records_what_moves() {
 /// way, turned by 1 and all round (`PF7796`). One that does not come by the place its circle is
 /// nearest the axis at turns as drawn: exact, but for an end put on the axis, which is recorded. One
 /// that does come by it, and a whole circle, is made to touch the axis there and says what that
-/// moves. Past the touch, what is left of the arc up to an end on the axis lies on the axis. A touch
-/// turned all round is one point where two sheets of the wall meet, which the check says.
+/// moves. Past the touch, what is left of the arc up to an end on the axis lies on the axis.
+///
+/// **Pinches.** Turned all round, a wall that leaves the touch both ways is two sheets that meet in
+/// that one point, which the check says. So is one whose end is at the touch, by the flat side that
+/// ends there too. One whose end is put on the axis beside the touch is not: the hollow between the
+/// two was thinner than the resolution and is filled, so the wall ends at the touch, a point of one
+/// sheet, and the flat side crosses the axis a height of its own above it, inside its face.
 ///
 /// Not asked: an arc that ends 3e-5 off the axis just past the touch, whose circle is 9e-6 short of
 /// it (refused, `NeedsFit`), and the measure of that end's sliver (`StepControl`).
@@ -485,6 +490,10 @@ fn an_arc_by_a_near_touch_of_the_axis_turns_as_drawn_away_from_it() {
             }
             for (name, segs, moved) in asked {
                 let truth = moment(&segs);
+                let end = (segs.iter()).find_map(|s| match s {
+                    Segment::Arc { start, .. } => Some(start.y),
+                    _ => None,
+                });
                 let region = Region::new(segs, vec![], doc().resolution()).unwrap();
                 for (turn, angle) in [
                     (Turn::Partial { from: 0.0, to: 1.0 }, 1.0),
@@ -518,10 +527,24 @@ fn an_arc_by_a_near_touch_of_the_axis_turns_as_drawn_away_from_it() {
                         scx_check::Scope::Full,
                     )
                     .unwrap();
-                    let by_touch = ["round", "past", "whole"]
-                        .iter()
-                        .any(|k| name.starts_with(k));
+                    let at_touch =
+                        end.is_some_and(|y| (y - 4.0).abs() <= doc().resolution().zone().mm());
+                    let by_touch = ["round", "whole"].iter().any(|k| name.starts_with(k))
+                        || name.starts_with("past") && at_touch;
                     let pinched = usize::from(by_touch && turn == Turn::Full);
+                    // the places the body has on the axis past the touch: the touch alone, turned
+                    // all round, and by 1 the end too, where the two caps meet
+                    let mut places: Vec<f64> = (m.body.vertices())
+                        .map(scx_brep::Vertex::point)
+                        .filter(|p| p.x.hypot(p.z) <= 1e-12)
+                        .map(|p| p.y)
+                        .collect();
+                    places.sort_by(f64::total_cmp);
+                    let past = name.starts_with("past");
+                    let placed = !past
+                        || places.first().is_some_and(|z| (z - 4.0).abs() <= 1e-12)
+                            && (at_touch
+                                || (places.get(1).copied()) == end.filter(|_| turn != Turn::Full));
                     let clean = full.undecided.is_empty()
                         && full.list.len() == pinched
                         && (full.list.iter())
@@ -529,12 +552,13 @@ fn an_arc_by_a_near_touch_of_the_axis_turns_as_drawn_away_from_it() {
                     // a circle that touches but for the rounding of its arc's ends may be recorded
                     let rounded = gap == 0.0 && !moved && n == 1 && mass.removed < 1e-10;
                     if !clean
+                        || !placed
                         || !(n == usize::from(moved) || rounded)
                         || warned != n
                         || off > mass.removed + slack
                     {
                         faults.push(format!(
-                            "{what}: off {off:e}, records {n} {:e}, slack {slack:e}, {:?}\n",
+                            "{what}: off {off:e}, records {n} {:e}, slack {slack:e}, on the axis at {places:?}, {:?}\n",
                             mass.removed, full.list
                         ));
                     }

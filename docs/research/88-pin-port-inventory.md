@@ -156658,6 +156658,11 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - An arc that holds the touch, and a whole circle, still turn on the horn torus and record the move: what is left out is a hole thinner than the resolution. The pin builds these too, exactly, where
   the circle is short of the axis, and refuses a whole circle past it. Open: such an arc that ends 3e-5 off the axis just past the touch, its circle 9e-6 short, is refused (`NeedsFit`).
 - An arc turned as itself goes through its drawn ends; ends that miss its circle are recorded (`As::Itself`).
+- Where an arc that holds the touch has an end put on the axis beside it, the wall stops at the touch, and the circle keeps its drawn radius. The mean with the moved end took all of the
+  wall off the circle by half of the end's distance: 4.2e-5 mm3 all round, for a radius of 5 and an end 3e-6 off.
+- Turned all round, such a wall has no pinch. Between the end and the touch the hollow is thinner than the resolution and is filled, so the touch is the tip of one sheet, and the flat side
+  crosses the axis a height of its own above it (5.5e-3 there), inside its face. A wall that leaves the touch both ways, or whose end is at the touch, does pinch, and the check says so.
+  The test asks the places the body has on the axis as well as the findings.
 - Tests: `an_arc_by_a_near_touch_of_the_axis_turns_as_drawn_away_from_it`, `an_arc_away_from_a_near_touch_records_what_moves`, and the whole turns that
   `a_curved_end_put_on_the_axis_records_what_a_revolve_moves` had to leave out.
 - sampled: none. retries: none. splits: one removed (`Lens`). slow-downs: not measured; the arc's own revolution in place of a horn torus cost PF3400 about twice the op.
@@ -156669,7 +156674,8 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Cause: the rim its end turns stands within the pole rules' budget of the sphere's pole (the use's bound and the edge's reach, 2e-5), so its ends were read as arriving at the pole, and
   its turning `u` as a dog-leg there. No fitted curve was asked for, so it was refused.
 - Now (`check/geometry.rs`, `pole_check`): a use at a fixed `v` farther than the resolution from the pole stays off it, as a use that only passes the pole within the budget does already (PF2707).
-  The writer asks the same rule (`dog_legs`). One nearer than the resolution is refused as before.
+  The writer asks the same rule (`dog_legs`). One nearer than the resolution is refused as before. A line's height is read at its samples; any other curve at one height at all of them
+  is asked as a pass is, all along it (`pole_pass`).
 - Tests: `a_parallel_round_a_pole_past_the_resolution_is_no_dog_leg`, and the ends 1.1e-5 off in the tests of `revolve_end_on_axis.rs`, revolved both ways and swept.
 - sampled: none. retries: none. splits: none. slow-downs: a comparison of nine numbers for a use that ends by a pole.
 

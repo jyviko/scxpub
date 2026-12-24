@@ -1887,10 +1887,14 @@ fn pole_check(
     let at_pole = |uv: Point2| dist(surface.point(uv), p.point) <= tol;
     let ends = [(0, ts[0], uvs[0]), (SEGMENTS, ts[SEGMENTS], uvs[SEGMENTS])];
     let on: [bool; 2] = ends.map(|(_, _, uv)| at_pole(uv));
-    if uvs.iter().all(|uv| uv.y == uvs[0].y) && dist(surface.point(uvs[0]), p.point) > zone {
+    let parallel =
+        uvs.iter().all(|uv| uv.y == uvs[0].y) && dist(surface.point(uvs[0]), p.point) > zone;
+    // a line's height is one all along where it is at the samples; another curve is asked as a
+    // pass is, everywhere on it
+    if parallel && matches!(curve, Curve2::Line(_) | Curve2::AngleLine(_)) {
         return Ok(());
     }
-    if on == [false, false] {
+    if parallel || on == [false, false] {
         return match pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole) {
             Some(s) => {
                 let (face, edge, sense, at) = cause(s);

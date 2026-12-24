@@ -1381,7 +1381,6 @@ fn pieces_of(
             let (a, b) = (rh(start), rh(end));
             let ccw = ccw_of(sense);
             let c = rh(centre);
-            let radius = 0.5 * (a.distance(c) + b.distance(c));
             // The circle as drawn, before an end was put on the axis, and whether the arc holds
             // that circle's point nearest the axis inside it.
             let drawn_at = |p: Point2| Rh {
@@ -1395,6 +1394,13 @@ fn pieces_of(
             let holds_near = {
                 let (fr, fh) = first.minus(c);
                 within(PI, fmath::atan2(fh, fr), round)
+            };
+            // Past the touch the wall stops there, short of an end put on the axis, so such an end
+            // says nothing of its circle: the mean with it would move all of the wall.
+            let radius = if holds_near {
+                circle
+            } else {
+                0.5 * (a.distance(c) + b.distance(c))
             };
             // A spindle torus's outer arc, or one that ends on the axis beside the place its
             // circle comes nearest it: the exact revolution of the arc itself, as an ellipse
