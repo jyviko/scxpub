@@ -3,7 +3,7 @@
 //! regions of space with a tolerant membership test and linear sides, the crossings of a
 //! curve with the sides, and the spans kept.
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_curve::{Circle, Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::extent1d::Extent1d;
@@ -18,6 +18,8 @@ use scx_surface::{Plane, Surface};
 use super::oblique::Oblique;
 use super::section::hyperboloid::Hyperboloid;
 use super::{Contact, IntersectionCurve, IntersectionPoint};
+
+pub(super) mod holds;
 
 /// A frame's origin and axes, z times the kind's sense (research 63 D14), as the kinds
 /// place themselves.
@@ -76,6 +78,11 @@ impl Side {
             c: -w.dot(at.to_vec()),
         }
     }
+
+    /// The side square to `w` at the height `h` along it over `o`.
+    fn of(w: Vec3, o: Point3, h: f64) -> Self {
+        Self::through(w, o + w * h)
+    }
 }
 
 /// A section curve before clipping, in its construction parameter.
@@ -97,7 +104,7 @@ pub(super) enum Shape {
 }
 
 impl Shape {
-    fn at(&self, t: f64) -> Point3 {
+    pub(super) fn at(&self, t: f64) -> Point3 {
         match *self {
             Self::Line { o, d } => o + d * t,
             Self::Conic { c, a, b, .. } => {
@@ -110,6 +117,14 @@ impl Shape {
                 c + a * ch + b * sh
             }
         }
+    }
+
+    /// The curve's cuts by the side `w . p + c`.
+    #[cfg(test)]
+    pub(super) fn cuts(&self, (w, c): (Vec3, f64)) -> Vec<f64> {
+        let mut out = Vec::new();
+        self.crossings(&Side { w, c }, &mut out);
+        out
     }
 
     fn tangent(&self, t: f64) -> Vec3 {
@@ -599,23 +614,7 @@ impl Region {
             Self::Spindle(k) => around_sides(&k.axes, k.u, out),
             Self::Turn { axes, u } => around_sides(axes, *u, out),
             Self::Revolved { axes, kind, u, v } => {
-                around_sides(axes, *u, out);
-                let height = |h: f64| Side::through(axes.z, axes.o + axes.z * h);
-                match *kind {
-                    Revolved::Cylinder => out.extend(v.map(height)),
-                    Revolved::Cone { r, k } => {
-                        out.extend(v.map(height));
-                        out.push(height(-r / k));
-                    }
-                    Revolved::Sphere { r } => {
-                        for lat in *v {
-                            if lat.abs() < FRAC_PI_2 {
-                                out.push(height(r * fmath::sin(lat)));
-                            }
-                        }
-                    }
-                    Revolved::Torus { .. } => {}
-                }
+                limits_of(axes, *kind, *u, *v, |w, h| out.push(Side::of(w, axes.o, h)));
             }
         }
     }
@@ -635,12 +634,42 @@ impl Region {
 
 /// The sides of an angle range `u` about the axes' `z`: none for a whole turn, else the
 /// planes through the axis at its two ends.
-fn around_sides(axes: &Axes, [u0, u1]: [f64; 2], out: &mut Vec<Side>) {
-    if u1 - u0 < FULL_TURN {
-        for a in [u0, u1] {
-            let (s, c) = fmath::sin_cos(a);
-            out.push(Side::through(axes.y * c - axes.x * s, axes.o));
+fn around_sides(axes: &Axes, u: [f64; 2], out: &mut Vec<Side>) {
+    out.extend(seams(axes, u).map(|w| Side::through(w, axes.o)));
+}
+
+/// The normals of [`around_sides`].
+fn seams(axes: &Axes, u: [f64; 2]) -> impl Iterator<Item = Vec3> {
+    let (x, y) = (axes.x, axes.y);
+    let ends = (u[1] - u[0] < FULL_TURN).then_some(u);
+    ends.into_iter().flatten().map(move |a| {
+        let (s, c) = fmath::sin_cos(a);
+        y * c - x * s
+    })
+}
+
+/// Each side of a revolution kind's extent as its normal and its height along that over the axes'
+/// origin: the seams, then the heights, a cone's apex the last.
+fn limits_of(
+    axes: &Axes,
+    kind: Revolved,
+    u: [f64; 2],
+    v: [f64; 2],
+    mut each: impl FnMut(Vec3, f64),
+) {
+    seams(axes, u).for_each(|w| each(w, 0.0));
+    let mut height = |h: f64| each(axes.z, h);
+    match kind {
+        Revolved::Cylinder => v.into_iter().for_each(height),
+        Revolved::Cone { r, k } => v.into_iter().chain([-r / k]).for_each(height),
+        Revolved::Sphere { r } => {
+            for lat in v {
+                if lat.abs() < FRAC_PI_2 {
+                    height(r * fmath::sin(lat));
+                }
+            }
         }
+        Revolved::Torus { .. } => {}
     }
 }
 
@@ -803,75 +832,6 @@ impl<'a> Clip<'a> {
         self.a.region.sides(&mut out);
         self.b.region.sides(&mut out);
         out.into_iter().map(|s| (s.w, s.c)).collect()
-    }
-
-    /// What stands within `off` of the line or conic `shape` ends where `shape` does, as the sides of both
-    /// extents move by `off` either way each on its own (their normals are units): every crossing
-    /// stays within `within` less `off` of itself, none comes or goes, and no two, of one side or of
-    /// several, meet, so the sides end it in the same order. The most a crossing moves, plus `off`;
-    /// `None` where any of this fails, at a crossing outside the extents too. The sides `skip` takes
-    /// are the caller's own to prove.
-    pub(super) fn holds(
-        &self,
-        shape: &Shape,
-        off: f64,
-        within: f64,
-        skip: impl Fn(Vec3, f64) -> bool,
-    ) -> Option<f64> {
-        let mut sides = Vec::new();
-        self.a.region.sides(&mut sides);
-        self.b.region.sides(&mut sides);
-        sides.retain(|s| !skip(s.w, s.c));
-        let around = matches!(shape, Shape::Conic { .. });
-        let cut = |side: &Side, by: f64| {
-            let mut at = Vec::new();
-            shape.crossings(
-                &Side {
-                    c: side.c + by,
-                    ..*side
-                },
-                &mut at,
-            );
-            at
-        };
-        let mut most = off;
-        // What each crossing sweeps, from its lower end and how far on.
-        let mut swept: Vec<[f64; 2]> = Vec::new();
-        for side in &sides {
-            let own = cut(side, 0.0);
-            let moved = [off, -off].map(|by| cut(side, by));
-            if moved.iter().any(|m| m.len() != own.len()) {
-                return None;
-            }
-            for (i, &t) in own.iter().enumerate() {
-                let mut run = [0.0_f64; 2];
-                for m in &moved {
-                    let m = *m.get(i)?;
-                    let by = if around {
-                        (m - t + PI).rem_euclid(TAU) - PI
-                    } else {
-                        m - t
-                    };
-                    run = [run[0].min(by), run[1].max(by)];
-                    most = most.max(off + shape.at(t).distance(shape.at(m)));
-                }
-                // The crossings' own rounding.
-                let pad = 64.0 * f64::EPSILON * t.abs().max(1.0);
-                let low = t + run[0] - pad;
-                let low = if around { low.rem_euclid(TAU) } else { low };
-                swept.push([low, run[1] - run[0] + 2.0 * pad]);
-            }
-        }
-        swept.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        let next = swept.iter().skip(1).map(|s| s[0]);
-        let last = swept
-            .first()
-            .map(|s| if around { s[0] + TAU } else { f64::INFINITY });
-        let ordered = swept
-            .iter()
-            .zip(next.chain(last))
-            .all(|([low, by], next)| low + by < next);
-        (ordered && most <= within).then_some(most)
     }
 
     /// Whether a curve through `at` with tangent `tangent` runs against `n_a x n_b` there

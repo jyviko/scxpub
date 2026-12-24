@@ -2729,3 +2729,49 @@ fn a_rod_of_the_cones_bend_is_two_curves_only_where_its_section_is_on_them() {
         }
     }
 }
+
+/// PF6725, the reviewer's control as a pair: a cap that grazes the conic, 2^29 from the origin, where the doubles stand
+/// 1.2e-7 apart. The conic's place and the cap's round apart by half of that and the clip would end the
+/// conic 1.8e-5 off along itself, so the pair is not answered, in either order. At the origin the same
+/// walls are, and end where `41/30 + 0.3 cos t` is the cap's height over the apex.
+#[test]
+fn a_cap_that_grazes_the_conic_far_from_the_origin_is_not_answered() {
+    let top = 5_592_220.49 / 8_388_608.0;
+    let ask = |base: f64| {
+        let at = |x: f64, z: f64| p(x, 0.0, base + z);
+        let a = cone(
+            frame(at(0.0, 1.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+            0.75,
+            fmath::atan(0.75),
+            Sense::Forward,
+            TURN,
+            [-0.8, top],
+        );
+        let b = cylinder(
+            frame(at(-1.25, 0.0), v(0.6, 0.0, 0.8), v(0.0, 1.0, 0.0)),
+            1.0,
+            Sense::Forward,
+            TURN,
+            [-4.0, 4.0],
+        );
+        [solve_at(&a, &b, 1e-5), solve_at(&b, &a, 1e-5)]
+    };
+    for answer in ask(fmath::powi(2.0, 29)) {
+        assert_eq!(answer, Closed::General);
+    }
+    let d = (2.0 / 3.0 - top) / 0.3;
+    let across = (2.0 * d - d * d).sqrt();
+    for answer in ask(0.0) {
+        let (curves, _) = pieces("at the origin", answer);
+        let ends: Vec<Point3> = curves
+            .iter()
+            .filter(|c| !matches!(c.curve, Curve::Line(_)))
+            .flat_map(|c| [c.span.min(), c.span.max()].map(|t| c.curve.point(t)))
+            .filter(|q| (q.z - 1.0 - top).abs() < 1e-9)
+            .collect();
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        for q in ends {
+            assert!((q.y.abs() - across).abs() < 1e-11, "{q:?}");
+        }
+    }
+}

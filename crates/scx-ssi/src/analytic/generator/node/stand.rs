@@ -72,8 +72,9 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use super::super::super::clip::Axes;
 use super::super::super::coaxial::{Form, Revolution};
+use super::local::Local;
 
-type Exact = [Expansion; 3];
+pub(super) type Exact = [Expansion; 3];
 
 fn dot(a: &Exact, b: &Exact) -> Expansion {
     a.iter()
@@ -81,7 +82,7 @@ fn dot(a: &Exact, b: &Exact) -> Expansion {
         .fold(Expansion::default(), |sum, (a, b)| sum.add(&a.mul(b)))
 }
 
-fn cross(a: &Exact, b: &Exact) -> Exact {
+pub(super) fn cross(a: &Exact, b: &Exact) -> Exact {
     let ([ax, ay, az], [bx, by, bz]) = (a, b);
     [
         ay.mul(bz).sub(&az.mul(by)),
@@ -90,7 +91,7 @@ fn cross(a: &Exact, b: &Exact) -> Exact {
     ]
 }
 
-fn vec(v: Vec3) -> Exact {
+pub(super) fn vec(v: Vec3) -> Exact {
     [v.x, v.y, v.z].map(Expansion::of)
 }
 
@@ -135,6 +136,8 @@ pub(in crate::analytic::generator) struct Stand {
     rough: f64,
     /// The most a point of both extents stands from the apex.
     far: f64,
+    /// The class's node and curves in the pair's own place.
+    local: Local,
 }
 
 /// How far a stored wall is from round (module docs).
@@ -270,6 +273,10 @@ impl Stand {
         let loose = along + 2.0 * r * core::f64::consts::PI * turning / cos;
         let b = dot(&w, &cross(&z, &g)).quotient(&across).abs();
         let [h0, h1] = cone.heights.map(|h| (h + r0 / k).abs());
+        let (rough, far) = (whole * up_to, ((h0.max(h1) + tol) / cos + tol) * up_to);
+        let defect = |r: &Rough| r.all.iter().sum::<f64>() + r.second();
+        let defect = defect(&round_cone).max(defect(&round_rod));
+        let local = Local::of(cone, cyl, side, defect, [rough, far + n])?;
         Some(Self {
             r,
             a: a * up_to,
@@ -278,14 +285,20 @@ impl Stand {
             n,
             slope,
             loose: loose * up_to,
-            rough: whole * up_to,
-            far: ((h0.max(h1) + tol) / cos + tol) * up_to,
+            rough,
+            far,
+            local,
         })
     }
 
     /// The most a point of the stored cone is from the exact one (module docs).
     pub(super) const fn rough(&self) -> f64 {
         self.rough
+    }
+
+    /// The class's node and curves in the pair's own place.
+    pub(super) const fn local(&self) -> &Local {
+        &self.local
     }
 
     /// The most a point of the generator inside both extents stands from the node.

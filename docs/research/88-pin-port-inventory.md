@@ -153818,7 +153818,7 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 
 
 
-## PF6725 slice 1 as built (2026-12-24, area-lab-cone-node-4): a rod of the cone's own bend across their ruling
+## PF6725 slice 1 as built (2026-12-24, area-lab-cone-node-5): a rod of the cone's own bend across their ruling
 
 - **Before:** the slender cone (radii 0.5 to 0.05 over 9) and a rod of radius 0.5 on its inner side, past both ends, refused all four operations (`SsiPair`, `Unresolved`).
   The rod's radius is the cone's bend across the ruling at the height 0.01248, so the second crossing runs through the ruling there, the node. `Generator::sort` answers nothing for a piece that ends on
@@ -153831,8 +153831,12 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   from the stored numbers in twice their precision, and what the stored axes are off unit and square, and the arcs' stored middle direction off a unit, is in the bound: the walls are not quite round. First admitted by the
   rounding allowance and a first-order turn bound: the reviewer's rod 1e-14 off crossed 6.3e-5 off the ellipse returned. An unadmitted pair goes the general route as before.
 - **How near:** all four curves carry the bound the proof gave, 9.71e-6 for the slender rod at the tolerance 1e-5 (the share of the slack is 0.915), claimed only where the whole bound holds at that distance too.
-- **The ends** (`firm`, `Clip::holds`): the extents' sides move by the bound either way together, and no crossing of a kept curve may come, go, meet another or change places. A side that passes within the slack of the node is read in
+- **The ends** (`firm`, `Clip::holds` in `clip/holds.rs`): the extents' sides move by the bound either way together, and no crossing of a kept curve may come, go, meet another or change places. A side that passes within the slack of the node is read in
   two cases only: along the ruling and square to the conic, or with the whole conic on the extents' side of it. Any other sends the pair the general way.
+- **Read in the pair's own place** (`generator/node/local.rs`): the ruling, the node and the conic are intervals about the cone's stored origin, each side the interval its stored origin and height leave (the difference of the origins exact, the
+  stored rims' own defects in it), and every decision of `firm` is made by the end of its interval against the answer. A crossing is held where the side's value turns its sign, as intervals, over one stretch about the clip's cut. The clip itself still cuts
+  by sides rounded to the world's coordinates; where that ends a curve too far from its place the pair goes the general way. First proved by moving those rounded sides: at 2^29 a cap 2.2e-5 under the conic's top
+  ends it 1.8e-5 off, and the pair was answered (the reviewer's control, now `a_grazing_end_is_held_only_where_the_rounded_side_cuts_it_in_its_place`). The bound the curves carry has the stored curves' own rounding in it too.
 - **Not admitted, so refused as before:** the slender pair turned and moved to coordinates about 100 (stored about 1e-14 off, its crossing about 4e-5 off), and the pair with its seams turned off the ruling, whose axes round by more than the bound bears.
 - **Tried and wrong:** a rule by how far the *walls* move. At a turn of 1e-6 they move by 1e-6, but Full finds the faces of the cone less the rod crossing at least 1.9e-5 deep off the edge at (0.356, -0.351, 0.0089), and the rod less the cone refuses.
 - **Route:** the pin marches the ruling as a tangent curve and the branches from its node (`tangent_curves.rs`), the same four curves. scx's port of that pass is the tracer that refuses here; the class has
