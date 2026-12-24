@@ -156600,7 +156600,7 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   goes, comes off first and is put back last. The pin moves first and tries again with the rounds behind off where the loops cross; no retry here.
 - `delete/chord.rs`: a straight round between planes heals past its rails and outside its cylinder, so a face inside either is clear of the heal (a bend's
   inside round, its outside one deleted).
-  Shown over the faces' extent with every number enclosed, not at a surface's own origin: another cylinder by its axis at both ends of the stretch beside
+  Shown over the faces' extent, in intervals from the edges' evaluated points on, not at a surface's own origin: another cylinder by its axis at both ends of the stretch beside
   the face plus its radius, a leaning support by its height over the round's axis there. What is not shown so is left to the other checks.
 - Scope: cylinder rounds between planes. A torus bend is as before. An inside round that would leave the outside one on the finished sheet is refused.
 - The pin (c72e97cac7) builds all 24 rows, and refuses the two forms with every face a net that were asked.

@@ -8,7 +8,8 @@
 //! rails. So a face strictly inside the cylinder, or strictly on the near side of the rails'
 //! plane, is clear of it.
 //!
-//! Both are shown over the real extent, every number enclosed: a surface's own origin may lie far
+//! Both are shown over the real extent, in intervals from the edges' evaluated points and the held
+//! box on: a surface's own origin may lie far
 //! from the faces, where an angle too small to see at the origin is a distance.
 
 use scx_brep::{Brep, EdgeShape, FaceId};
@@ -178,7 +179,7 @@ impl Fill {
         let from = over(beside.first()?.1[0]);
         let along = |p: Vec3<Ivl>| (p - from).dot(out);
         let ends = hull(beside.iter().flat_map(|(_, r)| r.map(|q| along(over(q)))))?;
-        // the face is the arc towards that edge, not the rest of the cylinder
+        // the edges' middles tell which arc the face is: the one towards that edge
         let near = across
             .iter()
             .all(|[_, mid, _]| along(over(*mid)).lo > ends.hi);
