@@ -389,7 +389,7 @@ mod tests {
         let (mut points, mut weights) = (Vec::new(), Vec::new());
         for [x, y] in ring {
             for (j, &(s, w)) in rows.iter().enumerate() {
-                points.push([s * x, s * y, j as f64 / last].map(|c| c * w));
+                points.push([s * x, s * y, j as f64 / last]);
                 weights.push(w);
             }
         }
