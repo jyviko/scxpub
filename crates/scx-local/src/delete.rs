@@ -5864,11 +5864,13 @@ fn collapse_runs(
         spokes.push((s, curve.clone()));
         spoke_at.push(i);
     }
+    // One kept junction of four likewise, the kept corner with a side edge (`kept_side`).
+    let one_kept_of_four = k == 4 && kept == 1 && riders.is_empty() && !wraps;
     // A carried seam closes only on a four-run edge with no ridge (on a fuse too: a slot
     // across a head, the wall's seam standing on its floor): anything else keeps the cause it
     // had.
     if let Some(c) = carried.first()
-        && (kept > 0 || !riders.is_empty())
+        && ((kept > 0 && !one_kept_of_four) || !riders.is_empty())
     {
         return Err(junction_at(&carried, c.vertex));
     }
@@ -5878,8 +5880,6 @@ fn collapse_runs(
     // One kept junction of three, its two runs' faces already meeting there, and nothing
     // else on the gap but two spokes: the kept corner ([`kept_corner`]).
     let one_kept = k == 3 && kept == 1 && riders.is_empty() && carried.is_empty();
-    // One kept junction of four likewise, the kept corner with a side edge (`kept_side`).
-    let one_kept_of_four = k == 4 && kept == 1 && riders.is_empty() && carried.is_empty() && !wraps;
     if kept > 0 && !one_kept && !one_kept_of_four {
         let j = runs
             .iter()
@@ -5940,16 +5940,13 @@ fn collapse_runs(
         let junctions = (&spokes[..], &spoke_at[..]);
         for mirror in [false, true] {
             let at = (kept_at, mirror);
-            if let Some(cand) = kept_side(work, &runs, at, junctions, &corners, &prior)? {
+            if let Some(cand) = kept_side(work, &runs, at, junctions, &carried, &corners, &prior)? {
                 found.push(cand);
             }
         }
         // Where it does not close so, main's refusal stands.
         if found.is_empty() {
-            return Err(DeleteUnsupported::Junction {
-                vertex: nth(&runs, kept_at)?.junction,
-            }
-            .into());
+            return Err(junction_at(&carried, nth(&runs, kept_at)?.junction));
         }
     } else if k == 3 || matches!(end, Some(PlanarEnd::Apex)) {
         if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
@@ -8630,8 +8627,8 @@ fn kept_corner(
     let mut found = None;
     for pc in pieces {
         if pc.contact == Contact::Tangent
-            || pc.curve.invert(j, None)?.foot().distance > tol
-            || pc.curve.invert(t, None)?.foot().distance > tol
+            || work.foot_on(&pc.curve, j)?.foot().distance > tol
+            || work.foot_on(&pc.curve, t)?.foot().distance > tol
         {
             continue;
         }
@@ -8685,12 +8682,15 @@ fn kept_corner(
 /// [`kept_corner`]); at its far end `T'` the other two spokes meet, both junctions merged
 /// there, and the run between them closes to `T'` (the four-run collapse, [`meet_edge`]).
 /// `None` where no such `T`, `T'` or arcs are
-/// found. `spokes` are the three spokes with the run of each one's junction.
+/// found. `spokes` are the three spokes with the run of each one's junction. A seam `carried`
+/// on a run of the side edge runs up to that edge and cuts it, as in [`meet_edge`] (PF8238: a
+/// post's seam under the round about its foot).
 fn kept_side(
     work: &mut Work<'_, '_>,
     runs: &[Run],
     (q, mirror): (usize, bool),
     (spokes, spoke_at): (&[(EdgeId, Curve)], &[usize]),
+    carried: &[Carry],
     corners: &[Point3; 8],
     prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Candidate>, LocalError> {
@@ -8755,6 +8755,9 @@ fn kept_side(
     if j.distance(t) <= tol || t.distance(t2) <= tol {
         return Ok(None);
     }
+    let Some(lifted) = lift_seams(work, runs, carried, main, corners)? else {
+        return Ok(None);
+    };
     // The side edge: the arc of the main runs' section from `T'` to `T` (`mirror`: `T` to
     // `T'`) on the deleted strip's side, as the four-run collapse takes it.
     let (ra, rb) = (nth(runs, main[0])?, nth(runs, main[1])?);
@@ -8763,18 +8766,29 @@ fn kept_side(
     else {
         return Ok(None);
     };
-    let Some(pc) = piece_through(work, &pieces, &[(t, tol), (t2, tol)]) else {
+    let on: Vec<(Point3, f64)> = [t, t2]
+        .into_iter()
+        .chain(lifted.iter().map(|(p, _)| *p))
+        .map(|p| (p, tol))
+        .collect();
+    let Some(pc) = piece_through(work, &pieces, &on) else {
         return Ok(None);
     };
     if pc.contact == Contact::Tangent {
         return Ok(None);
     }
-    let near = [
-        edge_middle(body, gap_edge(body, ra)?)?,
-        edge_middle(body, gap_edge(body, rb)?)?,
-    ];
     let (from, to) = if mirror { (t, t2) } else { (t2, t) };
-    let Some((side_curve, side_ivl)) = arc_near(work, &pc.curve.clone(), from, to, &near)? else {
+    let side = if lifted.is_empty() {
+        let near = [
+            edge_middle(body, gap_edge(body, ra)?)?,
+            edge_middle(body, gap_edge(body, rb)?)?,
+        ];
+        arc_near(work, &pc.curve.clone(), from, to, &near)?
+    } else {
+        let seams: Vec<Point3> = lifted.iter().map(|(p, _)| *p).collect();
+        arc_through(work, &pc.curve, from, to, &seams)?
+    };
+    let Some((side_curve, side_ivl)) = side else {
         return Ok(None);
     };
     // The kept junction's edge: the arc of its own two runs' section from `T` to it.
@@ -8788,8 +8802,8 @@ fn kept_side(
     let mut found = None;
     for pc in pieces {
         if pc.contact == Contact::Tangent
-            || pc.curve.invert(j, None)?.foot().distance > tol
-            || pc.curve.invert(t, None)?.foot().distance > tol
+            || work.foot_on(&pc.curve, j)?.foot().distance > tol
+            || work.foot_on(&pc.curve, t)?.foot().distance > tol
         {
             continue;
         }
@@ -8804,8 +8818,10 @@ fn kept_side(
         return Ok(None);
     };
     let keep_far = vf.min(vg);
-    let moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(vn, t), (vf, t2), (vg, t2)]);
-    let all = [sn.clone(), sf.clone(), sg.clone()];
+    let mut moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(vn, t), (vf, t2), (vg, t2)]);
+    moved.extend(lifted.iter().map(|(p, c)| (c.vertex, *p)));
+    let mut all = vec![sn.clone(), sf.clone(), sg.clone()];
+    all.extend(carried.iter().map(|c| (c.seam, c.curve.clone())));
     let Some(spokes) = extend(work, &all, &moved, prior)? else {
         return Ok(None);
     };
@@ -8816,21 +8832,22 @@ fn kept_side(
         cuts: vec![Cut {
             ivl: kept_ivl,
             ends: [vn, v],
-            at: [0, 0],
+            // past the seams on run `q`, which ends at the kept junction
+            at: [rq.bounds.len().saturating_sub(1), 0],
         }],
         runs: [at(0), at(1)],
     };
+    let ends = if mirror {
+        [vn, keep_far]
+    } else {
+        [keep_far, vn]
+    };
+    let Some(cuts) = cut_at(work, &side_curve, side_ivl, &lifted, ends, main)? else {
+        return Ok(None);
+    };
     let side_edge = NewEdge {
         curve: side_curve,
-        cuts: vec![Cut {
-            ivl: side_ivl,
-            ends: if mirror {
-                [vn, keep_far]
-            } else {
-                [keep_far, vn]
-            },
-            at: [0, 0],
-        }],
+        cuts,
         runs: main,
     };
     let edges = if mirror {
@@ -8838,9 +8855,11 @@ fn kept_side(
     } else {
         vec![side_edge, kept_edge]
     };
+    let mut places = BTreeMap::from([(vn, t), (keep_far, t2)]);
+    places.extend(lifted.iter().map(|(p, c)| (c.vertex, *p)));
     Ok(Some(Candidate {
         survivor: BTreeMap::from([(vn, vn), (vf, keep_far), (vg, keep_far)]),
-        places: BTreeMap::from([(vn, t), (keep_far, t2)]),
+        places,
         spokes,
         edges,
     }))
@@ -9087,26 +9106,9 @@ fn meet_edge(
         ],
     );
     let (va, vb) = (ja[0].min(ja[1]), jb[0].min(jb[1]));
-    // A carried seam stands on run t or t + 2 and runs up to the other's surface.
-    let mut lifted: Vec<(Point3, &Carry)> = Vec::with_capacity(carried.len());
-    for c in carried {
-        let far = if c.run == t {
-            at(t + 2)
-        } else if c.run == at(t + 2) {
-            t
-        } else {
-            return Ok(None);
-        };
-        let s = work.surface_of(nth(runs, far)?.face)?.clone();
-        let old = body
-            .vertex(c.vertex)
-            .ok_or_else(|| absent(c.vertex.into()))?
-            .point();
-        let Some(q) = work.hit(&c.curve, &s, old, corners)? else {
-            return Ok(None);
-        };
-        lifted.push((q, c));
-    }
+    let Some(lifted) = lift_seams(work, runs, carried, [t, at(t + 2)], corners)? else {
+        return Ok(None);
+    };
     let mut moved = BTreeMap::new();
     for j in ja {
         moved.insert(j, pa);
@@ -9278,6 +9280,38 @@ fn own_seam(
         seam,
         curve: curve.clone(),
     })
+}
+
+/// The carried seams run on to the new edge of runs `main`: each stands on one of the two and
+/// runs up to the other's surface. `None` where one stands elsewhere or does not reach it.
+fn lift_seams<'c>(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    carried: &'c [Carry],
+    main: [usize; 2],
+    corners: &[Point3; 8],
+) -> Result<Option<Vec<(Point3, &'c Carry)>>, LocalError> {
+    let body = work.body;
+    let mut lifted = Vec::with_capacity(carried.len());
+    for c in carried {
+        let far = if c.run == main[0] {
+            main[1]
+        } else if c.run == main[1] {
+            main[0]
+        } else {
+            return Ok(None);
+        };
+        let s = work.surface_of(nth(runs, far)?.face)?.clone();
+        let old = body
+            .vertex(c.vertex)
+            .ok_or_else(|| absent(c.vertex.into()))?
+            .point();
+        let Some(q) = work.hit(&c.curve, &s, old, corners)? else {
+            return Ok(None);
+        };
+        lifted.push((q, c));
+    }
+    Ok(Some(lifted))
 }
 
 /// The cause of a junction refused at `v`: the first carried seam's vertex where one came
