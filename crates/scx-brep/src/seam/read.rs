@@ -2571,6 +2571,27 @@ mod tests {
         assert_eq!(at(|_| 2e-5), Ok(Met::Miss));
     }
 
+    /// A seam bowed off the line through its ends, `u = 1.5e-5 t (1 - t)`, crossed twice, at 0.4974 and
+    /// 0.5026, by a curve that stays on one side of that line: no miss. A curve past the whole bow is
+    /// one.
+    #[test]
+    fn a_bowed_seam_crossed_twice_is_no_miss() {
+        let bow = bernstein(|t| 1.5e-5 * t * (1.0 - t), 0.0, 1.0);
+        let (c, pc) = rail(0.0, 1.0, bow, 0.0);
+        let piece = SeamPiece::new(&wall(), &c, exact(&pc), over(0.0, 1.0), REACH);
+        let at = |least: f64| {
+            let u = bernstein(
+                |t| least + 0.1 * (2.0 * t - 1.0) * (2.0 * t - 1.0),
+                0.0,
+                1.0,
+            );
+            read(&piece, &rail(0.0, 1.0, u, 0.0), (0.0, 1.0), 0.0, [None; 2])
+        };
+        let got = at(1e-6);
+        assert!(is_undecided(&got), "{got:?}");
+        assert_eq!(at(3e-5), Ok(Met::Miss));
+    }
+
     /// What a pcurve does by itself comes with an answer its gap leaves open, marked, and never as
     /// proved: two crossings, a touch, a miss.
     #[test]

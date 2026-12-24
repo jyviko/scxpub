@@ -33,6 +33,7 @@
 //! does with no net. Every vertex and edge of a flattened face stays within the body's
 //! resolution of where it was ([`flatten`]), and the result's [`Changes`] name each.
 
+use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -48,12 +49,14 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
+use scx_num::predicates::orient3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize, recognize_kinds,
+    Definition, Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize,
+    recognize_kinds,
 };
 
 use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy};
@@ -77,6 +80,15 @@ impl From<Halt> for InsertError {
     fn from(h: Halt) -> Self {
         match h {
             Halt::Exhausted(e) => e.into(),
+            Halt::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl From<Halt> for crate::runout::Missed {
+    fn from(h: Halt) -> Self {
+        match h {
+            Halt::Exhausted(e) => Self::Exhausted(e),
             Halt::Stopped => Self::Stopped,
         }
     }
@@ -120,6 +132,166 @@ pub(crate) fn proved_plane(
         return Ok(None);
     };
     plane_over(s, &over, acc, budget, stop)
+}
+
+/// [`proved_plane`] with the proved bound on the surface's distance from it over the face, zero
+/// for a plane as it is.
+///
+/// # Errors
+///
+/// As [`proved_plane`].
+pub(crate) fn plane_bound(
+    body: &Brep,
+    face: FaceId,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Plane, Length)>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    match (s, patch(f)) {
+        (Surface::Plane(p), _) => Ok(Some((*p, Length::ZERO))),
+        (Surface::Nurbs(_), Some(over)) => plane_bound_over(s, &over, acc, budget, stop),
+        _ => Ok(None),
+    }
+}
+
+/// The unit natural normal (`S_u x S_v`) of the plane `face`'s surface is exactly, over the face
+/// and past it: a plane, or a polynomial net all of whose control points lie in the plane of three
+/// of its corners, compared exactly ([`orient3d`]). `None` for any other, one within a tolerance of
+/// a plane ([`proved_plane`]) among them: that says nothing of the net past the face's uv box.
+///
+/// The corners give the plane, not its side: a regular patch can turn past a half turn between
+/// them, `(1 + v)(1 - u^2, 2 u, 0)` over `u` in `[-2, 2]` (t2's review 1222zB). The side is the
+/// one [`natural_side`] proves over the face's uv box; `None` where it proves none.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn exact_plane(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    let n = match s {
+        Surface::Plane(p) => return Ok(Some(Vec3::from(p.frame().z()))),
+        Surface::Nurbs(n) => n,
+        _ => return Ok(None),
+    };
+    let Some(normal) = corners_plane(n) else {
+        return Ok(None);
+    };
+    let Some(over) = f.uv_box().and_then(|b| clipped(s, b)) else {
+        return Ok(None);
+    };
+    Ok(match natural_side(s, over, normal, budget, stop)? {
+        Some(true) => Some(normal),
+        Some(false) => Some(-normal),
+        None => None,
+    })
+}
+
+/// The most pieces [`natural_side`] reads: a net of a plane as makers write it is settled whole,
+/// the patch of [`exact_plane`]'s doc in 5.
+const SIDE_PIECES: usize = 256;
+
+/// Whether the natural normal of `s`, a plane of unit normal `n`, is `n` (`true`) or its opposite
+/// everywhere over `over`: of each piece, quartered until it is, a cone proved to hold every
+/// normal ([`Surface::normal_cone_over`]), so `s` is regular there. `None` where a piece is not
+/// settled within [`SIDE_PIECES`], or two pieces differ.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn natural_side(
+    s: &Surface,
+    over: Extent2d,
+    n: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, Halt> {
+    let (mut left, mut side, mut read) = (vec![over], None, 0);
+    while let Some(r) = left.pop() {
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        stop.check().map_err(|_| Halt::Stopped)?;
+        read += 1;
+        // the normals are `n` or `-n`, one of them within the cone's half angle of its axis,
+        // which is below a quarter turn: the side is the axis's, read where rounding cannot turn it
+        let along = s.normal_cone_over(r).map(|(axis, _)| axis.dot(n));
+        if let Some(a) = along.filter(|a| a.abs() > 1e-6) {
+            if side.is_some_and(|x| x != (a > 0.0)) {
+                return Ok(None);
+            }
+            side = Some(a > 0.0);
+            continue;
+        }
+        let (u, v) = (
+            [r.x_min(), 0.5 * (r.x_min() + r.x_max()), r.x_max()],
+            [r.y_min(), 0.5 * (r.y_min() + r.y_max()), r.y_max()],
+        );
+        let halves = |x: [f64; 3]| [[x[0], x[1]], [x[1], x[2]]];
+        for [u0, u1] in halves(u) {
+            for [v0, v1] in halves(v) {
+                let Some(q) = Extent2d::from_bounds(u0, v0, u1, v1) else {
+                    return Ok(None);
+                };
+                left.push(q);
+            }
+        }
+        if read + left.len() > SIDE_PIECES {
+            return Ok(None);
+        }
+    }
+    Ok(side)
+}
+
+/// A unit normal of the plane all of the control points of the polynomial net `n` lie in
+/// exactly ([`orient3d`]), either way round; `None` where they lie in none, or for a rational net.
+fn corners_plane(n: &NurbsSurface<3>) -> Option<Vec3> {
+    if n.weights().is_some() {
+        return None;
+    }
+    let points = n.points();
+    let (rows, columns) = (points.nrows(), points.ncols());
+    let at = |i: usize, j: usize| points.get(i, j).map(|&[x, y, z]| Point3::new(x, y, z));
+    let (o, a, b) = (
+        at(0, 0)?,
+        at(rows.checked_sub(1)?, 0)?,
+        at(0, columns.checked_sub(1)?)?,
+    );
+    let (u, v) = (a - o, b - o);
+    let normal = u.cross(v);
+    let size = normal.length();
+    // corners in a line, or so nearly that their normal carries more than rounding
+    if size.is_nan() || size <= 1e-3 * u.length() * v.length() {
+        return None;
+    }
+    let flat = (0..rows).all(|i| {
+        (0..columns).all(|j| at(i, j).is_some_and(|p| orient3d(o, a, b, p) == Ordering::Equal))
+    });
+    flat.then(|| normal * (1.0 / size))
+}
+
+/// The direction `face`'s surface is swept along exactly, over the face and past it: a
+/// cylinder's axis, an extrusion's, or that of a net whose rulings are one translation
+/// ([`scx_nurbs_surface::NurbsSurface::extrusion_axis`]). `None` for any other.
+pub(crate) fn extruded_along(body: &Brep, face: FaceId) -> Option<Vec3> {
+    match body.face(face)?.surface() {
+        Surface::Cylinder(c) => Some(Vec3::from(c.frame().z())),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Extrusion(e) => Some(e.along()),
+            _ => None,
+        },
+        Surface::Nurbs(n) => n.extrusion_axis(),
+        _ => None,
+    }
 }
 
 /// `face`'s surface as what it is over the face: a NURBS surface proved within `tol` of a
@@ -194,7 +366,7 @@ pub(crate) fn whole_plane(
 
 /// The patch of `f`'s surface [`proved_plane`] proves: the face's uv box clipped to the
 /// surface's own domain. `None` where there is no box, or nothing is left of it.
-fn patch(f: Face<'_>) -> Option<Extent2d> {
+pub(crate) fn patch(f: Face<'_>) -> Option<Extent2d> {
     f.uv_box().and_then(|b| clipped(f.surface(), b))
 }
 
@@ -334,6 +506,17 @@ fn plane_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Plane>, Halt> {
+    Ok(plane_bound_over(s, over, acc, budget, stop)?.map(|(p, _)| p))
+}
+
+/// [`plane_over`] with the proved bound.
+fn plane_bound_over(
+    s: &Surface,
+    over: &Extent2d,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Plane, Length)>, Halt> {
     match recognize_kinds(s, over, acc, RecognizeKinds::Plane, budget, stop) {
         Ok(Some(
             ref r @ Recognized {
@@ -341,7 +524,7 @@ fn plane_over(
                 deviation,
                 ..
             },
-        )) if deviation <= acc.length() && r.side_reaches_ends() => Ok(Some(p)),
+        )) if deviation <= acc.length() && r.side_reaches_ends() => Ok(Some((p, deviation))),
         Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Ok(_) | Err(_) => Ok(None),
@@ -1129,6 +1312,32 @@ pub(crate) fn run_on_flats(
 ) -> Result<OnPlanes, InsertError> {
     let mut with = BTreeMap::new();
     Flats::default().at_ends(body, edges, &mut with, budget, cx)?;
+    Ok(surfaces(with))
+}
+
+/// The NURBS planes a blend of `edges` meets where it runs into a wall (row `PF6951`): each
+/// face of the edges, and each face across an edge of those, the walls standing on them, where
+/// one is proved.
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+pub(crate) fn wall_flats(
+    body: &Brep,
+    edges: impl IntoIterator<Item = EdgeId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<OnPlanes, InsertError> {
+    let faces: BTreeSet<FaceId> = edges
+        .into_iter()
+        .filter_map(|e| body.edge(e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter_map(|f| body.face(f))
+        .flat_map(|f| f.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .collect();
+    let mut with = BTreeMap::new();
+    Flats::default().planes_of(body, faces, &mut with, budget, cx)?;
     Ok(surfaces(with))
 }
 

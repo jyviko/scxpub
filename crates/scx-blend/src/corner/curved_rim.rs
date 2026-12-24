@@ -120,6 +120,7 @@ pub(crate) fn curved_rim(
                     plane,
                     rim: [left, right],
                 },
+                nets: false,
             });
         }
     }
@@ -265,6 +266,7 @@ mod tests {
                     plane: f,
                     rim: [e, e],
                 },
+                nets: false,
             }],
             rolled: false,
             owed: Vec::new(),

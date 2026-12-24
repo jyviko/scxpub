@@ -27,7 +27,10 @@
 //!   identity `r - s_0 d` of [`scx_surface::blend::Blend::offset`], read off its definition,
 //!   never by offsetting its surface: a round whose net is not rebuilt (a plane and a
 //!   cylinder at a slant, the pin's #22985) would offset to a procedural offset whose
-//!   certification costs minutes and is no blend. Any other round (a chord's width or a
+//!   certification costs minutes and is no blend. A constant circle that runs over a crease of
+//!   a wall's offset is not made again but moved in place too (row `PF7687`): the offset of a
+//!   net once differentiable at a knot is fitted by a net only continuous there, its two sides'
+//!   tangent planes about 1e-6 apart, and the ball rolled on it steps there. Any other round (a chord's width or a
 //!   conic section) is moved in place, its points along its normals, on a fitted net
 //!   ([`crate::moved_round`]). A stored chamfer asked itself at `d` is offset as an ordinary
 //!   face on its net, as the pin offsets a `ProceduralBlend` as its net (its
@@ -59,12 +62,13 @@ use std::sync::Arc;
 
 use scx_blend::{BlendAsk, EdgeLaw, Size as AskSize};
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
 use scx_local::Offsetting;
 use scx_local::blend::{Identified, Recognised, RoundKind};
 use scx_num::cert::Owed;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
@@ -126,6 +130,8 @@ enum Picks {
     Read,
     /// A body offset whole, or faces turned: an asked round is offset as the routes say.
     Not,
+    /// Stop at a separately verified end patch of this round.
+    Corner { round: FaceId, patch: FaceId },
 }
 
 impl Picks {
@@ -270,7 +276,13 @@ fn found(
                 _ => None,
             },
             Surface::Cylinder(c) => {
-                analytic(body, f, c.radius(), (&asked, moves, &mut linked, false), cx)?
+                if let Picks::Corner { round, patch } = picks
+                    && round == f
+                {
+                    turn::mixed::cylinder(body, f, patch, c.radius(), cx)?
+                } else {
+                    analytic(body, f, c.radius(), (&asked, moves, &mut linked, false), cx)?
+                }
             }
             // An asked torus is offset as itself (its offset is a torus), as before #22859.
             Surface::Torus(t) if !asked.contains_key(&f) => {
@@ -549,9 +561,10 @@ fn picked(
 enum InPlace {
     /// A cylinder or torus: offset as an ordinary face, its offset the same kind at `r'`.
     Ordinary,
-    /// A stored constant circle that meets another such round ([`meets_round`]): moved along
-    /// its normals onto a fitted net ([`crate::moved_round`]), its rails the moved edges, as a
-    /// round with no closed form is. One that meets none is remade exactly at `r'` instead.
+    /// A stored constant circle that meets another such round ([`meets_round`]) or runs over a
+    /// crease of a support's offset ([`crosses_crease`]): moved along its normals onto a fitted
+    /// net ([`crate::moved_round`]), its rails the moved edges, as a round with no closed form
+    /// is. Any other is remade exactly at `r'` instead.
     Moved {
         supports: [FaceId; 2],
         size: AskSize,
@@ -597,11 +610,15 @@ fn in_place(
             Definition::Blend(b) => {
                 let blend = b.base().blend();
                 if blend.section() == Section::Circle && matches!(blend.size(), Size::Constant(_)) {
-                    // Alone, the exact route remakes it at `r'`; only one that meets
-                    // another round (a corner of a chain) is moved in place.
+                    // Alone on smooth walls, the exact route remakes it at `r'`; one that
+                    // meets another round (a corner of a chain), or runs over a crease of a
+                    // wall's offset, is moved in place.
                     stored(body, f, blend)?
                         .filter(|(supports, _, _)| supports.iter().all(|&g| at_d(g)))
-                        .filter(|(supports, _, _)| meets_round(body, f, *supports, at_d))
+                        .filter(|(supports, _, _)| {
+                            meets_round(body, f, *supports, at_d)
+                                || supports.iter().any(|&g| crosses_crease(body, f, g))
+                        })
                         .map(|(supports, size, _)| InPlace::Moved { supports, size, d })
                 } else {
                     None
@@ -613,6 +630,45 @@ fn in_place(
     };
     let Some(how) = how else { return Ok(None) };
     Ok(exact_radius(body, f, d, cx)?.map(|_| how))
+}
+
+/// Whether the round `f` rolls over a knot line of its support `g` where the net of `g`'s
+/// offset will be creased ([`scx_surface::Offset::creased`]; row `PF7687`). The ball rolled again
+/// on the offset would step at each crease by the crease's angle times its radius, past what a
+/// rail joins across, so the round is moved in place instead. The pin moves a round in place on
+/// every wall whose offset is no B-spline (`procedural_offset` gives none, and
+/// `replace_implicit_offsets` offsets the round as itself); on a wall whose offset is smooth the
+/// round is made again here, with its proof.
+///
+/// Read over the box of the rail on `g`: an offset keeps its base's uv, so the moved rail
+/// crosses the lines the rail does. A net read as a canal, a revolution or a screw offsets by
+/// its spine, meridian or profile ([`crate::meets`]), not by a net of its own: it is not creased.
+fn crosses_crease(body: &Brep, f: FaceId, g: FaceId) -> bool {
+    let Some(wall) = body.face(g) else {
+        return false;
+    };
+    let Surface::Nurbs(n) = wall.surface() else {
+        return false;
+    };
+    // perf: hollowing the rounded spline block drafted 3 degrees in, wall 1.5, takes 201G
+    // instructions under Sample and 206G under Prove (solidcore 134G), much of it enclosures of
+    // the nets. At wall 2.5, which built with the round made again too, it is 181G for 84G then
+    // under Sample (solidcore 122G).
+    let creased = wall
+        .uses()
+        .filter(|u| u.edge().fins().any(|n| n.face == f))
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, interval } => {
+                let p = curve.enclose_boxed_over(interval.min(), interval.max());
+                Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
+            }
+            UseGeom::Point(_) => wall.uv_box(),
+        })
+        .any(|over| scx_surface::Offset::creased(wall.surface(), over));
+    creased
+        && n.canal().is_none()
+        && scx_surface::net_revolution(n).is_none()
+        && scx_surface::net_screw(n).is_none()
 }
 
 /// Whether the round `f` meets, across an edge to a face other than its `supports`, a round
@@ -1547,6 +1603,7 @@ fn follow<K>(
 }
 
 mod turn;
+pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, heal, prepare_turn};
 
 // When two old round faces share an edge they meet directly. A swept
@@ -1820,7 +1877,7 @@ fn rebuild<K>(
             cx,
             &mut budget,
             |cx| {
-                scx_blend::blend_with(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)
+                scx_blend::blend_step(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)
             },
             |m| Some(&m.done.report),
         )?;

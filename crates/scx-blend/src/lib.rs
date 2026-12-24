@@ -79,6 +79,7 @@
 
 mod apart;
 mod asked_rail;
+mod ball_crease;
 pub(crate) mod band_cut;
 mod blended_fans;
 mod capped_foot;
@@ -101,6 +102,7 @@ mod crease_ring;
 mod crease_sheet;
 mod crease_trim;
 mod crossing_ends;
+mod cut_edges;
 mod delete_later;
 mod edge_reach;
 mod end_face;
@@ -233,7 +235,7 @@ pub use geom::{
 pub use groove_tip::GrooveTipError;
 pub use insert::{
     Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
-    OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_with,
+    OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_step, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;

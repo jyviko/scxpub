@@ -114,6 +114,7 @@ fn march_past(
         exits: run.exits,
         exit_past_end: run.exit_past_end,
         proofs: run.proofs,
+        creased: None,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = from
