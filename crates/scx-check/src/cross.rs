@@ -9929,8 +9929,8 @@ mod tests {
         assert_eq!(bound(&inside), None);
     }
 
-    /// Row PF6377: a pair is granted its share of the caller's budget or the cap, the less, and
-    /// the grant keeps which: at the cap itself a larger budget grants no more.
+    /// The plane pair pays for the search of the wall's charted rims: with nothing left it has no
+    /// box to ask over, and another pair of the same wall, asked over the loose box, pays nothing.
     #[test]
     fn the_plane_pair_must_fund_the_charted_search() {
         let body = scx_record::read_text(
@@ -9963,6 +9963,8 @@ mod tests {
         ));
     }
 
+    /// Row PF6377: a pair is granted its share of the caller's budget or the cap, the less, and
+    /// the grant keeps which: at the cap itself a larger budget grants no more.
     #[test]
     fn a_grant_keeps_whose_limit_it_is() {
         let grant = |units, limit| Grant { units, limit };

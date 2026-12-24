@@ -202,3 +202,84 @@ fn a_charted_extent_replays_its_search_and_never_caches_an_interruption() {
         }
     }
 }
+
+/// The post of [`a_charted_cylinder_stops_short_of_the_cap`], read anew: no cell filled.
+fn post(doc: &Document) -> Brep {
+    scx_record::read_text(
+        include_str!("data/tilted_chamfer.scx.txt"),
+        doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap()
+}
+
+/// Several pairs of one check ask the same wall for its enclosure, and each is charged the
+/// search, whoever ran it: a check of a body just read and one of a body whose faces were all
+/// asked before spend the same and leave the same pairs open for the same cause, at every
+/// limit. None short of what a clean check needs is clean.
+#[test]
+fn a_check_ends_at_the_same_unit_on_a_body_read_before() {
+    let doc = Document::default();
+    let full = run(&post(&doc), &doc, &Settings::new(), &Stop::new())
+        .0
+        .unwrap()
+        .spent
+        .work;
+    for limit in [0, 1, 30, full / 50, full / 8, full / 3, full - 1, full] {
+        let settings = Settings::new().with_budget(limit);
+        let (cold, warm) = (post(&doc), post(&doc));
+        for f in warm.faces() {
+            let _ = f.uv_enclosure();
+        }
+        let first = run(&cold, &doc, &settings, &Stop::new());
+        assert_eq!(first, run(&warm, &doc, &settings, &Stop::new()), "{limit}");
+        assert_eq!(first, run(&cold, &doc, &settings, &Stop::new()), "{limit}");
+        if limit < full / 2 {
+            assert!(!first.0.is_ok_and(|f| f.is_clean()), "{limit}");
+        }
+    }
+}
+
+/// Two threads that ask one face at once each pay the whole search, whichever of them stores it,
+/// and one that is a unit short is out of budget beside one that is not.
+#[test]
+fn two_readers_at_once_are_charged_alike() {
+    let doc = Document::default();
+    let wall = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+            .unwrap()
+            .id()
+    };
+    let body = post(&doc);
+    let mut all = Budget::unlimited();
+    let expected = body
+        .face(wall(&body))
+        .unwrap()
+        .uv_enclosure_within(&mut all, &Stop::new())
+        .unwrap();
+    let work = all.used();
+    for _ in 0..20 {
+        let body = post(&doc);
+        let (at, stop, start) = (wall(&body), Stop::new(), std::sync::Barrier::new(3));
+        std::thread::scope(|s| {
+            for grant in [work, work - 1, work] {
+                let (body, stop, start) = (&body, &stop, &start);
+                s.spawn(move || {
+                    let mut budget = Budget::new(grant);
+                    start.wait();
+                    let got = body
+                        .face(at)
+                        .unwrap()
+                        .uv_enclosure_within(&mut budget, stop);
+                    assert_eq!(budget.used(), work);
+                    if grant < work {
+                        assert!(matches!(got, Err(scx_curve::CurveError::Exhausted(_))));
+                    } else {
+                        assert_eq!(got.unwrap(), expected);
+                    }
+                });
+            }
+        });
+    }
+}
