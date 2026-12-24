@@ -2390,16 +2390,15 @@ pub(crate) fn coincident_corners(
             else {
                 continue;
             };
-            let Some(Surface::Plane(wall)) =
-                ops.of(side.other()).face(g).map(scx_brep::Face::surface)
-            else {
+            let Some(wall) = ops.of(side.other()).face(g).map(scx_brep::Face::surface) else {
                 continue;
             };
-            let (o, n) = (wall.frame().origin(), wall.frame().z());
             for &v in &mine.vertices {
-                // A corner in the wall's own plane is past the reach of a rim only by a strip
+                // A corner on the wall's own surface is past the reach of a rim only by a strip
                 // past it: flush walls, nearly every pair, end here.
-                let h = (ops.of(side).vertex(v)).map_or(0.0, |v| (v.point() - o).dot(*n));
+                let h = (ops.of(side).vertex(v))
+                    .and_then(|v| height_over(wall, v.point()))
+                    .unwrap_or(0.0);
                 if h * h <= reach * reach * 1e-12 {
                     continue;
                 }
@@ -2488,6 +2487,25 @@ fn rests_on_rim(
         reach,
         false,
     ))
+}
+
+/// How far `p` stands off a plane or a cone wall, square to it and signed; `None` for any other
+/// surface, and on a cone's axis.
+fn height_over(wall: &Surface, p: Point3) -> Option<f64> {
+    match wall {
+        Surface::Plane(w) => Some((p - w.frame().origin()).dot(*w.frame().z())),
+        Surface::Cone(w) => {
+            let from = p - w.frame().origin();
+            let z = w.frame().z().as_vec() * w.sense().sign();
+            let up = from.dot(z);
+            let across = (from - z * up).length();
+            (across > 0.0).then(|| {
+                let slope = w.slope();
+                (across - w.radius().mm() - slope * up) / slope.hypot(1.0)
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The foot of `p` on a straight or a round rim, at the rim's end itself where it is past it by
