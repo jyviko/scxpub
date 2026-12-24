@@ -12,7 +12,7 @@ use core::f64::consts::{PI, TAU};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::Scope;
+use scx_check::{Scope, Undecided, Why};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -22,6 +22,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_paths::{Helix, sweep_helix};
 use scx_planar::{Region, Segment, Sense, nurbs_segments};
+use scx_surface::Surface;
 
 fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -79,9 +80,28 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
-/// `a how b` in both modes: full check clean, the volume `want` within `tol`, `faces` or one more
-/// (where a helix parts a wall).
-fn case(name: &str, (a, b, how): (&Brep, &Brep, BooleanOp), (want, tol, faces): (f64, f64, usize)) {
+/// Whether `open` is the proof the full check owes of a coil's wall beside one of its own flat caps:
+/// the wall's net and the cap's plane, met along the cap's rim, are not told from a crossing the
+/// allowance deep. The two meet nowhere else: the wall leaves its cap's plane at the helix's rise.
+fn owed_at_a_cap(made: &Brep, open: &Undecided) -> bool {
+    let Undecided::FacesCross { a, b, why, .. } = open else {
+        return false;
+    };
+    let is = |f, kind: fn(&Surface) -> bool| made.face(f).is_some_and(|f| kind(f.surface()));
+    *why == Why::AtAllowance
+        && is(*a, |s| matches!(s, Surface::Procedural(_)))
+        && is(*b, |s| matches!(s, Surface::Plane(_)))
+}
+
+/// `a how b` in both modes: full check clean but for `owed` proofs at the coil's caps under Prove
+/// ([`owed_at_a_cap`]), the volume `want` within `tol`, `faces` or one more (where a helix parts a
+/// wall).
+fn case(
+    name: &str,
+    (a, b, how): (&Brep, &Brep, BooleanOp),
+    (want, tol, faces): (f64, f64, usize),
+    owed: usize,
+) {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let made = under(proofs, |cx| boolean(a, b, how, cx).map(|d| d.body))
             .unwrap_or_else(|e| panic!("{name} {how:?} {proofs:?}: {e:?}"));
@@ -106,7 +126,11 @@ fn case(name: &str, (a, b, how): (&Brep, &Brep, BooleanOp), (want, tol, faces): 
         // zone here, and the check then leaves the wall undecided beside the coil's caps.
         let held = match proofs {
             Proofs::Sample => report.list.is_empty(),
-            _ => report.is_clean(),
+            _ if owed == 0 => report.is_clean(),
+            _ => {
+                let at_caps = report.undecided.iter().all(|u| owed_at_a_cap(&made, u));
+                report.list.is_empty() && at_caps && report.undecided.len() == owed
+            }
         };
         assert!(held, "{name} {how:?} {proofs:?}: {report:?}");
     }
@@ -137,7 +161,7 @@ fn touches(turns: f64, across: bool) {
         let hows = [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect];
         for (how, (want, faces)) in hows.into_iter().zip(wants) {
             let name = format!("{turns} turns about {middle}, across {across}");
-            case(&name, (&post, &turned, how), (want, 1e-9 * whole, faces));
+            case(&name, (&post, &turned, how), (want, 1e-9 * whole, faces), 0);
         }
     }
 }
@@ -155,10 +179,11 @@ fn a_coil_touches_a_rod_over_its_seam() {
     touches(0.9, false);
 }
 
-/// The pin's `whole_turns_of_a_coil_that_touches_a_rod_from_inside_are_cut_out_of_it`.
+/// The pin's `whole_turns_of_a_coil_that_touches_a_rod_from_inside_are_cut_out_of_it`. The helix
+/// starts and ends inside the rod's wall, so it parts nothing: the rod's three faces and the coil's.
 #[test]
 fn whole_turns_of_a_coil_are_cut_out_of_the_rod_they_touch() {
-    for (radius, height, middle, wire, pitch, turns, faces) in [
+    for (radius, height, middle, wire, pitch, turns, faces, owed) in [
         (
             7.255,
             5.033_135_220_057_119,
@@ -167,6 +192,7 @@ fn whole_turns_of_a_coil_are_cut_out_of_the_rod_they_touch() {
             3.804_976_417_991_938_3,
             1.0,
             6,
+            1,
         ),
         (
             6.248,
@@ -175,7 +201,8 @@ fn whole_turns_of_a_coil_are_cut_out_of_the_rod_they_touch() {
             0.952_212_509_761_991_3,
             3.558_271_820_298_610_3,
             2.0,
-            7,
+            6,
+            0,
         ),
     ] {
         let plane = frame([0.0, 0.0, 1.0], Vec3::Z, Vec3::X);
@@ -185,6 +212,7 @@ fn whole_turns_of_a_coil_are_cut_out_of_the_rod_they_touch() {
             &format!("{turns} whole turns"),
             (&rod(0.0, radius, height), &turned, BooleanOp::Subtract),
             (want, 1e-7 * want, faces),
+            owed,
         );
     }
 }
