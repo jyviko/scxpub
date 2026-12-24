@@ -18,7 +18,7 @@ use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_make::{EndOrder, nurbs_sheet};
 use scx_mass::{RelAccuracy, volume};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -774,4 +774,167 @@ fn a_picked_seam_away_from_the_vertices_sews() {
     // the cylinder run on through: the walls stray by at most the zone
     let (want, room) = (26.0 * 25.0 * PI, 6.0 * 10.0 * PI * zone());
     assert!((vol(&s) - want).abs() < room, "{} against {want}", vol(&s));
+}
+
+/// The prism over a square `size` wide centred on the axis, one of its corners cut off by
+/// `leg` along each side, from `z` to `z + 10`.
+fn bevelled(z: f64, size: f64, leg: f64) -> Brep {
+    let h = 0.5 * size;
+    prism(z, &[(-h, -h), (h, -h), (h, h - leg), (h - leg, h), (-h, h)])
+}
+
+/// A bevelled prism's rim at height `z` from its bevel on, run on one way or the other.
+fn from_bevel(b: &Brep, z: f64, size: f64, leg: f64, backwards: bool) -> Vec<EdgeId> {
+    let mut out = ring(b, z);
+    let bevel = edge(b, p(0.5 * (size - leg), 0.5 * (size - leg), z));
+    let first = out.iter().position(|&e| e == bevel).unwrap();
+    out.rotate_left(first);
+    if backwards {
+        out.reverse();
+        out.rotate_right(1);
+    }
+    out
+}
+
+/// How far a face runs along the first (`u = 0`) or the second chain.
+fn travelled(f: &BetweenFace, u: f64) -> f64 {
+    let on: Vec<_> = (0..=512).map(|i| at(f, u, f64::from(i) / 512.0)).collect();
+    on.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
+/// A square rim 40 wide with a corner cut off by 0.0001 a side, blended to a circle of radius
+/// 1: the bevel's share of the circle is about half a zone, so the partners of its two ends
+/// are one place on the circle and the face between them has no run there. Refused, naming the
+/// place, whichever end the blend starts from (the last cut then stands across the circle's
+/// seam from the first), whichever way the square runs and whichever chain comes first.
+#[test]
+fn a_bevel_with_no_run_on_the_other_rim_is_refused_there() {
+    let leg = 1e-4;
+    let low = bevelled(0.0, 40.0, leg);
+    let high = cylinder(&upright(0.0, 0.0, 30.0), mm(1.0), mm(10.0), &doc())
+        .unwrap()
+        .body;
+    let rh = ring(&high, 30.0);
+    let start = points(&high, rh[0])[0];
+    let bevel = leg * 2f64.sqrt();
+    let run = 2.0 * PI * bevel / (160.0 - 2.0 * leg + bevel);
+    assert!(run < zone(), "{run}");
+    for backwards in [false, true] {
+        let rl = from_bevel(&low, 10.0, 40.0, leg, backwards);
+        let ends = points(&low, rl[0]);
+        for pick in [ends[0], ends[8]] {
+            let mut sl = side(&low, &rl, EndOrder::G0);
+            let mut sh = side(&high, &rh, EndOrder::G0);
+            sl.seam = Some(pick);
+            sh.seam = Some(start);
+            for swapped in [false, true] {
+                let (a, b) = if swapped { (&sh, &sl) } else { (&sl, &sh) };
+                let got = blend(a, b, 41).map(|out| {
+                    let on = |u: f64| out.faces.iter().map(|f| travelled(f, u)).sum::<f64>();
+                    (out.faces.len(), on(0.0), on(1.0))
+                });
+                let Err(BridgeError::ShortRun { side, at, length }) = got else {
+                    panic!("{backwards} {pick:?} {swapped}: {got:?}");
+                };
+                assert_eq!(side, usize::from(!swapped));
+                assert!(at.distance(start) < zone(), "{at:?}");
+                assert!((length.mm() - run).abs() < 1e-9, "{length:?} for {run}");
+            }
+        }
+    }
+}
+
+/// The same rims with a bevel three times as long, picked at its middle: its ends' partners
+/// stand 0.8 zone either side of the circle's seam vertex. Neither is put on the vertex, as
+/// both would be: the bevel's face keeps its own short run and the five cover each rim once.
+#[test]
+fn partners_either_side_of_a_seam_stay_apart() {
+    let leg = 3e-4;
+    let low = bevelled(0.0, 40.0, leg);
+    let high = cylinder(&upright(0.0, 0.0, 30.0), mm(1.0), mm(10.0), &doc())
+        .unwrap()
+        .body;
+    let rh = ring(&high, 30.0);
+    let bevel = leg * 2f64.sqrt();
+    let round = 160.0 - 2.0 * leg + bevel;
+    let run = 2.0 * PI * bevel / round;
+    assert!(zone() < run && run < 2.0 * zone(), "{run}");
+    for backwards in [false, true] {
+        let rl = from_bevel(&low, 10.0, 40.0, leg, backwards);
+        let mut sl = side(&low, &rl, EndOrder::G0);
+        let mut sh = side(&high, &rh, EndOrder::G0);
+        sl.seam = Some(points(&low, rl[0])[4]);
+        sh.seam = Some(points(&high, rh[0])[0]);
+        for swapped in [false, true] {
+            let (a, b) = if swapped { (&sh, &sl) } else { (&sl, &sh) };
+            let (square, circle) = if swapped { (1.0, 0.0) } else { (0.0, 1.0) };
+            let out = blend(a, b, 41).unwrap();
+            assert_eq!(out.faces.len(), 5);
+            neighbours_share_their_edges(&out);
+            let on = |u: f64| -> Vec<f64> { out.faces.iter().map(|f| travelled(f, u)).collect() };
+            let (s, c) = (on(square), on(circle));
+            assert!((s.iter().sum::<f64>() - round).abs() < 1e-6, "{s:?}");
+            // chords of a quarter turn in 512 fall short of it by under 1e-6 of it
+            assert!((c.iter().sum::<f64>() - 2.0 * PI).abs() < 1e-5, "{c:?}");
+            let least = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
+            assert!((least(&s) - bevel).abs() < 1e-9, "{s:?}");
+            assert!((least(&c) - run).abs() < 1e-9, "{c:?}");
+        }
+    }
+}
+
+/// Five corners against four: the bevel's corner left over stands against its share of the
+/// small square's side, within the zone of the corner the bevel's other end pairs with.
+/// Refused there, not taken for a whole turn of the small square.
+#[test]
+fn a_corner_left_over_beside_a_pair_is_refused_there() {
+    let leg = 1e-4;
+    let low = bevelled(0.0, 40.0, leg);
+    let high = boxed(0.0, 0.0, 30.0, 2.0, 10.0);
+    let rh = ring(&high, 30.0);
+    let bevel = leg * 2f64.sqrt();
+    let run = 2.0 * bevel / (bevel + 40.0 - leg);
+    assert!(run < zone(), "{run}");
+    for backwards in [false, true] {
+        let rl = from_bevel(&low, 10.0, 40.0, leg, backwards);
+        let sl = side(&low, &rl, EndOrder::G0);
+        let sh = side(&high, &rh, EndOrder::G0);
+        for swapped in [false, true] {
+            let (a, b) = if swapped { (&sh, &sl) } else { (&sl, &sh) };
+            let got = blend(a, b, 41).map(|out| out.faces.len());
+            let Err(BridgeError::ShortRun { side, at, length }) = got else {
+                panic!("{backwards} {swapped}: {got:?}");
+            };
+            assert_eq!(side, usize::from(!swapped));
+            assert!(at.distance(p(1.0, 1.0, 30.0)) < zone(), "{at:?}");
+            assert!((length.mm() - run).abs() < 1e-9, "{length:?} for {run}");
+        }
+    }
+}
+
+/// The pairing of corners stops when asked, and when its budget is spent.
+#[test]
+fn the_pairing_of_corners_stops_and_keeps_to_its_budget() {
+    let low = boxed(0.0, 0.0, 0.0, 40.0, 10.0);
+    let high = boxed(0.0, 0.0, 30.0, 24.0, 10.0);
+    let (rl, rh) = (ring(&low, 10.0), ring(&high, 30.0));
+    let (a, b) = (
+        side(&low, &rl, EndOrder::G0),
+        side(&high, &rh, EndOrder::G0),
+    );
+    let run = |settings: Settings, stop: &Stop| {
+        let (d, mut scratch) = (doc(), Scratch::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
+        blend_between(&a, &b, [0.0; 2], 41, &mut cx).unwrap_err()
+    };
+    let stop = Stop::new();
+    assert_eq!(
+        run(Settings::default().with_budget(1), &stop),
+        BridgeError::Exhausted(Exhausted { limit: 1 })
+    );
+    stop.set();
+    assert_eq!(
+        run(Settings::default(), &stop),
+        BridgeError::Stopped(Stopped)
+    );
 }

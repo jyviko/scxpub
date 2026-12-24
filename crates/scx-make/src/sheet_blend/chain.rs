@@ -277,8 +277,13 @@ impl<'b> ChainLine<'b> {
         }
     }
 
-    /// The point `along` the chain (round a closed one), as it stands.
-    fn exactly(&self, along: f64) -> Result<ChainPoint, SheetBlendError> {
+    /// The point `along` the chain (round a closed one; held to an open one's ends), as it
+    /// stands.
+    ///
+    /// # Errors
+    ///
+    /// None but a bug's.
+    pub fn exactly(&self, along: f64) -> Result<ChainPoint, SheetBlendError> {
         let s = self.wrapped(along);
         let mut run = 0;
         while run + 1 < self.walk.runs.len() && self.starts.get(run + 1).copied().unwrap_or(0.0) < s
@@ -297,8 +302,13 @@ impl<'b> ChainLine<'b> {
     }
 
     /// `at`, or the vertex of the chain within the zone of it along the chain: a point set
-    /// beside a vertex, closer than two points are told apart, is that vertex.
-    fn settled(&self, at: ChainPoint) -> Result<ChainPoint, SheetBlendError> {
+    /// beside a vertex, closer than two points are told apart, is that vertex. Two points can
+    /// settle to one.
+    ///
+    /// # Errors
+    ///
+    /// None but a bug's.
+    pub fn settled(&self, at: ChainPoint) -> Result<ChainPoint, SheetBlendError> {
         let near = |s: f64| (at.along - s).abs() <= self.zone;
         if near(0.0) {
             return self.start();
@@ -422,7 +432,8 @@ impl<'b> ChainLine<'b> {
     }
 
     /// The arc length from `from` to `to`, `backwards` or along the chain: the whole way round
-    /// a closed one where they are one point.
+    /// a closed one where they are one point. So a chain cut at one place is one run; several
+    /// places have to be apart, which the caller checks.
     #[must_use]
     pub fn between(&self, from: &ChainPoint, to: &ChainPoint, backwards: bool) -> f64 {
         let d = if backwards {
