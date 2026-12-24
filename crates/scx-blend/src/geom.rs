@@ -1030,6 +1030,25 @@ pub enum FaceEnd {
 }
 
 impl FaceEnd {
+    /// The ribs this end is made of, none where it ends on no curve of its own.
+    pub(crate) fn ribs_mut(&mut self) -> Vec<&mut Rib> {
+        match self {
+            Self::Cut { rib, .. } | Self::Rounded { rib, .. } | Self::Valley { rib, .. } => {
+                vec![rib]
+            }
+            Self::Cuts { cuts, .. } => cuts.iter_mut().map(|(_, rib)| rib).collect(),
+            Self::SideCut { ribs, .. } | Self::Crest { ribs, .. } => ribs.iter_mut().collect(),
+            Self::SideCuts { ribs, .. } => ribs.iter_mut().collect(),
+            Self::Lens { ribs, lens, .. } => ribs.iter_mut().chain([&mut lens.cut]).collect(),
+            Self::Mitred { ribs, .. } => ribs.iter_mut().map(|(_, rib)| rib).collect(),
+            Self::Join { .. }
+            | Self::Corner { .. }
+            | Self::Capped { .. }
+            | Self::Open { .. }
+            | Self::Seam { .. } => Vec::new(),
+        }
+    }
+
     /// Each face one of this end's cuts ran on past, with the box its surface was continued to
     /// for it ([`Rib::grown`]) and the cut.
     pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {

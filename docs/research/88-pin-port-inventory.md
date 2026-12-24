@@ -157148,6 +157148,10 @@ two rounds are tangent to the top there, so to each other, and the mitre was ref
   approximation tolerance, so its split stays a side edge where it did.
 - Both uses of the rib record how far it stands off the round as its face keeps it, proved over the whole rib, also inside the zone: the fit is made on
   nets carried on past the rounds, and a closed form may be of a curve only near the rib.
+- That distance is searched with the round and the rib moved to the origin by their stored numerators (`NurbsSurface::less`, `NurbsCurve::less`; `turn::beside`),
+  and what the move rounds is added. Products made again from the points would drop their own rounding, which far out is a small distance.
+- `turn::hold_end_joints` may take a sampled net again after the rib was measured. The face's ribs are then measured on the new net and keep the larger
+  distance; where none is proved there, the face keeps the net it had (`turn::stand_again`).
 - `BlendFace::meet` (was `side_meet`): the second round's shared rail ends on the first's vertex there, its gap recorded, as the side rails do at
   the sharp edge since row PF4528.
 - Not exact: the true crossing of the two rails is `r a / 2` off the split (at most 9e-4 mm in the cases here); the rib ends at the split.

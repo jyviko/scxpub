@@ -204,10 +204,15 @@ fn rib(b: &Brep, at: f64, r: f64) -> scx_brep::Edge<'_> {
     rib
 }
 
-/// How far the rib stands off each of its two faces as they are kept, read afresh and proved,
-/// against what the body says of it: `(proved, stated)` for each use, and the most either end of
-/// an edge at the split's vertex stands from it, with what the vertex says.
-fn records(b: &Brep, at: f64, r: f64) -> (Vec<(f64, f64)>, (f64, f64)) {
+/// How finely [`records`] searches a distance.
+const WIDTH: f64 = 1e-9;
+
+/// How far the rib stands off each of its two faces as they are kept, read afresh, against what
+/// the body says of it: the least and the most it is proved to stand, [`WIDTH`] apart, and what
+/// is stated, for each use; and the most either end of an edge at the split's vertex stands from
+/// it, with what the vertex says.
+#[allow(clippy::type_complexity)]
+fn records(b: &Brep, at: f64, r: f64) -> (Vec<([f64; 2], f64)>, (f64, f64)) {
     let rib = rib(b, at, r);
     let EdgeShape::Curve { curve, interval } = rib.shape() else {
         panic!("a rib is a curve");
@@ -228,13 +233,13 @@ fn records(b: &Brep, at: f64, r: f64) -> (Vec<(f64, f64)>, (f64, f64)) {
                 pc,
                 curve,
                 interval,
-                Aim::Width(1e-9),
+                Aim::Width(WIDTH),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
             .unwrap();
             let stated = u.bound().map_or(0.0, |b| b.acc.length().mm());
-            (gap.lower(), stated)
+            ([gap.lower(), gap.upper()], stated)
         })
         .collect();
     let top = Point3::new(at, r, 8.0);
@@ -276,11 +281,17 @@ fn the_rib_at_a_slight_turn_says_how_far_it_stands_off_both_rounds() {
                 let got = round(&b, &chain_of(&b), r).unwrap();
                 let (uses, (off, stated)) = records(&got, -2.0, r);
                 assert_eq!(uses.len(), 2, "{case}");
-                for (gap, stated) in uses {
+                for ([least, most], stated) in uses {
                     // an evaluation's own rounding, on coordinates up to 20
-                    assert!(gap <= stated + 1e-13, "{case}: {gap} off, {stated} said");
+                    let rounding = 1e-13;
+                    // the rib is proved to stand no further than it says, but for the width of
+                    // this search; and it does not say less than it is proved to stand at least
+                    let holds = most <= stated + WIDTH + rounding;
+                    assert!(holds, "{case}: up to {most} off, {stated} said");
+                    let short = least > stated + rounding;
+                    assert!(!short, "{case}: {least} off at least, {stated} said");
                     assert!(rise == 0.0 || stated > 0.0, "{case}: no record");
-                    inside += usize::from(gap > 1e-7 && gap < zone);
+                    inside += usize::from(least > 1e-7 && least < zone);
                 }
                 assert!(off <= stated, "{case}: vertex {off} off, {stated} said");
                 past += usize::from(off > zone);

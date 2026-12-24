@@ -198,7 +198,7 @@ pub(super) fn mitre(
 /// [`CornerError::Pcurve`] where no finite bound is proved; [`CornerError::NotNet`],
 /// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
 // perf: one certified gap for each of the rib's two uses, after its fit
-fn off_stored(
+pub(super) fn off_stored(
     f: &BlendFace,
     pc: &Curve2,
     curve: &Curve,
