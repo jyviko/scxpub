@@ -980,4 +980,10 @@ fn a_midpoint_is_told_from_the_middle() {
     assert!((off_half(0.0, 3.0 * least) - sixth).abs() < 1e-15);
     assert_eq!(off_half(2.0, 2.0 + 2.0 * h), 0.0);
     assert_eq!(off_half(0.0, 1.0), 0.0);
+    // Ends further apart than the largest number: the sum loses 2^970, a 2^-54 of the range,
+    // and the middle half of that. A share of the range too small for a number is not none.
+    let two_to = |n: i64| f64::from_bits(u64::try_from(1023 + n).unwrap() << 52);
+    let far = off_half(-(two_to(970) + two_to(918)), f64::MAX);
+    assert!((far / two_to(-55) + 1.0).abs() < 1e-9, "{far:e}");
+    assert_eq!(off_half(least, two_to(1000)), -f64::MIN_POSITIVE);
 }

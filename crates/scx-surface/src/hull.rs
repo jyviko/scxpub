@@ -487,8 +487,7 @@ mod tests {
         let k = 1_048_576.0;
         for along_u in [true, false] {
             for d in [1, 3] {
-                for step in 2..30 {
-                    let short = 0.5_f64.powi(step);
+                for short in std::iter::successors(Some(0.25), |x| Some(0.5 * x)).take(28) {
                     for at in [short, 3.0 - short] {
                         let s = slope(along_u, d, (0.0, 3.0), at, k);
                         for (a, b) in [(0.0, at), (at, 3.0)] {
@@ -504,6 +503,94 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// `2^n`, for an `n` of a normal number.
+    fn two_to(n: i64) -> f64 {
+        f64::from_bits(u64::try_from(1023 + n).unwrap_or_else(|e| panic!("{e}")) << 52)
+    }
+
+    /// The sheet of weights `w` at its two rows, `x` from 0 to 1 over `lo..hi` in `u`
+    /// (`along_u`) or in `v`, cut at `at`: the ranges of `x` over the two parts' hulls.
+    fn cut_ranges(
+        along_u: bool,
+        (lo, hi): (f64, f64),
+        w: [f64; 2],
+        at: f64,
+    ) -> [Option<(f64, f64)>; 2] {
+        let line = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap_or_else(|e| panic!("{e}"));
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e}"));
+        let rows = [(0, 0), (0, 1), (1, 0), (1, 1)];
+        let of = |(i, j): (usize, usize)| if along_u { (i, j) } else { (j, i) };
+        let pts = rows
+            .map(of)
+            .map(|(i, j)| [i as f64, j as f64, 0.0])
+            .to_vec();
+        let ws = rows.map(of).map(|(i, _)| w[i]).to_vec();
+        let net = Net::new(2, 2, pts).unwrap_or_else(|e| panic!("{e}"));
+        let ws = Net::new(2, 2, ws).unwrap_or_else(|e| panic!("{e}"));
+        let (u, v) = if along_u {
+            (line, across)
+        } else {
+            (across, line)
+        };
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(u, v, net, Some(ws)).unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let patches = s.bezier_patches().unwrap_or_else(|| panic!("patches"));
+        assert_eq!(patches.len(), 1);
+        [(lo, at), (at, hi)].map(|(a, b)| {
+            let uv = if along_u {
+                Extent2d::from_bounds(a, 0.0, b, 1.0)
+            } else {
+                Extent2d::from_bounds(0.0, a, 1.0, b)
+            }
+            .unwrap_or_else(|| panic!("box"));
+            let part = patches[0].clipped(&uv).unwrap_or_else(|| panic!("part"));
+            let x = part.hull()?.range_along(Vec3::new(1.0, 0.0, 0.0));
+            Some((x.lo, x.hi))
+        })
+    }
+
+    /// t2 1264T: over `0..2^1000`, weights `2^-540` and `2^536`, the share of a cut at `2^-76`
+    /// is `2^-1076`, no number, and the two rows weigh the same there: `x` is 1/2. A hull of
+    /// either part holds that or is not given. The same with the ends exchanged.
+    #[test]
+    fn a_cut_whose_share_is_no_number_certifies_nothing_false() {
+        let (far, near) = (two_to(1000), two_to(-76));
+        let (light, heavy) = (two_to(-540), two_to(536));
+        for along_u in [true, false] {
+            for (ends, w, at) in [
+                ((0.0, far), [light, heavy], near),
+                ((-far, 0.0), [heavy, light], -near),
+            ] {
+                for part in cut_ranges(along_u, ends, w, at) {
+                    let holds = part.is_none_or(|(lo, hi)| lo <= 0.5 && 0.5 <= hi);
+                    assert!(holds, "{along_u} {at:e}: {part:?}");
+                }
+            }
+        }
+    }
+
+    /// t2 1264T: a range longer than the largest number is cut as any other. Over
+    /// `-2^1023..2^1023` with like weights `x` at 0 is 1/2, and at `-+2^1022` 1/4 and 3/4.
+    #[test]
+    fn a_range_longer_than_the_largest_number_is_cut_where_asked() {
+        let end = two_to(1023);
+        for along_u in [true, false] {
+            for (at, x) in [(0.0, 0.5), (-0.5 * end, 0.25), (0.5 * end, 0.75)] {
+                let [low, high] = cut_ranges(along_u, (-end, end), [1.0, 1.0], at)
+                    .map(|r| r.unwrap_or_else(|| panic!("{along_u} {at:e}: no hull")));
+                assert!(
+                    low.0 <= 0.0 && x <= low.1 && low.1 < x + 1e-12,
+                    "{at:e}: {low:?}"
+                );
+                assert!(
+                    x - 1e-12 < high.0 && high.0 <= x && 1.0 <= high.1,
+                    "{at:e}: {high:?}"
+                );
             }
         }
     }
