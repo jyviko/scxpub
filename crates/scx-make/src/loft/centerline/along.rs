@@ -7,8 +7,9 @@
 // held to its plane as the station it gives; the lengths and the frames at its knots are found
 // once; each knot span is followed as a curve of its own over a unit range, so that a span however
 // short in the parameter has places inside it; a station is found by Newton steps on the length
-// there, and refused where they do not reach it; a joint's or a knot's fraction gives the start of
-// what is after it to the bit; the turn, which only counts stations, is taken to one accuracy, not
+// there, and refused where they do not reach it; inside a spline, a knot's fraction gives the start
+// of what is after it to the bit (a path of lines and arcs alone may land a rounding past a joint);
+// the turn, which only counts stations, is taken to one accuracy, not
 // to a finer one first and to that where the finer fails. Errors are typed.
 
 //! [`Centerline`]: what a loft along a centerline follows, a [`Path`]'s lines and arcs and NURBS
