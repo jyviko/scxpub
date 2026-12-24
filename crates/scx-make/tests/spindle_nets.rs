@@ -132,8 +132,9 @@ fn joined(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Result<(f64, u
     let body = boolean(a, b, which, &mut cx)
         .map_err(|e| format!("{e} ({})", e.name()))?
         .body;
-    scx_check::contract(&body, &mut cx, scx_check::Contacts::Refused)
-        .map_err(|e| format!("contract {e:?}"))?;
+    if let Err(e) = scx_check::contract(&body, &mut cx, scx_check::Contacts::Refused) {
+        panic!("contract {e:?}");
+    }
     Ok((volume(&body), body.faces().count()))
 }
 
@@ -216,7 +217,7 @@ fn the_revolutions_turned_join_into_the_spindle() {
 
 /// A spindle a hair wider through the same two ends is another surface: its net and the
 /// first's stand 1e-4 apart at the middle and meet at the ends. Joined, they are the wider
-/// one or a refusal, never the two read as one wall.
+/// one or a refusal, never the narrower.
 #[test]
 fn nets_of_two_spindles_a_hair_apart_are_not_one_surface() {
     let doc = Document::default();
