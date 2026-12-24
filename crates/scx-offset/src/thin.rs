@@ -657,8 +657,8 @@ pub(crate) fn shell_without_pins(
         Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
         Err(_) => return Ok(None),
     };
-    // What is left is hollowed as a body of its own: bores whose grown walls are proved to meet
-    // take the feature split, chosen from the body (row `PF7690`, `crate::features`).
+    // What is left is hollowed as a body of its own: bores whose grown interiors are proved to
+    // overlap take the feature split, chosen from the body (row `PF7690`, `crate::features`).
     let other = if crate::features::bores_meet(&base.body, opened, thickness.mm(), cx)? {
         match crate::features::cavity(&base.body, opened, thickness, Join::Extend, cx) {
             Ok(Some(o)) => o,

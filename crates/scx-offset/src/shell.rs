@@ -1036,10 +1036,9 @@ pub(crate) fn hollow_choosing(
             return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
         }
     }
-    // Bores whose grown walls are proved to run through each other: the offset face by face
-    // cannot close, so the feature split is the shell's route (row `PF7690`,
-    // `crate::features`). A body with a pin has a concave foot and is not read here: the pin
-    // comes off first, below.
+    // Bores whose grown interiors are proved to overlap: the feature split is the shell's
+    // route, and handles their common material (row `PF7690`, `crate::features`). A body with
+    // a pin has a concave foot and is not read here: the pin comes off first, below.
     if t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, &opened, t, cx)? {
         return crate::features::shell_by_features(body, &opened, thickness, join, cx)?.ok_or(
             OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
