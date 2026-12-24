@@ -6081,7 +6081,18 @@ fn rails_cross_once(
         return Ok(false);
     };
     let apart = (la.on_edge() - lb.on_edge()).length();
-    Ok(apart <= ctx.tolerance + la.gap() + lb.gap())
+    // two rounds at a slight turn `a` of the walls below reach the split `r (1 / cos a - 1)`
+    // apart: one point to the pin up to its corner tolerance (row `PF7802`)
+    let round = |e: EdgeId| {
+        let ask = ctx.ask_of.get(&e).and_then(|&i| ctx.asks.get(i));
+        ask.is_some_and(|k| matches!(k.size, Size::Radius(_)) && k.section == Section::Circle)
+    };
+    let within = if round(a) && round(b) {
+        ctx.tolerance.max(crate::turn::corner_tol(body, [a, b]))
+    } else {
+        ctx.tolerance
+    };
+    Ok(apart <= within + la.gap() + lb.gap())
 }
 
 fn is_closed(body: &Brep, e: EdgeId) -> Result<bool, PlanError> {

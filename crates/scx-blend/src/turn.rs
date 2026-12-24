@@ -70,6 +70,7 @@ use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 mod closing;
 mod rail_x;
 mod sampled;
+mod slight;
 
 /// The traced run of edge `e`.
 fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
@@ -508,7 +509,10 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
 /// side rails leave at one point [`net_mitre`] meets them, the net first and the analytic
 /// round on its own surface, as it meets a net and an analytic chamfer (#19691); where they
 /// leave apart, [`net_side_turn`] (the pin's `FilletXSideFace`: the box in a torus, an
-/// upright round beside a torus round, row `PF1144`).
+/// upright round beside a torus round, row `PF1144`). So too where that support runs on
+/// smoothly from the one round's face into the other's at the turn (row `PF7802`, pin #37495:
+/// a flat top running on into a round just where the wall below turns), as two nets there
+/// ([`closes`]), their side rails leaving at one point; apart, no route takes it.
 pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
@@ -519,10 +523,22 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
         [None, Some(e)] if round(&e) => corner.blended().first(),
         _ => return false,
     };
-    s.shared[0] == s.shared[1]
+    (s.shared[0] == s.shared[1] || (s.close && split_between(body, corner, s.shared)))
         && net
             .and_then(|e| run_of(plan, *e))
             .is_some_and(|r| r.blend().section() == Section::Circle)
+}
+
+/// Whether `f` and `g` are the two faces of one of `corner`'s smooth splits
+/// ([`Corner::turn_seams`]): one support to the turn's two rounds, whose rails cross the split
+/// at one point.
+fn split_between(body: &Brep, corner: &Corner, [f, g]: [FaceId; 2]) -> bool {
+    corner.turn_seams().iter().any(|&x| {
+        body.edge(x).is_some_and(|x| {
+            let on = |face: FaceId| x.fins().any(|fin| fin.face == face);
+            f != g && on(f) && on(g)
+        })
+    })
 }
 
 /// The surface the general intersector reads for a net face (its net, which the face
@@ -1395,29 +1411,35 @@ pub(crate) fn net_mitre(
             v,
             edges: [fa.sole(), fb.sole()],
         };
-        // a leaning pair on the pin's route, the pin's two-point trace first; the others,
-        // the intersector. Row PF5256: so too a pair whose shared rails lie on the two
-        // pieces of a split support (a turn seam, row PF5210): the pin's rails hit the split
-        // edge there (`RailXEdgeuse`) and its `srf_srf_intersection` traces the rib between
-        // the two fillet vertices (`two_pnts_intersection`); the intersector's branch is cut
-        // on A's shared row, which the nets cross nearly tangent past A's piece, so its end
-        // there stands off the crossing along the split (by 2.7e-4 mm at 3 degrees)
-        let split = a0.face != b0.face;
-        // rows PF6005, PF6006: two rounds that both touch the shared support along their rails
-        // meet tangentially where those cross, an end the intersector meets as a valley of
-        // the two nets (a sphere's two rim rounds at a groove's tip) and does not trace: on
-        // the pin's route, the pin's march between the side point and its X (the one ball
-        // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
-        // the rails (row PF3781). Chosen from the faces up front.
-        let touching = touches_support(fa) && touches_support(fb);
-        traced_or_marched(
-            &nets,
-            pin && (leaning || split || touching),
-            reach,
-            res,
-            budget,
-            stop,
-        )?
+        // a slight turn just where the shared support bends: the line on both rounds (row
+        // PF7802, the pin's `line_on_both_fillets`), chosen from the faces, no trace before it
+        if slight::applies(&nets, [fa, fb], budget, stop)? {
+            slight::mitre(&nets, [fa, fb], reach, res, budget, stop)?
+        } else {
+            // a leaning pair on the pin's route, the pin's two-point trace first; the others,
+            // the intersector. Row PF5256: so too a pair whose shared rails lie on the two
+            // pieces of a split support (a turn seam, row PF5210): the pin's rails hit the split
+            // edge there (`RailXEdgeuse`) and its `srf_srf_intersection` traces the rib between
+            // the two fillet vertices (`two_pnts_intersection`); the intersector's branch is cut
+            // on A's shared row, which the nets cross nearly tangent past A's piece, so its end
+            // there stands off the crossing along the split (by 2.7e-4 mm at 3 degrees)
+            let split = a0.face != b0.face;
+            // rows PF6005, PF6006: two rounds that both touch the shared support along their rails
+            // meet tangentially where those cross, an end the intersector meets as a valley of
+            // the two nets (a sphere's two rim rounds at a groove's tip) and does not trace: on
+            // the pin's route, the pin's march between the side point and its X (the one ball
+            // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
+            // the rails (row PF3781). Chosen from the faces up front.
+            let touching = touches_support(fa) && touches_support(fb);
+            traced_or_marched(
+                &nets,
+                pin && (leaning || split || touching),
+                reach,
+                res,
+                budget,
+                stop,
+            )?
+        }
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;

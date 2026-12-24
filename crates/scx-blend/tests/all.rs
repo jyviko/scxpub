@@ -478,6 +478,7 @@ mod size;
 mod slant_rim;
 mod slanted_cone_cut;
 mod slanted_cut_flat_top;
+mod slight_turn_smooth_end;
 mod sliver_rim_spline_wall;
 mod slot_by_wide_sheet;
 mod slot_in_revolved_body;
