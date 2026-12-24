@@ -237,6 +237,7 @@ fn march_joined(
         exits: first.exits,
         exit_past_end: first.exit_past_end,
         proofs: first.proofs,
+        creased: None,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = span

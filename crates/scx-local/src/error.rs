@@ -177,6 +177,14 @@ pub enum LocalDefect {
     Surface(SurfaceError),
     /// A face's pcurves could not be written.
     Pcurves(PcurveWriteError),
+    /// A sphere face taken to be run on over the flats that cut it off, whose cap could not be
+    /// written ([`crate::cap_run_on`]).
+    Cap {
+        /// The sphere face.
+        face: FaceId,
+        /// The stage that failed.
+        cause: Box<LocalDefect>,
+    },
     /// The body has no box.
     NoBox,
     /// A part of the dome failed.
@@ -580,6 +588,9 @@ impl fmt::Display for LocalDefect {
             Self::Curve(e) => write!(f, "a curve was refused: {e}"),
             Self::Surface(e) => write!(f, "a surface query was refused: {e}"),
             Self::Pcurves(e) => write!(f, "a face's pcurves could not be written: {e}"),
+            Self::Cap { face, cause } => {
+                write!(f, "{face}: could not be run on over its flats: {cause}")
+            }
             Self::NoBox => f.write_str("the body has no box"),
             Self::Dome(d) => write!(f, "a part of the dome failed: {d}"),
             Self::Tangency(e) => write!(f, "a tangency proof failed on a valid body: {e}"),
@@ -1113,6 +1124,7 @@ impl scx_brep::Located for LocalDefect {
             Self::Tangency(c0) | Self::Query(c0) | Self::Corner(c0) => c0.loci(),
             Self::Reverse(c0) => c0.loci(),
             Self::Editable(c0) => c0.loci(),
+            Self::Cap { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Full(..)
             | Self::Boundary
             | Self::Curve(..)
