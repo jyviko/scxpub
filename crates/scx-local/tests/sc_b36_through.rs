@@ -405,6 +405,9 @@ fn a_floor_moved_past_the_underside_takes_nothing_off_below_it() {
             let deep = f64::min(15.0 + by, 20.0);
             let faces = if by < 5.0 { 11 } else { 10 };
             holds(&made.body, 60_000.0 - 140.0 * deep, faces);
+            // A floor taken onto the underside or out through it is gone: the cut is a hole.
+            let kept = made.changes.faces.kept(floor(b));
+            assert_eq!(kept.len(), usize::from(by < 5.0), "{name} {by}: {kept:?}");
         }
     }
 }
