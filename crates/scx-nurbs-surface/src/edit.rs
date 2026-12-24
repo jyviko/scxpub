@@ -137,6 +137,53 @@ impl<const D: usize> NurbsSurface<D> {
         Ok((below.with_periods_of(kept), above.with_periods_of(kept)))
     }
 
+    /// The surface on the same net over the box `to`: along each direction, the repeats of an end
+    /// knot that is not `to`'s end are moved there, so the end span is stretched or shortened to
+    /// it. Not the same points at the same uv: by how much they move is the caller's to bound. A
+    /// direction whose ends are `to`'s keeps its knots and its period; one that is changed has
+    /// no period.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::Edit`] over [`NurbsError::Unclamped`] for a changed direction whose
+    /// knots are not clamped, and [`NurbsSurfaceError::BadKnots`] where an end would pass or meet
+    /// an inner knot.
+    pub fn with_ends(&self, to: Extent2d) -> Result<Self> {
+        let mut kept = self.periods();
+        let mut moved = |axis: ParamAxis, to: Extent1d| {
+            let knots = self.knot_vector(axis);
+            let (a, b) = knots.ends();
+            if (a, b) == (to.min(), to.max()) {
+                return Ok(knots.clone());
+            }
+            if !knots.is_clamped() {
+                let cause = NurbsError::Unclamped;
+                return Err(NurbsSurfaceError::Edit { axis, cause });
+            }
+            if let Some(period) = kept.get_mut(axis_index(axis)) {
+                *period = None;
+            }
+            let ends = knots.knots().iter().map(|&k| {
+                if k == a {
+                    to.min()
+                } else if k == b {
+                    to.max()
+                } else {
+                    k
+                }
+            });
+            KnotVector::new(knots.degree(), ends.collect())
+                .map_err(|cause| NurbsSurfaceError::BadKnots { axis, cause })
+        };
+        let u = moved(ParamAxis::U, to.x_interval())?;
+        let v = moved(ParamAxis::V, to.y_interval())?;
+        let made = match (self.weighted_points(), self.weights()) {
+            (Some(p), Some(w)) => Self::from_homogeneous(u, v, p.clone(), w.clone()),
+            _ => Self::new(u, v, self.points().clone(), None),
+        }?;
+        Ok(made.with_periods_of(kept))
+    }
+
     /// The same surface over a domain that covers `to`: along each direction, every line of
     /// the net continued past each end `to` reaches beyond, as its own end piece's polynomial
     /// ([`NurbsCurve::extended`](scx_nurbs::NurbsCurve::extended) on each line, on the
@@ -404,7 +451,8 @@ impl<const D: usize> NurbsSurface<D> {
     /// the net copied once: bit for bit [`Self::spans`] along u then along v. A long surface
     /// cut along its short direction first copied every line of the long one (a swept tube of
     /// 888 spans, row PF3327: 4.3% of its Boolean was that copy). `None` where neither
-    /// direction drops a span.
+    /// direction drops a span. A direction that keeps every line keeps its period, as in
+    /// [`Self::split`].
     ///
     /// Errs as [`Self::spans`], u's first.
     pub fn spans_both(&self, over: [Option<(f64, f64)>; 2]) -> Result<Option<Self>> {
@@ -420,6 +468,8 @@ impl<const D: usize> NurbsSurface<D> {
         if u.is_none() && v.is_none() {
             return Ok(None);
         }
+        let [pu, pv] = self.periods();
+        let kept = [pu.filter(|_| u.is_none()), pv.filter(|_| v.is_none())];
         let whole = |axis: ParamAxis| {
             let n = self.knot_vector(axis).point_count();
             (0..n, self.knot_vector(axis).clone())
@@ -437,7 +487,8 @@ impl<const D: usize> NurbsSurface<D> {
                 wp.block(rows, cols).ok_or(PIECES)?,
             )),
         };
-        Ok(Some(Self::from_valid_parts(u, v, points, rational)))
+        let piece = Self::from_valid_parts(u, v, points, rational);
+        Ok(Some(piece.with_periods_of(kept)))
     }
 
     /// The lines of the net along `axis` (rows for u, columns for v) that the knot spans
@@ -1041,6 +1092,62 @@ mod tests {
             assert_eq!(s.spans_both([None, None]).unwrap(), None);
         }
         assert!(both > 500, "{both}");
+    }
+
+    /// A unit square tube along u, three spans long, round v once, with its period.
+    fn tube() -> NurbsSurface<3> {
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let ring = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        let points = [0.0, 1.0, 2.0, 3.0]
+            .iter()
+            .flat_map(|&z| ring.map(|[x, y]| [x, y, z]))
+            .collect();
+        let s = NurbsSurface::new(u, v, Net::new(4, 5, points).unwrap(), None).unwrap();
+        s.with_period(ParamAxis::V).unwrap()
+    }
+
+    /// Lines dropped along the tube leave it closed round; dropped round it, they open it.
+    #[test]
+    fn spans_keep_the_period_of_the_other_direction() {
+        let s = tube();
+        let along = s.spans(ParamAxis::U, 1.0, 1.5).unwrap().unwrap();
+        assert_eq!(along.periods(), [None, Some(4.0)]);
+        let round = s.spans(ParamAxis::V, 1.0, 1.5).unwrap().unwrap();
+        assert_eq!(round.periods(), [None, None]);
+        let both = s.spans_both([Some((1.0, 1.5)), Some((1.0, 1.5))]);
+        assert_eq!(both.unwrap().unwrap().periods(), [None, None]);
+    }
+
+    /// New ends along the tube leave it closed round, new ends round it open it, and an end may
+    /// not pass an inner knot or be moved on knots that are not clamped.
+    #[test]
+    fn with_ends_moves_the_ends_asked_alone() {
+        let s = tube();
+        let over =
+            |u: [f64; 2], v: [f64; 2]| Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap();
+        assert_eq!(s.with_ends(s.domain()).unwrap(), s);
+        let along = s.with_ends(over([-0.5, 3.0], [0.0, 4.0])).unwrap();
+        assert_eq!(along.knots(ParamAxis::U), [-0.5, -0.5, 1.0, 2.0, 3.0, 3.0]);
+        assert_eq!(along.knots(ParamAxis::V), s.knots(ParamAxis::V));
+        assert_eq!(along.points(), s.points());
+        assert_eq!(along.periods(), [None, Some(4.0)]);
+        let round = s.with_ends(over([0.0, 3.0], [0.0, 4.5])).unwrap();
+        assert_eq!(round.periods(), [None, None]);
+        assert!(s.with_ends(over([1.5, 3.0], [0.0, 4.0])).is_err());
+        let loose = KnotVector::new(1, vec![-1.0, 0.0, 1.0, 2.0]).unwrap();
+        let flat = vec![[0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+        let flat = Net::new(2, 2, flat).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let n = NurbsSurface::new(loose, v, flat, None).unwrap();
+        assert_eq!(n.with_ends(n.domain()).unwrap(), n);
+        assert_eq!(
+            n.with_ends(over([-0.5, 1.0], [0.0, 1.0])),
+            Err(NurbsSurfaceError::Edit {
+                axis: ParamAxis::U,
+                cause: NurbsError::Unclamped
+            })
+        );
     }
 
     /// Near-coincident knots among them (the curve elevation's knot removal no longer
