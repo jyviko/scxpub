@@ -157615,3 +157615,17 @@ clear it. All twenty hold on this branch. Three causes:
 - Not taken: the pin's tests of its own budgets, cancel polls and record bounds, which have no counterpart here.
 
 sampled: none. retries: none. slow-downs: more halvings before `Undecided` on a profile of many spans, one a span; not measured.
+
+## PF7411 and PF7702 as built (2026-12-24, area-lab-flare-red-2): a wall that bows off its rim and goes through is no touch
+
+- Case: `scx-make` `a_spline_flare_cuts_the_plate_at_its_rim`, plate a net. The flare's wall ends on the plate's top, bows 3.0e-6 off it and goes through it
+  6.0e-3 on. `swept::pair` (PF7702) answered one ruling, where the bow stands highest, on neither the rim nor the crossing: `Defect(Seeds)`. PF7411's
+  branch was built before PF7702, so neither one's tests met the other's code.
+- One ruling put exactly on the rim is refused the same way: the boolean needs both. For this flare the general method answers both, and built the body before
+  PF7702; for other walls of this shape its answer is not measured.
+- Now `once` declines the pair where a touch's extremum stands off the other wall by more than the reading's slack and a wall's end on the other is in the same
+  piece (`Place::Arch`) or, over a knot or a cut, is the meeting it joins (`Place::Rim`). It falls through to the general method. An end is told by its point:
+  the parameter over it is found by steps and was 1.5e-16 off.
+- Two such ends, joined by a way proved within the tolerance but further apart than it, are declined too: that way does not make the two rulings one
+  (`two_ends_on_the_other_wall_are_not_one`: ends 1 apart, 3e-6 between).
+- sampled: none. retries: none. slow-downs: such a pair costs the general method again, as before PF7702; not measured.
