@@ -3564,14 +3564,14 @@ fn pair<'n, 'b: 'n>(
         Some(rims::Rims::Clear) => items.clear(),
         Some(rims::Rims::Open(..)) | None => {}
     }
-    let left_open = |out: &mut Found| {
-        if let Some(rims::Rims::Open(why, _)) = &asked {
+    let left_open = |asked: &Option<rims::Rims<'_>>, out: &mut Found| {
+        if let Some(rims::Rims::Open(why, _)) = asked {
             out.undecided.push(touch_open(*why));
         }
         Ok(())
     };
     if items.is_empty() && touch.curves.is_empty() && touch.points.is_empty() {
-        return left_open(out);
+        return left_open(&asked, out);
     }
     // The faces do not cross: whether their shells touch (module doc). Every item scored for
     // the crossing, and the contacts besides.
@@ -3608,14 +3608,14 @@ fn pair<'n, 'b: 'n>(
     };
     let reach = Length::from_mm(allowed);
     match touched {
-        Outcome::Clean => return left_open(out),
+        Outcome::Clean => return left_open(&asked, out),
         Outcome::Over { witness, .. }
             if asked.as_ref().is_some_and(|r| {
                 let (rims, at) = (pair.bounds.each_ref().map(|b| &***b), [allowed, pair.width]);
                 r.vertex_owns(witness, rims, at, budget, stop)
             }) =>
         {
-            return left_open(out);
+            return left_open(&asked, out);
         }
         Outcome::Over { witness, .. } => out.list.push(Finding::ShellsTouch {
             a: ia,
