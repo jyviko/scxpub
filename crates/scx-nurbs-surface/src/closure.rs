@@ -38,7 +38,7 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 
-use crate::surface::check_knots;
+use crate::surface::{check_knots, line_on};
 use crate::{Net, NurbsSurface, ParamAxis};
 
 /// The basis of every answer here: read at samples.
@@ -985,6 +985,43 @@ impl NurbsSurface<3> {
         })
     }
 
+    /// The surface over the copies `copies.start() ..= copies.end()` along `axis` as one net, for a
+    /// piece of it to be cut from. Its knots are the lines [`NurbsSurface::knot_lines`] writes, bit
+    /// for bit, and the copy `whole` keeps both its end rows: a cut past it has the row of the copy
+    /// before the cut, one before it the row of the copy after.
+    ///
+    /// Points are read on it as on any net. Its knots may round, so proofs do not read its own
+    /// formula: they read this surface's, moved by whole periods ([`NurbsSurface::piece_of`]).
+    /// `None` where `axis` has no period, its knots are not clamped, or the range is empty.
+    #[must_use]
+    pub fn copies_about(
+        &self,
+        axis: ParamAxis,
+        copies: core::ops::RangeInclusive<i32>,
+        whole: i32,
+    ) -> Option<Self> {
+        let period = self.period(axis)?;
+        let (from, to) = (*copies.start(), *copies.end());
+        let kv = self.knot_vector(axis);
+        if from > to || !kv.is_clamped() {
+            return None;
+        }
+        let p = kv.degree();
+        // A clamped vector's knots are `p + 1` at each end and the rest between.
+        let inner = kv
+            .knots()
+            .get(p + 1..kv.knots().len().checked_sub(p + 1)?)?;
+        let (a, b) = kv.ends();
+        let line = |own: f64, k: i32| line_on([a, b], period, own, f64::from(k));
+        let mut knots = vec![line(b, from.checked_sub(1)?); p + 1];
+        for k in from..=to {
+            knots.extend(inner.iter().map(|&t| line(t, k)));
+            knots.extend(core::iter::repeat_n(line(b, k), p));
+        }
+        knots.push(line(b, to));
+        self.laid_about(axis, KnotVector::new(p, knots).ok()?, copies, whole)
+    }
+
     /// The net's rows across `axis` once for each of `copies` copies, one after the other on
     /// `knots`, each copy's first row left out for the last of the one before, with no period along
     /// `axis`: the control points, the weights and the homogeneous points as this net stores them
@@ -992,17 +1029,32 @@ impl NurbsSurface<3> {
     /// `None` where `knots` is not of the degree or the length for them, or `copies` is 0.
     #[must_use]
     pub fn laid(&self, axis: ParamAxis, knots: KnotVector, copies: usize) -> Option<Self> {
+        let last = i32::try_from(copies).ok()?.checked_sub(1)?;
+        self.laid_about(axis, knots, 0..=last, 0)
+    }
+
+    /// [`NurbsSurface::laid`], the copy `whole` of `copies` keeping both its end rows.
+    fn laid_about(
+        &self,
+        axis: ParamAxis,
+        knots: KnotVector,
+        copies: core::ops::RangeInclusive<i32>,
+        whole: i32,
+    ) -> Option<Self> {
         let p = self.degree(axis);
-        let points = repeat(self.points(), axis, copies)?;
+        let points = repeat(self.points(), axis, copies.clone(), whole)?;
         let rows = match axis {
             ParamAxis::U => points.nrows(),
             ParamAxis::V => points.ncols(),
         };
-        if copies == 0 || knots.degree() != p || knots.knots().len() != rows + p + 1 {
+        if knots.degree() != p || knots.knots().len() != rows + p + 1 {
             return None;
         }
         let rational = match self.weights().zip(self.weighted_points()) {
-            Some((w, x)) => Some((repeat(w, axis, copies)?, repeat(x, axis, copies)?)),
+            Some((w, x)) => Some((
+                repeat(w, axis, copies.clone(), whole)?,
+                repeat(x, axis, copies, whole)?,
+            )),
             None => None,
         };
         let (u, v) = match axis {
@@ -1404,17 +1456,25 @@ fn joined<P: Copy>(a: &Net<P>, b: &Net<P>) -> crate::Result<Net<P>> {
     Net::new(points.len() / cols, cols, points)
 }
 
-/// `net` `copies` times along `axis`, each copy's first row left out for the last of the one
-/// before.
-fn repeat<P: Copy>(net: &Net<P>, axis: ParamAxis, copies: usize) -> Option<Net<P>> {
+/// `net` once for each of `copies` along `axis`, one row at each cut between two: the last of the
+/// copy before it from the copy `whole` on, the first of the copy after it before `whole`.
+fn repeat<P: Copy>(
+    net: &Net<P>,
+    axis: ParamAxis,
+    copies: core::ops::RangeInclusive<i32>,
+    whole: i32,
+) -> Option<Net<P>> {
     let (rows, cols) = (net.nrows(), net.ncols());
     let along = match axis {
         ParamAxis::U => rows,
         ParamAxis::V => cols,
     };
+    let last = along.checked_sub(1)?;
     let mut line: Vec<usize> = vec![0];
-    for _ in 0..copies {
-        line.extend(1..along);
+    for k in copies.clone() {
+        line.extend(1..last);
+        let own = k >= whole || k == *copies.end();
+        line.push(if own { last } else { 0 });
     }
     let pts = match axis {
         ParamAxis::U => line

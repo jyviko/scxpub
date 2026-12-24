@@ -6,7 +6,8 @@
 //! holds its lower corner, as `Surface::box_over` picks it) or one knot span of a NURBS
 //! surface. Its **home** is that cell's formula, continued past the cell where a box pokes
 //! out of it (an arc's rational quadratic runs on round its circle; a span's polynomial
-//! continues as `NurbsSurface::partials_over_piece` continues it). A proof over a box that
+//! continues as `NurbsSurface::partials_over_piece` continues it). Along a direction a NURBS
+//! surface repeats in, the span is one of the copy the piece is on ([`OnCopy`]). A proof over a box that
 //! leaves the piece is then a proof about one smooth function, and a root on the piece's
 //! edge is inside the box it is proved in.
 //!
@@ -30,9 +31,9 @@ use scx_num::jet::SurfaceJet;
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{
-    About, EnclosureCause, Expansion, NurbsSurface, NurbsSurfaceError, ParamAxis,
+    About, CopySpan, EnclosureCause, Expansion, NurbsSurface, NurbsSurfaceError, ParamAxis,
 };
 
 /// A surface's point and partials to order 2: over a uv box, each an enclosure
@@ -142,23 +143,143 @@ impl Jet1 {
 enum Home {
     /// An analytic kind: the arc that holds this point (the piece's lower corner).
     Arc(Point2),
-    /// A NURBS surface: the knot span that holds the piece.
-    Span([usize; 2]),
+    /// A NURBS surface: the knot span that holds the piece, on the copy it is on along a
+    /// direction the surface repeats in.
+    Span(OnCopy),
 }
 
-/// The indices of the non-empty knot spans of `kv` that the interval `x` meets: from the
-/// span [`Approach::Above`] its low end to the span [`Approach::Below`] its high end (both
-/// sides of a knot for a one-point `x` on it; the end spans past the domain's ends), as
-/// [`Patch::jet1_over_pieces`] reads them. `None` where an end is not finite.
-fn spans_over(kv: &KnotVector, x: Ivl) -> Option<Vec<usize>> {
-    let lo = kv.span(x.lo, Approach::Above).ok()?;
-    let hi = kv.span(x.hi, Approach::Below).ok()?;
+/// A piece of a NURBS surface: a knot span of each direction, on the copy of the surface the
+/// piece is on ([`NurbsSurface::copy_span`], row `PF7502`). Past the cut of a net with a period
+/// the piece is the one points are read on there, not the end span's polynomial carried on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OnCopy {
+    pub(crate) spans: [usize; 2],
+    turns: [f64; 2],
+}
+
+impl OnCopy {
+    /// The piece of `n` that holds `m`, from `sides` on a knot line; `None` for a parameter not
+    /// finite.
+    pub(crate) fn of(n: &NurbsSurface<3>, m: Point2, [u, v]: [Approach; 2]) -> Option<Self> {
+        let u = n.copy_span(ParamAxis::U, m.x, u)?;
+        let v = n.copy_span(ParamAxis::V, m.y, v)?;
+        Some(Self::from([u, v]))
+    }
+
+    /// The box `u x v` in the parameters the piece's own formula takes.
+    pub(crate) fn own(&self, n: &NurbsSurface<3>, [u, v]: [Ivl; 2]) -> [Ivl; 2] {
+        let [mu, mv] = self.turns;
+        [
+            n.turned_home(ParamAxis::U, mu, u),
+            n.turned_home(ParamAxis::V, mv, v),
+        ]
+    }
+}
+
+impl OnCopy {
+    /// The point `at` on the net's own copy, rounded: a point to expand the piece's formula about.
+    pub(crate) fn home(&self, n: &NurbsSurface<3>, at: Point2) -> Point2 {
+        let [u, v] = self.own(n, [Ivl::from(at.x), Ivl::from(at.y)]);
+        Point2::new(u.mid(), v.mid())
+    }
+}
+
+impl From<[CopySpan; 2]> for OnCopy {
+    fn from(s: [CopySpan; 2]) -> Self {
+        Self {
+            spans: s.map(|s| s.span),
+            turns: s.map(|s| s.turns),
+        }
+    }
+}
+
+/// The non-empty knot spans of `axis` that the interval `x` meets: from the span
+/// [`Approach::Above`] its low end to the span [`Approach::Below`] its high end (both sides of a
+/// knot for a one-point `x` on it; the end spans past the domain's ends), as
+/// [`Patch::jet1_over_pieces`] reads them. Along a direction with a period, [`spans_on_copies`].
+/// `None` where an end is not finite.
+fn spans_over(n: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> Option<Vec<CopySpan>> {
+    if n.formula().period(axis).is_some() {
+        return spans_on_copies(n, axis, x);
+    }
+    let lo = n.copy_span(axis, x.lo, Approach::Above)?.span;
+    let hi = n.copy_span(axis, x.hi, Approach::Below)?.span;
+    Some(filled(n.formula(), axis, lo.min(hi)..=lo.max(hi), 0.0).collect())
+}
+
+/// The non-empty of the spans `at` of `n` along `axis`, on the copy `turns`.
+fn filled(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    at: core::ops::RangeInclusive<usize>,
+    turns: f64,
+) -> impl Iterator<Item = CopySpan> {
+    let knots = n.knot_vector(axis).knots();
+    at.filter(|&i| matches!((knots.get(i), knots.get(i + 1)), (Some(a), Some(b)) if a < b))
+        .map(move |span| CopySpan { span, turns })
+}
+
+/// [`spans_over`] along a direction the surface repeats in. The lines there are rounded as they are
+/// written, so a box that stops short of one as written may need the span past it: on each copy the
+/// spans are the ones the box **moved home** meets, the move enclosed
+/// ([`NurbsSurface::turned_home`]), not the ones its ends are written beside. Where the move is exact
+/// a box that ends on a knot reads only the span it lies in; where it rounds, both.
+///
+/// A piece cut from the copies ([`NurbsSurface::as_piece_of`]) runs on past its two ends as its end
+/// spans, so no span past them is listed. `None` where the box is two periods wide or wider, which
+/// is no piece's box, an end is not finite, or its copies cannot be told ([`NurbsSurface::copies_met`]).
+fn spans_on_copies(n: &NurbsSurface<3>, axis: ParamAxis, x: Ivl) -> Option<Vec<CopySpan>> {
+    let of = n.formula();
+    let period = of.period(axis)?;
+    let long = x.hi - x.lo;
+    if long.is_nan() || long >= 2.0 * period {
+        return None;
+    }
+    let (kv, domain) = (of.knot_vector(axis), of.param_domain(axis));
     let knots = kv.knots();
-    Some(
-        (lo.min(hi)..=lo.max(hi))
-            .filter(|&i| matches!((knots.get(i), knots.get(i + 1)), (Some(a), Some(b)) if a < b))
-            .collect(),
-    )
+    let (first, last) = (kv.degree(), knots.len().checked_sub(kv.degree() + 2)?);
+    let (a, b) = kv.ends();
+    // a period that is not the domain's length exactly leaves a rounding between two copies, or
+    // over both: the end spans reach over it
+    let slack = if domain.turned_back(Ivl::from(b), 1.0) == Ivl::from(a) {
+        0.0
+    } else {
+        4.0 * f64::EPSILON * a.abs().max(b.abs())
+    };
+    let mut out = Vec::new();
+    let copies = of.copies_met(axis, x.lo, x.hi)?;
+    for turns in copies.start() - 1..=copies.end() + 1 {
+        let turns = turns as f64;
+        let own = n.turned_home(axis, turns, x);
+        out.extend(filled(of, axis, first..=last, turns).filter(|s| {
+            let (Some(&lo), Some(&hi)) = (knots.get(s.span), knots.get(s.span + 1)) else {
+                return false;
+            };
+            let lo = if lo == a { a - slack } else { lo };
+            let hi = if hi == b { b + slack } else { hi };
+            if own.lo == own.hi {
+                lo <= own.lo && own.hi <= hi
+            } else {
+                lo < own.hi && own.lo < hi
+            }
+        }));
+    }
+    if core::ptr::eq(n, of) || n.period(axis).is_some() {
+        return Some(out);
+    }
+    let (start, end) = n.knot_vector(axis).ends();
+    let start = n.copy_span(axis, start, Approach::Above)?;
+    let end = n.copy_span(axis, end, Approach::Below)?;
+    let place = |s: &CopySpan| (s.turns, s.span);
+    for s in &mut out {
+        if place(s) < place(&start) {
+            *s = start;
+        } else if place(s) > place(&end) {
+            *s = end;
+        }
+    }
+    out.dedup();
+    Some(out)
 }
 
 /// A piece of a surface with its home formula (module docs).
@@ -186,23 +307,26 @@ impl<'s> Patch<'s> {
     /// [`Approach::Below`], above it from [`Approach::Above`]). Both pieces that meet along a
     /// knot line are then reachable, as a proof that holds either side of it needs.
     pub fn at_from(surface: &'s Surface, m: Point2, sides: [Approach; 2]) -> Option<Self> {
-        let [side_u, side_v] = sides;
         let home = match surface {
-            Surface::Nurbs(n) => {
-                let su = n.knot_vector(ParamAxis::U).span(m.x, side_u).ok()?;
-                let sv = n.knot_vector(ParamAxis::V).span(m.y, side_v).ok()?;
-                Home::Span([su, sv])
-            }
+            Surface::Nurbs(n) => Home::Span(OnCopy::of(n, m, sides)?),
             _ => Home::Arc(m),
         };
         Some(Self { surface, home })
+    }
+
+    /// The box `uv` in the parameters the home formula takes ([`OnCopy::own`]).
+    pub(crate) fn own(&self, uv: [Ivl; 2]) -> [Ivl; 2] {
+        match (self.surface, self.home) {
+            (Surface::Nurbs(n), Home::Span(piece)) => piece.own(n, uv),
+            _ => uv,
+        }
     }
 
     /// The jet over `u x v`, `None` where it cannot be enclosed (a value not finite, or a
     /// NURBS box whose weights the form cannot prove positive).
     pub fn jet(&self, u: Ivl, v: Ivl) -> Option<Jet> {
         let j = match (self.surface, self.home) {
-            (Surface::Nurbs(n), Home::Span(span)) => nurbs_jet(n, span, u, v)?,
+            (Surface::Nurbs(n), Home::Span(span)) => nurbs_jet(n, span, [u, v])?,
             (Surface::Nurbs(_), Home::Arc(_)) | (_, Home::Span(_)) => return None,
             (Surface::Procedural(p), Home::Arc(near)) => procedural_jet(p, u, v, near),
             (s, Home::Arc(near)) => analytic_jet(s, u, v, near)?,
@@ -213,7 +337,7 @@ impl<'s> Patch<'s> {
     /// The point and first partials over `u x v`, as [`Patch::jet`] encloses them.
     pub fn jet1(&self, u: Ivl, v: Ivl) -> Option<Jet1> {
         let j = match (self.surface, self.home) {
-            (Surface::Nurbs(n), Home::Span(span)) => nurbs_jet1(n, span, u, v)?,
+            (Surface::Nurbs(n), Home::Span(span)) => nurbs_jet1(n, span, [u, v])?,
             (Surface::Nurbs(_), Home::Arc(_)) | (_, Home::Span(_)) => return None,
             (Surface::Procedural(p), Home::Arc(near)) => procedural_jet1(p, u, v, near),
             (s, Home::Arc(near)) => analytic_jet1(s, u, v, near)?,
@@ -238,7 +362,9 @@ impl<'s> Patch<'s> {
     /// between. So an end exactly on a knot reads only the span the box lies in; a box one
     /// point wide on a knot reads the spans both sides (both one-sided derivatives); and
     /// past the domain's ends the end spans continue, as [`Patch`] continues them
-    /// ([`scx_nurbs::KnotVector::span`]).
+    /// ([`scx_nurbs::KnotVector::span`]), or the surface's next copy does where it has a period. On
+    /// a copy, whose lines are rounded as written, the box is moved home and every span it may meet
+    /// there is read (row `PF7502`).
     ///
     /// The work is a jet per piece, `pieces` in each direction multiplied, which `budget`
     /// is charged for beyond the first (a box inside one span costs what [`Patch::jet1`]
@@ -259,8 +385,8 @@ impl<'s> Patch<'s> {
             return Ok(Patch::at(surface, mid).and_then(|p| p.jet1(u, v)));
         };
         let (Some(us), Some(vs)) = (
-            spans_over(n.knot_vector(ParamAxis::U), u),
-            spans_over(n.knot_vector(ParamAxis::V), v),
+            spans_over(n, ParamAxis::U, u),
+            spans_over(n, ParamAxis::V, v),
         ) else {
             return Ok(None);
         };
@@ -271,7 +397,7 @@ impl<'s> Patch<'s> {
             for &sv in &vs {
                 let patch = Patch {
                     surface,
-                    home: Home::Span([su, sv]),
+                    home: Home::Span(OnCopy::from([su, sv])),
                 };
                 let Some(j) = patch.jet1(u, v) else {
                     return Ok(None);
@@ -289,9 +415,11 @@ impl<'s> Patch<'s> {
     // (PF1554, `partials_over_piece_tight`'s module docs); only `Surface::jet_over` pays it.
     pub fn jet_tight(&self, u: Ivl, v: Ivl) -> Option<Jet> {
         let j = match (self.surface, self.home) {
-            (Surface::Nurbs(n), Home::Span(span)) => {
-                jet_of(&n.partials_over_piece_tight::<2>(span, [u, v]).ok()?)?
-            }
+            (Surface::Nurbs(n), Home::Span(span)) => jet_of(
+                &n.formula()
+                    .partials_over_piece_tight::<2>(span.spans, span.own(n, [u, v]))
+                    .ok()?,
+            )?,
             _ => return self.jet(u, v),
         };
         j.is_finite().then_some(j)
@@ -302,9 +430,10 @@ impl<'s> Patch<'s> {
     /// only, `None` for any other kind or where the Bernstein form is not available.
     pub fn jet_mapped(&self, u: Ivl, v: Ivl, m: &[[f64; 3]; 3]) -> Option<Jet> {
         let j = match (self.surface, self.home) {
-            (Surface::Nurbs(n), Home::Span(span)) => {
-                jet_of(&n.partials_over_piece_mapped::<2>(span, [u, v], m)?)?
-            }
+            (Surface::Nurbs(n), Home::Span(span)) => jet_of(
+                &n.formula()
+                    .partials_over_piece_mapped::<2>(span.spans, span.own(n, [u, v]), m)?,
+            )?,
             _ => return None,
         };
         j.is_finite().then_some(j)
@@ -314,9 +443,11 @@ impl<'s> Patch<'s> {
     // perf: as `jet_tight`, 3.2x to 6.6x for the first partials (PF1554).
     pub fn jet1_tight(&self, u: Ivl, v: Ivl) -> Option<Jet1> {
         let j = match (self.surface, self.home) {
-            (Surface::Nurbs(n), Home::Span(span)) => {
-                jet1_of(&n.partials_over_piece_tight::<1>(span, [u, v]).ok()?)?
-            }
+            (Surface::Nurbs(n), Home::Span(span)) => jet1_of(
+                &n.formula()
+                    .partials_over_piece_tight::<1>(span.spans, span.own(n, [u, v]))
+                    .ok()?,
+            )?,
             _ => return self.jet1(u, v),
         };
         j.is_finite().then_some(j)
@@ -330,7 +461,8 @@ impl<'s> Patch<'s> {
     pub fn jet4(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
         let j = match (self.surface, self.home) {
             (Surface::Nurbs(n), Home::Span(span)) => n
-                .partials_over_piece::<4>(span, [u, v], About::Middle)
+                .formula()
+                .partials_over_piece::<4>(span.spans, span.own(n, [u, v]), About::Middle)
                 .ok()?,
             (Surface::Nurbs(_), Home::Arc(_)) | (_, Home::Span(_)) => return None,
             (s, Home::Arc(near)) => analytic_jet4(s, u, v, near)?,
@@ -348,9 +480,11 @@ impl<'s> Patch<'s> {
     /// on its own, as [`Patch::jet`] encloses it.
     pub fn near<const N: usize>(&self, u: Ivl, v: Ivl) -> Option<Near<'s, N>> {
         let expansion = match (self.surface, self.home) {
-            (Surface::Nurbs(n), Home::Span(span)) => {
-                Some(n.expansion::<N>(span, [u, v], About::Middle).ok()?)
-            }
+            (Surface::Nurbs(n), Home::Span(span)) => Some(
+                n.formula()
+                    .expansion::<N>(span.spans, span.own(n, [u, v]), About::Middle)
+                    .ok()?,
+            ),
             _ => None,
         };
         Some(Near {
@@ -384,7 +518,7 @@ impl Near<'_, 2> {
         let Some(e) = &self.expansion else {
             return self.patch.jet(u, v);
         };
-        let j = match e.partials_over([u, v]) {
+        let j = match e.partials_over(self.patch.own([u, v])) {
             Ok(j) => jet_of(&j)?,
             // Off a one-point direction of the expansion: the box's own enclosure.
             Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion { .. })) => {
@@ -402,7 +536,7 @@ impl Near<'_, 1> {
         let Some(e) = &self.expansion else {
             return self.patch.jet1(u, v);
         };
-        let j = match e.partials_over([u, v]) {
+        let j = match e.partials_over(self.patch.own([u, v])) {
             Ok(j) => jet1_of(&j)?,
             // Off a one-point direction of the expansion: the box's own enclosure.
             Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion { .. })) => {
@@ -414,9 +548,10 @@ impl Near<'_, 1> {
     }
 }
 
-fn nurbs_jet(n: &NurbsSurface<3>, span: [usize; 2], u: Ivl, v: Ivl) -> Option<Jet> {
+fn nurbs_jet(n: &NurbsSurface<3>, piece: OnCopy, uv: [Ivl; 2]) -> Option<Jet> {
     jet_of(
-        &n.partials_over_piece::<2>(span, [u, v], About::Middle)
+        &n.formula()
+            .partials_over_piece::<2>(piece.spans, piece.own(n, uv), About::Middle)
             .ok()?,
     )
 }
@@ -433,9 +568,10 @@ fn jet_of(j: &SurfaceJet<[Ivl; 3], 2>) -> Option<Jet> {
     })
 }
 
-fn nurbs_jet1(n: &NurbsSurface<3>, span: [usize; 2], u: Ivl, v: Ivl) -> Option<Jet1> {
+fn nurbs_jet1(n: &NurbsSurface<3>, piece: OnCopy, uv: [Ivl; 2]) -> Option<Jet1> {
     jet1_of(
-        &n.partials_over_piece::<1>(span, [u, v], About::Middle)
+        &n.formula()
+            .partials_over_piece::<1>(piece.spans, piece.own(n, uv), About::Middle)
             .ok()?,
     )
 }
@@ -866,6 +1002,7 @@ mod tests {
     use crate::{Sphere, Torus};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
 
     #[test]
     fn lifted_products_and_paired_quotients_keep_every_endpoint() {
@@ -1066,6 +1203,83 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// A net of period `knots.last()` whose height is `z` at its knots, straight between them.
+    fn heights(knots: &[f64], z: &[f64]) -> Surface {
+        let last = knots.len() - 1;
+        let mut u = vec![knots[0]];
+        u.extend(knots);
+        u.push(knots[last]);
+        let points = z.iter().flat_map(|&z| [0.0, 1.0].map(|y| [0.0, y, z]));
+        let n = NurbsSurface::new(
+            KnotVector::new(1, u).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(z.len(), 2, points.collect()).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(n))
+    }
+
+    /// t2 1261K: a copy's line is rounded as written, so a box beside it may need the span past it.
+    /// The knot `1/4 + e` on turn -3 stands at `-0.875 - 5e` and is written at `-0.875 - 8e`: a box
+    /// from `-0.875 - 6e` is on both sides of it, and one ending at 1.1 as written is past the knot
+    /// 0.1 of the copy +1. Both slopes have to be in the hull, and on neither is one piece accepted.
+    #[test]
+    fn a_box_by_a_line_that_rounds_reads_both_spans() {
+        let e = 0.25 * f64::EPSILON;
+        let (k, p) = (0.25 + e, 0.375 + 2.0 * e);
+        let s = heights(&[0.0, k, 0.3125, p], &[0.0, 1.0, 1.0, 0.0]);
+        let v = Ivl::new(0.2, 0.6);
+        let slopes = |s: &Surface, u: Ivl| {
+            let j = Patch::jet1_over_pieces(s, u, v, &mut Budget::unlimited());
+            j.unwrap().unwrap().su.z
+        };
+        let written = k + -3.0 * p;
+        assert_eq!(written, -0.875 - 8.0 * e);
+        let u = Ivl::new(written.next_up(), written.next_up().next_up());
+        assert_eq!((u.lo, u.hi), (-0.875 - 6.0 * e, -0.875 - 4.0 * e));
+        let got = slopes(&s, u);
+        assert!(got.lo <= 0.0 && got.hi >= 3.999, "{got:?}");
+        // clear of the line, one span
+        let got = slopes(&s, Ivl::new(written + 0.01, written + 0.02));
+        assert!(got.mag() < 1e-9, "{got:?}");
+
+        let next = 0.1 + 1e-9;
+        let s = heights(&[0.0, 0.1, next, 1.0], &[0.0, 0.0, 1.0, 0.0]);
+        let got = slopes(&s, Ivl::new(1.05, 0.1 + 1.0));
+        assert!(got.lo <= 0.0 && got.hi >= 0.99e9, "{got:?}");
+        // on the net's own copy nothing is moved: the span the box lies in alone
+        let got = slopes(&s, Ivl::new(0.05, 0.1));
+        assert!(got.mag() < 1e-9, "{got:?}");
+    }
+
+    /// t2 1264B: so many periods out that a number of turns and the next are one `f64`, no copy's
+    /// spans can be told. The box is refused, at no cost, and no piece holds it; nearer, on both
+    /// sides, it is read.
+    #[test]
+    fn a_box_too_many_periods_out_is_refused() {
+        let s = heights(&[0.0, 0.5, 1.0], &[0.0, 1.0, 0.0]);
+        let v = Ivl::new(0.2, 0.6);
+        let over = |u: Ivl| {
+            let mut budget = Budget::new(100);
+            Patch::jet1_over_pieces(&s, u, v, &mut budget).unwrap()
+        };
+        let far = (1_u64 << 53) as f64;
+        for at in [far + 2.0, -far - 2.0, 2.0 * far, 1e300, -1e300] {
+            assert!(over(Ivl::from(at)).is_none(), "{at}");
+            assert!(Patch::at(&s, Point2::new(at, 0.5)).is_none(), "{at}");
+        }
+        assert!(over(Ivl::new(far, far + 2.0)).is_none());
+        assert!(over(Ivl::new(-far - 2.0, -far)).is_none());
+        let near = (1_u64 << 40) as f64;
+        for m in [near, -near] {
+            let j = over(Ivl::new(m + 0.125, m + 0.25)).unwrap();
+            assert!((j.su.z - Ivl::from(2.0)).mag() < 1e-9, "{:?}", j.su.z);
+        }
     }
 
     /// t2 1218y: across two adjacent `f64` knots `a < b = 0.5` the ramp climbs 1 in one

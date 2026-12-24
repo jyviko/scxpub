@@ -167,7 +167,7 @@ pub use net::Net;
 pub use pole_factor::{CornerTerms, PlaneReading, PoleFactor};
 pub use removal::SurfaceRemoval;
 pub use slice_scale::{ScaleCell, SliceScale};
-pub use surface::{Boundary, KnotLine, NurbsSurface, ParamAxis};
+pub use surface::{Boundary, CopySpan, KnotLine, NurbsSurface, ParamAxis};
 pub use toward::{BesidePole, PoleParam};
 
 /// `Result` with [`NurbsSurfaceError`].

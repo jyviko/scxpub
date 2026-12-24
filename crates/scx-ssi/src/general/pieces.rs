@@ -294,7 +294,7 @@ impl SideCells {
 }
 
 /// Surface `s`'s cells over `extent` ([`SideCells::new`]), `charge` called before each cell is
-/// enclosed. `None` when a box cannot be enclosed.
+/// enclosed. `None` when a box cannot be enclosed or the lines between them cannot be told.
 ///
 /// # Errors
 ///
@@ -327,9 +327,12 @@ fn cells(
             ),
         ),
         Err(_) => (
-            vec![extent.x_min(), extent.x_max()],
-            vec![extent.y_min(), extent.y_max()],
+            Some(vec![extent.x_min(), extent.x_max()]),
+            Some(vec![extent.y_min(), extent.y_max()]),
         ),
+    };
+    let (Some(us), Some(vs)) = (us, vs) else {
+        return Ok(None);
     };
     let mut out = Vec::with_capacity(us.len().saturating_sub(1) * vs.len().saturating_sub(1));
     for u in us.windows(2) {
@@ -1777,7 +1780,10 @@ pub(super) fn onto_knots(s: &Surface, extent: &Extent2d, acc: Accuracy) -> Exten
         (across.norm() * (Ivl::from(b) - Ivl::from(a))).hi <= acc
     };
     let snap = |axis: ParamAxis, lo: f64, hi: f64| -> (f64, f64) {
-        let knots: Vec<f64> = n.knot_lines(axis, lo, hi).map(|k| k.at).collect();
+        // where the lines cannot be told, nothing is taken off
+        let knots: Vec<f64> = (n.knot_lines(axis, lo, hi).into_iter().flatten())
+            .map(|k| k.at)
+            .collect();
         let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
             return (lo, hi);
         };
@@ -1813,15 +1819,15 @@ fn apart_across(s: &Surface, p: Point2, q: Point2, degree: usize, acc: f64) -> b
 
 /// The distinct knots of a direction strictly inside `[lo, hi]`, on whichever copy of a closed
 /// net the range lies ([`NurbsSurface::knot_lines`](scx_nurbs_surface::NurbsSurface::knot_lines)),
-/// with `lo` and `hi` themselves as the ends.
+/// with `lo` and `hi` themselves as the ends. `None` where they cannot be told.
 pub(super) fn breaks(
     n: &scx_nurbs_surface::NurbsSurface<3>,
     axis: ParamAxis,
     lo: f64,
     hi: f64,
-) -> Vec<f64> {
+) -> Option<Vec<f64>> {
     let mut out = vec![lo];
-    out.extend(n.knot_lines(axis, lo, hi).map(|k| k.at));
+    out.extend(n.knot_lines(axis, lo, hi)?.map(|k| k.at));
     out.push(hi);
-    out
+    Some(out)
 }

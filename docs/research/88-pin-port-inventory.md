@@ -160036,3 +160036,50 @@ Two balls of radius 6 on one centre, poles in different places, each less a wedg
 - Pin: builds 28 of 30 asked; ball b with ball or net a at turns 0 and 1 is invalid there (bad loop orientation), right here.
 - sampled: none new. retries: none. slow-downs: one recognition a net beside a sphere, two a pair of nets one of which is drawn to a point, in the Full
   check; not measured. pin-shape: none.
+
+
+## PF7502 as built (12-24): past the cut of a net with a period, proofs read the surface points are read on
+
+- Case: a drum of 5 cut flat, its rim rounded by 1, the side a net of the whole turn that records its period and is cut within the rim, on a quarter of the
+  circle or inside one. Points past the cut were read by the period; proofs read the end span's polynomial carried on. Prove refused the rim, and Sample from
+  0.4 past the cut on. A station 0.04 past the cut stated 1.6e-5 where it was right to 2e-15.
+- `NurbsSurface::copy_span` finds the span on the copy a parameter is on, its lines where `knot_lines` writes them; `turned_home` moves a box back to the net's own
+  copy, exactly where the difference is exact, else outward. The patches, the corrected supports and the net's Taylor and line readers go through them.
+- The cut and the copies' knots are knot lines of a blend (`blend/breaks.rs`): a span over one is refused and the rail crosses it by a joint, as at an inner knot.
+  `turns_across` reads the rows either side of the cut; it called every cut a turn.
+- A joint's piece (`rail.rs` `between`) is cut from the copies either side of the line, made from the whole support for each cut (`NurbsSurface::copies_about`). Points
+  are read on it as on any net; its knots round where the period does, which on a span hardly longer than the rounding is a real distance (5.7e-5 mm on one 2^-36 long
+  under a row 10 mm long). So proofs do not read its formula: it keeps the surface it is a piece of (`as_piece_of`), and `copy_span` names that one's span and turns, whose
+  formula takes the move enclosed. No gap is charged as the rows and knots read are the surface's own. Points are read by the exact
+  period (PF6347), so between a line as written and its exact place, a rounding apart, a point is on the line's other side: the joint's range of `t` holds the rails'
+  crossing of both (`line_off`), and its bounds hold on both pieces over it.
+- A box is moved home before its spans are chosen, not after (t2 1261K): `jet1_over_pieces` lists, copy by copy, the spans the enclosed home range meets, at the cut too (`spans_on_copies`). Chosen
+  by the lines as written it could miss one: a knot 1/4 + e of period 3/8 + 2e (e = 2^-54) stands at -0.875 - 5e on turn -3 and is written at -0.875 - 8e. Where the move is exact a box ending on a
+  knot still reads one span. A piece cut from the copies is read on past its two ends as its end spans.
+- Where one span is accepted without a joint (`breaks.rs` `leaves_piece_but`), a box that comes within a line's rounding of it is refused as one that crosses it. Passed over are the line a foot stands
+  on and is read on from, a cut piece's two ends, and the line of a crossing whose two sides are both read. Which side of a line a foot is told to be on (`choose_picks`, `past_line`, the pieces of a
+  span in `net/lines.rs`) allows for the same rounding (`slip`).
+- Copies are counted in whole numbers (`NurbsSurface::copies_met`), not by adding 1 to an `f64`: from 2^53 periods out `m + 1` is `m`, and `knot_lines` (on main too) and the span list never ended (t2
+  1264B). Past 2^50 periods, over more than 4096 copies, or with an end not finite, the lines are refused, and so is a parameter's span. `knot_lines` gives `None` there, not an empty list, and each
+  reader says what it has then: a fold check, an offset's or a volume map's fit and its jets refuse, a smoothness is below every order, an intersection's cells and a check's smooth normal are not
+  shown, a blend's box is no one piece's, and `turns_across`
+  certifies no turn, whichever direction cannot be told.
+- Where a line of lower multiplicity gives the piece's end span rows of its own, a corrected wall whose rows move there is not read and the proof is withheld.
+- `turns_across` reads the other parameter on its copy too: on a net with a period both ways it took the last span for a parameter past the cut.
+- Inside a quarter the parameter of a circle's net is not its angle: at 0.4 of a quarter the two are 0.041 apart on a radius of 5. The tests read a line's angle off the net.
+- Gained: eight `sphere_box` points on nets, which the pin and scx both refused (`seam_band_past`, `seam_turned_short`, `seam_turned2_past`, `seam_turned_w3`,
+  `_w12`, `_d2`, `_d8`, `_fillet05`; row PF6209, the first PF6154), build and agree with their analytic twins, whose exceptions are gone
+  (measured on 480be32683, before the rebase and the review's two changes; the full run of the final tip checks them again).
+- Compared with main 5f0da7f54e, on 480be32683, where every twin's net records its period (216 blend tests, 23 modules): main fails 6 of them, this slice 5 of the same 6 and no other. Built now:
+  a box corner on the seam of the sphere's net. Left, refused or wrong before and after: a rail that ends on both walls' cuts at one station
+  (`tangent_walls_twin`, `KnotLine` under Prove), a chamfer beside the pole (`InternalPole`), one at the cone's seam (`RibTrace`), an undecided contact of the
+  crossed bores' two rounds under Prove, and a rail's pcurve asked of a support that has a period. They belong to PF6703, which reads such nets so.
+- Left, not looked at: other readers of the end piece past a periodic domain, in scx-ssi `march/certify.rs`, scx-bodyq `net_use.rs`, scx-boolean `tangent_along.rs`
+  and scx-local `replace/reach/net.rs`, `net_crossing.rs` and `no_width.rs`. `Patch::new` and `Patch::at` give one span's formula over whatever box they are asked: their
+  callers in scx-ssi, scx-blend, scx-check, `enclose.rs` and `sheet_reach.rs` choose the box. Those that cut it at a line as written and take the cut for proof that it lies in one span are
+  not guarded past a cut against the line's rounding: row PF8464.
+- sampled: none added. retries: none. slow-downs: every breakpoint of a net is walked where some readers searched; not measured. splits: none.
+- Tests: scx-nurbs-surface `lines_too_far_out_to_tell_are_refused`, scx-surface `a_box_too_many_periods_out_is_refused`, scx-blend `closed_net_cut`, scx-surface `rail_over_cut` and `rail::tests::a_piece_of_a_periodic_net_is_the_net_up_to_its_cuts`, scx-nurbs-surface
+  `a_span_is_found_on_the_copy_the_parameter_is_on`, `a_piece_s_formula_is_the_surface_s_where_its_knots_round`,
+  `a_turn_is_read_on_the_other_directions_copy_too`,
+  scx-surface `a_box_by_a_line_that_rounds_reads_both_spans` and `a_box_by_a_line_that_rounds_is_not_one_pieces`, `turns` and `the_copies_bounds_hold_where_the_ends_are_apart`.
