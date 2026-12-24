@@ -50,6 +50,7 @@ mod mid_surface;
 mod moved_face_extend;
 mod moved_form_shell;
 mod near_records;
+mod net_cap_on_its_ends;
 mod nurbs_revolution_route;
 mod offset_apex;
 mod offset_ball_corners;
