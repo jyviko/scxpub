@@ -53,6 +53,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::Boundary;
 use scx_surface::blend::{Blend, FeetNear, Section, Size as DefSize};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
 
@@ -306,34 +307,51 @@ fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] 
     })
 }
 
-/// Whether a foot of `c` lies past a pole of its face's surface: past an end of the `v`
-/// domain where that end's iso line collapses to a point ([`Surface::pole_lines`]: a sphere's
-/// poles, a cone's apex, a revolution's generator ends on its axis). Past a pole the
-/// parameters do not run on into an extension of the face. On a sphere or a revolution they
+/// Whether a foot of `c` lies past a pole of its face's surface: past an end of the domain
+/// where that end's iso line collapses to a point ([`Surface::pole_lines`]: a sphere's
+/// poles, a cone's apex, a revolution's generator ends on its axis; on a NURBS surface any
+/// side of its net that is one point, [`Surface::collapsed_side`], row `PF7787`). Past a pole
+/// the parameters do not run on into an extension of the face. On a sphere or a revolution they
 /// run back over the surface from the far side of its axis, so the foot names a point the
 /// domain already names, reached as another root of the ball's equations (on the knife-tip
 /// loop, the ball on the sphere's far side, its centre `R + r` from the sphere's centre where
 /// the round's balls stand at `R - r`). On a cone they run past the apex onto the other
-/// nappe, a separate sheet the face never reaches. Either way the ball is not one of the
-/// face's. Ends that do not collapse (a NURBS patch's edge) are not read: past them the
-/// surface's continuation is a fair extension of the face, as T-4812's reach test reads it.
+/// nappe, a separate sheet the face never reaches. A net's pieces continued past such a side
+/// pass through its point the same way, the partial along the side changing sign there and the
+/// normal with it. Either way the ball is not one of the face's. Ends that do not collapse (a
+/// NURBS patch's edge) are not read: past them the surface's continuation is a fair extension
+/// of the face, as T-4812's reach test reads it.
 fn foot_past_a_pole(body: &Brep, c: &Ball) -> bool {
     c.faces.iter().zip(c.uv).any(|(&f, uv)| {
-        body.face(f).is_some_and(|face| {
-            let surface = face.surface();
-            let (lo, hi) = match surface.domain().v {
-                ParamDomain::Bounded(r) => (Some(r.min()), Some(r.max())),
-                ParamDomain::AtLeast { from, .. } => (Some(from), None),
-                ParamDomain::AtMost { to, .. } => (None, Some(to)),
-                _ => (None, None),
-            };
-            surface
-                .pole_lines()
-                .into_iter()
-                .flatten()
-                .any(|p| (lo == Some(p.v) && uv.y < p.v) || (hi == Some(p.v) && uv.y > p.v))
-        })
+        body.face(f)
+            .is_some_and(|face| past_a_pole(face.surface(), uv))
     })
+}
+
+/// Whether `uv` lies past an end of `surface`'s domain that is one point ([`foot_past_a_pole`]).
+fn past_a_pole(surface: &Surface, uv: Point2) -> bool {
+    let ends = |over: ParamDomain| match over {
+        ParamDomain::Bounded(r) => (Some(r.min()), Some(r.max())),
+        ParamDomain::AtLeast { from, .. } => (Some(from), None),
+        ParamDomain::AtMost { to, .. } => (None, Some(to)),
+        _ => (None, None),
+    };
+    let domain = surface.domain();
+    if matches!(surface, Surface::Nurbs(_)) {
+        let past = |over: ParamDomain, x: f64, [low, high]: [Boundary; 2]| {
+            let (lo, hi) = ends(over);
+            (lo.is_some_and(|lo| x < lo) && surface.collapsed_side(low))
+                || (hi.is_some_and(|hi| x > hi) && surface.collapsed_side(high))
+        };
+        return past(domain.u, uv.x, [Boundary::UMin, Boundary::UMax])
+            || past(domain.v, uv.y, [Boundary::VMin, Boundary::VMax]);
+    }
+    let (lo, hi) = ends(domain.v);
+    surface
+        .pole_lines()
+        .into_iter()
+        .flatten()
+        .any(|p| (lo == Some(p.v) && uv.y < p.v) || (hi == Some(p.v) && uv.y > p.v))
 }
 
 /// The vertex at the start (`0`) or end (`1`) of edge `e`'s curve.
@@ -1232,14 +1250,52 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::{Circle, Circle2, Curve, Curve2, Line2};
+    use scx_num::extent2d::Extent2d;
     use scx_num::frame::{Frame, Frame2, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::blend::{Blend, Section, Side, Size, Support};
-    use scx_surface::{Cylinder, Plane, Surface};
+    use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-    use super::{foreign, grown};
+    use super::{foreign, grown, past_a_pole};
+
+    /// Row `PF7787`: a point past either pole of a sphere is told so on its exact NURBS net too,
+    /// whichever way the net runs; one inside, or past the net's own seam, is not. A cylinder's
+    /// net has no pole: past any side of it is a fair extension of the face.
+    #[test]
+    fn a_point_past_a_net_s_pole_is_past_the_sphere_s() {
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let sphere = Surface::Sphere(Sphere::new(frame, mm(25.0), Sense::Forward).unwrap());
+        let whole = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(1.0, 1.0)).unwrap();
+        let net = sphere.to_nurbs(&whole).unwrap();
+        let turned = Surface::Nurbs(Arc::new(net.swapped()));
+        let net = Surface::Nurbs(Arc::new(net));
+        for (u, v, past) in [
+            (0.3, 0.5, false),
+            (0.3, 0.0, false),
+            (0.3, 1.0, false),
+            (0.3, -0.2, true),
+            (0.3, 1.2, true),
+            (-0.2, 0.5, false),
+            (1.2, 0.5, false),
+        ] {
+            assert_eq!(past_a_pole(&sphere, Point2::new(u, v)), past, "{u} {v}");
+            assert_eq!(past_a_pole(&net, Point2::new(u, v)), past, "net {u} {v}");
+            assert_eq!(
+                past_a_pole(&turned, Point2::new(v, u)),
+                past,
+                "turned {u} {v}"
+            );
+        }
+        let bar = Surface::Cylinder(Cylinder::new(frame, mm(15.0), Sense::Forward).unwrap());
+        let over = Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(20.0, 60.0)).unwrap();
+        let bar = Surface::Nurbs(Arc::new(bar.to_nurbs(&over).unwrap()));
+        for (u, v) in [(-1.0, 30.0), (21.0, 30.0), (10.0, -1.0), (10.0, 61.0)] {
+            assert!(!past_a_pole(&bar, Point2::new(u, v)), "bar {u} {v}");
+        }
+    }
 
     /// Row `PF6158`: a post of radius 0.25 on a floor and a ball of 0.5 round its foot. The
     /// station's plane holds two such balls, one beside the edge's point and one across the
