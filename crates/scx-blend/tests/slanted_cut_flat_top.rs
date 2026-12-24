@@ -34,8 +34,7 @@ use scx_blend::{
     blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId, Origin};
-use scx_check::{Class, Findings, Scope, Undecided, check};
+use scx_brep::{Brep, Document, EdgeId, Origin};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -257,56 +256,20 @@ fn the_ring_with_its_seam_at_the_creases_end() {
     }
 }
 
-/// The full check of `b` under `proofs`.
-fn checked(b: &Brep, proofs: Proofs) -> Findings {
-    let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    check(b, &mut cx, Scope::Full).unwrap()
-}
-
-/// A debt (row `PF8080`): with the wall's seam 9 to 15 degrees past the crease's old end the proving
-/// check leaves the wall and the ring's band undecided beside the rail they share. Nothing else is
-/// open, nothing is found, and the check that samples is clean.
-fn wall_and_ring_owed(name: &str, b: &Brep) {
-    let sampled = checked(b, Proofs::Sample);
-    assert!(
-        sampled.is_clean() && sampled.class == Class::Solid,
-        "{name}: {sampled:?}"
-    );
-    let proved = checked(b, Proofs::Prove);
-    assert!(
-        proved.list.is_empty() && proved.class == Class::Solid,
-        "{name}: {proved:?}"
-    );
-    let on = |f: FaceId| b.face(f).unwrap().surface();
-    let [Undecided::SsiRefused { a, b: ring, .. }] = proved.undecided.as_slice() else {
-        panic!("{name}: {:?}", proved.undecided);
-    };
-    assert!(
-        matches!(on(*a), Surface::Cone(_)) && matches!(on(*ring), Surface::Procedural(_)),
-        "{name}: {:?}",
-        proved.undecided
-    );
-}
-
 /// The ring is one closed edge whatever the wall's seam is near: the crease's old ends parted the
 /// rim, and with the seam just past one of them (181, 350 degrees) a link shorter than the rail's
 /// own step round the wall was refused `blend_trim`, as was a cylinder's at `h` 41.
 #[test]
 fn the_ring_at_every_seam() {
-    for seam in [0.0, 1.0, 10.0, 90.0, 181.0, 190.0, 270.0, 350.0, 359.0] {
+    for seam in [
+        0.0, 1.0, 10.0, 90.0, 181.0, 189.0, 190.0, 195.0, 270.0, 350.0, 359.0,
+    ] {
         let s = slanted(Post::Cone, 25.0, 0.3, seam);
         let name = format!("seam {seam}");
         let made = run(&s.body, s.around(), flat(4.5), Proofs::Sample);
         let out = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).done.body;
         near(&name, &out, 18_519.261_23, 1e-3);
-        if seam == 190.0 || seam == 350.0 {
-            wall_and_ring_owed(&name, &out);
-        } else {
-            sound(&name, &out);
-        }
+        sound(&name, &out);
     }
     let s = slanted(Post::Cylinder, 41.0, 0.3, 0.0);
     let out = built("cylinder", &s.body, s.around(), ball(6.0), Proofs::Sample);
