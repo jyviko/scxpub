@@ -25,7 +25,7 @@
 //! - From the rim to `x0` the net lies along the wall: `s N` is at least `-e` and at most the sum over
 //!   the rows of their greatest coefficient, where above 0, times `C(d, j) x0^j`, and the distance
 //!   from the wall is `|N| cos a / (w² (rho + R))`. Where that and `g` are within the pair's
-//!   coincidence, the two are one place from the rim to wherever they may meet, by the
+//!   coincidence (the weight at least `(1 - x0)^p` of the least on the rim), the two are one place from the rim to wherever they may meet, by the
 //!   pair's own reading, as [`crate::tangent_ball`] has it: the rim is the one place they meet.
 //!
 //! The coefficients are enclosed (the extraction's error bounds carried, the products in `Ivl`).
@@ -117,6 +117,8 @@ struct Heights {
     rows: Vec<Vec<Ivl>>,
     /// The weights.
     w: Ivl,
+    /// The least of the weights along the side.
+    rim: f64,
     /// The wall's radius at the points' heights.
     r: Ivl,
     /// The most distance of a point from the frame's origin.
@@ -130,9 +132,10 @@ fn heights(patch: &Patch, wall: &Wall, along_v: bool, high: bool) -> Option<Heig
     // the degrees across from the side and along it
     let (da, db) = if along_v { (p, q) } else { (q, p) };
     let (mut w, mut r, mut far) = (None::<Ivl>, None::<Ivl>, 0.0_f64);
+    let mut rim = f64::INFINITY;
     let mut net = Vec::with_capacity(da + 1);
-    for i in 0..=da {
-        let i = if high { da - i } else { i };
+    for from_side in 0..=da {
+        let i = if high { da - from_side } else { from_side };
         let mut row = Vec::with_capacity(db + 1);
         for j in 0..=db {
             let (h, e) = patch.net.get(if along_v {
@@ -149,6 +152,9 @@ fn heights(patch: &Patch, wall: &Wall, along_v: bool, high: bool) -> Option<Heig
             let [x, y, rad, weight] = c;
             if !weight.is_positive() || !rad.is_positive() {
                 return None;
+            }
+            if from_side == 0 {
+                rim = rim.min(weight.lo);
             }
             let at = rad / weight;
             w = Some(w.map_or(weight, |o| o.hull(weight)));
@@ -175,6 +181,7 @@ fn heights(patch: &Patch, wall: &Wall, along_v: bool, high: bool) -> Option<Heig
     Some(Heights {
         rows,
         w: w?,
+        rim,
         r: r?,
         far,
     })
@@ -197,11 +204,11 @@ fn halved(row: &[Ivl]) -> [Vec<Ivl>; 2] {
     [low, high]
 }
 
-/// The most of `|N|` from the rim to wherever `|N| <= n` may hold on a piece at the rim (module
-/// docs), its `rows` times the sign the net leaves the wall to; `None` where no count of rows
-/// proves it.
-fn along_the_wall(rows: &[Vec<Ivl>], n: f64) -> Option<f64> {
-    let d = rows.len().checked_sub(1)?;
+/// Whether a piece at the rim lies along the wall from the rim to wherever `|N| <= n` may hold on it
+/// (module docs), its `rows` times the sign the net leaves the wall to: `|N|` is there at most what
+/// `room` allows up to that `x0`. `false` where no count of rows proves it.
+fn along_the_wall(rows: &[Vec<Ivl>], n: f64, room: &dyn Fn(Ivl) -> f64) -> bool {
+    let d = rows.len().saturating_sub(1);
     let ends: Vec<(f64, f64)> = rows
         .iter()
         .map(|r| {
@@ -211,12 +218,11 @@ fn along_the_wall(rows: &[Vec<Ivl>], n: f64) -> Option<f64> {
                 })
         })
         .collect();
-    let mut best = None::<f64>;
-    for k in 1..=d {
-        let (rim, rest) = ends.split_at_checked(k)?;
+    (1..=d).any(|k| {
+        let (rim, rest) = ends.split_at(k);
         let m = rest.iter().fold(f64::INFINITY, |m, e| m.min(e.0));
         if !(m > 0.0 && m.is_finite()) {
-            continue;
+            return false;
         }
         let e = rim.iter().fold(0.0_f64, |e, r| e.max(-r.0));
         let need = Ivl::from(e) + Ivl::from(n);
@@ -236,17 +242,13 @@ fn along_the_wall(rows: &[Vec<Ivl>], n: f64) -> Option<f64> {
             .take_while(|x| *x <= 0.5)
             .find(|x| (Ivl::from(m) * share(*x)).lo > need.hi)
         else {
-            continue;
+            return false;
         };
         let most = ends.iter().enumerate().fold(Ivl::from(0.0), |s, (j, r)| {
             s + Ivl::from(r.1.max(0.0)) * choose(d, j) * power(Ivl::from(x0), j)
         });
-        let most = most.hi.max(e);
-        if most.is_finite() {
-            best = Some(best.map_or(most, |b| b.min(most)));
-        }
-    }
-    best
+        most.hi.max(e) <= room(Ivl::from(x0))
+    })
 }
 
 /// Whether the round read as `read` is proved to meet the cylinder or cone `wall` only along one
@@ -346,11 +348,16 @@ fn clear_from(
         if !(scale.is_positive() && n.is_finite()) {
             return false;
         }
-        // The most of `|N|` that is within the coincidence, less the gap.
-        let room = ((Ivl::from(reach) - g) * Ivl::from(scale.lo)).lo;
+        // The most of `|N|` that is within the coincidence, less the gap, up to `x0`: the weight there
+        // is at least the rim row's share of it (a round's weights fall steeply to its middle).
+        let da = rows.len() / 2;
+        let room = |x0: Ivl| {
+            let w = Ivl::from(h.rim) * power(Ivl::from(1.0) - x0, da);
+            ((Ivl::from(reach) - g) * Ivl::from((w.square() * about / wall.cos).lo)).lo
+        };
         let mut open = vec![(rows, 0)];
         while let Some((rows, depth)) = open.pop() {
-            if along_the_wall(&rows, n).is_some_and(|most| most <= room) {
+            if along_the_wall(&rows, n, &room) {
                 continue;
             }
             if depth == HALVINGS {
