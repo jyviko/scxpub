@@ -40,7 +40,8 @@ const TANGENT: f64 = 1e-6;
 /// Why an open link has no centre spine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum NoSpine {
-    /// A centre along it is not found, or the march does not reach the link's end.
+    /// A centre along it is not found, or an end's plane holds none, or the march does not reach
+    /// the link's end.
     Missed,
     /// Which ball of the plane at the edge's parameter `t`, an end of the link, is the round's
     /// is not decided, or the march did not arrive at it.
@@ -802,7 +803,7 @@ mod tests {
             assert_eq!(ask(3.0).unwrap_err(), NoEnd::Empty);
             let edge = Curve::Line(Line::new(p, d).unwrap());
             let got = marched(&supports, &edge, [0.0, 40.0], (false, 2.0), 3.0);
-            assert!(got.is_err());
+            assert_eq!(got.err(), Some(NoSpine::Missed));
         }
     }
 

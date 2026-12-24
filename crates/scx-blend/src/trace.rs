@@ -9679,12 +9679,15 @@ fn open_centre_spine(
     // alone end it, as below. Where the supports touch there, it is the touching ball (row
     // PF1800): the march's last centre is up to a step short of it, a share of the edge's
     // length, and a closing piece run from that far off the end stood off tangent by a gap
-    // that grew with the part. A plane that holds no ball there, or does not tell which is the
-    // round's, is an end no march can be shown to reach
+    // that grew with the part. A plane that does not tell which ball is the round's is an end no
+    // march can be shown to reach. One that holds no ball at all ends no spine: the edge's own
+    // march decides there (a ball that rolls over onto the next face before the edge's end has
+    // no centre in the plane at it: `end_rail_rollover`, r 1.9 against an earlier round of 2)
     let to_centre = match (to_touch, to_held) {
         (Some(c), _) => Some(c),
         (None, Some(Ok(end))) => end.centre(),
-        (None, _) => return Err(NoSpine::End { t: to_t }),
+        (None, Some(Err(NoEnd::Undecided))) => return Err(NoSpine::End { t: to_t }),
+        (None, Some(Err(NoEnd::Empty)) | None) => return Err(Missed),
     };
     let mut uv;
     // the pin's WR-603: a trace whose first through point is a tangent point starts toward
