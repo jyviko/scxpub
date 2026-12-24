@@ -103,6 +103,7 @@ fn a_box_top_moved_until_it_folds_in_its_plane_is_refused() {
 ///
 /// The net claims no proof of the round it stands for, and is not one: the check is asked of the
 /// points the face has.
+#[allow(clippy::unwrap_used, clippy::panic)] // a test's body
 fn round_on(s: f64) -> scx_brep::Brep {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::NurbsSurface;
