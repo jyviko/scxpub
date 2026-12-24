@@ -15670,6 +15670,7 @@ fn once_routed(
     }
     remeasured(&mut draft, &rail_ends);
     leaves_measured(&mut draft, &leave_ends);
+    held_measured(&mut draft, &made, res.zone().mm());
     // each bevel gap gone (row `PF4342` option A, the 12-12 sub-resolution ruling): its area
     // times the resolution bounds the volume it moved
     let zone = res.zone().mm();
@@ -17119,6 +17120,65 @@ fn leaves_measured(draft: &mut Draft, ids: &[VertexId]) {
         };
         if let Some(rec) = draft.vertex_mut(v) {
             rec.accuracy = Some(Arc::new(Recorded { acc, ..had }));
+        }
+    }
+}
+
+/// Row `PF1992`: each vertex of a face a chamfer held along its sections made
+/// ([`Blend::held_along`]) records how far it stands from what is built there ([`built_gap`]),
+/// where that is more than it records. Its rails are sampled ([`Owed::ChamferAlong`]) and a
+/// vertex's record was what the stations read, fitted and cut later: at a groove's tip the edge
+/// between the flanks ended 1.9e-6 off the vertex and the rail there stood as far off its lift,
+/// and the vertex recorded 1.3e-15, which is no bound of anything that ends there.
+///
+/// The basis is kept, and where there is no record one is made on the chamfer's own debt past
+/// `zone`, within which no record is owed. Only what owes a proof grows: a certified record is a
+/// proof of its own and is left, and nothing shrinks. The edges keep their records: a rail's
+/// distance from its lift is its use's bound. A round's faces are not read.
+fn held_measured(draft: &mut Draft, made: &[MadeFace], zone: f64) {
+    let mut vertices: Vec<VertexId> = Vec::new();
+    for m in made {
+        if !m.blend.rolled().is_some_and(Blend::held_along) {
+            continue;
+        }
+        let Some(face) = draft.face(m.face) else {
+            continue;
+        };
+        for lp in face.loops() {
+            for u in lp.uses() {
+                let id = u.record().edge;
+                let Some(e) = draft.edge(id) else {
+                    continue;
+                };
+                vertices.extend(e.start().map(scx_brep::Vertex::id));
+                vertices.extend(e.end().map(scx_brep::Vertex::id));
+            }
+        }
+    }
+    vertices.sort_unstable();
+    vertices.dedup();
+    let grown = |had: Option<Recorded>, gap: f64| {
+        let had = match had {
+            Some(r) if r.basis.owes().is_none() || gap <= r.acc.length().mm() => return None,
+            None if gap <= zone => return None,
+            had => had,
+        };
+        let acc = Accuracy::new(Length::from_mm(gap))?;
+        let basis = had.map_or(
+            Basis::Sampled {
+                owed: Owed::ChamferAlong,
+            },
+            |r| r.basis,
+        );
+        Some(Arc::new(Recorded { acc, basis }))
+    };
+    for v in vertices {
+        let Some(vertex) = draft.vertex(v) else {
+            continue;
+        };
+        let rec = grown(vertex.accuracy().copied(), built_gap(draft, vertex));
+        if let (Some(rec), Some(g)) = (rec, draft.vertex_mut(v)) {
+            g.accuracy = Some(rec);
         }
     }
 }
