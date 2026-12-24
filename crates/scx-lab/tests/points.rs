@@ -604,10 +604,14 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
                 "torus_tilt_between",
                 "torus_tilt_between_nurbs",
                 "cyl_tilt_chamfer_nurbs",
-                "narrow_chamfer_nurbs",
-                "shallow_chamfer_nurbs",
             ],
             Passing::Neither,
+        ),
+        // the same where scx's body is at the truth (PF1992)
+        (
+            "groove_tip_in_sphere",
+            &["narrow_chamfer_nurbs", "shallow_chamfer_nurbs"],
+            Passing::Scx,
         ),
         // the pin's seam rounds lie up to 3.7e-5 inside the rolling ball, past its body's
         // tolerance (docs/12 round-fit-inside-rolling-ball)
@@ -670,13 +674,13 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
         (
             "slanted_cut",
             &["chamfer_4", "chamfer_4_nurbs"],
-            Passing::Undecided,
+            Passing::Scx,
         ),
         // the volumes agree to the lab's measure, one body is off the truth
         (
             "angled_corner_block",
             &["rim_chamfer_0_25", "rim_chamfer_0_25_nurbs"],
-            Passing::Undecided,
+            Passing::Scx,
         ),
         // the same against a truth: solidcore misses it by 0.020
         (

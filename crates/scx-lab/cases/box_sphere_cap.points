@@ -72,7 +72,7 @@ point arcs_chamfer
   expect match
 
 point arcs_chamfer_nurbs
-  note NURBS twin of arcs_chamfer: The arcs chamfered 1: both build 38 faces and match at the points' tolerance. scx at the D59 truth 7838.941131 (PF5987, each foot 1 along the sphere); the pin 0.009 below, its feet the chord 1 from the edge (docs/12 chamfer-section-chord-setback).
+  note NURBS twin of arcs_chamfer: The arcs chamfered 1. scx at the analytic faces' D59 truth 7838.941131, each foot its distance along the sphere, since PF1992 (PF6008); the pin cuts more here (docs/12 pin-chamfer-volume-changes-over-nurbs).
   mode sample
   param R 15.0
   param blend chamfer
@@ -83,8 +83,7 @@ point arcs_chamfer_nurbs
   param y 0.0
   param z 0.0
   pin {"area":2238.9470840537624,"edges":84,"faces":38,"outcome":"valid","rank":4,"vertices":48,"volume":7828.352120555288}
-  expect match
-  twin scx PF6008 volume,shape right=analytic
+  expect truth 7838.941131 tol 0.0002 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
@@ -204,7 +203,6 @@ point all_chamfer_nurbs
   param z 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
-  twin scx PF6008 volume,shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs verdict right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels where they build it
 
@@ -357,7 +355,6 @@ point ball_14_chamfer_0_1_nurbs
   pin {"area":2155.7827438025593,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7672.540287589098}
   expect match
   wrong pin
-  twin scx PF6008 shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
@@ -488,7 +485,7 @@ point caps_cross_offset_nurbs
   param z 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
   twin scx PF6508 verdict right=analytic
   equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
 
@@ -659,7 +656,7 @@ point ball_12_chamfer
   expect match
 
 point ball_12_chamfer_nurbs
-  note NURBS twin of ball_12_chamfer: R 12, the 6 circles chamfered 1: scx at the closed form 6309.202696 (D59, each foot 1 along the sphere); the pin 0.025 below, its feet the chord 1 (docs/12 chamfer-section-chord-setback). One face for each ring, as on the ball itself (PF7235). The chamfer is another solid with nurbs on (PF6008).
+  note NURBS twin of ball_12_chamfer: R 12, the 6 circles chamfered 1, one face for each ring. scx at the analytic faces' D59 truth 6309.202696, each foot its distance along the sphere, since PF1992 (PF6008); the pin cuts more here (docs/12 pin-chamfer-volume-changes-over-nurbs).
   mode sample
   param R 12.0
   param blend chamfer
@@ -670,8 +667,7 @@ point ball_12_chamfer_nurbs
   param y 0.0
   param z 0.0
   pin {"area":1698.8123669367474,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":6276.042159185863}
-  expect match
-  twin scx PF6008 volume,shape right=analytic
+  expect truth 6309.202696 tol 0.0002 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
@@ -746,7 +742,7 @@ point ball_11_chamfer
   expect match
 
 point ball_11_chamfer_nurbs
-  note NURBS twin of ball_11_chamfer: R 11, the 6 circles chamfered 1: scx at the closed form 5333.598392 (D59); the pin 0.017 below (docs/12 chamfer-section-chord-setback). One face for each ring, as on the ball itself (PF7235). The chamfer is another solid with nurbs on (PF6008).
+  note NURBS twin of ball_11_chamfer: R 11, the 6 circles chamfered 1, one face for each ring. scx at the analytic faces' D59 truth 5333.598392, each foot its distance along the sphere, since PF1992 (PF6008); the pin cuts more here (docs/12 pin-chamfer-volume-changes-over-nurbs).
   mode sample
   param R 11.0
   param blend chamfer
@@ -757,8 +753,7 @@ point ball_11_chamfer_nurbs
   param y 0.0
   param z 0.0
   pin {"area":1483.0451290707806,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":5297.853589670959}
-  expect match
-  twin scx PF6008 volume,shape right=analytic
+  expect truth 5333.598392 tol 0.0002 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
@@ -1211,7 +1206,7 @@ point offset_x_chamfer
   expect match
 
 point offset_x_chamfer_nurbs
-  note NURBS twin of offset_x_chamfer: The ball moved 2 along x, chamfer 0.5: beside the kept edges of +x the two chamfers are of unequal height; both build. scx at the D59 truth 7761.135222 (each foot 0.5 along the sphere), the pin at the chord's 7761.134435 (docs/12 chamfer-section-chord-setback).
+  note NURBS twin of offset_x_chamfer: The ball moved 2 along x, chamfer 0.5, the two chamfers beside the kept edges of unequal height. scx at the analytic faces' D59 truth 7761.135222, each foot its distance along the sphere, since PF1992 (PF6008); the pin cuts more here (docs/12 pin-chamfer-volume-changes-over-nurbs).
   mode sample
   param R 15.0
   param blend chamfer
@@ -1222,8 +1217,7 @@ point offset_x_chamfer_nurbs
   param y 0.0
   param z 0.0
   pin {"area":2225.1230299739414,"edges":67,"faces":28,"outcome":"valid","rank":4,"vertices":42,"volume":7759.492659300607}
-  expect match
-  twin scx PF6008 volume,shape right=analytic
+  expect truth 7761.135222 tol 0.0002 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the volume derived by integration on both kernels, nurbs on is another solid on both
 
@@ -1242,7 +1236,7 @@ point offset_xy_far_chamfer
   expect match
 
 point offset_xy_far_chamfer_nurbs
-  note NURBS twin of offset_xy_far_chamfer: The ball moved (6, 6, 0), chamfer 1: chamfers of unequal height meet at the cube's edges; both build. scx at the D59 truth 5466.555866 (each foot 1 along the sphere), the pin at the chord's 5466.548223 (docs/12 chamfer-section-chord-setback).
+  note NURBS twin of offset_xy_far_chamfer: The ball moved (6, 6, 0), chamfer 1, chamfers of unequal height meeting at the cube's edges. scx at the analytic faces' D59 truth 5466.555866, each foot its distance along the sphere, since PF1992 (PF6008); the pin cuts more here (docs/12 pin-chamfer-volume-changes-over-nurbs).
   mode sample
   param R 15.0
   param blend chamfer
@@ -1253,8 +1247,7 @@ point offset_xy_far_chamfer_nurbs
   param y 6.0
   param z 0.0
   pin {"area":1705.5887705173545,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":5460.055265686649}
-  expect match
-  twin scx PF6008 volume,shape right=analytic
+  expect truth 5466.555866 tol 0.0002 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the volume derived by integration on both kernels, nurbs on is another solid on both
 
@@ -1368,7 +1361,7 @@ point ball_10_5_chamfer
   expect match
 
 point ball_10_5_chamfer_nurbs
-  note NURBS twin of ball_10_5_chamfer: one face for each ring, as on the ball itself (PF7235). The chamfer is another solid with nurbs on (PF6008).
+  note NURBS twin of ball_10_5_chamfer: The same circles chamfered 1, one face for each ring. scx at the analytic faces' D59 truth 4778.28752, each foot its distance along the sphere, since PF1992 (PF6008); the pin cuts more here (docs/12 pin-chamfer-volume-changes-over-nurbs).
   mode sample
   param R 10.5
   param blend chamfer
@@ -1379,7 +1372,6 @@ point ball_10_5_chamfer_nurbs
   param y 0.0
   param z 0.0
   pin {"area":1367.4033918495393,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":4728.624601949807}
-  expect match
-  twin scx PF6008 volume,shape right=analytic
+  expect truth 4778.28752 tol 0.0002 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels

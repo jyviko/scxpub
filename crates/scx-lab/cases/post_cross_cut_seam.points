@@ -139,8 +139,7 @@ point chamfer_1
   expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_1_nurbs
-  note NURBS twin of chamfer_1: scx builds 4349.721036 mm3 with nurbs on, 1.03 above its analytic 4348.689498 (PF6008: the chamfer over NURBS sets its feet back); the pin builds 4336.954732 (docs/12 chamfer-wedge-at-link-middle).
-  row PF6008
+  note NURBS twin of chamfer_1: the cut's edges chamfered 1: 4345.196443 with feet 1 along each face's section at every station (D70(B) with D59, an integral, PF6132). The pin builds 4336.954732 from the images.
   mode sample
   param blend chamfer
   param nurbs on
@@ -152,11 +151,7 @@ point chamfer_1_nurbs
   param tool cylinder
   param wall plain
   pin {"area":1655.4291914519429,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4336.954731597026}
-  pin_wrong equal-chamfer-distance-held-at-one-station truth 4345.196443
-  expect known
-  scx {"area":1662.2543793784205,"edges":12,"faces":6,"outcome":"warned","rank":3,"vertices":8,"volume":4349.721036249612}
-  wrong scx
-  twin scx PF6008 volume,undecided-shape right=analytic
+  expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
   twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=undecided
   equivalence required the chamfer's feet lie inside the top plane and the cut cylinder: at y=0 the analytic feet are exact (plane x 0.339746, arc foot 0.883844, 19.110438) and the NURBS ones set back 0.948 and about 0.92, on both kernels; the pin's seam-split analytic chamfer misses too (PF5981), so neither of its two is right
 
@@ -176,7 +171,7 @@ point chamfer_1_seam_180
   expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
 
 point chamfer_1_seam_180_nurbs
-  note NURBS twin of chamfer_1_seam_180: The cut edges chamfered 1 with the seam at 180 degrees, off the cut: both build, scx 3.4e-3 mm3 above the pin (docs/12 chamfer-section-chord-setback).
+  note NURBS twin of chamfer_1_seam_180: the cut's edges chamfered 1: 4345.196443 with feet 1 along each face's section at every station (D70(B) with D59, an integral, PF6132). The pin builds 4349.721005 from the images.
   mode sample
   param blend chamfer
   param nurbs on
@@ -188,8 +183,7 @@ point chamfer_1_seam_180_nurbs
   param tool cylinder
   param wall plain
   pin {"area":1662.2540991503354,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4349.721004649653}
-  expect match
-  twin scx PF6008 volume,undecided-shape right=analytic
+  expect truth 4345.196443 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
   twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=analytic
   equivalence required the chamfer's feet lie inside the top plane and the cut cylinder: at y=0 the analytic feet are exact (plane x 0.339746, arc foot 0.883844, 19.110438) and the NURBS ones set back 0.948 and about 0.92, on both kernels
 

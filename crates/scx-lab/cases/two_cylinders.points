@@ -46,8 +46,7 @@ point square_round_nurbs
   expect match
 
 point lean60_chamfer
-  note The second cylinder leaning to 60 degrees, the rims chamfered 0.1. Open question: the wedge varies round the rims, and scx reads the chamfer's distance at one station (docs/12 equal-chamfer-distance-held-at-one-station), as the pin did up to 6fc7c8262c (20.454172). Since #36160 the pin holds a closed rim station by station: 20.466009. No truth is derived.
-  row PF1992
+  note The second cylinder leaning to 60 degrees, the rims chamfered 0.1: 20.465451479, each foot 0.1 along its wall at every station (an integral, tests/data/chamfer_wrap/lean_rim_truth.py). The pin holds the rim station by station (#36160): 20.466009, 5.6e-4 over.
   mode sample
   param blend chamfer
   param lean 60.0
@@ -55,12 +54,10 @@ point lean60_chamfer
   param rb 0.5
   param size 0.1
   pin {"area":50.216819283879275,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.466009282993223}
-  expect known
-  scx {"area":50.26430181808266,"edges":8,"faces":6,"outcome":"warned","rank":3,"vertices":5,"volume":20.454172096850396}
+  expect truth 20.465451 tol 0.000001 bug equal-chamfer-distance-held-at-one-station
 
 point lean60_chamfer_nurbs
-  note NURBS twin of lean60_chamfer: The second cylinder leaning to 60 degrees, the rims chamfered 0.1. Open question: the wedge varies round the rims, and scx reads the chamfer's distance at one station (docs/12 equal-chamfer-distance-held-at-one-station), as the pin did up to 6fc7c8262c (20.454172). Since #36160 the pin holds a closed rim station by station: 20.466009. No truth is derived.
-  row PF1992
+  note NURBS twin of lean60_chamfer: The second cylinder leaning to 60 degrees, the rims chamfered 0.1: 20.465451479, each foot 0.1 along its wall at every station (an integral, tests/data/chamfer_wrap/lean_rim_truth.py). The pin holds the rim station by station (#36160): 20.466009, 5.6e-4 over.
   mode sample
   param blend chamfer
   param lean 60.0
@@ -68,8 +65,7 @@ point lean60_chamfer_nurbs
   param rb 0.5
   param size 0.1
   pin {"area":50.216806442889535,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.466009282993234}
-  expect known
-  scx {"area":50.26430162663476,"edges":8,"faces":6,"outcome":"warned","rank":3,"vertices":5,"volume":20.45417209684857}
+  expect truth 20.465451 tol 0.000001 bug equal-chamfer-distance-held-at-one-station
 
 point lean15_round
   note A shallow lean (15 degrees), a small round: the rims turn sharply.

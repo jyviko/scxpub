@@ -783,8 +783,7 @@ point axes_rounded_nurbs
   expect ahead
 
 point axes_chamfered
-  note The twelve valleys chamfered 1, a failure: by D59 at every station 3808.8956 (two integrals with no kernel), scx 12.77 short and the pin 9.72.
-  row PF1992
+  note The twelve valleys chamfered 1: by D59 at every station 3808.8956 (two integrals with no kernel); the pin is 9.72 short.
   mode sample
   param bodies axes
   param copy none
@@ -800,14 +799,10 @@ point axes_chamfered
   param turn 45.0
   param valleys all
   pin {"area":1784.723881834217,"edges":69,"faces":23,"outcome":"valid","rank":4,"vertices":48,"volume":3799.1800434171478}
-  pin_wrong chamfer-open-chain-one-offset truth 3808.8956
-  expect known
-  scx {"area":1785.3057537689642,"edges":75,"faces":23,"outcome":"warned","rank":3,"vertices":48,"volume":3796.124558702365}
-  wrong scx
+  expect truth 3808.8956 tol 0.0001 bug chamfer-open-chain-one-offset
 
 point axes_chamfered_nurbs
-  note NURBS twin of axes_chamfered: The twelve valleys chamfered 1, a failure: by D59 at every station 3808.8956 (two integrals with no kernel), scx 12.77 short and the pin 9.72.
-  row PF1992
+  note NURBS twin of axes_chamfered: The twelve valleys chamfered 1: by D59 at every station 3808.8956 (two integrals with no kernel); the pin is 9.72 short.
   mode sample
   param bodies axes
   param copy none
@@ -823,7 +818,4 @@ point axes_chamfered_nurbs
   param turn 45.0
   param valleys all
   pin {"area":1784.7238818342225,"edges":69,"faces":23,"outcome":"valid","rank":4,"vertices":48,"volume":3799.1800434171487}
-  pin_wrong chamfer-open-chain-one-offset truth 3808.8956
-  expect known
-  scx {"area":1785.3057537689642,"edges":75,"faces":23,"outcome":"warned","rank":3,"vertices":48,"volume":3796.124558702365}
-  wrong scx
+  expect truth 3808.8956 tol 0.0001 bug chamfer-open-chain-one-offset
