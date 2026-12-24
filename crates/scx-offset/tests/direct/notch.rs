@@ -679,3 +679,55 @@ fn a_draft_beside_a_round_on_a_net_that_is_not_read_is_refused_by_name() {
         }
     });
 }
+
+/// A round of 1 along a chamfer of 4 and the wall, the edge of wall and top then chamfered by 2,
+/// every curved face stored as a net (row PF8519): the wall moved in by 0.45 with the second
+/// chamfer named. The chamfer came along and the round was cut where it stood, 7630.1758 for
+/// 7629.4960, without a warning. A cylinder follows, and so does a net with no second chamfer on it;
+/// with both on a net the corner is refused.
+#[test]
+fn a_named_chamfer_leaves_no_round_on_a_net_behind() {
+    in_both(|cx| {
+        let drawn = |y: f64, second: bool, cx: &mut Cx<'_>| {
+            let cube = scx_make::block(&frame(0., y, 0.), [mm(20.), mm(20. - y), mm(20.)], cx);
+            let b = cube.unwrap().body;
+            let ids = [
+                plane(&b, Vec3::X, Point3::new(0., 9., 9.)),
+                plane(&b, Vec3::Y, Point3::new(9., y, 9.)),
+                plane(&b, Vec3::Z, Point3::new(9., 9., 20.)),
+            ];
+            let bevel = |d| (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+            let (b, wide, ids) = put(&b, shared(&b, ids[0], ids[2]), bevel(4.), ids, cx);
+            let edge = shared(&b, ids[1], wide);
+            let ids = [wide, ids[1], ids[2]];
+            let (b, _, ids) = put(&b, edge, (Size::Radius(mm(1.)), Section::Circle), ids, cx);
+            if !second {
+                return (b, ids[1], None);
+            }
+            let (b, last, ids) = put(&b, shared(&b, ids[1], ids[2]), bevel(2.), ids, cx);
+            (b, ids[1], Some(last))
+        };
+        for second in [false, true] {
+            let (b, wall, last) = drawn(0., second, cx);
+            let net = on_nets(&b, 0., cx);
+            valid(&net, cx);
+            let fresh = valid(&drawn(0.45, second, cx).0, cx);
+            for (b, on_net) in [(&b, false), (&net, true)] {
+                let named: Vec<_> = last.into_iter().collect();
+                let made = direct::prepare_with_chamfers(b, &[wall], &named, cx)
+                    .and_then(|p| p.apply(Motion::Translate(Vec3::Y * 0.45), cx));
+                match made {
+                    Ok(m) => {
+                        let v = valid(&m.body, cx);
+                        assert!((v - fresh).abs() < 1e-6, "{second}: {v} for {fresh}");
+                    }
+                    // The net's corner with both chamfers may be made one day.
+                    Err(e) => assert!(
+                        second && on_net && matches!(e, OffsetError::Reblend(_)),
+                        "{e:?}"
+                    ),
+                }
+            }
+        }
+    });
+}
