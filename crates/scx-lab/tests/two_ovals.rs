@@ -216,15 +216,21 @@ fn point(q: Asked, sketch: &str, walls: &str) -> Point {
 #[test]
 fn each_solid_has_the_volume_of_its_section() {
     for (draft, walls) in [(0.0, "each"), (0.0, "one"), (5.0, "each"), (-5.0, "each")] {
-        for (lower, of, sketch) in [
-            (0.0, [true, false], "one"),
-            (0.0, [false, true], "one"),
-            (1.0, [true, false], "two"),
-            (0.0, [true, true], "one"),
-            (0.0, [true, true], "two"),
+        for (lower, of, sketch, ha) in [
+            (0.0, [true, false], "one", 10.0),
+            (0.0, [false, true], "one", 10.0),
+            (1.0, [true, false], "two", 10.0),
+            (0.0, [true, true], "one", 10.0),
+            (0.0, [true, true], "two", 10.0),
+            // A as high as B, and higher (PF7882)
+            (0.0, [true, true], "one", 20.0),
+            (0.0, [true, true], "two", 20.0),
+            (0.0, [true, true], "one", 25.0),
+            (0.0, [true, true], "two", 25.0),
         ] {
             let q = Asked {
                 draft,
+                ha,
                 lower,
                 of,
                 ..DRAWN
@@ -236,8 +242,16 @@ fn each_solid_has_the_volume_of_its_section() {
                 panic!("no mode");
             };
             let Some((got, _)) = m.volume else {
-                panic!("{draft} {walls} {lower} {of:?} {sketch}: {m:?}");
+                panic!("{draft} {ha} {walls} {lower} {of:?} {sketch}: {m:?}");
             };
+            // Leaning in, the walls' two nets also cross beside the line they touch along; that
+            // is left out as the fits' error, and said so beside the pair's other debts (PF7882).
+            // Not asked at A 25: that crossing is on the side of the touch where the search of the
+            // walls' sides loses it, and nothing says so (open row PF8378).
+            if draft > 0.0 && ha == 20.0 {
+                let said = m.owed.iter().any(|o| o == "RimStripWidth");
+                assert!(said, "{ha} {sketch}: {:?}", m.owed);
+            }
             let want = volume(q);
             // a wall's net is within a tenth of the resolution (1e-5 mm) of it, an area of at
             // most 2,500 mm^2

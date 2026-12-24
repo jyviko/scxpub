@@ -380,6 +380,56 @@ fn one_solid_twice_is_one_solid() {
     assert!((volume_of(&r.body) - 8000.0).abs() < 1e-6);
 }
 
+/// Two boxes on one another, 10 x 10 x 10 and 10 x 10 x 8, share a whole face corner for corner:
+/// one closed box of 1000 + 800 mm3 and 6 faces with one shell, the 2 pairs of the shared face
+/// named and said. Where the upper box is 5 x 8 x 10 the two share part of a face, no triangle of one
+/// is on a triangle of the other, and they are joined as before: 1000 + 400.
+#[test]
+fn boxes_that_share_a_whole_face_are_one_box() {
+    let block = cuboid([0.0; 3], [10.0; 3], true);
+    let whole = cuboid([0.0, 0.0, 10.0], [10.0, 10.0, 18.0], true);
+    for mesh in meshes(&[block.clone(), whole]) {
+        assert_eq!(mesh.fins().len(), 2);
+        assert_eq!((mesh.triangles().len(), mesh.positions().len()), (20, 12));
+        mesh.check_closed().unwrap();
+        let r = run(&mesh, 1e-3).unwrap();
+        assert!((volume_of(&r.body) - 1800.0).abs() < 1e-6);
+        assert_eq!(counts(&r.body), [6, 1]);
+        let doc = Document::default();
+        let full = scx_check::check(&r.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(full.is_clean(), "{:?}", full.list);
+        let said = WarningKind::FinsRemoved { pairs: 2 };
+        assert_eq!(r.warnings.iter().filter(|w| w.kind == said).count(), 1);
+    }
+    let part = cuboid([2.0, 1.0, 10.0], [7.0, 9.0, 20.0], true);
+    for mesh in meshes(&[block, part]) {
+        assert!(mesh.fins().is_empty());
+        assert_eq!(fault(&mesh, 1e-3, 1400.0, 1e-6), None);
+    }
+}
+
+/// A box and a cavity on the same triangles bound nothing: the mesh has no triangle left, all 12
+/// pairs named, and no body is made of it.
+#[test]
+fn a_mesh_of_nothing_but_fins_is_refused_as_empty() {
+    let block = cuboid([0.0; 3], [10.0; 3], true);
+    let turned = block.iter().map(|&[a, b, c]| [a, c, b]);
+    let soup: Soup = block.iter().copied().chain(turned).collect();
+    let mesh = weld(&soup, Weld::Exact, &Document::default()).unwrap();
+    assert_eq!((mesh.triangles().len(), mesh.fins().len()), (0, 12));
+    let e = run(&mesh, 1e-3).unwrap_err();
+    assert!(matches!(e, MeshError::Refused(MeshRefusal::Empty)), "{e:?}");
+
+    // The cavity's sides divided along their other diagonals: no triangle is on another, so
+    // there is no fin, and four triangles are on each edge of the box.
+    let soup = [block, cuboid([0.0; 3], [10.0; 3], false)].concat();
+    let e = weld(&soup, Weld::Exact, &Document::default()).unwrap_err();
+    assert!(
+        matches!(e, MeshError::Refused(MeshRefusal::NonManifoldEdge { .. })),
+        "{e:?}"
+    );
+}
+
 /// Solids that stand apart, or in a cavity of another and clear of it, share nothing: each keeps
 /// the form of a mesh without overlaps, 8125 and 8000 - 1000 + 125, and the body is sound.
 #[test]

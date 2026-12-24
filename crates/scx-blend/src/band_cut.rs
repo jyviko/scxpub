@@ -435,13 +435,23 @@ struct Ball {
 }
 
 impl Ball {
-    /// The trace's first station's section read without its proof (row `PF3811`).
-    fn of(c: &SectionNear) -> Self {
+    /// The trace's first station's section read without its proof (row `PF3811`), at the
+    /// edge's point `at`.
+    fn of(c: &SectionNear, at: Point3) -> Self {
+        Self::read(c.faces, &c.near, c.held, at)
+    }
+
+    /// The section `near` at the edge's point `at`. A chamfer `held` from its edge has no ball:
+    /// its centre is the edge's own point, whichever curve its feet are held from. The faces'
+    /// meeting that they are ([`crate::trace`], row `PF5548`) runs within the edge's accuracy of
+    /// the curve the edge carries, which the part's crossings here are read on, so its point
+    /// would put the edge itself to either side of the section's corner by rounding.
+    fn read(faces: [scx_brep::FaceId; 2], near: &FeetNear, held: bool, at: Point3) -> Self {
         Self {
-            faces: c.faces,
-            uv: c.near.uv,
-            feet: c.near.feet,
-            centre: c.near.centre,
+            faces,
+            uv: near.uv,
+            feet: near.feet,
+            centre: if held { at } else { near.centre },
         }
     }
 }
@@ -567,7 +577,7 @@ impl Judge<'_, '_, '_> {
         let contacts = self.contacts(&chain, e, &ask.size, ask.section, &at, budget)?;
         for (s, c) in stations.iter_mut().zip(contacts) {
             if let (Some(c), Some((at, _))) = (c, s.plane) {
-                let c = Ball::of(&c);
+                let c = Ball::of(&c, at);
                 s.reach = at.distance(c.centre);
                 // row PF2688: a foot past a pole of its surface is another root of the
                 // ball's equations, not a ball of this band (`foot_past_a_pole`): the section
@@ -986,12 +996,8 @@ impl Judge<'_, '_, '_> {
         let Some(own) = grown(&blend, (t, at), near, self.tolerance.mm()) else {
             return Ok(false);
         };
-        let ball = Ball {
-            faces,
-            uv: own.uv,
-            feet: own.feet,
-            centre: own.centre,
-        };
+        let held = matches!(blend.size(), DefSize::Chords(_));
+        let ball = Ball::read(faces, &own, held, at);
         if foot_past_a_pole(self.body, &ball) {
             return Ok(false);
         }
@@ -1104,7 +1110,10 @@ impl Judge<'_, '_, '_> {
         let (Some(Some(c)), Some(station)) = (c.into_iter().next(), s.stations.get_mut(m)) else {
             return Ok(false);
         };
-        self.keeps(station, &Ball::of(&c), chord, budget)
+        let Some((at, _)) = station.plane else {
+            return Ok(false);
+        };
+        self.keeps(station, &Ball::of(&c, at), chord, budget)
     }
 
     /// Whether the band of edge `e` runs on past its end at `at` onto material it keeps

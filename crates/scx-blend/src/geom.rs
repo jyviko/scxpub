@@ -10916,6 +10916,15 @@ impl Ctx<'_> {
             Some(past) => Some(owed.map_or(past, |b| past.join(b))),
             None => owed,
         };
+        // where its spine runs on a curve two faces meet in, measured between its places (row
+        // PF5548), likewise
+        let owed = match self.run.rim() {
+            Some(rim) => {
+                let rim = Basis::Sampled { owed: rim };
+                Some(owed.map_or(rim, |b| rim.join(b)))
+            }
+            None => owed,
+        };
         // over closing pieces (research 80 `BL52d`) the net and rails are certified forward
         // only before them; insert records the pieces' backward bound. Where the trace ran
         // on past an end (row PF1008), the rails are bounded over the run's own span, the

@@ -1815,3 +1815,94 @@ fn a_tangent_rim_of_any_wall_does_not_clip_its_section_short() {
         }
     }
 }
+
+/// A rod (radius 10, 17 high) and a cone standing about it from `z = -1` to `top`, its radius
+/// `26.25 - z`, its axis 0.75 off: they touch at the seam of both, on the rod's top rim. Both
+/// moved by `(1000, -350, 1100)`: each operation in either order against closed forms, the common
+/// volume an integral over the height taken outside the kernel.
+fn rod_and_cone_touching(top: f64) {
+    use scx_num::math::Affine;
+    const COMMON: f64 = 5_314.645_217_324;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let up = [0., 0., 1.];
+    let shift = Affine::translation(Vec3::new(1000., -350., 1100.));
+    let placed = |b: Brep| {
+        let mut draft = b.edit();
+        draft.transform(&shift, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    };
+    let rod = placed(
+        cylinder(&frame([0.; 3], up), mm(10.), mm(17.), &doc)
+            .unwrap()
+            .body,
+    );
+    let ends = [27.25, 26.25 - top];
+    let cone = placed(
+        scx_testkit::bodies::made::cone(
+            &frame([0.75, 0., -1.], up),
+            ends.map(mm),
+            mm(top + 1.),
+            &doc,
+        )
+        .unwrap()
+        .body,
+    );
+    let of_rod = PI * 1700.;
+    let of_cone =
+        PI * (top + 1.) / 3. * (ends[0] * ends[0] + ends[0] * ends[1] + ends[1] * ends[1]);
+    for (name, a, b, op, expected) in [
+        ("rod and cone", &rod, &cone, BooleanOp::Intersect, COMMON),
+        ("cone and rod", &cone, &rod, BooleanOp::Intersect, COMMON),
+        (
+            "rod or cone",
+            &rod,
+            &cone,
+            BooleanOp::Union,
+            of_rod + of_cone - COMMON,
+        ),
+        (
+            "cone or rod",
+            &cone,
+            &rod,
+            BooleanOp::Union,
+            of_rod + of_cone - COMMON,
+        ),
+        (
+            "rod less cone",
+            &rod,
+            &cone,
+            BooleanOp::Subtract,
+            of_rod - COMMON,
+        ),
+        (
+            "cone less rod",
+            &cone,
+            &rod,
+            BooleanOp::Subtract,
+            of_cone - COMMON,
+        ),
+    ] {
+        let got = run(|cx| boolean(a, b, op, cx)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let v = volume(&got.body);
+        assert!((v - expected).abs() <= 1e-6, "{name}: {v} for {expected}");
+        if op == BooleanOp::Intersect {
+            let check =
+                run(|cx| scx_check::check(&got.body, cx, scx_check::Scope::Import)).unwrap();
+            assert!(check.is_clean(), "{name}: {:?}", check.list);
+        }
+    }
+}
+
+/// The cone runs on past the rod's rim, and its seam goes through the touch: a seam is no rim, so
+/// the rod's window is still moved by the rounding. Without that the cone's wall was refused (`Trace`).
+#[test]
+fn a_touch_on_the_tool_s_seam_builds_in_either_order() {
+    rod_and_cone_touching(18.);
+}
+
+/// The cone ends in the plane of the rod's top, the touch on both rims.
+#[test]
+fn two_rims_touching_in_one_plane_build_in_either_order() {
+    rod_and_cone_touching(17.);
+}

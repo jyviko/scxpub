@@ -879,6 +879,11 @@ impl Brep {
     pub(crate) fn proof_cell(&self) -> &std::sync::OnceLock<crate::proof::ContractProof> {
         self.cells.proof()
     }
+
+    /// The body's edges' meetings (`meeting`).
+    pub(crate) fn meetings(&self) -> &crate::meeting::Meetings {
+        self.cells.meetings()
+    }
 }
 
 /// The same iterator drives both the id map and the corresponding

@@ -307,6 +307,14 @@ pub enum TraceError {
         /// too wide to settle the sign ([`ErrorKind::Unsupported`]).
         turns: bool,
     },
+    /// The curve the faces of an edge a chamfer is held from meet in is not solved, or is
+    /// further from the edge than the edge's accuracy (row `PF5548`).
+    Rim {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: scx_surface::blend::RimError,
+    },
     /// The widest wedge along an edge of a chamfer of unequal sizes cannot be bounded
     /// (research 80 row `BL54b`): an edge without two pcurve uses, or whose faces' normals are
     /// not enclosed clear of zero length in the pieces allowed. Without the bound the
@@ -556,6 +564,7 @@ impl TraceError {
             | Self::AtSeam { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
+            | Self::Rim { .. }
             | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. }
             | Self::JoinUncrossed { .. }
@@ -633,6 +642,7 @@ impl TraceError {
             Self::AtSeam { .. } => "trace_at_seam",
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
+            Self::Rim { .. } => "trace_rim",
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
@@ -821,6 +831,19 @@ impl fmt::Display for TraceError {
                  over t = {}..{}",
                 t[0], t[1]
             ),
+            Self::Rim { cause, .. } => match cause {
+                scx_surface::blend::RimError::Unsolved { t } => write!(
+                    f,
+                    "the edge's two faces have no point in common found beside it at t = {t}"
+                ),
+                scx_surface::blend::RimError::Strays { by } => write!(
+                    f,
+                    "the curve the edge's two faces meet in runs {by} mm from the edge, further \
+                     than the edge's accuracy"
+                ),
+                scx_surface::blend::RimError::Exhausted(e) => e.fmt(f),
+                scx_surface::blend::RimError::Stopped => f.write_str("stopped"),
+            },
             Self::WedgeUnbounded { .. } => write!(
                 f,
                 "the widest wedge along the edge cannot be bounded, so unequal chamfer \
@@ -1102,6 +1125,7 @@ impl scx_brep::Located for TraceError {
             | Self::TangentEnd { edge, .. }
             | Self::Folds { edge, .. }
             | Self::LeavesWedge { edge, .. }
+            | Self::Rim { edge, .. }
             | Self::WedgeUnbounded { edge }
             | Self::Station { edge, .. }
             | Self::Rail { edge, .. }

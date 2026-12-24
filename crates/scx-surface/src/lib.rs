@@ -248,7 +248,7 @@ pub use meet_curvature::meet_curvature;
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, Trim};
-pub use nurbs_hits::net_normal;
+pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
@@ -276,9 +276,9 @@ pub use procedural::{
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
-    Candidate, NormalSide, RecognizeKinds, Recognized, RevolvedShape, RuledShape, Rulings,
-    SurfaceShape, Written, candidates, normals_oppose, recognize, recognize_kinds,
-    recognize_revolution, recognize_written, surface_shape,
+    Candidate, NormalSide, RecognizeKinds, Recognized, RepairedPole, RepairedSide, RevolvedShape,
+    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, recognize,
+    recognize_kinds, recognize_revolution, recognize_written, repaired_side, surface_shape,
 };
 pub use revolution::{Profile, Turned};
 pub use same::{same_surface, uv_twin_gap};

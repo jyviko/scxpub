@@ -6508,7 +6508,24 @@ fn answered(
                 None => Err(
                     match bands_fit(body, asks, carry, cx).and_then(|b| match b {
                         Some(b) => Ok(Some(b)),
-                        None => faces_fit(body, asks, cx, FitScope::of(asks, opts, &e)),
+                        // the build failed and did not say at what size: the rails' fit is
+                        // named only where the sizes past it do not build either (row PF5548)
+                        None => {
+                            match faces_fit_bounded(
+                                body,
+                                asks,
+                                cx,
+                                FitScope::of(asks, opts, &e),
+                                Past::Accuracy,
+                            )? {
+                                Some((refused, bound))
+                                    if !builds_past_fit(body, asks, opts, &refused, bound, cx)? =>
+                                {
+                                    Ok(Some(refused))
+                                }
+                                _ => Ok(None),
+                            }
+                        }
                     }) {
                         Ok(Some(refused)) => refused,
                         Ok(None) => e,
@@ -7771,6 +7788,55 @@ fn folds_past_fit(
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(true),
+    }
+}
+
+/// Whether a blend past `bound`, the size at which a rail of `refused`'s edge leaves its face,
+/// builds: `asks` with that edge's ask halfway from the bound to the size asked (row `PF5548`).
+/// Asked after a build that failed for no reason of size: a rail leaving its face is a limit
+/// only where what is built past it fails too, and where the blend is cut at the face's edge
+/// instead it is none (4.32 was named at 10 on a hole's rim over a round, which every size from
+/// there to 9.99 builds). That the blend builds at the size named is [`fit_named_if_built`]'s
+/// check. An ask of no single size, or a trial the budget ends, is not shown to fail, and
+/// counts as building.
+///
+/// # Errors
+///
+/// A stop.
+// perf: one blend more on a build that failed where a rail's fit would be named
+fn builds_past_fit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    refused: &InsertError,
+    bound: f64,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let InsertError::TooLarge { edge, .. } = *refused else {
+        return Ok(false);
+    };
+    let mut past = asks.to_vec();
+    let Some(ask) = past.iter_mut().find(|a| a.edges.contains(&edge)) else {
+        return Ok(true);
+    };
+    let own = ask.size.scale().mm();
+    let Some(size) = corner::scaled_size(&ask.size, 0.5 * (bound + own) / own) else {
+        return Ok(true);
+    };
+    ask.size = size;
+    // its own warnings and work are not the refusal's
+    let mut scratch = Scratch::new();
+    let mut own = Cx::new(
+        cx.doc,
+        cx.settings,
+        &mut scratch,
+        cx.stop,
+        &scx_brep::op::NoTrace,
+    );
+    match blend_once(body, &past, opts, &mut own) {
+        Err(InsertError::Stopped) => Err(InsertError::Stopped),
+        Ok(_) | Err(InsertError::Exhausted(_)) => Ok(true),
+        Err(_) => Ok(false),
     }
 }
 
@@ -10254,15 +10320,17 @@ fn is_beyond(plan: &Plan, o: &Overflow) -> bool {
 fn flattened(
     body: &Brep,
     asks: &[BlendAsk],
-    crate::flat::CornerFlats {
-        vertex,
-        replaces,
-        with,
-    }: &crate::flat::CornerFlats,
+    flats: &crate::flat::CornerFlats,
     opts: &BlendOptions,
     budget: &Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    let crate::flat::CornerFlats {
+        vertex,
+        replaces,
+        with,
+        ..
+    } = flats;
     if with.is_empty() {
         return Ok(None);
     }
@@ -10283,6 +10351,7 @@ fn flattened(
             });
         }
     };
+    flats.note_repairs(cx);
     match on_edited(&flat, first, asks, opts, cx, budget) {
         Ok(made) => Ok(Some(made)),
         Err(e)
@@ -15678,6 +15747,12 @@ fn once(
     if let Some(overflow) = crate::crease::floor_gone(body, plan, asks, budget, cx)? {
         let cut = (&[][..], &floors[..]);
         let made = crate::crease::crease_stopped(body, plan, asks, overflow, cut, budget, cx)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // a closed convex chamfer that takes the wall it runs along whole, down to its far edge or
+    // past it (row PF5548), decided from the geometry
+    if let Some(made) = crate::crease_sheet::wall_taken_whole(body, plan, asks, budget, cx)? {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
@@ -34539,9 +34614,11 @@ mod tests {
             .body;
         let edge: EdgeId = cube.edges().next().unwrap().id();
         let face = cube.faces().next().unwrap().id();
+        // halfway from the fit, 10, to it the ball still leaves nothing of the cube, so the fit
+        // is a limit (row PF5548); one of 15 builds past it
         let ask = BlendAsk {
             edges: vec![edge],
-            size: Size::Radius(Length::from_mm(20.0)),
+            size: Size::Radius(Length::from_mm(100.0)),
             section: Section::Circle,
         };
         let sense = Sense::Forward;
@@ -34950,6 +35027,7 @@ mod tests {
                 vertex,
                 replaces: false,
                 with: vec![(wall, Surface::Cylinder(s))],
+                repairs: Vec::new(),
             };
             let (doc, mut scratch) = (Document::default(), Scratch::new());
             let cx = &mut Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);

@@ -440,8 +440,8 @@ impl Drawn {
         loft(&self.sections(), &Loft::new(), &mut plain.cx(&doc)).unwrap_err()
     }
 
-    /// The body of `loft_capped` through the same circles.
-    fn capped(&self) -> Brep {
+    /// `loft_capped` through the same circles.
+    fn capped(&self) -> Result<Brep, MakeError> {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let at = Point3::from_array(self.origin);
         let frame = Frame::new(at, v(self.z), v(self.x)).unwrap();
@@ -454,7 +454,7 @@ impl Drawn {
         };
         let sections: Vec<Vec<PatchSide>> = self.circles.iter().map(one).collect();
         let (mut plain, doc) = (PlainCx::new(), Document::default());
-        loft_capped(&sections, 3, &mut plain.cx(&doc)).unwrap().body
+        loft_capped(&sections, 3, &mut plain.cx(&doc)).map(|m| m.body)
     }
 
     fn sections(&self) -> Vec<Section> {
@@ -631,19 +631,22 @@ fn a_loft_that_goes_back_inside_itself_is_sound() {
 /// through 0 to -1.52 and back up. So it is drawn to a point at v = 0.6274 and at 0.9197, with a
 /// lobe between that no section asks for: refused by name, at the first of the two (row `PF7644`).
 ///
-/// `loft_capped` through the same circles asks nothing of the kind and builds it, with solidcore's
-/// volume. The full check does not call that body clean (row `PF7027`); that the wall passes
-/// through itself is not found yet (row `PF7188`).
+/// `loft_capped` through the same circles refuses it by the same name (row `PF7906`). Asked for with
+/// folds it is built, with solidcore's volume, and the full check does not call that body clean
+/// (row `PF7027`).
 #[test]
 fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
-    match HOLLOW_B.refused() {
-        MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross {
-            at: [_, v],
-            how: Crossed::Centre,
-        })) => assert!((v - 0.6274).abs() < 1e-4, "{v}"),
-        e => panic!("{e:?}"),
+    for refused in [HOLLOW_B.refused(), HOLLOW_B.capped().unwrap_err()] {
+        match refused {
+            MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross {
+                at: [_, v],
+                how: Crossed::Centre,
+            })) => assert!((v - 0.6274).abs() < 1e-4, "{v}"),
+            e => panic!("{e:?}"),
+        }
     }
-    let b = HOLLOW_B.capped();
+    let folds = (1..=5).map(|k| k..5).collect();
+    let b = made(&HOLLOW_B.sections(), &Loft::new().with_folds(folds));
     near(vol(&b), 174.43143140125875);
     let mut walls = b
         .faces()

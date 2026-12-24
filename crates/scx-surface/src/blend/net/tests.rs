@@ -28,8 +28,9 @@ use super::super::{
     Blend, Fullness, KnotLine, Law, LawRound, Measure, Section, Side, Size, SmoothOrder, Support,
 };
 use super::{
-    BlendNet, Folding, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim, SpanProof,
-    Undecided,
+    BlendNet, Folding, Laid, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim,
+    SpanProof, Undecided,
+    forward::{End, keep_forward, regular},
 };
 use crate::{Cylinder, Plane, Surface};
 
@@ -4557,4 +4558,261 @@ fn a_net_over_a_jump_stops_halving_and_states_its_gap() {
     // The foot jumps by R 0.08, so no net is nearer than half of that there. One cut at the jump is
     // the whole of it off, on the side it does not run on from.
     assert!(worst < 0.6 * R * 0.08, "{worst}");
+}
+
+/// The face ends at the foot itself.
+const FOOT: End = End { foot: 0, part: 0.0 };
+
+/// A held chamfer's foot whose rate at the span's end came out `-9e-5` where the rail goes on
+/// as `0.027 s^3` (row `PF5548`, `hole_rim_over_round` at 9.999), beside a rail that runs
+/// steadily. The knot's rate is written again on a short part of the span: the rail never goes
+/// back, its points move by no more than the distance recorded, the other rail's by nothing,
+/// and the parts join `C1`. Within a tolerance smaller than the move nothing is written.
+#[test]
+fn a_foot_that_turns_back_at_a_knot_goes_forward() {
+    let (back, up) = (-9e-5, 0.027);
+    let span = || Laid {
+        t: [0.0, 1.0],
+        rows: vec![
+            vec![[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+            vec![[back / 3.0, 0.0, 0.0, 1.0], [1.0 / 3.0, 0.0, 1.0, 1.0]],
+            vec![
+                [2.0 * back / 3.0, 0.0, 0.0, 1.0],
+                [2.0 / 3.0, 0.0, 1.0, 1.0],
+            ],
+            vec![[back + up, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0]],
+        ],
+        proof: SpanProof::Unproven {
+            sampled: 1e-7,
+            why: Undecided::Sampled,
+        },
+    };
+    // a rail's point and rate by the parameter
+    let at = |spans: &[Laid], j: usize, t: f64| {
+        let s = spans.iter().find(|s| t <= s.t[1]).unwrap();
+        let w = s.t[1] - s.t[0];
+        let x = (t - s.t[0]) / w;
+        let q: Vec<f64> = s.rows.iter().map(|r| r[j][0]).collect();
+        let y = 1.0 - x;
+        (
+            y * y * y * q[0] + 3.0 * x * y * y * q[1] + 3.0 * x * x * y * q[2] + x * x * x * q[3],
+            3.0 / w * (y * y * (q[1] - q[0]) + 2.0 * x * y * (q[2] - q[1]) + x * x * (q[3] - q[2])),
+        )
+    };
+    let was = [span()];
+    let mut now = vec![span()];
+    // the span records the whole move of its control point, 1.75e-5, of which its row moves 4/9
+    assert!(keep_forward(&mut now, FOOT, 2e-5));
+    assert!(now.len() > 1);
+    let SpanProof::Unproven { sampled, .. } = now[0].proof else {
+        panic!("{:?}", now[0].proof);
+    };
+    let mut most = 0.0_f64;
+    for i in 0..=4000 {
+        let t = f64::from(i) / 4000.0;
+        let ((p, rate), (q, _)) = (at(&now, 0, t), at(&was, 0, t));
+        assert!(rate > 0.0, "{t}: {rate}");
+        most = most.max((p - q).abs());
+        assert!((at(&now, 1, t).0 - t).abs() < 1e-15, "{t}");
+    }
+    assert!(
+        most < 1e-5 && most <= sampled - 1e-7 + 1e-15,
+        "{most} {sampled}"
+    );
+    for w in now.windows(2) {
+        let t = w[0].t[1];
+        let (a, b) = (at(&w[..1], 0, t).1, at(&w[1..], 0, t).1);
+        assert!((a - b).abs() < 1e-12, "{a} {b}");
+    }
+
+    let mut kept = vec![span()];
+    assert!(!keep_forward(&mut kept, FOOT, 1.1e-7));
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].rows, was[0].rows);
+}
+
+/// The same foot where the knot's rate came out just above nothing and the rail turns back
+/// inside the span (row `PF5548`, at 10, where the true rate at the knot is nothing): a rate
+/// of `1e-6` at the knot, then back by a rate of `-2e-5` before it goes on. It goes forward all
+/// along after, moved by no more than the tolerance.
+#[test]
+fn a_foot_that_turns_back_beside_a_knot_goes_forward() {
+    let x = [0.0, 1e-6 / 3.0, -2e-5, 0.02];
+    let mut now = vec![Laid {
+        t: [0.0, 1.0],
+        rows: x
+            .iter()
+            .zip(0..)
+            .map(|(&x, i)| vec![[x, 0.0, 0.0, 1.0], [f64::from(i) / 3.0, 0.0, 1.0, 1.0]])
+            .collect(),
+        proof: SpanProof::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        },
+    }];
+    assert!(keep_forward(&mut now, FOOT, 1e-5));
+    let at = |t: f64| {
+        let s = now.iter().find(|s| t <= s.t[1]).unwrap();
+        let w = s.t[1] - s.t[0];
+        let (z, y) = ((t - s.t[0]) / w, 1.0 - (t - s.t[0]) / w);
+        let q: Vec<f64> = s.rows.iter().map(|r| r[0][0]).collect();
+        (
+            y * y * y * q[0] + 3.0 * z * y * y * q[1] + 3.0 * z * z * y * q[2] + z * z * z * q[3],
+            y * y * (q[1] - q[0]) + 2.0 * z * y * (q[2] - q[1]) + z * z * (q[3] - q[2]),
+        )
+    };
+    for i in 0..=4000 {
+        let t = f64::from(i) / 4000.0;
+        let y = 1.0 - t;
+        let was = 3.0 * t * y * y * x[1] + 3.0 * t * t * y * x[2] + t * t * t * x[3];
+        let (p, rate) = at(t);
+        assert!(rate > 0.0, "{t}: {rate}");
+        assert!((p - was).abs() < 1e-5, "{t}: {p} {was}");
+    }
+}
+
+/// A chamfer deeper than its wall (row `PF5548`, past 10): the foot goes back beside the knot by
+/// a rate of `-1e-3`, as it truly does below the floor, and the row the face ends at, a
+/// thousandth of the way across, stands still there but for the fit's error, `-1e-6`. That row
+/// goes forward after, at every row from it to the held rail the sheet turns back nowhere, the
+/// foot below still goes back, and what the foot's point moved by is in the record. Asked of
+/// the foot itself the same net would be moved by far more, which is not within the room.
+#[test]
+fn a_row_the_face_ends_at_goes_forward_and_the_foot_below_it_does_not() {
+    let part = 1e-3;
+    let held = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+    // the kept row's rate is -1e-6 at the knot and its rail goes on as 0.02 s^2
+    let row = [0.0, -1e-6 / 3.0, 0.02 / 3.0 - 2e-6 / 3.0, 0.02 - 1e-6];
+    let foot = |i: usize| (row[i] - part * held[i]) / (1.0 - part);
+    let span = || Laid {
+        t: [0.0, 1.0],
+        rows: (0..4)
+            .map(|i| vec![[foot(i), 0.0, 0.0, 1.0], [held[i], 0.0, 1.0, 1.0]])
+            .collect(),
+        proof: SpanProof::Unproven {
+            sampled: 1e-7,
+            why: Undecided::Sampled,
+        },
+    };
+    let end = End { foot: 0, part };
+    assert!(!regular(&span(), end));
+    let mut now = vec![span()];
+    assert!(keep_forward(&mut now, end, 1e-6));
+    assert!(now.iter().all(|s| regular(s, end)));
+    // the rate along x of the row `p` of the way across, at the part x of a span
+    let rate = |s: &Laid, p: f64, x: f64| {
+        let q: Vec<f64> = s
+            .rows
+            .iter()
+            .map(|r| (1.0 - p) * r[0][0] + p * r[1][0])
+            .collect();
+        let y = 1.0 - x;
+        y * y * (q[1] - q[0]) + 2.0 * x * y * (q[2] - q[1]) + x * x * (q[3] - q[2])
+    };
+    for s in &now {
+        for i in 0..=100 {
+            for j in 0..=20 {
+                let p = part + (1.0 - part) * f64::from(j) / 20.0;
+                assert!(rate(s, p, f64::from(i) / 100.0) > 0.0, "{:?} {i} {j}", s.t);
+            }
+        }
+    }
+    assert!(rate(&now[0], 0.0, 0.0) < 0.0);
+    // the first part's own foot point against the unmoved net's, split there
+    let w = now[0].t[1];
+    let SpanProof::Unproven { sampled, .. } = now[0].proof else {
+        panic!("{:?}", now[0].proof);
+    };
+    let moved = (now[0].rows[1][0][0] - w * foot(1)).abs();
+    assert!(moved > 0.0 && sampled >= 1e-7 + moved, "{moved} {sampled}");
+    assert!(!keep_forward(&mut vec![span()], FOOT, 1e-6));
+}
+
+/// Two rows that each go forward and cancel halfway: straight steps opposite ways, at right
+/// angles to the section. Neither turns, and the sheet between them does (row `PF5548`, t2 1228K).
+#[test]
+fn rows_that_go_opposite_ways_are_no_regular_sheet() {
+    let span = |way: f64| Laid {
+        t: [0.0, 1.0],
+        rows: (0..4)
+            .map(|i| {
+                let x = f64::from(i) / 3.0;
+                vec![[x, 0.0, 0.0, 1.0], [way * x, 0.0, 1.0, 1.0]]
+            })
+            .collect(),
+        proof: SpanProof::Unproven {
+            sampled: 0.0,
+            why: Undecided::Sampled,
+        },
+    };
+    assert!(regular(&span(0.5), FOOT));
+    assert!(!regular(&span(-0.5), FOOT));
+}
+
+/// A row that goes forward all along while its control points step back (row `PF5548`,
+/// `hole_rim_over_round` at 10.001, hole first: steps of 26, -7 and 10 nm from the joint). The
+/// span is split where it is, no point of it moved and nothing charged, and no control point
+/// steps back after.
+#[test]
+fn a_row_whose_control_points_zigzag_is_split_and_not_moved() {
+    let x = [0.0, 2.6e-8, 1.9e-8, 2.9e-8];
+    let span = || Laid {
+        t: [0.0, 1.468e-4],
+        rows: (0..4)
+            .map(|i| {
+                let h = 1.468e-4 * f64::from(u32::try_from(i).unwrap()) / 3.0;
+                vec![[x[i], 0.0, 0.0, 1.0], [h, 0.0, 1.0, 1.0]]
+            })
+            .collect(),
+        proof: SpanProof::Unproven {
+            sampled: 1e-9,
+            why: Undecided::Sampled,
+        },
+    };
+    assert!(regular(&span(), FOOT));
+    let mut now = vec![span()];
+    assert!(keep_forward(&mut now, FOOT, 1e-6));
+    assert!(now.len() > 1);
+    for s in &now {
+        assert!(matches!(s.proof, SpanProof::Unproven { sampled, .. } if sampled == 1e-9));
+        assert!(
+            s.rows.windows(2).all(|r| r[1][0][0] > r[0][0][0]),
+            "{:?}",
+            s.rows
+        );
+        let at = s.t[1] / 1.468e-4;
+        let y = 1.0 - at;
+        let was = 3.0 * at * y * y * x[1] + 3.0 * at * at * y * x[2] + at * at * at * x[3];
+        assert!((s.rows[3][0][0] - was).abs() < 1e-22, "{at}");
+    }
+}
+
+/// A row that stands still at the knot and goes on as the cube of the way (row `PF5548`,
+/// `hole_rim_over_round` at 10, turned): the control points beside the knot are 4e-12 and
+/// 5.6e-9 back, the first within the coordinates' rounding, against 6.9e-6 on. The knot's rate is
+/// written again from a part whose rise is over rounding, and the sheet turns back nowhere.
+#[test]
+fn a_row_that_stands_still_at_a_knot_goes_forward() {
+    let steps = [-4.45e-12, -5.6e-9, 6.927e-6];
+    let mut x = 25.0;
+    let mut rows = vec![vec![[x, 0.0, 0.0, 1.0], [x, 0.0, 14.0, 1.0]]];
+    for (s, i) in steps.iter().zip(1..) {
+        x += s;
+        rows.push(vec![
+            [x, 0.0, 0.0, 1.0],
+            [25.0 + 0.0611 * f64::from(i), 0.0, 14.0, 1.0],
+        ]);
+    }
+    let span = Laid {
+        t: [0.0, 0.075],
+        rows,
+        proof: SpanProof::Unproven {
+            sampled: 1.9e-8,
+            why: Undecided::Sampled,
+        },
+    };
+    assert!(!regular(&span, FOOT));
+    let mut now = vec![span];
+    assert!(keep_forward(&mut now, FOOT, 5e-6));
+    assert!(now.iter().all(|s| regular(s, FOOT)));
 }

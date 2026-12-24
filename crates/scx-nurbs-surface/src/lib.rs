@@ -142,7 +142,7 @@ pub use bernstein::BernsteinForm;
 pub use canal::{Canal, CanalError, SpineMap};
 pub use collapse::{
     Collapse, MEAN_BASIS, ON_RANGE_SLACK, OntoKnots, PoleNormal, PoleNormalRead,
-    RATIONAL_BOUND_LEVELS,
+    RATIONAL_BOUND_LEVELS, RowsRounding,
 };
 pub use compatible::CompatibleSurfaces;
 pub use enclose::{About, Expansion};
