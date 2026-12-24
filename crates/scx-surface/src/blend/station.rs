@@ -335,7 +335,9 @@ pub(super) fn section_arc(
     let ee = (f - from).dot(f - from);
     // the chord of two readings of one point is their rounding, in any direction (along `d` on
     // the slanted strip's round, at a foot on its seam: the system below is singular): its
-    // length is the arc's to that rounding
+    // length is the arc's to that rounding. By the points' own size alone, never the face's speed or
+    // domain (t2 1246W): what is left off is no longer than the arc of so short a chord, of which
+    // `k^2 chord^3 / 24` is only the leading term
     let rounding = 64.0 * f64::EPSILON * f.length().max(from.length());
     if matches!(s, Surface::Plane(_)) || ee <= rounding * rounding {
         return Some(ee.sqrt());

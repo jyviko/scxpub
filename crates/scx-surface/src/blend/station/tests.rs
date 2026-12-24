@@ -2537,3 +2537,47 @@ fn a_distance_is_read_only_at_a_station_of_the_span() {
         assert!((d - 1.0).abs() < 1e-12, "{x}: {d}");
     }
 }
+
+/// t2 1246W: the length along a face's section is the same however thin the net's knots make a span
+/// across the section. A parabola of `x` to 1, extruded over two spans in `z`, the first of
+/// parameter width `h`, whose foot moves at a speed of `1/h` there.
+#[test]
+fn a_section_across_a_thin_span_has_its_own_length() {
+    // to eight Gauss nodes' own error on this arc, 1.4e-12, which is a sampled length's
+    let truth = 0.25 * (2.0_f64.sqrt() + scx_num::fmath::ln(1.0 + 2.0_f64.sqrt()));
+    let side = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    let side = Surface::Plane(Plane::new(side));
+    for h in [0.5, scx_num::fmath::powi(2.0, -48)] {
+        let points = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]];
+        let net = points
+            .iter()
+            .flat_map(|&[x, y]| [0.0, 1.0, 2.0].map(|z| [x, y, z]));
+        let net = Net::new(3, 3, net.collect()).unwrap();
+        let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, h, 1.0, 1.0]).unwrap();
+        let face = NurbsSurface::new(along, across, net, None).unwrap();
+        let face = Surface::Nurbs(Arc::new(face));
+        let (c, d) = (Vec3::new(0.0, 0.0, 0.5), Vec3::Z);
+        let foot = Point2::new(0.5, 0.5 * h);
+        let len = super::alone(|w| super::section_arc(&face, c, d, c, foot, w));
+        assert!(
+            len.is_some_and(|l| (l - truth).abs() < 1e-11),
+            "{h}: {len:?} for {truth}"
+        );
+        // and in what a station takes off the chord, 5^(1/2) / 4
+        let b = Blend::new(
+            [face, side.clone()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+            Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
+            Size::Chords([1.0; 2].map(Length::from_mm)),
+            Section::Chord,
+        )
+        .unwrap();
+        let feet = [foot, Point2::new(0.5, 0.0)];
+        let held = super::alone(|w| Some(super::held_lengths(&b, 0.5, c, d, feet, w))).unwrap();
+        let short = held.map(|[(short, _), _]| short);
+        assert!(
+            short.is_ok_and(|s| (s - (truth - 0.25 * 5.0_f64.sqrt())).abs() < 1e-11),
+            "{h}: {short:?}"
+        );
+    }
+}
