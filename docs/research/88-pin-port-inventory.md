@@ -156761,5 +156761,22 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   `pass_order`'s half pipes, which build with no second start now.
 - A ball that rolls off a concave round too shallow for it (`leaning_walls`, a plate 0.71 deep) is refused as the rail's overflow (`BL16`). `PF6826`'s wrap named the place
   (`WrapOffRound`); in two passes the second does not know which round its failing rail left, so the name is left out.
-- Open: the second start itself (`mixed_passes`' `starts`, PT67f, PF7456). Its one known case was the half pipe with every edge one size, now rolled; nine other ways to ask it
-  (one long edge or the end edges another size, chamfers, setbacks) do not reach it either. It may be dead code.
+- The second start itself (`mixed_passes`' `starts`, PT67f, PF7456) is out since PF7721. Its one known case was the half pipe with every edge one size, now rolled; nine other ways to ask it
+  (one long edge or the end edges another size, chamfers, setbacks) do not reach it either.
+
+
+## PF7721 as built (12-24): a wrapped round goes on round its corner on a curved cap
+
+- Two ways lead to the rolled ball where one concave round ends between two convex ones of one size, and the plan decides between them before anything is built.
+  `corner::saddle::rolled` (PF7279, PF7525) takes the corners whose concave round can go first with its whole group; `mixed_order` takes the rest, each
+  group in its own order, and wraps the convex round about the arc the concave one left (BL32, PF6826). Neither is tried after the other.
+- The wrap asked whether the shared face holds still under the ball, and filled the corner where it does not. It no longer asks: `insert::off_section` and
+  `wrap_cap.rs` are gone. The ball touches the shared face all along the arc whatever that face is.
+- The second start (PT67f, PF7456: `starts`, `Started`, `forced`) is gone with it. An arc whose two faces the asked edges do not tell apart is refused
+  (`InsertError::WrapSeam`); no body is known to reach that. `Surface::normal_within` had no other caller and is gone too.
+- The wrap alone is right at the cap only: with it and without PF7525, a step's concave edge ends right at the wall and 4.55e-3 (`K` 0.3) or 5.32e-2 mm3 (`K` 1) over at its other
+  end, on every wall tried. With both, 21 bodies in both modes (cylinders 20 and 8, a cone, six cubic, two offset and five drafted walls, the half pipe on a cylinder)
+  build, with nothing in the `Full` check: 17 within 8e-6 mm3 of the outside volumes, the offset wall 2.9e-5; the two drafted walls that fold are themselves off (PF7924).
+- Seven half pipes sunk in a cylinder's side, along it and across it, are within 5e-6 mm3 of an integral over the ball's own sections. Main was 0.050 off at radius 20, its patches
+  up to 0.122 mm off the ball; at radius 60 they folded.
+- sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
