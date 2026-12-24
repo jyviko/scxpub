@@ -6175,8 +6175,19 @@ fn lone_lens(
             c.faces.get(ours) == Some(&face)
                 && c.faces.get(1 - ours).is_some_and(|f| own_faces.contains(f))
         });
+        // PF7624: nor where the wall lies along the plane from the point on, one tangent line: the
+        // lens is the line's, recorded with the bound proved along it ([`crate::removed::lenses`]),
+        // as [`edge_dips`] leaves it. A rod along a plate, its far end `5e-6` in and its near end
+        // past the plate's side and just clear of its plane, had the line taken for the rim's
+        // lens and a disc as wide as the rod is long recorded, `2.0e2` for `2.2e-2` mm^2.
+        let line = out.sections.iter().any(|x| {
+            x.contact == Contact::Tangent
+                && x.faces.get(ours) == Some(&face)
+                && x.faces.get(1 - ours).is_some_and(|f| own_faces.contains(f))
+                && x.ends.is_some_and(|e| e.contains(&i))
+        });
         let Some(by) = lens.filter(|&by| {
-            by > q.gap && (by <= ops.capture() || apart && under && shared && !on_plane)
+            by > q.gap && (by <= ops.capture() || apart && under && shared && !on_plane && !line)
         }) else {
             continue;
         };

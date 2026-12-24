@@ -24,7 +24,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
 - [`oblong-pyramid-apex-filled`](#oblong-pyramid-apex-filled): four equal rounds at the apex of a pyramid on an oblong base get a fill, not the two balls and the ridge's round a rolling ball leaves.
 - [`parallel-cylinders-zone-overlap-two-lumps`](#parallel-cylinders-zone-overlap-two-lumps): two parallel cylinders overlapping by the resolution, united, give two lumps whose volumes sum past the union's (the lens counted twice).
-- [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate, is refused `NotSolid`; the plate less the ring builds.
+- [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate or united with it, is refused `NotSolid` with the ring given first and its seam on the plate; the plate first builds.
+- [`ring-touching-plate-union-fails-its-check-by-the-seam`](#ring-touching-plate-union-fails-its-check-by-the-seam): a ring torus resting on a plate, united, fails solidcore's own solid check where the ring's seam lies on the plate, and passes it where the seam lies over a slot or past the plate's end.
 - [`groove-two-zones-deep-lost`](#groove-two-zones-deep-lost): a groove twice the resolution deep cut across a block's face is lost: the block comes back whole.
 - [`spline-skin-past-the-resolution-taken`](#spline-skin-past-the-resolution-taken): a notch cut 1.01e-5 under a spline wall takes the skin above it with it, though the skin is thicker than the resolution.
 - [`crossing-inside-the-resolution-lost`](#crossing-inside-the-resolution-lost): a net that ramps down through a flat strip within the resolution, steeper than the pin's own limit of parallel normals, is answered as lying on it, with no crossing.
@@ -488,7 +489,21 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth (closed form): the torus, `8 pi^2` = 78.9568352087, less a groove of `2 pi 4 (2/3) c h`, `c = 2 sqrt(h (2 - h))` its width: 5.3e-7 at h = 5e-6, under the resolution, so the ring whole.
 - solidcore (784a872481, fixes on, release probe of `solidcore_ops::boolean`): h 1e-6 and 5e-6: `NotSolid`. h 1e-4 and 1e-2: builds, 78.956787819 and 78.909515607, `check(All)` valid. Plate less torus builds at every h.
 - scx: the ring whole, 78.956835208715, at both; the groove cut from h 1e-4 on. Test: `crates/scx-boolean/tests/ring_lenses.rs` `a_torus_sunk_a_hair_into_a_plate_is_bounded_round_its_ring`.
-- Row: none (scx right). Seen: pin 784a872481.
+- The union too, and the seam decides it (pin bce254529d, fixes on, h 1e-6 and 5e-6; the ring turned about its own axis, which changes nothing in the solid). With the seam on the plate, the ring first is refused `NotSolid` for the cut and the union, on this plate, over a slot 12 x 2 x 2 cut in its top, and with the ring at x = 1, reaching past the plate's end. With the seam over the slot or past the end both build. The plate first always builds.
+- Pin c72e97cac7 (solidcore#34984 since): on the whole plate the band is kept and the cut builds in both orders; the union, ring first, builds at 5e-6 and fails with `Status(1001)` at 1e-6. Over the slot and past the end nothing changed: `NotSolid` as above.
+- scx (row PF7624): builds the unions wherever the seam lies, one answer in both orders: `a_ring_over_a_slot_or_an_end_is_united_wherever_its_seam_is`.
+- Row: none (scx right). Seen: pins 784a872481, bce254529d, c72e97cac7.
+
+### `ring-touching-plate-union-fails-its-check-by-the-seam`
+
+**A ring torus resting on a plate's top, united with it, gives a body that fails solidcore's own solid check where the ring's seam lies on the plate. Turned about its own axis so that the seam lies off the plate, the same ring gives a body that passes.**
+
+- Input: the plate 40 x 20 x 5 at the origin; the torus of radii 4 and 1 about z, centred at (30, 10, 6), touching the top along a circle. Also with a slot 12 x 2 x 2 cut in the top at (24, 9, 3) under the ring, and the whole plate with the ring centred at x = 1, reaching past its end.
+- Truth: the ring's own turn changes no point of either solid, so the answers must agree. The union's volume is the sum, `8 pi^2` = 78.9568352087 and 4000 (3952 with the slot).
+- solidcore (pin bce254529d, fixes on, release probe of `solidcore_ops::boolean`): the volumes are right in every case, and both orders agree. `check_solid` gives `NotSolidBecause(NotManifold)` with the seam on the plate (the plain plate, the slot with the seam at 53 and 90 degrees from it, the end with the seam inside it), and passes with the seam over the slot or past the end.
+- scx (row PF7624): builds each with the touch as edges of four fins, the contract clean, wherever the seam lies. Until then it refused the slot's and the end's with the seam on the plate, `NonManifold`.
+- Evidence: `crates/scx-boolean/tests/ring_lenses.rs` `a_ring_over_a_slot_or_an_end_is_united_wherever_its_seam_is`.
+- Row: none (scx right). Seen: pins bce254529d, c72e97cac7 (the same answers).
 
 ### `groove-two-zones-deep-lost`
 
