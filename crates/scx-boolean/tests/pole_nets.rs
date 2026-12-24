@@ -107,12 +107,23 @@ fn right(got: &Brep, i: usize, name: &str) {
     assert!((v - want).abs() <= 1e-9 * want, "{name}: {v}, want {want}");
 }
 
-/// Turns 1 to 5: every join builds a solid of the right volume, clean under the Full check.
+/// The first ball's net first at turn 0: the joined body is two faces of one ball, and the guard
+/// against a body of no volume does not decide its sign. Refused, never a wrong body.
+fn refused(i: usize, name: &str) -> bool {
+    i == 0 && name.contains(": net a with")
+}
+
+/// Every other join builds a solid of the right volume, clean under the Full check. At turn 0 the
+/// first ball's own seam is cut at 150 and 160 degrees, and its middle piece is kept.
 #[test]
 fn balls_and_their_nets_join_whatever_their_poles() {
-    for i in 1..TURNS.len() {
+    for i in 0..TURNS.len() {
         for (name, x, y) in joins(i, Proofs::Sample) {
             let got = joined(&x, &y, BooleanOp::Union, Proofs::Sample);
+            if refused(i, &name) {
+                assert!(got.is_err_and(|e| e.contains("NoVolume")), "{name}");
+                continue;
+            }
             right(&got.unwrap_or_else(|e| panic!("{name}: {e}")), i, &name);
         }
     }
@@ -123,8 +134,12 @@ fn balls_and_their_nets_join_whatever_their_poles() {
 /// the distance to the net's own trims (it finds nothing). Every other join is clean.
 #[test]
 fn balls_and_their_nets_join_whatever_their_poles_proved() {
-    for i in 1..TURNS.len() {
+    for i in 0..TURNS.len() {
         for (name, x, y) in joins(i, Proofs::Prove) {
+            // (the refusal is the Sample test's, seconds a join)
+            if refused(i, &name) {
+                continue;
+            }
             let (got, report) = checked(&x, &y, BooleanOp::Union, Proofs::Prove)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             right(&got, i, &name);
@@ -132,7 +147,7 @@ fn balls_and_their_nets_join_whatever_their_poles_proved() {
                 report.list.is_empty() && report.class == Class::Solid,
                 "{name}: {report:?}"
             );
-            let open = i <= 3 && name.contains("net b");
+            let open = (1..=3).contains(&i) && name.contains("net b");
             assert!(
                 report.undecided.is_empty()
                     || open && matches!(report.undecided[..], [Undecided::FacesCross { .. }]),

@@ -158694,3 +158694,21 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
   the two boxes 9915.150242 to 9915.260847 (8 of the 10 corners change, the 2 square ones do not).
 - Pin: no counterpart; it refuses such corners (CornerUnsupported).
 - sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.
+
+## PF8328 as built (12-24)
+
+Two balls of radius 6 on one centre, poles in different places, each less a wedge, one or both as nets, joined (the pin's #37341).
+
+- **The net is read as its ball at the poles too.** `Readings::one_ball` already read two faces of one ball as one surface, but `read` asked for
+  the net's proved side over the whole face. A turned ball's pole row is one point only to its rounding, so its side is proved short of the poles
+  and the ball was thrown away. No reader takes a ball's side, only its distance, which is proved up to the poles: it is no longer asked for.
+- **The Full check reads the pair as one surface** (`cross.rs::one_ball`): a net beside a sphere, or two nets one of which is drawn to a point, each
+  proved within `d` of its sphere, the centres, radii and both `d` within the allowance together. The coincident rule then judges the boundaries.
+- **A ball's seam runs on through a piece charted a period away.** Where a ball's face is put together again, a middle piece of its own seam whose two faces
+  both place it at one side was taken for an edge inside and dropped, so the seam ended in the face (`LoopOrientation`, analytic balls too).
+  `seam_through` now reads the seam line itself; the seam stays where it lies.
+- **Open.** (1) Turn 0 with the turned ball's net first is refused `NoVolume`: the body is right, the sign of its volume is not proved.
+  (2) Under Prove the Full check leaves one pair undecided at turns 1 to 3 where the upright ball is a net: the distance to a net's trims at its pole.
+- Pin: builds 28 of 30 asked; ball b with ball or net a at turns 0 and 1 is invalid there (bad loop orientation), right here.
+- sampled: none new. retries: none. slow-downs: one recognition a net beside a sphere, two a pair of nets one of which is drawn to a point, in the Full
+  check; not measured. pin-shape: none.
