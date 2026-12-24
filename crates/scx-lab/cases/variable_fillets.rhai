@@ -263,7 +263,8 @@ if shape == "edge" {
     expect(rounded, #{ check: "clean", reduced: COMPARED });
     show(rounded);
     let out = union(rounded, subtract(tapered(foot, disc([0.0, 0.0], 12.0), 30.0, 5.0), behind));
-    expect(out, #{ check: "clean", faces: 9, reduced: COMPARED });
+    // the plate's six, the boss's wall and top, the round in two at the law's station
+    expect(out, #{ check: "clean", faces: 10, reduced: COMPARED });
     show(out);
 } else {
     let body = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 40.0);
