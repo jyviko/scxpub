@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::circle_gap::{one_circle, one_hyperbola};
-use scx_curve::{Curve, Line, PairEquations, PropertyError};
+use scx_curve::{Curve, Line, PairEquations, PairZero, PropertyError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Mark, MarkSampled, Owed, Proofs, Site};
 use scx_num::domain::ParamDomain;
@@ -49,6 +49,7 @@ use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
 use crate::own_crossing::OwnCrossings;
 use crate::reading::Readings;
 use crate::sampled;
+use crate::together::together;
 
 /// `b` within `s`'s domain where an end of it is bounded; a periodic or unbounded direction
 /// as it is (`grown_by` grows a repeating one to one period at most). `None` where nothing
@@ -565,6 +566,8 @@ pub(crate) enum Rests {
     On(Mark),
     /// The estimate an operand's face states of its net, which owes this proof (row PF7071).
     Net(Owed),
+    /// A search of the stage not proved whole, which owes this proof (row PF7867).
+    Search(Owed),
 }
 
 impl Rests {
@@ -572,7 +575,7 @@ impl Rests {
     pub(crate) fn note(self, cx: &mut Cx<'_>, at: Option<Entity>) {
         match self {
             Self::On(mark) => cx.settle_mark(mark, at),
-            Self::Net(owed) => cx.scratch.rest_on_at(owed, at),
+            Self::Net(owed) | Self::Search(owed) => cx.scratch.rest_on_at(owed, at),
         }
     }
 }
@@ -664,6 +667,22 @@ impl Sampling {
                     });
                 }
             }
+        }
+    }
+
+    /// Keeps that the result owes `owed` for a search along these edges, on their faces.
+    fn owe(&mut self, owed: Owed, edges: [(Side, EdgeId); 2], ops: Operands<'_>) {
+        let faces = edges
+            .into_iter()
+            .flat_map(|(side, e)| {
+                let fins = ops.of(side).edge(e).into_iter().flat_map(Edge::fins);
+                fins.map(move |fin| (side, fin.face)).collect::<Vec<_>>()
+            })
+            .collect();
+        let what = Rests::Search(owed);
+        let taken = Taken { what, faces };
+        if !self.taken.contains(&taken) {
+            self.taken.push(taken);
         }
     }
 
@@ -1417,12 +1436,12 @@ pub(crate) fn interferences(
         // perf: where a run beside an edge is dropped, the two readings of the spans below are
         // made again without it; elsewhere they are made once.
         let hits = found.contacts.len();
-        read_spans(ops, &touched, found, budget, stop)?;
+        read_spans(ops, &touched, found, sampling, budget, stop)?;
         let doubles = runs_beside_an_edge(ops, found, budget, stop)?;
         if !doubles.is_empty() {
             found.contacts.truncate(hits);
             drop_runs(ops, found, &doubles, budget, stop)?;
-            read_spans(ops, &touched, found, budget, stop)?;
+            read_spans(ops, &touched, found, sampling, budget, stop)?;
         }
         // PF3279: a crossing that is an end vertex's touch on the face is that vertex's.
         let held: BTreeSet<(Side, VertexId)> = found
@@ -1502,10 +1521,11 @@ fn read_spans(
     ops: Operands<'_>,
     touched: &Touched,
     found: &mut Found,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    let unnamed = unnamed_crossings(ops, touched, found, budget, stop)?;
+    let unnamed = unnamed_crossings(ops, touched, found, sampling, budget, stop)?;
     found.contacts.extend(unnamed);
     let on_lying = touches_on_lying(ops, found, budget, stop)?;
     found.contacts.extend(on_lying);
@@ -1883,20 +1903,23 @@ fn touches_on_lying(
 /// A span with an end near no boundary entity (PF2074 (2)) may run on past a crossing at a
 /// small angle, over the band where the two edges are within reach: its edge's crossings
 /// with each boundary edge `g` of the face that lies along the edge's faces are searched by
-/// [`band_crossings`]. So are those with a seam of the face, which a span runs over without
-/// ending (PF8138: the seam a healed cone keeps leans across the rulings, and a cone of the
-/// other operand on it has a ruling for its own).
+/// [`band_crossings`], as they are for every span on a sphere, whatever its ends are near. So are
+/// those with a seam of the face, which a span runs over without ending (PF8138: the seam a healed
+/// cone keeps leans across the rulings, and a cone of the other operand on it has a ruling for its
+/// own).
 fn unnamed_crossings(
     ops: Operands<'_>,
     touched: &Touched,
     found: &Found,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Contact>, BooleanError> {
     let mut out: Vec<Contact> = Vec::new();
     // perf: a pass over the spans; boundary feet only at the ends of an edge whose every face
     // holds a span of the other side; one crossing search (`band_crossings`) per boundary edge
-    // of the face where such an end is near none of it (PF2074)
+    // of the face where such an end is near none of it (PF2074), and for every such span on a
+    // sphere (row PF7867)
     let lain: BTreeSet<(Side, FaceId)> = found
         .spans
         .iter()
@@ -1944,7 +1967,13 @@ fn unnamed_crossings(
         };
         let acc = recorded(ed.accuracy());
         let coincidence = ops.coincidence(acc, None);
-        let mut loose = false;
+        // On a sphere the span's ends say nothing of the crossings between them: the box it is
+        // read over is of latitudes and longitudes, which a trim of another frame need not
+        // follow (row PF7867: a cap's seam under a split of the ball leant from it).
+        let mut loose = ops
+            .of(fside)
+            .face(s.face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)));
         for end in [s.t.min(), s.t.max()] {
             let p = curve.point(end);
             // an end of the edge is its vertex's
@@ -2039,7 +2068,8 @@ fn unnamed_crossings(
         };
         for &g in edges {
             if all_lain(fside, g) && (loose || seam(g)) {
-                let made = band_crossings(ops, found, &out, s, g, &along_all, budget, stop)?;
+                let made =
+                    band_crossings(ops, found, &out, s, g, &along_all, sampling, budget, stop)?;
                 out.extend(made);
             }
         }
@@ -2073,6 +2103,11 @@ fn unnamed_crossings(
 ///   proved, an unproved point, or a search that fails: undecided, and no contact is made
 ///   there, as before this search ran. A loose span that needed the crossing is still
 ///   reported by the later checks.
+///
+/// Two edges on one sphere (row PF7867) have no such view, nor need one: every place they are
+/// within `r` in space is searched ([`together`]), and each point is a crossing. A stretch they
+/// run together along is no crossing; its ends are asked as points are. A search not proved
+/// whole makes no contact, and the result owes it ([`Owed::SphereEdgeMeetings`]).
 ///
 /// Two lines are not searched: where they meet is closed form, and stage 2 places it. A
 /// NURBS curve whose control points all lie on the line through its ends within the
@@ -2111,6 +2146,7 @@ fn band_crossings(
     s: &Span,
     g: EdgeId,
     along_all: &dyn Fn(Side, EdgeId, f64, Point3, EdgeId, f64) -> bool,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Contact>, BooleanError> {
@@ -2145,28 +2181,34 @@ fn band_crossings(
     {
         return Ok(Vec::new());
     }
-    // the plane both edges lie on: a plane face of one edge the other lies on by a span
-    let on_plane = |me: Side, edge: Edge<'_>, other: EdgeId| {
-        edge.fins().find_map(|fin| {
-            let fc = ops.of(me).face(fin.face)?;
-            let Surface::Plane(pl) = fc.surface() else {
-                return None;
-            };
-            found
-                .spans
-                .iter()
-                .any(|x| x.side == me.other() && x.edge == other && x.face == fin.face)
-                .then(|| *pl.frame().z())
+    // the faces of `edge` that `other` lies on by a span: the surface both edges lie on
+    let under = |me: Side, edge: Edge<'_>, other: EdgeId| -> Vec<&Surface> {
+        edge.fins()
+            .filter(|fin| {
+                found
+                    .spans
+                    .iter()
+                    .any(|x| x.side == me.other() && x.edge == other && x.face == fin.face)
+            })
+            .filter_map(|fin| ops.of(me).face(fin.face).map(Face::surface))
+            .collect()
+    };
+    let on: Vec<&Surface> = under(side, ee, g)
+        .into_iter()
+        .chain(under(fside, ge, e))
+        .collect();
+    let view = on
+        .iter()
+        .find_map(|s| match s {
+            Surface::Plane(pl) => Some(*pl.frame().z()),
+            _ => None,
         })
-    };
-    let Some(n) = on_plane(side, ee, g)
-        .or_else(|| on_plane(fside, ge, e))
-        .or_else(|| seam_view(ops, s, (ec, gc), (ge, *gi)))
-    else {
+        .or_else(|| seam_view(ops, s, (ec, gc), (ge, *gi)));
+    if view.is_none() && !on.iter().any(|s| matches!(s, Surface::Sphere(_))) {
         return Ok(Vec::new());
-    };
+    }
     let r = ops.coincidence(recorded(ee.accuracy()), recorded(ge.accuracy()));
-    let search = |over: [Extent1d; 2], tol: f64, budget: &mut Budget| {
+    let search = |n: Vec3, over: [Extent1d; 2], tol: f64, budget: &mut Budget| {
         ec.pair_zeros(
             over[0],
             gc,
@@ -2183,7 +2225,7 @@ fn band_crossings(
         })
     };
     // the side of `g` (in the plane) that `e(t)` lies on, certified, or `None`
-    let side_of = |[t, u]: [f64; 2]| -> Option<bool> {
+    let side_of = |n: Vec3, [t, u]: [f64; 2]| -> Option<bool> {
         let p = ec.point_over(Ivl::from(t));
         let jet = gc.jet_over::<Ivl, 1>(Ivl::from(u), Approach::Above);
         let sigma = jet.d[0].cross(p - jet.point).dot(n.map(Ivl::from));
@@ -2196,7 +2238,30 @@ fn band_crossings(
         }
     };
     let mut made: Vec<Contact> = Vec::new();
-    for z in search([s.t, *gi], r, budget)? {
+    let places = if let Some(n) = view {
+        search(n, [s.t, *gi], r, budget)?
+    } else {
+        // A stretch run together along ends where an edge does, whose vertex names the place,
+        // or at a break of a curve, where the edges part: that place is asked as a point is.
+        let Some(met) = together([(ec, s.t), (gc, *gi)], r, budget, stop)? else {
+            // Not proved whole: no contact is made on what is not known, and the result
+            // owes it.
+            sampling.owe(Owed::SphereEdgeMeetings, [(side, e), (fside, g)], ops);
+            return Ok(Vec::new());
+        };
+        let ends = met.run_ends([ec, gc], r);
+        met.points
+            .into_iter()
+            .chain(ends)
+            .map(|at| PairZero {
+                at,
+                within: [s.t, *gi],
+                proved: true,
+                to: None,
+            })
+            .collect()
+    };
+    for z in places {
         stop.check()?;
         let ends = [Some(z.at), z.to].into_iter().flatten();
         let held: Vec<&Contact> = found.contacts.iter().chain(out).chain(&made).collect();
@@ -2224,16 +2289,20 @@ fn band_crossings(
         let [t, u] = match z.to {
             None if z.proved => z.at,
             None => continue,
-            Some(to) => match (side_of(z.at), side_of(to)) {
-                (Some(a), Some(b)) if a == b => continue,
-                (Some(_), Some(_)) => {
-                    match search(z.within, rounding_of_copies(ops.size()).mm(), budget)?[..] {
-                        [one] if one.proved && one.to.is_none() => one.at,
-                        _ => continue,
+            Some(to) => {
+                let Some(n) = view else { continue };
+                match (side_of(n, z.at), side_of(n, to)) {
+                    (Some(a), Some(b)) if a == b => continue,
+                    (Some(_), Some(_)) => {
+                        let tol = rounding_of_copies(ops.size()).mm();
+                        match search(n, z.within, tol, budget)?[..] {
+                            [one] if one.proved && one.to.is_none() => one.at,
+                            _ => continue,
+                        }
                     }
+                    _ => continue,
                 }
-                _ => continue,
-            },
+            }
         };
         // the spans are asked where they stand, the contact is recorded on the edge
         let on = placed(ec, *ei, t, r, (side, e))?;
@@ -3853,7 +3922,7 @@ struct Run {
 }
 
 /// The farthest a point of `c` over `t` is from `p`, bounded, in mm.
-fn farthest(c: &Curve, t: Extent1d, p: Point3) -> f64 {
+pub(crate) fn farthest(c: &Curve, t: Extent1d, p: Point3) -> f64 {
     let d = c.point_over(Ivl::new(t.min(), t.max())) - p.map(Ivl::from);
     d.dot(d).sqrt().hi
 }

@@ -40,7 +40,7 @@ use scx_ssi::general::{CurveBound, SharedRegion};
 use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Sphere, Surface, SurfaceKind};
 
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
-use crate::faceface::{SAME_SPHERE_LATTICE, in_both, widened};
+use crate::faceface::{IN_BOTH_LATTICE, in_both, widened};
 use crate::geom::{Operands, Side, surface_foot};
 
 /// The plane, cylinder or torus a NURBS face is.
@@ -173,8 +173,8 @@ impl Readings {
     }
 
     /// Two faces on one ball, at least one of them a net proved to be it (a net whose whole ball
-    /// holds a round's narrow ring: PF6508, PF6451): the region they share, as
-    /// [`crate::faceface::same_sphere`] finds it for two analytic ones. The centres `d` apart, the
+    /// holds a round's narrow ring: PF6508, PF6451): the region they share, by
+    /// [`in_both`] (two analytic ones are `crate::one_sphere`'s). The centres `d` apart, the
     /// radii differing by `dr` and the nets' bounds `g`, the faces are one surface within the
     /// coincidence where `d + dr + g <= reach`. `None` for any other pair, where no lattice point
     /// is in both, and where the operation promotes no geometry (row `PF6194`): the general
@@ -891,7 +891,7 @@ fn one_outside(
     budget: &mut Budget,
     to_other: &mut impl FnMut(&mut Budget, bool, Point2) -> Result<Option<Point2>, BooleanError>,
 ) -> Result<bool, BooleanError> {
-    let n = SAME_SPHERE_LATTICE;
+    let n = IN_BOTH_LATTICE;
     for (from, bf, to, turned) in [(fa, ua, fb, false), (fb, ub, fa, true)] {
         let (lo, hi) = (bf.min(), bf.max());
         for i in 0..n * n {

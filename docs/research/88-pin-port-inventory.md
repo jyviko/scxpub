@@ -160870,3 +160870,33 @@ it is and the net is not read as a sphere.
   cures those tested (6.5 and 7) but refuses other places of the plain body, so it goes with `PF8471`'s rule.
 - Tests: `the_nurbs_twin_s_round_is_followed_over_the_sphere_s_seam`. sampled: none new (a link traced on an unrolled net is sampled as before;
   more links are). retries: none new (the second foot search over a seam is PF7410's, now at each step of the march). pin-shape: none.
+
+## PF7867 as built (12-24): one sphere held in two frames
+
+- **One sphere is decided up front** by centre and radius (`one_sphere::one_sphere`, the pin's `balls_agree`), and such a pair never goes to
+  the general intersector. Before, it went there whenever no point of an 8 by 8 lattice lay in both faces: a capsule's dome split across
+  (`z = 12`, its ball leant 70 degrees) less its cavity ran 525 s and was refused `SsiPair`. The pin builds it in 0.2 s.
+- **The region shared** (`one_sphere::sphere_region`) is read on the two outlines, in two steps. A place proved inside both faces beside the
+  middle of a stretch of an edge shows a region. Finding none proves nothing: then every edge of one face is read against every edge of
+  the other, all their meetings and shared runs proved (`together::together`). A stretch between them is off the other outline, so one
+  proved point tells its side; along a run the way each face's uses go, seen from outside the ball whichever way its sphere is turned,
+  and the way the run pairs the two edges tell whether the faces lie on one side of it or on either side. No
+  stretch inside and no run with both on one side is "nothing shared". Anything not proved is `SsiError::Unresolved` at the place.
+- **A seam that crosses a trim on the sphere** (`contact::unnamed_crossings`, `band_crossings`). Two edges whose every face lies on the
+  other's surface make no edge-face hit; their crossing was searched only in a plane's view. On a sphere every place they are within the
+  coincidence is searched in space, for every span on it. Before, a cavity's seam under an upright split of the dome was refused
+  `LooseSpan`. The ends of a run together are asked as points are.
+- **Every place two curves are within a distance** (`together::together`), proved whole or no answer: `Curve::meetings`, then its runs, two
+  neighbours one where the piece between them is proved within the distance; the contact at an end of either curve, as far as proved; and
+  what is left of the first curve searched again. A stretch paired with one part of the second curve excludes no other part of it unless
+  that curve is proved never to come back near itself (`together::single`); the curve that does not is the one read against, and where
+  both do there is no answer. A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
+- sampled: `Owed::SphereEdgeMeetings` (46), pending: `band_crossings` where that search is not proved whole. It makes no contact there, builds, and
+  the result owes the proof. Reached by `edge_contact::a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere` and
+  `repin_shells::a_split_sphere_notched_across_its_seam_shells_closed` (a contact at an end the second search does not prove alone).
+  `sphere_region` never takes it: there an unproved search is the refusal.
+- retries: none (the second search is of the ranges the first left). slow-downs, not measured: one curve-curve search per span on a sphere and
+  boundary edge of its face, both edges with every face on the other's sphere; where not proved at once, up to 8 stretches of 20 feet and a proof
+  each, a search of each range left and one curve's up to 64 pieces told apart from each other; every edge against every edge for two faces of one sphere with no place found in both.
+- Tests: `scx-boolean/tests/one_sphere.rs`, closed-form volumes; `one_sphere::tests` and `together::tests` for a patch turned over and edges that
+  run out and back; the rib-ball test asserts the debt and its warning. Pin bug: `leant-ball-parts-united-lose-the-ball`.

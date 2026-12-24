@@ -27,6 +27,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
 - [`oblong-pyramid-apex-filled`](#oblong-pyramid-apex-filled): four equal rounds at the apex of a pyramid on an oblong base get a fill, not the two balls and the ridge's round a rolling ball leaves.
+- [`leant-ball-parts-united-lose-the-ball`](#leant-ball-parts-united-lose-the-ball): two parts of one ball made in frames whose poles stand apart, united back into the ball, give volume 0 to 469 of 523.6.
 - [`parallel-cylinders-zone-overlap-two-lumps`](#parallel-cylinders-zone-overlap-two-lumps): two parallel cylinders overlapping by the resolution, united, give two lumps whose volumes sum past the union's (the lens counted twice).
 - [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate or united with it, is refused `NotSolid` with the ring given first and its seam on the plate; the plate first builds.
 - [`ring-touching-plate-union-fails-its-check-by-the-seam`](#ring-touching-plate-union-fails-its-check-by-the-seam): a ring torus resting on a plate, united, fails solidcore's own solid check where the ring's seam lies on the plate, and passes it where the seam lies over a slot or past the plate's end.
@@ -528,6 +529,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: 631.765288105, 12 faces, on planes (row BL29c) and on a twin put on its planes (row PF7984). On the nets themselves, geometry promotion off, Auto gives solidcore's fill (row PF7985).
 - Evidence: crates/scx-blend/tests/line_turn_twins.rs `an_oblong_pyramids_apex_on_its_twin_is_the_planes_ridge`.
 - Seen: pin c72e97cac7.
+
+### `leant-ball-parts-united-lose-the-ball`
+
+**Two parts of one ball, held in frames whose poles stand apart, are united into a body that is not the ball.**
+- Input: the ball of radius 5 at the origin less `z > 3`, united with the part `z > 3 - w` of the same ball made with its poles leant 20, 70 or 90 degrees; `w` = 0, 1, 0.1, 0.01 and 0.001.
+- Truth: the whole ball, `500 pi / 3` = 523.5987755983.
+- solidcore (pin bce254529d, every upstream fix on): volume 0 at `w` = 0, and 410.501, 464.025, 468.641 and 469.094 at the others, whatever the lean, with 4 to 8 failures of its own check, in 2 to 10 s. The same parts' intersections are right.
+- Also (pin c72e97cac7): two parts that share a belt 2 long and 1.1e-5 to 2.5e-5 wide are refused in one order ("two loops touching within the tolerance") and in the other united at the right volume with 6 failures of its own check, in 8 to 12 s; their intersections have the right volume with 1 failure.
+- scx (PF7867): the ball each time, contract clean; the belts' unions and intersections too, in both orders.
+- Evidence: scx-boolean `tests/one_sphere.rs`, `two_parts_of_one_ball_that_share_their_rim_unite_into_it` and `two_parts_of_one_ball_that_share_a_thin_zone_unite_into_it`.
+- Row: PF7867 (scx's own refusal of the related cut, fixed). Seen: pin bce254529d.
 
 ### `parallel-cylinders-zone-overlap-two-lumps`
 
