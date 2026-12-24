@@ -155140,7 +155140,7 @@ whose seam the window had cut a new seam.
 - Not taken out where the hole's wall may come back out past the pocket's next side: the outline is not right with the side left out
   either. Ruled out only where, at every height, the two stay apart (outside or inside each other), or cross before the corner of a straight next side, or the wall
   between them is gone as well; a wall there that is not read keeps the short side in. The test's part is refused `FacesUndecided`, as before; the pin refuses too.
-- Nets are not read, so a short side beside one goes as it did. Over ten slots, walls of 1, 2, 3.6 and 5 and every mix of the three walls on
+- Nets are not read by the strip itself, so in this landing a short side beside one went as it did. Over ten slots, walls of 1, 2, 3.6 and 5 and every mix of the three walls on
   nets, both modes: 560 answers, all refused, none wrong. Most name the edge that vanishes (`TopologyChanges`). With the slot's side alone on
   its net, and at a wall of 5 with the hole on its net and the short side not, it is the gate that cannot tell whether two faces cross
   (`FacesUndecided`): seen at each size tried, not shown for others.
@@ -155148,6 +155148,18 @@ whose seam the window had cut a new seam.
 - Tests: `shell_short_wall` (both of the pin's, the nets), and the pin's four unit tests in `strip::short`.
 - Cost (instructions:u, release, op only, the pin's part with the slot from 0): main 21.4M Prove and 21.7M Sample, with the wrong body; now 19.5M
   and 19.8M; the pin 12.07G. The parts refused cost what they did (the hole that comes back out 11.4M; all nets 4.91G Prove, 3.30G Sample).
+
+- PF7975 and PF8119: `shell` reads its solid once through `scx_boolean::with_analytics`, as `thicken` does, where promotion is on (`Cx::promotes`). A
+  net that is a plane, cone, cylinder or sphere over its whole domain within the zone is that surface for the whole operation, ids kept, and the
+  part shelled is the one the walls are decided on. The slot from 0 with a wall of 3.6 is now right for all eight mixes of the short side, the slot's
+  side and the hole on nets, in both modes; so is a stepped part, no prism, with every face on its net. With the hole on its net the deletion had
+  continued that net past a whole turn, over its own start; its cylinder runs on without that.
+- With promotion off nothing is read and those shells are refused by name, as before. The surfaces read lie within the zone of the nets; how far off
+  each is is not recorded on the result, as with a thicken and a Boolean.
+- Two walls that pass each other on an open round (PF7518) are told on a cylinder as on its net: where a ruling ends is measured, at its use and
+  at its vertices. It had also taken the edge's stated accuracy off each end, so a round read from its net was not seen as passed all along.
+  The pieces of a round split in two are read as two cylinders that differ in rounding; each piece's boundary is taken from its own cylinder's
+  chart to the other's, not enclosed as an image, which on a tilted axis stood in the way.
 
 sampled: none. retries: none.
 

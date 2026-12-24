@@ -215,12 +215,9 @@ fn a_short_round_wall_leaves_the_whole_wall() {
 }
 
 /// The short side, the slot's side beside it and the hole's wall, each kept as it is or put on
-/// its net: every mix is right or refused by name, in both modes, forms promoted or not. No net
-/// is read as a section, so a short side beside one stays. The offset then refuses the edge
-/// that vanishes, or, with the slot's side alone on its net, the gate cannot tell whether two
-/// faces of the result cross.
-#[test]
-fn a_short_side_among_nets_is_right_or_refused() {
+/// its net, in both modes: right where the nets are read as what they are, and right or refused by
+/// name with promotion off, where no net is read as a section.
+fn among_nets(promotion_off: bool) {
     let (lo, hi) = ([7.1, 0.0], [14.1, 13.1]);
     let (body, want) = plate([-0.3, 3.7], 8.0, lo, hi, 3.6);
     let short = face_at(&body, [7.1, 0.3, 6.0]);
@@ -243,26 +240,83 @@ fn a_short_side_among_nets_is_right_or_refused() {
             nets.extend(&round);
         }
         let b = scx_bodyq::nurbs_twin_of(&body, &nets).unwrap().body;
-        let open = face_at(&b, [-28.0, -28.0, 12.0]);
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            for off in [false, true] {
-                let what = format!("mix {mix}, {proofs:?}, promotion off {off}");
-                let doc = Document::default();
-                let settings = Settings::new()
-                    .with_proofs(proofs)
-                    .with_geometry_promotion_disabled(off);
-                let (mut scratch, stop) = (Scratch::new(), Stop::new());
-                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                match shell(&b, &[open], mm(-3.6), Join::Extend, &mut cx) {
-                    Ok(made) => bad.extend(wrong(&made.body, want).map(|w| format!("{what}: {w}"))),
-                    Err(
-                        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
-                        | OffsetError::FacesUndecided { .. },
-                    ) if mix != 0 => {}
-                    Err(e) => bad.push(format!("{what}: {e:?}")),
-                }
+            let what = format!("mix {mix}, {proofs:?}");
+            match opened(&b, 3.6, proofs, promotion_off) {
+                Ok(made) => bad.extend(wrong(&made, want).map(|w| format!("{what}: {w}"))),
+                Err(
+                    OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+                    | OffsetError::FacesUndecided { .. },
+                ) if promotion_off && mix != 0 => {}
+                Err(e) => bad.push(format!("{what}: {e:?}")),
             }
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The plate `b` shelled `t` with its top open.
+fn opened(b: &Brep, t: f64, proofs: Proofs, promotion_off: bool) -> Result<Brep, OffsetError> {
+    let open = face_at(b, [-28.0, -28.0, 12.0]);
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(promotion_off);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    shell(b, &[open], mm(-t), Join::Extend, &mut cx).map(|made| made.body)
+}
+
+#[test]
+fn a_short_side_among_nets_leaves_the_whole_wall() {
+    among_nets(false);
+}
+
+#[test]
+fn a_short_side_among_nets_is_right_or_refused_with_promotion_off() {
+    among_nets(true);
+}
+
+/// The plate 12 high on a slab 10 high that is 10 longer to one side, so that the part is no prism, the
+/// hole and the slot through both, and every face on its net. Shelled 3.6 with the top open, the inside
+/// of the plate goes down to 3.6 under the slab's top and the slab's inside from there to 3.6 above its
+/// bottom, both less the cuts grown by 3.6.
+#[test]
+fn a_short_side_all_on_nets_leaves_the_whole_wall() {
+    let up = [0.0, 0.0, 1.0];
+    let (at, r, t) = ([-0.3, 3.7], 8.0, 3.6);
+    let (lo, hi) = ([7.1, 0.0], [14.1, 13.1]);
+    let whole = block([-40.0, -30.0, -10.0], [70.0, 60.0, 22.0]);
+    let b = cut(&whole, &block([-41.0, -31.0, 0.0], [11.0, 62.0, 13.0]));
+    let b = cut(&b, &cylinder([at[0], at[1], -11.0], up, r, 24.0));
+    let slot = block([lo[0], lo[1], -11.0], [hi[0] - lo[0], hi[1] - lo[1], 24.0]);
+    let b = cut(&b, &slot);
+    let cuts = |g: f64| {
+        let (lo, hi) = (lo.map(|v| v - g), hi.map(|v| v + g));
+        PI * (r + g) * (r + g) + (hi[0] - lo[0]) * (hi[1] - lo[1]) - shared(at, r + g, lo, hi)
+    };
+    let solid = 12.0 * (3600.0 - cuts(0.0)) + 10.0 * (4200.0 - cuts(0.0));
+    assert!(rel(vol(&b), solid) < 1e-9, "{} for {solid}", vol(&b));
+    let side = 60.0 - 2.0 * t;
+    let want = solid
+        - (12.0 + t) * (side * side - cuts(t))
+        - (10.0 - 2.0 * t) * ((side + 10.0) * side - cuts(t));
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for (what, b) in [("as made", &b), ("on nets", &twin)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = opened(b, t, proofs, false).unwrap();
+            assert_eq!(wrong(&made, want), None, "{what}, {proofs:?}");
+        }
+    }
+    // nothing is read with promotion off: right, or refused by name
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        match opened(&twin, t, proofs, true) {
+            Ok(made) => assert_eq!(wrong(&made, want), None, "promotion off, {proofs:?}"),
+            Err(
+                e @ (OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+                | OffsetError::FacesUndecided { .. }),
+            ) => println!("on nets, promotion off, {proofs:?}: refused, {e:?}"),
+            Err(e) => panic!("promotion off, {proofs:?}: {e:?}"),
+        }
+    }
 }

@@ -89,7 +89,7 @@ struct Ruling {
 }
 
 /// Where a ruling runs along the axis: between the heights its use ends at, each within `slop` of
-/// its line's own end (the gap measured between them, and the edge's stated accuracy).
+/// its line's own end (the largest gap measured between them and the edge's vertices).
 #[derive(Debug, Clone, Copy)]
 struct Stretch {
     ends: [f64; 2],
@@ -126,10 +126,12 @@ fn line_ends(e: &Edge<'_>) -> Option<[Point3; 2]> {
 
 /// The straight edge with the ends `ends`, used by a face of the cylinder `c` along `curve` over
 /// `interval`, as a ruling of `c`: `None` unless the line follows the axis and the use runs along
-/// that same ruling, between the same ends. `stated` is the edge's and its vertices' accuracy.
+/// that same ruling, between the same ends. `stated` is the edge's and its vertices' accuracy, and
+/// `at` where its vertices are: where the ruling ends is measured, as in [`ruling_by_line`].
 fn ruling(
     c: &Cylinder,
     ends: [Point3; 2],
+    at: [Point3; 2],
     (curve, interval, sense): (&Curve2, Extent1d, Sense),
     stated: f64,
     tol: f64,
@@ -149,8 +151,10 @@ fn ruling(
             .distance(by[0])
             .max(c.point(uv[1]).distance(by[1]))
     };
-    let gap = off(ends).min(off([ends[1], ends[0]]));
-    if gap.is_nan() || gap > held {
+    let slop = off(ends)
+        .min(off([ends[1], ends[0]]))
+        .max(ends[0].distance(at[0]).max(ends[1].distance(at[1])));
+    if slop.is_nan() || slop > held {
         return None;
     }
     let [a, b] = uv.map(|p| p.y);
@@ -160,7 +164,7 @@ fn ruling(
         grows: (b > a) != (sense == Sense::Forward),
         stretch: Stretch {
             ends: [a.min(b), a.max(b)],
-            slop: stated + gap,
+            slop,
         },
     })
 }
@@ -186,6 +190,28 @@ fn about(c: &Cylinder, p: Point3) -> (f64, f64, f64) {
         q.dot(*f.z()) * c.sense().sign(),
         sqrt(x * x + y * y),
     )
+}
+
+/// A box `[turn, over]` of angles and heights on the cylinder `d`, as a box on `c`, which `d` is but
+/// for rounding and where its angles and heights start: wider by how far the two stand apart there.
+fn held_on(c: &Cylinder, d: &Cylinder, [turn, over]: Seen) -> Seen {
+    let (f, g) = (c.frame(), d.frame());
+    let (x, z) = (g.x().as_vec(), g.z().as_vec());
+    let start = atan2(x.dot(*f.y()), x.dot(*f.x()));
+    let turn = if z.dot(*f.z()) > 0.0 {
+        [start + turn[0], start + turn[1]]
+    } else {
+        [start - turn[1], start - turn[0]]
+    };
+    // The box's ends on the axis of `d`, and how much further along that of `c` its circles reach.
+    let [(_, a, near), (_, b, far)] =
+        over.map(|v| about(c, g.origin() + z * (v * d.sense().sign())));
+    let tilt = z.cross(*f.z()).length() * d.radius().mm();
+    let wide = 2.0 * (near.max(far) + tilt) / c.radius().mm();
+    [
+        [turn[0] - wide, turn[1] + wide],
+        [a.min(b) - tilt, a.max(b) + tilt],
+    ]
 }
 
 /// [`ruling`] for a use `u` of a face not held as the cylinder `c` itself but proved on it: read
@@ -247,7 +273,7 @@ type Seen = [[f64; 2]; 2];
 /// A use's image, for proving where it does not run.
 #[derive(Debug, Clone)]
 enum Trace {
-    /// A box that holds it: the pcurve's own, on the cylinder itself.
+    /// A box that holds it: the pcurve's own, on the cylinder itself or another piece's.
     Held(Seen),
     /// A use of a face proved on the cylinder but not held as it.
     Image(Box<Image>),
@@ -505,14 +531,27 @@ impl Round {
                     let near = curve.enclose_boxed_over(interval.min(), interval.max());
                     let turn = [arcs.angle(near.x.lo), arcs.angle(near.x.hi)];
                     let run = ends.and_then(|ends| {
-                        ruling(c, ends, (curve, *interval, u.sense()), stated(&e), work.tol)
+                        let at = [e.start().point(), e.end().point()];
+                        let used = (curve, *interval, u.sense());
+                        ruling(c, ends, at, used, stated(&e), work.tol)
                     });
                     (Trace::Held([turn, [near.y.lo, near.y.hi]]), run)
                 } else {
                     let run =
                         ends.and_then(|ends| ruling_by_line(c, face.surface(), &u, ends, work.tol));
-                    let image = Image::new(c, face.surface(), curve, *interval);
-                    (Trace::Image(Box::new(image)), run)
+                    let trace = if let Surface::Cylinder(d) = face.surface() {
+                        // Another piece's own cylinder: a net split in two is read as two of them,
+                        // each with its own rounding.
+                        let (near, arcs) = (
+                            curve.enclose_boxed_over(interval.min(), interval.max()),
+                            d.arcs(),
+                        );
+                        let turn = [arcs.angle(near.x.lo), arcs.angle(near.x.hi)];
+                        Trace::Held(held_on(c, d, [turn, [near.y.lo, near.y.hi]]))
+                    } else {
+                        Trace::Image(Box::new(Image::new(c, face.surface(), curve, *interval)))
+                    };
+                    (trace, run)
                 };
                 let (Some(ends), Some(run), None) = (ends, run, across.next()) else {
                     others.push(trace);
@@ -859,7 +898,7 @@ mod tests {
             let curve = along(u, over, cubic);
             let ends = over.map(|v| c.point(Point2::new(u, v)));
             let unit = Extent1d::new(0.0, 1.0).unwrap();
-            let run = ruling(&c, ends, (&curve, unit, sense), 0.0, 1e-6).unwrap();
+            let run = ruling(&c, ends, ends, (&curve, unit, sense), 0.0, 1e-6).unwrap();
             let hull = curve.enclose_boxed_over(0.0, 1.0).y;
             Ruling {
                 wall: FaceId::from_raw(face),
@@ -929,7 +968,7 @@ mod tests {
         let at = |u: f64, v: f64| c.point(Point2::new(u, v));
         let unit = Extent1d::new(0.0, 1.0).unwrap();
         let read = |ends: [Point3; 2], curve: &Curve2| {
-            ruling(&c, ends, (curve, unit, Sense::Forward), 0.0, 1e-6).is_some()
+            ruling(&c, ends, ends, (curve, unit, Sense::Forward), 0.0, 1e-6).is_some()
         };
         for cubic in [false, true] {
             let curve = along(1.0, [10.0, 20.0], cubic);
@@ -940,6 +979,57 @@ mod tests {
         }
         let slant = Line2::through(Point2::new(1.0, 10.0), Point2::new(1.1, 20.0)).unwrap();
         assert!(!read([at(1.0, 10.0), at(1.0, 20.0)], &Curve2::Line(slant)));
+    }
+
+    /// A box on a cylinder that is `c` but for rounding, turned, started elsewhere and run either
+    /// way, holds the same points on `c`, and is no wider than the two stand apart.
+    #[test]
+    fn a_box_on_another_piece_s_cylinder_is_the_same_box() {
+        let radius = Length::from_mm(5.0);
+        let z = Vec3::new(0.79, 0.48, -0.38);
+        let o = Point3::new(5.4, -3.6, 6.8);
+        let c = Cylinder::new(Frame::new(o, z, Vec3::X).unwrap(), radius, Sense::Forward).unwrap();
+        for (way, off) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 1e-9), (-1.0, 1e-9)] {
+            let start = o + z * 3.0 + Vec3::Y * off;
+            let along = (z + Vec3::Y * off) * way;
+            let frame = Frame::new(start, along, Vec3::new(0.3, -0.7, 0.4)).unwrap();
+            let d = Cylinder::new(frame, radius, Sense::Forward).unwrap();
+            let (turn, over) = ([0.2, 1.1], [-30.0, -29.0]);
+            let [seen, high] = held_on(&c, &d, [turn, over]);
+            assert!(seen[1] - seen[0] < 0.9 + 1e-7 && high[1] - high[0] < 1.0 + 1e-6);
+            for i in 0..=8 {
+                for v in over {
+                    let turn = turn[0] + (turn[1] - turn[0]) * f64::from(i) / 8.0;
+                    let g = d.frame();
+                    let out = *g.x() * (5.0 * cos(turn)) + *g.y() * (5.0 * sin(turn));
+                    let (angle, height, _) = about(&c, g.origin() + *g.z() * v + out);
+                    let past = (angle - seen[0] + 1e-12).rem_euclid(TAU);
+                    assert!(past <= seen[1] - seen[0] + 2e-12, "{way} {off} {turn}");
+                    assert!(high[0] - 1e-12 <= height && height <= high[1] + 1e-12);
+                }
+            }
+        }
+    }
+
+    /// Where a ruling ends is as sure as its vertices and its use stand to its line, however much
+    /// accuracy its edge states of its whole run.
+    #[test]
+    fn a_ruling_ends_where_it_is_measured_to() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let at = |v: f64| c.point(Point2::new(1.0, v));
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let curve = along(1.0, [10.0, 20.0], false);
+        for (off, slop) in [(0.0, Some(0.0)), (3e-6, Some(3e-6)), (3e-5, None)] {
+            let used = (&curve, unit, Sense::Forward);
+            let vertices = [at(10.0), at(20.0 + off)];
+            let run = ruling(&c, [at(10.0), at(20.0)], vertices, used, 1e-5, 1e-6);
+            let read = run.map(|r| r.stretch.slop);
+            assert_eq!(read.is_some(), slop.is_some(), "{off}");
+            if let (Some(read), Some(slop)) = (read, slop) {
+                assert!((read - slop).abs() < 1e-12, "{off}: {read}");
+            }
+        }
     }
 
     /// Whether every point of `curve`'s image on `net` lies in one of the boxes of its piece, the

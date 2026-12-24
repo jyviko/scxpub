@@ -90,6 +90,7 @@ use std::sync::Arc;
 
 use scx_boolean::{
     BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given, manifold,
+    with_analytics,
 };
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::{
@@ -266,6 +267,26 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
+    // The solid's NURBS faces that are a plane, cone, cylinder or sphere are read as that surface,
+    // every id kept, as the thicken's are (row `PF7975`): what is decided from the faces' closed
+    // forms (a wall that closes, a round that is gone) is then decided for them too, on the body
+    // that is shelled, and a hole's wall runs on as its cylinder where a net of it would pass over
+    // its own start (row `PF8119`). That reading is geometry promotion (PF6194): with it disabled
+    // the solid is shelled as given.
+    // perf: the reading's proofs, for a solid with a net of such a surface's structure only.
+    let read_as = if cx.promotes() {
+        let mut budget = cx.budget();
+        let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
+        cx.scratch.note_unreported(budget.used());
+        read.map_err(|e| match e.kind() {
+            ErrorKind::Cancelled => OffsetError::Stopped,
+            ErrorKind::Exhausted => OffsetError::Exhausted,
+            _ => OffsetError::Defect(OffsetDefect::Geometry),
+        })?
+    } else {
+        None
+    };
+    let body = read_as.as_ref().unwrap_or(body);
     // A solid with closed cavities shelled inward, shell by shell: its cavities stay empty
     // (the pin's `shell_brep_full` takes `shell_by_shell` before `shell_brep`,
     // solidcraft#32524, pin #32578, row `PF4579`). Decided up front from the body's regions
@@ -3403,7 +3424,8 @@ pub fn offset_sheet(
 mod tests {
     use super::*;
     use scx_brep::Document;
-    use scx_brep::op::{PlainCx, Proofs};
+    use scx_brep::op::{NoTrace, PlainCx, Proofs, Scratch, Settings};
+    use scx_num::budget::Stop;
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::Frame;
 
@@ -3864,8 +3886,8 @@ mod tests {
     }
 
     /// The same where the face asked open is in two pieces and the result holds it as one, on
-    /// lines and arcs of its own: each piece is seen left whole. On a net no wall can be told
-    /// for the face's own, so the shell is given back with the face named as not opened.
+    /// lines and arcs of its own: each piece is seen left whole. On a net kept as one, no wall can
+    /// be told for the face's own, so the shell is given back with the face named as not opened.
     #[test]
     fn a_split_face_left_whole_as_one_is_seen() {
         let doc = Document::default();
@@ -3925,6 +3947,10 @@ mod tests {
             .write_pcurves_fitting(top, &doc, Proofs::Prove, &mut cx.budget(), cx.stop)
             .unwrap();
         let on_net = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        // promotion off: the net stays one
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let closed = shell(&on_net, &[], mm(-1.0), Join::Extend, cx).unwrap();
         let done = declared_openings(&on_net, &[top], -1.0, closed, cx).unwrap();
         assert!(done.report.warnings.contains(&Warning {
