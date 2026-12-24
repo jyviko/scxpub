@@ -159133,11 +159133,16 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
 - **Change (`gap.rs`, `Search::run`):** the guard `Aim::Against` has for a point whose own upper end holds the bracket (row PF7383) holds for
   `Aim::Decide` too, where that point also keeps the bracket wider than its width: it ends `Short::Precision` with the bracket reached.
   A search that ends by its aim before the guard's work is spent answers as before.
-- `off_surface` reads such a bracket, astride the aim and no wider than an eighth of it, as it reads one that ended within its width: off by the aim.
-  The writer then fits once more at the aim plus the gap, as at every other depth (D10's third part).
+- `off_surface` answers such a bracket, the aim in it and no wider than an eighth of it, `PcurveFitError::AtAim`: not decided. It is
+  no answer that the curve is off the surface; `OffSurface` keeps to a lower end past the aim, or at it to two millionths.
+  The writer (`Fitter::fit`) takes the larger fit's aim from the bracket's upper end in both cases (D10's third part); that fit has its own bound.
+  `imprint_curves` answers it `CutUnsupported::Undecided`, the general intersector's rims `Undecided`, a hole's flat edge `Unproved`;
+  the writer's own question against D10's sum (`off_by`) is `FitCause::AtAim` where its bracket holds the sum, no longer `OffSurface`.
 - **Result:** two solids, 7 faces, 8 edges, 4 vertices, the counts of the pin's
   `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching`; the seam stays on the line. 0.20G instructions for the test process
   (0.10G at 0.3 of the zone, 0.11G at 0.999); 0.3, 0.999, 1, 1.001 and 2 zones within 0.04% of before.
-- Tests: `gap::tests::a_line_the_allowance_off_a_net_ends_at_the_nets_own_resolution`; scx-boolean
+- Tests: `gap::tests::a_line_the_allowance_off_a_net_ends_at_the_nets_own_resolution`; the public fit,
+  `fit_pcurve_tests::a_line_off_a_net_by_the_aim_is_undecided_not_off_the_surface`; the imprint,
+  `imprint_curves::a_line_the_zone_off_a_net_wall_is_undecided_not_off_the_face`; scx-boolean
   `line_join::acid_4_s_pair_as_nets_touches_under_the_zone_and_crosses_from_it`, the depth it left out now in it.
 - sampled: none. retries: none.
