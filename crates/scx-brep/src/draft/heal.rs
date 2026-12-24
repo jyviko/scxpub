@@ -1935,8 +1935,10 @@ impl Draft {
             }
             k => k,
         };
-        // an exact spline pair's knot removal is its own (PF2139)
-        let off = if joined.method == Method::Interval && joined.grown > 0.0 {
+        // what the uses said the pieces stood off counts by whichever route the join moved them: a
+        // joint knot's removal stated the move alone, `4.2e-13` certified on a cone rib's round for
+        // a curve `2.4e-7` off its face (PF7592)
+        let off = if joined.grown > 0.0 {
             self.stood_off([first, second], &faces)
         } else {
             (0.0, None)
