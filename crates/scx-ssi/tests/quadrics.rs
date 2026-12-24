@@ -23,7 +23,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use common::*;
 use scx_curve::Curve;
 use scx_num::fmath;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, IntersectionPoint};
@@ -476,11 +476,20 @@ fn generator_points(a: &Side, b: &Side) -> Vec<Point3> {
         let qb = 2.0 * (c0.dot(c1) - s0 * s1);
         let qc = c0.dot(c0) - s0 * s0;
         let disc = qb * qb - 4.0 * qa * qc;
-        if disc < 0.0 || qa.abs() < 1e-14 {
+        let roots = if qa.abs() < 1e-14 {
+            // Parallel to a generator of b: one root, or none told on b's own such generator.
+            if qb.abs() < 1e-9 {
+                continue;
+            }
+            vec![-qc / qb]
+        } else if disc < 0.0 {
             continue;
-        }
-        for sg in [1.0, -1.0] {
-            let h = (-qb + sg * disc.sqrt()) / (2.0 * qa);
+        } else {
+            [1.0, -1.0]
+                .map(|sg| (-qb + sg * disc.sqrt()) / (2.0 * qa))
+                .to_vec()
+        };
+        for h in roots {
             let q = x0 + dx * h;
             // On b's own nappe.
             if rb + kb * (q - ob).dot(zb) < 0.0 {
@@ -502,7 +511,18 @@ fn against_surfaces(
     a: &Side,
     b: &Side,
 ) -> (Vec<IntersectionCurve>, Vec<IntersectionPoint>) {
-    let (curves, points) = pieces(name, solve(a, b));
+    against_generators(name, a, b, TOL, generator_points(a, b))
+}
+
+/// [`against_surfaces`] at the tolerance `tol`, over the places `owed` of `a`'s generators on `b`.
+fn against_generators(
+    name: &str,
+    a: &Side,
+    b: &Side,
+    tol: f64,
+    owed: Vec<Point3>,
+) -> (Vec<IntersectionCurve>, Vec<IntersectionPoint>) {
+    let (curves, points) = pieces(name, solve_at(a, b, tol));
     let off = |q: Point3| {
         scx_testkit::curve_surface::distance(&a.kind, arr(q))
             .unwrap()
@@ -526,7 +546,6 @@ fn against_surfaces(
             assert!(along.dot(want) > 0.0, "{name}: against n_a x n_b");
         }
     }
-    let owed = generator_points(a, b);
     assert!(
         owed.len() >= 100,
         "{name}: only {} generator points",
@@ -718,7 +737,10 @@ fn miller_goldman_two_cones() {
 /// The circles of contact cross (two branch points) or miss (none) as the cone's axis turns
 /// past its half-angle from the cylinder's: the cone's circle on the unit sphere is
 /// `pi/2 - alpha` about its axis, the cylinder's is the equator. Where they touch, a
-/// generator of the cone runs along the cylinder, tangent to it: `General`.
+/// generator of the cone runs along the cylinder, tangent to it, and the rest of the section is a
+/// conic through it. The stored axes part from that by 9e-17, which leaves the section 7e-6 off the
+/// two near the place they cross: `General` at 1.5e-8, and both curves, cut there, at 1e-5 (PF6725).
+/// There every line of the cylinder but the generator itself, 719 of the 720, meets the cone once.
 #[test]
 fn miller_goldman_branch_points_merge_and_part() {
     let o = p(0.0, 0.0, 0.0);
@@ -735,7 +757,13 @@ fn miller_goldman_branch_points_merge_and_part() {
         let u = v(fmath::sin(tilt), 0.0, fmath::cos(tilt));
         cone_about(o, u, 1.0, dist, [-dist + 1e-3, 5.0])
     };
-    assert_eq!(solve(&a, &cone_at(al)), Closed::General);
+    let touching = cone_at(al);
+    assert_eq!(solve(&a, &touching), Closed::General);
+    let owed = generator_points(&a, &touching);
+    assert_eq!(owed.len(), 719);
+    let (curves, points) = against_generators("one generator", &a, &touching, 1e-5, owed);
+    // The generator either side of the place, and the whole ellipse from it round to it.
+    assert_eq!((curves.len(), points.len()), (3, 1), "{points:?}");
     for (tilt, want) in [(al + 0.2, 2), (al - 0.2, 0)] {
         let b = cone_at(tilt);
         let name = format!("contact circles at {tilt}");
@@ -1636,7 +1664,7 @@ fn off_wall(q: Point3, [cx, cy, z0]: [f64; 3], r: f64, k: f64) -> f64 {
 }
 
 /// A frame at `o` whose z times `s` is up: either sense, the same wall over the same heights.
-fn up(o: Point3, s: Sense) -> scx_num::frame::Frame {
+fn up(o: Point3, s: Sense) -> Frame {
     let z = if s == Sense::Forward { 1.0 } else { -1.0 };
     frame(o, v(0.0, 0.0, z), v(1.0, 0.0, 0.0))
 }
@@ -2417,5 +2445,287 @@ fn a_sphere_tangent_to_a_ring_torus_inner_equator_crosses_there_as_a_sampled_nod
 
     for d in [1e-4, 1e-5] {
         crosses_as_a_sampled_node(d);
+    }
+}
+
+/// A rod that ends at the node, or as near it as makes no difference, is square to the ruling there and
+/// tangent to the conic. Running up to it the rod holds the whole conic, and every place where the
+/// stored walls cross inside it is on the ruling below or on the conic. Running up from it, it holds the
+/// ruling alone, and the conic is not answered. A rod that ends where the cone does cuts the
+/// ruling twice at one place, in no order the stored numbers prove, and goes the general way.
+#[test]
+fn a_rod_of_the_cones_bend_that_ends_at_the_node_holds_the_conic_whole_or_not_at_all() {
+    let node = 4.0 / 3.0;
+    let answer = |along: [f64; 2]| {
+        let bent = Bent { along, ..BENT };
+        let sides = bent.sides();
+        let [a, b] = &sides;
+        let one = solve_at(a, b, 1e-5);
+        let general = one == Closed::General;
+        assert_eq!(general, solve_at(b, a, 1e-5) == Closed::General);
+        let places: Vec<Point3> = bent_crossings(&sides, &bent)
+            .into_iter()
+            .filter(|q| {
+                let h = 0.6 * q.x + 0.8 * q.z;
+                along[0] <= h && h <= along[1]
+            })
+            .collect();
+        ((!general).then(|| pieces("ends", one).0), places)
+    };
+    let line = |c: &IntersectionCurve| matches!(c.curve, Curve::Line(_));
+    for off in [0.0, 1e-15, -1e-15, 1e-9, -1e-9, 1e-6, -1e-6] {
+        let (below, places) = answer([-4.0, node + off]);
+        let below = below.unwrap_or_else(|| panic!("up to {off}"));
+        assert!(below.iter().any(line) && !below.iter().all(line), "{off}");
+        assert!(places.len() >= 50, "{off}: {}", places.len());
+        let far = farthest(&below, &places);
+        assert!(far <= 1e-5, "up to {off}: {far}");
+        let (above, _) = answer([node + off, 4.0]);
+        assert!(above.is_none_or(|c| c.iter().all(line)), "from {off}");
+    }
+    assert!(answer([-4.0, 5.0]).0.is_none());
+    for along in [[-4.0, 4.5], [-4.0, 5.5], [0.4, 4.0]] {
+        assert!(answer(along).0.is_some(), "{along:?}");
+    }
+}
+
+/// A cone of slope 3/4 and a rod of radius 1 touching it along the ruling `(3, 0, 4) / 5` from the
+/// inside, the rod's axis `off` further from the ruling and turned about it by `turn`, in the frame
+/// `of` (the images of x, y and z, and of the origin). The cone's and the rod's own x axes are as long
+/// as `wide` says, a unit to within what a frame takes; the rod runs over `along`.
+#[derive(Clone, Copy)]
+struct Bent {
+    off: f64,
+    turn: f64,
+    of: ([Vec3; 3], Point3),
+    wide: [f64; 2],
+    along: [f64; 2],
+}
+
+/// [`Bent`] as the class has it, in the world's frame.
+const BENT: Bent = Bent {
+    off: 0.0,
+    turn: 0.0,
+    of: (
+        [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ],
+        Point3::new(0.0, 0.0, 0.0),
+    ),
+    wide: [1.0; 2],
+    along: [-4.0, 4.0],
+};
+
+impl Bent {
+    fn vec(&self, q: [f64; 3]) -> Vec3 {
+        let [x, y, z] = self.of.0;
+        x * q[0] + y * q[1] + z * q[2]
+    }
+
+    /// The cone between the heights 0.2 and 4, and the rod over `along` from the apex's foot on it.
+    fn sides(&self) -> [Side; 2] {
+        let put = |q: [f64; 3]| self.of.1 + self.vec(q);
+        let (s, c) = fmath::sin_cos(self.turn);
+        let r = 1.0 + self.off;
+        let [wide_cone, wide_rod] = self.wide;
+        let widened = |f: Frame, by: f64| {
+            if by == 1.0 {
+                f
+            } else {
+                Frame::from_axes(f.origin(), *f.x() * by, *f.z()).unwrap()
+            }
+        };
+        let cone = cone(
+            widened(
+                frame(
+                    put([0.0, 0.0, 1.0]),
+                    self.vec([0.0, 0.0, 1.0]),
+                    self.vec([1.0, 0.0, 0.0]),
+                ),
+                wide_cone,
+            ),
+            0.75,
+            fmath::atan(0.75),
+            Sense::Forward,
+            TURN,
+            [-0.8, 3.0],
+        );
+        let rod = cylinder(
+            widened(
+                frame(
+                    put([-0.8 * c * r, s * r, 0.6 * c * r]),
+                    self.vec([0.6, 0.0, 0.8]),
+                    self.vec([0.0, 1.0, 0.0]),
+                ),
+                wide_rod,
+            ),
+            1.0,
+            Sense::Forward,
+            TURN,
+            self.along,
+        );
+        [cone, rod]
+    }
+}
+
+/// Places where the stored cone and rod of [`Bent`] cross near the node, in twice a double's
+/// precision and by no formula of the kernel's: at the distance `x` off the ruling's tangent plane, on
+/// either side of it, the place of the cone's wall where the rod's distance from its axis is
+/// its radius, by halving along the ruling between 1.2 and 1.5 from the apex (the node is 4/3 from it).
+fn bent_crossings([cone, rod]: &[Side; 2], bent: &Bent) -> Vec<Point3> {
+    use scx_testkit::dd::{Dd, dot, lift};
+    let (Surface::Cone(k), Surface::Cylinder(q)) = (&cone.surface, &rod.surface) else {
+        unreachable!()
+    };
+    type V = [Dd; 3];
+    let of = |v: Vec3| lift([v.x, v.y, v.z]);
+    let add = |a: V, b: V, t: Dd| [0, 1, 2].map(|i| a[i] + b[i] * t);
+    let less = |a: V, b: V| [0, 1, 2].map(|i| a[i] - b[i]);
+    let unit = |v: V| v.map(|x| x / dot(&v, &v).sqrt());
+    let (z, g) = (unit(of(*k.frame().z())), unit(of(*q.frame().z())));
+    // The stored radii are as long as the x axis and the arcs' stored middle direction make them.
+    let long = Dd::new(core::f64::consts::FRAC_1_SQRT_2) * Dd::new(2.0).sqrt();
+    let [wide_cone, wide_rod] = bent.wide.map(|w| Dd::new(w) * long);
+    let tan = Dd::new(k.slope()) * wide_cone;
+    let c = Dd::new(1.0) / (Dd::new(1.0) + tan * tan).sqrt();
+    let s = tan * c;
+    let apex = add(
+        of(k.frame().origin().to_vec()),
+        z,
+        -(Dd::new(k.radius().mm()) * wide_cone * c / s),
+    );
+    let axis = of(q.frame().origin().to_vec());
+    let [along, up, y] =
+        [[0.6, 0.0, 0.8], [-0.8, 0.0, 0.6], [0.0, 1.0, 0.0]].map(|v| of(bent.vec(v)));
+    // The cone's place over `d` along the ruling and `x` off its plane, on the side `side`.
+    let place = |d: Dd, x: Dd, side: f64| -> V {
+        let p = add(add([Dd::new(0.0); 3], along, d), up, x);
+        // `(q . z)^2 = c^2 q . q` for `q = p + t y`.
+        let (pz, yz, cc) = (dot(&p, &z), dot(&y, &z), c * c);
+        let two = yz * yz - cc * dot(&y, &y);
+        let one = pz * yz - cc * dot(&p, &y);
+        let none = pz * pz - cc * dot(&p, &p);
+        let root = (one * one - two * none).sqrt();
+        add(add(p, y, -(one / two)), y, root / two * Dd::new(side))
+    };
+    let gap = |p: V| {
+        let w = less(add(apex, p, Dd::new(1.0)), axis);
+        let h = dot(&w, &g);
+        dot(&w, &w)
+            - h * h
+            - Dd::new(q.radius().mm()) * Dd::new(q.radius().mm()) * wide_rod * wide_rod
+    };
+    let mut found = Vec::new();
+    for side in [1.0, -1.0] {
+        for i in 0..=160 {
+            let x = Dd::new(fmath::powf(10.0, -13.0 + f64::from(i) / 16.0));
+            let at = |d: Dd| gap(place(d, x, side)).to_f64();
+            let (mut lo, mut hi) = (Dd::new(1.2), Dd::new(1.5));
+            let low = at(lo);
+            if low * at(hi) >= 0.0 {
+                continue;
+            }
+            for _ in 0..80 {
+                let mid = (lo + hi) * 0.5;
+                if at(mid) * low > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let [x, y, z] = add(apex, place(lo, x, side), Dd::new(1.0)).map(Dd::to_f64);
+            found.push(p(x, y, z));
+        }
+    }
+    found
+}
+
+fn farthest(curves: &[IntersectionCurve], places: &[Point3]) -> f64 {
+    let off = |&q: &Point3| {
+        curves
+            .iter()
+            .map(|c| distance_to(&c.curve, c.span.min(), c.span.max(), q))
+            .fold(f64::INFINITY, f64::min)
+    };
+    places.iter().map(off).fold(0.0, f64::max)
+}
+
+/// PF6725, the reviewer's control: a rod of the cone's own bend across their ruling moved by 1e-14,
+/// less than the rounding its class allows for, crosses the cone 6e-5 off the ruling and the conic
+/// of the class together. The two curves are the answer only where the stored numbers prove the section within
+/// the tolerance of them, and every crossing of the stored pair is then on them: both orders,
+/// both signs of the move and of the turn, either side of what is let in, in five frames. The
+/// frames of whole numbers keep the pair's own; the turned ones round it anew.
+#[test]
+fn a_rod_of_the_cones_bend_is_two_curves_only_where_its_section_is_on_them() {
+    let (x, y, z) = (v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0));
+    let o = p(0.0, 0.0, 0.0);
+    // About (2, 3, 6) / 7 by the angle of cosine 3 / 5.
+    let n = v(2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0);
+    let turned = [x, y, z].map(|e| e * 0.6 + n.cross(e) * 0.8 + n * (n.dot(e) * 0.4));
+    let whole = [([x, y, z], o), ([y, z, x], o), ([-x, y, -z], o)];
+    let rounded = [(turned, o), (turned, p(117.0, -61.0, 43.0))];
+    let ask = |bent: Bent| {
+        let sides = bent.sides();
+        let places = bent_crossings(&sides, &bent);
+        assert!(places.len() >= 100, "{} places", places.len());
+        let name = format!("{} {} {:?}", bent.off, bent.turn, bent.of);
+        let [a, b] = &sides;
+        let answers = [solve_at(a, b, 1e-5), solve_at(b, a, 1e-5)]
+            .map(|answer| (answer != Closed::General).then(|| pieces(&name, answer).0));
+        for curves in answers.iter().flatten() {
+            let off = farthest(curves, &places);
+            assert!(off <= 1e-5, "{name}: a crossing {off} from the answer");
+        }
+        let [one, other] = answers;
+        assert_eq!(one.is_some(), other.is_some(), "{name}: the orders");
+        (one, places)
+    };
+    for of in whole {
+        let (own, _) = ask(Bent { of, ..BENT });
+        let own = own.expect("the pair itself");
+        // The ruling either side of the node, and the whole ellipse from it round to it.
+        assert_eq!(own.len(), 3);
+        // The answer that was given for the moved pair, against that pair's own crossings.
+        for off in [1e-14, -1e-14, 1e-12, -1e-12] {
+            let (answer, places) = ask(Bent { off, of, ..BENT });
+            assert_eq!(answer, None, "{off}");
+            assert!(farthest(&own, &places) > 1.9e-5, "{off}");
+        }
+        for (turn, within) in [(2e-11, true), (5e-11, false), (1e-9, false)] {
+            for turn in [turn, -turn] {
+                let (answer, _) = ask(Bent { turn, of, ..BENT });
+                assert_eq!(answer.is_some(), within, "{turn}");
+            }
+        }
+    }
+    // An x axis a frame still takes for a unit makes its wall that much wider.
+    let (own, _) = ask(BENT);
+    let own = own.expect("the pair itself");
+    for by in [1.0 + 4.0 * f64::EPSILON, 1.0 - 4.0 * f64::EPSILON] {
+        for wide in [[by, 1.0], [1.0, by]] {
+            let (answer, places) = ask(Bent { wide, ..BENT });
+            assert_eq!(answer, None, "{wide:?}");
+            let off = farthest(&own, &places);
+            assert!(off > 1.05e-5, "{wide:?}: {off}");
+        }
+    }
+    for of in rounded {
+        for (off, turn) in [
+            (0.0, 0.0),
+            (1e-14, 0.0),
+            (-1e-14, 0.0),
+            (0.0, 2e-11),
+            (0.0, -2e-11),
+        ] {
+            ask(Bent {
+                off,
+                turn,
+                of,
+                ..BENT
+            });
+        }
     }
 }

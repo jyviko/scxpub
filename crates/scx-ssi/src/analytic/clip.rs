@@ -3,7 +3,7 @@
 //! regions of space with a tolerant membership test and linear sides, the crossings of a
 //! curve with the sides, and the spans kept.
 
-use core::f64::consts::{FRAC_PI_2, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_curve::{Circle, Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::extent1d::Extent1d;
@@ -776,6 +776,10 @@ impl<'a> Clip<'a> {
         self.a.region.tube().or_else(|| self.b.region.tube())
     }
 
+    pub(super) const fn tolerance(&self) -> f64 {
+        self.tol
+    }
+
     pub(super) fn contains(&self, p: Point3) -> bool {
         self.a.region.contains(p, self.tol) && self.b.region.contains(p, self.tol)
     }
@@ -799,6 +803,75 @@ impl<'a> Clip<'a> {
         self.a.region.sides(&mut out);
         self.b.region.sides(&mut out);
         out.into_iter().map(|s| (s.w, s.c)).collect()
+    }
+
+    /// What stands within `off` of the line or conic `shape` ends where `shape` does, as the sides of both
+    /// extents move by `off` either way each on its own (their normals are units): every crossing
+    /// stays within `within` less `off` of itself, none comes or goes, and no two, of one side or of
+    /// several, meet, so the sides end it in the same order. The most a crossing moves, plus `off`;
+    /// `None` where any of this fails, at a crossing outside the extents too. The sides `skip` takes
+    /// are the caller's own to prove.
+    pub(super) fn holds(
+        &self,
+        shape: &Shape,
+        off: f64,
+        within: f64,
+        skip: impl Fn(Vec3, f64) -> bool,
+    ) -> Option<f64> {
+        let mut sides = Vec::new();
+        self.a.region.sides(&mut sides);
+        self.b.region.sides(&mut sides);
+        sides.retain(|s| !skip(s.w, s.c));
+        let around = matches!(shape, Shape::Conic { .. });
+        let cut = |side: &Side, by: f64| {
+            let mut at = Vec::new();
+            shape.crossings(
+                &Side {
+                    c: side.c + by,
+                    ..*side
+                },
+                &mut at,
+            );
+            at
+        };
+        let mut most = off;
+        // What each crossing sweeps, from its lower end and how far on.
+        let mut swept: Vec<[f64; 2]> = Vec::new();
+        for side in &sides {
+            let own = cut(side, 0.0);
+            let moved = [off, -off].map(|by| cut(side, by));
+            if moved.iter().any(|m| m.len() != own.len()) {
+                return None;
+            }
+            for (i, &t) in own.iter().enumerate() {
+                let mut run = [0.0_f64; 2];
+                for m in &moved {
+                    let m = *m.get(i)?;
+                    let by = if around {
+                        (m - t + PI).rem_euclid(TAU) - PI
+                    } else {
+                        m - t
+                    };
+                    run = [run[0].min(by), run[1].max(by)];
+                    most = most.max(off + shape.at(t).distance(shape.at(m)));
+                }
+                // The crossings' own rounding.
+                let pad = 64.0 * f64::EPSILON * t.abs().max(1.0);
+                let low = t + run[0] - pad;
+                let low = if around { low.rem_euclid(TAU) } else { low };
+                swept.push([low, run[1] - run[0] + 2.0 * pad]);
+            }
+        }
+        swept.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let next = swept.iter().skip(1).map(|s| s[0]);
+        let last = swept
+            .first()
+            .map(|s| if around { s[0] + TAU } else { f64::INFINITY });
+        let ordered = swept
+            .iter()
+            .zip(next.chain(last))
+            .all(|([low, by], next)| low + by < next);
+        (ordered && most <= within).then_some(most)
     }
 
     /// Whether a curve through `at` with tangent `tangent` runs against `n_a x n_b` there

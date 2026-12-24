@@ -148,6 +148,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod): a rod lying outside a cone along its ruling, past both of its ends and turned a hair about the ruling, united with the cone, gives the cone alone.
 - [`cone-rod-inside-subtract-uncut`](#cone-rod-inside-subtract-uncut): a cone less a rod lying inside it along its ruling, turned 4.714e-6 about the ruling, comes back uncut.
 - [`cone-rod-inside-subtract-negative`](#cone-rod-inside-subtract-negative): a cone less a rod lying inside it along its ruling, turned a hair about the ruling, gives an invalid body of minus the rod's volume.
+- [`cone-in-a-rod-of-its-bend-loses-slivers`](#cone-in-a-rod-of-its-bend-loses-slivers): a slender cone and a rod of its own bend along its ruling lose one or both slivers the cone stands out of the rod by, once the rod is turned a hair.
 - [`round-cuts-under-a-square-wall-beside-a-leaning-one`](#round-cuts-under-a-square-wall-beside-a-leaning-one): a round that stops on a wall cuts under it once a second wall on the same face leans, even 13 mm away.
 - [`round-under-a-leaning-boss-jumps-with-its-size`](#round-under-a-leaning-boss-jumps-with-its-size): what a round leaves under a leaning boss jumps as the round grows past the foot, from the boss's own sides to straight down.
 - [`nearly-square-side-turned-on-its-mean-plane`](#nearly-square-side-turned-on-its-mean-plane): a side that rises along a bend's axis by up to the resolution is swept as a plane at its middle height, and the body loses volume without saying so.
@@ -1792,6 +1793,16 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (pin 3be001b3ab, fixes on): -1.6400, -4.2149 and -34.0984, `check` invalid: minus the rod's volume (the rod's faces alone, reversed).
 - scx: builds the truth on each, no Full finding (cone 1/0.3/5 and cone 4/-0.5/6 since row `PF3990`, refused `NonManifold` before).
 - Row: none (scx right). Evidence: as [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod). Seen: pin 3be001b3ab.
+
+### `cone-in-a-rod-of-its-bend-loses-slivers`
+
+**A slender cone inside a rod of its own bend, the rod turned a hair about their common ruling, comes back without one or both of the slivers it stands out of the rod by.**
+
+- Input (row `PF3990`'s cone-rod grid): cone 0.5/-0.05/9 (radius 0.5 to 0.05 over 9) and a rod of radius 0.5 along its ruling, axis on the cone's inner side, from 0.9 below the cone to 0.9 above it, turned by w about the ruling.
+- Truth: over the lowest 0.01248 of its height the cone stands out of the rod on both sides of the ruling, by up to 1.56e-4, 4.62675e-7 in all at w = 0 (integral of the sections' areas), and by the same integral 4.63e-7 at 3e-6 and 4.714e-6, 4.68e-7 at 3e-5 and 5.2e-7 at 1e-4. The cone less the rod is that, and the common part the cone's 2.615375884 less that.
+- solidcore (pin 6fc7c8262c, fixes on): right at w = 0. At -4.714e-6 it builds the union, the difference and the common part with one sliver (8.492896645, 2.24e-7, 2.615375660), valid. At 3e-6, 3e-5 and +-1e-4 the difference is empty and the common part the whole cone (2.615375884), valid. The rest is refused.
+- scx: builds w = 0 right since row `PF6725` where the stored pair is that one to about 1e-16 (the seams on the ruling), Full leaving one or two pairs of the slivers' walls undecided on three of the four; at +-1e-4 it builds the union, the difference (5.26e-7) and the common part, the union with one pair Full leaves undecided; it refuses the rod less the cone there and the other turns.
+- Row: none for the pin. Seen: pins 3be001b3ab, 6fc7c8262c.
 
 ### `round-cuts-under-a-square-wall-beside-a-leaning-one`
 
