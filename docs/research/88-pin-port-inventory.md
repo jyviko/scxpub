@@ -160198,3 +160198,31 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Open.** The body itself: the space made without the gap gives it. The direct move of the offset crate (`direct::move_faces`) builds these by a cut with the whole plane.
 - **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
 - **slow-downs:** one convexity reading per edge of a hole of the moved face or its outline, only where the space is made. **retries:** none. **sampled:** none.
+
+## PF8279 as built (12-24): a ring slid a hundredth of its size
+
+- Case: a ring 3 / 1.172 about x, moved in its own plane by (0, 0.02154, 0.02872). The filled sweep less the pit (what the hole
+  shares with itself moved) meets a torus with its own copy 0.0359 away, and the boolean refused the pair (`SsiPair`, `Unresolved`).
+- Which landing: the merge of PF2812 and PF7063. Of that merge, the change to the curve against a NURBS patch search
+  (`scx-surface/src/nurbs_hits.rs`) alone decides it. It is right: the general method already refused the pair before it, and what answered was
+  the sampled reading of the patches' sides, which that search feeds. On the bases before it 5 directions in 12 of the same length were
+  refused too, 9 in 12 after it.
+- Cause: `ring_pair` (PF2205) held the closed form of two such tori only for centres further apart than the tube is thick, `c > r`, and only
+  where the numbers are level and equal to the last bit.
+- Change 1: `c < r`. The mid-plane family is as before. The other is `rho_a + rho_b = 2 R`, an ellipse seen along the axes, walked by the
+  ellipse's angle; it meets the first in the same four nodes. The derivation, with its bounds, is in the module's docs.
+- Change 2: level and of one size to rounding. A revolve's axis is a cross product, a filled sweep's centre and radii come from its section's
+  arcs: all are off by a last bit or two of the ring's size. The pair is read as the level one, as `tube` reads a bend and its line (PF7390),
+  where the numbers are within 8 machine epsilons of `R + r + 2 c` beside `tube::stored`. It counts as level only where both frames store
+  one basis (but for signs), the radii are equal and the second centre lies in the plane of the stored x and y through the first, by an exact
+  triple product. Otherwise all of it together, with what a stored frame may be off square and unit, is `h`, and a crossing is claimed only
+  on spans that prove one: within `3 h / m` of the form's curve, `m` a lower bound of the normals' sine from the nominal pair's own
+  expressions. A span beside a node claims the surfaces alone.
+- Reviews 1267B and 1268R: earlier states claimed a crossing at a node where the two rings (600 and 250) miss each other, by 8e-15 where the
+  height along the axis rounds to nought, and by 2e-13 where it is nought but the stored x leans on z by four epsilons.
+- Not taken, as before: `c = r` and `c = R - r` within the bar (loops touch), and slides the bar does not tell from none.
+- Tests: `scx-make/tests/ring_slide.rs` (directions, lengths 0.001 to 3.6, both seam sides, leaning, nets; the volume against the closed form
+  to 1e-9, Full check clean), `scx-ssi/tests/ring_pair.rs` (`a_torus_and_a_copy_moved_less_than_its_tube`, `a_slide_level_to_rounding`,
+  and two slides that `.._claims_no_crossing_at_a_node`) and the module's own.
+- The pin (d917cbe37f, every upstream fix on) builds the like boolean, the ring's hole and itself moved in common, at the case's slide and at
+  0.1, 0.5 and 2.4 along y, each on the closed volume to 1e-13 of it. The whole slide was not run on it.
