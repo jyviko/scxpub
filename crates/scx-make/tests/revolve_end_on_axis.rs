@@ -224,8 +224,9 @@ fn fault(name: &str, e: f64, body: &Brep, warned: usize, truth: f64) -> Option<S
     })
 }
 
-/// The ends asked: on the axis, short of it by up to the resolution, and past the resolution.
-const ENDS: [f64; 5] = [0.0, 1.0 / 134_217_728.0, 3e-6, 9e-6, 3e-5];
+/// The ends asked: on the axis, short of it by up to the resolution, and past the resolution, by a
+/// little (`PF7797`) and by more.
+const ENDS: [f64; 6] = [0.0, 1.0 / 134_217_728.0, 3e-6, 9e-6, 1.1e-5, 3e-5];
 
 /// Turned by 1, and all round where that builds.
 #[test]

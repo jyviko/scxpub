@@ -156661,3 +156661,14 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Tests: `an_arc_by_a_near_touch_of_the_axis_turns_as_drawn_away_from_it`, `an_arc_away_from_a_near_touch_records_what_moves`, and the whole turns that
   `a_curved_end_put_on_the_axis_records_what_a_revolve_moves` had to leave out.
 - sampled: none. retries: none. splits: one removed (`Lens`). slow-downs: not measured; the arc's own revolution in place of a horn torus cost PF3400 about twice the op.
+
+## PF7797 as built (2026-12-24): a parallel round a pole past the resolution is no dog-leg
+
+- Case: an arc centred on the axis that ends just past the resolution from it (1.1e-5 off, radius 4), turned by 1 or all round, was refused (`NeedsFit`). The pin builds it
+  turned all round, exactly, and refuses it turned by 1.
+- Cause: the rim its end turns stands within the pole rules' budget of the sphere's pole (the use's bound and the edge's reach, 2e-5), so its ends were read as arriving at the pole, and
+  its turning `u` as a dog-leg there. No fitted curve was asked for, so it was refused.
+- Now (`check/geometry.rs`, `pole_check`): a use at a fixed `v` farther than the resolution from the pole stays off it, as a use that only passes the pole within the budget does already (PF2707).
+  The writer asks the same rule (`dog_legs`). One nearer than the resolution is refused as before.
+- Tests: `a_parallel_round_a_pole_past_the_resolution_is_no_dog_leg`, and the ends 1.1e-5 off in the tests of `revolve_end_on_axis.rs`, revolved both ways and swept.
+- sampled: none. retries: none. splits: none. slow-downs: a comparison of nine numbers for a use that ends by a pole.
