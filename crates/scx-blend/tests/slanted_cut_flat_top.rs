@@ -34,7 +34,7 @@ use scx_blend::{
     blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, Origin};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -244,10 +244,22 @@ fn both_edges_past_the_rims_end() {
 fn a_sliver_of_flat_top_goes_with_the_band() {
     let s = slanted(Post::Steep, 23.0, 0.3, 0.0);
     near("the body", &s.body, 14_795.382_825, 1e-3);
+    // not by the tangent chain: the flat's own rim leaves the corners less than 10 degrees off
+    let on_cut = |p: Point3| (p.z - 23.0 + 0.3 * p.y).abs() < 1e-7;
+    let edges: Vec<EdgeId> = (s.body.edges())
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.mid(), interval.max()].map(|t| on_cut(curve.point(t)))
+                    == [true; 3]
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
     for (d, truth) in [(0.5, 14_789.972_200), (1.0, 14_773.961_129)] {
         for proofs in MODES {
             let name = format!("{d} {proofs:?}");
-            let out = built(&name, &s.body, s.around(), flat(d), proofs);
+            let out = built(&name, &s.body, edges.clone(), flat(d), proofs);
             near(&name, &out, truth, 1e-3);
             assert!(!has_flat(&out, 25.0), "{name}");
         }
