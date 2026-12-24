@@ -79,19 +79,85 @@ fn flanks(
 /// anything the model tells apart. Every point of the wall moves by less.
 const CLOSE: f64 = 1e-4;
 
+/// The least a net is read past an end that a trim passes at all, as a share
+/// of its domain. A trim's box is rounded outward past an end it lies on, and
+/// a piece as thin as that rounding cannot be read.
+const LEAST: f64 = 1. / (1_u64 << 30) as f64;
+
 /// What a flank face reads of its net: the whole domain, and past an end of
-/// it as far as the face's trims go, where the net is its end pieces
-/// continued. A direction that closes has every turn in its domain.
+/// it at least as far as the face's trims go, where the net is its end pieces
+/// continued. `trims` are the boxes of the loops as they stand
+/// ([`FaceRecord::containment_box`](scx_brep::FaceRecord::containment_box)):
+/// the box of a face is cut to the domain and does not show a trim past it.
 fn scope(net: &NurbsSurface<3>, trims: Extent2d) -> Option<Extent2d> {
     let own = net.domain();
-    let along = |axis, [a, b]: [f64; 2], [lo, hi]: [f64; 2]| match net.period(axis) {
-        Some(_) => [a, b],
-        None => [a.min(lo), b.max(hi)],
+    let along = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| {
+        let least = LEAST * (b - a);
+        [
+            if lo < a { lo.min(a - least) } else { a },
+            if hi > b { hi.max(b + least) } else { b },
+        ]
     };
     let (p, q, lo, hi) = (own.min(), own.max(), trims.min(), trims.max());
-    let [ua, ub] = along(ParamAxis::U, [p.x, q.x], [lo.x, hi.x]);
-    let [va, vb] = along(ParamAxis::V, [p.y, q.y], [lo.y, hi.y]);
+    let [ua, ub] = along([p.x, q.x], [lo.x, hi.x]);
+    let [va, vb] = along([p.y, q.y], [lo.y, hi.y]);
     Extent2d::from_bounds(ua, va, ub, vb)
+}
+
+/// How many times the most that any control point is off a point of the net
+/// over `over` can be. Once in the domain, where a point is a mean of them.
+/// Past an end the weights of that mean change sign: `t` end spans out the
+/// sizes of a degree `p` piece's Bernstein values add up to at most
+/// `(1 + 2 t)^p`, and the net's own basis is a mean of those. The denominator
+/// is no less than the least weight of the net continued there.
+fn spread(net: &NurbsSurface<3>, over: Extent2d) -> Option<f64> {
+    let own = net.domain();
+    if own.union(over) == own {
+        return Some(1.);
+    }
+    let one = Ivl::from(1.);
+    let mut most = one;
+    for (axis, have, want) in [
+        (ParamAxis::U, own.x_interval(), over.x_interval()),
+        (ParamAxis::V, own.y_interval(), over.y_interval()),
+    ] {
+        let knots = net.knot_vector(axis);
+        let (a, b) = (have.min(), have.max());
+        let first = knots.breakpoints_from(a).map(|k| k.0).find(|&k| k > a)?;
+        let last = knots
+            .breakpoints_down_from(b)
+            .map(|k| k.0)
+            .find(|&k| k < b)?;
+        let out = |by: Ivl, span: Ivl| (by / span).hi.max(0.);
+        let low = out(
+            Ivl::from(a) - Ivl::from(want.min()),
+            Ivl::from(first) - Ivl::from(a),
+        );
+        let high = out(
+            Ivl::from(want.max()) - Ivl::from(b),
+            Ivl::from(b) - Ivl::from(last),
+        );
+        let sizes = one + Ivl::from(2.) * Ivl::from(low.max(high));
+        for _ in 0..net.degree(axis) {
+            most = most * sizes;
+        }
+    }
+    if let Some(w) = net.weights() {
+        let (on, e) = net.extended_bounded(own.union(over)).ok()?;
+        let least = on
+            .weights()?
+            .points()
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        let least = Ivl::from(least) - Ivl::from(e);
+        if least.lo <= 0. {
+            return None;
+        }
+        let largest = w.points().iter().copied().fold(0., f64::max);
+        most = most * Ivl::from(largest) / least;
+    }
+    most.hi.is_finite().then_some(most.hi)
 }
 
 /// Prove distance and normal side over all that the face reads of the net.
@@ -120,7 +186,10 @@ fn agrees(
     else {
         return Ok(false);
     };
-    let left = (Ivl::from(zone) * Ivl::from(CLOSE) - Ivl::from(off)).lo;
+    let Some(spread) = spread(&patch, over) else {
+        return Ok(false);
+    };
+    let left = (Ivl::from(zone) * Ivl::from(CLOSE) - Ivl::from(off) * Ivl::from(spread)).lo;
     let Some(within) = Accuracy::new(Length::from_mm(left)) else {
         return Ok(false);
     };
@@ -162,7 +231,9 @@ pub(in super::super) fn stock(
         let Some(f) = b.face(face) else {
             return Ok(None);
         };
-        let Some(trims) = f.uv_box() else {
+        // None for a net that closes, or loops that are not proved to bound
+        // the face from outside: those keep their nets.
+        let Some(trims) = f.record().containment_box() else {
             return Ok(None);
         };
         if !agrees(
@@ -330,4 +401,108 @@ fn a_row_closed_by_its_weights_is_no_flank() {
         1e6,
         [0., 1.]
     ));
+}
+
+/// A bar with two flats, its wall two nets of which each ends five spans of 1e-6 short of the
+/// face's own rim. The box of the face is cut to the net and does not show it; the flank is a
+/// cylinder only where the net goes on as one.
+#[test]
+fn a_face_trimmed_past_its_net_is_read_to_its_trim() {
+    use scx_brep::{Document, op::PlainCx, op::Proofs};
+    use scx_num::{budget::Stop, frame::Frame, vector3d::Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let bar = scx_make::cylinder(&at(0., 0., 0.), mm(11.), mm(17.), cx).unwrap();
+    let tool = [mm(24.5), mm(24.5), mm(30.)];
+    let tool = scx_make::block(&at(-9.5, -15., -5.), tool, cx).unwrap();
+    let both = scx_boolean::BooleanOp::Intersect;
+    let bar = scx_boolean::boolean(&bar.body, &tool.body, both, cx)
+        .unwrap()
+        .body;
+    let h = 1e-6;
+    let made = |wide: Option<f64>| {
+        let mut draft = bar.edit();
+        for f in bar.faces() {
+            let Surface::Cylinder(c) = f.surface() else {
+                continue;
+            };
+            let whole = c.to_nurbs(&f.uv_box().unwrap()).unwrap();
+            let own = whole.domain();
+            draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(whole.clone()));
+            let mut budget = Budget::unlimited();
+            draft
+                .write_pcurves_fitting(f.id(), &doc, Proofs::Prove, &mut budget, &Stop::new())
+                .unwrap();
+            let Some(wide) = wide else { continue };
+            // The same parameters, the last span ending 5 h short of the rim.
+            let (low, high) = (own.min().y, own.max().y);
+            let (a, b) = (high - 6. * h, high - 5. * h);
+            let (points, w) = (whole.points(), whole.weights().unwrap());
+            let rows = points.points().len() / 2;
+            assert_eq!(rows, whole.knot_vector(ParamAxis::U).point_count());
+            let mut net = Vec::new();
+            let mut weights = Vec::new();
+            for (row, w) in points.points().chunks(2).zip(w.points().chunks(2)) {
+                let z = |v: f64| row[0][2] + (row[1][2] - row[0][2]) * (v - low) / (high - low);
+                let k = 1. + wide / 11.;
+                let [x, y, _] = row[0];
+                net.extend([row[0], [x, y, z(a)], [x * k, y * k, z(b)]]);
+                weights.extend([w[0]; 3]);
+            }
+            let short = NurbsSurface::new(
+                whole.knot_vector(ParamAxis::U).clone(),
+                KnotVector::new(1, vec![low, low, a, b, b]).unwrap(),
+                Net::new(rows, 3, net).unwrap(),
+                Some(Net::new(rows, 3, weights).unwrap()),
+            )
+            .unwrap();
+            draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(short));
+        }
+        draft.finish(&doc).unwrap().0
+    };
+    let mut reads = |wide| {
+        let b = made(wide);
+        let mut nets = 0;
+        for f in b.faces() {
+            let Surface::Nurbs(net) = f.surface() else {
+                continue;
+            };
+            nets += 1;
+            if wide.is_some() {
+                let end = net.domain().max().y;
+                assert!(f.uv_box().unwrap().max().y <= end);
+                assert!(f.record().containment_box().unwrap().max().y > end + 4.9 * h);
+            }
+        }
+        assert_eq!(nets, 2);
+        let flat = b
+            .faces()
+            .find(|f| crate::thin::outward_plane(*f).is_some_and(|(_, n)| n.x < -0.9))
+            .unwrap();
+        stock(&b, flat.id(), cx, &mut Budget::unlimited())
+            .unwrap()
+            .is_some()
+    };
+    assert!(reads(None));
+    assert!(reads(Some(0.)));
+    assert!(!reads(Some(4e-10)));
+}
+
+/// A point of a net past its end moves by more than its control points do.
+#[test]
+fn a_control_point_s_error_grows_past_the_end() {
+    let net = ruled(&[(0., 1.), (1., 1.)], vec![0., 0., 1., 1.]);
+    let to = |v| Extent2d::from_bounds(0., 0., 1., v).unwrap();
+    assert_eq!(
+        spread(&net, to(1.)).map(f64::to_bits),
+        Some(1_f64.to_bits())
+    );
+    // Five spans out the two rows count -5 and 6 times.
+    let most = spread(&net, to(6.)).unwrap();
+    assert!((11. ..30.).contains(&most), "{most}");
 }
