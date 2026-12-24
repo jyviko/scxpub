@@ -768,6 +768,7 @@ fn branches(
             point: v.pt.p,
             uv: uv_of(v),
             kind: NodeKind::Seam,
+            owed: None,
         });
         Ok(End::Node(nodes.len() - 1))
     };
