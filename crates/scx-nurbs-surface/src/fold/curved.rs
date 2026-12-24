@@ -191,7 +191,12 @@ impl Cone {
 /// The cone of the values of a form with the coefficients `c`, each within `err` of its own,
 /// `None` where one may point away from the others or have no direction.
 fn cone(c: &(impl Iterator<Item = Vec3> + Clone), err: f64) -> Option<Cone> {
-    let units = || c.clone().filter_map(Vec3::normalized).map(UnitVec3::as_vec);
+    // however short: a normal is as long as its cell is wide times how long it is, and
+    // `Vec3::normalized` has no direction for one under 1e-12
+    let units = || {
+        let long = c.clone().map(|v| (v, v.length()));
+        long.filter(|&(_, l)| l > 0.0).map(|(v, l)| v / l)
+    };
     let mean = units()
         .fold(Vec3::ZERO, |s, v| s + v)
         .normalized()?
@@ -2023,6 +2028,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The normal of a small cell is short, and its direction as good as that of a large one.
+    #[test]
+    fn the_cone_of_short_normals_is_that_of_long_ones() {
+        let c = [[0.0, 0.1, 1.0], [0.2, 0.0, 1.0], [-0.1, -0.1, 1.0]].map(Vec3::from_array);
+        let of = |by: f64| cone(&c.iter().map(|&v| v * by), 1e-6 * by).map(|c| c.half);
+        let long = of(1.0).unwrap();
+        for by in [1e-6, 1e-14, 1e-30] {
+            assert!((of(by).unwrap() - long).abs() < 1e-12);
+        }
+        // within the error of nothing there is none, at any length
+        let lost = |by: f64| cone(&c.iter().map(|&v| v * by), by);
+        assert!(lost(1.0).is_none() && lost(1e-14).is_none());
     }
 
     fn placed(s: &NurbsSurface<3>, place: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
