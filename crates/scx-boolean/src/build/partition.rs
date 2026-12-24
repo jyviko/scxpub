@@ -134,16 +134,16 @@ pub(super) fn walls(
             Some(Class::Out(_)) if wall => Membership::NONE,
             Some(Class::On { .. }) => {
                 let copy = copies.get(&f).and_then(|g| cls.owner.get(g));
-                let Some(host) = copy.map(|&(_, g)| g).or(cls.lying.get(&f).copied()) else {
+                let Some(host) = copy.map(|&(_, g)| g).or_else(|| cls.lying.get(&f).copied())
+                else {
                     continue;
                 };
                 let theirs = beside(ops.of(side.other()), host)?;
                 let mine = beside(ops.of(side), of)?;
                 match (wall, parts.contains(&(side.other(), host))) {
-                    (false, false) => continue,
                     (true, false) if theirs == [None; 2] => Membership::NONE,
-                    // `a`'s wall on a boundary of `b` is a coincident pair as any other.
-                    (true, false) => continue,
+                    // No wall here, or `a`'s on a boundary of `b`: a coincident pair as any other.
+                    (_, false) => continue,
                     (true, true) if side == Side::A => other,
                     (true, true) => {
                         found.insert(f, Place::Goes);
@@ -228,7 +228,7 @@ fn joined(
             Some(&Class::In(r)) => [Some(r), None],
             Some(Class::On { .. }) => {
                 let copy = copies.get(&f).and_then(|g| cls.owner.get(g));
-                match copy.map(|&(_, g)| g).or(cls.lying.get(&f).copied()) {
+                match copy.map(|&(_, g)| g).or_else(|| cls.lying.get(&f).copied()) {
                     Some(host) => beside(ops.of(side.other()), host)?,
                     None => continue,
                 }
