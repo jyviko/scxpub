@@ -150,6 +150,13 @@
 //!   bound to the intersection, the branch is cut at the pole ([`NodeKind::Pole`]), each side
 //!   keeping its own `u` at the pole's `v`. A seam crossing with so large a step and no pole
 //!   near is refused.
+//! - **Ends at a node.** The squares about a crossing that no curve could be read in are one
+//!   node, and the branches end at those squares' edges, each at its own place. They are ends at
+//!   one point only where each lies within the coincidence of the node's. Far from the origin a
+//!   net's rounding widens the squares (1000 mm out, Viviani's four branches ended up to 1.2e-5 mm
+//!   from each other about the touch), and a branch that ends further off is refused at
+//!   its end (row PF4788): a caller that joins ends by place would be left with a cut that ends
+//!   inside a face.
 //! - **Net pole.** A side of the net that is one point `P` on the field side (a NURBS net's
 //!   collapsed side, or an analytic side's extent ending on its pole line, a cone's apex on
 //!   the field side: row PF1824) is a row of zeros
@@ -189,6 +196,7 @@
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use scx_algo::bernstein::Bounded;
@@ -218,16 +226,17 @@ use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
 use super::march::Rule;
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
-use super::touch_end::{Contact as NodeContact, TouchEnd, touch_end};
+use super::touch_end::{self, Contact as NodeContact, TouchEnd, touch_end};
 use super::traced::{
     Away, Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Touch, Traced,
 };
 use super::valley::{self, Margins};
 use super::zeros::{
-    ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, Near, Open, Remade, RimSpan, Rules,
-    Screen, Square, StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net,
-    diagonal, lerp, link, off_pole, off_rim, range, rim, strict_sign, zero_edge,
+    ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, LinkHalt, Near, NodeProof, Open,
+    ProvedNode, Remade, RimSpan, Rules, Screen, Square, StallAt, StallWhy, Trace, beside_rim,
+    box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp, link_at_nodes, off_pole,
+    off_rim, range, rim, strict_sign, zero_edge,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -737,18 +746,32 @@ impl Rules for FieldRules<'_> {
 
     /// The common tangency [`touch_end`] proves from the group's box (its middle and its
     /// diagonal, at the floor), where the surfaces cross there and the point lies in the
-    /// box: its parameters on the net side.
+    /// box: its parameters on the net side, moved onto the cell's edge where they lie past it
+    /// and the surface's point there is the same to its rounding.
     fn wide_node(
         &self,
-        _cell: &Cell<'_, Self>,
+        cell: &Cell<'_, Self>,
         bbox: &Extent3d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Point2>, Halt<SsiError>> {
-        Ok(self
-            .crossing(bbox, budget, stop)?
+    ) -> Result<Option<(Point2, f64)>, Halt<SsiError>> {
+        let found = self.crossing(bbox, budget, stop)?;
+        Ok(found
             .filter(|t| bbox.contains_point(t.point, 0.0))
-            .and_then(|t| t.uv.first().copied()))
+            .and_then(|t| {
+                let [uv, _] = t.uv;
+                let at = cell.uv.clamp_point(uv);
+                let p = self.ns.point(at);
+                if at != uv && (p - self.ns.point(uv)).length() > touch_end::rounding(p) {
+                    return None;
+                }
+                let past = if bbox.contains_point(p, 0.0) {
+                    0.0
+                } else {
+                    up((p - t.point).length() + touch_end::rounding(p))
+                };
+                Some((at, past))
+            }))
     }
 
     /// The common tangency [`touch_end`] proves from the square's box, where the surfaces
@@ -844,6 +867,81 @@ fn trace_or_floors<'a>(
             None => Err(Halt::Stall(at)),
         },
         Err(h) => Err(h),
+    }
+}
+
+/// The crossing nodes of the crowds where the net side's pieces meet (row PF7503), proved as
+/// a piece's node squares are ([`touch_end`]).
+struct CrowdNodes<'a> {
+    /// The net side and the field side, with their extents.
+    s: [&'a Surface; 2],
+    e: [&'a Extent2d; 2],
+    floor: f64,
+    /// The common tangencies of the nodes proved.
+    ends: Vec<TouchEnd>,
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
+impl NodeProof for CrowdNodes<'_> {
+    type Error = SsiError;
+
+    /// A common tangency whose relative curvature is indefinite, whose reach holds the
+    /// points.
+    fn node(&mut self, uvs: &[Point2]) -> Result<Option<ProvedNode>, SsiError> {
+        let [ns, _] = self.s;
+        let points: Vec<Point3> = uvs.iter().map(|&uv| ns.point(uv)).collect();
+        let Some(hull) = Extent3d::hull(points.iter().copied()) else {
+            return Ok(None);
+        };
+        let found = touch_end(
+            self.s,
+            self.e,
+            hull.mid(),
+            diagonal(&hull),
+            self.floor,
+            self.budget,
+            self.stop,
+        )?;
+        let Some((t, NodeContact::Crossing)) = found else {
+            return Ok(None);
+        };
+        let far = (points.iter()).fold(0.0_f64, |m, p| m.max((*p - t.point).length()));
+        let id = self.ends.len();
+        self.ends.push(t);
+        let [uv, _] = t.uv;
+        // From the net's own point there, where the chords end; the computed points stand for
+        // the surface's to the march's rounding of them.
+        let own = (ns.point(uv) - t.point).length();
+        let far = up(far + own + touch_end::rounding(t.point));
+        Ok(Some(ProvedNode { uv, far, id }))
+    }
+
+    fn placed(&self, node: &ProvedNode, uv: Point2) -> Option<ProvedNode> {
+        let [ns, _] = self.s;
+        let p = ns.point(uv);
+        let step = (p - ns.point(node.uv)).length();
+        let slack = touch_end::rounding(p);
+        (step <= slack).then(|| ProvedNode {
+            uv,
+            far: up(node.far + step + slack),
+            ..*node
+        })
+    }
+
+    fn one_each(
+        &mut self,
+        node: &ProvedNode,
+        arms: &[Vec<(Point2, f64)>],
+    ) -> Result<bool, SsiError> {
+        let [ns, _] = self.s;
+        let arms: Vec<Vec<touch_end::ArmPoint>> = (arms.iter())
+            .map(|a| a.iter().map(|&(uv, err)| (uv, ns.point(uv), err)).collect())
+            .collect();
+        let Some(end) = self.ends.get(node.id) else {
+            return Ok(false);
+        };
+        touch_end::one_each(self.s, self.e, end, node.far, &arms, self.budget, self.stop)
     }
 }
 
@@ -2050,6 +2148,8 @@ struct Out<'a> {
     bar: f64,
     /// The resolution: points nearer are one point.
     floor: f64,
+    /// The coincidence: how far a branch may end from the point of the node it ends at.
+    tol: f64,
     /// How the march proves a run's spans ([`proved`]): the decision site
     /// `DecisionSite::MarchCert`'s rule (row PF3302).
     rule: Rule,
@@ -2764,10 +2864,12 @@ fn runs_from(
     }
     let all_inside = placed.iter().all(|v| v.inside);
     let ends = chain.ends.unwrap_or([Open::Loose; 2]);
-    // The crossing node an end is at, numbered on first sight.
-    let mut node_at = |end: Option<&Open>, v: &Placed| -> Option<Cut> {
-        let &Open::Node(r) = end? else {
-            return None;
+    // The crossing node an end is at, numbered on first sight. Every end at it lies within the
+    // coincidence of its point: a caller joins the ends there by place, and one further off
+    // ends on nothing (row PF4788, module docs, "Ends at a node"), so it is refused.
+    let mut node_at = |end: Option<&Open>, v: &Placed| -> Result<Option<Cut>, SsiError> {
+        let Some(&Open::Node(r)) = end else {
+            return Ok(None);
         };
         let n = *crossings.entry(r).or_insert_with(|| {
             nodes.push(Node {
@@ -2781,7 +2883,11 @@ fn runs_from(
             });
             nodes.len() - 1
         });
-        Some(Cut::Node(n))
+        let off = nodes.get(n).map_or(0.0, |x| x.point.distance(v.p));
+        if off > out.tol {
+            return Err(unresolved_at(v.p, off));
+        }
+        Ok(Some(Cut::Node(n)))
     };
     // Runs of inside vertices, clipped at each transition.
     let mut pieces: Vec<(Vec<Placed>, [Cut; 2])> = Vec::new();
@@ -2797,7 +2903,7 @@ fn runs_from(
                         if ends.first() == Some(&Open::Loose) && !closed {
                             return Err(unresolved_at(v.p, 0.0));
                         }
-                        start = node_at(ends.first(), v).unwrap_or(Cut::RimNet);
+                        start = node_at(ends.first(), v)?.unwrap_or(Cut::RimNet);
                     } else if let Some(prev) = placed.get(k - 1) {
                         cur.push(out.clip(v, prev, chain.sag, budget, stop)?);
                         start = Cut::RimField;
@@ -2816,10 +2922,11 @@ fn runs_from(
                 let at = cur.last().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
                 return Err(unresolved_at(at, 0.0));
             }
-            let end = cur
-                .last()
-                .and_then(|v| node_at(ends.last(), v))
-                .unwrap_or(Cut::RimNet);
+            let end = match cur.last() {
+                Some(v) => node_at(ends.last(), v)?,
+                None => None,
+            }
+            .unwrap_or(Cut::RimNet);
             pieces.push((cur, [start, end]));
         }
     }
@@ -4791,6 +4898,106 @@ fn quarters(q: &Extent2d) -> Option<[Extent2d; 4]> {
     ])
 }
 
+/// Which of `near` stand, by their places in it: all but the contacts at a net pole that a
+/// traced arc, one of the vertex lists `arcs`, runs to (module docs, "Net pole"; row PF4788):
+/// the pole is then a point of that arc's branch, and the squares beside it need not report it,
+/// as they do not where their quotient off the pole has no zero. A square past the curve's
+/// direction there still has one where that direction is its own side (a ball's seam meridian
+/// tangent to the wall it is centred on: the curve leaves each pole along the seam), and its
+/// two poles' contacts, in squares that share a side, were read as one contact a diameter wide
+/// and refused. Dropped only where proved: every zero of the square lies within `tol` of the
+/// pole's point, on whose side the square is, and an arc ends within `tol` of that point on the
+/// same side and leaves it.
+///
+/// perf: one scan of the arcs per critical square on a pole side.
+fn off_traced_poles(
+    ns: &Surface,
+    ns_box: &Extent2d,
+    poles: [bool; 4],
+    near: &[Near],
+    arcs: &[&[(Point2, f64)]],
+    tol: f64,
+) -> Vec<bool> {
+    let on_side = |p: Point2| {
+        [
+            p.x == ns_box.x_min(),
+            p.x == ns_box.x_max(),
+            p.y == ns_box.y_min(),
+            p.y == ns_box.y_max(),
+        ]
+    };
+    let runs_to = |k: usize, pole: Point3| {
+        let ends_there = |uv: Point2| {
+            // The arc's end is a root on the square's edge, which stands off the pole's side by
+            // the root's own error: it is told by its place in space, on the pole's half.
+            let near_side = match k {
+                0 => uv.x < ns_box.mid().x,
+                1 => uv.x > ns_box.mid().x,
+                2 => uv.y < ns_box.mid().y,
+                _ => uv.y > ns_box.mid().y,
+            };
+            near_side && ns.point(uv).distance(pole) <= tol
+        };
+        arcs.iter().any(|a| {
+            let ends = [a.first(), a.last()];
+            ends.into_iter().flatten().any(|v| ends_there(v.0))
+                && a.iter().any(|v| ns.point(v.0).distance(pole) > tol)
+        })
+    };
+    near.iter()
+        .map(|n| {
+            let Some(z) = n.zeros else { return true };
+            let corners = [n.rect.min(), n.rect.max()].map(on_side);
+            !(0..4).any(|k| {
+                let side = corners.iter().any(|c| c.get(k) == Some(&true));
+                if !side || poles.get(k) != Some(&true) {
+                    return false;
+                }
+                let mid = n.rect.mid();
+                let pole = ns.point(match k {
+                    0 => Point2::new(ns_box.x_min(), mid.y),
+                    1 => Point2::new(ns_box.x_max(), mid.y),
+                    2 => Point2::new(mid.x, ns_box.y_min()),
+                    _ => Point2::new(mid.x, ns_box.y_max()),
+                });
+                let far = Extent3d::hull([z.min(), z.max(), pole])
+                    .map_or(f64::INFINITY, |h| diagonal(&h));
+                far <= tol && runs_to(k, pole)
+            })
+        })
+        .collect()
+}
+
+/// The contacts of `near` that `live` marks.
+fn standing(near: &[Near], live: &[bool]) -> Vec<Near> {
+    near.iter()
+        .zip(live)
+        .filter(|(_, live)| **live)
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The pieces read as valleys once the contacts that `live` marks are no isolated ones: for each
+/// of `pieces`, a piece's own contacts by their places, whether it is asked, and the marks of the
+/// contacts left when all asked are answered. A piece with no contact left is not asked: each it
+/// gave is an arc's end ([`off_traced_poles`]), and it holds no zero outside them.
+fn left_by_valleys<'r>(
+    live: &[bool],
+    pieces: impl Iterator<Item = &'r Range<usize>>,
+) -> (Vec<bool>, Vec<bool>) {
+    let mut left = live.to_vec();
+    let asked = pieces
+        .map(|members| {
+            let mut any = false;
+            for x in left.get_mut(members.clone()).into_iter().flatten() {
+                any |= core::mem::replace(x, false);
+            }
+            any
+        })
+        .collect();
+    (asked, left)
+}
+
 /// A touch group's member to answer when none has its coincidence proved by the field:
 /// where `W^k` vanishes at the deepest point (a collapsed corner of the net) the field
 /// cannot decide it, so the point's foot on the field side does, within half the
@@ -5927,12 +6134,13 @@ pub(super) fn traced(
             (runs || run_to(k)).then_some(h)
         });
         // A side of the piece on the rim that lies on both surfaces, with one curve leaving
-        // it (row PF1859): the quotient off it is traced, and the side is a rim run.
+        // it (row PF1859), or one beside it that no curve joins to it (row PF7411): the
+        // quotient off it is traced, and the side is a rim run.
         let on_rim = rim(&uv, ne);
         let rim_h = || {
             (0..4)
                 .filter(|&k| on_rim.get(k) == Some(&true) && poles.get(k) != Some(&true))
-                .find_map(|k| Some((k, off_rim(&g, k)?)))
+                .find_map(|k| Some((k, off_rim(&g, k).or_else(|| beside_rim(&g, k))?)))
         };
         let off_pole = pole_h.is_some();
         let (g, whole_rim) = match pole_h {
@@ -6140,8 +6348,19 @@ pub(super) fn traced(
         false
     });
     let boxes: Vec<Extent2d> = slivers.iter().map(|s| s.1).collect();
+    let mut crowds = CrowdNodes {
+        s: [ns, fs],
+        e: [ne, fe],
+        floor,
+        ends: Vec::new(),
+        budget: &mut *budget,
+        stop,
+    };
     let mut chains =
-        link(ne, &arcs, &ports, &boxes).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
+        link_at_nodes(ne, &mut arcs, &mut ports, &boxes, &mut crowds).map_err(|h| match h {
+            LinkHalt::Stall(s) => unresolved_at(ns.point(s.uv), s.size),
+            LinkHalt::Rule(e) => e,
+        })?;
     // The rim runs' loose ends, before any traced chain continues them (row PF2765).
     let mut run_ends: Vec<Point2> = Vec::new();
     if !spans.is_empty() {
@@ -6188,19 +6407,25 @@ pub(super) fn traced(
         nside,
         bar,
         floor,
+        tol,
         rule,
         margined: std::sync::OnceLock::new(),
     };
-    let found = match touches(&out, &near, &arcs, tol, budget, stop) {
+    // A contact at a net pole a traced arc runs to is that arc's end (row PF4788).
+    // Kept as marks: `touched` holds places in `near`.
+    let arc_verts: Vec<&[(Point2, f64)]> = arcs.iter().map(|a| a.verts.as_slice()).collect();
+    let live = off_traced_poles(ns, &ns_box, poles, &near, &arc_verts, tol);
+    let stood = standing(&near, &live);
+    let found = match touches(&out, &stood, &arcs, tol, budget, stop) {
         Ok(t) => t,
         Err(e) => {
             // Touches that do not make isolated contacts: the pieces that gave only
             // touches, as valleys, else the refusal stands.
-            if touched.is_empty() {
+            let (asked, left) = left_by_valleys(&live, touched.iter().map(|t| &t.2));
+            if !asked.contains(&true) {
                 return Err(e);
             }
-            let mut keep = vec![true; near.len()];
-            for (uv, margins, members) in &touched {
+            for ((uv, margins, _), _) in touched.iter().zip(&asked).filter(|(_, a)| **a) {
                 let Some(net) = Net::of(ns, uv) else {
                     return Err(e);
                 };
@@ -6216,21 +6441,11 @@ pub(super) fn traced(
                     return Err(e);
                 }
                 floors.extend(f.floors);
-                for k in members.clone() {
-                    if let Some(x) = keep.get_mut(k) {
-                        *x = false;
-                    }
-                }
             }
-            let rest: Vec<Near> = near
-                .iter()
-                .zip(&keep)
-                .filter(|(_, k)| **k)
-                .map(|(n, _)| n.clone())
-                .collect();
-            touches(&out, &rest, &arcs, tol, budget, stop)?
+            touches(&out, &standing(&near, &left), &arcs, tol, budget, stop)?
         }
     };
+    let near = stood;
     // A floor's node joins are numbered past every port, whose roots name the crossing nodes.
     let base = ports.len();
     let mut tangent = if floors.is_empty() {

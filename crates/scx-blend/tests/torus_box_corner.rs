@@ -576,12 +576,14 @@ fn the_uprights_of_a_torus_box_s_twin_round_clean() {
 /// It is row `PF7176`'s negative control too: with the crossing onto the upright's round dropped as
 /// past an End's cap, the one pass built both sizes as clean solids of 27 faces, 3.26 and 0.27 mm3
 /// too large.
+/// The faces: the body's 5, one round an edge (12) and one patch a corner (8). The torus's own seam
+/// crosses two of the cut curves and parts neither round (row `PF7073`).
 #[test]
 fn every_edge_of_a_torus_box_s_twin_is_the_rolling_ball_s() {
     let (mut picks, uprights) = every_pick();
     picks.extend(uprights);
     for (r, truth) in [(1.0, 7_545.050_625_303), (0.5, 7_579.967_341_953)] {
-        on_twin(Proofs::Sample, 0.0, &picks, r, 27, truth);
+        on_twin(Proofs::Sample, 0.0, &picks, r, 25, truth);
     }
 }
 
@@ -621,7 +623,8 @@ fn bulging(m: f64) -> Brep {
 /// bulging walls ([`bulging`], axes 40 off) rounded 1, on the analytic body and on its NURBS
 /// twin with geometry promotion off, is the rolled ball's. The truth is [`every_edge`]'s integral
 /// with the walls' arcs for its lines (24, 48 and 96 points agree to 1e-10); the same integral
-/// gives the flat walls' two truths.
+/// gives the flat walls' two truths. The faces are 25 as in
+/// [`every_edge_of_a_torus_box_s_twin_is_the_rolling_ball_s`].
 #[test]
 fn every_edge_of_a_torus_cut_by_bulging_walls_is_the_rolling_ball_s() {
     let truth = 5_774.620_559_589;
@@ -668,13 +671,145 @@ fn every_edge_of_a_torus_cut_by_bulging_walls_is_the_rolling_ball_s() {
         let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
         assert!(report.is_clean(), "{what}: {report:?}");
         assert_eq!(report.class, Class::Solid, "{what}");
-        assert_eq!(out.faces().count(), 27, "{what}");
+        assert_eq!(out.faces().count(), 25, "{what}");
         let v = vol(&out);
         assert!(
             (v - truth).abs() < 1e-8 * truth,
             "{what}: {v} against {truth}"
         );
     }
+}
+
+/// The upright at `(-16, 16)` and the cut curve of `x = -16` above it rounded `r` in one blend
+/// under Sample, on [`body`] or (`nets`) its NURBS twin.
+fn one_curve(nets: bool, r: f64) -> Result<(Brep, scx_check::Findings), scx_blend::InsertError> {
+    let mut b = body();
+    if nets {
+        b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    }
+    let picks = [
+        [-16.0, 16.0, 0.0],
+        [-16.0, 13.508_954_444_559_343, 4.910_748_522_530_022],
+    ];
+    let ask = scx_blend::BlendAsk {
+        edges: edges_at(&b, &picks),
+        size: scx_blend::Size::Radius(mm(r)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    with_proofs(Proofs::Sample, |cx| {
+        let done = scx_blend::blend_with(&b, &[ask], &scx_blend::BlendOptions::default(), cx)?;
+        let found = scx_check::check(&done.done.body, cx, Scope::Full).unwrap();
+        Ok((done.done.body, found))
+    })
+}
+
+/// The least cosine between the normals of neighbours on an even grid inside `s`, a patch over
+/// the unit square.
+fn least_turn(s: &scx_surface::Surface) -> f64 {
+    let n = 100;
+    let at = |i: i32, j: i32| {
+        let mid = |k: i32| (f64::from(k) + 0.5) / f64::from(n);
+        let uv = scx_num::vector2d::Point2::new(mid(i), mid(j));
+        let n = s.normal(uv, [scx_nurbs::Approach::Above; 2]);
+        Vec3::from(n.unwrap())
+    };
+    let mut least = 1.0_f64;
+    for i in 0..n - 1 {
+        for j in 0..n - 1 {
+            for (k, l) in [(i + 1, j), (i, j + 1)] {
+                least = least.min(at(i, j).dot(at(k, l)));
+            }
+        }
+    }
+    least
+}
+
+/// [`least_turn`] of the fitted patches at the corner: the NURBS faces whose middle lies by it.
+fn corner_turns(b: &Brep) -> Vec<f64> {
+    let middle = scx_num::vector2d::Point2::new(0.5, 0.5);
+    b.faces()
+        .map(|f| f.surface().clone())
+        .filter(|s| {
+            matches!(s, scx_surface::Surface::Nurbs(_))
+                && s.point(middle).distance(Point3::new(-16.0, 16.0, 4.25)) < 2.0
+        })
+        .map(|s| least_turn(&s))
+        .collect()
+}
+
+/// Row `PF7352`: one upright and one of the cut curves at its end, the third edge there left
+/// sharp. The extended round's rib is the straight line in the round's parameters, as the
+/// pin's; scx cut the round by a plane instead, up to 0.02 mm off, and the patch folded. The
+/// nets also needed the torus face carried on past its side for the round's rail to meet. The
+/// corner's patch is a fill with no closed form, so the volumes are the pin's (no true one is
+/// known), and that no patch turns over is read on its own normals.
+#[test]
+fn one_upright_and_one_cut_curve_of_a_torus_box_round_together() {
+    for (r, pin) in [(0.5, 7_587.729_961_440), (0.25, 7_588.332_200_178)] {
+        for nets in [false, true] {
+            let (b, found) = one_curve(nets, r).unwrap_or_else(|e| panic!("{r} {nets}: {e:?}"));
+            assert_eq!(found.class, Class::Solid, "{r} {nets}");
+            assert!(found.list.is_empty(), "{r} {nets}: {:?}", found.list);
+            // what the check leaves undecided: on the nets a crossing at the cut curve's other
+            // end, rounded alone too; on the analytic body at 0.25 the search for a fold in the
+            // corner's patch, which ends out of work beside its point side
+            let open: Vec<bool> = found
+                .undecided
+                .iter()
+                .map(|u| match u {
+                    scx_check::Undecided::LoopsCross { near, .. } => nets && near.y < -15.0,
+                    scx_check::Undecided::FaceFolds { .. } => !nets && r < 0.5,
+                    _ => false,
+                })
+                .collect();
+            assert!(
+                open.iter().all(|&known| known),
+                "{r} {nets}: {:?}",
+                found.undecided
+            );
+            assert!(open.len() <= 1, "{r} {nets}: {:?}", found.undecided);
+            assert_eq!(b.faces().count(), 8, "{r} {nets}");
+            let v = vol(&b);
+            assert!((v - pin).abs() < 1e-4, "{r} {nets}: {v} against {pin}");
+            let patches = corner_turns(&b);
+            assert_eq!(patches.len(), 1, "{r} {nets}");
+            assert!(patches.iter().all(|&c| c > 0.0), "{r} {nets}: {patches:?}");
+        }
+    }
+}
+
+/// Row `PF7352`: at 1 the corner is refused by name in both forms and at 0.75 on the analytic
+/// body: its patch turns over against the cut curve's round. The pin builds all of them turned
+/// over (docs/12 `pin-torus-box-one-curve-folded-patch`). The nets' patch turns later: at 0.75
+/// it keeps one sense along each side (below), and at 0.765 two of its sides meet in one line.
+#[test]
+fn a_folded_corner_of_a_torus_box_is_refused_by_name() {
+    for (r, nets) in [(0.75, false), (1.0, false), (1.0, true)] {
+        let e = one_curve(nets, r).err().map(|e| format!("{e:?}"));
+        assert!(
+            e.as_ref().is_some_and(|e| e.contains("Folded { side: 0 }")),
+            "{r} {nets}: {e:?}"
+        );
+    }
+    let e = one_curve(true, 0.765).err().map(|e| format!("{e:?}"));
+    assert!(
+        e.as_ref().is_some_and(|e| e.contains("FlatCorner")),
+        "{e:?}"
+    );
+}
+
+/// Row `PF7352`: at 0.75 the nets' patch goes into itself along the extended round's rib at a
+/// twelfth of its largest rate, which is no fold: the body builds, no finding against it, and
+/// no neighbouring normals of the patch are a quarter turn apart. No true volume is known.
+#[test]
+fn a_patch_near_its_fold_on_the_nets_of_a_torus_box_builds() {
+    let (b, found) = one_curve(true, 0.75).unwrap();
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert_eq!(b.faces().count(), 8);
+    let patches = corner_turns(&b);
+    assert_eq!(patches.len(), 1);
+    assert!(patches.iter().all(|&c| c > 0.0), "{patches:?}");
 }
 
 /// Every edge of [`body_of`] `half` in one body: the curves at `r`, the uprights at `k`.

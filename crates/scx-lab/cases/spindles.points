@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point one_turned_45
   note A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart.
@@ -235,6 +235,7 @@ point stars_two_nurbs
   note NURBS twin of stars_two: Two stars of four spindles, 45 degrees apart about the spindle they share: 14 faces, 958.578016785 by quadrature.
   row PF7134
   mode sample
+  runs full
   param bodies star
   param copy moved
   param cut round
@@ -277,6 +278,7 @@ point stars_four_nurbs
   note NURBS twin of stars_four: Four stars 45 degrees apart about the spindle they share: 26 faces, 1420.839188280 by quadrature.
   row PF7134
   mode sample
+  runs full
   param bodies stars
   param copy moved
   param cut round
@@ -296,7 +298,7 @@ point stars_four_nurbs
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point one_tilt_0_1
-  note The same leaning 0.1 mm: scx refuses it (pcurve_loop_winds), the pin builds 4 faces.
+  note The same leaning 0.1 mm: 4 faces, as the pin builds.
   row PF7136
   mode sample
   param bodies one
@@ -313,11 +315,10 @@ point one_tilt_0_1
   param turn 45.0
   param valleys none
   pin {"area":266.0121232534305,"edges":11,"faces":4,"outcome":"valid","rank":4,"vertices":9,"volume":311.32435859096665}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"nurbs","node":2,"outcome":"nurbs","rank":0,"volume":null}
+  expect match
 
 point one_tilt_0_1_nurbs
-  note NURBS twin of one_tilt_0_1: The same leaning 0.1 mm: scx refuses it (pcurve_loop_winds), the pin builds 4 faces.
+  note NURBS twin of one_tilt_0_1: The same leaning 0.1 mm: 4 faces, as the pin builds.
   row PF7136
   mode sample
   param bodies one
@@ -334,8 +335,7 @@ point one_tilt_0_1_nurbs
   param turn 45.0
   param valleys none
   pin {"area":266.0121232534305,"edges":11,"faces":4,"outcome":"valid","rank":4,"vertices":9,"volume":311.32435859096677}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"nurbs","node":2,"outcome":"nurbs","rank":0,"volume":null}
+  expect match
 
 point crossed_tilt_1
   note Two crossed spindles leaning 1 mm, joined with a copy turned 45 degrees about z: scx refuses it, the pin's body does not pass its own check.
@@ -706,7 +706,7 @@ point axes_seams_30_60_90_nurbs
   expect match
 
 point axes_seams_30_60_45
-  note The same with the seams turned 30, 60 and 45 degrees: 3764.929775500; a failure in scx, whose sampled search misses one place where a seam meets a spindle.
+  note The same with the seams turned 30, 60 and 45 degrees: 3764.929775500.
   row PF7383
   mode sample
   param bodies axes
@@ -723,11 +723,10 @@ point axes_seams_30_60_45
   param turn 45.0
   param valleys none
   pin {"area":1806.2599341959644,"edges":21,"faces":6,"outcome":"valid","rank":4,"vertices":17,"volume":3764.9297754997415}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"nurbs","node":3,"outcome":"nurbs","rank":0,"volume":null}
+  expect match
 
 point axes_seams_30_60_45_nurbs
-  note NURBS twin of axes_seams_30_60_45: The same with the seams turned 30, 60 and 45 degrees: 3764.929775500; a failure in scx, whose sampled search misses one place where a seam meets a spindle.
+  note NURBS twin of axes_seams_30_60_45: The same with the seams turned 30, 60 and 45 degrees: 3764.929775500.
   row PF7383
   mode sample
   param bodies axes
@@ -744,8 +743,7 @@ point axes_seams_30_60_45_nurbs
   param turn 45.0
   param valleys none
   pin {"area":1806.2599328046585,"edges":21,"faces":6,"outcome":"valid","rank":4,"vertices":17,"volume":3764.92977549974}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"nurbs","node":3,"outcome":"nurbs","rank":0,"volume":null}
+  expect match
 
 point axes_rounded
   note The twelve valleys rounded 1: 3772.659182276 (integral over the ball's positions).

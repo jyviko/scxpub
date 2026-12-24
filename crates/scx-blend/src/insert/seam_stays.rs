@@ -21,7 +21,7 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_check::Scope;
 use scx_make::{block, sphere};
 use scx_mass::{RelAccuracy, volume};
@@ -83,14 +83,8 @@ fn junction(body: &Brep) -> Vec<EdgeId> {
 }
 
 /// The junction rounded with `fillet`, the seam left in place, asked in the body's order or
-/// `reversed`: built, Full-clean, its counts, volume and whether it owes a rail end (row
-/// PF853's `RailEnd`).
-fn rounded(
-    (w, d, turn): (f64, f64, f64),
-    fillet: f64,
-    proofs: Proofs,
-    reversed: bool,
-) -> ([usize; 3], f64, bool) {
+/// `reversed`.
+fn blended((w, d, turn): (f64, f64, f64), fillet: f64, proofs: Proofs, reversed: bool) -> Brep {
     let body = joined(w, d, turn, proofs);
     let mut edges = junction(&body);
     if reversed {
@@ -101,12 +95,23 @@ fn rounded(
         size: Size::Radius(Length::from_mm(fillet)),
         section: Section::Circle,
     }];
-    let at = format!("{w} x {d} turned {turn}, {proofs:?}, reversed {reversed}");
-    let out = with_cx(proofs, |cx| {
+    with_cx(proofs, |cx| {
         let Blended { done, .. } = blend_run_on(&body, &asks, &BlendOptions::default(), cx)
-            .unwrap_or_else(|e| panic!("{at}: {e}"));
+            .unwrap_or_else(|e| panic!("{w} x {d} turned {turn}, reversed {reversed}: {e}"));
         done.body
-    });
+    })
+}
+
+/// [`blended`]: built, Full-clean, its counts, volume and whether it owes a rail end (row
+/// PF853's `RailEnd`).
+fn rounded(
+    size: (f64, f64, f64),
+    fillet: f64,
+    proofs: Proofs,
+    reversed: bool,
+) -> ([usize; 3], f64, bool) {
+    let at = format!("{size:?}, {proofs:?}, reversed {reversed}");
+    let out = blended(size, fillet, proofs, reversed);
     let found = with_cx(proofs, |cx| {
         scx_check::check(&out, cx, Scope::Full).unwrap()
     });
@@ -217,5 +222,23 @@ fn a_mitre_ending_where_a_seam_left_in_place_was_carried_is_decided() {
         assert_eq!(counts, [10, 26, 17], "reversed {reversed}");
         same_solid(v, 4_216.095_492_983_03);
         assert!(owed, "reversed {reversed}: the record is kept");
+    }
+}
+
+/// Row PF7569: the same mitre's vertex owes two proofs, its rail end's and its band's, and the
+/// finished body states both of the one vertex. It kept only the lesser, `RailEnd`.
+#[test]
+fn a_mitre_that_owes_two_proofs_states_both() {
+    let turn = fmath::atan2(14.0 * 0.724_470_957_035_081_2, 0.5);
+    for reversed in [false, true] {
+        let out = blended((0.5, 14.0, turn), 0.1, Proofs::Prove, reversed);
+        let stated = sampled_warnings(&out);
+        let owes = |at, owed| {
+            let kind = WarningKind::Sampled { owed };
+            stated.iter().any(|w| w.entity == at && w.kind == kind)
+        };
+        let both = out.vertices().map(|v| Entity::Vertex(v.id()));
+        let both = both.filter(|&v| owes(v, Owed::RailEnd) && owes(v, Owed::RailBand));
+        assert_eq!(both.count(), 1, "reversed {reversed}: {stated:?}");
     }
 }

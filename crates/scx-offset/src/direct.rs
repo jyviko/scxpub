@@ -59,10 +59,12 @@ use crate::breakthrough::Read;
 mod end;
 mod feature;
 mod return_bevel;
+mod separated;
 mod shoulder;
 mod slide;
 mod step_bevel;
 mod vanish;
+mod window;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
@@ -728,6 +730,25 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
+    // A pair with a face moved out; the next takes only pairs moved in.
+    if let [a, b] = faces {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::paired(body, [*a, *b], request, cx)
+        })? {
+            return Ok(include(own(made), prior));
+        }
+    }
+    if faces.len() == 2 {
+        // perf: read for every pair of planes moved in. On a plain block
+        // 0.6% of the edit, where a recess stays clear 0.2%.
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            separated::pair(body, faces, request, cx)
+        })? {
+            return Ok(include(made, prior));
+        }
+    }
     if let Request::Supports([a, b]) = request
         && matches!((&a.1, &b.1), (Surface::Plane(_), Surface::Plane(_)))
     {
@@ -749,18 +770,11 @@ fn construct(
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    let mut made = stage(
-        cx,
-        &mut remaining,
-        |cx| {
-            match request {
-                Request::Motion(by) => scx_local::move_faces(body, faces, by, cx),
-                Request::Supports(with) => scx_local::replace_faces(body, with, cx).map(Done::kind),
-            }
-            .map_err(OffsetError::Local)
-        },
-        |d| Some(&d.report),
-    )?;
+    let mut made = window::local(body, faces, request, cx, &mut remaining)?;
+    made.report = scx_brep::op::Report {
+        work: remaining.used() - prior,
+        ..made.report
+    };
     // The local edit keeps the topology it is given, so a moved face can pass through a face
     // it shares no edge with (row PF6377: a chamfer moved past the rim of a spherical recess
     // cuts the recess behind it). A level move into the material is read for that first, as
@@ -813,6 +827,14 @@ fn own(mut made: Done<Moved>) -> Done<Moved> {
     made
 }
 
+fn tick(cx: &mut Cx<'_>, budget: &mut scx_num::budget::Budget) -> Result<(), OffsetError> {
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
+    cx.scratch.note_charged(1);
+    budget.charge(1).map_err(|_| OffsetError::Exhausted)
+}
+
 // A tool's cap describes the material, but its chart is incidental.
 // For an explicit support, put the surviving pieces back in that
 // chart. Reversing the natural normal also exchanges the shells and
@@ -821,7 +843,8 @@ fn support_chart(
     made: Done<Moved>,
     id: FaceId,
     request: Request<'_>,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
 ) -> Result<Done<Moved>, OffsetError> {
     let Request::Supports([(_, target @ Surface::Plane(plane))]) = request else {
         return Ok(made);
@@ -833,9 +856,9 @@ fn support_chart(
     let invalid = || topology(&[id]);
     let mut draft = made.body.edit();
     for piece in kept {
-        if cx.stop.is_set() {
-            return Err(OffsetError::Stopped);
-        }
+        // The draft only sees the document. Charge each chart rewrite
+        // here so the next edit inherits the remaining allowance.
+        tick(cx, budget)?;
         let Surface::Plane(old) = made.body.face(piece).ok_or_else(invalid)?.surface() else {
             return Err(invalid());
         };
@@ -855,8 +878,25 @@ fn support_chart(
                 }
             })
             .ok_or_else(invalid)?;
-        draft.write_pcurves(piece, cx.doc).map_err(|_| invalid())?;
+        // Beside a rim a section can keep an edge that lies on the plane
+        // within the resolution only. Its pcurve is a proved fit.
+        let before = budget.used();
+        let fit = draft
+            .write_pcurves_fitting(piece, cx.doc, scx_brep::op::Proofs::Prove, budget, cx.stop)
+            .map_err(|e| match e {
+                scx_brep::PcurveWriteError::Fit { cause, .. } => match cause {
+                    scx_brep::FitCause::Stopped => OffsetError::Stopped,
+                    scx_brep::FitCause::Exhausted(_) => OffsetError::Exhausted,
+                    _ => invalid(),
+                },
+                _ => invalid(),
+            });
+        cx.scratch.note_charged(budget.used() - before);
+        if !fit?.iter().all(|u| u.proved && u.raise.is_none()) {
+            return Err(invalid());
+        }
     }
+    tick(cx, budget)?;
     let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;
     Ok(made.then(Done::new(body, changes, scx_brep::op::Report::empty(0))))
 }
@@ -952,6 +992,72 @@ fn rigid(m: Motion) -> Option<Affine> {
 #[path = "../tests/direct/post.rs"]
 mod post;
 
+#[test]
+#[allow(clippy::unwrap_used)]
+fn writing_one_chart_and_finishing_the_draft_cost_two_steps() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::budget::Budget;
+
+    let doc = Document::default();
+    let (cut, id) = post::bevelled(&mut PlainCx::new().cx(&doc));
+    for limit in 0..=2 {
+        let moved = scx_local::move_faces(
+            &cut,
+            &[id],
+            Motion::Offset(Length::from_mm(0.1)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let target = [(id, moved.body.face(id).unwrap().surface().clone())];
+        let mut budget = Budget::new(limit);
+        let mut work = PlainCx::new();
+        let result = support_chart(
+            moved,
+            id,
+            Request::Supports(&target),
+            &mut work.cx(&doc),
+            &mut budget,
+        );
+        assert_eq!(budget.used(), work.charged());
+        if limit == 2 {
+            result.unwrap();
+            assert_eq!(budget.used(), 2);
+        } else {
+            assert!(matches!(result, Err(OffsetError::Exhausted)));
+        }
+    }
+}
+
+/// The faces read up to the first sphere, and nothing more where there is none. Then one
+/// stationary tree and a moving plane. Count the three pick
+/// scans, the new trim, all visited nodes and every inspected leaf
+/// entry, including boxes rejected before the surface query.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn window_work(before: &Brep, face: scx_brep::Face<'_>) -> u64 {
+    let bx = face.bounding_box().unwrap();
+    let index = before.face_tree();
+    let ball = before
+        .faces()
+        .position(|f| matches!(f.surface(), Surface::Sphere(_)));
+    let Some(ball) = ball else {
+        return before.faces().count() as u64;
+    };
+    let mut visits =
+        ball + 1 + 3 + face.loops().len() + face.uses().count() + index.unboxed().len();
+    let mut pending: Vec<_> = index.root().into_iter().collect();
+    while let Some(node) = pending.pop() {
+        visits += 1;
+        if !node.bounding_box().are_disjoint(&bx, 0.) {
+            match node.children() {
+                Some(pair) => pending.extend(pair),
+                None => visits += node.faces().len(),
+            }
+        }
+    }
+    visits as u64
+}
+
 /// Inspect the report before evaluate replaces it with the scratch delta.
 #[test]
 #[allow(clippy::unwrap_used, clippy::panic)]
@@ -1011,7 +1117,11 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
         panic!("the small move breaks through nothing");
     };
     crate::join::gate_since(&cut, &mut local.body, &pairs, &clear, &mut gate.cx(&doc)).unwrap();
-    assert_eq!(report, &local.report.plus_work(prior + gate.charged()));
+    let discovery = window_work(&cut, local.body.face(id).unwrap());
+    assert_eq!(
+        report,
+        &local.report.plus_work(prior + gate.charged() + discovery)
+    );
     // One unit short of the local edit there is no body. Nor is there one short only of the
     // gate's search, which owes no pair the caller's budget left open: the budget sweeps in
     // `tests/recess_breakthrough.rs`.
@@ -1022,8 +1132,8 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     ));
 }
 
-/// Row PF6377: a chamfer of a plain block moved in pays for the local edit and no search of
-/// face pairs after it, as before the gate.
+/// Row PF6377: a chamfer of a plain block moved in pays for the local edit and window
+/// discovery, with no additional pair gate.
 #[test]
 #[allow(clippy::unwrap_used)]
 fn a_plain_chamfer_moved_in_pays_for_no_gate() {
@@ -1064,5 +1174,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(strip.is_none() && end.is_none() && recess.is_none());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
-    assert_eq!(made.report, local.report.plus_work(scan.charged()));
+    let discovery = window_work(&cut, local.body.face(id).unwrap());
+    assert_eq!(
+        made.report,
+        local.report.plus_work(scan.charged() + discovery)
+    );
 }

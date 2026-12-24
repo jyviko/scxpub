@@ -88,6 +88,7 @@ fn is_passed_from(net: &(Surface, Extent2d), t: f64, end: Point2, from: Point3) 
             point,
             uv: ordered(own, [at, below(point)]),
             gap: Length::from_mm(point.z.abs()),
+            meets: false,
             contact: Contact::Tangent,
             on_both: false,
         };

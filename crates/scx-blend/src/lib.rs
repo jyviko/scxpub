@@ -150,6 +150,7 @@ mod open_corners;
 mod open_end;
 mod outline;
 mod overflow;
+mod own_plane;
 mod own_splits;
 mod past_ends;
 mod past_opening;
@@ -203,6 +204,7 @@ mod unroll;
 mod vertex_chamfer;
 mod wedge;
 mod whole_rim;
+mod wrap_cap;
 
 pub use band_cut::BAND_CUT_BASIS;
 pub use capped_foot::{CappedFootError, FootPart};
@@ -215,9 +217,9 @@ pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
     CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
-    NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SweptRefusal,
-    TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback, patch_sphere, setbacks,
-    vertex_least_setback,
+    MixedChamfers, NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy,
+    SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
+    patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};

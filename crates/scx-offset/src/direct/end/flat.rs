@@ -24,6 +24,11 @@ pub(super) enum Event {
     /// As `Lift`, and nothing of the picked end is left, as in `Gone`.
     /// A stored plane for it that is known to stand clear of the other end.
     Clear(FaceId, Surface, Option<Removed>),
+    /// The flat goes this far along its normal with the moving cap first, so
+    /// that both chords stand, and from there to its own plane.
+    Slide(f64),
+    /// The picked cap passes the chord this flat has on it.
+    PastFlat(FaceId),
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
@@ -40,8 +45,10 @@ pub(super) fn event(
     from: Side,
     to: Side,
     d: f64,
+    moving: Option<(FaceId, Side)>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
+    let (p, n) = from;
     let face = b.face(id)?;
     if face.loops().len() != 1 || b.lumps().take(2).count() != 1 {
         return None;
@@ -57,6 +64,7 @@ pub(super) fn event(
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
             Surface::Cylinder(c) => cylinder = Some(c),
+            Surface::Cone(_) if moving.is_none() => return rim(b, id, g, p, n, d, tick),
             Surface::Plane(_) if ends.len() < 3 => ends.push(g.id()),
             Surface::Plane(_) => {}
             _ => return None,
@@ -66,7 +74,6 @@ pub(super) fn event(
     let axis = c.frame().z().as_vec();
     let r = c.radius().mm();
     let wall = Wall::new(c.frame(), r);
-    let (p, n) = from;
     let zone = b.resolution().zone().mm();
     let span = r * axis.cross(n).length();
     if ends.is_empty() {
@@ -78,7 +85,31 @@ pub(super) fn event(
         let far = xs.iter().map(|x| x.to_vec().length());
         EPS * (r + far.fold(0., f64::max))
     };
+    // The same contact can occur in a later edit of the cap alone.
+    // If its disk loses an oblique flat's chord, evaluate the flat
+    // against the moved disk with its own support held still.
+    if moving.is_none() && d > zone && axis.cross(n).length() <= EPS {
+        // Use the same final disk and support comparison as below.
+        // Subtracting the stroke from an already rounded centre can
+        // classify the same contact differently after a translation.
+        // Only where that plan holds: any other move keeps the readings
+        // below. perf: the caller reads the plan a second time.
+        for &side in &ends {
+            let (q, m) = outward_plane(b.face(side)?)?;
+            if m.dot(n) < -EPS
+                && m.cross(n).length() > EPS
+                && wall.height(to, (q, m))[0].mid() <= 0.5 * zone
+                && matches!(
+                    event(b, side, (q, m), (q, m), 0., Some((id, to)), tick),
+                    Some(Event::Shorten | Event::Gone(_) | Event::Slide(_))
+                )
+            {
+                return Some(Event::PastFlat(side));
+            }
+        }
+    }
     let mut caps = [None; 2];
+    let mut original = None;
     for g in b.faces() {
         tick()?;
         match g.surface() {
@@ -91,7 +122,14 @@ pub(super) fn event(
                 let (q, m) = outward_plane(g)?;
                 if m.cross(axis).length() <= EPS {
                     let end = caps.get_mut(usize::from(m.dot(axis) > 0.))?;
-                    if end.replace((g.id(), (q, m))).is_some() {
+                    let now = match moving {
+                        Some((id, target)) if g.id() == id => {
+                            original = Some((q, m));
+                            target
+                        }
+                        _ => (q, m),
+                    };
+                    if end.replace((g.id(), now)).is_some() {
                         return None;
                     }
                 }
@@ -105,6 +143,18 @@ pub(super) fn event(
     let [Some(a), Some(z)] = caps else {
         return None;
     };
+    // Both chord tests use the *final* axial interval. The old
+    // end also participates in the clearance test below.
+    if let Some((end, _)) = moving {
+        let station = |(q, m): Side| (q - c.frame().origin()).dot(m) / axis.dot(m);
+        if !ends.contains(&end)
+            || original.is_none()
+            || station(z.1) - station(a.1) <= zone
+            || ends.iter().any(|&e| e != a.0 && e != z.0)
+        {
+            return None;
+        }
+    }
     let up = if n.dot(axis) > 0. { z.0 } else { a.0 };
     let round = round(&[p, a.1.0, z.1.0]);
     if ends.len() > 2 || ends.iter().any(|&e| e != a.0 && e != z.0) {
@@ -117,7 +167,21 @@ pub(super) fn event(
     // perf: the enclosures cost every move of a flat on a bar about
     // 49,000 instructions, 1.2% of a plain move.
     let mut left = Ivl::from(f64::NEG_INFINITY);
-    let deep = if d < 0. { to } else { from };
+    let along = moving
+        .zip(original)
+        .and_then(|((_, target), cap)| slide(b, id, n, cap, target))
+        .filter(|by| {
+            // Short of the axis, as any cut here.
+            [a.1, z.1].into_iter().all(|end| {
+                let [most, rim] = wall.height(end, (p + n * *by, n));
+                most.hi < rim.lo
+            })
+        });
+    let deep = match along {
+        Some(by) => (p + n * by, n),
+        None if d < 0. => to,
+        None => from,
+    };
     let mut change = false;
     for (cap, end) in [a, z] {
         // The deeper cut stays short of the axis.
@@ -132,7 +196,8 @@ pub(super) fn event(
         // reads the plane asked for there, so the choice moves no geometry.
         // Half the resolution: a whole one off the rim the local edit holds,
         // and an edge the section joins would lie at the full allowance.
-        change |= if d > 0. {
+        // A flat held still, d = 0, can only lose a chord to the moved cap.
+        change |= if d >= 0. {
             ends.contains(&cap) && h.mid() <= 0.5 * zone
         } else {
             !ends.contains(&cap) && h.mid() >= -0.5 * zone
@@ -141,8 +206,11 @@ pub(super) fn event(
     // Gone at both ends within the resolution is an event wherever the
     // chord that goes last still stands. All of the enclosure is within
     // it: where the rounding reaches past, the flat stays.
-    let gone = d > 0. && left.hi <= zone;
-    if !change && !gone {
+    let gone = d >= 0. && left.hi <= zone;
+    if !change && !gone && moving.is_some() {
+        return None;
+    }
+    if !change && !gone && !shared_tip(b, id, tick)? {
         return lift(b, id, up, d, (&wall, to), round, tick);
     }
     // Other flats must miss the entire swept segment. A point cut
@@ -160,6 +228,7 @@ pub(super) fn event(
             let separate = |u: f64, v: f64| {
                 [a.1, z.1]
                     .into_iter()
+                    .chain(original)
                     .all(|end| wall.apart(end, deep, other, [u, v], zone))
             };
             let m = other.1;
@@ -168,23 +237,78 @@ pub(super) fn event(
             }
         }
     }
-    Some(if d < 0. {
+    Some(if let Some(by) = along {
+        Event::Slide(by)
+    } else if d < 0. {
         Event::Inward
     } else if gone {
         // Silent only where the plane is known to touch the wall or miss
         // it. Anything else is material the result adds, or may add: its
         // record says so, from above.
-        Event::Gone((left.hi > 0.).then(|| {
-            let [area, bound] = wall.segment(left, to.1, [a.1, z.1]);
-            Removed {
-                how: Removal::Closed,
-                area,
-                bound,
-            }
-        }))
+        Event::Gone(if left.hi > 0. {
+            Some(closed(wall.segment(left, to.1, [a.1, z.1])?))
+        } else {
+            None
+        })
     } else {
         Event::Shorten
     })
+}
+
+/// How far the flat `id` goes along `n` before its own move, for a cap that
+/// moves from `cap` to `target`: with the cap, where the cap alone would lose
+/// the chord. None where other faces part the wall, or the cap comes in. A wall
+/// that only the flat opens closes on the flat's old edge when the flat goes,
+/// and that edge does not run on to every place the cap can go out to.
+fn slide(b: &Brep, id: FaceId, n: Vec3, cap: Side, target: Side) -> Option<f64> {
+    let mut wall = None;
+    for u in b.face(id)?.uses() {
+        let g = b.face(u.edge().fins().find(|f| f.face != id)?.face)?;
+        if matches!(g.surface(), Surface::Cylinder(_))
+            && wall.replace(g.id()).is_some_and(|w| w != g.id())
+        {
+            return None;
+        }
+    }
+    let (q, m) = cap;
+    let out = (target.0 - q).dot(m);
+    (out > 0.).then(|| (out * m.dot(n)).min(0.))
+}
+
+/// At first contact a fixed chord can end in a single vertex
+/// shared by both patches of the wall. Retrimming only one patch
+/// would read the other end of its trim as a self touch. Section
+/// the cylinder instead, even when the moving chord still fits.
+fn shared_tip(b: &Brep, id: FaceId, tick: &mut dyn FnMut() -> Option<()>) -> Option<bool> {
+    for u in b.face(id)?.uses() {
+        tick()?;
+        let wall = b.face(u.edge().fins().find(|f| f.face != id)?.face)?;
+        if !matches!(wall.surface(), Surface::Cylinder(_)) {
+            continue;
+        }
+        for side in wall.uses() {
+            tick()?;
+            let edge = side.edge();
+            for v in [edge.start(), edge.end()] {
+                if v.edges().take(5).count() != 4 {
+                    continue;
+                }
+                // A four-way corner where several planes meet a
+                // single patch does not split the cylindrical wall.
+                let mut neighbours = v.edges().flat_map(|e| e.fins().map(|f| f.face));
+                if !neighbours.clone().any(|f| f == id)
+                    && neighbours.any(|f| {
+                        f != wall.id()
+                            && b.face(f)
+                                .is_some_and(|g| matches!(g.surface(), Surface::Cylinder(_)))
+                    })
+                {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    Some(false)
 }
 
 /// A plane crossing a vertex or an extremum on a rim cannot in
@@ -234,10 +358,154 @@ fn inward(
             hit |= h < -zone && h - d >= -round;
         }
     }
-    if !hit || !kept {
+    if !kept || (!hit && !shared_tip(b, id, tick)?) {
         return None;
     }
     convex(b, tick)
+}
+
+/// On a convex bar with a tapering end, a cap section is a disk
+/// clipped by fixed axial planes. The radius is affine until the
+/// cylinder is reached. A wall can enter at tangency or at a vertex
+/// shared with another wall. Going out, a chord disappears when
+/// the disk no longer reaches the closest point of that segment, and
+/// two chords part when it no longer reaches their common end.
+fn rim(
+    b: &Brep,
+    id: FaceId,
+    rim: scx_brep::Face<'_>,
+    p: Point3,
+    n: Vec3,
+    d: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Event> {
+    let Surface::Cone(c) = rim.surface() else {
+        return None;
+    };
+    let axis = c.frame().z().as_vec();
+    if axis.cross(n).length() > EPS || c.slope() * axis.dot(n) >= 0. {
+        return None;
+    }
+    let origin = c.frame().origin();
+    let height = (p - origin).dot(n) / axis.dot(n);
+    let o = origin + axis * height;
+    let r = c.radius().mm() + height * c.slope();
+    let target = r + d * c.slope() / axis.dot(n);
+    let zone = b.resolution().zone().mm();
+    if !r.is_finite() || !target.is_finite() || r <= zone || target <= zone {
+        return None;
+    }
+    // As for a flat, an event within the resolution counts: the section
+    // reads the requested plane or the same cone on either side of it.
+    let far = p.to_vec().length().max(o.to_vec().length());
+    let round = EPS * (r + far);
+    let near = 0.5 * zone + round;
+    let mut hit = false;
+    let mut base = false;
+    let mut barrel = false;
+    for f in b.faces() {
+        tick()?;
+        let sense = match f.surface() {
+            // Walls can part the taper. The section leaves every piece its
+            // face; going out, one lifted piece would not reunite the rest.
+            Surface::Cone(s)
+                if f.id() == rim.id()
+                    || d < 0.
+                        && s.frame() == c.frame()
+                        && s.radius() == c.radius()
+                        && s.slope() == c.slope() =>
+            {
+                s.sense().sign()
+            }
+            Surface::Cylinder(s)
+                if s.frame().z().as_vec().cross(n).length() <= EPS
+                    && (s.frame().origin() - o).cross(n).length() <= zone
+                    && s.radius().mm() > r =>
+            {
+                barrel = true;
+                s.sense().sign()
+            }
+            Surface::Plane(_) if f.loops().len() == 1 => {
+                if f.id() == id {
+                    continue;
+                }
+                let (q, m) = outward_plane(f)?;
+                if m.dot(n).abs() <= EPS {
+                    let h = (q - o).dot(m);
+                    if h <= zone {
+                        return None;
+                    }
+                    hit |= d < 0. && h >= r - near && h <= target + near;
+                } else if !base
+                    && m.cross(n).length() <= EPS
+                    && m.dot(n) < 0.
+                    && (q - p).dot(n) < d - zone
+                {
+                    base = true;
+                } else {
+                    return None;
+                }
+                continue;
+            }
+            _ => return None,
+        };
+        if f.shell(FaceSide::Front).region().is_solid() == (sense > 0.)
+            || f.shell(FaceSide::Back).region().is_solid() != (sense > 0.)
+        {
+            return None;
+        }
+    }
+    if !base || !barrel {
+        return None;
+    }
+    if d < 0. {
+        // Cone/plane rails need not be ellipses. Their interior
+        // extrema are the tangencies tested above.
+        for v in b.vertices() {
+            tick()?;
+            let h = (v.point() - p).dot(n);
+            hit |= h < -zone && h - d >= -near;
+            hit |= h.abs() <= near && v.edges().take(4).count() == 4;
+            // Exactly one resolution off a vertex the section joins it to
+            // an edge at the full allowance, which no check can decide.
+            if h < -zone && ((h - d).abs() - zone).abs() <= round {
+                return None;
+            }
+        }
+    } else {
+        for u in b.face(id)?.uses() {
+            tick()?;
+            let e = u.edge();
+            if e.fins().len() != 2 {
+                return None;
+            }
+            let wall = b.face(e.fins().find(|f| f.face != id)?.face)?;
+            if wall.id() == rim.id() {
+                continue;
+            }
+            let (_, m) = outward_plane(wall)?;
+            let a = e.start().point() - o;
+            let z = e.end().point() - o;
+            // Its closest point is an end or the foot of the axis. An end
+            // on the rim is at r already, and stays on it.
+            hit |= (a - z).dot(a) > 0. && (z - a).dot(z) > 0. && a.dot(m).abs() >= target - near;
+            for (v, x) in [(e.start(), a), (e.end(), z)] {
+                let rides = v.edges().any(|e| e.fins().any(|f| f.face == rim.id()));
+                hit |= !rides && x.length() >= target - near;
+            }
+        }
+    }
+    if !hit {
+        return None;
+    }
+    convex(b, tick)?;
+    // On the way out lift the taper, move the cap over the
+    // reunited walls and section with the very same cone.
+    Some(if d < 0. {
+        Event::Inward
+    } else {
+        Event::Lift(rim.id())
+    })
 }
 
 fn convex(b: &Brep, tick: &mut dyn FnMut() -> Option<()>) -> Option<()> {
@@ -340,10 +608,7 @@ fn lift(
     // What the plane asked for leaves of the partner's section of the
     // wall, enclosed: it goes only where all of that is within the
     // resolution.
-    let [left, _] = wall.height((q, m), to);
-    if !left.is_finite() {
-        return None;
-    }
+    let [left, full] = reach(b, (wall, axis), (q, m), to, 0., tick)?;
     // An end that holds none of the chord can go, and leaves the other
     // its whole loop. Where both hold a part, the square end takes the
     // chord whole again when the oblique cut goes.
@@ -359,22 +624,64 @@ fn lift(
         return Some(Event::Lift(end));
     }
     let clear = clear_of(face.surface(), (p, n), d + left.hi, zone, |to| {
-        wall.height((q, m), to)[0]
+        reach(b, (wall, axis), (q, m), to, -2. * zone, tick).map(|[left, _]| left)
     });
     // Silent only where the plane is known to touch the section or miss it.
-    let left = (left.hi > 0.).then(|| {
-        let [area, bound] = wall.wedge(left, (q, m), to.1);
-        Removed {
-            how: Removal::Closed,
-            area,
-            bound,
-        }
-    });
+    let left = if left.hi > 0. {
+        Some(closed(wall.wedge([left, full], (q, m), to.1)?))
+    } else {
+        None
+    };
     Some(if end == id {
         Event::Gone(left)
     } else {
         Event::Clear(end, clear?, left)
     })
+}
+
+/// The record of a piece left out, from the upper bounds of its area and its volume.
+fn closed([area, bound]: [f64; 2]) -> Removed {
+    Removed {
+        how: Removal::Closed,
+        area,
+        bound,
+    }
+}
+
+/// How far the end `cap` reaches past the plane `to` between the side
+/// flats, and how far its whole disk does. Flats are read until the
+/// reach is at most `low`.
+fn reach(
+    b: &Brep,
+    (wall, axis): (&Wall, Vec3),
+    cap: Side,
+    to: Side,
+    low: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<[Ivl; 2]> {
+    let [full, _] = wall.height(cap, to);
+    if !full.is_finite() {
+        return None;
+    }
+    // A side flat can exclude the disk's support point. On the clipped
+    // disk the maximum is then at a chord tip. Each flat alone gives an
+    // upper bound, also when other cuts shorten its chord.
+    let mut left = full;
+    for side in b.faces() {
+        if left.hi <= low {
+            break;
+        }
+        tick()?;
+        let Some(side) = outward_plane(side) else {
+            continue;
+        };
+        if side.1.dot(axis).abs() <= EPS
+            && let Some(h) = wall.clipped(cap, to, side)
+        {
+            left = Ivl::new(left.lo.min(h.lo), left.hi.min(h.hi));
+        }
+    }
+    Some([left, full])
 }
 
 /// The plane `surface` moved along its normal by `by`, just past what `reach` measures over a
@@ -385,7 +692,7 @@ fn clear_of(
     (p, n): Side,
     by: f64,
     zone: f64,
-    reach: impl FnOnce(Side) -> Ivl,
+    reach: impl FnOnce(Side) -> Option<Ivl>,
 ) -> Option<Surface> {
     let by = by + 2. * zone + EPS * (p.to_vec().length() + by.abs());
     let moved = surface
@@ -397,7 +704,7 @@ fn clear_of(
     };
     let z = plane.frame().z().as_vec();
     let m = if z.dot(n) > 0. { z } else { -z };
-    (reach((plane.frame().origin(), m)).hi < -zone).then_some(moved)
+    (reach((plane.frame().origin(), m))?.hi < -zone).then_some(moved)
 }
 
 #[cfg(test)]
@@ -423,7 +730,8 @@ mod tests {
             let asked = o + Vec3::Z * (top + 2. * zone);
             assert!(reach((asked, Vec3::Z)).lo > 3e-5);
             let by = reach((o, Vec3::Z)).hi;
-            let Some(Surface::Plane(clear)) = clear_of(&plane, (o, Vec3::Z), by, zone, reach)
+            let Some(Surface::Plane(clear)) =
+                clear_of(&plane, (o, Vec3::Z), by, zone, |to| Some(reach(to)))
             else {
                 panic!()
             };

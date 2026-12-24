@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use scx_num::budget::{Budget, Stop};
 pub use scx_num::cert::Proofs;
 use scx_num::cert::{
-    Basis, BoundSite, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled, NoteId, Owed,
-    Recorded, Site, Stamp, Unproved,
+    Basis, BoundSite, Debts, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled, NoteId,
+    Owed, Recorded, Site, Stamp, Unproved,
 };
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
@@ -1029,7 +1029,8 @@ impl Scratch {
             | Basis::Unproven(_)
             | Basis::Stated
             | Basis::Sampled { .. }
-            | Basis::Deferred { .. } => self.note_deferred(),
+            | Basis::Deferred { .. }
+            | Basis::Several(_) => self.note_deferred(),
         }
         id
     }
@@ -1638,6 +1639,34 @@ pub enum NotHonoured {
         /// The sizes the chamfer is built at, measured the same way.
         built: ChamferSize,
     },
+    /// The pick (the vertex a filling and a cutting chamfer share, a flat face asked to close
+    /// it) has no such face, for `why`: the corner is built with the fill first and the cut
+    /// through it (row `PF7424`, Brett D127).
+    FlatChamferCorner {
+        /// Why the flat face does not fit.
+        why: NoFlatCorner,
+    },
+}
+
+/// Why no flat face closes the corner of a filling and a cutting chamfer
+/// ([`NotHonoured::FlatChamferCorner`], row `PF7424`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum NoFlatCorner {
+    /// The sharp edge at the corner is curved, or a face beside it is: a flat face would leave a
+    /// strip between itself and the edge. A NURBS face counts as curved where the operation does
+    /// not promote geometry ([`Settings::disable_geometry_promotion`]), flat or not.
+    SharpEdgeBends,
+    /// There is no room: a chamfer runs out before the two meet, or another edge or corner
+    /// stands where the face would be.
+    NoRoom,
+    /// A chamfer's size changes along its edge.
+    Varying,
+    /// A chamfer of the corner, or one joined to it, also ends at another corner where fills and
+    /// cuts meet, which is built the fill first.
+    Passes,
+    /// The two chamfers' surfaces do not bound a flat face in closed form there.
+    Shape,
 }
 
 /// A chamfer's sizes a warning reports ([`NotHonoured::ChamferOnStraightSection`]), the first
@@ -1830,20 +1859,12 @@ pub struct Removed {
     pub bound: f64,
 }
 
-/// What one edge or vertex's records owe: the least [`Basis::Sampled`] proof, the least
-/// [`Basis::Deferred`] proof and the least [`Basis::Decided`] site kind among its own record and
-/// (an edge's) its uses' bounds. The one reading [`sampled_warnings`], [`deferred`],
+/// What one edge or vertex's records owe: every debt of its own record and (an edge's) its
+/// uses' bounds, each once (row PF7569). The one reading [`sampled_warnings`], [`deferred`],
 /// [`decided`] and the writers' provenance share (PF3480), so an export counts what the body's
 /// warnings list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Marks {
-    /// The least Sampled proof owed, if any.
-    pub sampled: Option<Owed>,
-    /// The least Deferred proof skipped, if any.
-    pub deferred: Option<Owed>,
-    /// The least decision site kind a sampled arm decided it by, if any.
-    pub decided: Option<Owed>,
-}
+pub struct Marks(pub Debts);
 
 impl Marks {
     /// The marks of `e`: its own record's and its uses' bounds'.
@@ -1867,15 +1888,11 @@ impl Marks {
     }
 
     fn with_record(self, r: &Recorded) -> Self {
-        let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            _ => a.or(b),
-        };
-        Self {
-            sampled: least(self.sampled, r.basis.owed()),
-            deferred: least(self.deferred, r.basis.deferred()),
-            decided: least(self.decided, r.basis.decided()),
+        // most records owe nothing
+        if r.basis.owes().is_none() {
+            return self;
         }
+        Self(self.0.with(r.basis.debts()))
     }
 
     /// One pass over a finished body's records. Each fin has exactly one matching
@@ -1907,14 +1924,13 @@ impl Marks {
     }
 }
 
-/// One [`WarningKind::Sampled`] warning per edge or vertex of `body` that carries a Sampled
-/// record (an edge's own, or a bound of one of its uses), in entity order, naming the
-/// least owed proof among them ([`Marks`]). Empty when nothing in `body` is Sampled. An
+/// One [`WarningKind::Sampled`] warning per edge or vertex of `body` and Sampled proof its
+/// records owe (an edge's own, or a bound of one of its uses), in entity order ([`Marks`]). Empty when nothing in `body` is Sampled. An
 /// operation that builds or carries Sampled records adds these to its [`Report`].
 #[must_use]
 pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
     let mut out: Vec<Warning> = Marks::on_body(body)
-        .filter_map(|(entity, m)| m.sampled.map(|owed| (entity, owed)))
+        .flat_map(|(entity, m)| m.0.sampled().map(move |owed| (entity, owed)))
         .map(|(entity, owed)| Warning {
             entity,
             kind: WarningKind::Sampled { owed },
@@ -1924,28 +1940,28 @@ pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
     out
 }
 
-/// Each edge or vertex of `body` whose record is [`Basis::Deferred`] (an edge's own, or a
-/// bound of one of its uses), with the least skipped proof among them ([`Marks`]), in entity
+/// Each edge or vertex of `body` with each proof its records owe as skipped
+/// ([`Basis::Deferred`]: an edge's own, or a bound of one of its uses; [`Marks`]), in entity
 /// order: what a caller that ran under [`Proofs::Defer`] may prove later (research 99 §5).
-/// Empty for a body built under [`Proofs::Prove`]. A record that is also Sampled is Sampled
-/// ([`Basis::join`]) and listed by [`sampled_warnings`] instead.
+/// Empty for a body built under [`Proofs::Prove`]. One whose records
+/// owe other debts too is listed here and by [`sampled_warnings`] or [`decided`].
 #[must_use]
 pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
     let mut out: Vec<(Entity, Owed)> = Marks::on_body(body)
-        .filter_map(|(entity, m)| m.deferred.map(|owed| (entity, owed)))
+        .flat_map(|(entity, m)| m.0.deferred().map(move |owed| (entity, owed)))
         .collect();
     out.sort();
     out
 }
 
-/// Each edge or vertex of `body` whose record is [`Basis::Decided`] (an edge's own, or a bound
-/// of one of its uses), with the least site kind among them, in entity order: what the sampled
+/// Each edge or vertex of `body` with each site kind its records name as [`Basis::Decided`] (an
+/// edge's own, or a bound of one of its uses), in entity order: what the sampled
 /// arms of decision sites made or touched under [`Proofs::Sample`] (research 105 §5.2). Empty
 /// for a body built under [`Proofs::Prove`] or [`Proofs::Defer`].
 #[must_use]
 pub fn decided(body: &Brep) -> Vec<(Entity, Owed)> {
     let mut out: Vec<(Entity, Owed)> = Marks::on_body(body)
-        .filter_map(|(entity, m)| m.decided.map(|owed| (entity, owed)))
+        .flat_map(|(entity, m)| m.0.decided().map(move |owed| (entity, owed)))
         .collect();
     out.sort();
     out
@@ -2108,18 +2124,15 @@ fn recorded(
         }
         // the obligation left unplaced: the note's own, or a deferral its decision displaced
         if let Err(left) = body.owe(n.at, n.basis) {
-            out.push(Warning {
+            // each by how it is owed, never by the note's own kind (row PF7569)
+            let debts = left.debts();
+            let decided = debts.decided().map(|owed| WarningKind::Decided { owed });
+            let sampled = debts.sampled().map(|owed| WarningKind::Sampled { owed });
+            let deferred = debts.deferred().map(|owed| WarningKind::Deferred { owed });
+            out.extend(decided.chain(sampled).chain(deferred).map(|kind| Warning {
                 entity: Entity::Region(crate::RegionId::OUTSIDE),
-                kind: match left {
-                    Basis::Deferred { owed } => WarningKind::Deferred { owed },
-                    Basis::Decided { owed } => WarningKind::Decided { owed },
-                    Basis::Measured
-                    | Basis::Certified(_)
-                    | Basis::Unproven(_)
-                    | Basis::Stated
-                    | Basis::Sampled { .. } => WarningKind::Sampled { owed: n.owed },
-                },
-            });
+                kind,
+            }));
         }
     }
     Some(out)
@@ -2367,7 +2380,8 @@ pub fn marked(warnings: Vec<Warning>, body: &Brep) -> Vec<Warning> {
             | Basis::Certified(_)
             | Basis::Unproven(_)
             | Basis::Stated
-            | Basis::Deferred { .. } => {}
+            | Basis::Deferred { .. }
+            | Basis::Several(_) => {}
         }
     }
     let mut out: Vec<Warning> = Vec::with_capacity(warnings.len());
@@ -2383,11 +2397,9 @@ pub fn marked(warnings: Vec<Warning>, body: &Brep) -> Vec<Warning> {
         }
     }
     for (entity, m) in Marks::on_body(body) {
-        let kinds = [
-            m.sampled.map(|owed| WarningKind::Sampled { owed }),
-            m.decided.map(|owed| WarningKind::Decided { owed }),
-        ];
-        for kind in kinds.into_iter().flatten() {
+        let sampled = m.0.sampled().map(|owed| WarningKind::Sampled { owed });
+        let decided = m.0.decided().map(|owed| WarningKind::Decided { owed });
+        for kind in sampled.chain(decided) {
             out.push(Warning { entity, kind });
             // shown on an entity: no body-level warning of its kind
             notes.retain(|&k| k != kind);

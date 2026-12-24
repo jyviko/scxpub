@@ -84,3 +84,37 @@ fn spindles_join_with_their_seams_through_the_crossings() {
 fn spindles_join_with_their_seams_turned_apart() {
     joined_at([30.0, 60.0, 90.0]);
 }
+
+/// At 30, 60 and 45 the sampled search for where a spindle's seam meets another spindle
+/// starts beside its way in and steps past its own cell's end.
+#[test]
+fn spindles_join_where_a_seam_is_searched_from_a_cells_end() {
+    joined_at([30.0, 60.0, 45.0]);
+}
+
+/// At 10, 20 and 45 the seam dips into the other spindle and out again, and the search
+/// starts midway between the two.
+#[test]
+fn spindles_join_where_a_seam_dips_shallowly() {
+    joined_at([10.0, 20.0, 45.0]);
+}
+
+/// Two of them alone, the first's seam a tenth of a degree from where the second's touches it:
+/// the seam's touch is found 1e-7 along from the exact place, off it by less than rounding, and
+/// is no dip to measure (row PF7383: that search did not end). The volume is an integral of
+/// `r^3 / 3` as [`UNION`] is, over the angle to the axis alone (20 to 120 points agree to 1e-10).
+#[test]
+fn a_seam_touching_beside_another_seam_joins() {
+    const TWO: f64 = 2_767.778_173_020;
+    let doc = Document::default();
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    for turn in [0.1, 0.0] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let (sz, sx) = (spindle(z, x, turn, doc), spindle(x, y, 0.0, doc));
+            let two =
+                union(&sz, &sx, proofs, doc).unwrap_or_else(|e| panic!("{proofs:?} {turn}: {e:?}"));
+            let v = volume(&two);
+            assert!((v - TWO).abs() <= 1e-9 * TWO, "{proofs:?} {turn}: {v}");
+        }
+    }
+}

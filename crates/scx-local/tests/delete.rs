@@ -21,8 +21,10 @@ use scx_local::{
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -737,6 +739,93 @@ fn a_ball_through_the_healing_cylinder_is_refused_by_name() {
         refusal(&b, &groove),
         DeleteRefusal::PatchIntersectsFace { face: ball }
     );
+}
+
+/// `b` with the edges of `faces` recording `acc` where it is given.
+fn with_records(b: &Brep, faces: &[FaceId], acc: Option<f64>) -> Brep {
+    let Some(acc) = acc.and_then(|a| Accuracy::new(mm(a))) else {
+        return b.clone();
+    };
+    let edges: BTreeSet<_> = faces
+        .iter()
+        .flat_map(|&f| b.face(f).unwrap().uses().map(|u| u.record().edge))
+        .collect();
+    let mut d = b.edit();
+    for e in edges {
+        d.edge_mut(e).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+            acc,
+            basis: Basis::Measured,
+        }));
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// A sharp blade reaching six zones into the material a groove's heal adds is in the way
+/// whatever the groove's edges record: a coarse record is no room for another face. Its mate
+/// as far clear of the shaft is healed beside; with coarse records the boxes may not tell it
+/// from the blade, and then it is refused by name, never built wrong.
+#[test]
+fn a_blade_into_the_fill_is_refused_whatever_the_rims_record() {
+    let zone = doc().resolution().zone().mm();
+    let (body, groove) = grooved_shaft();
+    for (side, clear) in [(-6.0, false), (6.0, true)] {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let tip = [p(0.0, 0.0), p(4.0, -1.0), p(4.0, 1.0)];
+        let segs = (0..3)
+            .map(|i| Segment::line(tip[i], tip[(i + 1) % 3]))
+            .collect();
+        let at = [5.0 + side * zone, -1.0, 6.0];
+        let blade = extrude_on(segs, at, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], 2.0);
+        let b = combine(&body, &blade, BooleanOp::Union);
+        for acc in [None, Some(4.0 * zone), Some(16.0 * zone)] {
+            let b = with_records(&b, &groove, acc);
+            match delete(&b, &groove) {
+                Ok(done) => {
+                    assert!(
+                        clear,
+                        "a blade into the fill was passed over, records {acc:?}"
+                    );
+                    close(vol(&done.body), core::f64::consts::PI * 300.0 + 8.0);
+                }
+                Err(e) => assert!(
+                    !(clear && acc.is_none())
+                        && matches!(
+                            e,
+                            LocalError::Refused(LocalRefusal::Delete(
+                                DeleteRefusal::PatchIntersectsFace { .. }
+                                    | DeleteRefusal::PatchEnclosesFace { .. }
+                            )) | LocalError::Unsupported(LocalCause::Delete(
+                                DeleteUnsupported::MeetsOtherFaces { .. }
+                            ))
+                        ),
+                    "clear {clear}, records {acc:?}: {e:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// On a body scaled up, whose edges record more than a zone, the heal still stops at a face
+/// it reaches.
+#[test]
+fn a_ball_in_the_way_of_a_scaled_heal_is_still_refused() {
+    let (body, groove) = grooved_shaft();
+    for (x, why) in [(4.0, "swallowed"), (5.0, "through"), (4.5, "touching")] {
+        let (b, ball) = with_ball(&body, [x, 0.0, 6.0], 0.5);
+        for by in [4.0, 40.0] {
+            let d = doc();
+            let mut draft = b.edit();
+            let scale = scx_num::math::Affine::uniform_scaling(Point3::ORIGIN, by).unwrap();
+            draft.transform(&scale, &d).unwrap();
+            let big = draft.finish(&d).unwrap().0;
+            let got = refusal(&big, &groove);
+            assert!(
+                got == DeleteRefusal::PatchIntersectsFace { face: ball }
+                    || got == DeleteRefusal::PatchEnclosesFace { face: ball },
+                "{why}, by {by}: {got:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2333,5 +2422,92 @@ fn a_distant_flat_stays_clear_of_a_rotated_spherical_cap() {
             made.body.face(retained[0]).unwrap().surface(),
             part.face(other).unwrap().surface()
         );
+    }
+}
+
+#[test]
+fn a_near_tangent_flat_does_not_become_the_seam_of_a_healed_cone() {
+    let frame = Frame::new(Point3::new(0., 0., -8.5), Vec3::Z, Vec3::X).unwrap();
+    let outer = block_at([-20.; 3], [40.; 3]);
+    for radii in [[11., 10.], [10., 11.]] {
+        let cone = with_cx(|cx| scx_make::cone(&frame, radii.map(mm), mm(17.), cx))
+            .unwrap()
+            .body;
+        let want = vol(&outer) - vol(&cone);
+        // One side of tangency extends a shared circular spoke; on the
+        // other side the cut leaves a short trim at the measured tip.
+        for delta in [-0.000005, 0., 0.000005, 0.01] {
+            let clip = block_at([-10. + delta, -9.6, -15.], [30. - delta, 19.1, 30.]);
+            let pocket = combine(&cone, &clip, BooleanOp::Intersect);
+            let cuts: Vec<_> = pocket.faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs()<0.01))
+                .map(scx_brep::Face::id).collect();
+            assert_eq!(cuts.len(), 3);
+            if radii[0] > radii[1] {
+                let restored = healed(&pocket, &cuts, vol(&cone)).body;
+                let top = restored.faces()
+                    .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z>0.99))
+                    .unwrap().id();
+                let extended = with_cx(|cx| {
+                    scx_local::move_faces(
+                        &restored,
+                        &[top],
+                        scx_local::Motion::Offset(mm(0.125)),
+                        cx,
+                    )
+                })
+                .unwrap()
+                .body;
+                assert_eq!(class(&extended), Class::Solid);
+                let h = 17.125;
+                let r = 11. - h / 17.;
+                close(
+                    vol(&extended),
+                    std::f64::consts::PI * h * (121. + 11. * r + r * r) / 3.,
+                );
+            }
+            // In a rotated chart both rims can need fresh pcurves at once.
+            let rotation =
+                scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.36)
+                    .unwrap();
+            let mut placed = pocket.edit();
+            placed.transform(&rotation, &doc()).unwrap();
+            let placed = placed.finish(&doc()).unwrap().0;
+            let rotated = healed(&placed, &cuts, vol(&cone)).body;
+            assert_eq!(
+                (
+                    rotated.faces().len(),
+                    rotated.edges().len(),
+                    rotated.vertices().len()
+                ),
+                (3, 3, 2)
+            );
+            let stock = combine(&outer, &pocket, BooleanOp::Subtract);
+            let mut flats = faces_in(
+                &stock,
+                Extent3d::hull([Point3::new(-15., -15., -15.), Point3::new(15., 15., 15.)])
+                    .unwrap(),
+            );
+            flats.retain(|&f| matches!(stock.face(f).unwrap().surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs()<0.01));
+            assert_eq!(flats.len(), 3);
+            for _ in 0..2 {
+                let done = healed(&stock, &flats, want);
+                for &f in &flats {
+                    assert!(done.changes.faces.kept(f).is_empty());
+                }
+                let wall = done
+                    .body
+                    .faces()
+                    .find(|f| matches!(f.surface(), Surface::Cone(_)))
+                    .unwrap();
+                assert_eq!(
+                    wall.uses()
+                        .filter(|u| u.edge().fins().all(|f| f.face == wall.id()))
+                        .count(),
+                    2
+                );
+                flats.reverse();
+            }
+        }
     }
 }

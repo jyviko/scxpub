@@ -562,6 +562,7 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and `scx-num`'s unit tests on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
 | `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
 | `fast` | on main, on every merge gate (`ci/gate-*`) and on branches with `fast-mode` in the name, on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the Sample run (rows PF2484 and PF6399). The corpus progress tests (`test(/_progress$/)`, rig's included) with their operations under `Proofs::Sample`, SolidCraft's default call (`SCX_DIFFTEST_PROOFS=sample`, `tests/diff/proofs.rs`), against the count files with the lines of `<suite>_sample.txt` over them: only the calls that land another way under Sample. A call Prove builds and Sample loses is never a line there: it is named with its row and its exact landing in `proofs::SAMPLE_KNOWN`. So the job goes red when a Sample landing changes, when another call is lost, and when a named one is mended. About 6 minutes, inside `tests`' time. "The Sample expectations" below says how they are approved and when to ask for a `fast-mode` run |
+| `form-twin` | only on branches with `form-twin` in the name (opt-in), ten 32 vCPU Blacksmith runners with `difftest`'s build disk mounted read-only: every built fillet and Boolean corpus call rerun on the NURBS twins of its inputs (`tests/diff/form_twin.rs`, rows PF4726 and PF6851), fillets in six shards and Booleans in four, against `form_twin_*_count.txt`. Red when a call lands lower than its line, when a new call is not held, when a twin measures at a wrong size that no `# differs PFnnnn:` line names, and when a recorded call gives no line and `form_twin_retired.txt` does not name it. 4 to 8 minutes |
 | `sample-census` | only on branches with `sample-census` in the name (opt-in: a CI request named so), on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the tests of `fast` with every suite's bless variable set, so the `<suite>_sample.txt` files are written from the run (rows PF4740 and PF6399), and then the `<suite>_sample_approved.txt` files from them. It prints the blessed calls' volumes on both sides, where the suite has them, and then the files' difference from the committed ones (`-` committed, `+` this run): judge each line, then commit it. It never blocks the run (`continue-on-error`) and fails when a file changed |
 | `bench-compile` | on main only, on one 32 vCPU Blacksmith runner: with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1), then that the copied test inputs still match the pin |
 
@@ -632,6 +633,20 @@ rules unit-tested in `lint` (`test_ci_lane.py`, and the step itself in `test_lan
 
 Any doubt (no base, an API error, 300 files or more) is the full lane.
 
+**Test points of full runs only (PF8070).** The case lab's points test builds every point of every
+published case. About 50 of them hold most of its cost and are marked `runs full` in their
+`.points` file. A branch's or pull request's run skips those, except in a case whose `.rhai` or
+`.points` file it changed, which runs whole; main, the merge gates, a `*-full` request, a run by
+hand and any doubt build every point. `ci_lane.py` works it out (its `points=` line) and the `lab`
+job passes it on as `SCX_LAB_POINTS`. The job is named `lab` where it builds every point and
+`lab (regular)` where it does not, so a run's record tells the two apart, and a pass of the second is
+none of the first. A `*-full` request always runs `lab`, whatever it changes; the suffix counts for a
+pushed request only, not in a pull request's branch name. A skipped run says so in the test's output, with the number
+of points and of twin gates not checked. No point is removed by a mark, every case keeps a NURBS
+point in the regular set (`every_case_keeps_a_nurbs_point_in_the_regular_set`), and a marked point
+that an unmarked twin is gated against still runs. `scx-lab points check` builds every point unless
+`--regular` or `--marked` is given, and the release notes always build every one.
+
 **Lint first.** `tests`, `difftest`, `rig`, `xplat`, `fast` and the case lab's jobs start only once `lint` has passed or was
 not needed (skipped in a light lane, and on main when the same tree already passed). When it fails they are skipped, and the
 run ends as a failure that names lint. A good run, a merge gate too, takes longer by the time lint takes (about 6 minutes on 12-22).
@@ -652,6 +667,7 @@ In the full lane the same step decides the case lab's three jobs (`lab`, `lab-vi
 | the change touches what all three are built with: `.github/**` (the workflow, `ci_lane.py`, the pin's checkout), the root `.cargo/**`, `rust-toolchain.toml`, `clippy.toml` | all three |
 | the change touches `xtask/src/warm_target.rs`, which marks the build disks | `lab` and `lab-view` |
 | any doubt, as above, or a new `crates/scx-lab*` name | all three |
+| a request named `*-full`, whatever it changes | `lab`, with every test point; the other two by the rows above |
 | anything else | none |
 
 In the full lane a branch name that holds `lab`, in any case, asks for all three as well; no name

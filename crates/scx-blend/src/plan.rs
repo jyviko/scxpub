@@ -2805,6 +2805,9 @@ pub struct Plan {
     /// Row `PF6638`: what held back the plan across seams this one was kept over
     /// (`insert.rs` `across_seams`).
     seams_held: Option<crate::overflow::SeamsHeld>,
+    /// Row `PF7782`: whether the lone round keeps the far edge, where the sampled arm of
+    /// [`scx_num::cert::DecisionSite::NetOwnPlane`] decided it.
+    net_sampled: Option<bool>,
     /// Row `PF7628`: the ends that meet a chamfer of another pass ([`Earlier::ends`]).
     meets: Vec<(EdgeId, VertexId)>,
     /// Row `PF7319`: the proof owed where a run's smooth crossings, or its stall past an End's
@@ -3023,6 +3026,18 @@ impl Plan {
     pub(crate) fn kept_over(mut self, held: Option<crate::overflow::SeamsHeld>) -> Self {
         self.seams_held = held;
         self
+    }
+
+    /// Row `PF7782`: this plan with what the points tried on a net decided, so that the site is
+    /// asked once a blend.
+    pub(crate) const fn with_net_sampled(mut self, kept: Option<bool>) -> Self {
+        self.net_sampled = kept;
+        self
+    }
+
+    /// Row `PF7782`: what the points tried on a net decided ([`Self::with_net_sampled`]).
+    pub(crate) const fn net_sampled(&self) -> Option<bool> {
+        self.net_sampled
     }
 
     /// Row `PF6638`: what held back the plan across seams ([`Self::kept_over`]).
@@ -3733,6 +3748,7 @@ fn plan_body(
         .asked_chains(asked_chains)
         .rolled(rolled_over.clone())
         .rolling_to(to_ends)
+        .meeting(earlier.ends)
         .settling_stalls()
         .under(proofs);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row
@@ -4684,6 +4700,7 @@ fn plan_body(
         retried,
         ledges: Vec::new(),
         seams_held: None,
+        net_sampled: None,
         meets: earlier.ends.to_vec(),
         ends_owed,
     };

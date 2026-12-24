@@ -57,12 +57,13 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, Offsetting, ReplaceRefusal, ReplaceUnsupported,
-    touching_loops_hold,
+    LocalCause, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
+    ReplaceUnsupported, touching_loops_hold,
 };
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -715,7 +716,18 @@ fn gated(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
+    let since = cx.scratch.unreported();
+    if matches!(offsetting, Offsetting::Faces)
+        && let Some(done) = swept(body, asks, cx)?
+    {
+        gate(&done.body, cx)?;
+        return Ok(Gated::passed(done));
+    }
     let mut budget = cx.budget();
+    // What the sweep's reading cost before it left the faces to the join is the join's.
+    budget
+        .charge(cx.scratch.take_unreported(since))
+        .map_err(|_| OffsetError::Exhausted)?;
     let done = match extended(body, asks, offsetting, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
@@ -749,6 +761,63 @@ fn gated(
         }
     };
     resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed)
+}
+
+/// The body less the space the flat faces `asks` sweep into it, where one passes through or
+/// onto a face it is not beside: a pocket's floor past a bore, which would leave the bore
+/// whole inside the pocket (the pin's `swept_face::settled`, #36456,
+/// [`scx_local::moved_through`]). `None` where none does, where a body of planes alone is the
+/// planar route's ([`crate::planar`]), and where the space would part the
+/// body or leave it touching itself, which the join names or resolves.
+fn swept(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    use scx_boolean::BooleanError;
+    if crate::planar::takes(body, asks) {
+        return Ok(None);
+    }
+    let Some(with) = moved_planes(body, asks) else {
+        return Ok(None);
+    };
+    match scx_local::moved_through(body, &with, cx) {
+        Ok(done) => Ok(done),
+        Err(LocalError::Stopped) => Err(OffsetError::Stopped),
+        Err(LocalError::Boolean(BooleanError::Exhausted { .. })) => Err(OffsetError::Exhausted),
+        // A body parted or left touching itself, or a face of the result whose loops touch: the
+        // join resolves it or names the contact.
+        Err(LocalError::Refused(
+            LocalRefusal::Move(MoveRefusal::Separates { .. } | MoveRefusal::Touches { .. })
+            | LocalRefusal::Replace(
+                ReplaceRefusal::LoopsCross { .. } | ReplaceRefusal::LoopCrossesItself { .. },
+            ),
+        )) => Ok(None),
+        Err(e) => Err(OffsetError::Local(e)),
+    }
+}
+
+/// The plane each of `asks` moves onto, where they are all plane faces with an outward side.
+fn moved_planes(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<(FaceId, Surface)>> {
+    asks.iter()
+        .map(|&(f, d)| {
+            let face = body.face(f)?;
+            let Surface::Plane(p) = face.surface() else {
+                return None;
+            };
+            let solid = |s| face.shell(s).region().is_solid();
+            let out = match (
+                solid(scx_brep::FaceSide::Front),
+                solid(scx_brep::FaceSide::Back),
+            ) {
+                (false, true) => 1.0,
+                (true, false) => -1.0,
+                _ => return None,
+            };
+            let by = Affine::translation(p.frame().z().as_vec() * (out * d.mm()));
+            Some((f, face.surface().transformed(&by).ok()?.0))
+        })
+        .collect()
 }
 
 /// The faces of `asks` offset and joined by [`Join::Extend`], not yet gated and never
@@ -2276,7 +2345,7 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
 /// about 200 s each). Chosen from the body's records before anything is asked.
 fn met_at_stations(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Sampled {
             owed: Owed::CreaseStations
         }
@@ -2299,7 +2368,7 @@ fn met_at_stations(basis: Basis) -> bool {
 // the op (about 1 s each) once the section was cut in closed form.
 fn met_in_closed_form(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Decided {
             owed: Owed::ScrewCylinderSampled
         }

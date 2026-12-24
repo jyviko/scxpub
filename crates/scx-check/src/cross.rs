@@ -25,8 +25,9 @@
 //! tolerance and the rounding of copies at the body's size, PF1179), the reach every
 //! operation intersects these faces to; a procedural face is asked too, so a pair the
 //! closed forms decide from the definitions (a spindle part against a cylinder, PF1563) is
-//! decided as the builder decides it. A pair with a NURBS face, or one the
-//! closed forms answer [`Closed::General`] for, goes to `scx_ssi::general::intersect` over
+//! decided as the builder decides it. Two NURBS faces that are extrusions along one line are
+//! asked as the builder asks them (`scx_ssi::analytic::one_sweep`, row PF7702). Any other pair
+//! with a NURBS face, or one the closed forms answer [`Closed::General`] for, goes to `scx_ssi::general::intersect` over
 //! the same boxes at the same tolerance (task `CF4`), asking each branch's certificate for
 //! [`WITHIN`]` allowed`. Its refusals are [`Undecided::SsiRefused`] with the cause, its
 //! budget [`Why::Exhausted`]; an empty answer is its proof that the faces do not meet.
@@ -429,6 +430,21 @@
 //! plane's edge with the front face, 4.5 mm away, leaves the round's other end vertex along
 //! the round's tangent and passes 1e-5 from the round 3e-5 past it (`Why::Precision`).
 //!
+//! **Round a net's pole** (row `PF4788`). At a pole of a net, a side of it that is one point, the
+//! face's edges leave in directions the parameter along that side tells apart, and the face's uv
+//! box ends at the outermost of them. An edge shared with the other face lies along the faces' own curve, so
+//! that curve leaves the pole at the box's very corner, where the general method cannot tell whether it is in the box and
+//! refuses the whole piece: a cylinder less a net ball centred on its wall, at any turn of the ball's seam. So
+//! where no band holds the pair's shared edges, a net whose loop passes an end of one across a collapsed edge is asked over
+//! its whole domain along that side, and out to the side itself where the trim's pcurve stops a rounding
+//! short of it. A face whose own box runs that whole side has no direction that ends inside it: it keeps its box
+//! along the side, the rim strips cut off it (a loft's wall between two circles that touch at a point: asked
+//! to its rims there, along the edge it shares, it is refused). A pole whose end of the face's box was
+//! cut off on purpose, as a narrow end ("Narrow ends") or a rim strip, is left cut off: the face scores within the
+//! allowance there, so nothing is asked at the pole. The curve then leaves the pole inside the box. The box still holds the face's, so no common
+//! point is lost, and what is found past the trim is scored as any point off a face is. Decided from the
+//! loops before any ask. A pole both faces collapse to is the corner ball's (`corner` module doc).
+//!
 //! **Narrow asks across a crossing** (row `PF7236`). Two surfaces that cross at an angle
 //! `theta` lie within a tolerance `t` of each other over a strip `2 t / sin theta` wide about
 //! their curve. The general method, asked at the allowance over a box in that strip, answers one
@@ -591,7 +607,12 @@
 //! side: the net is proved within `d` of its sphere on the strip at the pole too, so every point it
 //! shares with a plane is within a bound of the closed form's circle (`ball_section`), the
 //! circle carries that bound, and it is judged against both faces' trims as any closed form's
-//! curve is. The net keeps what it owes: nothing here says which side of it is out.
+//! curve is. The circle is the whole ball's, though, and the net may be a patch of it: past the
+//! net's rim a point's foot stops and tells no side, so a piece proved farther from the net than
+//! its true points can lie from it is none of the face's, as a flat net's line is read past its
+//! rim (a housing's corner ball, an eighth of its sphere, against the plane faces
+//! the sphere runs on through). The net keeps what it owes: nothing here says which side of it
+//! is out.
 //!
 //! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
@@ -2366,9 +2387,9 @@ fn pair<'n, 'b: 'n>(
     // perf: one plane or cylinder recognition per NURBS face in such a pair (kept for its
     // other pairs), and one closed form a pair, in place of the joint's trace where they are
     // one surface.
-    // A plane and a net proved a ball are asked as their closed form too, whole and only where
-    // they share an edge or a vertex of one shell ("A ball's net on a plane", row PF7719): decided
-    // from the two surfaces before anything is asked.
+    // A plane and a net proved a ball are asked as their closed form too, whole, unless their
+    // contact is asked ("A ball's net on a plane", row PF7719): decided from the two surfaces
+    // before anything is asked.
     let ball = if proved_one.is_none() && !check_contact {
         ball_section([(a, ea), (b, eb)], allowed, accs, res, stop, budget)
     } else {
@@ -2431,7 +2452,13 @@ fn pair<'n, 'b: 'n>(
             eb,
         )))
     } else {
-        None
+        // Two nets that are extrusions along one line (row PF7702), as the builder's
+        // intersector reads them: where their profiles touch, the trace of what the strips
+        // leave ends on a contact it cannot tell from a crossing.
+        // perf: one net's rows compared a pair of nets, the second's where the first is an
+        // extrusion, in place of the pair's trace where both are.
+        let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+        analytic::one_sweep(a.surface(), &ea, b.surface(), &eb, reach, res)
     };
     // The traced answer, and how far the bands' dropped tube end runs reach from each of
     // [`corners_in`] (0 where none, and where nothing is traced).
@@ -2690,6 +2717,24 @@ fn pair<'n, 'b: 'n>(
             )
         };
         out.asked.short |= short;
+        // Where no band holds the shared edges' ends, a net is asked all round a pole one of them
+        // ends at (module doc, "Round a net's pole"; row PF4788).
+        // perf: a wider ask of such a pair, whose crossings past the trim are traced too; the
+        // general method refused the narrower one. The check costs 10 to 16% more on two bodies
+        // measured, both undecided before. None where the pole's end was already cut off the box.
+        let (ia_box, ib_box) = if bands.is_empty() {
+            let at: Vec<VertexId> = shared
+                .iter()
+                .filter_map(|&e| body.edge(e))
+                .flat_map(Edge::ends)
+                .collect();
+            (
+                corner::round_poles(a, b, &at, ea, ia_box),
+                corner::round_poles(b, a, &at, eb, ib_box),
+            )
+        } else {
+            (ia_box, ib_box)
+        };
         // A face read on its definition past its net's room (`lifted`, above) leaves the pair
         // to its bands: where a shared edge is not banded the pair is refused as before,
         // decided from the bands before anything is asked (row PF2580).
@@ -3205,6 +3250,9 @@ fn pair<'n, 'b: 'n>(
                     }
                     (_, Surface::Cylinder(c)) => {
                         *slot = Some((Lean::Cylinder(*c), OnceCell::new()));
+                    }
+                    (Surface::Nurbs(_), Surface::Sphere(_)) => {
+                        *slot = Some((Lean::Ball, OnceCell::new()));
                     }
                     _ => {}
                 }
@@ -5362,6 +5410,9 @@ enum Lean {
     /// A face read as a cylinder (row PF2992): the radial direction at the shared corner,
     /// the surface's normals bounded against it cell by cell.
     Cylinder(scx_surface::Cylinder),
+    /// A NURBS face asked as its ball ([`ball_section`]): it leans from no one direction, and is
+    /// read only for where its net ends.
+    Ball,
 }
 
 /// What a piece's points are scored against.
@@ -6149,6 +6200,7 @@ impl Pair<'_> {
                 };
                 r.as_vec()
             }
+            Lean::Ball => return Ok(false),
         };
         let u = p - at;
         let Some(w) = (u - n * u.dot(n)).normalized() else {
@@ -6768,7 +6820,7 @@ impl Pair<'_> {
             }
         }
         // A piece of the line of two flat faces asked as their planes ([`crossing_planes`], row
-        // PF6386) runs on past a net's rim, where a point's foot stops and tells no side. Its
+        // PF6386), or of the circle of a net asked as its ball ([`ball_section`], row PF7719), runs on past a net's rim, where a point's foot stops and tells no side. Its
         // true points lie within `c` of it: farther from the net than that and its own reach they
         // are none of the face's, and no crossing; by the allowance besides, no touch. Only such
         // a net: a branch traced on the net itself and off it has a false bound and proves
@@ -6783,7 +6835,7 @@ impl Pair<'_> {
             let want = (far + claim / 3.0 + past) * (1.0 + 16.0 * f64::EPSILON);
             let off = 0.5 * slack > want
                 && self.faces.iter().zip(&self.flat).any(|(f, flat)| {
-                    matches!(flat, Some((Lean::Plane(_, Some(_)), _)))
+                    matches!(flat, Some((Lean::Plane(_, Some(_)) | Lean::Ball, _)))
                         && f.surface()
                             .distance_floor(p, f.uv_box().as_ref(), want)
                             .is_some_and(|d| d >= want)

@@ -1733,3 +1733,37 @@ fn a_cap_starts_as_low_as_its_rim_states() {
     assert!(super::apart_on_ball(&stated, &[top], side, 1e-5).is_none());
     assert!(super::apart_on_ball(&stated, &[side], top, 1e-5).is_none());
 }
+
+/// A net of degree one both ways that peaks at its middle point, a pyramid 2 x 2 x 1: no
+/// segment of it runs straight from rim to rim, and its rim's box, flat, does not hold it. The
+/// box of a face on it does.
+#[test]
+fn a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim() {
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let points = (0..9)
+        .map(|k| {
+            [
+                f64::from(k / 3),
+                f64::from(k % 3),
+                f64::from(u8::from(k == 4)),
+            ]
+        })
+        .collect();
+    let points = scx_nurbs_surface::Net::new(3, 3, points).unwrap();
+    let net = scx_nurbs_surface::NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
+    assert!(!super::ruled(&Surface::Nurbs(Arc::new(net.clone()))));
+    let sheet = scx_make::nurbs_sheet(net, None, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body;
+    let face = sheet.faces().next().unwrap().id();
+    let b = super::gap_box(&sheet, Held::WORLD, face).unwrap();
+    assert!(b.z_max() >= 1.0, "{b:?}");
+    for z in [Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.3, -0.2, 1.0)] {
+        let z = *z.normalized().unwrap();
+        let x = *z.cross(Vec3::X).normalized().unwrap();
+        let held = Held::along([x, z.cross(x), z]);
+        let b = super::gap_box(&sheet, held, face).unwrap();
+        let peak = Point3::new(1.0, 1.0, 1.0);
+        assert!(held.contains(&b, peak, 0.0), "{z:?}: {b:?}");
+    }
+}

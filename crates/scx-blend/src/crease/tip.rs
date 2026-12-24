@@ -310,10 +310,10 @@ pub(super) fn noted(
         if let (Some(acc), Some(v)) = (Accuracy::new(bound), draft.vertex_mut(id)) {
             let wider = v.accuracy.as_deref().is_some_and(|r| r.acc >= acc);
             if !wider {
-                v.accuracy = Some(Arc::new(Recorded {
-                    acc,
-                    basis: Basis::Measured,
-                }));
+                // the proofs the vertex owes stay (row PF7569)
+                let had = v.accuracy.as_deref().map(|r| r.basis);
+                let basis = had.map_or(Basis::Measured, |b| Basis::Measured.join(b));
+                v.accuracy = Some(Arc::new(Recorded { acc, basis }));
             }
         }
         cx.scratch.note_warning(Warning {

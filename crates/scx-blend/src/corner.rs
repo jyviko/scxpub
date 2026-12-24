@@ -241,6 +241,33 @@ pub enum ChamferCorner {
     Facet,
 }
 
+/// How the corner of a filling (concave) and a cutting (convex) chamfer made in one blend is
+/// closed where the vertex's one other edge stays sharp (row `PF7424`, Brett D127 12-23). Both
+/// give a proper solid; chamfers made one after another are not read by it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MixedChamfers {
+    /// The fill is made first and the cut runs through it: no new face, and the cut's bevel
+    /// stops on the fill's.
+    #[default]
+    FillFirst,
+    /// One flat face through the points where the two bevels end, so both reach the sharp
+    /// edge's line (the pin's corner, #23136, #35872), where it fits
+    /// (`crate::mixed::chamfer_pair`). Where it does not, the corner is built as
+    /// [`MixedChamfers::FillFirst`] and a warning names its vertex and why
+    /// ([`NotHonoured::FlatChamferCorner`](scx_brep::op::NotHonoured::FlatChamferCorner)).
+    Flat,
+}
+
+impl MixedChamfers {
+    /// Whether this is [`MixedChamfers::FillFirst`], the default (a saved form's
+    /// `skip_serializing_if`).
+    #[must_use]
+    pub const fn is_fill_first(&self) -> bool {
+        matches!(self, Self::FillFirst)
+    }
+}
+
 /// The event a corner is, as its builder names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -403,6 +430,15 @@ pub enum CornerRoute {
         /// The two blended edges, as the plan lists them.
         edges: [EdgeId; 2],
     },
+    /// A filling and a cutting chamfer and one sharp edge at the vertex, closed by one flat
+    /// face where [`MixedChamfers::Flat`] is asked and it fits (row `PF7424`,
+    /// `crate::mixed::chamfer_pair`). Decided from all of a blend's corners together, so
+    /// [`classify`] alone never answers it.
+    ChamferPair {
+        /// The chamfer that ends on the sharp edge, then the one that ends on its line past the
+        /// vertex.
+        edges: [EdgeId; 2],
+    },
     /// Every edge at the vertex rounded, of both convexities, where the wrap of the two-pass
     /// blend (row `BL32`) cannot take the corner (row `PT67f`): the pin's concave N x N corner
     /// (`FilletCornerKind::ConcaveNByN`; `fillet_corner::topology::concave_nxn` and the
@@ -540,6 +576,11 @@ pub struct BlendOptions {
     pub fit: NetFit,
     /// How three or more chords or chamfers meet at a corner (rows `BL15`, `BL22`).
     pub chamfer_corner: ChamferCorner,
+    /// How a filling and a cutting chamfer of this blend close the corner they share where its
+    /// third edge stays sharp (row `PF7424`, Brett D127): the fill first and the cut through it
+    /// (the default, what every design saved before the choice has), or one flat face where it
+    /// fits, which a new feature asks for and saves.
+    pub mixed_chamfers: MixedChamfers,
     /// How a turn of two rounds is built (row `PT8b`), where no edge of the turn has a rule
     /// in [`BlendOptions::edge_turns`].
     pub turn: TurnChoice,
@@ -901,6 +942,40 @@ fn on_nets(body: &Brep, edges: &[EdgeId]) -> bool {
     }) && nets
 }
 
+/// Whether `corner`, routed `route`, is one of four or more equal ball rounds of one convexity
+/// along lines, every edge there rounded, beside NURBS faces, that no asked setback sends to its
+/// fill (row `PF7984`): [`crate::flat::corner_flats`] puts it on its planes where its nets are
+/// planes, and it is rounded as they are, by one ball, by two and their ridge's round, or
+/// filled ([`Apex`]). Where one is not proved a plane or promotion is off it is left to `route`: the
+/// one ball touching the nets ([`quadric_ball`]), or the fill.
+pub(crate) fn apex_on_nets(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    route: &CornerRoute,
+) -> bool {
+    let blended = corner.blended();
+    matches!(
+        route,
+        CornerRoute::Built(CornerEvent::Ball)
+            | CornerRoute::ViaSetback {
+                event: CornerEvent::Setback,
+                why: SetbackWhy::Crowded,
+                ..
+            }
+            | CornerRoute::ViaSetback {
+                event: CornerEvent::Ball,
+                why: SetbackWhy::NotPlanar,
+                ..
+            }
+    ) && matches!(corner.kind(), CornerKind::Meet { bend: Some(_) })
+        && blended.len() >= 4
+        && corner.others().is_empty()
+        && equal_sizes(plan, asks, blended)
+        && line_rounds_on_nets(body, plan, asks, corner)
+}
+
 /// Whether `route`, to the setback fill, is only for want of a closed form on the NURBS faces
 /// at `corner`, whose planes would round it by a ball or a torus (row `PF7379`):
 /// refused by name ([`SetbackWhy::NotPlanar`]), never filled, which is another body. A corner
@@ -1048,7 +1123,9 @@ fn styled(
     }
     let event = match route {
         CornerRoute::Built(event) => event,
-        CornerRoute::ThreeTwo { .. } | CornerRoute::ConcaveNxN => CornerEvent::Mixed,
+        CornerRoute::ThreeTwo { .. }
+        | CornerRoute::ChamferPair { .. }
+        | CornerRoute::ConcaveNxN => CornerEvent::Mixed,
         CornerRoute::ConvexNxN => CornerEvent::Ball,
         CornerRoute::ViaSetback { .. }
         | CornerRoute::RailsCross { .. }
@@ -1083,6 +1160,13 @@ fn styled(
 ///   and bridges (no corner of rounds meeting); a refusal the table gives stands;
 /// - a mitre the table gives where no turn is (a cliff crossed by its sharp edges): refused
 ///   [`RollingBallWhy::SharpEdge`];
+/// - the ball's corner of rounds along lines beside NURBS faces, set back for want of planes
+///   alone: kept as it is, to be read again on the faces' planes or rolled in two passes along
+///   the nets. Where it gets as far as the fill with neither done it is refused
+///   [`SetbackWhy::NotPlanar`] ([`fill_of_another_corner`]); it may be refused for another
+///   cause before that;
+/// - so is one of four or more such rounds that no one ball proved on the nets touches
+///   ([`apex_on_nets`], row `PF7984`): its planes may have two balls and a ridge;
 /// - any other route (the setback fill): no rolling ball builds it, refused
 ///   [`RollingBallWhy::Shape`].
 ///
@@ -1113,6 +1197,30 @@ fn rolling_ball_route(
         }
         _ => {}
     }
+    // beside NURBS faces the ball's corner of straight equal rounds, or their suitcase, waits
+    // for the faces' planes or for the larger round to go first (row `PF7650`): the style is read
+    // again there, and a corner that gets past both undone is refused for its nets, not for its
+    // radii or shape
+    if matches!(
+        &route,
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::NotPlanar,
+            ..
+        }
+    ) && line_rounds_on_nets(body, plan, asks, corner)
+    {
+        return route;
+    }
+    if matches!(route, CornerRoute::ViaSetback { .. })
+        && apex_on_nets(body, plan, asks, corner, &route)
+    {
+        return CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::NotPlanar,
+            fallback: None,
+        };
+    }
     // laws ending on one common ball are that ball's sphere (row `PF1244`), whatever their
     // sizes along the edges (t2 1218zz); laws ending on different balls are not
     // (`law_coons` shares the Ball route and stays refused)
@@ -1138,6 +1246,7 @@ fn rolling_ball_route(
             | CornerEvent::Bridge,
         )
         | CornerRoute::ThreeTwo { .. }
+        | CornerRoute::ChamferPair { .. }
         | CornerRoute::ConcaveNxN
         | CornerRoute::ConvexNxN
         | CornerRoute::RailsCross { .. }
@@ -1599,7 +1708,8 @@ fn auto_route(
             chord_corner(body, plan, asks, corner, opts)
         }
         // four or more equal rounds between spheres whose offsets meet in one point, and no
-        // other edge (row `PF5326`): the pin's `classify_ball` ([`quadric_ball`])
+        // other edge (row `PF5326`): the pin's `classify_ball` ([`quadric_ball`]); or beside
+        // nets one ball touches (row `PF7984`)
         CornerKind::Meet { bend: Some(_) }
             if blended.len() >= 4 && quadric_ball::takes(body, plan, asks, corner) =>
         {
@@ -2842,7 +2952,25 @@ fn chord_corner(
 
 /// A size scaled by `k`; `None` for a law, which has no one scale.
 pub(crate) fn scaled_size(size: &Size, k: f64) -> Option<Size> {
-    let by = |l: Length| Length::from_mm(l.mm() * k);
+    sized(size, |l| Length::from_mm(l.mm() * k))
+}
+
+/// `size` in its ratios with its largest length ([`Size::scale`]) at `to` itself, not at it
+/// divided and multiplied back: `1.0 / 49.0 * 49.0` is not 1. `None` as of [`scaled_size`].
+pub(crate) fn size_at(size: &Size, to: f64) -> Option<Size> {
+    let scale = size.scale().mm();
+    sized(size, |l| {
+        Length::from_mm(if l.mm() == scale {
+            to
+        } else {
+            // a rounding does not take a smaller length past the largest
+            (l.mm() * (to / scale)).min(to)
+        })
+    })
+}
+
+/// `size` with each of its lengths `by` of it; `None` for a law.
+fn sized(size: &Size, by: impl Fn(Length) -> Length) -> Option<Size> {
     match *size {
         Size::Radius(l) => Some(Size::Radius(by(l))),
         Size::ChordWidth(l) => Some(Size::ChordWidth(by(l))),
@@ -4443,7 +4571,7 @@ fn missed_side(
         }
         EdgeShape::Collapsed => return Err(None),
     };
-    let reach = 4.0 * tol + run.bound();
+    let reach = run.one_point(tol);
     let mut missed = false;
     for (k, s) in run.blend().supports().iter().enumerate() {
         // a rail that ran out at this end: the pin's rail end looked for on its side edge
@@ -4944,15 +5072,7 @@ fn curved_in_plane(
     m: Vec3,
     tol: f64,
 ) -> Option<bool> {
-    let (mut budget, stop) = (Budget::new(IN_PLANE_WORK), Stop::new());
-    let i = nc.invert_within(foot, Some(&ni), &mut budget, &stop).ok()?;
-    // the foot on the edge itself: one past its end (or a turn round) is the nearer end's
-    // (row `PF1492`), so an edge that stops short of the foot misses it
-    let f = nc.foot_within(&ni, foot, i);
-    if f.distance > tol {
-        return None;
-    }
-    let tf = f.at;
+    let tf = foot_on_next(nc, ni, foot, tol)?;
     let over = Extent1d::new(nt.min(tf), nt.max(tf))?;
     if !proved_in_plane(nc, over, point, m, tol) {
         return None;
@@ -4964,6 +5084,17 @@ fn curved_in_plane(
     };
     let room = (nc.point(far) - foot).length();
     Some(room > tol)
+}
+
+/// The parameter of the point `foot` on the curved next edge `nc` (over `ni`); `None` where the
+/// edge misses it by more than `tol`.
+pub(crate) fn foot_on_next(nc: &Curve, ni: Extent1d, foot: Point3, tol: f64) -> Option<f64> {
+    let (mut budget, stop) = (Budget::new(IN_PLANE_WORK), Stop::new());
+    let i = nc.invert_within(foot, Some(&ni), &mut budget, &stop).ok()?;
+    // the foot on the edge itself: one past its end (or a turn round) is the nearer end's
+    // (row `PF1492`), so an edge that stops short of the foot misses it
+    let f = nc.foot_within(&ni, foot, i);
+    (f.distance <= tol).then_some(f.at)
 }
 
 /// Whether every point of `curve` over `over` is proved within `tol` of the plane through
@@ -7408,9 +7539,32 @@ pub enum CornerError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// A chamfer of a corner of both convexities runs beside a NURBS face not proved flat (row
+    /// `PF7426`): it is cut to another size there than beside the face the net stands for (row
+    /// `PF6008`), so the corner is not built until that is right.
+    ChamferOnNet {
+        /// The chamfer's edge.
+        edge: EdgeId,
+        /// The NURBS face.
+        face: FaceId,
+    },
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
+    /// Where a rail meets a face at the corner is not decided: the curve-surface intersector
+    /// certifies no answer near the rail's parameter `t`
+    /// ([`SurfaceError::Undecided`](scx_surface::SurfaceError::Undecided), row `PF6368`).
+    MeetingUndecided {
+        /// The rail's parameter there.
+        t: f64,
+    },
+    /// The curve-surface intersector refuses a rail and a face at the corner for another
+    /// cause: its name ([`SurfaceError::name`](scx_surface::SurfaceError::name), row `PF6368`;
+    /// the name, not the error, which would put this enum past the size an error may have).
+    MeetingRefused {
+        /// The intersector's cause.
+        cause: &'static str,
+    },
     /// The mitre of a cylinder and a torus round on one plane support (row `BL54d`) is not
     /// fitted within half the resolutions approximation tolerance: the fits certified
     /// bound, in mm (infinite where the fit refused).
@@ -7515,7 +7669,19 @@ impl fmt::Display for CornerError {
                 f,
                 "the corner's rib is not proved to follow its round's own face"
             ),
+            Self::ChamferOnNet { .. } => write!(
+                f,
+                "a chamfer beside a curved NURBS face meets one of the other convexity: \
+                 its size there is not held yet"
+            ),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
+            Self::MeetingUndecided { t } => write!(
+                f,
+                "where a rail meets the face at the corner is not decided near its parameter {t}"
+            ),
+            Self::MeetingRefused { cause } => {
+                write!(f, "a rail is not met with the face at the corner: {cause}")
+            }
             Self::Fit { bound } => write!(
                 f,
                 "the mitre of two rounds is fitted only within {bound:e} mm"
@@ -7584,13 +7750,20 @@ pub(crate) struct CornerFace {
     pub(crate) pole: bool,
 }
 
-/// Where a corner face reads its sides from: where its normal agrees with a neighbour's.
+/// Where a corner face reads its sides from: where its normal agrees with a neighbour's, or as
+/// its maker states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidesFrom {
     /// The blend face `like` across its rib there.
     Rib,
     /// The support face of its first contact, across that contact.
     Contact,
+    /// That support face, with whether the two surfaces' normals leave the solid alike there:
+    /// for two planes that may meet at any angle, where agreeing normals say nothing.
+    Stated {
+        /// Whether they do.
+        alike: bool,
+    },
 }
 
 /// A rib between two faces of one corner, at `slot` past its rounds' slots: its curve over
@@ -10128,7 +10301,8 @@ impl scx_brep::Located for CornerError {
             | Self::Trim { edge }
             | Self::NotNet { edge }
             | Self::Leaves { edge }
-            | Self::RibOffRound { edge } => edge.loci(),
+            | Self::RibOffRound { edge }
+            | Self::ChamferOnNet { edge, .. } => edge.loci(),
             Self::Trace(c0) => c0.at().loci(),
             Self::Mixed(c0) => c0.loci(),
             Self::SplitEndOffSupport { face }
@@ -10145,6 +10319,8 @@ impl scx_brep::Located for CornerError {
             | Self::Shape
             | Self::Pcurve(..)
             | Self::OverPole { .. }
+            | Self::MeetingUndecided { .. }
+            | Self::MeetingRefused { .. }
             | Self::Fit { .. }
             | Self::TeeUnanswered
             | Self::TeeRuns { .. }
@@ -11185,7 +11361,7 @@ mod creased {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod missed_side_halts {
+pub(crate) mod missed_side_halts {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
@@ -11199,8 +11375,8 @@ mod missed_side_halts {
     use crate::{BlendAsk, Size};
 
     /// A plate under `z = 0` whose side is an arc of radius 25, its top edge rounded by 2, with
-    /// a plate 10 high standing on the flat that is left, every face a net.
-    fn stood_on_a_round(doc: Document) -> Brep {
+    /// a plate 10 high standing on the flat that is left; `nets`, every face a net.
+    pub(crate) fn stood_on_a_round(doc: Document, nets: bool) -> Brep {
         let p = Point2::new;
         let plate = |r: f64, z0: f64, z1: f64| {
             let k = p(38.0, (r * r - 225.0).sqrt());
@@ -11234,11 +11410,15 @@ mod missed_side_halts {
         let whole = boolean(&lower, &plate(23.0, 0.0, 10.0), BooleanOp::Union, cx)
             .unwrap()
             .body;
-        scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body
+        if nets {
+            scx_bodyq::nurbs_twin(&whole, &[]).unwrap().body
+        } else {
+            whole
+        }
     }
 
     /// The edge whose middle is nearest `q`.
-    fn nearest(b: &Brep, q: Point3) -> EdgeId {
+    pub(crate) fn nearest(b: &Brep, q: Point3) -> EdgeId {
         let off = |g: &scx_brep::Edge<'_>| match g.shape() {
             EdgeShape::Curve { curve, interval } => (curve.point(interval.mid()) - q).length(),
             EdgeShape::Collapsed => f64::INFINITY,
@@ -11255,7 +11435,7 @@ mod missed_side_halts {
     #[test]
     fn the_search_beside_a_missed_side_edge_ends_with_the_budget_and_the_stop() {
         let doc = Document::default();
-        let b = stood_on_a_round(doc);
+        let b = stood_on_a_round(doc, true);
         let e = nearest(&b, Point3::new(38.0, 304.0_f64.sqrt(), 5.0));
         let ask = BlendAsk {
             edges: vec![e],

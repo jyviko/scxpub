@@ -875,6 +875,158 @@ fn bound_net<const D: usize>(
     Ok(out)
 }
 
+/// The certified distance of `net` from its source over one of its cells, as [`gap_by`] takes it:
+/// by the error forms `forms` first, then where they leave it past `within` by the interval
+/// measure `boxes` too. Infinite where neither has a finite bound.
+fn cell_gap<const D: usize>(
+    boxes: &mut dyn Measure<D>,
+    forms: Option<&mut dyn Measure<D>>,
+    net: &NurbsSurface<D>,
+    cell: Cell,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, ApproximateError> {
+    let mut one = |m: &mut dyn Measure<D>| -> Result<f64, ApproximateError> {
+        let mut got = m.cell(net, cell, within, budget, stop)?;
+        m.tighten(net, cell, &mut got, within, Effort::Tighten, budget, stop)?;
+        m.cell_done();
+        let b = got.bound.value();
+        Ok(if b.is_nan() { f64::INFINITY } else { b })
+    };
+    let bound = match forms {
+        Some(f) => one(f)?,
+        None => f64::INFINITY,
+    };
+    Ok(if bound > within {
+        bound.min(one(boxes)?)
+    } else {
+        bound
+    })
+}
+
+/// The pieces a net's gap is proved on one by one: its runs between knots each way, cut at the
+/// source's breaks too, so that what a coarse net missed in one piece of its source is not said
+/// of the pieces beside it.
+#[derive(Debug, Clone)]
+pub(crate) struct NetCells {
+    us: Vec<Run>,
+    vs: Vec<Run>,
+}
+
+impl NetCells {
+    /// # Errors
+    ///
+    /// The knots' own.
+    pub(crate) fn of<const D: usize>(
+        source: &impl SurfaceFn<D>,
+        net: &NurbsSurface<D>,
+    ) -> Result<Self, ApproximateError> {
+        let cut = |axis| -> Result<Vec<Run>, ApproximateError> {
+            let mut breaks = source.breaks(axis).to_vec();
+            breaks.sort_by(f64::total_cmp);
+            breaks.dedup();
+            let mut out = Vec::new();
+            for ((lo, hi), span) in runs(net, axis)? {
+                let mut from = lo;
+                for &t in breaks.iter().filter(|&&t| lo < t && t < hi) {
+                    out.push(((from, t), span));
+                    from = t;
+                }
+                out.push(((from, hi), span));
+            }
+            Ok(out)
+        };
+        Ok(Self {
+            us: cut(ParamAxis::U)?,
+            vs: cut(ParamAxis::V)?,
+        })
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.us.len() * self.vs.len()
+    }
+
+    /// The places of the cells that meet one of `boxes` ([`NetCells::met`]), in its order.
+    pub(crate) fn places<'a>(&'a self, boxes: &'a [Extent2d]) -> impl Iterator<Item = usize> + 'a {
+        self.met(boxes).map(|(at, _)| at)
+    }
+
+    /// The cells that meet one of `boxes`, borders included, each once, with its place among
+    /// all of them.
+    fn met<'a>(&'a self, boxes: &'a [Extent2d]) -> impl Iterator<Item = (usize, Cell)> + 'a {
+        let meets = |(a, b): (f64, f64), lo: f64, hi: f64| a <= hi && lo <= b;
+        self.us.iter().enumerate().flat_map(move |(i, &(u, su))| {
+            self.vs
+                .iter()
+                .enumerate()
+                .filter(move |(_, (v, _))| {
+                    boxes
+                        .iter()
+                        .any(|b| meets(u, b.x_min(), b.x_max()) && meets(*v, b.y_min(), b.y_max()))
+                })
+                .map(move |(j, &(v, sv))| {
+                    let cell = Cell {
+                        u,
+                        v,
+                        spans: [su, sv],
+                    };
+                    (i * self.vs.len() + j, cell)
+                })
+        })
+    }
+}
+
+/// Proves one piece of a net, charged to the budget it is given.
+pub(crate) type ProveCell<'a> = dyn FnMut(&mut Budget) -> Result<f64, ApproximateError> + 'a;
+
+/// The bound of the piece of a net at this place among [`NetCells`]: a kept one, or what the
+/// proof handed in gives.
+pub(crate) type KeepCell<'a> =
+    dyn Fn(usize, &mut Budget, &mut ProveCell<'_>) -> Result<f64, ApproximateError> + 'a;
+
+/// [`net_gap_by_pieces`] over the pieces of `net` that meet one of `boxes` alone (row PF7877),
+/// or [`net_gap`] where `by_forms` is false. Each cell is bounded apart from the others, so its
+/// bound and its work are the same whichever cells are asked with it, and `kept`, the cell's
+/// earlier answer, may stand for it: `keep(cell, prove)` gives the kept bound or runs `prove`.
+///
+/// # Errors
+///
+/// As [`net_gap`].
+pub(crate) fn net_gap_about(
+    source: &impl PieceBound,
+    by_forms: bool,
+    net: &NurbsSurface<3>,
+    (cells, boxes): (&NetCells, &[Extent2d]),
+    within: f64,
+    keep: &KeepCell<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, ApproximateError> {
+    let mut most = 0.0_f64;
+    for (at, cell) in cells.met(boxes) {
+        stop.check()?;
+        let bound = keep(at, budget, &mut |budget| {
+            let mut forms = by_forms.then(|| by_pieces::ByPieces::new(source));
+            let forms = forms.as_mut().map(|f| -> &mut dyn Measure<3> { f });
+            cell_gap(
+                &mut Certified::new(source),
+                forms,
+                net,
+                cell,
+                within,
+                budget,
+                stop,
+            )
+        })?;
+        most = most.max(bound);
+        if most == f64::INFINITY {
+            break;
+        }
+    }
+    Ok(most)
+}
+
 /// The certified distance of `net` from `source` at the same parameters over the net's domain,
 /// cell by cell on the net's own knots: each cell's bound is within `within` where that is proved,
 /// else as tight as its branch and bound comes ([`Effort::Tighten`]). Unlike [`net_bound`] no
@@ -912,20 +1064,8 @@ fn gap_by<const D: usize>(
                 v,
                 spans: [i, j],
             };
-            let mut one = |m: &mut dyn Measure<D>| -> Result<f64, ApproximateError> {
-                let mut got = m.cell(net, cell, within, budget, stop)?;
-                m.tighten(net, cell, &mut got, within, Effort::Tighten, budget, stop)?;
-                m.cell_done();
-                let b = got.bound.value();
-                Ok(if b.is_nan() { f64::INFINITY } else { b })
-            };
-            let mut bound = match forms.as_deref_mut() {
-                Some(f) => one(f)?,
-                None => f64::INFINITY,
-            };
-            if bound > within {
-                bound = bound.min(one(&mut boxes)?);
-            }
+            let forms = forms.as_deref_mut().map(|f| -> &mut dyn Measure<D> { f });
+            let bound = cell_gap(&mut boxes, forms, net, cell, within, budget, stop)?;
             if bound == f64::INFINITY {
                 return Ok(bound);
             }

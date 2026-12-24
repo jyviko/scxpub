@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point cut_only
   note The post cut across, no blend.
@@ -13,7 +13,7 @@ point cut_only
   param seam 0.0
   param tool cylinder
   param wall plain
-  pin {"area":1706.3840580614892,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4379.621811886698}
+  pin {"area":1706.3840580614892,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":4379.621811886697}
   expect match
 
 point cut_only_nurbs
@@ -73,7 +73,7 @@ point seam_90
   param seam 90.0
   param tool cylinder
   param wall plain
-  pin {"area":1625.0611707544595,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.522871038281}
+  pin {"area":1625.0611707544592,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4304.522871038281}
   expect match
 
 point seam_90_nurbs
@@ -195,7 +195,7 @@ point chamfer_1_seam_180_nurbs
   param seam 180.0
   param tool cylinder
   param wall plain
-  pin {"area":1662.2540991503352,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4349.721004649653}
+  pin {"area":1662.2540991503354,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4349.721004649653}
   expect match
   twin scx PF6008 volume,undecided-shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=analytic
@@ -296,7 +296,7 @@ point ring_seam_0_nurbs
   param seam 0.0
   param tool cylinder
   param wall ring
-  pin {"area":1856.437591970163,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4233.945702491248}
+  pin {"area":1856.4375919701633,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4233.945702491247}
   expect match
 
 point ring_seam_83
@@ -320,6 +320,7 @@ point ring_seam_83_nurbs
   note NURBS twin of ring_seam_83: Four slots round the wall, the seam at 83 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7705
   mode sample
+  runs full
   param blend round
   param nurbs on
   param off 10.0
@@ -356,6 +357,7 @@ point ring_seam_84_nurbs
   note NURBS twin of ring_seam_84: Four slots round the wall, the seam at 84 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7705
   mode sample
+  runs full
   param blend round
   param nurbs on
   param off 10.0
@@ -384,7 +386,7 @@ point ring_seam_85
   param seam 85.0
   param tool cylinder
   param wall ring
-  pin {"area":1856.437817401203,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
+  pin {"area":1856.4378174012024,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491247}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_mitre","node":11,"outcome":"blend_mitre","rank":0,"volume":null}
 
@@ -906,7 +908,7 @@ point ring_seam_277
   param seam 277.0
   param tool cylinder
   param wall ring
-  pin {"area":1856.4377940003665,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491244}
+  pin {"area":1856.437794000366,"edges":39,"faces":18,"outcome":"valid","rank":4,"vertices":26,"volume":4233.945702491244}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":11,"outcome":"blend_via_setback","rank":0,"volume":null}
 

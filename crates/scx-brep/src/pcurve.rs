@@ -74,9 +74,9 @@ use scx_surface::{
     Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
     flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap, pcurve_edge_gap_then,
-    pcurve_gap_route, pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
-    rounding_covers_radius, ruling_past_apex, samples_bound_a_turn, spline_off_plane,
-    spline_pcurve, standing_of, standing_rounding,
+    pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_of_projection, pcurve_seen_gap,
+    pcurve_standing, rounding_covers_radius, ruling_past_apex, samples_bound_a_turn,
+    spline_off_plane, spline_pcurve, standing_of, standing_rounding,
 };
 
 use crate::check::{dog_legs, jumps};
@@ -1387,7 +1387,8 @@ fn off_surfaces(r: Option<&Recorded>) -> Option<&Recorded> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. } => true,
+        | Basis::Decided { .. }
+        | Basis::Several(_) => true,
     })
 }
 
@@ -1558,7 +1559,16 @@ fn place_items(
         .map(|(_, [s, _])| *s);
     if let (Some((mut end, budget)), Some(start)) = (at, first_start) {
         if !open.is_empty() {
-            end = decided_passes(surface, lp, items, &mut placed, first, &open, [start, end])?;
+            end = decided_passes(
+                surface,
+                lp,
+                items,
+                &mut placed,
+                first,
+                &open,
+                [start, end],
+                periods,
+            )?;
         }
         let w = whole(end - start, periods);
         if w != [0.0, 0.0] {
@@ -1875,7 +1885,8 @@ fn seam_moved_bound(
                 | Basis::Stated
                 | Basis::Sampled { .. }
                 | Basis::Deferred { .. }
-                | Basis::Decided { .. } => true,
+                | Basis::Decided { .. }
+                | Basis::Several(_) => true,
             }
     };
     Ok(match u.bound.as_deref() {
@@ -2276,7 +2287,8 @@ fn widened(bound: Option<&Recorded>, by: f64) -> Option<Arc<Recorded>> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     Some(Arc::new(Recorded {
         acc: Accuracy::new(grow(r.acc.length()))?,
@@ -2491,7 +2503,6 @@ fn standing_off_bracket(
     zone: f64,
     re: f64,
 ) -> Result<Bracket, PcurveWriteError> {
-    let work = gap_work(pc, curve);
     let spline = matches!(curve, Curve::Nurbs(_))
         || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
     let read = |got: Result<Bracket, GapError>| match got {
@@ -2499,7 +2510,7 @@ fn standing_off_bracket(
         Err(cause) => Err(PcurveWriteError::Gap { edge, cause }),
     };
     let search = |aim| {
-        let (mut budget, stop) = (Budget::new(work), Stop::new());
+        let (mut budget, stop) = (gap_budget(surface, pc, curve, &interval), Stop::new());
         read(pcurve_edge_gap(
             surface,
             pc,
@@ -2518,10 +2529,13 @@ fn standing_off_bracket(
     // widened it twice, row PF2504), and only a gap proved within the reach is taken: the
     // wider bracket lets nothing further off through. A surface whose gap is read by its own
     // formula (`Procedural::gap_by_definition`, row PF1756) is held to no net's bound.
+    // A net that states an estimate is proved first, along the pcurve (row PF7877).
     if let Surface::Procedural(p) = surface
         && p.exact_net().is_none()
         && !p.gap_by_definition()
-        && 2.0 * p.bound() > fine
+        && let bound =
+            pcurve_net_proof(surface, pc, &interval).map_or_else(|| p.bound(), |(b, _)| b)
+        && 2.0 * bound > fine
     {
         let reach = zone.max(re);
         let mut gap = search(Aim::Decide {
@@ -2530,7 +2544,7 @@ fn standing_off_bracket(
         })?;
         // The widest bracket a search to `fine` ends at through the net, rounded as
         // `pcurve_edge_gap` widens the aim.
-        let ends_at = round_up(fine + round_up(2.0 * p.bound()));
+        let ends_at = round_up(fine + round_up(2.0 * bound));
         if gap.upper() > reach && gap.lower() <= reach && gap.width() > ends_at {
             gap = search(Aim::Width(fine))?;
         }
@@ -2555,7 +2569,7 @@ fn standing_off_bracket(
     // that one ends. A first search short of its aim is followed by a fresh second, as before.
     let wide = |g: Bracket| g.width() > fine;
     let (mut gap, narrow) = {
-        let (mut budget, stop) = (Budget::new(work), Stop::new());
+        let (mut budget, stop) = (gap_budget(surface, pc, curve, &interval), Stop::new());
         let both = (Aim::Against(zone), Aim::Width(fine));
         let once = pcurve_edge_gap_then(
             surface,
@@ -2652,8 +2666,16 @@ fn standing_off_under(
     })
 }
 
+/// The budget of a use's gap search: the points it evaluates at most ([`gap_work`]), and what
+/// the face's net is to be proved by first where it states an estimate
+/// ([`pcurve_net_proof`], row PF7877), which the search is charged too.
+pub(crate) fn gap_budget(surface: &Surface, pc: &Curve2, curve: &Curve, over: &Extent1d) -> Budget {
+    let proof = pcurve_net_proof(surface, pc, over).map_or(0, |(_, work)| work);
+    Budget::new(gap_work(pc, curve).saturating_add(proof))
+}
+
 /// The points a use's gap search evaluates at most.
-pub(crate) fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
+fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
     /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
     /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
     /// search that runs out gives no bound.
@@ -2836,7 +2858,7 @@ fn searched(
         return found;
     }
     let search = |aim| {
-        let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+        let (mut budget, stop) = (gap_budget(surface, pc, curve, &over), Stop::new());
         match pcurve_edge_gap(surface, pc, curve, &over, aim, &mut budget, &stop) {
             Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Some(gap),
             Err(_) => None,
@@ -3127,7 +3149,8 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     Some(Arc::new(Recorded {
         acc: Accuracy::new(bound)?,
@@ -3217,7 +3240,7 @@ fn exact_throughout(image: Image<'_>, standing: Standing, zone: f64) -> Option<f
 /// by construction ([`exact_throughout`]), where the curve is proved near the surface (an import) or its edge
 /// records an accuracy.
 fn lift_gap((surface, pc, curve, over): Image<'_>, width: f64) -> Option<Length> {
-    let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+    let (mut budget, stop) = (gap_budget(surface, pc, curve, &over), Stop::new());
     let gap = match pcurve_edge_gap(
         surface,
         pc,
@@ -3266,7 +3289,8 @@ fn covering(
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. } => record.acc.length().mm(),
+        | Basis::Decided { .. }
+        | Basis::Several(_) => record.acc.length().mm(),
     };
     // A sixteenth of it, so that a form well inside is seen to be.
     // perf: no finer than a millionth of the zone: searched to the samples' rounding, a circle's
@@ -3892,17 +3916,33 @@ fn open_pole(
     })
 }
 
-/// `gap` moved by whole `period`s to the sign of `sign`, in `(0, period]` in size: the
-/// length of a pole segment.
+/// `gap` moved by whole `period`s to the sign of `sign`: the length of a pole segment. Its size is
+/// in `(0, period)` where the ends do not meet, and within `max(tol, 1e-12 period)` of `period`,
+/// under it or over, where they do.
+///
+/// Where the ends meet ([`meets`]) a segment of zero is the whole turn, and it ends on the
+/// target all the same: past the parameter's own rounding, the step between the ends is part of
+/// it ([`past_whole`]). `tol` is wide for an end a rounding off the pole, and a whole turn alone
+/// then stopped short of the next use by a step the joint after it refused (row PF4788: a
+/// curve tangent to a ball net's seam at its pole, its end `8e-16` off it and `3.3e-4` round).
 fn toward(gap: f64, period: f64, tol: f64, sign: f64) -> f64 {
-    let m = if meets(gap, period, tol) {
-        // A segment of zero is the whole turn.
-        period
+    if meets(gap, period, tol) {
+        period * sign + past_whole(gap, period)
     } else {
         let g = gap * sign;
-        g - period * (g / period).floor()
-    };
-    m * sign
+        (g - period * (g / period).floor()) * sign
+    }
+}
+
+/// What `gap` is past the nearest whole number of `period`s; zero within the parameter's own
+/// rounding (`1e-12` of the period, as in [`meets`]).
+fn past_whole(gap: f64, period: f64) -> f64 {
+    let rest = gap - period * (gap / period).round();
+    if rest.abs() <= period * 1e-12 {
+        0.0
+    } else {
+        rest
+    }
 }
 
 /// Whether `gap` is whole periods: a gap a rounding short of a whole period is a whole
@@ -4013,8 +4053,12 @@ const MOST_OPEN_PASSES: usize = 6;
 /// #23153, has both its closing choices negative). Two closing choices of one sign differ by a
 /// whole turn one way at one pole and the other way at the other, which adds the whole
 /// surface between and covers the face's region again, so the fewest is the face. A pass
-/// made no turn becomes a point and the uses after it in the walk move back by its turn.
+/// made no turn becomes a point, or the step it is left with where its ends meet only within the
+/// rounding of their places ([`toward`]), and the uses after it in the walk move back by its turn.
 /// `[start, end]` are where the walk starts and where it ends as placed; gives the new end.
+/// `periods` are those the loop was placed by, a closed net's seams ([`Seams`]) among them: by
+/// the surface's own alone, a net with none kept a use's pcurve a whole turn off its ends (row
+/// PF4788).
 ///
 /// **Decided, not sampled:** each choice is read from the loop's certified sign, and a
 /// choice is taken only when it is the one closing choice of the wanted sign with that few
@@ -4031,6 +4075,7 @@ fn decided_passes(
     first: usize,
     open: &[usize],
     [start, end]: [Point2; 2],
+    periods: [Option<f64>; 2],
 ) -> Result<Point2, PcurveWriteError> {
     let undecided = PcurveWriteError::PoleTurnUndecided {
         lp,
@@ -4039,8 +4084,6 @@ fn decided_passes(
     if open.len() > MOST_OPEN_PASSES {
         return Err(undecided);
     }
-    let domain = surface.domain();
-    let periods = [domain.u.period(), domain.v.period()];
     let n = items.len();
     let walk = |k: usize| (k + n - first) % n;
     let shell = crate::id::ShellId::from_raw(0);
@@ -4057,10 +4100,24 @@ fn decided_passes(
             let Some(Some((_, [s, e]))) = cand.get(k).cloned() else {
                 return Err(undecided);
             };
-            let d = e - s;
-            let back = whole(-d, periods);
+            // The turn goes; what the pass runs past it to the next use ([`toward`]) stays.
+            let back = whole(s - e, periods);
+            let d = Vec2::new(
+                -back[0] * periods[0].unwrap_or(0.0),
+                -back[1] * periods[1].unwrap_or(0.0),
+            );
+            let rest = Vec2::new(
+                periods[0].map_or(0.0, |p| past_whole(e.x - s.x, p)),
+                periods[1].map_or(0.0, |p| past_whole(e.y - s.y, p)),
+            );
             if let Some(slot) = cand.get_mut(k) {
-                *slot = Some((UseGeom::Point(s), [s, s]));
+                let to = s + rest;
+                *slot = Some(match items.get(k) {
+                    Some(item) if rest != Vec2::new(0.0, 0.0) => {
+                        (pole_segment(s, to, item.sense, item.edge)?, [s, to])
+                    }
+                    _ => (UseGeom::Point(s), [s, s]),
+                });
             }
             for (i, slot) in cand.iter_mut().enumerate() {
                 if walk(i) <= walk(k) {
@@ -5225,6 +5282,122 @@ impl crate::Located for PcurveWriteError {
             | Self::NoCurveUse { .. }
             | Self::CollapsedRun { .. }
             | Self::PoleTurnUndecided { .. } => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod pole_turns {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_curve::{Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector2d::Point2;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::{Sphere, Surface};
+
+    use super::{Item, Kind, past_whole, place_items, toward, use_ends};
+    use crate::draft::Draft;
+    use crate::id::EdgeId;
+    use crate::record::{EdgeUse, UseGeom};
+
+    /// Ends that meet within the rounding of their places make the whole turn, and the turn
+    /// still ends on its target: a step past the parameter's own rounding is part of it.
+    #[test]
+    fn a_whole_turn_ends_on_its_target() {
+        let (period, wide) = (1.0, 0.1);
+        for step in [3.3e-4, -3.3e-4, 0.0] {
+            for whole in [-1.0, 0.0, 1.0] {
+                for sign in [-1.0, 1.0] {
+                    let gap = step + whole * period;
+                    let turn = toward(gap, period, wide, sign);
+                    assert!(
+                        (turn - sign * period).abs() <= 3.4e-4,
+                        "{gap} {sign}: {turn}"
+                    );
+                    let left = past_whole(gap - turn, period);
+                    assert!(left.abs() < 1e-15, "{gap} {sign}: {left} left");
+                }
+            }
+        }
+    }
+
+    /// A step within the parameter's own rounding is none, and one the places tell apart is
+    /// turned the way asked, by less than a period.
+    #[test]
+    fn a_rounding_is_no_step_and_a_real_one_goes_its_own_way() {
+        assert!((toward(1e-14, 1.0, 0.0, 1.0) - 1.0).abs() < 1e-15);
+        assert!((toward(0.25, 1.0, 0.0, 1.0) - 0.25).abs() < 1e-15);
+        assert!((toward(0.25, 1.0, 0.0, -1.0) + 0.75).abs() < 1e-15);
+    }
+
+    /// The loop on the unit ball (a turn is `u` over `[0, 1]`, the pole `v = 1`) of a sector
+    /// `wide` round from `u = 0`, from the equator to the pole: along the equator, up to `short`
+    /// off the pole and `step` round from the way down, a pass of the pole, and down at `u = 0`.
+    /// Three edges, so the pass is weighed. The ends of the uses as placed, the pass third.
+    fn sector(wide: f64, step: f64, short: f64) -> Vec<[Point2; 2]> {
+        let ball = Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let top = 1.0 - short;
+        let up = if wide > 0.9 { wide + step } else { step };
+        let item = |edge: u32, kind: Kind| Item {
+            edge: EdgeId::from_raw(edge),
+            sense: Sense::Forward,
+            kind,
+            start_budget: 1e-5,
+            end_budget: 1e-5,
+        };
+        let line = |edge: u32, a: Point2, b: Point2| {
+            let kind = Kind::Curve {
+                pc: Curve2::Line(Line2::new(a, b - a).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+                projected: false,
+                bound: None,
+                proof: None,
+            };
+            item(edge, kind)
+        };
+        let at = Point2::new;
+        let pole = Kind::Collapsed {
+            pole: Some(ParamAxis::U),
+        };
+        let items = [
+            line(0, at(0.0, 0.5), at(wide, 0.5)),
+            line(1, at(wide, 0.5), at(up, top)),
+            item(2, pole),
+            line(3, at(0.0, top), at(0.0, 0.5)),
+        ];
+        let surface = Surface::Sphere(ball);
+        let res = Resolution::DEFAULT;
+        let placed = place_items(&Draft::new(), &surface, 0, &items, res).unwrap();
+        let ends = |u: &EdgeUse| match &u.geom {
+            UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
+            UseGeom::Point(p) => [*p, *p],
+        };
+        placed.record().uses.iter().map(ends).collect()
+    }
+
+    /// A pass of a pole between two curves tangent there, whose ends `1e-13` off the pole stand a
+    /// step apart round it (row PF4788). The sector's loop closes only with the whole turn taken
+    /// out, and the step stays as a short pole edge; round the whole ball the turn stays, the step
+    /// on it, so it is longer than a turn or shorter by the step. Either way each use starts where
+    /// the one before it ends.
+    #[test]
+    fn a_loop_keeps_the_step_at_a_pole_when_its_whole_turn_is_taken_out() {
+        for step in [3.3e-4, -3.3e-4, 0.0] {
+            for (wide, kept) in [(0.25, 0.0), (1.0, 1.0)] {
+                let ends = sector(wide, step, 1e-13);
+                assert_eq!(ends.len(), 4);
+                for (k, [_, end]) in ends.iter().enumerate() {
+                    let [next, _] = ends[(k + 1) % 4];
+                    let gap = (*end - next).length();
+                    assert!(gap < 1e-14, "wide {wide}, step {step}, use {k}: {gap}");
+                }
+                let [start, end] = ends[2];
+                let run = start.x - end.x;
+                assert!((run - (kept + step)).abs() < 1e-14, "{wide} {step}: {run}");
+            }
         }
     }
 }

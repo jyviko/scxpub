@@ -10,6 +10,7 @@
 //   keep_edges the arc tangent to the top and passing through the bottom rim (R, 0), centre
 //              (R - c, h - r), c = sqrt(r^2 - (r - h)^2).
 // The bite is vertical, so the round and the bite commute: expected = (rounded disc) - (bite).
+// A second bite (turn2) takes the same volume again where the two do not meet.
 // The disc is a tall cylinder cut by a box, so the top face comes from the box: between(cyl, top)
 // is the top rim alone (the bottom rim is the cylinder's own edge).
 
@@ -21,6 +22,7 @@ let R    = param("R", 50.0, #{ min: 20.0, max: 80.0, unit: "mm" });
 let h    = param("h", 20.0, #{ min: 5.0, max: 40.0, unit: "mm" });
 let b    = param("b", 10.0, #{ min: 0.0, max: 20.0, unit: "mm" });      // 0: no bite
 let at   = param("at", -8.34, #{ min: -180.0, max: 180.0, unit: "deg" });
+let turn2 = param("turn2", 0.0, #{ min: 0.0, max: 180.0, unit: "deg" }); // a second bite this far round from the first; 0: none
 let r    = param("r", 22.0, #{ min: 0.5, max: 40.0, unit: "mm" });
 let overflow = choice("overflow", "keep_edges", ["roll_past", "keep_edges"]);
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
@@ -32,6 +34,12 @@ let body = if b > 0.0 {
     let bite = cylinder(frame([R * cos_deg(at), R * sin_deg(at), -1.0], [0.0, 0.0, 1.0]), b, h + 2.0);
     subtract(disc, bite)
 } else { disc };
+// PF7105: a second bite, its own run of the rim between the two on either side.
+let two = b > 0.0 && turn2 > 0.0;
+let body = if two {
+    let on = at + turn2;
+    subtract(body, cylinder(frame([R * cos_deg(on), R * sin_deg(on), -1.0], [0.0, 0.0, 1.0]), b, h + 2.0))
+} else { body };
 expect(body, #{ check: "clean" });
 show(body);
 
@@ -45,7 +53,11 @@ if blend != "none" {
     // Within the wall's height the blend is one face across the bite, with one seam, wherever the
     // bite and the wall's own seam stand (row PF7072): the top, the bottom, the wall, the bite and
     // the blend.
-    if b > 0.0 && r < h { expect(out, #{ faces: 5, edges: 9, vertices: 6 }); }
+    // With two bites (row PF7105) the wall and the bottom rim are in two; so is the blend, by
+    // each bite, unless its top rail passes inside both (r > b): then it is one face.
+    if b > 0.0 && r < h && !two { expect(out, #{ faces: 5, edges: 9, vertices: 6 }); }
+    if two && r < h && r > b { expect(out, #{ faces: 7, edges: 15, vertices: 10 }); }
+    if two && r < b { expect(out, #{ faces: 8, edges: 18, vertices: 12 }); }
     show(out);
 }
 

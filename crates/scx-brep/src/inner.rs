@@ -13,12 +13,13 @@
 //! Any point the face's own test proves inside is a point of the face, so the two routes
 //! answer the same question; the point itself may differ.
 
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
 use crate::boundary::UvSide;
-use crate::record::{FaceRecord, LoopRecord, UseGeom};
+use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::view::{Face, Stage};
 
 /// Samples per use when a loop is measured in uv.
@@ -64,7 +65,9 @@ const LINES: [f64; 20] = [
 /// The samples per use [`FaceRecord::inner_uv`] tries, in order: a region narrower than its
 /// loops' chords' sag at the first (a ring 0.01 wide between circles of radius 4, whose
 /// 16-chord polygons cross) is found at a finer one (research 75, BO29). Each finer try runs
-/// only when the coarser found no point.
+/// only when the coarser found no point, and reads where the loops cross a scan line on their
+/// curves, not on their chords ([`crossing`]): the sag of 4096 chords of a circle of radius
+/// 12200 is 3.6e-3, and a ring 2e-5 wide there is a face (PF7887, the pin's #36984).
 const DENSITIES: [usize; 3] = [SAMPLES, 16 * SAMPLES, 256 * SAMPLES];
 
 impl FaceRecord {
@@ -143,6 +146,44 @@ impl<S: Stage> Face<'_, S> {
     }
 }
 
+/// Where the piece of `u`'s image between its samples `k` and `k + 1` of `samples` crosses the
+/// scan line at `at`, across it: halved on the curve down to neighbouring parameters. `None`
+/// where the piece does not cross it (a use's end off the next one's start).
+fn crossing(u: &EdgeUse, samples: usize, k: usize, across: bool, at: f64) -> Option<f64> {
+    let UseGeom::Pcurve { curve, interval } = &u.geom else {
+        return None;
+    };
+    let end = |k: usize| parameter(interval, u.sense, k as f64 / samples as f64);
+    let read = |t: f64| {
+        let p = curve.point(t);
+        if across { (p.x, p.y) } else { (p.y, p.x) }
+    };
+    let (mut a, mut b) = (end(k), end(k + 1));
+    let above = read(a).0 > at;
+    if (read(b).0 > at) == above {
+        return None;
+    }
+    loop {
+        let t = 0.5 * (a + b);
+        if t == a || t == b {
+            return Some(read(t).1);
+        }
+        if (read(t).0 > at) == above {
+            a = t;
+        } else {
+            b = t;
+        }
+    }
+}
+
+/// The parameter at the fraction `f` of a use, in its own direction.
+fn parameter(interval: &Extent1d, sense: Sense, f: f64) -> f64 {
+    match sense {
+        Sense::Forward => interval.min() + f * interval.length(),
+        Sense::Reversed => interval.max() - f * interval.length(),
+    }
+}
+
 /// A loop's `samples` per use in uv, in its own direction.
 fn ring_of(lp: &LoopRecord, samples: usize) -> Vec<Point2> {
     let mut out = Vec::with_capacity(lp.uses.len() * samples);
@@ -151,17 +192,28 @@ fn ring_of(lp: &LoopRecord, samples: usize) -> Vec<Point2> {
             UseGeom::Pcurve { curve, interval } => {
                 for k in 0..samples {
                     let f = k as f64 / samples as f64;
-                    let t = match u.sense {
-                        Sense::Forward => interval.min() + f * interval.length(),
-                        Sense::Reversed => interval.max() - f * interval.length(),
-                    };
-                    out.push(curve.point(t));
+                    out.push(curve.point(parameter(interval, u.sense, f)));
                 }
             }
             UseGeom::Point(p) => out.push(*p),
         }
     }
     out
+}
+
+/// The use whose image gave the sample `i` of [`ring_of`], and which of its samples it is.
+fn use_at(lp: &LoopRecord, samples: usize, mut i: usize) -> Option<(&EdgeUse, usize)> {
+    for u in &lp.uses {
+        let n = match &u.geom {
+            UseGeom::Pcurve { .. } => samples,
+            UseGeom::Point(_) => 1,
+        };
+        if i < n {
+            return Some((u, i));
+        }
+        i -= n;
+    }
+    None
 }
 
 /// Gives `take` points inside `face`'s region with its loops sampled `samples` times per
@@ -206,7 +258,7 @@ fn scan_runs(
             } else {
                 lo.y + f * (hi.y - lo.y)
             };
-            for r in &rings {
+            for (lp, r) in face.loops.iter().zip(&rings) {
                 let n = r.len();
                 for i in 0..n {
                     let (Some(a), Some(b)) = (r.get(i), r.get((i + 1) % n)) else {
@@ -218,7 +270,13 @@ fn scan_runs(
                         (a.y, a.x, b.y, b.x)
                     };
                     if (a0 > at) != (b0 > at) {
-                        hits.push(a1 + (at - a0) / (b0 - a0) * (b1 - a1));
+                        // perf: about 50 points of the curve for each crossing, in a finer try.
+                        let exact = (samples > SAMPLES)
+                            .then(|| use_at(lp, samples, i))
+                            .flatten()
+                            .and_then(|(u, k)| crossing(u, samples, k, across, at));
+                        let chord = || a1 + (at - a0) / (b0 - a0) * (b1 - a1);
+                        hits.push(exact.unwrap_or_else(chord));
                     }
                 }
             }

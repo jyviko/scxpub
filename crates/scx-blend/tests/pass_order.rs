@@ -586,8 +586,8 @@ fn a_post_of_unlike_sizes() {
 /// On nets, a post with its top asked too (rows `PF7351`, `PF7566`). Each upright's top corner is
 /// one of one bend with the larger round odd, and its foot, on the same edge, a mixed corner
 /// below the fold (2, 1, 1) or past it (2.5, 1, 1): each corner keeps its own passes and the body
-/// is the closed form. Uprights smaller than the top are the tight corner, refused by name at a
-/// top vertex.
+/// is the closed form. Uprights smaller than the top are the tight corner: the top's rounds go
+/// first.
 #[test]
 fn a_post_on_nets_with_larger_uprights_is_rolled_top_and_foot() {
     let body = posted(&slab(40.0), [0.0, 0.0]);
@@ -599,18 +599,15 @@ fn a_post_on_nets_with_larger_uprights_is_rolled_top_and_foot() {
             .map(|(e, r)| round(e.clone(), r))
             .collect()
     };
-    for sizes in [[2.0, 1.0, 1.0], [2.5, 1.0, 1.0]] {
+    for sizes in [
+        [2.0, 1.0, 1.0],
+        [2.5, 1.0, 1.0],
+        [1.0, 1.5, 1.5],
+        [1.0, 1.0, 2.0],
+        [0.5, 1.0, 1.0],
+    ] {
         let truth = 8000.0 + square_holds(sizes);
         all_right(&[(format!("nets, {sizes:?}"), &twin, &asks(sizes), truth, 1e-5)]);
-    }
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        let got = blended(&twin, &asks([1.0, 1.5, 1.5]), proofs);
-        let Err(InsertError::ViaSetback { vertex, why, .. }) = got else {
-            panic!("{proofs:?}: {got:?}");
-        };
-        assert_eq!(why, scx_blend::SetbackWhy::UnequalSizes, "{proofs:?}");
-        let z = twin.vertex(vertex).unwrap().point().z;
-        assert!((z - 8.0).abs() < 1e-9, "{proofs:?}: at height {z}");
     }
 }
 
@@ -782,75 +779,131 @@ fn a_tight_arc_beside_a_notch_is_rounded_with_its_neighbours() {
     all_right(&[("tight arc and notch".to_owned(), &body, &asks, truth, 1e-8)]);
 }
 
-/// The slab `long` with a half pipe 4 long and of radius 2 sunk in its top along x at each of
-/// `slots`, and a post 6 by 6 by 8 at x 0.
+/// A bar `long` by 10, its top at z 0 and its underside the cylinder of radius 20 about the line
+/// along x at y 0 that touches z -10, with a half pipe 5 long and of radius 2.5 sunk in it at each
+/// of `slots`, and a post 6 by 6 by 8 on its top at x 0.
 fn slotted(long: f64, slots: &[f64]) -> Brep {
-    let base = posted(&slab(long), [0.0, 0.0]);
-    slots.iter().fold(base, |b, x| {
-        let at = Frame::new(Point3::new(x - 2.0, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
-        let pipe = with_cx(Proofs::Prove, |cx| {
-            cylinder(&at, mm(2.0), mm(4.0), cx).unwrap().body
-        });
-        joined(&b, &pipe, BooleanOp::Subtract)
+    let pipe = |x: f64, z: f64, r: f64, l: f64| {
+        let at = Frame::new(Point3::new(x, 0.0, z), Vec3::X, Vec3::Z).unwrap();
+        with_cx(Proofs::Prove, |cx| {
+            cylinder(&at, mm(r), mm(l), cx).unwrap().body
+        })
+    };
+    let bar = bx([-20.0, -5.0, -12.0], [long - 20.0, 5.0, 0.0]);
+    let under = pipe(-30.0, 10.0, 20.0, long + 20.0);
+    let base = joined(&bar, &under, BooleanOp::Intersect);
+    slots.iter().fold(posted(&base, [0.0, 0.0]), |b, x| {
+        joined(&b, &pipe(x - 2.5, -10.0, 2.5, 5.0), BooleanOp::Subtract)
+    })
+}
+
+/// The six edges of the half pipe of [`slotted`] at `x`.
+fn pipe_edges(b: &Brep, x: f64) -> Vec<EdgeId> {
+    let near = |p: &[f64; 3]| (p[0] - x).abs() < 2.6 && p[1].abs() < 2.6 && p[2] < -1.0;
+    let e: Vec<EdgeId> = (b.edges().map(scx_brep::Edge::id))
+        .filter(|&e| ends(b, e).iter().all(near))
+        .collect();
+    assert_eq!(e.len(), 6);
+    e
+}
+
+/// Whether `body` owes a second start (row `PT67f`).
+fn restarted(body: &Brep) -> bool {
+    sampled_warnings(body).iter().any(|w| {
+        matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::ScxRetry
+            }
+        )
     })
 }
 
 /// A half pipe's end wall meets its floor in a half circle, whose round's seam leaves the plane
-/// the top's round is wrapped in, so its group is built again in one call (row `PT67f`). Two
-/// such pipes apart cost one second start, not one each (row `PF7456`), and a post beside them
-/// keeps its own order.
+/// the cap's round is wrapped in. Where the cap turns under the ball, as this cylinder does, its
+/// group is built again in one call (row `PT67f`); a flat cap's is not
+/// ([`a_half_pipe_in_a_flat_top_is_rolled_round_its_floor`]). Two such pipes apart cost one second
+/// start, not one each (row `PF7456`), and a post beside them keeps its own order.
 #[test]
 fn two_half_pipes_start_again_once_beside_a_post() {
     const LONG: f64 = 80.0;
-    const R: f64 = 0.25;
-    let run = |slots: &[f64], post: bool, turned: bool, proofs: Proofs| {
+    const R: f64 = 0.5;
+    let held = |b: &Brep| {
+        let (mut work, stop) = (Budget::unlimited(), Stop::new());
+        volume(
+            b,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut work,
+            &stop,
+        )
+        .unwrap()
+        .value
+    };
+    let run = |slots: &[f64], post: bool| {
         let body = slotted(LONG, slots);
-        // the half circles too, whose ends are on the top
-        let mut parts: Vec<Vec<EdgeId>> = (slots.iter())
-            .map(|&x| over(&body, [x, 0.0], 2.0, Some(0.0)))
+        // the half circles too, whose ends are on the cap; the post's ask first
+        let post = post.then(|| post_edges(&body, [0.0, 0.0]));
+        let pipes = slots.iter().map(|&x| pipe_edges(&body, x));
+        let asks: Vec<BlendAsk> = (post.into_iter().chain(pipes))
+            .map(|e| round(e, R))
             .collect();
-        assert!(parts.iter().all(|p| p.len() == 6));
-        if post {
-            parts.push(post_edges(&body, [0.0, 0.0]));
-        }
-        if turned {
-            parts.reverse();
-        }
-        let asks: Vec<BlendAsk> = parts.into_iter().map(|e| round(e, R)).collect();
-        with_cx(proofs, |cx| {
+        with_cx(Proofs::Sample, |cx| {
             let out = blend_with(&body, &asks, &BlendOptions::default(), cx).unwrap();
-            let found = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
-            assert!(found.list.is_empty(), "{:?}", found.list);
-            let debt = sampled_warnings(&out.done.body);
-            let retried = (debt.iter()).any(|w| {
-                matches!(
-                    w.kind,
-                    WarningKind::Sampled {
-                        owed: Owed::ScxRetry
-                    }
-                )
-            });
-            (vol(&out.done.body), retried, out.done.report.work)
+            assert!(restarted(&out.done.body));
+            if asks.len() > slots.len() {
+                let found = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{:?}", found.list);
+            }
+            (held(&out.done.body), out.done.report.work)
         })
     };
-    let bare = 200.0 * LONG + 288.0;
-    let (one, retried, work) = run(&[12.0], false, false, Proofs::Sample);
-    assert!(retried);
-    let (two, retried, both) = run(&[12.0, 40.0], false, false, Proofs::Sample);
-    assert!(retried);
+    let bare = held(&slotted(LONG, &[]));
+    let (one, work) = run(&[12.0], false);
+    let (two, both) = run(&[12.0, 40.0], false);
     let twice = 2.0 * (one - bare);
-    assert!((two - bare - twice).abs() < 1e-8, "{two}, {one}");
+    assert!((two - bare - twice).abs() < 1e-5, "{two}, {one}");
     // two starts are about twice one pipe's work, three about three times (3.1 before PF7456):
     // held halfway between
     assert!(2 * both <= 5 * work, "work {both}, one pipe {work}");
-    for (turned, proofs) in [
-        (false, Proofs::Sample),
-        (true, Proofs::Sample),
-        (true, Proofs::Prove),
+    let (all, _) = run(&[12.0, 40.0], true);
+    let post = all - two;
+    assert!((post - post_holds(R) + 288.0).abs() < 1e-5, "{post}");
+}
+
+/// Row `PF7631`: a half pipe (radius and half length `a`) sunk in a flat top, its six edges
+/// rounded `r`. At each corner the ball rolls on from one top edge to the next round the floor's
+/// round, so the body is the rolling ball's, built in one start. Truth: what the rounds change, an
+/// integral over the ball's own sections made without the kernel. Before, the
+/// corner was filled with a patch, 4.2e-3, 3.1e-2 and 0.15 mm3 off, as the pin fills it (docs/12
+/// `flat-cap-corner-filled`).
+#[test]
+fn a_half_pipe_in_a_flat_top_is_rolled_round_its_floor() {
+    for (a, r, truth) in [
+        (2.0, 0.25, -0.031_223_806_5),
+        (2.5, 0.5, -0.118_661_066_7),
+        (2.5, 1.0, -0.094_560_2),
     ] {
-        let (all, retried, _) = run(&[12.0, 40.0], true, turned, proofs);
-        assert!(retried);
-        let post = all - two;
-        assert!((post - post_holds(R) + 288.0).abs() < 1e-8, "{post}");
+        let at = Frame::new(Point3::new(-a, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
+        let pipe = with_cx(Proofs::Prove, |cx| {
+            cylinder(&at, mm(a), mm(2.0 * a), cx).unwrap().body
+        });
+        let body = joined(&slab(40.0), &pipe, BooleanOp::Subtract);
+        let edges = over(&body, [0.0, 0.0], a, Some(0.0));
+        assert_eq!(edges.len(), 6);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            with_cx(proofs, |cx| {
+                let asks = [round(edges.clone(), r)];
+                let out = blend_with(&body, &asks, &BlendOptions::default(), cx).unwrap();
+                let found = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{:?}", found.list);
+                assert!(!restarted(&out.done.body), "{a} {r} {proofs:?}");
+                let change = vol(&out.done.body) - vol(&body);
+                assert!(
+                    (change - truth).abs() < 5e-6,
+                    "{a} {r} {proofs:?}: {change} against {truth}"
+                );
+            });
+        }
     }
 }

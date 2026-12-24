@@ -36,11 +36,17 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
-use scx_num::frame::Frame;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Corner, Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_taper::{Span, Taper};
 
 /// The resolution within which a rail's two end vertices are one: two of the part's zones
 /// at the default (the check's least reach at a cone's apex, row `PF1834`), and no less than
@@ -85,8 +91,13 @@ fn edges_where(b: &Brep, keep: impl Fn(Point3) -> bool) -> Vec<EdgeId> {
 }
 
 fn rounded_cube() -> Brep {
+    rounded_cube_at(0.0)
+}
+
+/// [`rounded_cube`] with its axis moved to `x`.
+fn rounded_cube_at(x: f64) -> Brep {
     let cube = scx_make::block(
-        &Frame::new(Point3::new(-15.0, -15.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        &Frame::new(Point3::new(x - 15.0, -15.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
         [mm(30.0); 3],
         &mut PlainCx::new().cx(&Document::default()),
     )
@@ -211,6 +222,75 @@ fn issue_2546_chamfers_within_the_resolution_of_the_rounds_are_refused_naming_th
     }
 }
 
+/// Row `PF7476`: whether a corner's rail on the bottom face is a point is read by one rule at any
+/// place. `1e-4` short of the rounds' radius and `2e-5` short of it the rail is an arc of that
+/// radius the part resolves, at it a point on the round's axis, near the origin and `2e5` from
+/// it, where a rail within `2e-4` of the axis was once taken for its point.
+#[test]
+fn a_rail_beside_the_axis_is_an_arc_and_at_it_a_point_far_from_the_origin_too() {
+    let mut wrong = Vec::new();
+    for x in [0.0, 2e5] {
+        let b = rounded_cube_at(x);
+        let bottom = edges_where(&b, |m| m.z.abs() < 1e-6);
+        assert_eq!(bottom.len(), 8);
+        for d in [5.0, 4.9999, 4.99998] {
+            for mode in [Proofs::Prove, Proofs::Sample] {
+                let name = format!("at {x}, d {d}, {mode:?}");
+                let ask = BlendAsk {
+                    edges: bottom.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let doc = Document::default();
+                let settings = Settings::new().with_proofs(mode);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = match blend(&b, &[ask], &mut cx) {
+                    Ok(got) => got.done.body,
+                    Err(e) => {
+                        wrong.push(format!("{name}: {e:?}"));
+                        continue;
+                    }
+                };
+                let full = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+                if !full.is_clean() {
+                    wrong.push(format!("{name}: {full:?}"));
+                }
+                let (v, want) = (vol(&got), closed_form(d));
+                if (v - want).abs() > 1e-8 * want || got.faces().count() != 18 {
+                    wrong.push(format!(
+                        "{name}: {v} vs {want}, {} faces",
+                        got.faces().count()
+                    ));
+                }
+                wrong.extend(rails_off(&got, x, 5.0 - d).map(|w| format!("{name}: {w}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is wrong with the corners' rails of `b` on `z = 0`, the rounds' axes 10 from the cube's
+/// at `x`: each an arc of radius `rho` about its axis, or where that is zero one vertex on it.
+fn rails_off(b: &Brep, x: f64, rho: f64) -> Option<String> {
+    let mut found = 0;
+    for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let axis = Point3::new(x + 10.0 * sx, 10.0 * sy, 0.0);
+        let near = |p: Point3| (p.distance(axis) - rho).abs() < 1e-6;
+        if rho == 0.0 {
+            found += b.vertices().filter(|v| near(v.point())).count();
+        } else {
+            let arcs = edges_where(b, |m| near(m) && m.z.abs() < 1e-6);
+            found += arcs
+                .iter()
+                .filter_map(|&e| b.edge(e))
+                .filter(|e| near(e.start().point()) && near(e.end().point()))
+                .count();
+        }
+    }
+    (found != 4).then(|| format!("{found} of 4 rails"))
+}
+
 /// Row `PF3396`: about the limit the chamfer builds Full clean at the closed form or is
 /// refused naming it, never builds a body that is not one. Two zones alone named
 /// `5 - 2e-5 / sqrt(2)`, and from about `1.5e-11` under that the insert's vertex reach,
@@ -318,4 +398,190 @@ fn issue_2546_a_chamfer_just_below_the_limit_builds_at_the_closed_form() {
     for d in [4.999985, limit - 1e-6, limit - 1e-7] {
         assert_builds(&b, d);
     }
+}
+
+/// Where the band about the resolution is tried: beside the origin, and along the rounds' axes
+/// and across them away from it.
+const PLACES: [[f64; 3]; 5] = [
+    [0.0; 3],
+    [0.0, 0.0, 3e3],
+    [0.0, 0.0, 1e4],
+    [0.0, 0.0, 1e5],
+    [1e5, 0.0, 0.0],
+];
+
+/// The rounded square of side 30 about the axis at `at`, its corners of radius 5, extruded `h` up
+/// from there, its walls leaning out by `lean` radians.
+fn rounded_prism(at: [f64; 3], h: f64, lean: f64) -> Brep {
+    let corner = |k: usize| {
+        let (x, y) = [(10.0, -10.0), (10.0, 10.0), (-10.0, 10.0), (-10.0, -10.0)][k % 4];
+        let out = [
+            (0.0, -5.0),
+            (5.0, 0.0),
+            (0.0, 5.0),
+            (-5.0, 0.0),
+            (0.0, -5.0),
+        ];
+        let on = |(u, v): (f64, f64)| Point2::new(x + u, y + v);
+        (Point2::new(x, y), on(out[k % 4]), on(out[k % 4 + 1]))
+    };
+    let mut profile = Vec::new();
+    for k in 0..4 {
+        let (centre, from, to) = corner(k);
+        profile.push(Segment::arc(centre, from, to, Sense::Forward));
+        profile.push(Segment::line(to, corner(k + 1).1));
+    }
+    let [x, y, z] = at;
+    let frame = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    with_cx(|cx| {
+        let region = Region::new(profile, Vec::new(), cx.doc.resolution()).unwrap();
+        let taper = Taper::new(-lean, Corner::Extend);
+        scx_taper::extrude(&region, &frame, Span::new(mm(0.0), mm(h)), taper, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The volume of [`rounded_prism`] less the chamfer of its bottom edges `a` along the bottom and
+/// `b` along the walls. A section offset out by `t` has perimeter `80 + 2 pi (5 + t)`; the
+/// chamfer takes a triangle of area `a b cos(lean) / 2` round it, whose centroid is
+/// `(b sin(lean) - a) / 3` out.
+fn chamfered_prism(h: f64, lean: f64, [a, b]: [f64; 2]) -> f64 {
+    let round = 80.0 + 10.0 * PI;
+    let tan = fmath::tan(lean);
+    let body = (900.0 - (4.0 - PI) * 25.0) * h
+        + round * tan * h * h / 2.0
+        + PI * tan * tan * h * h * h / 3.0;
+    let out = (b * fmath::sin(lean) - a) / 3.0;
+    body - 0.5 * a * b * fmath::cos(lean) * (round + 2.0 * PI * out)
+}
+
+/// The bottom edges of `b` (at height `z`) chamfered `size`.
+fn bottom_chamfered(
+    b: &Brep,
+    z: f64,
+    size: impl Fn(&Brep, EdgeId) -> Chamfer,
+    mode: Proofs,
+) -> Result<(Brep, bool), InsertError> {
+    let bottom = edges_where(b, |m| (m.z - z).abs() < 1e-6);
+    assert_eq!(bottom.len(), 8);
+    let ask = BlendAsk {
+        size: Size::Chamfer(size(b, bottom[0])),
+        edges: bottom,
+        section: Section::Chord,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(mode);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = blend(b, &[ask], &mut cx)?.done.body;
+    let clean = scx_check::check(&body, &mut cx, Scope::Full)
+        .unwrap()
+        .is_clean();
+    Ok((body, clean))
+}
+
+/// `a` along the bottom face of `body` and `b` along the walls.
+fn along_bottom(body: &Brep, e: EdgeId, [a, b]: [f64; 2]) -> Chamfer {
+    let flat = |f: &scx_brep::FaceId| match body.face(*f).unwrap().surface() {
+        Surface::Plane(p) => p.frame().z().as_vec().z.abs() > 0.99,
+        _ => false,
+    };
+    Chamfer::Distances {
+        first: mm(a),
+        second: mm(b),
+        along: body
+            .edge(e)
+            .unwrap()
+            .fins()
+            .map(|f| f.face)
+            .find(flat)
+            .unwrap(),
+    }
+}
+
+/// Row `PF7476`: the corner arcs' ends `2e-5` and a little more apart are two vertices of a clean
+/// body, or within the part's resolution refused naming one limit, wherever the body is and
+/// whatever the chamfer's two sides and the walls' lean. `7e-9` past `2e-5` was refused 3000 from the
+/// origin, where the rounding in a run's bound was taken for the reach of its vertices.
+///
+/// The shapes: the equal chamfer; sides of about 5 along the bottom and 20 or 1 up the walls; and
+/// walls 15 degrees off the bottom's plane, whose chamfer's swept point stands far off the edge.
+/// In the last two the corner's cone is so flat that its tip is nearer the arc than the arc's ends
+/// are to each other, and the arcs that build are those more than two zones from the tip.
+#[test]
+fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
+    let (close, clear) = ([7e-9, 12e-9, 6e-8], [9.7e-6, 1.2e-5, 2e-5]);
+    let shapes = [
+        (0.0, None, close),
+        (0.0, Some(20.0), close),
+        (0.0, Some(1.0), clear),
+        (75_f64.to_radians(), Some(1.0), clear),
+    ];
+    let mut wrong = Vec::new();
+    for at in PLACES {
+        for (lean, wall, built) in shapes {
+            // the leaning walls' straight edges have no certified station 1e5 across, whatever the
+            // corner's arc
+            if lean != 0.0 && at[0] != 0.0 {
+                continue;
+            }
+            let h = if lean == 0.0 { 30.0 } else { 2.0 };
+            let body = if lean == 0.0 {
+                let doc = Document::default();
+                let frame = Frame::new(
+                    Point3::new(at[0] - 15.0, at[1] - 15.0, at[2]),
+                    Vec3::Z,
+                    Vec3::X,
+                )
+                .unwrap();
+                let cube =
+                    scx_make::block(&frame, [mm(30.0); 3], &mut PlainCx::new().cx(&doc)).unwrap();
+                let ask = BlendAsk {
+                    edges: edges_where(&cube.body, |m| (m.z - at[2] - 15.0).abs() < 1e-6),
+                    size: Size::Radius(mm(5.0)),
+                    section: Section::Circle,
+                };
+                with_cx(|cx| blend(&cube.body, &[ask], cx))
+                    .unwrap()
+                    .done
+                    .body
+            } else {
+                rounded_prism(at, h, lean)
+            };
+            for plus in [4e-9].into_iter().chain(built) {
+                let a = 5.0 - (2e-5 + plus) / SQRT_2;
+                let sides = [a, wall.unwrap_or(a)];
+                for mode in [Proofs::Sample, Proofs::Prove] {
+                    let name = format!("{at:?} {lean} {sides:?} {plus:e} {mode:?}");
+                    let size = |b: &Brep, e| match wall {
+                        None => Chamfer::Equal(mm(a)),
+                        Some(_) => along_bottom(b, e, sides),
+                    };
+                    let got = bottom_chamfered(&body, at[2], size, mode);
+                    if plus < 5e-9 {
+                        match got {
+                            Err(InsertError::Plan(PlanError::Trace {
+                                cause: TraceError::RailBelowResolution { resolution, .. },
+                                ..
+                            })) if resolution == RESOLUTION => {}
+                            other => wrong.push(format!("{name}: {:?}", other.map(|_| ()))),
+                        }
+                        continue;
+                    }
+                    match got {
+                        Ok((b, clean)) => {
+                            let (v, want) = (vol(&b), chamfered_prism(h, lean, sides));
+                            let faces = b.faces().count();
+                            if !clean || faces != 18 || (v - want).abs() > 1e-8 * want {
+                                wrong.push(format!("{name}: {clean} {faces} {v} vs {want}"));
+                            }
+                        }
+                        Err(e) => wrong.push(format!("{name}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
