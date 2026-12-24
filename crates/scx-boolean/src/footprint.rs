@@ -10,26 +10,39 @@
 //! Proof. Let `P` be what the two faces share, over one of them, and `K` the lump left out, no
 //! higher than `deep` off that face. Take a line along the film's normal (a radius, for a film on
 //! a cylinder or a ball) and a stretch of it in `K`. It ends on `K`'s boundary: on both faces, and
-//! then it is over `P`, or on a wall at one end at least, and then it is over what that wall shows
-//! the face within the film. So `K` lies over `P` and the walls' own shadows, and its volume is no
-//! more than `P`'s area times the most the faces part over `P`, and the shadows' areas times
-//! `deep`. Nothing is asked of where walls meet, of how many branches a wall has in the film, or
-//! of stretches where a wall leaves the film and comes back: each is in its wall's shadow.
+//! then it is over `P`, or at one end at least on something else in the film, and then it is over
+//! what that shows the face. So `K` lies over `P` and those shadows, and its volume is no more than
+//! `P`'s area times the most the faces part over `P`, and the shadows' areas times `deep`.
+//! Nothing is asked of where walls meet, of how many branches a wall has in the film, or of
+//! stretches where a wall leaves the film and comes back: each is in its wall's shadow.
 //!
-//! A wall's shadow ([`shadow`]) is the integral over the heights of `cot` of its angle to the face
+//! That something else is one of two kinds.
+//! - A face that lies as the film does ([`along`]): a shelf past a step, or more of the plate.
+//!   It ends at its own edges, and shows the film its trimmed area.
+//! - Any other, a wall. Its trim does not bound `K`: a gap closed under a post, and as much the
+//!   web opened under a pocket, goes on along the post's or the pocket's walls to the other face,
+//!   past the edge they end at. So a wall is read as its whole surface, wherever `K` can be.
+//!
+//! Where `K` can be. The result keeps the edges the two faces have in the film, and no film is left
+//! between two things of which neither is there: `K` lies over the two faces and the shelves it goes
+//! on over. So within the box `all` round those, grown by the film, every wall's shadow is that of
+//! its whole surface in `all`, and no trim, no travel of a wall's end and no corner's path is asked
+//! for. All of `K`'s shadow is also no more than what `all` itself shows the face ([`shown_by`]).
+//! Each figure compared is a bound for the same region, the whole of `all`.
+//!
+//! Which faces: `K` is in one piece, so what it lies over is a chain from `P`, each link touching
+//! one before. A shelf is a link where its box comes on the chain's, whatever stands between: a
+//! step square to the film has no shadow and does not end the chain. A wall is a link where its
+//! surface, run on, comes on the chain's box. All faces of both operands are asked, until no more
+//! are found.
+//!
+//! A wall's shadow ([`by_lean`]) is the integral over the heights of `cot` of its angle to the face
 //! along its level line there. The level lines of a plane, a cylinder, a cone or a ball over a
 //! flat face are convex, so those within a box of diagonal `D` are at most `pi D` long, both
 //! branches of a closed one counted; a flat wall's is straight, at most `D`. Where a rod lies
 //! along the face the lean has no bound, and the shadow is read square to its axis instead, both
-//! its sides, over all of its trimmed length: at a height where it only touches the face it
+//! its sides, over all of its length in the box: at a height where it only touches the face it
 //! can lie in the film anywhere along that.
-//!
-//! Which walls: those whose boxes come on `P`'s, then those that come on a wall with a shadow, as
-//! the film can go on there, until no more do.
-//!
-//! A gap closed under a post is bounded by the post's walls run on to the other face, so a wall
-//! read by its lean is taken as much longer as it runs across the film's thickness. A wall read
-//! by the cells of its box is not: that stretch of a gap is not in the bound.
 
 use core::f64::consts::PI;
 
@@ -55,16 +68,16 @@ pub(crate) struct Shared {
 }
 
 /// An upper bound on the volume of the film between `faces` (`a`'s, then `b`'s) over `shared`:
-/// its whole footprint times the most its sides stand apart, no less than the resolution.
+/// its whole footprint times the most its sides stand apart, no less than the resolution. Infinite
+/// where a face near it has no box.
 /// `toward`: as [`crate::guard::pair_depth`]'s.
 ///
 /// A film on a plane, a cylinder or a sphere. On any other surface the footprint is `shared`
 /// alone, as no width of its rim is read there: the bound does not cover walls that lean.
 ///
-/// perf: one box test per face beside the two, and a closed form for a plane's, a cylinder's,
-/// a cone's or a sphere's wall near the film; `CELLS^2` boxes and normals for a wall of any
-/// other kind near it. Where a wall near it leans, one box test per face of both operands, again
-/// for each round that finds more such walls. Only for a film left out.
+/// perf: one box test per face of both operands, again for each round that finds more of them near
+/// the film, and for each near it a closed form; `CELLS^2` boxes and normals for a shelf, and
+/// for a torus or a rod no closed form reads. Only for a film left out.
 pub(crate) fn film_volume(
     ops: Operands<'_>,
     faces: [FaceId; 2],
@@ -128,7 +141,7 @@ struct Grown {
 }
 
 /// What the footprint `shared` gains over a film between `pair` that is `depth` thick over it,
-/// and thicker by `tilt` for each unit of length away from it (module docs, "Which walls").
+/// and thicker by `tilt` for each unit of length away from it (module docs).
 fn grown(ops: Operands<'_>, pair: [Face<'_>; 2], shared: &Shared, depth: f64, tilt: f64) -> Grown {
     let [a, b] = pair;
     let none = |outward| Grown {
@@ -180,62 +193,123 @@ fn outward(on: &Surface, band: f64) -> f64 {
     }
 }
 
-/// The shadows of the walls within `band` of `pair`'s first face, summed, and how far across
-/// the boxes of those and of `first`, the shared region's, reach (`None`: everywhere).
+/// The shadows of what lies within `band` of `pair`'s first face beside `first`, the shared
+/// region's box, summed, and how far across the box of all the film can reach is (module docs).
+/// Infinite where a face has no box.
 fn shadows(
     ops: Operands<'_>,
     pair: [Face<'_>; 2],
     first: Option<Extent3d>,
     band: f64,
 ) -> (f64, f64) {
+    let unknown = (f64::INFINITY, f64::INFINITY);
     let on = pair[0].surface();
-    let (mut sum, mut region) = (0.0_f64, first);
-    let mut found = false;
-    let mut walls: Vec<Face<'_>> = [(ops.a, pair[0]), (ops.b, pair[1])]
-        .into_iter()
-        .flat_map(|(body, face)| beside(body, face))
-        .collect();
-    loop {
-        let (mut left, mut more) = (Vec::new(), false);
-        for wall in walls {
-            let wall_box = wall.bounding_box();
-            if wall_box.is_some_and(|x| clear(on, &x, band)) {
-                continue;
-            }
-            if let (Some(x), Some(y)) = (&region, &wall_box)
-                && x.are_disjoint(y, 2.0 * band)
-            {
-                left.push(wall);
-                continue;
-            }
-            let area = shadow(on, wall, wall_box.as_ref(), band);
-            if area > 0.0 {
-                sum += area * (1.0 + gamma(2));
-                more = true;
-                region = match (region, wall_box) {
-                    (Some(x), Some(y)) => Some(x.union(y)),
-                    _ => None,
-                };
+    let past = 2.0 * band;
+    let grown = |x: Option<Extent3d>| x.and_then(|x| x.expanded(past));
+    let (Some(mut near), Some(a), Some(b)) = (
+        grown(first),
+        grown(pair[0].bounding_box()),
+        grown(pair[1].bounding_box()),
+    ) else {
+        return unknown;
+    };
+    // Where the film can be at all; `near` is where it is known to go, all of `all` once a wall
+    // that leans is in it, as nothing says how far along the faces that takes it.
+    let mut all = a.union(b).union(near);
+    let mut rest: Vec<(Face<'_>, Extent3d)> = Vec::new();
+    for (body, own) in [(ops.a, pair[0].id()), (ops.b, pair[1].id())] {
+        for face in Brep::faces(body).filter(|f| f.id() != own) {
+            let Some(its) = face.bounding_box() else {
+                return unknown;
+            };
+            if !clear(on, &its, band) {
+                rest.push((face, its));
             }
         }
+    }
+    let (mut shelves, mut walls) = (0.0_f64, Vec::new());
+    loop {
+        let (mut left, mut more) = (Vec::new(), false);
+        for (face, its) in rest {
+            let surface = face.surface();
+            if along(on, surface, &its) {
+                if near.are_disjoint(&its, past) {
+                    left.push((face, its));
+                    continue;
+                }
+                shelves += trimmed(on, face, &its, band);
+            } else {
+                if by_lean(on, surface, band, &all).is_some_and(|x| x <= 0.0) {
+                    // Square to the film: it shows it nothing, and ends no chain.
+                    continue;
+                }
+                if all.are_disjoint(&its, past) || clear(surface, &near, past) {
+                    left.push((face, its));
+                    continue;
+                }
+                walls.push(surface);
+            }
+            more = true;
+            all = all.union(its);
+            near = if walls.is_empty() {
+                near.union(its)
+            } else {
+                all
+            };
+        }
+        rest = left;
         if !more {
             break;
         }
-        walls = left;
-        if !found {
-            // The film goes on under a wall: any face of the two bodies may bound it there.
-            found = true;
-            let known: Vec<FaceId> = beside(ops.a, pair[0]).iter().map(|f| f.id()).collect();
-            let seen: Vec<FaceId> = beside(ops.b, pair[1]).iter().map(|f| f.id()).collect();
-            let rest = |body, own: FaceId, known: Vec<FaceId>| {
-                Brep::faces(body).filter(move |f| f.id() != own && !known.contains(&f.id()))
-            };
-            walls.extend(rest(ops.a, pair[0].id(), known));
-            walls.extend(rest(ops.b, pair[1].id(), seen));
-        }
     }
-    let far = region.map_or(f64::INFINITY, |x| x.size().length());
-    (sum, far)
+    let seen: f64 = walls.iter().map(|w| run_on(on, w, &all, band)).sum();
+    let sum = (shelves + seen) * (1.0 + gamma(walls.len() + 4));
+    let sum = if sum > 0.0 {
+        sum.min(shown_by(on, &near))
+    } else {
+        0.0
+    };
+    (sum, near.size().length())
+}
+
+/// Whether `face`, a surface trimmed in the box `its`, lies as the film on `on` does, all of it at
+/// one height to the rounding: it ends where it is trimmed, and is no wall of the film.
+fn along(on: &Surface, face: &Surface, its: &Extent3d) -> bool {
+    let size = |x: Vec3| x.length() + size_of(its);
+    match (on, face) {
+        (Surface::Plane(p), Surface::Plane(q)) => {
+            let turn = p.frame().z().as_vec().cross(q.frame().z().as_vec());
+            turn.length() <= gamma(8)
+        }
+        (Surface::Cylinder(c), Surface::Cylinder(w)) => {
+            let z = c.frame().z().as_vec();
+            let from = w.frame().origin() - c.frame().origin();
+            z.cross(w.frame().z().as_vec()).length() <= gamma(8)
+                && from.cross(z).length() <= gamma(12) * size(from)
+        }
+        (Surface::Sphere(s), Surface::Sphere(w)) => {
+            let from = w.frame().origin() - s.frame().origin();
+            from.length() <= gamma(12) * size(from)
+        }
+        _ => false,
+    }
+}
+
+/// What all of the box `x` shows `on`, at most: an upper bound on any footprint in it.
+fn shown_by(on: &Surface, x: &Extent3d) -> f64 {
+    let area = match on {
+        Surface::Plane(p) => {
+            let (n, s) = (p.frame().z().as_vec(), x.size());
+            n.x.abs() * s.y * s.z + n.y.abs() * s.z * s.x + n.z.abs() * s.x * s.y
+        }
+        Surface::Cylinder(c) => {
+            let [lo, hi] = stretch(c, x);
+            2.0 * PI * c.radius().mm() * (hi - lo)
+        }
+        Surface::Sphere(s) => 4.0 * PI * s.radius().mm() * s.radius().mm(),
+        _ => f64::INFINITY,
+    };
+    area * (1.0 + gamma(12))
 }
 
 /// Whether all of `wall`, a box, stays more than `band` off `on`.
@@ -260,64 +334,67 @@ fn clear(on: &Surface, wall: &Extent3d, band: f64) -> bool {
     }
 }
 
-/// An upper bound on the area over `on`, a plane, a cylinder or a ball, of what of `wall` lies
-/// within `band` of it (module docs).
-fn shadow(on: &Surface, wall: Face<'_>, wall_box: Option<&Extent3d>, band: f64) -> f64 {
-    // A radius meets `on` where the wall's own area is this much larger, at most.
-    let inward = |r: f64| {
+/// The most larger an area is over `on`, a plane, a cylinder or a ball, than where it lies, within
+/// `band` of it.
+fn inward(on: &Surface, band: f64) -> f64 {
+    let by = |r: f64| {
         if band < r {
             1.0 / (1.0 - band / r)
         } else {
             f64::INFINITY
         }
     };
-    let scale = match on {
-        Surface::Cylinder(c) => inward(c.radius().mm()),
-        Surface::Sphere(s) => inward(s.radius().mm()) * inward(s.radius().mm()),
+    match on {
+        Surface::Cylinder(c) => by(c.radius().mm()),
+        Surface::Sphere(s) => by(s.radius().mm()) * by(s.radius().mm()),
         _ => 1.0,
-    };
-    let closed = wall_box.and_then(|b| by_lean(on, wall.surface(), band, b));
-    let coarse = wall_box.map_or(f64::INFINITY, |x| x.size().dot(x.size()));
-    let area = match closed {
-        Some(x) if x <= coarse => x,
-        Some(x) => x.min(lying(on, wall, wall_box, band)),
-        None => lying(on, wall, wall_box, band),
-    };
-    if area > 0.0 {
-        area * scale * (1.0 + gamma(8))
-    } else {
-        0.0
     }
 }
 
-/// The faces of `body` across `face`'s edges, each once.
-fn beside<'b>(body: &'b Brep, face: Face<'b>) -> Vec<Face<'b>> {
-    let mut ids: Vec<FaceId> = face
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .flat_map(|u| u.edge().fins().map(|fin| fin.face))
-        .filter(|&f| f != face.id())
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    ids.into_iter().filter_map(|f| body.face(f)).collect()
+/// An upper bound on the area over `on` of what of all of the surface `wall`, whatever its trim,
+/// lies in the box `all` and within `band` of `on`; infinite where none is known.
+fn run_on(on: &Surface, wall: &Surface, all: &Extent3d, band: f64) -> f64 {
+    let area = by_lean(on, wall, band, all).or_else(|| match wall {
+        // No more than all of it.
+        Surface::Sphere(s) => Some(4.0 * PI * s.radius().mm() * s.radius().mm()),
+        Surface::Torus(_) => {
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).and_then(|uv| in_cells(on, wall, uv, band))
+        }
+        Surface::Cylinder(w) => {
+            let [lo, hi] = stretch(w, all);
+            let round = 2.0 * PI * w.radius().mm() * (1.0 + gamma(4));
+            Extent2d::from_bounds(0.0, lo, round, hi).and_then(|uv| in_cells(on, wall, uv, band))
+        }
+        _ => None,
+    });
+    area.map_or(f64::INFINITY, |a| {
+        a * inward(on, band) * (1.0 + gamma(8))
+    })
 }
 
-/// [`shadow`] in closed form, rounded up; `None` where the wall's angle to `on` has no bound here
-/// and it is no rod along it. `over`: the box of the wall as it is trimmed.
+/// The same of a face that lies along `on`, as it is trimmed in the box `its`. Where its cells
+/// cannot be enclosed, twice the square of its box's diagonal: a convex surface in a box has no more
+/// area than the box.
+fn trimmed(on: &Surface, face: Face<'_>, its: &Extent3d, band: f64) -> f64 {
+    let area = face
+        .uv_box()
+        .and_then(|uv| in_cells(on, face.surface(), uv, band))
+        .unwrap_or_else(|| 2.0 * its.size().dot(its.size()));
+    area * inward(on, band) * (1.0 + gamma(8))
+}
+
+/// [`run_on`] in closed form, `over` its box and before its growth over a round `on`, rounded up;
+/// `None` where the wall's angle to `on` has no bound here and it is no rod along it. Of all of
+/// the wall in `over`: whether a trim or something wider is asked is the caller's.
 fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f64> {
     let size = over.size().length();
     // The shadow of a wall whose unit normal's part along the film's is `cos` at most and whose
-    // level lines within a box are `turns` times its diagonal long: the box grown by what the wall
-    // runs on across the film. `band` either side of the face.
+    // level lines within the box are `turns` times its diagonal long. `band` either side of the face.
     let leaning = |cos: f64, turns: f64| {
         // A product of two rounded unit normals: none where the wall stands square.
         let cos = if cos <= gamma(8) { 0.0 } else { cos + gamma(8) };
         let sin = (1.0 - cos * cos).max(0.0).sqrt();
-        (sin > 0.0).then(|| {
-            let long = turns * (size + 4.0 * band / sin);
-            2.0 * band * cos / sin * long * (1.0 + gamma(12))
-        })
+        (sin > 0.0).then(|| 2.0 * band * cos / sin * turns * size * (1.0 + gamma(12)))
     };
     let least = |x: Option<f64>, y: f64| Some(x.map_or(y, |x| x.min(y)));
     match (on, wall) {
@@ -336,14 +413,15 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
             }
             let high = axis_height(w, over, p.frame().origin(), n);
             let side = round(w.radius().mm(), high / up, band / up);
-            least(lean, 2.0 * side * run(w, over, side + band))
+            least(lean, 2.0 * side * run(w, over))
         }
         (Surface::Plane(p), Surface::Cone(w)) => {
             let (n, z) = (p.frame().z().as_vec(), w.frame().z().as_vec());
             let (sin, cos) = scx_num::fmath::sin_cos(w.half_angle());
             leaning(
                 cos.abs() * n.cross(z).length() + sin.abs() * n.dot(z).abs(),
-                PI,
+                // A section has a branch on each half of the cone.
+                2.0 * PI,
             )
         }
         (Surface::Plane(p), Surface::Sphere(w)) => {
@@ -351,10 +429,10 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
             let r = w.radius().mm();
             let high = (w.frame().origin() - p.frame().origin()).dot(n).abs();
             let high = high + gamma(12) * (size_of(over) + r);
-            // The whole ring between the two heights, or its lean along the trimmed part.
+            // The whole ring between the two heights, or its lean along the part in the box.
             let ring = 4.0 * PI * (high + band) * band;
             let side = round(r, high, band);
-            Some(ring.min(PI * (size + 2.0 * (side + band)) * side) * (1.0 + gamma(8)))
+            Some(ring.min(PI * size * side) * (1.0 + gamma(8)))
         }
         (Surface::Cylinder(c), Surface::Plane(w)) => {
             let across = c.frame().z().as_vec().cross(w.frame().z().as_vec());
@@ -362,7 +440,7 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
         }
         (Surface::Cylinder(c), Surface::Cylinder(w)) => {
             let arcs = rods(c, w, band, over)?;
-            Some(arcs * run(w, over, arcs + band))
+            Some(arcs * run(w, over))
         }
         (Surface::Sphere(s), Surface::Plane(w)) => {
             let n = w.frame().z().as_vec();
@@ -380,10 +458,10 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
     }
 }
 
-/// How long the part of `rod` in the box `over` is along its axis, `more` added at each end.
-fn run(rod: &scx_surface::Cylinder, over: &Extent3d, more: f64) -> f64 {
+/// How long the part of `rod` in the box `over` is along its axis.
+fn run(rod: &scx_surface::Cylinder, over: &Extent3d) -> f64 {
     let [lo, hi] = stretch(rod, over);
-    (hi - lo + 2.0 * more) * (1.0 + gamma(4))
+    (hi - lo) * (1.0 + gamma(4))
 }
 
 /// The stretch of the axis of `rod` beside the box `over`, from its frame's origin, which may lie
@@ -464,36 +542,22 @@ fn round(r: f64, high: f64, band: f64) -> f64 {
     cap.min(lean) * (1.0 + gamma(8))
 }
 
-/// The cells a side of a wall's uv box is cut into by [`lying`]: a bound on the work, not a
+/// The cells a side of a uv box is cut into by [`in_cells`]: a bound on the work, not a
 /// tolerance; the sum is an upper bound for any count.
 const CELLS: usize = 16;
 
-/// An upper bound on the area over `on` of what of `wall` lies within `band` of it: the area
-/// each of its cells near the plane shows it, or for any other surface the wall's whole area.
-/// Where that cannot be enclosed, twice the square of its box's diagonal for a plane, a cylinder,
-/// a cone or a ball: a convex surface in a box has no more area than the box. Infinite for others.
-fn lying(on: &Surface, wall: Face<'_>, wall_box: Option<&Extent3d>, band: f64) -> f64 {
-    let coarse = match (wall.surface(), wall_box) {
-        (
-            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_),
-            Some(x),
-        ) => 2.0 * x.size().dot(x.size()) * (1.0 + gamma(8)),
-        _ => f64::INFINITY,
-    };
-    let Some(uv) = wall.uv_box() else {
-        return coarse;
-    };
-    let surface = wall.surface();
+/// An upper bound on the area over `on` of what of `surface` over `uv` lies within `band` of it:
+/// over a plane, the area each of its cells near it shows it; over any other surface, its whole
+/// area there. `None` where that cannot be enclosed.
+fn in_cells(on: &Surface, surface: &Surface, uv: Extent2d, band: f64) -> Option<f64> {
     let Surface::Plane(p) = on else {
-        return Some(crate::removed::area_over_cells(surface, uv))
-            .filter(|a| a.is_finite())
-            .unwrap_or(coarse);
+        return Some(crate::removed::area_over_cells(surface, uv)).filter(|a| a.is_finite());
     };
     let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
     cells(uv)
         .map(|cell| shown(surface, cell?, o, n, band))
         .sum::<Option<f64>>()
-        .map_or(coarse, |a| a * (1.0 + gamma(CELLS * CELLS)))
+        .map(|a| a * (1.0 + gamma(CELLS * CELLS)))
 }
 
 /// `uv` cut into [`CELLS`] by [`CELLS`] cells that share their computed sides.

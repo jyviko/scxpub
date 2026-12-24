@@ -1,10 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! What a wall's trim says of a film beside it, and not where its frame's origin lies.
+//! What walls show a film beside them: where in space they are asked, not where their frames'
+//! origins lie nor where they are trimmed.
 #![allow(clippy::unwrap_used)]
 
 use scx_num::frame::{Frame, Sense};
+use scx_num::doc::Document;
 use scx_num::units::Length;
 use scx_surface::{Cylinder, Plane};
+use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 use super::*;
 
@@ -159,4 +162,105 @@ fn an_acute_corner_is_in_its_walls_shadows() {
         let gained = sin / cos * ((1.0 + tip) * (1.0 + tip) - 1.0);
         assert!(shadows >= gained, "{half}: {shadows} {gained}");
     }
+}
+
+/// The solid under the profile of `[x, z]` corners, from y = 0 to `deep`.
+fn prism(profile: &[[f64; 2]], deep: f64) -> Brep {
+    let doc = Document::default();
+    let next = profile.iter().cycle().skip(1);
+    let sides = profile
+        .iter()
+        .zip(next)
+        .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::new(0.0, deep, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::X);
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(deep));
+    extrude(&region, &frame.unwrap(), span, &doc).unwrap().body
+}
+
+/// The face of `body` square to z at the height `z`.
+fn level(body: &Brep, z: f64) -> FaceId {
+    let at = |f: &Face<'_>| match f.surface() {
+        Surface::Plane(p) => {
+            p.frame().z().as_vec().cross(Vec3::Z).length() < 1e-12
+                && (p.frame().origin().z - z).abs() < 1e-9
+        }
+        _ => false,
+    };
+    Brep::faces(body).find(at).unwrap().id()
+}
+
+/// The bound on the film between the level faces of `a` and `b`, `area` shared.
+fn film(a: &Brep, b: &Brep, heights: [f64; 2], area: f64) -> f64 {
+    let shared = Shared {
+        area,
+        corners: Vec::new(),
+    };
+    let faces = [level(a, heights[0]), level(b, heights[1])];
+    film_volume(Operands { a, b }, faces, &shared, None)
+}
+
+/// t2's flat wall (1238D): a post 9e-6 over a plate, one side flaring by 10000 toward it and
+/// trimmed 1e-8 higher. It is trimmed over 1e-4 of the plate, and run on to it over 0.09: the gap
+/// holds the post's foot and that wedge, whichever of the two is asked first.
+#[test]
+fn a_flat_wall_that_flares_is_read_past_its_trim() {
+    let (g, wide, lean) = (9e-6, 0.1, 10_000.0);
+    let post = prism(
+        &[[0.0, g], [wide, g], [wide, 5.0], [1e-4, 5.0], [1e-4, g + 1e-4 / lean]],
+        wide,
+    );
+    let plate = prism(&[[-1.0, -5.0], [1.0, -5.0], [1.0, 0.0], [-1.0, 0.0]], 1.0);
+    let foot = wide * wide;
+    let gone = foot * g + 0.5 * lean * g * g * wide;
+    // The wall alone, over what the two can hold between them.
+    for (what, got) in [
+        ("post", film(&post, &plate, [g, 0.0], foot)),
+        ("plate", film(&plate, &post, [0.0, g], foot)),
+    ] {
+        // No more than all of the plate, twice as thick as the zone.
+        assert!(got >= gone && got <= 2.0 * 2.0 * 1e-5, "{what}: {got} {gone}");
+    }
+}
+
+/// t2's shelf (1238D): a pocket's floor 2e-6 over a plate's underside, and past an upright step a
+/// shelf 1.4e-5 over it. The step shows the film nothing, and the film goes on over the shelf; not
+/// over a second shelf that no part of the film comes on.
+#[test]
+fn a_shelf_past_an_upright_step_is_in_the_film() {
+    let zone = 1e-5;
+    let (floor, shelf) = (2e-6, 1.4e-5);
+    let tool = prism(
+        &[
+            [2.0, floor],
+            [4.0, floor],
+            [4.0, shelf],
+            [8.0, shelf],
+            [8.0, 1.0],
+            [9.0, 1.0],
+            [9.0, shelf + 1e-7],
+            [9.5, shelf + 1e-7],
+            [9.5, 6.0],
+            [2.0, 6.0],
+        ],
+        1.0,
+    );
+    let plate = prism(&[[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [0.0, 5.0]], 1.0);
+    let got = film(&tool, &plate, [floor, 0.0], 2.0);
+    let want = (2.0 + 4.0) * zone;
+    assert!(got >= want && got <= want * (1.0 + 1e-9), "{got} {want}");
+}
+
+/// A rod is read over all of the box it is asked in, however short its trim: where it lies along
+/// the film, an end wall nearly along it too can take the rod's end that far.
+#[test]
+fn a_rod_is_read_over_all_the_film_can_reach() {
+    let on = Surface::Plane(Plane::new(Frame::WORLD));
+    let wall = Surface::Cylinder(rod(Point3::new(0.0, 0.0, 1.0), Vec3::X, 1.0, 0.0));
+    let band = 2e-5;
+    let all = over([-50.0, -1.0, -1.0], [50.0, 1.0, 1.0]);
+    // Each side of the rod's cap `band` high, over the length of 100.
+    let half = (2.0 * band - band * band).sqrt();
+    assert!(run_on(&on, &wall, &all, band) >= 2.0 * half * 100.0);
 }
