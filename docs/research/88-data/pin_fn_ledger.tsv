@@ -43712,8 +43712,8 @@ solidcore::sweep::skin_ends::open_end_tangents	solidcore-kernel	sweep/skin_ends.
 solidcore::blend::blend_corner::section_mitre::SectionPair::order	solidcore-blend	blend/blend_corner/section_mitre.rs	257	3	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::blend::contact_crossings::contact_crossings	solidcore-blend	blend/contact_crossings.rs	189	9	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::blend::contact_crossings::may_cross_seams	solidcore-blend	blend/contact_crossings.rs	429	21	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
-solidcore::blend::contact_crossings::split_at_contact_crossings	solidcore-blend	blend/contact_crossings.rs	458	77	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
-solidcore::blend::contact_crossings::side_of	solidcore-blend	blend/contact_crossings.rs	540	62	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
+solidcore::blend::contact_crossings::split_at_contact_crossings	solidcore-blend	blend/contact_crossings.rs	458	77	blend	partial	scx_blend::passed_strip::ahead		PI-ledger	PF7802 (12-24): a passed strip is taken off before the blend; the rest of the rule (crossings of a side whose strip stays) not ported
+solidcore::blend::contact_crossings::side_of	solidcore-blend	blend/contact_crossings.rs	540	62	blend	partial	scx_blend::passed_strip::beside		PI-ledger	PF7802 (12-24): a passed strip is taken off before the blend; the rest of the rule (crossings of a side whose strip stays) not ported
 solidcore::blend::contact_crossings::tangent_beyond	solidcore-blend	blend/contact_crossings.rs	650	25	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::blend::contact_crossings::ball_at	solidcore-blend	blend/contact_crossings.rs	680	85	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
 solidcore::blend::contact_crossings::seam_within_budget_at	solidcore-blend	blend/contact_crossings.rs	826	29	blend	unmapped			PI-ledger	new at pin 4ea5c83307 (repin-c26)
@@ -45348,12 +45348,12 @@ solidcore::blend::chamfer_side::wedge_at	solidcore-blend	blend/chamfer_side.rs	1
 solidcore::blend::contact_crossings::Side::find_boxes	solidcore-blend	blend/contact_crossings.rs	101	11	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::contact_crossings::whole_face_box	solidcore-blend	blend/contact_crossings.rs	120	10	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::contact_crossings::keep_apart	solidcore-blend	blend/contact_crossings.rs	134	19	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::contact_crossings::crossings_and_roll	solidcore-blend	blend/contact_crossings.rs	203	130	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::blend::contact_crossings::crossings_and_roll	solidcore-blend	blend/contact_crossings.rs	203	130	blend	partial	scx_blend::passed_strip::passes		PI-ledger	PF7802 (12-24): a passed strip is taken off before the blend; the rest of the rule (crossings of a side whose strip stays) not ported
 solidcore::blend::contact_crossings::shortest_piece	solidcore-blend	blend/contact_crossings.rs	348	3	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::contact_crossings::face_zone	solidcore-blend	blend/contact_crossings.rs	357	7	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::contact_crossings::crossings_off_junctions	solidcore-blend	blend/contact_crossings.rs	378	44	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::contact_crossings::crease_beyond	solidcore-blend	blend/contact_crossings.rs	608	17	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::contact_crossings::crease_turn	solidcore-blend	blend/contact_crossings.rs	632	15	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::blend::contact_crossings::crease_beyond	solidcore-blend	blend/contact_crossings.rs	608	17	blend	partial	scx_blend::passed_strip::beside		PI-ledger	PF7802 (12-24): a passed strip is taken off before the blend; the rest of the rule (crossings of a side whose strip stays) not ported
+solidcore::blend::contact_crossings::crease_turn	solidcore-blend	blend/contact_crossings.rs	632	15	blend	partial	scx_blend::passed_strip::turn		PI-ledger	PF7802 (12-24): a passed strip is taken off before the blend; the rest of the rule (crossings of a side whose strip stays) not ported
 solidcore::blend::contact_crossings::nearest_contact	solidcore-blend	blend/contact_crossings.rs	775	42	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::fillet_corner::p3::walls_touch_beside_closing_face	solidcore-blend	blend/fillet_corner/p3.rs	3141	123	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::fillet_corner::p3::walls_tangent_at_middle	solidcore-blend	blend/fillet_corner/p3.rs	3272	24	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)

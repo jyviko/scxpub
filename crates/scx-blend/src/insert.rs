@@ -4688,6 +4688,20 @@ fn blend_supported(
     if let Some(on) = merged.value {
         return crate::split_support::blend_merged(on, opts, &mut budget, cx);
     }
+    // a strip the ball passes over a crease, read before the blend: blended with the strip off
+    // (row `PF7802`, pin #31776 and #36446)
+    if let Some((on, named)) = crate::passed_strip::ahead(body, asks, opts, &mut budget, cx)? {
+        let mut built = crate::split_support::blend_merged(on, opts, &mut budget, cx)?;
+        for m in &mut built.made {
+            if let Some(&(_, asked)) = named.iter().find(|(new, _)| *new == m.edge) {
+                m.edge = asked;
+            }
+        }
+        // that no contact lies on the strip is read at sections of the edge
+        let mark = cx.scratch.owed_mark();
+        cx.scratch.rest_on(Owed::RollSections);
+        return Ok(settled(built, cx, mark));
+    }
     // a split of one surface ending on a corner's sharp edge within reach: blended with the
     // split out, then put back (rows PF2374, PF2375, ruled 12-08)
     // perf: the test reads each asked edge end's other edges once; where it applies, a merge,
