@@ -7127,14 +7127,16 @@ mod node_tests {
     #[test]
     fn an_arm_that_dips_out_past_a_seam_is_not_held_over_the_dip() {
         let (c, long) = (1.0 / 512.0, 1.0 / 128.0);
+        // Past the dip's middle, short of the crease where the way round starts.
+        let far = c + 0.75 * long;
         for deep in [0.0, 10.0 * long] {
             // `-deep (4 t (1 - t))^3`.
             let dip = [0.0, 0.0, 0.0, -1.0, 3.0, -3.0, 1.0].map(|g| 64.0 * deep * g);
             let s = closed(c, long, dip, [0.0; 7]);
             for swap in [false, true] {
-                let held = held_across(&s, c, 4.0 * long, c + long, swap);
+                let held = held_across(&s, c, 4.0 * long, far, swap);
                 if deep == 0.0 {
-                    assert!(held.to >= c + long, "{swap}: {held:?}");
+                    assert!(held.to >= far, "{swap}: {held:?}");
                 } else {
                     // Out by a coincidence well before the dip's middle.
                     assert!(
