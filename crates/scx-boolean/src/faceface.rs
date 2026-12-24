@@ -7123,7 +7123,8 @@ fn edge_touches(
         // section reaches (the corner's faces meet the top's plane in lines that leave
         // them at the corner). One point where its edges all leave the face to one side,
         // none where they cross it, one lies along it or the corner is off it
-        // ([`corner_on`]); where none of these is proved the build refuses to keep both sides unjoined there.
+        // ([`corner_on`]); where none of these is proved the build refuses to keep both
+        // sides unjoined there.
         let resting = Side::BOTH.into_iter().find_map(|side| {
             let (mine, theirs) = match side {
                 Side::A => (&p.on[0], &p.on[1]),

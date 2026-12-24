@@ -1843,16 +1843,23 @@ fn read_line(
 fn an_undecided_piece_across_a_windows_end_is_one_place() {
     let n = 399_000.0;
     let mut along = [1.0, -n, n * n];
-    let roots = bernstein_roots(&along, 0.0, 1.0, RootLimits::DEFAULT);
-    let [[p, q]] = roots.undecided[..] else {
-        panic!("{roots:?}");
-    };
-    assert_eq!(roots.places, [p, q]);
-    let w = 0.5 * (p + q);
-    assert!(p < w && w < q);
+    // The window is a quarter of the tolerance over the cell's bound of the surface's speed: the
+    // piece is 2^-48 long, so the tolerance is made from that bound, not from the speed 1.
+    let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (_, [speed, _], _) = cell_bounds(&flat_square(), &uv).unwrap();
     for far in [false, true] {
+        let roots = bernstein_roots(&along, 0.0, 1.0, RootLimits::DEFAULT);
+        let [[p, q]] = roots.undecided[..] else {
+            panic!("{roots:?}");
+        };
+        assert_eq!(roots.places, [p, q]);
+        let middle = 0.5 * (p + q);
+        let tol = 4.0 * speed * if far { 1.0 - middle } else { middle };
+        let w = 0.25 * tol / speed;
+        let end = if far { 1.0 - w } else { w };
+        assert!(p < end && end < q, "far {far}: {p} {end} {q}");
         for (off, proved) in [(n * n, true), (0.0, false)] {
-            let got = read_line(&along, (off, 0.0, 4.0 * w), [0.0, 1.0], [true; 2]);
+            let got = read_line(&along, (off, 0.0, tol), [0.0, 1.0], [true; 2]);
             assert_eq!(got, Some((Vec::new(), proved)), "far {far} off {off}");
         }
         along.reverse();
