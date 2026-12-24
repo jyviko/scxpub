@@ -2354,7 +2354,7 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) wide: BTreeMap<FaceId, Surface>,
     /// Set on the second plan: no surface is continued.
     pub(crate) no_wide: bool,
-    /// What the continuations in [`Work::wide`] owe ([`Work::widen`]), for the operation to
+    /// What the continuations in [`Work::wide`] ([`Work::widen`]) and the traces owe, for the operation to
     /// note.
     pub(crate) owed: Vec<Owed>,
     /// The feet found on NURBS curves so far ([`Feet`]).
@@ -4328,6 +4328,8 @@ impl Work<'_, '_> {
         )
         .map_err(|r| r.error)?
         .settle_with(|m| mark = Some(m));
+        // What the tracing owes, a node's arm that was read among it (row PF8202).
+        self.owed.extend(t.debts());
         let decided = mark.map(|m| m.site().basis());
         if let (Some(m), Some(sampled)) = (mark, self.sampled.as_mut())
             && t.branches.is_empty()

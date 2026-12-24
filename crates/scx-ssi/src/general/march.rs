@@ -161,6 +161,7 @@
 //! are then proved as the march's own are. A point that will not solve or a span that will
 //! not prove gives no branch.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -476,6 +477,10 @@ fn iv(x: f64) -> Ivl {
     Ivl::from(x)
 }
 
+/// A net repeated across its seams stands for the surface where it is within this share of the
+/// coincidence of it: the share a solved point of an arm is from the arc by.
+const SEAM_GAP: f64 = 1.0 / 64.0;
+
 /// One surface as the march reads it.
 struct Side<'a> {
     s: &'a Surface,
@@ -484,6 +489,9 @@ struct Side<'a> {
     e: Extent2d,
     /// Whether the extent's `u` (then `v`) edges are one curve of points: a periodic seam.
     seam: [bool; 2],
+    /// The NURBS form repeated once each way across its seams ([`Self::net_over`]), made at the
+    /// first box that passes one.
+    around: OnceCell<Option<NurbsSurface<3>>>,
 }
 
 impl<'a> Side<'a> {
@@ -493,7 +501,60 @@ impl<'a> Side<'a> {
             n: certify::nurbs(s, e),
             e: *e,
             seam: [seam(s, e, 0, tol), seam(s, e, 1, tol)],
+            around: OnceCell::new(),
         }
+    }
+
+    /// The NURBS form to enclose the surface over the box `uv` by. A box that passes a seam holds
+    /// points of the piece on the seam's other side, and the end piece continued says nothing of
+    /// them: there it is the net repeated across the seam, one continuous surface whose cut is a
+    /// knot line like another. `None` where there is no NURBS form, or the box passes a seam the
+    /// net is not proved to close across ([`Self::repeated`]), or by more than the seam's period:
+    /// nothing is shown over it.
+    fn net_over(&self, uv: [Ivl; 2], tol: f64) -> Option<&NurbsSurface<3>> {
+        let n = self.n.as_deref()?;
+        let mut past = false;
+        for (axis, t) in uv.into_iter().enumerate() {
+            let (lo, hi) = (self.lo(axis), self.hi(axis));
+            if self.seam.get(axis).copied().unwrap_or(false) && (t.lo < lo || t.hi > hi) {
+                let most = hi - lo;
+                if !(lo - t.lo < most && t.hi - hi < most) {
+                    return None;
+                }
+                past = true;
+            }
+        }
+        if !past {
+            return Some(n);
+        }
+        self.around.get_or_init(|| self.repeated(n, tol)).as_ref()
+    }
+
+    /// `n` repeated once each way across each seam: `None` where an extent's seam is not the end of
+    /// the net's domain, its two end rows are not proved one curve to the rounding scale
+    /// ([`NurbsSurface::with_period`]), or the repeated net is not shown to be the surface to a
+    /// small share of the coincidence `tol`. Its cuts take one of the two rows for both, so it is
+    /// continuous there, and off the surface by their rounding.
+    ///
+    /// perf: nine copies of a net closed both ways, three of one closed one way, once a surface.
+    fn repeated(&self, n: &NurbsSurface<3>, tol: f64) -> Option<NurbsSurface<3>> {
+        let mut net = n.clone();
+        let mut gap = 0.0;
+        for (axis, along) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
+            if !self.seam.get(axis).copied().unwrap_or(false) {
+                continue;
+            }
+            if n.knot_vector(along).ends() != (self.lo(axis), self.hi(axis)) {
+                return None;
+            }
+            if net.period(along).is_none() {
+                net = net.with_period(along).ok()?;
+            }
+            let long = net.repeated(along, -1..=1)?;
+            gap += long.gap;
+            net = long.surface;
+        }
+        (gap <= SEAM_GAP * tol).then_some(net)
     }
 
     fn lo(&self, axis: usize) -> f64 {

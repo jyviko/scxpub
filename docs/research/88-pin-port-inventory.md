@@ -152261,6 +152261,13 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
 - **How long a stretch may stand for the node** (`stands_for`): twice the resolution or the node's own error, or as far as the two
   surfaces are proved within the coincidence of each other along the arm, within the windows. Rounding hides how two surfaces cross for
   some 4e-7 to 1e-6 at a crossing of rods, whatever the resolution, and at a resolution of 1e-9 that is longer than twice it.
+- **A box that passes a seam reads the piece on its other side** (`Side::net_over`, 1254Z). The end piece continued is not the surface
+  there, and what is past the cut may take the arc over an edge across the other parameter, or bring it back from one. Such a box is
+  enclosed on the net repeated once each way across its seams (`NurbsSurface::repeated`): one continuous surface, the cut a knot line of
+  full multiplicity, read piece by piece like a circle's quarters, in the graph from the node, the sections' roots, the rates between
+  them (`tangent_about`, now also by pairs of pieces) and both tests at an edge. The repeated net takes one of its two end rows for
+  both, and must be the surface to a 64th of the coincidence. A seam closed only to the tolerance, or one that is not the end of the
+  net's domain, has no such net: nothing is shown over a box that passes it.
 - **An arm nothing is shown of is read** (`read_about`, `Owed::NodeArmRead` 38, pending). Where no graph is shown at any length, neither
   within nor out, the arm's points on eight sections up to the resolution are solved, none past an edge by more than the
   coincidence, and its pieces from there are taken by the pin's span test. Prove takes the reading too: it builds what main builds,
@@ -152275,7 +152282,6 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   sampled rule reads the step's uv cubics under the pin's span test (`Owed::MarchCert`, as the rest of that march) and Prove shows
   nothing. A node on a seam whose arm leaves across it is read from the seam's other side.
 - **Not shown.** The stretch by the node before the graph stands for the node (how long it may be: `stands_for`, above).
-  Past a seam the boxes read the end piece continued, which on a closed NURBS surface is not its other side.
   `past_coincidence` looks at the window within two coincidences in the chart, not at another sheet of the surface.
 - **Result** (volumes against quadrature apart from the kernel, full check clean, both modes unless said). Ring cuts: a ball of 14.2 at
   0.2, 0.3, 0.5, 0.75 and 1.5, of 14 at 0.4, 0.6 and 1; 14.2 at 0.05 and 0.1 under Sample, at 6 under Prove. Every edge of the ball at the
@@ -152305,6 +152311,10 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   14 at 0.6 under Sample is 2.3 times the pin: 56% of it is the survey of the windows' edges (`Survey::edges`), the first and second
   jets of the tori over boxes; the march from the node does not show at 4%. Ordinary booleans were not compared with main.
 
+- **Who carries the debt** (PF8202). `Traced::debts` names the answer's one debt and a read arm's beside it. The Boolean, scx-local's
+  `replace`, the groove and crease rings note them on the body; a wafer's edge (scx-boolean `build/wafer.rs`) and a thickened body's
+  crease (scx-offset `thicken.rs`) owe them in their own record, beside a refit's own; a projected run carries them (`OnFace::owes`).
+  Before, all but the Boolean dropped them. scx-blend's `turn.rs`, `geom.rs` and `corner.rs` keep one debt, the answer's own.
 - Tests: `march.rs` `node_tests`, `held::tests`, `scx-ssi` `ring_corner` and the unit tests of `loops.rs`; `scx-blend` `ring_regions` and
   `arcs_used_up`; `scx-make` `rounds_cross_beside_edges` (a knife-edged cutter whose round crosses the hole's 5e-7 to 5e-5 under the top, volumes by quadrature). On the first form of the code (af382052a1) the dip within a first step, the skew root, the corner and the failed
   coordinate fail; the section crossed twice the same way was refused there too.

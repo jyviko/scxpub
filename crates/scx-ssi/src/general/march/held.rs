@@ -299,7 +299,7 @@ impl March<'_, '_> {
     /// `uv` beside it.
     fn moves(&self, k: usize, b: [Ivl; 2], uv: Point2, off: [Ivl; 2]) -> Option<f64> {
         let over = [b[0].hull(iv(uv.x)), b[1].hull(iv(uv.y))];
-        let [su, sv] = certify::firsts(self.side(k).n.as_deref()?, over)?;
+        let [su, sv] = certify::firsts(self.side(k).net_over(over, self.tol)?, over)?;
         Some((su * off[0] + sv * off[1]).norm().hi)
     }
 
@@ -320,8 +320,13 @@ impl March<'_, '_> {
     /// `over` is. The four equations are the surfaces' difference and the place of the first's
     /// point along `d`, with their rounding.
     fn newton(&self, np: Point3, d: Vec3, x: f64, st: &State, over: &Boxes) -> Option<[Ivl; 4]> {
-        let [na, nb] = [self.side(0).n.as_deref()?, self.side(1).n.as_deref()?];
-        let [ua, ub] = st.uv;
+        let ([ua, ub], [oa, ob]) = (st.uv, over);
+        // One net for the point and its boxes: they are read against each other.
+        let net = |k: usize, uv: Point2, b: &[Ivl; 2]| {
+            let on = [b[0].hull(iv(uv.x)), b[1].hull(iv(uv.y))];
+            self.side(k).net_over(on, self.tol)
+        };
+        let (na, nb) = (net(0, ua, oa)?, net(1, ub, ob)?);
         let [pa, au, av] = certify::tangents(na, [iv(ua.x), iv(ua.y)])?;
         let [pb, bu, bv] = certify::tangents(nb, [iv(ub.x), iv(ub.y)])?;
         let (d, zero) = (d.map(iv), iv(0.0));
@@ -337,7 +342,7 @@ impl March<'_, '_> {
         let gap = pa - pb;
         let along = (pa - Vec3::new(np.x, np.y, np.z).map(iv)).dot(d) - iv(x);
         let f = [gap.x, gap.y, gap.z, along];
-        let ([oa, ob], at) = (over, [ua.x, ua.y, ub.x, ub.y]);
+        let at = [ua.x, ua.y, ub.x, ub.y];
         let [au, av] = certify::firsts(na, *oa)?;
         let [bu, bv] = certify::firsts(nb, *ob)?;
         let j = rows(au, av, bu, bv);
@@ -694,7 +699,10 @@ impl March<'_, '_> {
     /// surface `u' = (T x S_v) . N / |N|^2` and `v' = (S_u x T) . N / |N|^2`.
     fn rates_along(&self, on: &Tube, p: &State, d: Vec3) -> Option<Boxes> {
         let bx = on.boxes(&p.uv);
-        let first = |k: usize| certify::firsts(self.side(k).n.as_deref()?, *bx.get(k)?);
+        let first = |k: usize| {
+            let b = *bx.get(k)?;
+            certify::firsts(self.side(k).net_over(b, self.tol)?, b)
+        };
         let (sa, sb) = (first(0)?, first(1)?);
         let t = match self.tangent_about(on, p) {
             Some(t) => t,
@@ -723,8 +731,8 @@ impl March<'_, '_> {
         r.iter().flatten().all(|r| r.is_finite()).then_some(r)
     }
 
-    /// `N_A x N_B` at the intersection's points in the box `bx` about `p`: `None` where a
-    /// surface's first partials jump there.
+    /// `N_A x N_B` at the intersection's points in the tube `on` about `p`: `None` where a
+    /// surface is not enclosed there.
     ///
     /// Near a node of two surfaces that bend alike the normals part by far less than each turns
     /// over the box, and enclosed apart they decide nothing. So it is read from its value at `p`
@@ -734,14 +742,35 @@ impl March<'_, '_> {
     /// `T_a + T_b P A` holds the difference of the two bends. A displacement in the tube is the way
     /// along its line, the same for all four parameters, and what is aside: over a skew chart the
     /// line's parts cancel, as boxes they would not.
+    ///
+    /// Where a surface's first partials may jump in the box (across a seam, or a full circle's
+    /// quarter) each of its pieces is continued over all of the box and to `p`
+    /// ([`certify::pieces_about`]), and the above holds of each pair of pieces for the points on
+    /// both: the hull of the pairs holds them all.
     fn tangent_about(&self, on: &Tube, p: &State) -> Option<Vec3<Ivl>> {
         let bx = on.boxes(&p.uv);
-        let [na, nb] = [self.side(0).n.as_deref()?, self.side(1).n.as_deref()?];
-        let ([ba, bb], [ua, ub]) = (bx, p.uv);
-        let at = |n, uv: Point2| certify::tangents(n, [iv(uv.x), iv(uv.y)]);
-        let ([pa, au0, av0], [pb, bu0, bv0]) = (at(na, ua)?, at(nb, ub)?);
+        let pieces = |k: usize| {
+            let (b, uv) = (*bx.get(k)?, *p.uv.get(k)?);
+            certify::pieces_about(self.side(k).net_over(b, self.tol)?, uv, b)
+        };
+        let (of_a, of_b) = (pieces(0)?, pieces(1)?);
+        let mut all: Option<Vec3<Ivl>> = None;
+        for a in &of_a {
+            for b in &of_b {
+                let t = Self::tangent_of(on, a, b)?;
+                all = Some(match all {
+                    Some(h) => Vec3::new(h.x.hull(t.x), h.y.hull(t.y), h.z.hull(t.z)),
+                    None => t,
+                });
+            }
+        }
+        all
+    }
+
+    /// [`Self::tangent_about`] for a piece of each surface.
+    fn tangent_of(on: &Tube, a: &certify::Piece1, b: &certify::Piece1) -> Option<Vec3<Ivl>> {
+        let (([pa, au0, av0], ja), ([pb, bu0, bv0], jb)) = (*a, *b);
         let gap = pa - pb;
-        let (ja, jb) = (certify::seconds(na, ba)?, certify::seconds(nb, bb)?);
         let ([au, av, ..], [bu, bv, ..]) = (ja, jb);
         let (n_a, n_b) = (au.cross(av), bu.cross(bv));
         // The normals' partials.
@@ -798,7 +827,7 @@ impl March<'_, '_> {
             if off.iter().all(|o| o.lo == 0.0 && o.hi == 0.0) {
                 return true;
             }
-            let Some(n) = sd.n.as_deref() else {
+            if sd.n.is_none() {
                 // Read, not enclosed: by the speeds at the box's middle.
                 let mid = Point2::new(b[0].mid(), b[1].mid());
                 return sd.eval(mid).is_some_and(|j| {
@@ -807,8 +836,9 @@ impl March<'_, '_> {
                         j.sv.length() * off[1].mag(),
                     ) <= self.tol
                 });
-            };
-            certify::firsts(n, held)
+            }
+            sd.net_over(held, self.tol)
+                .and_then(|n| certify::firsts(n, held))
                 .is_some_and(|[su, sv]| (su * off[0] + sv * off[1]).norm().hi <= self.tol)
         })
     }
@@ -853,15 +883,16 @@ impl March<'_, '_> {
                     } else {
                         [other, own]
                     };
-                    let Some(n) = sd.n.as_deref() else {
+                    if sd.n.is_none() {
                         let v = j.su.map(iv) * off[0] + j.sv.map(iv) * off[1];
                         return v.norm().lo > self.tol;
-                    };
+                    }
                     let over = [
                         b[0].hull(iv(uv.x) + off[0]).hull(b[0] + off[0]),
                         b[1].hull(iv(uv.y) + off[1]).hull(b[1] + off[1]),
                     ];
-                    certify::firsts(n, over)
+                    sd.net_over(over, self.tol)
+                        .and_then(|n| certify::firsts(n, over))
                         .is_some_and(|[su, sv]| (su * off[0] + sv * off[1]).norm().lo > self.tol)
                 })
             })

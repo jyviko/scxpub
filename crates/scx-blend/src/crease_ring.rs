@@ -2406,6 +2406,11 @@ fn creases(
             cx.stop,
         )
         .map_err(|e| trace_miss(e, not_exact))?;
+        // what the tracing owes, a node's arm that was read among it: which branches there are, which
+        // the edge's own certificate does not say (row PF8202)
+        for owed in traced.debts() {
+            cx.scratch.rest_on(owed);
+        }
         if traced.branches.is_empty() {
             continue;
         }

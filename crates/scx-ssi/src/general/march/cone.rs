@@ -16,6 +16,8 @@
 //! that piece's, and everything below holds the hull of them. `F` has then a point where 0 is a
 //! mean of the pieces' gradients (the contraction, set-valued), and from there one more term,
 //! `x s(w)`, `s` no more than the gradients part by: rounding, where the surface is smooth.
+//! A seam the box passes is such a line, of the net repeated across it ([`super::Side::net_over`]):
+//! what is on its other side is the piece there, not the end piece continued.
 //!
 //! `F*` is 0 where the surfaces touch, and in floating point their rounding: the graph is shown
 //! from the `x` on where it no longer matters. The part before stands for the node.
@@ -252,7 +254,6 @@ impl March<'_, '_> {
         st: &State,
         r: [Ivl; 2],
     ) -> Option<Chart> {
-        let n = self.side(k).n.as_deref()?;
         let (j, at) = (st.j.get(k)?, *st.uv.get(k)?);
         let [d, e, _] = axes;
         let (dx, dy) = ([j.su.dot(d), j.sv.dot(d)], [j.su.dot(e), j.sv.dot(e)]);
@@ -312,6 +313,7 @@ impl March<'_, '_> {
                 ddh,
             })
         };
+        let n = self.side(k).net_over(over, self.tol)?;
         let pieces = certify::pieces_about(n, at, over)?;
         let split = pieces.len() > 1;
         let mut all: Option<Part> = None;
@@ -351,11 +353,12 @@ impl March<'_, '_> {
     /// Whether the crossing in the boxes `at` about `st`, on the section `x` along the arm's
     /// direction, is the point of the arm there.
     pub(super) fn in_cone(&self, cone: &Cone, st: &State, at: &Boxes, x: f64) -> bool {
-        let Some(n) = self.side(0).n.as_deref() else {
-            return false;
-        };
         let [a, _] = at;
         let mid = [0, 1].map(|axis| iv(coord(&st.uv, 0, axis)));
+        let on = [a[0].hull(mid[0]), a[1].hull(mid[1])];
+        let Some(n) = self.side(0).net_over(on, self.tol) else {
+            return false;
+        };
         let (Some([p, ..]), Some([su, sv])) = (certify::tangents(n, mid), certify::firsts(n, *a))
         else {
             return false;
