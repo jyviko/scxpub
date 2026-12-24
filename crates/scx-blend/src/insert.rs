@@ -1324,9 +1324,10 @@ impl InsertError {
                 ..
             }
             // a rib that leaves its round's net between its ends: one lying on the net all along
-            // is not built yet (row `PF7054`)
+            // is not built yet (row `PF7054`); a chamfer sized wrong beside a curved net (row
+            // `PF6008`)
             | Self::CornerSolve {
-                cause: CornerError::RibOffRound { .. },
+                cause: CornerError::RibOffRound { .. } | CornerError::ChamferOnNet { .. },
                 ..
             }
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
@@ -15281,7 +15282,9 @@ fn once_routed(
                 if corner::plane_chamfers(&all, *v) {
                     corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
                 } else {
-                    crate::turn::curved_apex(body, &mut all, *v, reach, res, budget, cx.stop)
+                    crate::turn::curved_apex(
+                        body, plan, &mut all, *v, reach, res, budget, cx.stop,
+                    )
                         .map_err(solve)?;
                 }
             }
