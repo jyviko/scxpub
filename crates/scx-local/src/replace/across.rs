@@ -526,7 +526,7 @@ impl Round {
                 };
                 let line = line_ends(&e);
                 let ends = line.map(|ends| ends.map(|p| oval.map_or(p, |o| o.point(p))));
-                let surface = oval.map_or(face.surface(), |o| &o.net);
+                let surface = oval.map_or_else(|| face.surface(), |o| &o.net);
                 let (trace, run) = if own {
                     let near = curve.enclose_boxed_over(interval.min(), interval.max());
                     let turn = [arcs.angle(near.x.lo), arcs.angle(near.x.hi)];
