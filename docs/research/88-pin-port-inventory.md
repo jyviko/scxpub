@@ -158938,4 +158938,9 @@ A STEP solid whose spline top is split by an edge that needs its 5,000 control p
   `cylinder_out_of_nowhere::the_tilted_nose_as_a_net_does_not_end_on_the_nose_carried_on`; case `twisted_star_sweeps`, section=segment.
 - Under Prove the hole corner's twins stay refused: `blend_rib` at rp 30, `trace_rail` at 9, 10 and 12, and `blend_rib` for every edge at 30. The segment's twin at half angle 30
   builds at its volume with one test of the full check open.
+- `arc30_all_nurbs` builds the solid's body with 8 patches more, about 0.28 mm, where the cap rounds meet the star's roots (106 faces for 98; area and
+  volume agree to 3e-6). Cause not traced: row PF8418.
+- `arc9_all_nurbs` (the tip past the bend's axis) is refused as `blend_too_large`, not undecided, and that is so: the end cap's plane holds the
+  axis and the start cap stands a quarter turn round it, so a ball of radius r that touches the end cap inside the body has its centre at least
+  `r sqrt(2)` from the axis, and no round reaches the cap edge's end on the axis, at any r. The refusal is on that edge and names no size.
 - sampled: none new. retries: none. splits: none new.
