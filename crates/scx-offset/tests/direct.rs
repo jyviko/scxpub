@@ -1591,6 +1591,131 @@ fn a_moved_spherical_cut_leaves_a_void_clear_of_it() {
     }
 }
 
+/// A block's top and the ball of a round recess in it move together, off a side wall the ball had
+/// opened under the top: the window closes. The ball is 1.5 under the top before and after. In the
+/// second move its lip runs out over another wall. A void clear of the two balls and of the space
+/// between the two tops stays; one the ball or the top may take whole is refused by place.
+#[test]
+fn a_top_and_its_recess_moved_off_a_wall_close_the_window_there() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let part = |by: Vec3, y: f64, void: Option<(Point3, f64)>, cx: &mut Cx<'_>| {
+        let mut b = scx_make::block(
+            &frame(-10.5, -12., -9.5),
+            [mm(21.), mm(24.), mm(19. + by.z)],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let ball = frame(3.6 + by.x, y + by.y, 8. + by.z);
+        let ball = scx_make::sphere(&ball, mm(7.), cx).unwrap().body;
+        let cube = void.map(|(at, size)| {
+            scx_make::block(&frame(at.x, at.y, at.z), [mm(size); 3], cx)
+                .unwrap()
+                .body
+        });
+        for t in core::iter::once(&ball).chain(&cube) {
+            b = scx_boolean::boolean(&b, t, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        b
+    };
+    let picks = |b: &Brep| {
+        let ball = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap();
+        [side_at(b, Vec3::Z), ball.id()]
+    };
+    let by = Vec3::new(-0.5, 0., -0.25);
+    let bowl = std::f64::consts::PI * (2. * 343. / 3. + 49. * 1.5 - 3.375 / 3.);
+    let below = (Point3::new(0., 0., -6.), 0.4);
+    for void in [None, Some(below)] {
+        let b = part(Vec3::ZERO, 0., void, cx);
+        let [top, ball] = picks(&b);
+        for ids in [[top, ball], [ball, top]] {
+            let made = direct::move_faces(&b, &ids, Motion::Translate(by), cx)
+                .unwrap()
+                .body;
+            let want = 21. * 24. * 18.75 - bowl - void.map_or(0., |v| v.1 * v.1 * v.1);
+            let v = valid(&made, cx);
+            assert!((v - want).abs() < 1e-6, "{v} not {want}");
+            assert_eq!(skins(&made), 1 + usize::from(void.is_some()));
+        }
+    }
+
+    let over = Vec3::new(-0.5, 1.3, -0.25);
+    let b = part(Vec3::ZERO, 4., None, cx);
+    let made = direct::move_faces(&b, &picks(&b), Motion::Translate(over), cx).unwrap();
+    let want = part(over, 4., None, cx);
+    assert!((valid(&made.body, cx) - valid(&want, cx)).abs() < 1e-6);
+
+    // Between the two tops; and in the moved ball alone.
+    let voids = [
+        (Point3::new(-9., -9., 9.3), 0.1),
+        (Point3::new(-3.8, -0.1, 7.9), 0.2),
+    ];
+    for (i, void) in voids.into_iter().enumerate() {
+        let b = part(Vec3::ZERO, 0., Some(void), cx);
+        let ids = picks(&b);
+        let made = direct::move_faces(&b, &ids, Motion::Translate(by), cx);
+        assert_eq!(may_pass(made)[0], ids[i]);
+    }
+}
+
+/// The same with the ball 6 under the top, where its lip leans. A tetrahedron at the new lip has its
+/// upper edge between the two tops and outside the ball, its lower edge in the moved ball and under
+/// the new top. So no face of it is taken by one of the two alone, yet together they take it all.
+/// Refused, not left in the air.
+#[test]
+fn a_void_a_top_and_its_recess_take_between_them_is_refused() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(&frame(-10.5, -12., -9.5), [mm(21.), mm(24.), mm(19.)], cx)
+        .unwrap()
+        .body;
+    let ball = scx_make::sphere(&frame(3.6, 0., 3.5), mm(7.), cx)
+        .unwrap()
+        .body;
+    let along_y = Frame::new(Point3::new(0., 1., 0.), -Vec3::Y, Vec3::X).unwrap();
+    let along_x = Frame::new(Point3::new(-2., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    let front = crate::sc_b11::polygon(&[[-1.3, 8.9], [-1.1, 8.9], [-1.4, 9.1]]);
+    let side = crate::sc_b11::polygon(&[[0., 8.9], [0.1, 9.1], [-0.1, 9.1]]);
+    let front = crate::sc_b11::extrude_in(&along_y, front, Vec::new(), 0., 2.);
+    let side = crate::sc_b11::extrude_in(&along_x, side, Vec::new(), 0., 2.);
+    let void = scx_boolean::boolean(&front, &side, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    assert_eq!((void.faces().len(), void.edges().len()), (4, 6));
+    let cut = |b: &Brep, t: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(b, t, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let open = cut(&block, &ball, cx);
+    let by = Motion::Translate(Vec3::new(-1.5, 0., -0.5));
+    for (b, clear) in [(cut(&open, &void, cx), false), (open, true)] {
+        assert_eq!(skins(&b), 2 - usize::from(clear));
+        let top = side_at(&b, Vec3::Z);
+        let ball = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        for ids in [[top, ball], [ball, top]] {
+            let made = direct::move_faces(&b, &ids, by, cx);
+            if clear {
+                assert_eq!(skins(&made.unwrap().body), 1);
+            } else {
+                assert!(ids.contains(&may_pass(made)[0]));
+            }
+        }
+    }
+}
+
 #[test]
 fn an_existing_tangent_window_keeps_its_edge_and_vertex_lineage() {
     let doc = Document::default();

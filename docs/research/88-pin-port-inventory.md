@@ -157414,3 +157414,17 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF8278 as built (12-24)
+
+- A block's top and the ball of a recess in it, moved together so that the ball draws back from a side wall it had opened as a
+  round window, were refused `TopologyChanges` with cause `MayPass`. 79b904dd35 brought it in: in a sweep of 19,200 such moves its
+  parent builds 2,680 right, and it refuses 576 of them.
+- Cause: a picked ball had a known reach only where every face beside it was unpicked. The top beside it is picked, so any other
+  face counted as one the ball may pass whole.
+- Now a picked plane beside the ball leaves its reach known (`scx-offset/src/direct/window.rs`, `reach`): the plane changes the body
+  only between its own two places, read in its own turn. The choice is still made before the edit, from the input.
+- The two together may take what neither takes alone. A corner outside what one of them passes shows nothing where the other
+  passes it (`passed_whole`). Without this a small void across the new lip was left in the air, with no error.
+- Tests: `a_top_and_its_recess_moved_off_a_wall_close_the_window_there`, `a_void_a_top_and_its_recess_take_between_them_is_refused`.
+- Sampled: none. Retries: none. Slow-downs: where a window opens or closes, each corner read is also read against the other picks.

@@ -618,6 +618,15 @@ fn ways(
     Ok(out)
 }
 
+impl Way {
+    /// Whether `at` lies more than `zone` on one side of both planes, off all that the face passes.
+    fn leaves(&self, at: Point3, zone: f64) -> bool {
+        let a = (at - self.from.0).dot(self.from.1);
+        let b = (at - self.to.0).dot(self.to.1);
+        (a < -zone && b < -zone) || (a > zone && b > zone)
+    }
+}
+
 /// Whether a wall runs on along `n` as it stands: a plane or a cylinder that holds it exactly, by
 /// the sign of the numbers as stored. One a rounding off it drifts, over a long enough way past
 /// any length.
@@ -723,9 +732,11 @@ impl Reach {
 
 /// The [`Reach`] of a picked sphere face; `None` where that is not known. The face stays on its two
 /// balls, and what an offset changes lies in the larger. One moved to another centre changes
-/// nothing outside the two where it is a whole ball in `base`. Where every face beside it is an
-/// unpicked plane, those planes and the straight edges between them run on from the one ball to
-/// the other, inside any box about both. Any other wall may run on farther.
+/// nothing outside the two where it is a whole ball in `base`. A picked plane beside it changes that
+/// only between the two planes it moves from and to, which its own turn in [`passed_whole`] reads:
+/// the lip they share stays on the ball. Where every other face beside it is an unpicked plane,
+/// those planes and the straight edges between them run on from the one ball to the other, inside
+/// any box about both. Any other wall may run on farther.
 fn reach(base: &Brep, ids: &[FaceId], id: FaceId, request: Request<'_>) -> Option<Reach> {
     let face = base.face(id)?;
     let Surface::Sphere(s) = face.surface() else {
@@ -743,22 +754,20 @@ fn reach(base: &Brep, ids: &[FaceId], id: FaceId, request: Request<'_>) -> Optio
         },
     };
     let balls = [(c, r), to];
+    let plane = |f| {
+        base.face(f)
+            .is_some_and(|g| matches!(g.surface(), Surface::Plane(_)))
+    };
     let mut beside = face
         .uses()
         .flat_map(|u| u.edge().fins())
         .map(|x| x.face)
-        .filter(|&f| f != id)
+        .filter(|&f| f != id && !(ids.contains(&f) && plane(f)))
         .peekable();
     if beside.peek().is_none() {
         return Some(Reach::Balls(balls));
     }
-    let flat = beside.all(|f| {
-        !ids.contains(&f)
-            && base
-                .face(f)
-                .is_some_and(|g| matches!(g.surface(), Surface::Plane(_)))
-    });
-    if !flat {
+    if !beside.all(|f| !ids.contains(&f) && plane(f)) {
         return None;
     }
     let mut room: Option<Extent3d> = None;
@@ -777,6 +786,9 @@ fn reach(base: &Brep, ids: &[FaceId], id: FaceId, request: Request<'_>) -> Optio
 /// `windows` are the balls the move opens or closes, met by their windows. What a moved face
 /// without a [`Way`] passes is what may lie in its [`Reach`]; where it has none that is not known,
 /// and any other face will do.
+///
+/// A plane and a ball moved together may take between them what neither takes alone: a corner
+/// outside what the one passes shows nothing where the other passes it.
 fn passed_whole(
     [body, base]: [&Brep; 2],
     ids: &[FaceId],
@@ -787,12 +799,17 @@ fn passed_whole(
     budget: &mut Budget,
 ) -> Result<Option<Pair>, OffsetError> {
     let zone = body.resolution().zone().mm();
+    let mut reaches = BTreeMap::new();
+    for &id in ids {
+        tick(cx, budget)?;
+        reaches.extend(reach(base, ids, id, request).map(|r| (id, r)));
+    }
     for &id in ids {
         let Some(face) = body.face(id) else {
             continue;
         };
         let way = ways.iter().find(|w| w.id == id);
-        let reach = reach(base, ids, id, request);
+        let reach = reaches.get(&id);
         // A plane that stays where it is passes nothing.
         if way
             .is_some_and(|w| w.from.1 == w.to.1 && (w.to.0 - w.from.0).dot(w.from.1).abs() <= zone)
@@ -816,7 +833,14 @@ fn passed_whole(
                 let mut outside = !reach.near(&b, zone);
                 for u in g.uses() {
                     tick(cx, budget)?;
-                    outside |= reach.leaves(u.start().point(), zone);
+                    let at = u.start().point();
+                    if !outside && reach.leaves(at, zone) {
+                        outside = true;
+                        for w in ways {
+                            tick(cx, budget)?;
+                            outside &= w.leaves(at, zone);
+                        }
+                    }
                 }
                 if !outside {
                     return Ok(Some((id, g.id())));
@@ -839,6 +863,14 @@ fn passed_whole(
             for u in g.uses() {
                 tick(cx, budget)?;
                 let at = u.start().point();
+                let mut kept = true;
+                for r in reaches.values() {
+                    tick(cx, budget)?;
+                    kept &= r.leaves(at, zone);
+                }
+                if !kept {
+                    continue;
+                }
                 inward |= (at - p).dot(n) < -zone && (at - q).dot(m) < -zone;
                 outward |= (at - p).dot(n) > zone && (at - q).dot(m) > zone;
             }
