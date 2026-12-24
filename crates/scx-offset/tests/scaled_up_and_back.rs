@@ -25,7 +25,9 @@ fn bored(cx: &mut Cx<'_>) -> Brep {
     let at = |z| Frame::new(Point3::new(z, z, z), Vec3::Z, Vec3::X).unwrap();
     let cube = scx_make::block(&at(-10.0), [mm(20.0); 3], cx).unwrap().body;
     let low = Frame::new(Point3::new(0.0, 0.0, -20.0), Vec3::Z, Vec3::X).unwrap();
-    let rod = scx_make::cylinder(&low, mm(3.0), mm(40.0), cx).unwrap().body;
+    let rod = scx_make::cylinder(&low, mm(3.0), mm(40.0), cx)
+        .unwrap()
+        .body;
     scx_boolean::boolean(&cube, &rod, scx_boolean::BooleanOp::Subtract, cx)
         .unwrap()
         .body
@@ -71,9 +73,25 @@ fn a_body_scaled_up_and_back_is_edited_as_it_was() {
     for (b, what) in [(&never, "never scaled"), (&back, "scaled and back")] {
         let t = top(b);
         let made = [
-            ("moved out", 22.0 * section, direct::move_faces(b, &[t], Motion::Offset(mm(2.0)), cx).unwrap().body),
-            ("turned", 20.0 * section, direct::move_faces(b, &[t], turn, cx).unwrap().body),
-            ("offset", 22.0 * section, offset_faces(b, &[(t, mm(2.0))], Join::Extend, cx).unwrap().body),
+            (
+                "moved out",
+                22.0 * section,
+                direct::move_faces(b, &[t], Motion::Offset(mm(2.0)), cx)
+                    .unwrap()
+                    .body,
+            ),
+            (
+                "turned",
+                20.0 * section,
+                direct::move_faces(b, &[t], turn, cx).unwrap().body,
+            ),
+            (
+                "offset",
+                22.0 * section,
+                offset_faces(b, &[(t, mm(2.0))], Join::Extend, cx)
+                    .unwrap()
+                    .body,
+            ),
             // walls of 1 inside the block and about the bore, the top open
             (
                 "shelled",
