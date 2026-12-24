@@ -640,6 +640,55 @@ fn searched_off(
     }
 }
 
+/// The bound of a use joined from two pieces that run on, of the bounds `a` and `b` ([`larger`]).
+/// Where one states a length under `zone` and the other none ([`Recorded::larger_covers`]) the
+/// larger is no bound of the second, so it is raised to how far the joined image `pc` lies from
+/// the joined `curve` (row PF8402): at most `zone`, which the use without a figure had before,
+/// unless more is proved. `None` where neither has a record.
+///
+/// The sample site and arms are [`off_face`]'s, of the image alone.
+///
+/// perf: PF8402: one gap search for each such use, only where the two records differ so.
+pub(crate) fn joined_bound(
+    [a, b]: [Option<&Arc<Recorded>>; 2],
+    (surface, pc, curve, interval): (&Surface, &Curve2, &Curve, &Extent1d),
+    zone: Length,
+    proofs: Proofs,
+) -> Option<Arc<Recorded>> {
+    let kept = larger(a, b)?;
+    if Recorded::larger_covers(a.map(Arc::as_ref), b.map(Arc::as_ref), zone) {
+        return Some(kept);
+    }
+    let most = zone.mm();
+    let read = pcurve_gap_under(
+        proofs,
+        (surface, pc, curve, interval),
+        zone,
+        || {
+            let aim = Aim::Width(most / 1024.0);
+            let mut budget = gap_budget(surface, pc, curve, interval);
+            let gap = pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
+            Ok::<_, core::convert::Infallible>(reached(gap).map_or(most, |g| {
+                if g.exceeds(most) == Some(true) {
+                    g.upper()
+                } else {
+                    g.upper().min(most)
+                }
+            }))
+        },
+        Length::mm,
+    );
+    let Ok(read) = read;
+    let (off, stamp) = read.into_parts();
+    // a distance that is no accuracy is no figure either
+    let acc = Accuracy::new(kept.acc.length().max(Length::from_mm(off))).unwrap_or(kept.acc);
+    let mut record = restated(&kept, acc);
+    if let Some(owed) = stamp.into_basis() {
+        record.basis = record.basis.join(owed);
+    }
+    Some(Arc::new(record))
+}
+
 /// What two figures owe together, `None` where neither owes.
 fn both(a: Option<Basis>, b: Option<Basis>) -> Option<Basis> {
     match (a, b) {
@@ -2091,6 +2140,36 @@ impl Draft {
             let own = (!matches!(r.basis, Basis::Certified(_))).then_some(r.basis);
             (r.acc.length().mm().max(off), both(unproved, own))
         })
+    }
+
+    /// `stated`, the larger of the records of `pieces`, two edges that run on into one, made true
+    /// of both (row PF8402): raised to how far a piece that states no accuracy lies from the
+    /// surfaces of `faces`, the faces they bound, as a healed pair's is, and then grown by `by`,
+    /// how far the joined curve may lie from the piece it was not taken from. A certificate is of
+    /// its own piece, so none is kept as proved where either was needed. `None` for a distance
+    /// that is no accuracy, or a piece the draft does not hold.
+    ///
+    /// perf: PF8402: the gap searches of a healed pair's, only where one piece states less than
+    /// the resolution and the other nothing.
+    #[must_use]
+    pub fn joined_record(
+        &self,
+        stated: Arc<Recorded>,
+        pieces: [EdgeId; 2],
+        faces: &[FaceId],
+        by: Length,
+        (zone, proofs): (Length, Proofs),
+    ) -> Option<Arc<Recorded>> {
+        let [a, b] = pieces;
+        let (ga, gb) = (self.t.edges.get(a)?, self.t.edges.get(b)?);
+        let covers = Recorded::larger_covers(ga.accuracy.as_deref(), gb.accuracy.as_deref(), zone);
+        let record = if covers {
+            stated
+        } else {
+            let of = [(a, ga), (b, gb)];
+            self.over_unstated(Arc::new(unproved(&stated)), &of, faces, zone.mm(), proofs)?
+        };
+        moved(Some(record), by.mm(), None, (0.0, None)).flatten()
     }
 
     /// `kept`, the record of an edge joined from `pieces`, raised to how far each of them that
