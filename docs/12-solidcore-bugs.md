@@ -7157,6 +7157,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the prism less the two chamfers' half-spaces, integrated in closed form over the base: (a) 1743.619134, (b) 934.391073, (c) 234.446507.
 - solidcore: (a) 1743.714544, (b) 939.551028, (c) refused `NoRoom` (it builds 1.3).
 - scx: the closed form, in either order (row PF7628): each chamfer is told which of its ends meet the other and is cut on its end face's plane there.
+- Also with whole runs of edges (row PF7768): the top edges of a regular 50-sided prism (radius 24, height 20) but one, by 0.25. Truth 36091.331276, by the half-spaces and again slice by slice. solidcore refuses it (`BlendFailed`, a rail's end past its face); scx builds it. Of the same prisms with 6 to 100 sides solidcore leaves stubs on some, for example 35996.12 for 35995.941548 at 36 sides by 0.399549.
+- And on wavering rims (row PF7768): prisms 20 high, corners `k` of `n` at `24 (1 + r sin 2t)`, `t = 2 pi k / n`, every top edge but each second or third chamfered in one call. Of 90 (n 25 to 40, r 0.04 to 0.12, 0.8 to 2.4) solidcore is right on 5, wrong on 34 and refuses 51. scx builds 67, all right, and refuses 23 by name; of those 23 solidcore builds 18, every one 5.8 to 41.5 mm3 over: for example n 36, each second edge, 0.8, r 0.04, 36001.8837, which is 5.76 over.
 - Evidence: `crates/scx-blend/tests/crossing_passes.rs`; a probe of the pin with SolidCraft's fixes on (12-23).
 ### `slanted-shaft-end-round-refused`
 

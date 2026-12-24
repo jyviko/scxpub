@@ -153969,3 +153969,40 @@ edge stays sharp, one flat face closes the corner where it fits. Saved designs, 
 - pin-shape: the pin's plane, with the room and the splits decided up front. sampled: none. retries: none.
 - perf: with the default nothing more is read. Asked, one reading of each corner of two chamfers, and a second when it is built.
 - Tests: `chamfer_pair_corner`; `sc_d4_blend` `a_slot_foot_and_the_upright_edge_at_its_floor_s_end_are_chamfered_together` asked flat too.
+## PF7768 as built (12-24, prism-edge-1): every top edge of a many-sided prism but one
+
+Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges chamfered 0.25. Built before PF7628, refused since (`GeomError::RunOut`).
+
+- **The body that was lost was wrong.** It measured 36091.3719 with 104 faces. The prism less the half-spaces is 36091.331276, found by clipping the base and again
+  slice by slice, and has 101. The three extra faces are stubs. solidcore refuses the case.
+- **Cause 1, the broken run.** The two chamfers beside the edge left meet across it, so the later one leaves the run and goes in a second pass. It then also meets its
+  old neighbour of the run at their shared corner, which PF7628 did not tell the passes. A turn of less than 10 degrees (more than 36 equal sides) read as a smooth
+  end there, and its cap left a stub. A band wider than the lone edge times the sine of the turn left the second pass no edge, on any number of sides (12 by 6.83).
+  `crossing_ends::passes` now names both ends of such a corner, and counts what the earlier band takes of the later edge towards `covered`.
+- **Cause 2, the rail.** `runout::run_on` does not trace a rail on past a vertex where an unpicked edge continues the picked one within 10 degrees, as that is the smooth
+  vertex's End. At an end that meets another chamfer there is no such End, and the rail stopped short of its side edge. It is now told (`closed::Rims::meets`).
+  Two picks beside one side show it alone.
+- **Truth.** The closed form of the ruled solid; Prove and Sample give the same volumes. Right / wrong / refused:
+
+| | 746f5d1fb3 | main | here | solidcore |
+|---|---|---|---|---|
+| 172 regular prisms, 6 to 100 sides, one or more edges left | 71 / 82 / 19 | 79 / 13 / 80 | 152 / 1 / 19 | 69 / 36 / 67 |
+| 600 random prisms, 6 to 30 sides, one to three edges left | 439 / 101 / 60 | 499 / 18 / 83 | 593 / 6 / 1 | 442 / 76 / 82 |
+| 90 wavering rims, 25 to 40 sides, each second or third edge left | 9 / 81 / 0 | 48 / 0 / 42 | 67 / 0 / 23 | 5 / 34 / 51 |
+
+  The table is for the edges picked in order round the rim; in reverse, main 619 / 42 / 201 and here 809 / 6 / 47 over all 862. In either order nothing right on
+  main is wrong or refused here. The 7 wrong are not this row's. Six (0.001 to 0.62 over) come from a free smooth end: its last two edges picked
+  alone, where nothing meets, are over by the same amount on main, since the closed form has no corner there. The seventh is the half-spaces' volume exactly, where the
+  closed form expects a cap. main gives the same volume in six and refuses one.
+- **Nothing right was lost.** All 42 rims refused since PF7628 were wrong before it, 2.1 to 134 mm3 over. 19 of them build here, right.
+- **Left**, refused by name, never built wrong:
+  - 23 of the rims (`Unrolled`: a rail leaves its end face). They were 2.5 to 98 mm3 over before PF7628; solidcore builds 18 of them, 5.8 to 41.5 over, and refuses 5.
+    Why these and not others is not traced: the band's reach alone does not tell them apart.
+  - 20 of the prisms (`BandsCross` 18, `Unrolled` 2), a band passing two sides at turns under 10 degrees. main refuses 15 and gives 5 wrong by about 1e-4 with a
+    sliver face; solidcore refuses all 20. For `BandsCross`, read and not traced: such a run is one tangent chain, which `insert::crossing_in_turns` does not split.
+- **Order of the picks.** 11 of the 862 are right in one order and not in the other (main 88): 10 refused in one (`Unrolled`), one builds both ways, 0.153 mm3 apart: the half-spaces, or with a free end's cap. An
+  example is 32 corners, each second edge, 0.8, r 0.08. Not traced; a row of its own.
+- Rounds are not planned by this and give the bodies they gave. NURBS twins do not reach the planner, as before.
+- **Cost**, op only, instructions, Prove / Sample: 30 sides by 0.782, main 194.6M / 139.4M, here 194.4M / 139.2M, solidcore 679M; the row's case 436M / 298M
+  (main refuses at 357M / 223M).
+- Tests: `tests/crossing_passes.rs`, five: the 50-sided prism, two picks beside one side, a covered edge, 18 of the 19 rims (the other is refused in reverse), and 5 of the 23 refused.
