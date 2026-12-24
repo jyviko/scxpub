@@ -7282,39 +7282,52 @@ impl Asked {
 /// only, whatever the other face is. The periodic interval, real trims and contact tests stay
 /// put. The rim's own height would not do: the section's end is rounded apart from it too.
 ///
-/// `wall` is the surface of the face `window` is of. A cone's window stops at its apex. A net
-/// ends at its knots and a sphere's or a torus's `v` is an angle: their windows are left as they
-/// are, as is every window of bodies so far out (2.8e9 mm at the usual resolution) that the
-/// rounding reaches the zone.
-/// perf: one height per tangent point of a pair with a cylinder or a cone.
+/// Where the touch is on a rim of the other face too ([`ends_there`]), both windows move or
+/// neither: the tracing reads the two rims as one line where they meet, and one moved past the
+/// other parts them (a rod's foot and a thread's end in one plane were left unresolved,
+/// `rod_into_thread`'s rod 3e-6 off the thread's rim). The other's moves where its `v` is a height
+/// too and the touch at an end of it ([`rim_ends`]).
+///
+/// `side` is the operand of the face `window` is of, `wall` its surface; `other` and `beside` are
+/// the other face's. A cone's window stops at its apex. A net ends at its knots and a sphere's or
+/// a torus's `v` is an angle: their windows are left as they are, as is every window of bodies so
+/// far out (2.8e9 mm at the usual resolution) that the rounding reaches the zone.
+/// perf: one height per tangent point of a pair with a cylinder or a cone, two on both rims.
 fn rim_window(
     ops: Operands<'_>,
     ix: &Index,
     points: &[Point],
     faces: [FaceId; 2],
-    wall: &Surface,
-    window: Extent2d,
+    side: Side,
+    [wall, other]: [&Surface; 2],
+    [window, beside]: [Extent2d; 2],
 ) -> Extent2d {
-    let (frame, sense) = match wall {
-        Surface::Cylinder(c) => (c.frame(), c.sense()),
-        Surface::Cone(c) => (c.frame(), c.sense()),
-        _ => return window,
-    };
+    if !matches!(wall, Surface::Cylinder(_) | Surface::Cone(_)) {
+        return window;
+    }
     let round = scx_num::tol::rounding_of_copies(ops.size()).mm();
     if round >= ops.a.resolution().zone().mm() {
         return window;
     }
-    let z = frame.z().as_vec() * sense.sign();
     let (mut lo, mut hi) = (window.y_min(), window.y_max());
     for i in ix.through(faces[0], faces[1]) {
         let Some(q) = points.get(i).filter(|q| q.tangent) else {
             continue;
         };
-        let h = (q.at - frame.origin()).dot(z);
-        if (h - window.y_min()).abs() <= round {
+        let ([_, face], [_, on]) = match side {
+            Side::A => (faces, [&q.on[0], &q.on[1]]),
+            Side::B => ([faces[1], faces[0]], [&q.on[1], &q.on[0]]),
+        };
+        if ends_there(ops, side.other(), face, on)
+            && rim_ends(other, beside, q.at, round) == [false; 2]
+        {
+            continue;
+        }
+        let [low, high] = rim_ends(wall, window, q.at, round);
+        if low {
             lo = window.y_min() - round;
         }
-        if (h - window.y_max()).abs() <= round {
+        if high {
             hi = window.y_max() + round;
         }
     }
@@ -7325,6 +7338,30 @@ fn rim_window(
         _ => {}
     }
     Extent2d::from_bounds(window.x_min(), lo, window.x_max(), hi).unwrap_or(window)
+}
+
+/// Which ends of a cylinder's or a cone's `window`, low and high, stand within `round` of the
+/// height of `p`; neither for a wall whose `v` is no height.
+fn rim_ends(wall: &Surface, window: Extent2d, p: Point3, round: f64) -> [bool; 2] {
+    let (frame, sense) = match wall {
+        Surface::Cylinder(c) => (c.frame(), c.sense()),
+        Surface::Cone(c) => (c.frame(), c.sense()),
+        _ => return [false; 2],
+    };
+    let h = (p - frame.origin()).dot(frame.z().as_vec() * sense.sign());
+    [window.y_min(), window.y_max()].map(|end| (h - end).abs() <= round)
+}
+
+/// Whether a point `on` entities of `side` is on a rim of its face `face`: an edge the face uses
+/// once, or a vertex of one. A seam, which it uses twice, is inside it.
+fn ends_there(ops: Operands<'_>, side: Side, face: FaceId, on: &[On]) -> bool {
+    let body = ops.of(side);
+    let rim = |e: Edge<'_>| e.fins().filter(|f| f.face == face).count() == 1;
+    on.iter().any(|o| match *o {
+        On::Vertex(v) => body.vertex(v).is_some_and(|v| v.edges().any(rim)),
+        On::Edge { edge, .. } => body.edge(edge).is_some_and(rim),
+        On::Face { .. } => false,
+    })
 }
 
 /// Stage 3's crossings of a rim of the face pair `faces` (`a`'s, `b`'s) with the other face's
@@ -7885,8 +7922,13 @@ fn pairs<'o>(
                 let seams = [seams(face_a, wa), seams(face_b, wb)];
                 let within = res.approx();
                 let (na, nb) = (&*ta.0, &*tb.0);
-                let wa = rim_window(ops, &ix, &found.points, [fa, fb], sa, wa);
-                let wb = rim_window(ops, &ix, &found.points, [fa, fb], sb, wb);
+                let moved = |side, walls, windows| {
+                    rim_window(ops, &ix, &found.points, [fa, fb], side, walls, windows)
+                };
+                let (wa, wb) = (
+                    moved(Side::A, [sa, sb], [wa, wb]),
+                    moved(Side::B, [sb, sa], [wb, wa]),
+                );
                 // A side read through its net (an owned read; PF2656): the curves stand off the
                 // net by what the tracing states, and off the face's definition by the net's
                 // gap too, where that is a bound.

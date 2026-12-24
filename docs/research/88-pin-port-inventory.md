@@ -157516,6 +157516,9 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   sqrt(1 + slope²), and near tangency the section's ends can move by much more than it. So the search does cover the extra height; the faces' own trims, which are not moved, still decide what is kept.
   The amount is no ground for merging contacts.
 - **Widened to every wall whose `v` is a height**, whatever touches it: a cylinder's and a cone's (held at the apex). A ball, a post and a leaning rod at such rims had the same fault.
+- **A tangent point on both rims asks for more room only at matching height ends of both windows** (`ends_there`; a seam is no rim). This holds per point. The tracing reads the two rims as one line where they meet. A thread's wall has no height to move; the rod's window
+  moved 2.7e-14 mm past its foot alone parted the two, and a rod whose foot stands in the plane of a thread's end was refused (`rod_into_thread`, the rod 3e-6 mm off the thread's rim). Moving neither was tried for every
+  pair and refused bodies that build: a rod and a cone about it that end in one plane.
 - **Not the rim's own height.** Tried in its place, it answered as before the change: the section's top is rounded apart from it as well.
 - **Not the contact tolerance.** Widening by the zone also answered the tools a few 1e-7 to 4e-6 mm past contact that are still refused (`imprint_trace`), but refused ten bodies of a post in a horn
   that build now.
@@ -157524,7 +157527,8 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - **The part outside the tool**, right in volume, pinches to nothing at the touch. It is returned as before, and the check names the vertex (`vertex_not_manifold`); the operation gives no warning (PF6736).
 - Left: a wall that is itself a net ends at its knots and is not widened.
 - pin-shape: none. sampled: none. retries: none. slow-downs: one height per tangent point of a pair with a cylinder or a cone.
-- Tests: scx-boolean `split::a_tangent_rim_does_not_clip_the_wall_section_short`, `split::a_tangent_rim_of_any_wall_does_not_clip_its_section_short`.
+- Tests: scx-boolean `split::a_tangent_rim_does_not_clip_the_wall_section_short`, `split::a_tangent_rim_of_any_wall_does_not_clip_its_section_short`,
+  `split::a_touch_on_the_tool_s_seam_builds_in_either_order`, `split::two_rims_touching_in_one_plane_build_in_either_order`; scx-make `rod_into_thread`'s rods 3e-6 mm under the rim's top.
 
 ## PF8051 as built (2026-12-24, area-lab-patch-beside-1): faces beside a face that disagree with it settle nothing
 
