@@ -2043,9 +2043,9 @@ fn run_middle(
 #[cfg(test)]
 mod tests {
     use super::{
-        Budget, Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface,
-        TouchError, Vec3, band_width_bound, in_corner_wedge, judge, lens, misses_line, one_circle,
-        only_touch, rail_in_band, reach_band_clear, runs_along, straight_band_clear,
+        Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, TouchError,
+        Vec3, band_width_bound, in_corner_wedge, judge, lens, misses_line, one_circle, only_touch,
+        rail_in_band, reach_band_clear, runs_along, straight_band_clear,
     };
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
     use scx_num::frame::{Frame, Sense};
@@ -2131,7 +2131,7 @@ mod tests {
         ] {
             let (s, t) = (Sampled::of([0; 3], &a), Sampled::of([1, 0, 0], &b));
             let met = judge(&s, &t, || Some(&plane), REACH).unwrap().unwrap();
-            let mut budget = Budget::new(u64::MAX);
+            let mut budget = scx_num::budget::Budget::unlimited();
             let pair = lens(&s, &t, &met, &plane, VERTEX, &mut budget, &stop)
                 .unwrap()
                 .expect("two crossings");
@@ -2146,7 +2146,15 @@ mod tests {
                 );
             }
             if matches!(b.curve(), Curve::Nurbs(_)) {
-                let out = lens(&s, &t, &met, &plane, VERTEX, &mut Budget::new(1), &stop);
+                let out = lens(
+                    &s,
+                    &t,
+                    &met,
+                    &plane,
+                    VERTEX,
+                    &mut scx_num::budget::Budget::new(1),
+                    &stop,
+                );
                 assert!(matches!(out, Err(TouchError::Exhausted(_))), "{out:?}");
             }
         }
