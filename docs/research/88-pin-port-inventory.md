@@ -152250,8 +152250,10 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   Twice the resolution is one of the lengths asked, wherever the first step's halvings fall.
 - **Beside the node a section's box has room for a bend** (`root`): the rounding leaves the point free along one parameter, and a surface
   that bends in it moves the others by more than their own rounding.
-  Two surfaces that bend much alike and strongly leave a section so near the node undecided: bowls of curvature 1/2 that differ by
-  `x y / 60`, 10 from the origin, are refused at the node where an edge lies 1.15 resolutions down the arm.
+  Two surfaces that bend much alike and strongly may leave a section so near the node undecided: bowls of curvature 1/20 that differ
+  by `x y / 60`, 10 from the origin, may be refused at the node where an edge lies 1.15 resolutions down the arm.
+- **An arm held past a point read within the windows, and that point not shown to be its own, is undecided**, also where it leaves soon
+  after (`beside_edge`): it was dropped as an arm that had left.
 - Undecided is never "no crossing": the march is `Stalled` at the node, by name. Where a surface has no NURBS form to enclose, the
   sampled rule reads the step's uv cubics under the pin's span test (`Owed::MarchCert`, as the rest of that march) and Prove shows
   nothing. A node on a seam whose arm leaves across it is read from the seam's other side.

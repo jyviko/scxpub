@@ -154,7 +154,7 @@ impl March<'_, '_> {
                     && cone.stands_from() <= 2.0 * self.res.max(err)
                     && (self.within_coincidence(&cone.on) || self.about_node(at, &cone.on))
                     && let Some(st) = self.arc_point(np, d, ahead(at, vel, x), x)
-                    && let Some(root) = self.root(np, d, x, st)
+                    && let Some(root) = self.root(np, d, x, &st)
                     && self.in_cone(&cone, &root.st, &root.at, x)
                 {
                     (held.to, held.seen) = (x, x);
@@ -205,7 +205,7 @@ impl March<'_, '_> {
                     return Ok(false);
                 }
                 if let Some(st) = self.arc_point(np, d, ahead(at, vel, x), x)
-                    && let Some(root) = self.root(np, d, x, st)
+                    && let Some(root) = self.root(np, d, x, &st)
                     && self.in_cone(&cone, &root.st, &root.at, x)
                     && self.past_coincidence(&root)
                 {
@@ -315,11 +315,11 @@ impl March<'_, '_> {
 
     /// The crossing of the surfaces beside the solved `st`, on the section `x` along `d` from
     /// `np`: shown to be there, and the only one near.
-    fn root(&self, np: Point3, d: Vec3, x: f64, st: Box<State>) -> Option<Root> {
+    fn root(&self, np: Point3, d: Vec3, x: f64, st: &State) -> Option<Root> {
         // The corrector stops at a share of the coincidence, which beside the node is not short of
         // the section's distance: one step more from there, to rounding.
-        let point = Self::about(&st, [iv(0.0); 4]);
-        let [a, b, c, e] = self.newton(np, d, x, &st, &point)?.map(Ivl::mid);
+        let point = Self::about(st, [iv(0.0); 4]);
+        let [a, b, c, e] = self.newton(np, d, x, st, &point)?.map(Ivl::mid);
         let [ua, ub] = st.uv;
         let st = Box::new(self.state([ua + Vec2::new(a, b), ub + Vec2::new(c, e)])?);
         let point = Self::about(&st, [iv(0.0); 4]);
@@ -399,16 +399,13 @@ impl March<'_, '_> {
         if (0..2).any(|k| self.side(k).n.is_none()) {
             return Some(*st);
         }
-        let root = self.root(np, d, h, st)?;
-        let its = match piece {
-            Some(p) => {
-                let end = Self::along(&p.start, &p.rates, iv(h) - iv(p.from));
-                self.carried(np, d, h, end, &root)
-            }
-            None => {
-                let cone = held.cone.as_ref()?;
-                self.in_cone(cone, &root.st, &root.at, h)
-            }
+        let root = self.root(np, d, h, &st)?;
+        let its = if let Some(p) = piece {
+            let end = Self::along(&p.start, &p.rates, iv(h) - iv(p.from));
+            self.carried(np, d, h, end, &root)
+        } else {
+            let cone = held.cone.as_ref()?;
+            self.in_cone(cone, &root.st, &root.at, h)
         };
         its.then_some(*root.st)
     }
@@ -562,7 +559,7 @@ impl March<'_, '_> {
             return Some((Self::read_root(q), on, piece));
         }
         let w = toward(&q)?;
-        let q = self.root(np, d, x, q)?;
+        let q = self.root(np, d, x, &q)?;
         let way = Ivl::new(0.0, up(dx));
         let mut tube = Tube {
             v: [[0.0; 2]; 2],
@@ -744,7 +741,10 @@ impl March<'_, '_> {
                 // Read, not enclosed: by the speeds at the box's middle.
                 let mid = Point2::new(b[0].mid(), b[1].mid());
                 return sd.eval(mid).is_some_and(|j| {
-                    (j.su.length() * off[0].mag()).hypot(j.sv.length() * off[1].mag()) <= self.tol
+                    scx_num::fmath::hypot(
+                        j.su.length() * off[0].mag(),
+                        j.sv.length() * off[1].mag(),
+                    ) <= self.tol
                 });
             };
             certify::firsts(n, held)
@@ -861,7 +861,7 @@ mod tests {
             .unwrap();
         assert!((st.gap - g).abs() < 1e-3 * g);
         let root = m
-            .root(Point3::new(0.0, 0.0, 0.0), Vec3::X, 0.0, Box::new(st))
+            .root(Point3::new(0.0, 0.0, 0.0), Vec3::X, 0.0, &st)
             .unwrap();
         assert!(
             root.at.iter().flatten().all(|i| i.lo <= 0.0 && i.hi >= 0.0),
@@ -904,7 +904,7 @@ mod tests {
             let st = m
                 .state([Point2::new(-h, 0.0), Point2::new(0.0, -h)])
                 .unwrap();
-            let root = m.root(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, h, Box::new(st));
+            let root = m.root(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, h, &st);
             let at = root.unwrap().at;
             assert!(at[0][0].lo <= -h && at[0][0].hi >= -h, "{h}: {at:?}");
             assert!(at[0][1].lo <= 0.0 && at[0][1].hi >= 0.0, "{h}: {at:?}");
@@ -943,9 +943,7 @@ mod tests {
             let m = march_of(&s, &e, &mut budget, &stop);
             let x = -3.0 * TOL;
             let st = m.state([Point2::new(x, 0.0), Point2::new(x, 0.0)]).unwrap();
-            let root = m
-                .root(Point3::new(0.0, 0.0, 0.0), Vec3::X, x, Box::new(st))
-                .unwrap();
+            let root = m.root(Point3::new(0.0, 0.0, 0.0), Vec3::X, x, &st).unwrap();
             assert_eq!(m.past_coincidence(&root), out);
             assert!(!m.within_coincidence(&root.at) || !out);
         }
@@ -969,7 +967,7 @@ mod tests {
             let st = m.state([Point2::new(0.0, s), Point2::new(s, 0.0)]).unwrap();
             let f = |k: usize| st.j[k].normal().unwrap();
             assert!(f(0).cross(f(1)).x > 0.0, "{s}");
-            m.root(np, Vec3::X, 0.0, Box::new(st)).unwrap()
+            m.root(np, Vec3::X, 0.0, &st).unwrap()
         };
         let (low, high) = (one(-1.0), one(1.0));
         let about = |lo: f64, hi: f64| {

@@ -155,7 +155,8 @@ impl March<'_, '_> {
         }
         let from = up((iv(gap.mag()) / iv(spare)).sqrt().hi).max(f64::MIN_POSITIVE);
         let to = x + 0.5 * room;
-        if !(2.0 * from <= x) {
+        let short = 2.0 * from <= x;
+        if !short {
             return None;
         }
         // `|w| <= (|D_xx| / 2 + |F*| / x^2) / slope`, so `y` is at most this at the two ends.
@@ -216,25 +217,24 @@ impl March<'_, '_> {
                 [v[1] / det, (iv(0.0) - v[0]) / det],
                 [(iv(0.0) - u[1]) / det, u[0] / det],
             ];
-            let dh = [0, 1].map(|c| u[2] * inv[0][c] + v[2] * inv[1][c]);
+            let [[ux, uy], [vx, vy]] = inv;
+            let dh = [u[2] * ux + v[2] * vx, u[2] * uy + v[2] * vy];
             (inv, dh)
         };
         let [su, sv, suu, suv, svv] = certify::seconds(n, over)?.map(own);
         let (back, slope) = slopes(su, sv);
         let bend = |q: [Ivl; 3]| q[2] - slope[0] * q[0] - slope[1] * q[1];
         let (quu, quv, qvv) = (bend(suu), bend(suv), bend(svv));
-        let form = |i: usize, j: usize| {
-            let (a, b) = ([back[0][i], back[1][i]], [back[0][j], back[1][j]]);
+        let form = |a: [Ivl; 2], b: [Ivl; 2]| {
             quu * a[0] * b[0] + quv * (a[0] * b[1] + a[1] * b[0]) + qvv * a[1] * b[1]
         };
-        let ddh = [form(0, 0), form(0, 1), form(1, 1)];
+        let [[ux, uy], [vx, vy]] = back;
+        let (x, y) = ([ux, vx], [uy, vy]);
+        let ddh = [form(x, x), form(x, y), form(y, y)];
         if !ddh.iter().all(|x| x.is_finite()) {
             return None;
         }
-        let slack = [0, 1].map(|i| {
-            let [mx, my] = inv[i];
-            [su, sv].map(|s| s[0] * iv(mx) + s[1] * iv(my))
-        });
+        let slack = inv.map(|[mx, my]| [su, sv].map(|s| s[0] * iv(mx) + s[1] * iv(my)));
         let slack = [
             [iv(1.0) - slack[0][0], iv(0.0) - slack[0][1]],
             [iv(0.0) - slack[1][0], iv(1.0) - slack[1][1]],
