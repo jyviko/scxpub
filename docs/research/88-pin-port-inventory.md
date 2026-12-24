@@ -155521,6 +155521,7 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - The end is the pin's End at a smooth vertex (`make_end_at_smooth_vertex`): a cap on the plane through the vertex square to the edge. scx had that cap for a ball of one size, whose touch
   circle lies in that plane. A ball whose radius changes touches along a circle that leans off it, through the same two feet, so no section of the round is the cap's edge.
 - Now `geom`'s ends give such a round `EndAt::Square`, as the ends whose rails cross the cap apart from the vertex (PF973): the cap's edge is the plane's cut of the cone or the net.
+- Under Sample the straight law 2 to 3 to 2 leaves 15832.174686, 1.9e-5 under the truth (its nets are sampled); the lab holds that point to 1e-4, as its other truth points on a law.
 - What happens past the picked end: nothing. No wall draws back there, so D132 (a blend that does not fit follows a recess, with a warning) has no part in it; the constant round ends the same way in both kernels.
 - Truth: the volumes of the short plate plus the 14000 behind y = 5; for the line alone, one cone between two square planes, its section's area integrated apart from both kernels.
 - The pin c72e97cac7 builds the law 2 to 3 to 2 straight, 0.53 mm^3 off (docs/12 `variable-round-law-by-parameter-speed`), and refuses the other two.

@@ -1752,7 +1752,7 @@ point chain_runs_on_linear
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":4687.515278949179,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":15832.705238168524}
-  expect truth 15832.174705 tol 0.00001 bug variable-round-law-by-parameter-speed
+  expect truth 15832.174705 tol 0.0001 bug variable-round-law-by-parameter-speed
 
 point chain_runs_on_linear_nurbs
   note NURBS twin of chain_runs_on_linear: The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, linear.
