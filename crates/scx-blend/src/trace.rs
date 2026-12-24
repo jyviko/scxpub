@@ -9923,7 +9923,9 @@ fn round_of(surface: &Surface, p: Point3, tol: f64) -> Option<(Point3, f64)> {
 
 /// The largest principal curvature of `surface` at `uv` toward `to` (positive where the
 /// surface bends towards that side): the largest root `k` of `det(II - k I) = 0` with the
-/// normal turned to `to` (the pin's `sm_LargestCurvatureTowardBall`). Zero where the surface
+/// normal turned to `to` (the pin's `sm_LargestCurvatureTowardBall`), in a frame square on the
+/// surface: `E G - F^2`, which the pin divides by, is rounded away where the parameters shear
+/// far along the surface (row `PF7319`: 0.8 read as 1.167). Zero where the surface
 /// has no normal or degenerate partials there: nothing is refused on a reading that fails.
 pub(crate) fn curvature_toward(surface: &Surface, uv: Point2, to: Vec3) -> f64 {
     let Some(n) = surface.normal(uv, ABOVE) else {
@@ -9941,16 +9943,18 @@ pub(crate) fn curvature_toward(surface: &Surface, uv: Point2, to: Vec3) -> f64 {
     ) else {
         return 0.0;
     };
-    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
-    let (l, m, nn) = (suu.dot(n), suv.dot(n), svv.dot(n));
-    let c = e * g - f * f;
-    if !(c > 0.0) {
+    let Some([[p, _], [q, r]]) = crate::end_tight::square_frame(su, sv) else {
         return 0.0;
-    }
-    let a = l * nn - m * m;
-    let b = e * nn + g * l - 2.0 * f * m;
-    let disc = b * b - 4.0 * a * c;
-    let k = 0.5 * (b + disc.max(0.0).sqrt()) / c;
+    };
+    // the second form in the frame, where the first is the identity
+    let (l, m, nn) = (suu.dot(n), suv.dot(n), svv.dot(n));
+    let (h11, h12, h22) = (
+        l * p * p,
+        p * (l * q + m * r),
+        l * q * q + 2.0 * m * q * r + nn * r * r,
+    );
+    let half = 0.5 * (h11 - h22);
+    let k = 0.5 * (h11 + h22) + (half * half + h12 * h12).sqrt();
     if k.is_finite() { k } else { 0.0 }
 }
 
