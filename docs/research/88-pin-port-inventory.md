@@ -151368,6 +151368,18 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
 - sampled: none. retries: none. slow-downs: none.
 
 
+## PF5076 after review (12-23, area-joint-point-10): a slot's length as asked says its spans
+
+- `PlateHole::length` is the slot's length as asked, 0 for a round hole. SolidCraft's `plate_samples` counted a slot's spans by it;
+  the port read the distance between the stored ends, which is 10.000000000000002 for 10 at x = 11.1: three spans for two, and the
+  sides' middles unasked. No allowance on the stored distance repairs that: for 10.0000000000001 it is the same at x = 50 and at
+  60.4, and one taken off by the size of the coordinates is above 10 at one and below at the other. The ends still place the probes.
+- A length that is not the distance between the ends, by more than 16 `f64::EPSILON` of the farthest coordinate, is refused:
+  `EndPlateError::Length`. The ends' rounding and their distance's come to under 10.
+  So is one below 0, however near (12-24). One above 0 whose ends are stored as one point has no direction: a round hole's probes.
+- Test: `a_slot_keeps_its_spans_wherever_it_lies`, against the old rule on the length alone: at x = 50 and 60.4, 10 and
+  10.0000000000001; then 10, those two hairs over 10 and 15, and 10.001 at 2,000 places each way. `a_slots_length_is_0_or_more`.
+- sampled: `EndPlate::samples` as before. retries: none. slow-downs: none.
 
 
 
