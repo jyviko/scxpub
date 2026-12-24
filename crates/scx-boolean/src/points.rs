@@ -459,6 +459,28 @@ fn piece_near_edge(
     ops: Operands<'_>,
     side: Side,
     e: EdgeId,
+    piece: (EdgeId, &Curve),
+    ends: (f64, f64),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(ee) = ops.of(side).edge(e) else {
+        return Ok(false);
+    };
+    let EdgeShape::Curve { interval: ei, .. } = ee.shape() else {
+        return Ok(false);
+    };
+    piece_near_run(ops, side, (e, ei), piece, ends, reach, budget, stop)
+}
+
+/// [`piece_near_edge`] against the run `ei` of the edge `e` alone, whatever the rest of the
+/// edge passes.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn piece_near_run(
+    ops: Operands<'_>,
+    side: Side,
+    (e, ei): (EdgeId, &Extent1d),
     (g, gc): (EdgeId, &Curve),
     ends: (f64, f64),
     reach: f64,
@@ -468,11 +490,7 @@ fn piece_near_edge(
     let Some(ee) = ops.of(side).edge(e) else {
         return Ok(false);
     };
-    let EdgeShape::Curve {
-        curve: ec,
-        interval: ei,
-    } = ee.shape()
-    else {
+    let EdgeShape::Curve { curve: ec, .. } = ee.shape() else {
         return Ok(false);
     };
     let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
@@ -797,12 +815,15 @@ fn within_edge_crossing(
 }
 
 /// The reading of [`face_touch_of_vertex`] where the crossing's two edges `g` and `e` both end
-/// at one corner, a vertex of each that another contact holds as one place: the piece of `g`
-/// to it lies within `reach` of `e`, and that of `e` within `reach` of `g`, so the two edges
-/// share the stretch from the corner within their coincidence, whatever faces they bound.
-/// Whether the piece may stand off `e` past what the operands cannot tell apart
-/// ([`VertexTouch::removes`]); `None` where they do not. The caller has bounded the piece by
-/// the crossing's own uncertainty ([`within_edge_crossing`]).
+/// at one corner, a vertex of each that another contact holds as one place: the pieces of `g`
+/// and of `e` from the crossing to it lie within `reach` of each other, read both ways, so the
+/// two edges share the stretch from the corner within their coincidence, whatever faces they
+/// bound. Each piece is read against the other piece alone: an edge that comes back past the
+/// corner says nothing of the stretch. Whether the pieces may stand apart past what the
+/// operands cannot tell apart ([`VertexTouch::removes`]), read both ways too, so it is the same
+/// for either order of the operands; `None` where they do not share the stretch, and the
+/// readings against each face decide. The caller has bounded the piece of `g` by the crossing's
+/// own uncertainty ([`within_edge_crossing`]).
 ///
 /// Row `PF7301`: the two rails of a closing groove's chamfer leave the groove's root from one
 /// corner, 20 degrees apart, each fitted by itself: their ends stand `4e-6` apart, and the two
@@ -846,9 +867,18 @@ fn one_corner(
     else {
         return Ok(None);
     };
-    if !piece_near_edge(ops, other, e, (g, gc), (tg, tv), reach, budget, stop)?
-        || !piece_near_edge(ops, side, g, (e, ec), (te, tu), reach, budget, stop)?
-    {
+    let run = |t: f64, end: f64| Extent1d::new(t.min(end), t.max(end));
+    let (Some(rg), Some(re)) = (run(tg, tv), run(te, tu)) else {
+        return Ok(None);
+    };
+    // whether the two pieces lie within `r` of each other, both ways
+    let mut shared = |r: f64| -> Result<bool, BooleanError> {
+        Ok(
+            piece_near_run(ops, other, (e, &re), (g, gc), (tg, tv), r, budget, stop)?
+                && piece_near_run(ops, side, (g, &rg), (e, ec), (te, tu), r, budget, stop)?,
+        )
+    };
+    if !shared(reach)? {
         return Ok(None);
     }
     let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
@@ -859,8 +889,7 @@ fn one_corner(
     };
     let own =
         at(side, ge, v) + at(other, ee, u) + scx_num::tol::rounding_of_copies(ops.size()).mm();
-    let exact =
-        own >= reach || piece_near_edge(ops, other, e, (g, gc), (tg, tv), own, budget, stop)?;
+    let exact = own >= reach || shared(own)?;
     Ok(Some(!exact))
 }
 
@@ -2504,14 +2533,14 @@ mod rim_touch_tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use scx_brep::{Brep, Document, EdgeShape, FaceId};
+    use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_curve::Curve;
     use scx_num::budget::{Budget, Stop};
-    use scx_num::cert::EdgeEnd;
+    use scx_num::cert::{Basis, EdgeEnd, Recorded};
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
-    use scx_num::frame::Frame;
-    use scx_num::units::Length;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Accuracy, Length};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -2519,8 +2548,8 @@ mod rim_touch_tests {
     use scx_testkit::bodies::made::{Span, extrude, wire};
 
     use super::{
-        PieceTo, absorbed_by_vertex, face_touch_of_vertex, one_corner, piece_near_edge,
-        piece_touches_face, within_edge_crossing,
+        PieceTo, absorbed_by_vertex, face_touch_of_vertex, piece_near_edge, piece_touches_face,
+        within_edge_crossing,
     };
     use crate::contact::{Contact, Member, On, Touched};
     use crate::geom::{Operands, Side};
@@ -2708,75 +2737,205 @@ mod rim_touch_tests {
         }
     }
 
+    /// A solid on `edge`, `z` from 0 to 1 or, `below`, from -1 to 0, `edge` at `z` 0 between a
+    /// flat face and a wall and recorded to `acc`; the ring closes on the left of `edge`.
+    /// The edge and its faces.
+    fn on_edge(
+        edge: &Segment,
+        below: bool,
+        acc: f64,
+        doc: Document,
+    ) -> (Brep, EdgeId, Vec<FaceId>) {
+        let (s, t) = (edge.start(), edge.end());
+        let mut ring = vec![*edge];
+        if matches!(edge, Segment::Line { .. }) {
+            let d = t - s;
+            let apex = Point2::new(s.x + 0.5 * (d.x - d.y), s.y + 0.5 * (d.x + d.y));
+            ring.extend([Segment::line(t, apex), Segment::line(apex, s)]);
+        } else {
+            ring.push(Segment::line(t, s));
+        }
+        let region = Region::new(ring, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let from = if below { -1.0 } else { 0.0 };
+        let span = Span::new(Length::from_mm(from), Length::from_mm(from + 1.0));
+        let body = extrude(&region, &frame, span, &doc).unwrap().body;
+        let ends = [s, t].map(|p| Point3::new(p.x, p.y, 0.0));
+        let mid = edge.point_at(0.5);
+        let mid = Point3::new(mid.x, mid.y, 0.0);
+        let is_it = |e: &scx_brep::Edge<'_>| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let at = curve.point(0.5 * (interval.min() + interval.max()));
+            at.distance(mid) < 1e-9
+                && ends.iter().all(|&p| {
+                    [e.start(), e.end()]
+                        .iter()
+                        .any(|v| v.point().distance(p) < 1e-9)
+                })
+        };
+        let id = body.edges().find(is_it).unwrap().id();
+        let mut d = body.edit();
+        d.edge_mut(id).unwrap().accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(acc)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let faces: Vec<FaceId> = body.edge(id).unwrap().fins().map(|f| f.face).collect();
+        assert_eq!(faces.len(), 2);
+        (body, id, faces)
+    }
+
+    /// The reading ([`face_touch_of_vertex`]) of the crossing at `at` of `edges`, one of each
+    /// operand in that order, each recorded to half of `own`, whose starts are `held` as one
+    /// place or not: [`super::VertexTouch::removes`](super::VertexTouch), `None` where it is a
+    /// place of its own.
+    fn beside_corner(
+        edges: [&Segment; 2],
+        at: Point2,
+        held: bool,
+        reach: f64,
+        own: f64,
+    ) -> Option<bool> {
+        let doc = Document::default();
+        let (a, ea, fa) = on_edge(edges[0], false, 0.5 * own, doc);
+        let (b, eb, fb) = on_edge(edges[1], true, 0.5 * own, doc);
+        let ops = Operands { a: &a, b: &b };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let at = Point3::new(at.x, at.y, 0.0);
+        let sides = [(Side::A, ea, edges[0]), (Side::B, eb, edges[1])];
+        let crossing = sides.map(|(side, edge, _)| {
+            let EdgeShape::Curve { curve, interval } = ops.of(side).edge(edge).unwrap().shape()
+            else {
+                panic!("an edge with no curve");
+            };
+            let found = curve.invert_within(at, Some(interval), &mut budget, &stop);
+            let found = found.unwrap();
+            let foot = found.foot();
+            assert!(foot.distance < 1e-12, "the crossing is on both edges");
+            Member {
+                on: On::Edge { edge, t: foot.at },
+                point: at,
+            }
+        });
+        let corner = sides.map(|(side, edge, given)| {
+            let start = Point3::new(given.start().x, given.start().y, 0.0);
+            let e = ops.of(side).edge(edge).unwrap();
+            let v = [e.start(), e.end()]
+                .into_iter()
+                .find(|v| v.point().distance(start) < 1e-9)
+                .unwrap();
+            Member {
+                on: On::Vertex(v.id()),
+                point: v.point(),
+            }
+        });
+        let ends = corner.map(|m| match m.on {
+            On::Vertex(v) => v,
+            _ => panic!("a corner"),
+        });
+        let contact = |members: [Member; 2]| Contact {
+            members,
+            reach,
+            tangent: false,
+            sampled: [None, None],
+            banded: false,
+            off_end: None,
+            placed_by: None,
+        };
+        let mut contacts = vec![contact(crossing)];
+        if held {
+            contacts.push(contact(corner));
+        }
+        let pairs: Vec<(FaceId, FaceId)> = fa.into_iter().zip(fb).collect();
+        let touch = face_touch_of_vertex(
+            ops,
+            &Touched::of(ops, &pairs),
+            &crate::given::Given::NONE,
+            &contacts,
+            &BTreeSet::from([(Side::A, ends[0]), (Side::B, ends[1])]),
+            &contacts[0],
+            &mut budget,
+            &stop,
+        )
+        .unwrap()?;
+        assert_eq!(
+            (touch.side, touch.edge, touch.vertex),
+            (Side::A, ea, ends[0])
+        );
+        assert_eq!(touch.at, at);
+        Some(touch.removes)
+    }
+
+    /// The line of length 1 whose start is `back` before `at`, `angle` radians up from x.
+    fn line_through(at: Point2, back: f64, angle: f64) -> Segment {
+        let (x, y) = (fmath::cos(angle), fmath::sin(angle));
+        let p = |s: f64| Point2::new(at.x + s * x, at.y + s * y);
+        Segment::line(p(-back), p(1.0 - back))
+    }
+
     /// Row `PF7301`: two edges leave one corner 20 degrees apart, the second's end `off` beside
-    /// the first's, so they cross `off / sin 20` up from it: `1.02e-5` for `3.5e-6`. That is the
-    /// corner's own touch, read either way round, and not within what the operands state, so it
-    /// is recorded. It is a place of its own where the corners are not held as one, and where
+    /// the first's, so they cross `off / (2 sin 10)` up from it: `1.01e-5` for `3.5e-6`. That is
+    /// the corner's own touch, read either way round, and not within what the operands state, so
+    /// it is recorded. It is a place of its own where the corners are not held as one, and where
     /// the crossing is past what two fitted curves can be off (`off` `5.5e-6`).
     #[test]
     fn two_edges_from_one_corner_do_not_meet_again_beside_it() {
-        let doc = Document::default();
-        let (sin, cos) = (
-            fmath::sin(10.0_f64.to_radians()),
-            fmath::cos(10.0_f64.to_radians()),
+        let ten = 10.0_f64.to_radians();
+        let asked = |off: f64, held: bool, swapped: bool| {
+            let at = Point2::new(0.0, 0.0);
+            let back = 0.5 * off / fmath::sin(ten);
+            let (g, e) = (line_through(at, back, ten), line_through(at, back, -ten));
+            let edges = if swapped { [&e, &g] } else { [&g, &e] };
+            beside_corner(edges, at, held, 1e-5, 0.0)
+        };
+        for swapped in [false, true] {
+            assert_eq!(asked(3.5e-6, true, swapped), Some(true), "{swapped}");
+            assert_eq!(asked(3.5e-6, false, swapped), None, "{swapped}");
+            assert_eq!(asked(5.5e-6, true, swapped), None, "{swapped}");
+        }
+    }
+
+    /// Two edges cross 20 degrees apart, `1.2e-5` and `1.4e-5` up from starts held as one. The
+    /// shorter piece lies within `4.11e-6` of the longer, the longer's start `4.93e-6` off the
+    /// shorter. With the operands stating `4.5e-6` between them the pieces are not one within
+    /// it, so the removal is recorded, whichever operand each edge is of; stating `5e-6`, they
+    /// are, and nothing is removed.
+    #[test]
+    fn a_removal_beside_a_corner_is_the_same_for_either_operand_order() {
+        let at = Point2::new(0.0, 0.0);
+        let g = line_through(at, 1.2e-5, 0.0);
+        let e = line_through(at, 1.4e-5, 20.0_f64.to_radians());
+        for edges in [[&g, &e], [&e, &g]] {
+            assert_eq!(beside_corner(edges, at, true, 1e-5, 4.5e-6), Some(true));
+            assert_eq!(beside_corner(edges, at, true, 1e-5, 5e-6), Some(false));
+        }
+    }
+
+    /// The same with an edge that comes back: an arc of radius 1 that runs `3e-4` from its start
+    /// to the crossing and on round to `4e-5` short of its start, and a line at 0.01 radians
+    /// whose start is `3.3e-4` before the crossing. The line's start is `3.02e-5` off the arc's
+    /// piece, and `1.05e-5` off the arc's far end, which is no part of the stretch the two
+    /// share. So the removal is recorded where the operands state `2.5e-5`, and where the
+    /// contact reaches `2.8e-5` the two do not share the stretch: the faces decide, and the
+    /// starts stand `3.3e-6` off each other's walls, more than a quarter of the tolerance.
+    #[test]
+    fn an_edge_that_comes_back_past_its_corner_says_nothing_of_the_stretch() {
+        let round = |a: f64| Point2::new(fmath::sin(a), 1.0 - fmath::cos(a));
+        let turn = core::f64::consts::TAU - 4e-5;
+        let arc = Segment::arc(
+            Point2::new(0.0, 1.0),
+            round(0.0),
+            round(turn),
+            Sense::Forward,
         );
-        let line = |y: f64, up: f64| {
-            let points = vec![[0.0, y, 0.0], [cos, y + up * sin, 0.0]];
-            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-            let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
-            wire(&c, Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap()
-        };
-        let asked = |off: f64, held: bool, side: Side| {
-            let (a, b) = (line(0.0, 1.0), line(off, -1.0));
-            let ops = Operands { a: &a, b: &b };
-            let [ea, eb] = [&a, &b].map(|x| x.edges().next().unwrap());
-            // the lines are of unit length, so a parameter is a length
-            let t = 0.5 * off / sin;
-            let at = Point3::new(t * cos, t * sin, 0.0);
-            let on = |e: scx_brep::EdgeId| Member {
-                on: On::Edge { edge: e, t },
-                point: at,
-            };
-            let end = |v: scx_brep::Vertex<'_>| Member {
-                on: On::Vertex(v.id()),
-                point: v.point(),
-            };
-            let contact = |members: [Member; 2]| Contact {
-                members,
-                reach: 1e-5,
-                tangent: false,
-                sampled: [None, None],
-                banded: false,
-                off_end: None,
-                placed_by: None,
-            };
-            let mut contacts = vec![contact([on(ea.id()), on(eb.id())])];
-            if held {
-                contacts.push(contact([end(ea.start()), end(eb.start())]));
-            }
-            let (g, e) = match side {
-                Side::A => (ea, eb),
-                Side::B => (eb, ea),
-            };
-            let piece = PieceTo {
-                side,
-                g: g.id(),
-                tg: t,
-                v: g.start().id(),
-                tv: 0.0,
-            };
-            let EdgeShape::Curve { curve: gc, .. } = g.shape() else {
-                panic!("an edge with no curve");
-            };
-            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let one = one_corner(ops, &contacts, piece, (e.id(), t), 1e-5, &mut budget, &stop);
-            let angle = within_edge_crossing(ops, (gc, t, 0.0), (side.other(), e.id(), t), 1e-5);
-            (angle, one.unwrap())
-        };
-        for side in Side::BOTH {
-            assert_eq!(asked(3.5e-6, true, side), (true, Some(true)), "{side:?}");
-            assert_eq!(asked(3.5e-6, false, side), (true, None), "{side:?}");
-            assert!(!asked(5.5e-6, true, side).0, "{side:?}");
+        let at = round(3e-4);
+        let line = line_through(at, 3.3e-4, 0.01);
+        for edges in [[&arc, &line], [&line, &arc]] {
+            assert_eq!(beside_corner(edges, at, true, 4e-5, 2.5e-5), Some(true));
+            assert_eq!(beside_corner(edges, at, true, 4e-5, 3.1e-5), Some(false));
+            assert_eq!(beside_corner(edges, at, true, 2.8e-5, 1e-5), None);
         }
     }
 
