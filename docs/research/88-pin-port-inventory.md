@@ -161569,3 +161569,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Not carried: the pin's test that the join helps (`improves`) and its second try with the pieces apart. scx joins wherever the stored surfaces are equal, as before.
 - Tests: `a_block_open_at_a_round_whole_or_split_cuts_its_walls_square` (18 faces where split), `a_capsule_open_at_a_dome_split_any_way_opens_as_one_does`
   (counts of the faces left). Sampled: none. Retries: none.
+- `a_cut_dome_in_several_faces_opens_as_one` and `a_dome_split_down_to_its_base_opens_as_one_does` count one face left per piece of the dome that reaches under
+  the rim. A dome whose ball leans, split across and upright, needs `PF7867`: its cavity's sphere is placed about the wall's axis, and the body's keeps its own.
+- **Cost**, shell alone, CI runner, best of 7, Sample, joined body shelled before / now: the block 3.60 / 3.69 ms, a capsule of radius 5 split across at wall 1
+  0.87 / 1.36 ms (whole: 0.7 ms). The capsule's half millisecond is the cut by Boolean in place of the direct writer.
+- Not cured: the split capsule with its curved faces on nets is refused `TopologyChanges` (`FaceCloses`), as before, and so is the whole one (`EdgeSurface`).
