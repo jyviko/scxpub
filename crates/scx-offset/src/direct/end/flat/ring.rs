@@ -1,22 +1,21 @@
 // Written for solidcorex. Apache-2.0.
 //! A flat that leaves a ball or a ring torus, and the seam of the wall it
 //! crossed. The seam is joined again where it stands.
+use super::super::{Cx, OffsetError, scan};
 use super::support::{Round, Side};
 use super::{Brep, EPS, Event, FaceId, FaceSide, outward_plane};
 use scx_brep::op::{Removal, Removed, owing, spanning};
 use scx_brep::{Draft, EdgeId, EdgeShape, UseGeom, VertexId};
-use scx_curve::{AngleLine2, Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Basis;
+use scx_curve::{AngleLine2, Circle, Curve, Curve2};
+use scx_num::budget::Budget;
+use scx_num::cert::{Basis, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_surface::{Aim, Surface, curve_surface_gap};
-
-/// What reading the joined arc of a seam against its own wall may cost: an arc that lies on
-/// the wall to rounding takes a few points.
-const SEAM_WORK: u64 = 4096;
+use scx_surface::{Aim, GapError, Surface, curve_surface_gap};
+use std::sync::Arc;
 
 /// The flat gone from the wall of `round`, which its cut meets in one disk.
 /// None unless nothing higher than the resolution is left past the plane
@@ -48,11 +47,7 @@ pub(super) fn leave(
             return None;
         }
     }
-    let left = removed(left, round.cap(left));
-    Some(match rejoin(b, id, wall, from, tick) {
-        Some(draft) => Event::Rejoined(Box::new(draft), left),
-        None => Event::Gone(left),
-    })
+    Some(Event::Leaves(wall.id(), removed(left, round.cap(left))))
 }
 
 /// Silent only where the plane is known to touch the wall or miss it.
@@ -94,22 +89,30 @@ pub(super) fn restore(
     }
     let round = Round::ring(t.frame(), major, minor);
     let own = |f: scx_brep::Face<'_>| f.id() == wall.id();
-    // The torus's local deletion has no closure for one neighbour, so a
-    // seam that does not join leaves the edit to replacement.
-    leave(b, id, wall, &round, [from, to], own, tick).filter(|e| matches!(e, Event::Rejoined(..)))
+    leave(b, id, wall, &round, [from, to], own, tick)
 }
 
-/// `b` without its flat `id`, whose whole rim lies on `wall`, where the rim
-/// meets the wall's seam in two places or touches it in one: the two pieces
-/// of the seam run on over the disk as one edge, on both sides of the chart.
-/// None where the rim meets anything else.
-fn rejoin(
+/// The two pieces of a wall's seam that a flat parts, and the rim between.
+struct Parted {
+    rim: Vec<EdgeId>,
+    tips: Vec<VertexId>,
+    pieces: [EdgeId; 2],
+    circle: Circle,
+    /// Where each piece runs on the circle, and the whole they make.
+    runs: [Extent1d; 2],
+    span: Extent1d,
+}
+
+/// The seam parted by the flat `id`, whose whole rim lies on `wall`, where the
+/// rim meets it in two places or touches it in one. None where the rim meets
+/// anything else.
+fn parted(
     b: &Brep,
     id: FaceId,
     wall: scx_brep::Face<'_>,
     (p, n): Side,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<Draft> {
+) -> Option<Parted> {
     let mut rim: Vec<EdgeId> = Vec::new();
     let mut tips: Vec<VertexId> = Vec::new();
     for u in b.face(id)?.uses() {
@@ -172,32 +175,102 @@ fn rejoin(
     {
         return None;
     }
+    Some(Parted {
+        pieces: [left.id(), right.id()],
+        rim,
+        tips,
+        circle: c,
+        runs: [i, j],
+        span,
+    })
+}
+
+/// How far the joined arc stands from `wall`, over the piece put back too.
+/// None where it cannot be bounded. The work is the caller's, on every way out.
+fn apart(
+    seam: &Parted,
+    wall: &Surface,
+    zone: f64,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Length>, OffsetError> {
+    let before = budget.used();
+    let gap = curve_surface_gap(
+        &Curve::Circle(seam.circle),
+        &seam.span,
+        wall,
+        Aim::Width(zone / 64.),
+        budget,
+        cx.stop,
+    );
+    cx.scratch.note_charged(budget.used() - before);
+    let gap = match gap {
+        Ok(gap) => gap,
+        Err(e) if e.kind() == ErrorKind::Exhausted => return Err(OffsetError::Exhausted),
+        Err(e) if e.kind() == ErrorKind::Cancelled => return Err(OffsetError::Stopped),
+        // Its upper end holds; past the zone it would say nothing of the joint.
+        Err(GapError::Undecided { reached, .. }) if reached.upper() <= zone => reached,
+        Err(_) => return Ok(None),
+    };
+    Ok(gap
+        .upper()
+        .is_finite()
+        .then(|| Length::from_mm(gap.upper())))
+}
+
+/// `b` without its flat `id`, which leaves the wall: the two pieces of the
+/// seam it parts run on over the disk as one edge, on both sides of the chart.
+/// None where there are no two such pieces.
+pub(in super::super) fn rejoin(
+    b: &Brep,
+    id: FaceId,
+    wall: FaceId,
+    from: Side,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Draft>, OffsetError> {
+    let Some(wall) = b.face(wall) else {
+        return Ok(None);
+    };
+    let Some(seam) = scan(cx, budget, |tick| parted(b, id, wall, from, tick))? else {
+        return Ok(None);
+    };
     // Each piece's record speaks of that piece alone. Read the whole of the
     // joined arc against the wall, the part put back over the disk too.
-    let (l, r) = (&left.geometry().accuracy, &right.geometry().accuracy);
-    let accuracy = if l.is_some() || r.is_some() {
+    let [l, r] = seam
+        .pieces
+        .map(|e| b.edge(e).and_then(|e| e.geometry().accuracy.clone()));
+    let mut accuracy = None;
+    if l.is_some() || r.is_some() {
         let zone = b.resolution().zone().mm();
-        let mut spent = Budget::new(SEAM_WORK);
-        let off = curve_surface_gap(
-            &Curve::Circle(c),
-            &span,
-            wall.surface(),
-            Aim::Width(zone / 64.),
-            &mut spent,
-            &Stop::new(),
-        )
-        .ok()?;
-        for _ in 0..spent.used() {
-            tick()?;
+        let Some(off) = apart(&seam, wall.surface(), zone, cx, budget)? else {
+            return Ok(None);
+        };
+        accuracy = spanning(l.as_ref(), r.as_ref(), off);
+        if accuracy.is_none() {
+            return Ok(None);
         }
-        Some(spanning(
-            l.as_ref(),
-            r.as_ref(),
-            Length::from_mm(off.upper()),
-        )?)
-    } else {
-        None
-    };
+    }
+    scan(cx, budget, |tick| join(b, id, wall, seam, accuracy, tick))
+}
+
+fn join(
+    b: &Brep,
+    id: FaceId,
+    wall: scx_brep::Face<'_>,
+    seam: Parted,
+    accuracy: Option<Arc<Recorded>>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Draft> {
+    let Parted {
+        rim,
+        tips,
+        pieces: [left, right],
+        circle: c,
+        runs,
+        span,
+    } = seam;
+    let last = b.edge(right)?.end().id();
     // An earlier edit writes each piece's map from its own end, so the two may
     // start a stored coordinate's roundoff apart.
     let r = c.radius().mm();
@@ -205,22 +278,22 @@ fn rejoin(
     let mut draft = b.edit();
     let doc = scx_brep::Document::with_resolution(b.resolution());
     let mut kept = draft.kept_uses(wall.id(), &doc)?;
-    kept.forget(left.id());
+    kept.forget(left);
     draft.remove_face(id)?;
-    let g = draft.edge_mut(left.id())?;
-    g.ends[1] = right.end().id();
+    let g = draft.edge_mut(left)?;
+    g.ends[1] = last;
     g.accuracy = accuracy;
     let EdgeShape::Curve { interval, .. } = &mut g.shape else {
         return None;
     };
     *interval = span;
     let owed = draft.edit_face(wall.id(), |rec| {
-        extend(rec, &rim, [left.id(), right.id()], [i, j], slack, tick)
+        extend(rec, &rim, [left, right], runs, slack, tick)
     })??;
     for &e in &rim {
         draft.remove_edge(e)?;
     }
-    draft.merge_edge(right.id(), left.id())?;
+    draft.merge_edge(right, left)?;
     for v in tips {
         draft.remove_vertex(v)?;
     }
@@ -231,10 +304,7 @@ fn rejoin(
     if !owed.is_empty() {
         draft.edit_face(wall.id(), |rec| {
             for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                for (_, basis) in owed
-                    .iter()
-                    .filter(|o| (left.id(), o.0) == (u.edge, u.sense))
-                {
+                for (_, basis) in owed.iter().filter(|o| (left, o.0) == (u.edge, u.sense)) {
                     u.bound = Some(owing(*basis, u.bound.as_deref()));
                 }
             }
@@ -302,4 +372,47 @@ fn extend(
     // A rim that only touches the seam can bound the wall by itself.
     rec.loops.retain(|l| !l.uses.is_empty());
     Some(owed)
+}
+
+/// The reading of a joined seam pays from the caller's allowance on every way out, and ends
+/// where the caller stops it.
+#[test]
+fn a_seam_s_reading_is_the_caller_s_work() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{budget::Stop, frame::Frame};
+    let wall = scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(44.), Sense::Forward);
+    let wall = Surface::Sphere(wall.unwrap());
+    let run = |a, b| Extent1d::new(a, b).unwrap();
+    let seam = Parted {
+        rim: Vec::new(),
+        tips: Vec::new(),
+        pieces: [EdgeId::from_raw(0); 2],
+        circle: Circle::new(Frame::WORLD, Length::from_mm(44.), Sense::Forward).unwrap(),
+        runs: [run(0., 1.), run(2., 3.)],
+        span: run(0., 3.),
+    };
+    let doc = Document::default();
+    let read = |budget: &mut Budget, stop: &Stop| {
+        let mut pc = PlainCx::new();
+        let out = apart(&seam, &wall, 1e-5, &mut pc.cx_stopping(&doc, stop), budget);
+        assert_eq!(pc.charged(), budget.used());
+        out
+    };
+    let mut all = Budget::unlimited();
+    let off = read(&mut all, &Stop::new()).unwrap().unwrap();
+    assert!(off.mm() < 1e-6 && all.used() > 0);
+    for limit in 0..all.used() {
+        let mut small = Budget::new(limit);
+        assert!(matches!(
+            read(&mut small, &Stop::new()),
+            Err(OffsetError::Exhausted)
+        ));
+        assert!(small.used() > 0);
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        read(&mut Budget::unlimited(), &stop),
+        Err(OffsetError::Stopped)
+    ));
 }

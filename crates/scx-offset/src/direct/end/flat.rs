@@ -12,14 +12,15 @@ use scx_num::vector3d::{Point3, Vec3};
 use support::{Round, Side, Wall};
 
 pub(super) mod net;
-mod ring;
+pub(super) mod ring;
 mod support;
 
 pub(super) enum Event {
     /// The flat ends on a net, which may stand for a cylinder.
     Net,
-    /// As `Gone`, with the wall's seam joined again where the flat was.
-    Rejoined(Box<scx_brep::Draft>, Option<Removed>),
+    /// As `Gone`, off the wall of a ball or a ring, whose seam the flat may
+    /// part: it is joined again where the flat was.
+    Leaves(FaceId, Option<Removed>),
     /// No chord is left. Unless the plane is known to miss the wall, the
     /// segment it still cuts, no higher than the resolution anywhere.
     Gone(Option<Removed>),

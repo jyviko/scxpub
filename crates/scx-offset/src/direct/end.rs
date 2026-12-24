@@ -431,19 +431,29 @@ fn with_cap(
     } else {
         event
     };
-    if let Some(flat::Event::Rejoined(draft, left)) = event {
-        let (body, changes) = draft.finish(cx.doc).map_err(|_| super::topology(&[id]))?;
-        let mut made = Done::new(body, changes, Report::empty(0));
-        if let Some(left) = left {
-            made = without(made, id, left, cx)?;
+    let event = if let Some(flat::Event::Leaves(wall, left)) = event {
+        if let Some(draft) = flat::ring::rejoin(b, id, wall, (p, n), cx, &mut budget)? {
+            let (body, changes) = draft.finish(cx.doc).map_err(|_| super::topology(&[id]))?;
+            let mut made = Done::new(body, changes, Report::empty(0));
+            if let Some(left) = left {
+                made = without(made, id, left, cx)?;
+            }
+            cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+            made.report = Report {
+                work: budget.used(),
+                ..made.report
+            };
+            return Ok(Some(made));
         }
-        cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
-        made.report = Report {
-            work: budget.used(),
-            ..made.report
-        };
-        return Ok(Some(made));
-    }
+        // A ring's local deletion has no closure for one neighbour, so a seam
+        // that does not join there leaves the edit to replacement.
+        let ring = b
+            .face(wall)
+            .is_none_or(|f| matches!(f.surface(), Surface::Torus(_)));
+        (!ring).then_some(flat::Event::Gone(left))
+    } else {
+        event
+    };
     if let Some(flat::Event::PastFlat(side)) = event {
         let plane = b
             .face(side)

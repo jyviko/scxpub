@@ -1771,6 +1771,35 @@ fn an_enlarged_ball_joins_its_seam_over_the_whole_of_it() {
     });
 }
 
+/// Whatever unit of work the limit falls on, joining an enlarged ball's seam is exhausted: never
+/// refused as geometry, never another body. A stop set by the caller ends it as one.
+#[test]
+fn a_limit_or_a_stop_while_a_scaled_seam_is_joined_ends_the_edit() {
+    let doc = Document::default();
+    let (b, cut) = enlarged_ball(&mut PlainCx::new().cx(&doc), doc);
+    let run = |cx: &mut Cx<'_>| direct::move_faces(&b, &[cut], Motion::Offset(mm(6.)), cx);
+    let mut full = PlainCx::new();
+    let out = run(&mut full.cx(&doc)).unwrap();
+    assert_eq!(out.body.faces().len(), 1);
+    let total = full.charged();
+    assert_eq!(total, out.report.work);
+    for limit in (0..total).step_by(usize::try_from(total / 400).unwrap() + 1) {
+        let out = run(&mut PlainCx::with_budget(limit).cx(&doc));
+        assert_eq!(
+            out.as_ref().err().map(scx_offset::OffsetError::kind),
+            Some(scx_num::error::ErrorKind::Exhausted),
+            "limit {limit} of {total}: {:?}",
+            out.err()
+        );
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        run(&mut PlainCx::new().cx_stopping(&doc, &stop)),
+        Err(scx_offset::OffsetError::Stopped)
+    ));
+}
+
 /// The two-flat bar with its wall written as two nets, their points and weights kept to
 /// `digits` significant digits as a file might.
 fn net_bar(digits: Option<usize>, cx: &mut Cx<'_>, doc: Document) -> Option<(Brep, FaceId)> {
