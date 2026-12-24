@@ -3903,15 +3903,30 @@ fn open_pole(
 
 /// `gap` moved by whole `period`s to the sign of `sign`, in `(0, period]` in size: the
 /// length of a pole segment.
+///
+/// Where the ends meet ([`meets`]) a segment of zero is the whole turn, and it ends on the
+/// target all the same: past the parameter's own rounding, the step between the ends is part of
+/// it ([`past_whole`]). `tol` is wide for an end a rounding off the pole, and a whole turn alone
+/// then stopped short of the next use by a step the joint after it refused (row PF4788: a
+/// curve tangent to a ball net's seam at its pole, its end `8e-16` off it and `3.3e-4` round).
 fn toward(gap: f64, period: f64, tol: f64, sign: f64) -> f64 {
-    let m = if meets(gap, period, tol) {
-        // A segment of zero is the whole turn.
-        period
+    if meets(gap, period, tol) {
+        period * sign + past_whole(gap, period)
     } else {
         let g = gap * sign;
-        g - period * (g / period).floor()
-    };
-    m * sign
+        (g - period * (g / period).floor()) * sign
+    }
+}
+
+/// What `gap` is past the nearest whole number of `period`s; zero within the parameter's own
+/// rounding (`1e-12` of the period, as in [`meets`]).
+fn past_whole(gap: f64, period: f64) -> f64 {
+    let rest = gap - period * (gap / period).round();
+    if rest.abs() <= period * 1e-12 {
+        0.0
+    } else {
+        rest
+    }
 }
 
 /// Whether `gap` is whole periods: a gap a rounding short of a whole period is a whole
@@ -4022,7 +4037,8 @@ const MOST_OPEN_PASSES: usize = 6;
 /// #23153, has both its closing choices negative). Two closing choices of one sign differ by a
 /// whole turn one way at one pole and the other way at the other, which adds the whole
 /// surface between and covers the face's region again, so the fewest is the face. A pass
-/// made no turn becomes a point and the uses after it in the walk move back by its turn.
+/// made no turn becomes a point, or the step it is left with where its ends meet only within the
+/// rounding of their places ([`toward`]), and the uses after it in the walk move back by its turn.
 /// `[start, end]` are where the walk starts and where it ends as placed; gives the new end.
 /// `periods` are those the loop was placed by, a closed net's seams ([`Seams`]) among them: by
 /// the surface's own alone, a net with none kept a use's pcurve a whole turn off its ends (row
@@ -4068,10 +4084,24 @@ fn decided_passes(
             let Some(Some((_, [s, e]))) = cand.get(k).cloned() else {
                 return Err(undecided);
             };
-            let d = e - s;
-            let back = whole(-d, periods);
+            // The turn goes; what the pass runs past it to the next use ([`toward`]) stays.
+            let back = whole(s - e, periods);
+            let d = Vec2::new(
+                -back[0] * periods[0].unwrap_or(0.0),
+                -back[1] * periods[1].unwrap_or(0.0),
+            );
+            let rest = Vec2::new(
+                periods[0].map_or(0.0, |p| past_whole(e.x - s.x, p)),
+                periods[1].map_or(0.0, |p| past_whole(e.y - s.y, p)),
+            );
             if let Some(slot) = cand.get_mut(k) {
-                *slot = Some((UseGeom::Point(s), [s, s]));
+                let to = s + rest;
+                *slot = Some(match items.get(k) {
+                    Some(item) if rest != Vec2::new(0.0, 0.0) => {
+                        (pole_segment(s, to, item.sense, item.edge)?, [s, to])
+                    }
+                    _ => (UseGeom::Point(s), [s, s]),
+                });
             }
             for (i, slot) in cand.iter_mut().enumerate() {
                 if walk(i) <= walk(k) {
@@ -5237,5 +5267,40 @@ impl crate::Located for PcurveWriteError {
             | Self::CollapsedRun { .. }
             | Self::PoleTurnUndecided { .. } => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod pole_turns {
+    use super::{past_whole, toward};
+
+    /// Ends that meet within the rounding of their places make the whole turn, and the turn
+    /// still ends on its target: a step past the parameter's own rounding is part of it.
+    #[test]
+    fn a_whole_turn_ends_on_its_target() {
+        let (period, wide) = (1.0, 0.1);
+        for step in [3.3e-4, -3.3e-4, 0.0] {
+            for whole in [-1.0, 0.0, 1.0] {
+                for sign in [-1.0, 1.0] {
+                    let gap = step + whole * period;
+                    let turn = toward(gap, period, wide, sign);
+                    assert!(
+                        (turn - sign * period).abs() <= 3.4e-4,
+                        "{gap} {sign}: {turn}"
+                    );
+                    let left = past_whole(gap - turn, period);
+                    assert!(left.abs() < 1e-15, "{gap} {sign}: {left} left");
+                }
+            }
+        }
+    }
+
+    /// A step within the parameter's own rounding is none, and one the places tell apart is
+    /// turned the way asked, by less than a period.
+    #[test]
+    fn a_rounding_is_no_step_and_a_real_one_goes_its_own_way() {
+        assert!((toward(1e-14, 1.0, 0.0, 1.0) - 1.0).abs() < 1e-15);
+        assert!((toward(0.25, 1.0, 0.0, 1.0) - 0.25).abs() < 1e-15);
+        assert!((toward(0.25, 1.0, 0.0, -1.0) + 0.75).abs() < 1e-15);
     }
 }
