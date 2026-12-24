@@ -160241,3 +160241,25 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - Sampled: none. Retries: none. Slow-downs: a sunk rod under a 73 degree flange, three operations with their checks, 403.1M to 415.2M instructions (the
   cut is made at two more points); a rod clear of the post, the same count.
 - Nets, the rod's wall: the answers asked are main's, four places by three operations; not swept.
+## PF8087 as built (2026-12-24)
+
+Under Prove a net may keep spans whose certificate stopped at the bisection floor. A rail that needs the net's bound owes `NetSpanFloor` for them. Where
+both rails have closed forms on their supports nothing was said.
+
+- **What is owed** (`insert/net_floor.rs`). One pass over the made faces before the insert's finish. A face whose kept part of the net holds a floor span
+  owes `NetSpanFloor` (134), or `FarNetSpan` far out, on its own uses of its two rails. No edge's record was false: what is not proved is the
+  face's inside against the ball, and a face has no record.
+- **Only the rails.** Ribs, cuts and end edges are measured against the net itself, and a cut's certificate is read later (`knee.rs`).
+  A debt is written only where a use has no record or owes already: no certificate or measured length is replaced. Where neither
+  rail is free, or there is none (a lens), one use with no record takes it, else the body's notes do.
+- **The basis alone.** No shape, accuracy or refusal changes. The debt goes with the face when it is deleted.
+- **A cut keeps it** (`scx-brep` `pcurve.rs`). The writer gives a cut face's rail its exact form afresh and dropped what the use owed. A given record
+  that states no length and only a debt now stays where the exact form records nothing; no record is replaced. Read in the code, one other place writes such a
+  record on a use: `direct/end/flat/ring.rs`, which hands a removed rim's debt to the uses left. A debt that states a length is still dropped there (open).
+- **Recorded rows.** Twelve pin-test rounds go from built to built, sampled, owing `NetSpanFloor`, `pt-943d237ce58ecd78#0` among them, whose sampled gap is at the tolerance.
+  Seven of them have a test of their own (`a_round_over_the_pin_s_spline_mitre_seam_...`), which now expects the debt.
+- **Outside the corpora.** The tee of two pipes of radius 8 (`closing_on_a_seam`): the round at 0.25, 1 and 2 owes it at all six placements of the seams,
+  once on each rail. Its spans were as unproved before; nothing said so.
+- **Limit.** A cut that takes both rails and leaves a piece of the round leaves nothing said on it.
+- sampled: no new tag; `NetSpanFloor`, pending. retries: none. perf: one walk over each made net's spans.
+- Test: `elbow_halves` `a_net_left_at_the_floor_says_so_and_changes_no_later_answer`.

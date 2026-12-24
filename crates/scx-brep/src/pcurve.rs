@@ -1143,6 +1143,11 @@ impl Draft {
                 .cloned(),
             _ => None,
         };
+        // A given use that states no length and only owes a proof still owes it where its exact
+        // form is written afresh with nothing to record (row PF8087).
+        let debt = (given.as_ref())
+            .and_then(|g| g.bound.clone())
+            .filter(|r| r.stated().is_none());
         // The face's own tolerance, the pin's tau_f of Edge test 13: a given trim is held to
         // the edge's reach plus it ([`given_bound`]); the zone where the caller states none.
         let face = match &*mode {
@@ -1373,6 +1378,7 @@ impl Draft {
                         (Err(cause), _) => return Err(refusal(edge, cause, re)),
                     }
                 };
+                let bound = bound.or(debt);
                 Kind::Curve {
                     pc,
                     interval,
