@@ -7351,7 +7351,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 ### `narrow-strip-far-out-called-a-curve`
 
 **Far from the origin solidcore's surface check calls a sound narrow face a curve.**
-- Input: the flat strip `(2^26, u 2^-14, v)`, u and v in 0..1 (degree 1 net, every coordinate exact): 6.1e-5 mm wide, six zones, and 1 mm long, 67 m from the origin.
+- Input: the flat strip `(2^26, u 2^-14, v)`, u and v in 0..1 (degree 1 net, every coordinate exact): 6.1e-5 mm wide, six zones, and 1 mm long, 67 km from the origin.
 - Truth: a rectangle. Its partials are square to each other, `2^-14` and 1 long, and the same strip at `x = 0` is sound.
 - solidcore (pin c72e97cac7, by reading, not run): `base_is_degenerate_curve` (surface/surface/p1.rs) also takes a partial as zero within `1e-12 (1 + max |coordinate|)`
   of two corners where what it spans across the domain is within that too. At `2^26` that is 6.7e-5, so every `Su` is zero and the strip is a curve.
