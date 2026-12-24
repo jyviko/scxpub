@@ -962,13 +962,16 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
                         // A wall of less than half a turn is read as the rod's cylinder
                         // (`reading`, PF907b), a longer one as a net of the other's
                         // revolution: only walls with one normal, or dented, reach the shared region.
-                        // Sample's own arms decide the dented ones, each marked for its own step.
-                        let own_arm = dent && proofs == scx_num::cert::Proofs::Sample;
-                        let marked = if own_arm {
-                            !(owed.is_empty() && scx_brep::op::decided_warnings(&x).is_empty())
+                        // Sample's own arm marches the dented ones, marked on an edge of a wall.
+                        let marked = if dent && proofs == scx_num::cert::Proofs::Sample {
+                            marked_on_nets(&x, Owed::MarchCert, 1)
                         } else {
                             owed.iter().any(|w| w.kind == region)
                         };
+                        // walls proved one are not marched either
+                        if d < 0.0 && !dent && !same && marked_on_nets(&x, Owed::MarchCert, 0) {
+                            return Err("a march of walls proved one".to_owned());
+                        }
                         if d < 0.0 && marked != (dent || same) {
                             return Err(format!("owes {owed:?}"));
                         }
@@ -1025,9 +1028,9 @@ fn a_union_owing_the_boundary_curve_warns_of_it() {
         let boundary = WarningKind::Sampled {
             owed: Owed::BoundaryCurve,
         };
-        // under Sample its own arm may decide the pair, which is marked as decided
+        // under Sample its own arm marches the pair, marked on the edge between the two walls
         let marked = match proofs {
-            scx_num::cert::Proofs::Sample => !(owed.is_empty() && decided.is_empty()),
+            scx_num::cert::Proofs::Sample => marked_on_nets(&done.body, Owed::MarchCert, 2),
             _ => owed.iter().any(|w| w.kind == boundary),
         };
         assert!(marked, "{proofs:?}: {owed:?} {decided:?}");
@@ -1112,13 +1115,23 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
                 owed: Owed::BoundaryCurve,
             };
             let decided = scx_brep::op::decided_warnings(&got);
-            // under Sample its own arm may decide the pair, which is marked as decided
-            let marked = owed.contains(&boundary)
-                || proofs == scx_num::cert::Proofs::Sample && !decided.is_empty();
             if dent {
+                // under Sample its own arm marches the pair, marked on the edge between the walls
+                let marked = match proofs {
+                    scx_num::cert::Proofs::Sample => marked_on_nets(&got, Owed::MarchCert, 2),
+                    _ => owed.contains(&boundary),
+                };
                 assert!(marked, "{turn}: {owed:?} {decided:?}");
             } else {
+                // nothing about the two walls: what Sample decides here is edges' roots and feet
                 assert!(owed.is_empty(), "{turn}: {owed:?}");
+                let of_edges = |w: &scx_brep::op::Warning| {
+                    let WarningKind::Decided { owed } = w.kind else {
+                        return false;
+                    };
+                    matches!(owed, Owed::SampledRoots | Owed::SurfaceFoot)
+                };
+                assert!(decided.iter().all(of_edges), "{turn}: {decided:?}");
             }
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let settings = Settings::new();
@@ -1127,6 +1140,25 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
             assert!(found.list.is_empty(), "{turn} {dent}: {:?}", found.list);
         }
     }
+}
+
+/// Whether an edge of `body` with at least `nets` of its faces on nets is marked for `kind`, as
+/// owed or as decided by a sampled arm. The edge between two dented walls has two: a mark there
+/// is of that pair, and of no other the operation met.
+fn marked_on_nets(body: &Brep, kind: Owed, nets: usize) -> bool {
+    scx_brep::op::sampled_warnings(body)
+        .iter()
+        .chain(&scx_brep::op::decided_warnings(body))
+        .filter(|w| {
+            matches!(w.kind, WarningKind::Sampled { owed } | WarningKind::Decided { owed } if owed == kind)
+        })
+        .any(|w| {
+            let scx_brep::Entity::Edge(e) = w.entity else {
+                return false;
+            };
+            let on = |u: &scx_brep::Use<'_>| matches!(u.face().surface(), Surface::Nurbs(_));
+            body.edge(e).unwrap().uses().filter(on).count() >= nets
+        })
 }
 
 /// How far [`dented`] pushes a wall that is to be no cylinder and no revolution.
