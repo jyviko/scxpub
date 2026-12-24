@@ -88,7 +88,7 @@ pub use sampled::{
 };
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
-    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans,
+    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans, Withheld,
 };
 pub use zeros::{
     Interrupted, RimSide, Stall, StallWhy, ZeroChain, ZeroRim, ZeroTrace, trace_zeros,

@@ -4577,6 +4577,7 @@ fn branch(
             definitions: None,
             walls: None,
             read: None,
+            displaced: false,
         },
     }))
 }

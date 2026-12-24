@@ -157,6 +157,7 @@ fn carried(c: &Certificate, off: [f64; 2], along: [f64; 2], to: Option<f64>) -> 
         definitions: (along == off).then(|| c.definitions.clone()).flatten(),
         // The surfaces cross along the branch though its distance from the crossing is not
         // claimed: no span is named.
+        displaced: to.is_none() && (crossing || c.walls.is_some()),
         walls: walls.or_else(|| (crossing && to.is_none()).then(|| WallSpans::from(Vec::new()))),
         read: c.read.map(|r| {
             let [ra, rb] = r.on_surface;
@@ -520,6 +521,7 @@ mod tests {
     use scx_nurbs::NurbsCurve;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
+    use super::super::traced::{Ends, Withheld};
     use super::*;
 
     /// A strip of degree 1 along u with weights `w` and 2 on its two sides, and the same strip
@@ -567,5 +569,58 @@ mod tests {
         }
         // the weight runs out before u = 2
         assert_eq!(along(0.5, -1.5)[0], f64::INFINITY);
+    }
+
+    /// What a branch of each kind says once its surfaces are known to stand off: a crossing with no
+    /// proof and one through a strip that their stored places are why, a touch that it is a touch.
+    #[test]
+    fn a_displaced_branch_says_why_it_states_no_crossing() {
+        let d = Length::from_mm(1e-7);
+        let point = NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0; 3], [1.0, 0.0, 0.0]],
+            None,
+        );
+        let uv = || Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let curve = std::sync::Arc::new(point.unwrap());
+        let strip = || Some(WallSpans::from(Vec::new()));
+        for (bound, walls, to, before, after) in [
+            (CurveBound::ToIntersection(d), None, Some(1e-6), None, None),
+            (
+                CurveBound::ToIntersection(d),
+                None,
+                None,
+                None,
+                Some(Withheld::Displaced),
+            ),
+            (
+                CurveBound::ToSurfaces(d),
+                strip(),
+                None,
+                Some(Withheld::Strip),
+                Some(Withheld::Displaced),
+            ),
+            (CurveBound::ToSurfaces(d), None, None, None, None),
+        ] {
+            let mut b = Branch {
+                curve: curve.clone(),
+                pcurves: [uv(), uv()],
+                ends: Ends::Closed,
+                certificate: Certificate {
+                    curve: bound,
+                    on_surface: [OnSurface::Within(d); 2],
+                    away: None,
+                    definitions: None,
+                    walls,
+                    read: None,
+                    displaced: false,
+                },
+            };
+            let contact = b.contact();
+            assert_eq!(b.withheld(), before);
+            b.certificate = carried(&b.certificate, [1e-6; 2], [1e-6; 2], to);
+            assert_eq!(b.withheld(), after);
+            assert_eq!(b.contact(), contact);
+        }
     }
 }

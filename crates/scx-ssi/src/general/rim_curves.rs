@@ -1066,6 +1066,7 @@ impl Pair<'_> {
                 definitions: None,
                 walls: None,
                 read: None,
+                displaced: false,
             },
         })
     }

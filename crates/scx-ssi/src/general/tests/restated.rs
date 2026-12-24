@@ -175,6 +175,9 @@ fn a_near_tangent_pair_s_crossing_is_proved_again_or_not_claimed() {
             }
         }
         assert_eq!(br.contact(), crate::analytic::Contact::Transversal);
+        // and says why it states none
+        let why = (!claimed).then_some(crate::general::Withheld::Displaced);
+        assert_eq!(br.withheld(), why, "{lean}");
     }
 }
 

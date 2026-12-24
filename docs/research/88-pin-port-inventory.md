@@ -156676,6 +156676,9 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
 - The check (`scx-check` `cross.rs`, module doc "A crossing with no place"): a branch the surfaces cross along that claims only its
   distance from them has no curve to score and is no touch. It was left out, and a pair with nothing else read as clean. It now leaves
   the pair unsettled (PF7236's path): a proved crossing beside it is found, and with none the pair is undecided for its precision.
+  `Branch::withheld` names why no place is claimed: `Displaced` (here) or `Strip` (PF3776, a place within the coincidence of both
+  stored surfaces). Only the first unsettles a pair. Read both ways, the full suite lost five clean bodies near the origin, whose faces
+  meet in a strip along the edge they share (four STEP ellipsoids cut by a plane, a pipe past a lone bend's axis).
 - An empty answer stays a proof: pieces are dropped only where they are apart by more than the coincidence.
 - Not changed: a pair with no such side is answered bit for bit as before; what an ordinary net's move rounds is stated in the
   module doc and not added.

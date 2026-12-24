@@ -784,6 +784,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
         definitions: None,
         walls: None,
         read: None,
+        displaced: false,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(
