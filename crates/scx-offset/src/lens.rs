@@ -42,6 +42,10 @@
 //! of the move, the face pushed out or the walls in. Its closing is read from the planes
 //! ([`crate::used_up::closing`]). Past the point the winding rule winds once round the walls run
 //! on turned over, and built that second cone too, its slab test notwithstanding.
+//! A tapered pocket's floor is the same event turned over (row `PF7500`): its walls close it and
+//! meet under it, every edge concave, and what the closed face leaves is a tip of air. Every
+//! normal is then read into the solid. A flat face on a net is read as its plane
+//! ([`scx_brep::Face::outward_flat`]), the walls' too.
 //!
 //! **A lens on a sphere or a cylinder** (research 88 "offset-exec2 slice 1 as built"), its
 //! material inside: the same event, with "below the moved plane" read as "within the moved
