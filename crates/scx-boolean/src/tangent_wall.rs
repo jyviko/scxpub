@@ -376,3 +376,80 @@ fn clear_from(
         true
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+    use scx_surface::Cylinder;
+
+    const REACH: f64 = 1e-5;
+
+    /// The cylinder about z of this radius.
+    fn cylinder(r: f64) -> Surface {
+        let f = Frame::from_axes(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+    }
+
+    /// A net whose rim (`v` 0) is the ruling through (10, 0), 5 long, and whose sections are the
+    /// Bézier curves of these points in the plane across the axis.
+    fn sheet(section: &[[f64; 2]]) -> Surface {
+        let p = section.len() - 1;
+        let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(p, [vec![0.0; p + 1], vec![1.0; p + 1]].concat()).unwrap();
+        let points = [0.0, 5.0]
+            .iter()
+            .flat_map(|z| section.iter().map(move |[x, y]| [*x, *y, *z]))
+            .collect();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(along, across, Net::new(2, p + 1, points).unwrap(), None).unwrap(),
+        ))
+    }
+
+    fn clear(section: &[[f64; 2]], r: f64) -> bool {
+        let s = sheet(section);
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
+        stands_clear(&read, &cylinder(r), REACH)
+    }
+
+    /// `x² + y² - 100` along the section (10, 0), (10, 5), (12, 10) is
+    /// `140 x² + 4 x⁴ > 0` past the rim; with a third point at (8, 10) too, `60 x² + 4 x⁴`; and
+    /// inside the wall, straight in from the rim, below 0.
+    #[test]
+    fn a_sheet_leaving_the_wall_to_one_side_meets_it_only_along_its_rim() {
+        assert!(clear(&[[10.0, 0.0], [10.0, 5.0], [12.0, 10.0]], 10.0));
+        assert!(clear(&[[10.0, 0.0], [10.0, 5.0], [8.0, 10.0]], 10.0));
+        assert!(clear(&[[10.0, 0.0], [7.0, 0.0]], 10.0));
+    }
+
+    /// Third point (6, 6): the sheet starts outside and ends inside, `-28` at its end; third point
+    /// (2, 9.8): it ends 0.002 outside after a stretch inside (`-15.4` at the parameter 0.71).
+    #[test]
+    fn a_sheet_that_meets_the_wall_again_is_not_clear() {
+        assert!(!clear(&[[10.0, 0.0], [10.0, 5.0], [6.0, 6.0]], 10.0));
+        assert!(!clear(&[[10.0, 0.0], [10.0, 5.0], [2.0, 9.8]], 10.0));
+    }
+
+    /// A wall a hundredth inside the rim is met nowhere, and one a hundredth outside is crossed
+    /// 0.038 of the way over: neither is this contact.
+    #[test]
+    fn a_rim_off_the_wall_is_not_this_contact() {
+        let s = [[10.0, 0.0], [10.0, 5.0], [12.0, 10.0]];
+        assert!(!clear(&s, 9.99));
+        assert!(!clear(&s, 10.01));
+    }
+
+    /// A rim within the coincidence of the wall is on it, by the pair's own reading; past it is not.
+    #[test]
+    fn a_rim_within_the_coincidence_is_on_the_wall() {
+        let s = [[10.0, 0.0], [10.0, 5.0], [12.0, 10.0]];
+        assert!(clear(&s, 10.0 + 0.2 * REACH));
+        assert!(!clear(&s, 10.0 + 3.0 * REACH));
+    }
+}
