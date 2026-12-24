@@ -124,7 +124,7 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point_under, convex_along};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
@@ -536,16 +536,72 @@ pub(crate) fn empty(
     let Some((lens, side)) = found else {
         return Ok(None);
     };
-    let cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
+    let mut cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
         LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
         LocalError::Stopped => OffsetError::Stopped,
         e => OffsetError::Local(e),
     })?;
+    cut.report.closed = body
+        .face(lens)
+        .and_then(|f| shut(body, f, asks))
+        .into_iter()
+        .collect();
     Ok(Some(Lens {
         cut,
         face: lens,
         side,
     }))
+}
+
+/// The greatest height of two faces' meet along a normal, once moved.
+type Top = fn(&Brep, [FaceId; 2], &[(FaceId, Length)], Vec3) -> Option<f64>;
+
+/// The closing of the empty lens or strip `f`, as the report states it (row `PF7500`). Among
+/// planes it is read as the winding route's are ([`crate::used_up::closing`]): past a point
+/// more than two faces meet. Otherwise its two neighbours meet over it. The heights of their
+/// meet and of the face's plane go evenly with the distances, so on a plane face the first
+/// moment they are one is a ratio; on a curved one how far the move had gone is not told.
+fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Option<Closure> {
+    let far = crate::used_up::farthest(asks);
+    let one = crate::used_up::one_distance(asks, far);
+    let convex = crate::polygons::convex(body);
+    if let Some((used, after)) = crate::used_up::closing(body, f, asks, far, convex) {
+        return Some(Closure {
+            faces: vec![used],
+            after: one.then(|| Mm::new(after)),
+        });
+    }
+    let of_plane = |pair: [FaceId; 2], top: Top| {
+        let (o, n) = outward_plane(f)?;
+        let level = n.dot(o.to_vec());
+        let before = top(body, pair, &[], n)? - level;
+        let over = top(body, pair, asks, n)? - level - asked(asks, f.id());
+        (before > 0.0 && before > over).then(|| (before / (before - over)).min(1.0))
+    };
+    let (pair, part) = if let Some(pair) = lens_of(f) {
+        (pair, of_plane(pair, meet_top))
+    } else {
+        strip_of(f)?
+            .into_iter()
+            .filter_map(|pair| Some((pair, Some(of_plane(pair, line_top)?))))
+            .reduce(|a, b| if b.1 < a.1 { b } else { a })?
+    };
+    let (mut at, mut corners) = (Vec3::ZERO, 0.0);
+    for u in f.uses() {
+        at += u.start().point().to_vec();
+        corners += 1.0;
+    }
+    let at = at / corners;
+    let own = asked(asks, f.id());
+    Some(Closure {
+        faces: vec![UsedUp {
+            face: f.id(),
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met: pair.to_vec(),
+            asked: (own != 0.0).then(|| Mm::new(own)),
+        }],
+        after: part.filter(|_| one).map(|t| Mm::new(t * far)),
+    })
 }
 
 /// The side of the plane face `f` (point `o`, outward normal `n`) moved by `asks`, where `f`

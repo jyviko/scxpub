@@ -152329,9 +152329,40 @@ what distance, how far the body stands back). The operation states the closure; 
   since joints that meet do not prove an arc shrank to a point; and two copies of one ridge are known by their ends and their middles within twice the resolution, which
   bounds nothing along the rest of an arc.
 
-Not yet: face move, face offset, direct moves; the refused rows of D128.
+Not yet: direct moves (slice 3; face move and face offset are slice 2, below); the refused rows of D128.
 
 sampled: none. retries: none.
+
+## PF7500 slice 2 as built (2026-12-24): face move and face offset
+
+The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one warning for each event; what builds is unchanged; a warning never refuses.
+
+- **Who says it.** The step that closes a face states it in `Report::closed` (`Closure`: the faces, each with its place and what met over it, and how far the move had
+  gone). The operation's public entry turns the list into warnings once, on the finished body (`Done::say_used_up`). Shells and thickens are made of the same steps
+  and leave the list unsaid; it is no part of `Report::is_clean`.
+- **An event** is the faces that share a vertex and close within the zone of the first (`Closure::events`): four chamfers round a top are one, two apart are two. A
+  face left under the resolution stays `FeatureRemoved` alone; a landed plane goes on in the face it joins and is not named.
+- **Which kind.** `EndedShort` where the face was itself asked to go and the finished body does not come to the plane asked for: `Opening` where the material goes on
+  past that plane there, else `Arm` where another piece comes up to it, else `Part`. All else is `FaceUsedUp`, its `clear` measured from the plane asked for, if any.
+- **Where.** Where the faces that met over the lost one meet in the result: the nearest corner of three or more, else the middle of the nearest edge of two. Where they
+  no longer meet, where the face closed. `reached` is `None` where other faces of the ask carried that place back past where the face began.
+- **Four routes state it:** the passes (`scx-local` `passes.rs`, the first closing height or the landing), the band taken out (`scx-offset` `closes.rs`), an empty lens
+  or strip (`lens.rs`: a four-sided top is one; `after` from the closed form of its neighbours' meet on a plane face, `None` on a curved one), and the
+  winding rule (`used_up.rs`), which solves the end of the move alone and keeps no distance. There the closing is the largest `t` at which the face's plane still has
+  a point on the right side of the others: a linear programme in three unknowns, walked from a corner of the face, `t` growing at every step. A convex body gives all
+  its planes, any other the planes across the face's own edges; there `after` is told only where the result shows those faces meeting.
+  The walk ends on a certificate: the planes at the last corner, summed with no negative weight, bound `t` there (`sum_of`). A corner whose planes do not is not made out, and nothing is said.
+- **Every public move says it:** `move_faces`, and `move_faces_unread`, `_alone` and `_through`, whose callers are operations made of such steps. A direct edit so carries what its steps say until slice 3
+  says it once on its own body; a step raised past the end and cut back can name a place past the cut. A round drops the step's report.
+- **Wrong as before, not touched here (row PF7962):** a tapered top of three or five sides pushed past its point comes back with a second cone.
+- **Not said yet:** a branch eroded away (`extinct.rs`), a ring round a cylinder (`scx_local::ring`), a meridian section
+  (`regions::by_section`); by the winding rule, a face not convex on a body that is not, and one that another part of the body grew over.
+- Still refused, slice 4: a boss pushed past its point beside anything higher, and a tapered pocket's floor past where its walls meet.
+- Changed expectations: three tests of `step_landing.rs` and one of `passes_with_ball.rs` asserted silence where a riser, a chamfer or an arc closes exactly or on the way.
+  Each expects one warning.
+- Tests, all from closed forms: `scx-offset` `used_up.rs` (tapered blocks: the top to its point, past it, past a ridge; the walls in; both; a boss on a plate), `offset_closes.rs`, `step_landing.rs`; `scx-local` `move_faces.rs`.
+
+sampled: none. retries: none. The pin says nothing where it builds, and refuses a top pushed to its point or past it (`EdgeVanishes`).
 
 
 
