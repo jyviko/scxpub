@@ -889,8 +889,8 @@ fn two_half_cylinders_touch_along_both_rulings() {
 }
 
 /// A closed form's own uv at STEP's.
-fn step(s: &Surface, u: f64, v: f64) -> scx_num::vector2d::Point2 {
-    let p = scx_num::vector2d::Point2::new(u, v);
+fn step(s: &Surface, u: f64, v: f64) -> Point2 {
+    let p = Point2::new(u, v);
     match s {
         Surface::Cylinder(k) => k.from_step(p),
         Surface::Cone(k) => k.from_step(p),
