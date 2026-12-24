@@ -193,6 +193,12 @@ fn a_spindle_wider_by_a_hair_keeps_no_slit_across_its_neck() {
 fn spindles_join_with_a_seam_beside_a_crossing() {
     joined_at([359.0, 1.0, 0.0]);
     joined_at([3.0, 2.0, 1.0]);
-    // Sampled, the first union is refused at these seams (`pcurve_loop_winds`).
-    joined_in([1.0, 2.0, 3.0], &[Proofs::Prove]);
+}
+
+/// At 1, 2 and 3 a seam comes into the other spindle a quarter of its patch from the middle:
+/// the sampled search finds it from the patch's leaves, as the pin's does (row PF8448), not
+/// from the patch whole.
+#[test]
+fn spindles_join_where_a_seam_comes_in_far_from_a_patchs_middle() {
+    joined_at([1.0, 2.0, 3.0]);
 }

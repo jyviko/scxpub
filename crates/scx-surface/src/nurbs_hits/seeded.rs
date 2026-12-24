@@ -8,13 +8,14 @@
 //! from the curve's side of the surface at sampled points. The answer is the same shape as the
 //! certified one ([`Search::answer`]), so the caller reads both alike.
 //!
-//! - **Pairs.** Each patch (a [`Job`]) whose box, grown by `tol`, the curve may meet, against
-//!   each piece of `t` [`Search::job_ranges`] gives it (a NURBS curve's Bézier pieces whose
-//!   boxes meet the patch's, a conic's whole range), halved while it turns more than
-//!   [`LEAF_TURN_DEG`] or is more than twice the patch's size, a half whose box misses the
-//!   patch's dropped: the pin's leaf pairs of its curve and surface trees whose boxes meet.
-//! - **Guesses** (`LocalSolve`): the patch's middle and the piece's middle; where the piece's
-//!   box is more than twice the patch's (`bigger`) the curve's foot of the patch's middle point
+//! - **Pairs.** Each patch (a [`Job`]) halved until it is as flat as a leaf of the pin's surface
+//!   tree ([`super::leaves`]), each leaf whose box, grown by `tol`, the curve may meet, against
+//!   each piece of `t` [`Search::job_ranges`] gives its patch (a NURBS curve's Bézier pieces
+//!   whose boxes meet the patch's, a conic's whole range), halved while it turns more than
+//!   [`LEAF_TURN_DEG`] or is more than twice the leaf's size, a half whose box misses the
+//!   leaf's dropped: the pin's leaf pairs of its curve and surface trees whose boxes meet.
+//! - **Guesses** (`LocalSolve`): the leaf's middle and the piece's middle; where the piece's
+//!   box is more than twice the leaf's (`bigger`) the curve's foot of the leaf's middle point
 //!   first. The surface's point is then dropped to the curve's point by one tangent-plane step
 //!   (`tangent_drop`). Where that leaves the patch, the pin's further guesses: for a bigger piece
 //!   the curve's foot of the clamped point; else the piece's ends, then its middle and three more.
@@ -55,6 +56,7 @@ use scx_num::budget::Budget;
 use scx_num::cert::{Licence, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -64,7 +66,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Halt, Search, TOUCH_REL, dedup, order};
+use super::{Halt, Job, Search, TOUCH_REL, dedup, order};
 use crate::gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
@@ -488,41 +490,42 @@ impl Search<'_> {
         budget: &mut Budget,
     ) -> Result<Option<(Vec<CurveSurfaceHit>, bool)>, Halt> {
         let mut roots = Vec::new();
+        let leaves = super::leaves::Leaves::of(self.n, self.hulls);
         for job in &self.patches.jobs {
-            let Some(patch_box) = self
-                .hulls
-                .get(job.hull)
-                .and_then(super::super::hull::Hull::bbox)
-                .and_then(|b| b.expanded(self.tol))
-            else {
-                continue;
-            };
-            if !self.may_meet(&patch_box) {
+            // The pieces' boxes are met with the whole patch's, then with each leaf's.
+            let ranges = self.job_ranges(job);
+            if ranges.is_empty() {
                 continue;
             }
-            for t in self.job_ranges(job) {
-                let mut todo = vec![(t, self.piece_box(t))];
+            let ranges: Vec<_> = ranges.into_iter().map(|t| (t, self.piece_box(t))).collect();
+            for leaf in leaves.patch(self.n, self.hulls, job.hull) {
+                self.tick(budget)?;
+                let Some(leaf_box) = leaf.bbox.expanded(self.tol) else {
+                    continue;
+                };
+                let Some([u, v]) = self.leaf_clip(job, leaf.uv) else {
+                    continue;
+                };
+                if !self.may_meet(&leaf_box) {
+                    continue;
+                }
+                let mut todo: Vec<_> = ranges.iter().rev().copied().collect();
                 while let Some((t, b)) = todo.pop() {
                     self.tick(budget)?;
-                    if b.is_some_and(|b| b.intersect(patch_box).is_none()) {
+                    if b.is_some_and(|b| b.intersect(leaf_box).is_none()) {
                         continue;
                     }
-                    let bigger = b.is_some_and(|b| diagonal(&b) > 2.0 * diagonal(&patch_box));
+                    let bigger = b.is_some_and(|b| diagonal(&b) > 2.0 * diagonal(&leaf_box));
                     // The curve's tree as the pin's curve cache holds it, descended against
-                    // the patch as its global solver does: a piece that turns more than a
-                    // leaf may, or is much bigger than the patch, is halved, and a half whose
-                    // box misses the patch's is no pair.
+                    // the leaf as its global solver does: a piece that turns more than a
+                    // leaf may, or is much bigger than the surface's leaf, is halved, and a
+                    // half whose box misses the leaf's is no pair.
                     let split = bigger || self.turn_deg(t) > LEAF_TURN_DEG;
                     if split && let Some(halves) = super::halves(t) {
                         todo.extend(halves.into_iter().rev().map(|h| (h, self.span_box(h))));
                         continue;
                     }
-                    let cell = Cell {
-                        u: job.clip[0],
-                        v: job.clip[1],
-                        t,
-                    };
-                    self.local_pair(&cell, bigger, &mut roots, budget)?;
+                    self.local_pair(&Cell { u, v, t }, bigger, &mut roots, budget)?;
                 }
             }
         }
@@ -574,6 +577,31 @@ impl Search<'_> {
         hits.sort_by(order);
         dedup(&mut hits, self.tol);
         Ok(Some((hits, dropped)))
+    }
+
+    /// The part of `job`'s clip on a leaf over `uv` of its patch; a leaf on a side of the patch
+    /// goes as far as the clip does, which may reach past the patch (`merge_slivers`). `None`
+    /// where the clip only touches the leaf.
+    fn leaf_clip(&self, job: &Job, uv: Extent2d) -> Option<[Ivl; 2]> {
+        let whole = self.hulls.get(job.hull)?.uv();
+        let part = |clip: Ivl, leaf: [f64; 2], whole: [f64; 2]| {
+            let lo = if leaf[0] <= whole[0] {
+                clip.lo
+            } else {
+                clip.lo.max(leaf[0])
+            };
+            let hi = if leaf[1] >= whole[1] {
+                clip.hi
+            } else {
+                clip.hi.min(leaf[1])
+            };
+            (lo < hi).then(|| Ivl::new(lo, hi))
+        };
+        let [cu, cv] = job.clip;
+        Some([
+            part(cu, [uv.x_min(), uv.x_max()], [whole.x_min(), whole.x_max()])?,
+            part(cv, [uv.y_min(), uv.y_max()], [whole.y_min(), whole.y_max()])?,
+        ])
     }
 
     /// `roots` without those a stretch of `stretches` holds: inside it (on a closed curve,
