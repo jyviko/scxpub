@@ -1036,7 +1036,7 @@ fn a_stepped_hole_through_the_body_runs_through_the_fill() {
             4.0 * 0.01
                 * fmath::cos(t)
                 * fmath::cos(t)
-                * (0.04 - 0.01 * fmath::sin(t).powi(2)).sqrt()
+                * (0.04 - 0.01 * fmath::powi(fmath::sin(t), 2)).sqrt()
         },
         -PI / 2.0,
         PI / 2.0,
