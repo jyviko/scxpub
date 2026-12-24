@@ -161134,3 +161134,9 @@ The fillet twin `pt-e38c67c35421a03d#0` changed from one finding, `SurfaceFlaw` 
 - **Truth.** Closed form 21.146073410325; the exact body agrees to 4e-15, the net twin to 1.6e-6 (it could not be measured before, its check failing). Held in
   `a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin`.
 - sampled: none new. retries: none. No kernel code changed.
+### PF8534 as built (12-24): a STEP spline with an unused control point at its end is read (PR #443, maxwxyz)
+
+- An end knot written degree + 2 times leaves the outermost control point without a basis function (solidcraft#30642). `scx_p21::part42::end_knots` leaves it out with its weight, on curves,
+  parameter curves and both directions of a surface, after every count is checked against the lists as written. `Note::UnusedControlPoints` says so in the import.
+- The pin leaves out any number of such points; scx takes one per end and refuses more, as before.
+- pin-shape: none. sampled: none. retries: none. slow-downs: none.

@@ -939,6 +939,9 @@ fn run_under(
         for owed in b.owed.drain(..) {
             cx.scratch.owe(owed, None);
         }
+        for (&entity, &count) in b.reader.unused_points() {
+            b.asm.note(Note::UnusedControlPoints { entity, count });
+        }
         spline = b.asm.has_spline_face();
         let finished = b.asm.finish_on(cx, work);
         // A step that saw the stop may have decided short of its answer (a join left unmade, a
