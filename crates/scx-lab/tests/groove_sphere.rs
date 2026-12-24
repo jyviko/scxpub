@@ -120,13 +120,12 @@ fn the_band_between_the_rounds_splits_where_it_pinches() {
     }
 }
 
-/// Temporary, until PF1992: `after_rim_chamfer_0_1` (the lower rim chamfered 1, then the lower
-/// junction rounded 0.1) is known to be off by the rim chamfer's one-station law, and the
-/// points' allowance (1e-4 relative, 0.65 here) cannot tell a change from it. This holds
-/// today's volume, which is no truth, within 0.001 mm3. When PF1992 changes the rim law, delete
-/// this test, take the point's new answer and check again that the round clears the chamfer.
+/// The lower rim chamfered 1 and held to it leaves the torus a band 0.0054 wide at the cube faces'
+/// middles, so the junction's round of 0.1 starts off it, on the chamfer: refused by name until a
+/// concave round goes on over a held chamfer. With the chamfer held at one station only the band was
+/// wider, and the round was built on that wrong chamfer.
 #[test]
-fn after_rim_chamfer_0_1_keeps_todays_volume_until_pf1992() {
+fn a_junction_round_wider_than_the_band_a_held_chamfer_leaves_is_refused_by_name() {
     let (m, _) = build(&[
         ("blend", text("chamfer")),
         ("rim_side", text("lower")),
@@ -134,13 +133,7 @@ fn after_rim_chamfer_0_1_keeps_todays_volume_until_pf1992() {
         ("junction", text("lower")),
         ("rj", Value::Num(0.1)),
     ]);
-    assert!(m.unmet.is_empty() && m.outcome.rank >= 3, "{m:?}");
-    let today = 6_517.422_910;
-    assert!(
-        m.volume.is_some_and(|(v, _)| (v - today).abs() < 1e-3),
-        "{:?}, not {today}",
-        m.volume
-    );
+    assert_eq!(m.outcome.name, "blend_unrolled", "{m:?}");
 }
 
 /// The lower rim chamfered 1 with the sphere in the groove (PF6575): the body and its volume.
