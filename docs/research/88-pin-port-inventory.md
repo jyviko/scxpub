@@ -160011,6 +160011,8 @@ both rails have closed forms on their supports nothing was said.
   A debt is written only where a use has no record or owes already: no certificate or measured length is replaced. Where neither
   rail is free, or there is none (a lens), one use with no record takes it, else the body's notes do.
 - **The basis alone.** No shape, accuracy or refusal changes. The debt goes with the face when it is deleted.
+- **A cut keeps it** (`scx-brep` `pcurve.rs`). The writer gives a cut face's rail its exact form afresh and dropped what the use owed. A given record
+  that states no length and only a debt now stays where the exact form records nothing.
 - **Limit.** A cut that takes both rails and leaves a piece of the round leaves nothing said on it.
 - sampled: no new tag; `NetSpanFloor`, pending. retries: none. perf: one walk over each made net's spans.
 - Test: `elbow_halves` `a_net_left_at_the_floor_says_so_and_changes_no_later_answer`.
