@@ -644,7 +644,9 @@ fn stretched(c: &NurbsCurve<3>, scale: f64) -> Result<NurbsCurve<3>, LoftError> 
     on_knots(c, c.knots().iter().map(|&u| (u - a) * scale).collect())
 }
 
-fn on_knots(c: &NurbsCurve<3>, knots: Vec<f64>) -> Result<NurbsCurve<3>, LoftError> {
+/// `c` on other knots, its homogeneous points as it holds them: made again from the points and the
+/// weights they round.
+pub(super) fn on_knots(c: &NurbsCurve<3>, knots: Vec<f64>) -> Result<NurbsCurve<3>, LoftError> {
     let knots = KnotVector::new(c.degree(), knots)?;
     Ok(match (c.weighted_points(), c.weights()) {
         (Some(h), Some(w)) => NurbsCurve::from_homogeneous(knots, h.to_vec(), w.to_vec())?,
@@ -1451,6 +1453,29 @@ mod tests {
             line(p(-a, b - r), p(-a, -b + r)),
             arc(p(-a + r, -b + r), p(-a, -b + r), p(-a + r, -b)),
         ])
+    }
+
+    /// A rational line far out whose homogeneous points are not its points times its weights to the
+    /// bit: `3 C / 2 + d` over `3 / 2`, where the quotient rounds, `C = 2^40`, `d = 2^-12`. On `[0, 1]`, from
+    /// there or from another range, it holds the same ones: made again they stand `2 d / 3` off.
+    #[test]
+    fn a_rational_curve_on_the_unit_range_keeps_its_homogeneous_points() {
+        let (far, d) = (fmath::powi(2.0, 40), fmath::powi(2.0, -12));
+        let x = 1.5 * far + d;
+        assert_ne!((x / 1.5) * 1.5, x);
+        let weighted = vec![[x, 0.0, 0.0], [x, 15.0, 0.0]];
+        for (from, to) in [(0.0, 1.0), (-3.0, 5.0)] {
+            let c = NurbsCurve::from_homogeneous(
+                KnotVector::new(1, vec![from, from, to, to]).unwrap(),
+                weighted.clone(),
+                vec![1.5, 1.5],
+            )
+            .unwrap();
+            let on = unit(&c).unwrap();
+            assert_eq!(on.knots(), [0.0, 0.0, 1.0, 1.0]);
+            assert_eq!(on.weighted_points(), Some(&weighted[..]));
+            assert_eq!(on.weights(), c.weights());
+        }
     }
 
     /// The review of the change to `unit`: a piece that is not clamped, its last span ending halfway

@@ -45,14 +45,14 @@ use std::sync::Arc;
 use scx_brep::{Document, FaceId};
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 
 use super::build::LoftCertificate;
 use super::error::{LoftError, LoftRefusal};
 use super::guide::{Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds};
-use super::runs::{REMOVAL, spans_apart};
+use super::runs::{REMOVAL, on_knots, spans_apart};
 use super::warp::{point_at, points_of, with_points};
 use crate::Made;
 use crate::error::MakeError;
@@ -300,7 +300,8 @@ impl Guides for Birail<'_> {
     }
 }
 
-/// `c` on `[0, 1]`: its knots mapped linearly, its points and weights kept. The mapped knots
+/// `c` on `[0, 1]`: its knots mapped linearly, its points and weights kept, a rational curve's as
+/// the homogeneous points it holds ([`on_knots`]), which are not made again. The mapped knots
 /// round, which bends the curve where a span is only some roundings long: a curve with a span
 /// whose length changes by more than [`REMOVAL`] roundings of it, the share a removed knot may
 /// move a curve by, has its spans taken apart first ([`spans_apart`]), so that a knot that moves
@@ -334,13 +335,7 @@ pub(super) fn unit(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
         Some(spans_apart(c)?)
     };
     let c = apart.as_ref().unwrap_or(c);
-    let knots = c.knots().iter().map(|&k| at(k)).collect();
-    let kv = KnotVector::new(c.degree(), knots)?;
-    Ok(NurbsCurve::new(
-        kv,
-        c.points().to_vec(),
-        c.weights().map(<[f64]>::to_vec),
-    )?)
+    on_knots(c, c.knots().iter().map(|&k| at(k)).collect())
 }
 
 /// Rail `c` at the common parameter `f`.
