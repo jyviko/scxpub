@@ -1,9 +1,16 @@
 // Written for solidcorex. Apache-2.0.
 //! A conical bevel can end on a cylinder or grow back into a full ring.
 use super::super::{Request, stage};
+use super::flat::support::{
+    V, add, between, cross, dot, length, mul, plus, scaled, sqrt, stored, sub,
+};
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Surface};
 use scx_brep::{EdgeId, FaceSide, Origin, Origins};
+use scx_num::fmath::sin_cos;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Cone, Cylinder, Plane};
 
 struct Plan {
     lid: FaceId,
@@ -12,6 +19,154 @@ struct Plan {
     cut: Surface,
     behind: bool,
     rim: EdgeId,
+}
+
+/// The asked cone's circle in the asked cap plane, beside the wall. Every
+/// length is enclosed, so what is read off it holds in both proof modes.
+struct Rim {
+    radius: Ivl,
+    slope: f64,
+    /// Its centre, from the stored point of the wall's axis.
+    tip: V,
+    from: Point3,
+    /// Its two directions, and the wall's two across the axis.
+    arms: [V; 2],
+    wall: [V; 2],
+    axis: V,
+    r: f64,
+    /// What the stored axes may be off by over these lengths: they are unit
+    /// and square to rounding, and the cap is square to the cone within the
+    /// angle `plan` allows.
+    slack: f64,
+}
+
+impl Rim {
+    fn new(c: &Cone, p: &Plane, n: Vec3, w: &Cylinder) -> Self {
+        let (z, n) = (stored(c.frame().z().as_vec()), stored(n));
+        let apart = between(c.frame().origin(), p.frame().origin());
+        let h = dot(apart, n).div_ulp(dot(z, n));
+        let slope = c.slope() * c.sense().sign();
+        let radius = add(c.radius().mm().into(), mul(slope.into(), h));
+        let foot = between(w.frame().origin(), c.frame().origin());
+        let tip = plus(foot, scaled(z, h));
+        let r = w.radius().mm();
+        let size = length(foot).hi + length(apart).hi + h.mag() + radius.mag() + r;
+        Self {
+            radius,
+            slope: c.slope().abs(),
+            tip,
+            from: w.frame().origin(),
+            arms: [c.frame().x(), c.frame().y()].map(|a| stored(a.as_vec())),
+            wall: [w.frame().x(), w.frame().y()].map(|a| stored(a.as_vec())),
+            axis: stored(w.frame().z().as_vec()),
+            r,
+            slack: 128. * f64::EPSILON * (1. + c.slope().abs()) * size,
+        }
+    }
+
+    /// Whether the wall's end in the plane at `q` with the outward normal
+    /// `m` lies below the cap and inside the cone, by more than `zone`.
+    ///
+    /// The end is an ellipse on oblique stock. How far a point lies past the
+    /// cone (its distance from the cone's axis less the cone's radius there)
+    /// is convex, and so is its height, so both are greatest at a corner of
+    /// any polygon round the end.
+    fn clears(&self, (q, m): (Point3, Vec3), n: Vec3, zone: f64) -> bool {
+        const CORNERS: u32 = 64;
+        // Above 1 / cos(pi / CORNERS), so the corners' rounding is covered.
+        const ROUND: f64 = 1.0013;
+        let (n, m) = (stored(n), stored(m));
+        let square = dot(self.axis, m);
+        let onto = |v: V| {
+            let back = dot(v, m).div_ulp(square);
+            plus(v, scaled(self.axis, sub(0.0.into(), back)))
+        };
+        let below = dot(between(self.from, q), m).div_ulp(square);
+        let to_cap = plus(self.tip, scaled(self.axis, sub(0.0.into(), below)));
+        let sides = self.wall.map(|v| scaled(onto(v), (-self.r * ROUND).into()));
+        let free = zone + self.slack;
+        (0..CORNERS).all(|i| {
+            let (s, c) = sin_cos(core::f64::consts::TAU * f64::from(i) / f64::from(CORNERS));
+            // From the corner to the circle's centre.
+            let v = plus(
+                to_cap,
+                plus(scaled(sides[0], c.into()), scaled(sides[1], s.into())),
+            );
+            let rise = dot(v, n);
+            let inside = add(self.radius, mul(rise, self.slope.into()));
+            rise.lo > free && sub(inside, length(cross(v, n))).lo > free
+        })
+    }
+
+    /// The least and the greatest distance of the circle from the wall's
+    /// axis. The least is bounded from above only, by a point of the circle.
+    ///
+    /// Seen along the axis the circle is `q + M e`, with `e` a unit vector.
+    /// Any point of it bounds the greatest distance from below. For any `k`
+    /// above both eigenvalues of `N = M'M`, no point is farther, squared,
+    /// than `q.q + k + g.(k - N)^-1 g` with `g = M'q`. The farthest point
+    /// has `M'(q + M e) = k e`, and that `k` gives its distance itself.
+    fn reach(&self) -> [Ivl; 2] {
+        type P = [Ivl; 2];
+        let seen = |v: V| -> P { self.wall.map(|a| dot(a, v)) };
+        let inner = |a: P, b: P| add(mul(a[0], b[0]), mul(a[1], b[1]));
+        let q = seen(self.tip);
+        let [a, b] = self.arms.map(|e| seen(scaled(e, self.radius)));
+        // Rounded: it only finds where the two points lie.
+        let squared = |t: f64| {
+            let (s, c) = sin_cos(t);
+            let [x, y] = [0, 1].map(|i| q[i].mid() + c * a[i].mid() + s * b[i].mid());
+            x * x + y * y
+        };
+        let find = |sign: f64| {
+            const STEPS: u32 = 64;
+            let step = core::f64::consts::TAU / f64::from(STEPS);
+            let value = |t: f64| sign * squared(t);
+            let mut best = (0..STEPS)
+                .map(|i| f64::from(i) * step)
+                .max_by(|&x, &y| value(x).total_cmp(&value(y)))
+                .unwrap_or(0.);
+            let mut wide = step;
+            while wide > 1e-9 {
+                match [best - wide, best + wide]
+                    .into_iter()
+                    .find(|&t| value(t) > value(best))
+                {
+                    Some(t) => best = t,
+                    None => wide *= 0.5,
+                }
+            }
+            best
+        };
+        // A point of the circle, whatever the sine and cosine rounded to.
+        let point = |t: f64| -> P {
+            let (s, c) = sin_cos(t);
+            let e = [c, s].map(Ivl::from);
+            let one = sqrt(inner(e, e));
+            [0, 1].map(|i| add(q[i], add(mul(a[i], e[0]), mul(b[i], e[1])).div_ulp(one)))
+        };
+        let size = |v: P| sqrt(add(v[0].square(), v[1].square()));
+        let (low, high) = (point(find(-1.)), point(find(1.)));
+        let near = (size(low).hi + self.slack).next_up();
+        let least = (size(high).lo - self.slack).next_down();
+        // A little above the farthest point's own k. That adds some 1e-9 of the
+        // distance, and keeps the quotient below clear of its rounding where
+        // this k is an eigenvalue itself (a circle beside a leaning wall).
+        let [x, y] = [a, b].map(|v| inner(v, high).mid());
+        let k = Ivl::from(scx_num::vector3d::sqrt(x * x + y * y) * (1. + 4e-9));
+        let (da, db, nab) = (sub(k, inner(a, a)), sub(k, inner(b, b)), inner(a, b));
+        let det = sub(mul(da, db), nab.square());
+        let (ga, gb) = (inner(a, q), inner(b, q));
+        let most = if da.is_positive() && db.is_positive() && det.is_positive() {
+            let mixed = mul(mul(ga, gb), nab);
+            let sides = add(mul(ga.square(), db), mul(gb.square(), da));
+            let rest = add(sides, add(mixed, mixed)).div_ulp(det);
+            (sqrt(add(add(inner(q, q), k), rest)).hi + self.slack).next_up()
+        } else {
+            f64::INFINITY
+        };
+        [Ivl::new(0., near), Ivl::new(least, most)]
+    }
 }
 
 fn plan(
@@ -73,9 +228,6 @@ fn plan(
     let (q, m) = crate::thin::outward_plane(base)?;
     let u = w.frame().z().as_vec();
     let zone = b.resolution().zone().mm();
-    let r = w.radius().mm();
-    // The fixed end is a disk in its own plane (an ellipse on oblique
-    // stock). Bound it by the projected radius about its axis point.
     if side.shell(FaceSide::Front).region().is_solid() == (w.sense().sign() > 0.)
         || n.dot(u) * m.dot(u) >= 0.
         || b.lumps().take(2).count() != 1
@@ -89,25 +241,10 @@ fn plan(
             return None;
         }
     }
-    let center = w.frame().origin() + u * ((q - w.frame().origin()).dot(m) / u.dot(m));
-    let reach = r / u.dot(m).abs();
-    let h = (p.frame().origin() - c.frame().origin()).dot(axis);
-    let tip = c.frame().origin() + axis * h;
-    let radius = c.radius().mm() + c.slope() * h;
-    let depth = (tip - center).dot(n);
-    let rise = depth - reach * m.cross(n).length();
-    if !(radius > zone
-        && rise > zone
-        && (tip - center).cross(n).length() + reach + zone < radius + rise * c.slope().abs())
-    {
+    let circle = Rim::new(c, p, n, w);
+    if circle.radius.lo <= zone || !circle.clears((q, m), n, zone) {
         return None;
     }
-
-    // Project the rim disk onto a normal section of the cylinder.
-    // Its ellipse contains a disk of radius r*cos and lies inside
-    // one of radius r. Require a strict change of incidence.
-    let d = (tip - w.frame().origin()).cross(u).length();
-    let inner = radius * n.dot(u).abs();
     let mut meets = false;
     let mut rim = None;
     for fin in cap.uses() {
@@ -119,8 +256,12 @@ fn plan(
             _ => return None,
         }
     }
-    let closes = d + radius < r - zone;
-    let crosses = d + inner > r + zone && d < r - zone && r + d > radius + zone;
+    // Require a strict change of incidence. A contact, or anything the
+    // rounding leaves open, is not one.
+    let [near, far] = circle.reach();
+    let r = w.radius().mm();
+    let closes = far.hi < r - zone;
+    let crosses = far.lo > r + zone && near.hi < r - zone;
     if (meets && !closes) || (!meets && !crosses) {
         return None;
     }
@@ -187,4 +328,74 @@ pub(in crate::direct) fn trim(
         }
     }
     Ok(Some(made))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+
+    /// The wall along `u` through `at`, radius 10, and a 45 degree bevel with
+    /// a rim of 9 about the z axis, its centre at `at + d`.
+    fn rim(at: Point3, u: Vec3, d: Vec3) -> Rim {
+        let mm = Length::from_mm;
+        let x = if u.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let wall = Frame::new(at - u * 7., u, x - u * u.dot(x)).unwrap();
+        let w = Cylinder::new(wall, mm(10.), Sense::Forward).unwrap();
+        // The bevel's own origin lies 5 below the cap.
+        let foot = Frame::new(at + d - Vec3::Z * 5., Vec3::Z, Vec3::X + Vec3::Y).unwrap();
+        let c = Cone::new(foot, mm(14.), -core::f64::consts::FRAC_PI_4, Sense::Forward).unwrap();
+        let p = Plane::new(Frame::new(at + d + Vec3::Y * 40., Vec3::Z, Vec3::X).unwrap());
+        Rim::new(&c, &p, Vec3::Z, &w)
+    }
+
+    #[test]
+    fn the_rim_is_enclosed_beside_an_upright_and_a_leaning_wall() {
+        for at in [Point3::ORIGIN, Point3::new(4e4, -7e4, 2e4)] {
+            let within = if at == Point3::ORIGIN { 1e-7 } else { 1e-6 };
+            // Upright: a circle of 9 about a centre d away.
+            for d in [0., 0.5, 1., 3., 9., 12.] {
+                let [near, far] = rim(at, Vec3::Z, Vec3::new(d * 0.6, d * 0.8, 0.)).reach();
+                assert!(far.lo <= d + 9. && d + 9. <= far.hi, "{d} {far:?}");
+                assert!(far.hi - far.lo < within, "{d} {far:?}");
+                assert!(near.hi >= (d - 9.).abs() && near.hi < (d - 9.).abs() + within);
+            }
+            // Leaning by a: an ellipse of 9 by 9 cos a. Off its long axis by e
+            // the farthest point is, with s = sin a, at 9 squared + e squared / s
+            // squared where e cos a < 9 s squared, else at e + 9 cos a.
+            for (s, c) in [(0.28, 0.96), (0.6, 0.8)] {
+                for e in [0., 0.2, 0.7, 3., 7.] {
+                    let u = Vec3::new(s, 0., c);
+                    let [near, far] = rim(at, u, Vec3::X * (e / c)).reach();
+                    let want = if e * c < 9. * s * s {
+                        scx_num::vector3d::sqrt(81. + e * e / (s * s))
+                    } else {
+                        e + 9. * c
+                    };
+                    assert!(far.lo <= want && want <= far.hi, "{s} {e} {far:?} {want}");
+                    assert!(far.hi - far.lo < within, "{s} {e} {far:?}");
+                    assert!(
+                        (near.hi - (e - 9. * c).abs()).abs() < within,
+                        "{s} {e} {near:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_opposite_end_must_lie_inside_the_bevel() {
+        let r = rim(Point3::ORIGIN, Vec3::Z, Vec3::X * 2.);
+        let end = |z: f64, m: Vec3| r.clears((Point3::new(0., 0., z), m), Vec3::Z, 1e-5);
+        // At depth t the bevel is 9 + t about a centre 2 off: 12 reaches the
+        // rim. The polygon stands 0.013 outside it.
+        assert!(end(-3.02, -Vec3::Z) && !end(-3., -Vec3::Z) && !end(-2.9, -Vec3::Z));
+        assert!(!end(1., -Vec3::Z));
+        // A leaning end, 7.5 lower at x = 10 and 7.5 higher at x = -10, where
+        // it is 12 from the bevel's axis: clear once its middle is 10.5 down.
+        let m = Vec3::new(-0.6, 0., -0.8);
+        assert!(end(-10.55, m) && !end(-10.45, m));
+    }
 }
