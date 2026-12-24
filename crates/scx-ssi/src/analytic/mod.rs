@@ -247,7 +247,7 @@ impl NearRuling {
 /// all farther than the tolerance; where the search ends early the answer is none.
 #[must_use]
 pub fn near_rulings(wall: &Surface, se: &Extent2d, plane: &Plane, tol: f64) -> Vec<NearRuling> {
-    extruded::near_rulings(wall, se, plane, tol)
+    extruded::near::near_rulings(wall, se, plane, tol)
 }
 
 /// How the surfaces meet along a piece.

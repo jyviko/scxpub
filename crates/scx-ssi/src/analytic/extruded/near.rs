@@ -45,7 +45,9 @@ pub(in crate::analytic) fn near_rulings(
     let (n, p0) = (*f.z(), f.origin());
     match wall {
         Surface::Cylinder(k) => on_cylinder(k, se, (n, p0), tol),
-        Surface::Nurbs(net) => ruled_by(net, se, |sweep| on_sweep(sweep, (n, p0), tol)).unwrap_or_default(),
+        Surface::Nurbs(net) => {
+            ruled_by(net, se, |sweep| on_sweep(sweep, (n, p0), tol)).unwrap_or_default()
+        }
         Surface::Procedural(p) => {
             let Definition::Extrusion(e) = p.definition() else {
                 return Vec::new();

@@ -76,22 +76,41 @@ enum Met {
     Open(NearTouch),
 }
 
-/// What is said of a place whose distance was read as `read` and enclosed as `enclosed`, `inside`
-/// where it is proved inside both faces: the gap, its bound and whether the contact is proved;
-/// `None` where it is farther than `reach`.
+/// The distance from a place on the wall to the flat face, as far as [`Pair::enclosed`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Enclosed {
+    /// The distance to the face's surface there, certified. No point of the face is nearer than its
+    /// low end, whatever the trim.
+    d: Ivl,
+    /// Whether the point of the surface it is read to is proved inside the face's trim, so that the
+    /// face is no farther than the high end either.
+    on_face: bool,
+}
+
+/// What is said of a place whose distance to the flat face was read as `read` and enclosed as
+/// `enclosed`, `on_wall` where it is proved inside the wall's face: the gap, its bound and whether
+/// the contact is proved; `None` where it is farther than `reach`.
+///
+/// The interval is given only with a proved point of the face at its high end: beside the trim the
+/// face is farther than its surface, by an amount nothing here bounds, and the gap is the distance
+/// read, an estimate.
 fn told(
     read: f64,
-    enclosed: Option<Ivl>,
-    inside: bool,
+    enclosed: Option<Enclosed>,
+    on_wall: bool,
     reach: f64,
 ) -> Option<(f64, Option<f64>, bool)> {
-    let Some(d) = enclosed.filter(|d| d.is_finite()) else {
+    let enclosed = enclosed.filter(|e| e.d.is_finite());
+    if enclosed.is_some_and(|e| e.d.lo > reach) {
+        return None;
+    }
+    let Some(Enclosed { d, on_face: true }) = enclosed else {
         return (read <= reach).then_some((read, None, false));
     };
     let gap = d.mid();
     let off = Ivl::from(gap);
     let bound = (off - Ivl::from(d.lo)).hi.max((Ivl::from(d.hi) - off).hi);
-    (d.lo <= reach).then_some((gap, Some(bound), inside && d.hi <= reach))
+    Some((gap, Some(bound), on_wall && d.hi <= reach))
 }
 
 /// The contacts along rulings of the pairs of a plane and a wall that `ff` gives no section and
@@ -262,12 +281,10 @@ impl Pair<'_> {
         if sides.contains(&Some(UvSide::Outside)) {
             return Ok(Met::Clear);
         }
-        let (enclosed, on_inside) = self
-            .enclosed(uv, at, &foot)
-            .map_or((None, false), |(d, inside)| (Some(d), inside));
+        let enclosed = self.enclosed(uv, at, &foot);
         // The foot on a net is the nearest point of its own patch: one well to the side of the place
         // is on the patch's end, and the face is not under it.
-        let beside = enclosed.is_some_and(|d| {
+        let beside = enclosed.is_some_and(|Enclosed { d, .. }| {
             !matches!(self.on.surface(), Surface::Plane(_))
                 && (Ivl::from(foot.distance).square() - Ivl::from(d.lo).square()).lo
                     > self.reach * self.reach
@@ -275,8 +292,8 @@ impl Pair<'_> {
         if beside {
             return Ok(Met::Clear);
         }
-        let inside = on_inside && sides == [Some(UvSide::Inside); 2];
-        let Some((gap, bound, proved)) = told(foot.distance, enclosed, inside, self.reach) else {
+        let on_wall = sides[0] == Some(UvSide::Inside);
+        let Some((gap, bound, proved)) = told(foot.distance, enclosed, on_wall, self.reach) else {
             return Ok(Met::Clear);
         };
         if held(ops, found, ff, at, ruling.width + self.reach, budget, stop)? {
@@ -294,14 +311,15 @@ impl Pair<'_> {
     }
 
     /// The distance to the flat face's surface of the wall's point at `uv`, and of `at`, that point
-    /// rounded: certified, the evaluations' rounding included. With it whether the nearest place is
-    /// proved inside the flat face. `None` where a surface cannot be enclosed.
+    /// rounded: certified, the evaluations' rounding included. With it whether the point of the
+    /// surface that is read to is proved inside the flat face's trim. `None` where a surface cannot be
+    /// enclosed.
     ///
     /// A plane's is the height over it, not the distance to the point its foot gives, whose `u` and
     /// `v` round as far as its origin is away. A net's lies between the wall's height over the whole
     /// of the net's face, which no point of it is nearer than, and the distance to its point at
     /// `foot`, which the nearest is no farther than, however short the search for it stopped.
-    fn enclosed(&self, uv: Point2, at: Point3, foot: &FaceFoot) -> Option<(Ivl, bool)> {
+    fn enclosed(&self, uv: Point2, at: Point3, foot: &FaceFoot) -> Option<Enclosed> {
         let p = self
             .wall
             .surface()
@@ -329,7 +347,10 @@ impl Pair<'_> {
             let [u, v] = self.plane.foot_over(&p, 0.0);
             let side = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)
                 .and_then(|cell| self.on.side_of_cell(cell));
-            return Some((size(h), side == Some(UvSide::Inside)));
+            return Some(Enclosed {
+                d: size(h),
+                on_face: side == Some(UvSide::Inside),
+            });
         }
         let q = self.on.surface().box_over(Extent2d::from_point(foot.uv)?)?;
         let most = length(spans(&p) - spans(&q)).hi;
@@ -338,10 +359,10 @@ impl Pair<'_> {
             .surface()
             .range_along(*f.z(), self.on.uv_enclosure()?)?;
         let least = size(spans(&p).dot(n) - over).lo;
-        Some((
-            Ivl::new(least.min(most), most),
-            foot.side == Some(UvSide::Inside),
-        ))
+        Some(Enclosed {
+            d: Ivl::new(least.min(most), most),
+            on_face: foot.side == Some(UvSide::Inside),
+        })
     }
 }
 
@@ -414,31 +435,60 @@ impl NearTouch {
 
 #[cfg(test)]
 mod tests {
+    use scx_brep::{Brep, Document, Face, UseGeom, UvSide};
+    use scx_curve::{Curve2, Line2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
     use scx_num::interval::Ivl;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Plane, Surface};
+    use scx_testkit::bodies::made::{block, cylinder};
 
-    use super::told;
+    use super::{Enclosed, Pair, told};
+    use crate::geom::{Side, face_foot};
+
+    fn on_face(d: Ivl) -> Enclosed {
+        Enclosed { d, on_face: true }
+    }
 
     /// Reach 1, distances exact in binary.
     #[test]
     fn a_distance_that_is_not_enclosed_is_told_as_an_estimate_with_no_bound() {
-        assert_eq!(told(0.5, None, true, 1.0), Some((0.5, None, false)));
+        let estimate = Some((0.5, None, false));
+        assert_eq!(told(0.5, None, true, 1.0), estimate);
+        assert_eq!(told(0.5, Some(on_face(Ivl::whole())), true, 1.0), estimate);
+        assert_eq!(told(1.5, None, true, 1.0), None);
+    }
+
+    /// With no proved point of the face the interval is not told, but its low end still rules a
+    /// place out.
+    #[test]
+    fn a_distance_to_no_proved_point_of_the_face_is_an_estimate() {
+        let beside = |lo, hi| {
+            Some(Enclosed {
+                d: Ivl::new(lo, hi),
+                on_face: false,
+            })
+        };
         assert_eq!(
-            told(0.5, Some(Ivl::whole()), true, 1.0),
+            told(0.5, beside(0.25, 0.5), true, 1.0),
             Some((0.5, None, false))
         );
-        assert_eq!(told(1.5, None, true, 1.0), None);
+        assert_eq!(told(0.5, beside(1.25, 1.5), true, 1.0), None);
     }
 
     /// The bound reaches both ends, and only a distance all within the reach is proved.
     #[test]
     fn an_enclosed_distance_is_told_with_its_bound() {
-        for (d, inside, proved) in [
+        for (d, on_wall, proved) in [
             (Ivl::new(0.25, 0.75), true, true),
             (Ivl::new(0.25, 0.75), false, false),
             (Ivl::new(0.75, 1.25), true, false),
         ] {
             // the distance read is not what is told
-            let (gap, bound, is) = told(7.0, Some(d), inside, 1.0).unwrap();
+            let (gap, bound, is) = told(7.0, Some(on_face(d)), on_wall, 1.0).unwrap();
             let bound = bound.unwrap();
             assert!(
                 gap - bound <= d.lo && d.hi <= gap + bound,
@@ -447,6 +497,104 @@ mod tests {
             assert!(bound < 0.25 + 1e-15, "{bound}");
             assert_eq!(is, proved);
         }
-        assert_eq!(told(0.5, Some(Ivl::new(1.25, 1.5)), true, 1.0), None);
+        assert_eq!(
+            told(0.5, Some(on_face(Ivl::new(1.25, 1.5))), true, 1.0),
+            None
+        );
+    }
+
+    /// The block `-3 <= x <= 0` under `z = 0`, its top on the plane of origin `(-2^30, 0, 0)` with the
+    /// world's x and y for axes.
+    fn ends_at_zero() -> Brep {
+        const FAR: f64 = 1_073_741_824.0;
+        let doc = Document::default();
+        let at = Frame::new(Point3::new(-3.0, -3.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let near = block(&at, [3.0, 6.0, 1.0].map(Length::from_mm), &doc).unwrap();
+        let near = near.body;
+        let mut d = near.edit();
+        let face = d.face_mut(top(&near).id()).unwrap();
+        let Surface::Plane(plane) = &face.surface else {
+            panic!("a block's face is a plane")
+        };
+        let f = *plane.frame();
+        assert_eq!((*f.x(), *f.z()), (Vec3::X, Vec3::Z));
+        let origin = Point3::new(-FAR, 0.0, 0.0);
+        let moved = f.origin() - origin;
+        face.surface = Surface::Plane(Plane::new(
+            Frame::from_axes(origin, *f.x(), *f.z()).unwrap(),
+        ));
+        face.made_over = None;
+        for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let UseGeom::Pcurve {
+                curve: Curve2::Line(l),
+                ..
+            } = &mut u.geom
+            else {
+                panic!("a straight side's image is a line")
+            };
+            let o = l.origin();
+            *l = Line2::new(Point2::new(o.x + moved.x, o.y + moved.y), l.direction()).unwrap();
+        }
+        d.finish(&doc).unwrap().0
+    }
+
+    fn top(b: &Brep) -> Face<'_> {
+        b.faces()
+            .find(|f| {
+                let p = f.surface().point(f.uv_box().unwrap().mid());
+                p.z.abs() < 1e-9
+            })
+            .unwrap()
+    }
+
+    /// t2's control: 5e-6 over a face that ends at `x = 0`, on the side of it at `x = 2^-23`. The
+    /// plane's `u` rounds to the side itself, `2^30`, and the height is the distance to the plane,
+    /// 1.42e-9 short of the distance to the face: no bound is told. Over the middle of the face the
+    /// height is the distance, and is told with its bound.
+    #[test]
+    fn beside_the_faces_side_the_height_is_not_told_as_the_distance() {
+        const GAP: f64 = 5e-6;
+        const BESIDE: f64 = 1.0 / 8_388_608.0;
+        let b = ends_at_zero();
+        let on = top(&b);
+        for (x, over) in [(BESIDE, false), (-1.5, true)] {
+            // a rod along y, its lowest ruling at (x, GAP)
+            let at = Frame::new(Point3::new(x, -3.0, 2.0 + GAP), Vec3::Y, Vec3::X).unwrap();
+            let [r, h] = [2.0, 6.0].map(Length::from_mm);
+            let rod = cylinder(&at, r, h, &Document::default()).unwrap().body;
+            let wall = rod
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap();
+            let Surface::Plane(plane) = on.surface() else {
+                panic!("the top is a plane")
+            };
+            let pair = Pair {
+                faces: [wall.id(), on.id()],
+                wall,
+                on,
+                plane_side: Side::B,
+                plane: *plane,
+                reach: 1e-5,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let low = Point3::new(x, 0.0, GAP);
+            let uv = face_foot(wall, Side::A, low, &mut budget, &stop)
+                .unwrap()
+                .uv;
+            let at = wall.surface().point(uv);
+            assert!((at - low).length() < 1e-14, "{at:?}");
+            let foot = face_foot(on, Side::B, at, &mut budget, &stop).unwrap();
+            let e = pair.enclosed(uv, at, &foot).unwrap();
+            assert!(e.d.lo <= at.z && at.z <= e.d.hi && e.d.hi - e.d.lo < 1e-14);
+            let said = told(foot.distance, Some(e), true, pair.reach).unwrap();
+            if over {
+                assert!(e.on_face && said.1.is_some() && said.2, "{said:?}");
+            } else {
+                assert_ne!(foot.side, Some(UvSide::Outside));
+                assert!(!e.on_face && scx_num::fmath::hypot(at.x, at.z) > e.d.hi + 1e-9);
+                assert_eq!(said, (foot.distance, None, false));
+            }
+        }
     }
 }

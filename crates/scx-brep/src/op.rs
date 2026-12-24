@@ -1549,8 +1549,9 @@ pub enum WarningKind {
         at: [Mm; 3],
         /// How far the flat face is from there; an estimate where there is no `bound`.
         gap: Mm,
-        /// How far `gap` may be from the true distance; `None` where that is not certified, and
-        /// the contact then is not proved either.
+        /// How far `gap` may be from the true distance; `None` where that is not certified (the
+        /// place may lie beside the flat face's boundary, say), and the contact then is not proved
+        /// either.
         bound: Option<Mm>,
         /// The distance within which the two count as touching: the resolution, or the larger
         /// accuracy recorded on one of the two faces.
