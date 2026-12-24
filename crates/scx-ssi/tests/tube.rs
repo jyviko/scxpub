@@ -712,3 +712,85 @@ fn a_near_tangent_net_twin_stands_on_both_walls() {
         }
     }
 }
+
+/// A bend of radius 1046 and tube `r` about `z` at `(7000, 100, -9000)`, and a line of the same
+/// tube that leaves its centre circle at 43 degrees and out of its plane by `tilt`, passing the
+/// circle `high` above it, 80 before that crossing and 80 after.
+fn shallow_bend_and_line(r: f64, high: f64, tilt: f64) -> ([Side; 2], Point3) {
+    let big = 1046.0;
+    let centre = p(7000.0, 100.0, -9000.0);
+    let out = 765.0_f64;
+    let cross = centre + v(((big - out) * (big + out)).sqrt(), out, 0.0);
+    let ft = frame(centre, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let start = cross + v(-80.0, 0.0, high - 80.0 * tilt);
+    let fk = frame(start, v(1.0, 0.0, tilt), v(0.0, 1.0, 0.0));
+    let sides = [
+        torus(ft, big, r, Sense::Forward, [0.0, TAU], [0.0, TAU]),
+        cylinder(fk, r, Sense::Forward, [0.0, TAU], [0.0, 160.0]),
+    ];
+    (sides, cross)
+}
+
+/// PF7390: a line that meets a shallow bend's centre circle to the rounding of their numbers
+/// touches its tube there, though its tilt takes it many times that rounding off over the bend's
+/// radius, and at a tube of 31 as at one of 20. Each curve is a contact, within its claim of both
+/// tubes, and leaves its node along itself. A line that passes the circle a nanometre off, or leans
+/// past the bar over the bend's reach, is told from it and is not this form's.
+#[test]
+fn a_line_that_meets_a_shallow_bend_s_centre_touches_its_tube_far_out() {
+    let closed = |[a, b]: &[Side; 2]| {
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        scx_ssi::general::in_closed_form(&a.surface, &b.surface, res, res.approx())
+    };
+    for (r, tilt) in [(20.0, 3e-13), (20.0, -3e-13), (20.0, 1e-10), (31.0, 3e-13)] {
+        let (sides, cross) = shallow_bend_and_line(r, 0.0, tilt);
+        assert!(closed(&sides), "{r} {tilt}");
+        let [bend, line] = &sides;
+        for (how, a, b) in [("bend first", bend, line), ("line first", line, bend)] {
+            let what = format!("{r} {tilt} {how}");
+            let Answer::Traced(t) = ask(a, b, 1e-5) else {
+                panic!("{what}: not traced")
+            };
+            // the others are the seams'
+            let touched = t.nodes.iter().filter(|n| n.kind == NodeKind::Crossing);
+            assert_eq!(touched.count(), 2, "{what}: {:?}", t.nodes);
+            // the tilt moves the line's top by `r tilt`
+            let near = 1e-9 + 2.0 * r * tilt.abs();
+            for z in [r, -r] {
+                let q = cross + v(0.0, 0.0, z);
+                assert!(
+                    t.nodes.iter().any(|n| (n.point - q).length() <= near),
+                    "{what}: {:?}",
+                    t.nodes
+                );
+            }
+            let (centre, start) = (p(7000.0, 100.0, -9000.0), cross - v(80.0, 0.0, 80.0 * tilt));
+            for br in &t.branches {
+                let CurveBound::ToSurfaces(claim) = br.certificate.curve else {
+                    panic!("{what}: a crossing the numbers do not tell")
+                };
+                assert!(claim.mm() <= 1e-5, "{what}: {claim:?}");
+                // in the line's angle `|p''| <= 234` and `|p'| >= 20` (`square_curvature`; 463 and
+                // 31 for the wider tube): under 0.59 rad a mm, over the 0.01 the helper reads
+                let turn = turn_beside_its_nodes(br);
+                assert!(turn <= 5.9e-3, "{what}: leaves its node {turn} rad off");
+                for w in br.curve.knots().windows(2) {
+                    for k in [w[0], 0.5 * (w[0] + w[1])] {
+                        let q = br.curve.point(k, Approach::Above).unwrap();
+                        let q = p(q[0], q[1], q[2]);
+                        let (c, l) = (q - centre, q - start);
+                        let on_bend = (hypot(hypot(c.x, c.y) - 1046.0, c.z) - r).abs();
+                        let on_line = (hypot(l.y, l.z - tilt * l.x) - r).abs();
+                        // the far numbers' rounding beside the claim
+                        let off = on_bend.max(on_line);
+                        assert!(off <= claim.mm() + 1e-11, "{what}: {q:?} {off} {claim:?}");
+                    }
+                }
+            }
+        }
+    }
+    for (high, tilt) in [(1e-9, 0.0), (0.0, 1e-7)] {
+        let (sides, _) = shallow_bend_and_line(20.0, high, tilt);
+        assert!(!closed(&sides), "{high} {tilt}");
+    }
+}

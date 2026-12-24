@@ -148,6 +148,12 @@ pub(super) trait Walk {
         a.t
     }
 
+    /// How far the surfaces stand from the pair the curves are of, where they are read as one a
+    /// gap away: each normal is told only to it ([`tangent`]).
+    fn read_across(&self) -> f64 {
+        0.0
+    }
+
     /// `v`'s uv on each surface moved into its extent, or `None` outside it.
     fn ins(&self, v: &Pt, ext: [&Extent2d; 2]) -> [Option<Point2>; 2] {
         zip3(self.uvs(v), ext, self.periods(), |uv, e, [pu, pv]| {
@@ -223,7 +229,9 @@ impl Bounds {
 
 /// The curve's unit tangent at `a`, signed along `along`: the normals' cross product
 /// ([`Walk::normals`]), or `along` itself where that has no direction beyond the normals'
-/// rounding (a node, where the normals are parallel). Any direction makes a valid span ([`bulge`] bounds what it costs);
+/// rounding (a node, where the normals are parallel) and the gap the pair is read across
+/// ([`Walk::read_across`]: at a node read so the normals are parallel but for the tilt, and
+/// their cross product is the tilt's direction, not a curve's: PF7390). Any direction makes a valid span ([`bulge`] bounds what it costs);
 /// this one makes it close to the curve.
 pub(super) fn tangent(cx: &(impl Walk + ?Sized), a: &Pt, along: Vec3) -> Vec3 {
     let [na, nb] = cx.normals(a);
@@ -232,7 +240,7 @@ pub(super) fn tangent(cx: &(impl Walk + ?Sized), a: &Pt, along: Vec3) -> Vec3 {
     // the normals' rounding, each within a few units of the point's size: a cross product
     // no longer than its share of that has no direction
     let size = a.p.x.abs().max(a.p.y.abs()).max(a.p.z.abs()).max(1.0);
-    let noise = 32.0 * f64::EPSILON * size * (na.length() + nb.length());
+    let noise = (32.0 * f64::EPSILON * size + cx.read_across()) * (na.length() + nb.length());
     if lt > noise && lt.is_finite() {
         let t = t / lt;
         if t.dot(along) < 0.0 { -t } else { t }
