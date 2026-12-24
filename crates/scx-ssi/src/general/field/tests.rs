@@ -16,14 +16,15 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_surface::{Cylinder, Plane, Surface, Torus};
+use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 
 use scx_curve::INNER_POLE_ZONE;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
     Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, collapse_pole_spans,
-    floor_answered, placed_skipping, runs, runs_from, touches,
+    floor_answered, left_by_valleys, off_traced_poles, placed_skipping, runs, runs_from, standing,
+    touches,
 };
 
 /// A cylinder of radius 10 about z as a NURBS net, over most of a turn (`u` is its arc
@@ -1033,5 +1034,116 @@ fn a_side_rising_from_its_end_is_least_at_the_end() {
         // `0.01 d + d^2 = 6e-6`
         let truth = (2.5e-5_f64 + 6e-6).sqrt() - 5e-3;
         assert!(!empty && rho >= truth, "{x}: {rho}, not {truth}");
+    }
+}
+
+/// A pole's contact that is an arc's end is taken out by its mark, so the places a piece keeps of
+/// its own contacts still name them (row PF4788): a piece whose contacts are answered as valleys
+/// takes those out and no other's, wherever a pole's contact stood before or among them, and one
+/// left with none is not asked. In a layout `p` is a contact at the ball net's pole an arc runs
+/// to, `q` one at the pole no arc runs to, `c` one on the ball, `.` in the marks one that is out.
+#[test]
+fn a_pole_contact_taken_out_leaves_the_places_of_the_others() {
+    let ball = Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let ball = Surface::Sphere(ball);
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ns = Surface::Nurbs(Arc::new(ball.to_nurbs(&ne).unwrap()));
+    let Surface::Nurbs(net) = &ns else { panic!() };
+    let whole = net.domain();
+    let square = |kind: char, k: usize| {
+        #[allow(clippy::cast_precision_loss)]
+        let x = whole.x_min() + 0.1 * (k + 1) as f64;
+        let y = match kind {
+            'p' => whole.y_max(),
+            'q' => whole.y_min(),
+            _ => whole.mid().y,
+        };
+        let uv = Point2::new(x, y);
+        let p = ns.point(uv);
+        let r = if kind == 'c' { 1e-3 } else { 1e-7 };
+        let d = Vec3::new(r, r, r);
+        let zeros = Extent3d::from_corners(p - d, p + d).unwrap();
+        Near {
+            rect: Extent2d::from_bounds(
+                x,
+                (y - 1e-6).max(whole.y_min()),
+                x + 0.05,
+                (y + 1e-6).min(whole.y_max()),
+            )
+            .unwrap(),
+            bbox: zeros,
+            uv,
+            depth: 0.0,
+            zeros: Some(zeros),
+            wide: false,
+            proved: true,
+            rim: false,
+            claim: Claim::Contact,
+        }
+    };
+    let arc = [
+        whole.mid().y,
+        0.5 * (whole.mid().y + whole.y_max()),
+        whole.y_max(),
+    ]
+    .map(|y| (Point2::new(whole.mid().x, y), 0.0));
+    let marks = |layout: &str, live: &[bool]| -> String {
+        let mark = |(c, live): (char, &bool)| if *live { c } else { '.' };
+        layout.chars().zip(live).map(mark).collect()
+    };
+    let (fs, fe) = (
+        Surface::Plane(Plane::new(Frame::WORLD)),
+        Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap(),
+    );
+    let out = out(&ns, &whole, &fs, &fe);
+    for (layout, pieces, stand, asked, left) in [
+        // Before the piece: the last contact is another piece's, and stays to be refused.
+        ("pcc", &[[1, 2]][..], ".cc", vec![true], "..c"),
+        // Inside it, at its start and at its end.
+        ("cpcc", &[[0, 3]][..], "c.cc", vec![true], "...c"),
+        ("pccc", &[[0, 2]][..], ".ccc", vec![true], "..cc"),
+        ("cpcc", &[[0, 2]][..], "c.cc", vec![true], "..cc"),
+        // A piece left with none, alone and before another.
+        ("cpc", &[[1, 2]][..], "c.c", vec![false], "c.c"),
+        (
+            "ppccc",
+            &[[0, 2], [3, 4]][..],
+            "..ccc",
+            vec![false, true],
+            "..c.c",
+        ),
+        // Two pieces, a contact taken out before each.
+        (
+            "pcpccc",
+            &[[1, 2], [3, 5]][..],
+            ".c.ccc",
+            vec![true, true],
+            ".....c",
+        ),
+        // No arc runs to the other pole: its contact stands.
+        ("qpc", &[[0, 1]][..], "q.c", vec![true], "..c"),
+        // Nothing left over.
+        ("pc", &[[1, 2]][..], ".c", vec![true], ".."),
+    ] {
+        let near: Vec<Near> = layout
+            .chars()
+            .enumerate()
+            .map(|(k, c)| square(c, k))
+            .collect();
+        let ranges: Vec<_> = pieces.iter().map(|&[a, b]| a..b).collect();
+        let sides = [false, false, true, true];
+        let live = off_traced_poles(&ns, &whole, sides, &near, &[&arc], 1e-5);
+        assert_eq!(marks(layout, &live), stand, "{layout}");
+        let (a, l) = left_by_valleys(&live, ranges.iter());
+        assert_eq!((a, marks(layout, &l).as_str()), (asked, left), "{layout}");
+        // Each contact on the ball has zeros wider than the coincidence: one left is refused.
+        let rest = standing(&near, &l);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = touches(&out, &rest, &[], 1e-5, &mut budget, &stop);
+        if left.contains('c') {
+            assert!(matches!(got, Err(SsiError::Unresolved { .. })), "{layout}");
+        } else {
+            assert!(got.unwrap().is_empty(), "{layout}");
+        }
     }
 }

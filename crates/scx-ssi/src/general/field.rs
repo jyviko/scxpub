@@ -196,6 +196,7 @@
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use scx_algo::bernstein::Bounded;
@@ -4807,25 +4808,26 @@ fn quarters(q: &Extent2d) -> Option<[Extent2d; 4]> {
     ])
 }
 
-/// `near` without the contacts at a net pole that a traced arc runs to (module docs, "Net
-/// pole"; row PF4788): the pole is then a point of that arc's branch, and the squares beside
-/// it need not report it, as they do not where their quotient off the pole has no zero. A
-/// square past the curve's direction there still has one where that direction is its own side
-/// (a ball's seam meridian tangent to the wall it is centred on: the curve leaves each pole
-/// along the seam), and its two poles' contacts, in squares that share a side, were read as one
-/// contact a diameter wide and refused. Dropped only where proved: every zero of the square
-/// lies within `tol` of the pole's point, on whose side the square is, and an arc ends within
-/// `tol` of that point on the same side and leaves it.
+/// Which of `near` stand, by their places in it: all but the contacts at a net pole that a
+/// traced arc, one of the vertex lists `arcs`, runs to (module docs, "Net pole"; row PF4788):
+/// the pole is then a point of that arc's branch, and the squares beside it need not report it,
+/// as they do not where their quotient off the pole has no zero. A square past the curve's
+/// direction there still has one where that direction is its own side (a ball's seam meridian
+/// tangent to the wall it is centred on: the curve leaves each pole along the seam), and its
+/// two poles' contacts, in squares that share a side, were read as one contact a diameter wide
+/// and refused. Dropped only where proved: every zero of the square lies within `tol` of the
+/// pole's point, on whose side the square is, and an arc ends within `tol` of that point on the
+/// same side and leaves it.
 ///
 /// perf: one scan of the arcs per critical square on a pole side.
 fn off_traced_poles(
     ns: &Surface,
     ns_box: &Extent2d,
     poles: [bool; 4],
-    near: Vec<Near>,
-    arcs: &[ArcOut],
+    near: &[Near],
+    arcs: &[&[(Point2, f64)]],
     tol: f64,
-) -> Vec<Near> {
+) -> Vec<bool> {
     let on_side = |p: Point2| {
         [
             p.x == ns_box.x_min(),
@@ -4847,13 +4849,13 @@ fn off_traced_poles(
             near_side && ns.point(uv).distance(pole) <= tol
         };
         arcs.iter().any(|a| {
-            let ends = [a.verts.first(), a.verts.last()];
+            let ends = [a.first(), a.last()];
             ends.into_iter().flatten().any(|v| ends_there(v.0))
-                && a.verts.iter().any(|v| ns.point(v.0).distance(pole) > tol)
+                && a.iter().any(|v| ns.point(v.0).distance(pole) > tol)
         })
     };
-    near.into_iter()
-        .filter(|n| {
+    near.iter()
+        .map(|n| {
             let Some(z) = n.zeros else { return true };
             let corners = [n.rect.min(), n.rect.max()].map(on_side);
             !(0..4).any(|k| {
@@ -4874,6 +4876,36 @@ fn off_traced_poles(
             })
         })
         .collect()
+}
+
+/// The contacts of `near` that `live` marks.
+fn standing(near: &[Near], live: &[bool]) -> Vec<Near> {
+    near.iter()
+        .zip(live)
+        .filter(|(_, live)| **live)
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The pieces read as valleys once the contacts that `live` marks are no isolated ones: for each
+/// of `pieces`, a piece's own contacts by their places, whether it is asked, and the marks of the
+/// contacts left when all asked are answered. A piece with no contact left is not asked: each it
+/// gave is an arc's end ([`off_traced_poles`]), and it holds no zero outside them.
+fn left_by_valleys<'r>(
+    live: &[bool],
+    pieces: impl Iterator<Item = &'r Range<usize>>,
+) -> (Vec<bool>, Vec<bool>) {
+    let mut left = live.to_vec();
+    let asked = pieces
+        .map(|members| {
+            let mut any = false;
+            for x in left.get_mut(members.clone()).into_iter().flatten() {
+                any |= core::mem::replace(x, false);
+            }
+            any
+        })
+        .collect();
+    (asked, left)
 }
 
 /// A touch group's member to answer when none has its coincidence proved by the field:
@@ -6278,17 +6310,20 @@ pub(super) fn traced(
         margined: std::sync::OnceLock::new(),
     };
     // A contact at a net pole a traced arc runs to is that arc's end (row PF4788).
-    let near = off_traced_poles(ns, &ns_box, poles, near, &arcs, tol);
-    let found = match touches(&out, &near, &arcs, tol, budget, stop) {
+    // Kept as marks: `touched` holds places in `near`.
+    let arc_verts: Vec<&[(Point2, f64)]> = arcs.iter().map(|a| a.verts.as_slice()).collect();
+    let live = off_traced_poles(ns, &ns_box, poles, &near, &arc_verts, tol);
+    let stood = standing(&near, &live);
+    let found = match touches(&out, &stood, &arcs, tol, budget, stop) {
         Ok(t) => t,
         Err(e) => {
             // Touches that do not make isolated contacts: the pieces that gave only
             // touches, as valleys, else the refusal stands.
-            if touched.is_empty() {
+            let (asked, left) = left_by_valleys(&live, touched.iter().map(|t| &t.2));
+            if !asked.contains(&true) {
                 return Err(e);
             }
-            let mut keep = vec![true; near.len()];
-            for (uv, margins, members) in &touched {
+            for ((uv, margins, _), _) in touched.iter().zip(&asked).filter(|(_, a)| **a) {
                 let Some(net) = Net::of(ns, uv) else {
                     return Err(e);
                 };
@@ -6304,21 +6339,11 @@ pub(super) fn traced(
                     return Err(e);
                 }
                 floors.extend(f.floors);
-                for k in members.clone() {
-                    if let Some(x) = keep.get_mut(k) {
-                        *x = false;
-                    }
-                }
             }
-            let rest: Vec<Near> = near
-                .iter()
-                .zip(&keep)
-                .filter(|(_, k)| **k)
-                .map(|(n, _)| n.clone())
-                .collect();
-            touches(&out, &rest, &arcs, tol, budget, stop)?
+            touches(&out, &standing(&near, &left), &arcs, tol, budget, stop)?
         }
     };
+    let near = stood;
     // A floor's node joins are numbered past every port, whose roots name the crossing nodes.
     let base = ports.len();
     let mut tangent = if floors.is_empty() {
