@@ -26,7 +26,8 @@ use std::sync::Arc;
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, Origin};
+use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Origin};
+use scx_check::{Class, Scope, Undecided};
 use scx_curve::{Closest, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -1401,15 +1402,34 @@ fn on_wall(body: &Brep, side: f64, half: f64, z_a: f64) -> Vec<EdgeId> {
         .collect()
 }
 
+/// As [`sound`], but for one pair the full check leaves undecided, naming no fault: the ring's net
+/// against the round beside it, near the net's start (PF6337 as built).
+fn sound_but_ring_on_round(what: &str, out: &Brep) {
+    let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full).unwrap());
+    let surface = |f: FaceId| out.face(f).unwrap().surface().clone();
+    // the walls' nets are flat, one piece each way
+    let ring = |f: FaceId| matches!(surface(f), Surface::Nurbs(n) if n.points().nrows() > 2 && n.points().ncols() > 2);
+    let round = |f: FaceId| matches!(surface(f), Surface::Procedural(_));
+    let named = matches!(
+        report.undecided.as_slice(),
+        [Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }]
+            if (ring(*a) && round(*b)) || (ring(*b) && round(*a))
+    );
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid && named,
+        "{what}: {report:?}"
+    );
+}
+
 /// Row `PF6337`: a torus's net closes both ways, and a rail beside a rim that meets either of
 /// its two seams runs on across that one. The ring cut by one leaning wall, its rim round the
 /// tube blended: the rim meets the seam along the ring's outer equator, and, with the ring's
 /// start turned 2 degrees to either side, the seam round the tube may cross it too, aslant.
 ///
-/// A round takes the same wherever the ring starts, on nets and on the torus. A chamfer takes on
-/// nets what it takes on the torus. Where the start at -2 degrees cuts the rim in two, that is
-/// the closed form's 0.3130361; at 0 and 2 the rim is one closed edge, and the chamfer of a
-/// slanted one is too narrow on either form of the ring (row `PF7481`): its size is not judged.
+/// A round takes the same wherever the ring starts, on nets and on the torus, and a chamfer takes
+/// the integral's 0.3130361. The start at -2 degrees cuts the rim in two; at 0 and 2 it is one
+/// closed edge, whose chamfer keeps its setbacks with row `PF1992` (0.2191 without it, on either
+/// form of the ring: row `PF7481`).
 #[test]
 fn a_rim_meets_either_seam_of_a_net_closed_both_ways() {
     // rails good to the zone along one rim, as `at_option_f`
@@ -1439,13 +1459,13 @@ fn a_rim_meets_either_seam_of_a_net_closed_both_ways() {
                     .faces()
                     .any(|f| matches!(f.surface(), Surface::Nurbs(_)));
                 let what = format!("start {turned}, axis up {up}, nets {nets}, {size:?}");
-                let undecided = nets && turned < 0.0 && matches!(size, Size::Radius(_));
+                let one_pair_open = nets && turned < 0.0 && matches!(size, Size::Radius(_));
                 let rim = on_wall(body, 1.0, 10.0, 8.0);
                 let out = blend_nets(body, &rim, (size, section), false)
                     .unwrap_or_else(|e| panic!("{what}: {rim:?} {e}"));
-                // the full check leaves this one undecided, naming no fault: near the net's start
-                // it cannot tell the ring's face from the round's apart (PF6337, as built)
-                if !undecided {
+                if one_pair_open {
+                    sound_but_ring_on_round(&what, &out);
+                } else {
                     sound(&what, &out);
                 }
                 vol(body) - vol(&out)
@@ -1453,12 +1473,9 @@ fn a_rim_meets_either_seam_of_a_net_closed_both_ways() {
             let chamfer = [&cut, &net_cut]
                 .map(|b| taken(b, Size::Chamfer(Chamfer::Equal(mm(0.1))), Section::Chord));
             assert!(
-                (chamfer[1] - chamfer[0]).abs() < tol(0.1),
+                chamfer.iter().all(|x| (x - 0.313_036_1).abs() < tol(0.1)),
                 "start {turned}, axis up {up}: {chamfer:?}"
             );
-            if turned < 0.0 {
-                assert!((chamfer[1] - 0.313_036_1).abs() < tol(0.1), "{chamfer:?}");
-            }
             rounds
                 .extend([&cut, &net_cut].map(|b| taken(b, Size::Radius(mm(0.3)), Section::Circle)));
         }

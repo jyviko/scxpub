@@ -12090,7 +12090,9 @@ fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
 /// only, decided before the march.
 ///
 /// One cut a link: where a net's two cuts both meet `e` leaning back along it, the first in the
-/// loop is taken.
+/// loop is taken, and of the two faces the first that has one. The face is unrolled along that
+/// cut's axis alone, so a rail that has to cross the other cut too is not carried over it: no such
+/// link is known to build, and none is tested.
 fn seam_at_joint(
     body: &Brep,
     e: EdgeId,

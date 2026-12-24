@@ -162009,7 +162009,8 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
   (`trace::lapped_along`); on a net closed both ways it was refused (`AtSeam`). Pieces come home along either axis (`unroll::closings`). The seam stays
   where it is.
 - `groove_tip::host` reads a net as the net it is, promotion on or off: a host that closes exactly both ways (`rings`), a wall flat within
-  the zone (`wall_plane`), mirror geometry by a certified bound between the net and its reflection (`NurbsSurface::image_gap`). The walls'
+  the zone (`wall_plane`), mirror geometry by a certified bound between the net and its reflection (`NurbsSurface::image_gap`: the
+  poles and their images enclosed, a reading backward only on knots that are exactly each other's mirror). The walls'
   nets are extended for the whole-rim chamfers and the result is put back on the extended net (`carried`).
 - Volumes, half 10, chamfer 0.1, against an integral taken outside the kernel:
 
@@ -162022,9 +162023,10 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
   the ring crosses its net's start and is two faces there, one on the analytic ring (PF6548): all 13 crease pieces are proved the same.
 - Not changed: `trace::seam_at_turn`, `trace/joined_run.rs` and `unroll::at_cut` still read a closed net by the one-axis test. No refusal
   that only nets have was found there.
-- Known and not changed: the chamfer of a slanted rim that is one closed edge is too narrow, on the torus itself as on its net (PF7481, held
-  by PF1992): one leaning wall's rim, chamfer 0.1, takes 0.2191 for 0.3130 where the ring's start does not cut the rim. The torus's net was
-  refused there and now gives the torus's answer.
+- Lands after PF1992: without it the chamfer of a slanted rim that is one closed edge is too narrow, on the torus itself as on its net
+  (PF7481). One leaning wall's rim, chamfer 0.1, takes 0.2191 for 0.3130361 where the ring's start does not cut the rim; the net was refused
+  there before. The test asks the integral's value at every start.
+- One cut a link: a link that meets both of a net's cuts is unrolled along the first alone. None is known or tested.
 - Open: with the ring's start cutting that rim, a round of 0.3 on the net builds to the torus's volume, and the full check leaves the pair of
   ring and round undecided near the start (`SsiRefused`, `Unresolved`); on the torus it decides.
 - Tests: `groove_on_host.rs`, both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
