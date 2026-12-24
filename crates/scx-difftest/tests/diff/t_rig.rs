@@ -795,6 +795,11 @@ struct ResultTruth {
 /// chords a section and 20 to 80 panels a stretch. The traced net has under 0.8 mm^2, so at
 /// 1e-5 it owes at most 8e-6 mm^3, 1e-9 of the volume.
 ///
+/// The `18823` rows with one (row `PF1992`): the same integral over the case's own groove
+/// (t_fillets' `TRUTHS`); the cases' figures stand the chamfer at the pin's distance across the
+/// groove. The two windows named `bands-overlap-refused` that build now have no result recorded
+/// to judge here, so they land `input no result built`, and t_fillets judges their volume.
+///
 /// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): a window's top edge
 /// chamfered past its filled inner corners (row `PF4948`) stops on the walls across those corners
 /// carried on up, where the cases' figures cut under them, and keeps the material over each
@@ -871,6 +876,72 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
     ResultTruth {
         case: "fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits",
         volume: 7_931.918_989_859,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        volume: 4_961.640_372_235,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        volume: 4_961.656_998_741,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        volume: 4_961.683_732_398,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        volume: 4_961.676_112_546,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        volume: 4_961.739_517_436,
         rel: 1e-9,
         row: "PF1992",
     },
