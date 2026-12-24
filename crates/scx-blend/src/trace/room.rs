@@ -452,6 +452,23 @@ pub(crate) fn flat_past(
 /// bound it would be counted twice.
 const FLAT: f64 = 1e-13;
 
+/// Whether `s` is a plane all over its domain and past it: a plane, or a net whose control points
+/// lie in one to the rounding of their coordinates ([`FLAT`]), weights above zero or none. Its
+/// sections are straight then, and a distance along one is the distance across. (Row `PF1992`,
+/// review 1245B: a net within a tolerance of a plane is not one: a ripple inside the tolerance,
+/// steep where it is short, adds length to its sections, and past its face it may leave.)
+pub(crate) fn flat_net(s: &Surface) -> bool {
+    match s {
+        Surface::Plane(_) => true,
+        Surface::Nurbs(n) => {
+            n.weights()
+                .is_none_or(|w| w.points().iter().all(|&w| w > 0.0))
+                && flat_off(n).is_some_and(|(off, size)| off <= FLAT * size)
+        }
+        _ => false,
+    }
+}
+
 /// How far `n`'s control points lie at most off the plane through three of them (the first,
 /// the farthest from it, and the farthest from their line), and the largest of their
 /// coordinates and spread. `None` where they lie on one line.
@@ -815,6 +832,44 @@ mod tests {
         assert_eq!(over(&patch(2.0, 1e-6), 4.0), None);
         assert_eq!(over(&patch(1.0, 0.0), 4.0), None);
         assert!(over(&patch(1.0, 0.0), 0.5).is_some());
+    }
+
+    /// Review 1245B: a wall 10 square, leaning, is flat; with one row of its points 4e-6 off, a
+    /// ripple 1e-6 wide in the middle, it still lies within 5e-6 of its plane, but a section across
+    /// the ripple is 7e-6 longer, so it is not taken for flat; nor is one bent only past a
+    /// face's end.
+    #[test]
+    fn a_net_that_ripples_within_the_tolerance_is_not_flat() {
+        let wall = |rows: &[f64], off: &[f64]| {
+            let along = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let mut knots = vec![rows[0]];
+            knots.extend(rows);
+            knots.push(rows[rows.len() - 1]);
+            let up = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            // in the plane through x and (0, 0.6, 0.8), `off` along (0, 0.8, -0.6)
+            let points = [0.0, 10.0]
+                .iter()
+                .flat_map(|&x| {
+                    (rows.iter().zip(off))
+                        .map(move |(&v, &d)| [x, 0.6 * v + 0.8 * d, 0.8 * v - 0.6 * d])
+                })
+                .collect();
+            let net = scx_nurbs_surface::Net::new(2, rows.len(), points).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(along, up, net, None).unwrap(),
+            ))
+        };
+        let rows = [0.0, 5.0, 5.0 + 5e-7, 5.0 + 1e-6, 10.0];
+        assert!(flat_net(&wall(&rows, &[0.0; 5])));
+        let rippled = wall(&rows, &[0.0, 0.0, 4e-6, 0.0, 0.0]);
+        assert!(!flat_net(&rippled));
+        let at = |v: f64| rippled.point(Point2::new(0.5, v));
+        let long: f64 = rows
+            .windows(2)
+            .map(|w| (at(w[1]) - at(w[0])).length())
+            .sum();
+        assert!(long - 10.0 > 5e-6, "{long}");
+        assert!(!flat_net(&wall(&[0.0, 9.0, 10.0], &[0.0, 0.0, 1e-6])));
     }
 
     /// The pin's along-edge reach (`oblique_end_reach`): a prism's top edge from (0, 0) to

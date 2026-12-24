@@ -5630,28 +5630,19 @@ fn run<R: Reach>(
     };
     let at_held = match held_asked {
         Some(held) => {
-            // the faces the shortcut reads that are planes, a wall written as a NURBS plane too
-            // (`flat::proved_plane`: the plan puts no stand-in on those)
-            // perf: one recognition for each NURBS face beside the link or one it runs on along
-            let mut flats: BTreeSet<FaceId> = BTreeSet::new();
+            // the faces the shortcut reads that are planes, a wall written as a NURBS plane too:
+            // flat over its whole net to the rounding of its points ([`room::flat_net`]), so
+            // past the face as well. A net within a tolerance of a plane may ripple inside it,
+            // and the distance is measured along the ripple
             let next = ran_on.iter().flatten().filter_map(|n| body.edge(*n));
             let next = next.flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>());
-            let read: BTreeSet<FaceId> = reading.faces.into_iter().chain(next).collect();
-            if let Some(acc) = Accuracy::new(body.resolution().approx()) {
-                for f in read {
-                    match crate::flat::proved_plane(body, f, acc, budget, stop) {
-                        Ok(Some(_)) => {
-                            flats.insert(f);
-                        }
-                        Ok(None) => {}
-                        Err(Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-                        Err(Halt::Stopped) => return Err(TraceError::Stopped),
-                    }
-                }
-            }
+            let flats: BTreeSet<FaceId> = (reading.faces.into_iter().chain(next))
+                .filter(|&f| body.face(f).is_some_and(|x| room::flat_net(x.surface())))
+                .collect();
             let planes = |faces: [FaceId; 2]| faces.iter().all(|f| flats.contains(f));
+            let reach = held[0].max(held[1]).mm();
             let straight = |n: EdgeId, faces: [FaceId; 2]| {
-                planes(faces) || crate::chamfer_section::sections_straight(body, n, faces)
+                planes(faces) || crate::chamfer_section::sections_straight(body, n, faces, reach)
             };
             let beside_planes = |n: EdgeId| {
                 body.edge(n).is_some_and(|x| {

@@ -1293,10 +1293,11 @@ fn straight_along(faces: [&Surface; 2], curve: &Curve) -> bool {
 /// classes only: both sections square to the edge are straight lines meeting at the spine at
 /// one wedge over the whole edge. Two planes on their line; or an edge on a circle whose two
 /// faces are each a plane square to its axis or a coaxial cylinder or cone (straight
-/// meridians, [`crate::meridian::coaxial`]). Not a sphere or torus (curved meridians), and
+/// meridians), an axis or a plane that leans or stands off moving neither foot, `reach` mm out at
+/// most, by more than a line is read within ([`turned_about`]). Not a sphere or torus (curved meridians), and
 /// not a cylinder or cone along a generator: its section square to the edge is a circle or a
 /// conic, along which the asked distance is measured.
-pub(crate) fn sections_straight(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> bool {
+pub(crate) fn sections_straight(body: &Brep, e: EdgeId, faces: [FaceId; 2], reach: f64) -> bool {
     let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
     let (Some(a), Some(b)) = (surface(faces[0]), surface(faces[1])) else {
         return false;
@@ -1316,9 +1317,28 @@ pub(crate) fn sections_straight(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> b
     };
     let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
     let tol = crate::split_support::fine(body);
-    [a, b]
-        .iter()
-        .all(|s| crate::meridian::coaxial(s, o, z, tol))
+    let within = c.radius().mm() + reach;
+    [a, b].iter().all(|s| turned_about(s, o, z, within, tol))
+}
+
+/// Whether surface `s` is a plane square to the axis `(o, a)` or a cylinder or cone about it, no
+/// point of it within `within` mm of `o` standing off the one that is exactly so by more than
+/// `tol`. A lean of the axis is charged over that length, and the axis's own distance is read
+/// beside `o`: far along a leaning axis its frame's origin may lie on `a` where the wall beside
+/// the edge does not (row `PF1992`, review 1245B; a fixed angle bounds neither).
+fn turned_about(s: &Surface, o: Point3, a: Vec3, within: f64, tol: f64) -> bool {
+    let lean = |z: Vec3| z.cross(a).length() * within;
+    let on_axis = |f: &scx_num::frame::Frame| {
+        let z = Vec3::from(f.z());
+        let d = o - f.origin();
+        (d - z * d.dot(z)).length() + lean(z) <= tol
+    };
+    match s {
+        Surface::Plane(p) => lean(p.frame().z().into()) <= tol,
+        Surface::Cylinder(c) => on_axis(c.frame()),
+        Surface::Cone(c) => on_axis(c.frame()),
+        _ => false,
+    }
 }
 
 /// Row `PF1992`: the constant offsets that hold the distances of a chamfer `size` at every
@@ -2164,6 +2184,50 @@ mod tests {
             };
             assert!(matches!(m.reading, Err(TraceError::Exhausted(_))));
             assert!(m.chain_bend != crate::chain::ChainBend::Straight);
+        }
+    }
+
+    /// Review 1245B: a wall counts as turned about the edge's circle (radius 10, a chamfer of 1)
+    /// only where what it leans and stands off moves no foot by 1e-8. A lean of 9e-10 moves one by
+    /// 9.9e-9 and passes; at a radius of 1000 it moves it by 9e-7, and its axis, met with the
+    /// circle's 1 km along, stands 9e-4 off beside the edge.
+    #[test]
+    fn a_leaning_axis_is_charged_over_the_length_it_leans() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let frame = |o: Point3, lean: f64| {
+            Frame::new(o, Vec3::new(lean, 0.0, 1.0), Vec3::new(0.0, 1.0, 0.0)).unwrap()
+        };
+        let rod = |o: Point3, lean: f64| {
+            let r = Length::from_mm(10.0);
+            let c = scx_surface::Cylinder::new(frame(o, lean), r, Sense::Forward);
+            Surface::Cylinder(c.unwrap())
+        };
+        let cap = |lean: f64| Surface::Plane(scx_surface::Plane::new(frame(Point3::ORIGIN, lean)));
+        let turned =
+            |s: &Surface, within: f64| turned_about(s, Point3::ORIGIN, Vec3::Z, within, 1e-8);
+        let far = Point3::new(0.0, 0.0, 1e6);
+        for (s, within, want, what) in [
+            (rod(Point3::ORIGIN, 0.0), 11.0, true, "a rod about the axis"),
+            (rod(far, 0.0), 11.0, true, "the same, its frame 1 km along"),
+            (rod(Point3::ORIGIN, 9e-10), 11.0, true, "leaning"),
+            (rod(Point3::ORIGIN, 9e-10), 1001.0, false, "leaning, wide"),
+            (
+                rod(far, 9e-10),
+                11.0,
+                false,
+                "leaning, its frame 1 km along",
+            ),
+            (
+                rod(Point3::new(1e-7, 0.0, 0.0), 0.0),
+                11.0,
+                false,
+                "beside the axis",
+            ),
+            (cap(9e-10), 11.0, true, "a cap leaning"),
+            (cap(9e-10), 1001.0, false, "a wide cap leaning"),
+        ] {
+            assert_eq!(turned(&s, within), want, "{what}");
         }
     }
 
