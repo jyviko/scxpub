@@ -3220,6 +3220,8 @@ The pin's choice between the patch and the chamfers in turn also hangs on cuts t
 
 A torus cut by a cylinder that touches its inner equator from inside is another (row PF4742): torus(20, 10) cut by the plane z = 3 or 6 and by the cylinder of radius 22 about (12, 0), whose wall x = -10 touches the torus's inner equator (radius 10) at (-10, 0, 0). The faces round that vertex are two pieces (truth: the cylinder and the torus are tangent there, so the material between them has no thickness at that point). scx's check names the vertex on the input. After the top's two arcs are rounded (the PF4741 sweep), it names the same vertex on the result, and nothing else. solidcore (pin a10f65bfd5) calls both the input and the round's result valid. Test: `crates/scx-blend/tests/curved_wall_turn.rs`. Seen: pin a10f65bfd5.
 
+A ring slid by just the width of its hole is another (row PF7805): a ring of radii 0.2 and 0.05 slid 0.3 in its own plane leaves a pit open above and one below, and they touch at the middle of the slide. solidcore (pin c72e97cac7, `swept_volume`, two seams and two directions) builds the right volume, 0.0321437669, and `CheckLevel::All` finds nothing. scx builds the same volume, names the vertex with `WarningKind::Pinched`, and its full check lists that vertex alone. Test: `scx-make tests/sc_repin_c30_sweep.rs` `a_ring_slid_by_the_width_of_its_hole_touches_itself_at_a_point`.
+
 ### `three-sheets-on-one-edge-joins-two`
 
 **solidcore sews a T of three sheets by joining two of them and leaving the third's edge lying on the joined one; which two depends on the order the sheets are given in. scx joins all three on one edge.**
