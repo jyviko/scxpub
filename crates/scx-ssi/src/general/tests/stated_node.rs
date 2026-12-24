@@ -896,8 +896,8 @@ fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
             ..first.clone()
         }
     };
-    let res = Resolution::new(Length::from_mm(2e-5)).unwrap_or_else(|| panic!("resolution"));
-    let read = |(dip, low, gap): (f64, f64, f64), branches: Vec<Branch>| {
+    let read_at = |res: f64, (dip, low, gap): (f64, f64, f64), branches: Vec<Branch>| {
+        let res = Resolution::new(Length::from_mm(res)).unwrap_or_else(|| panic!("resolution"));
         let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let node = [RimCrossing::Node { at: TOUCH }];
@@ -908,6 +908,7 @@ fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
         let at = node_over_a_side(dip, low, gap).point;
         by_arms(&t, at, &node, [&a, &b], [&ae, &be], res, &mut budget, &stop)
     };
+    let read = |case: (f64, f64, f64), branches: Vec<Branch>| read_at(1e-5, case, branches);
     // points far closer beside the touch than away from it
     let upper = |gap: f64| {
         let x = |k: i32| scx_num::fmath::powi(f64::from(k) / 200.0, 3);
@@ -948,6 +949,10 @@ fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
         let twice = vec![upper(gap), lower(gap, cut, 32), lower(gap, cut, 32)];
         assert!(read(case, twice).is_err(), "{case:?}");
     }
+    // the straight side's two ends are 2.84e-5 apart: at a resolution of 2e-5 they may be one place
+    let (case, cut) = (CUT_OUT[1], cuts[1]);
+    let both = vec![upper(case.2), lower(case.2, cut, 32)];
+    assert!(read_at(2e-5, case, both).is_err());
     for case in CLEAR {
         assert_eq!(read(case, vec![upper(case.2)]), Ok(()), "{case:?}");
     }
