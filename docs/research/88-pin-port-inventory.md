@@ -154006,3 +154006,32 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 - **Cost**, op only, instructions, Prove / Sample: 30 sides by 0.782, main 194.6M / 139.4M, here 194.4M / 139.2M, solidcore 679M; the row's case 436M / 298M
   (main refuses at 357M / 223M).
 - Tests: `tests/crossing_passes.rs`: four that build, in both orders and modes (the 50-sided prism, two picks beside one side, a covered edge, 18 of the 19 rims; the other is refused in reverse), and one that holds 5 of the 23 refusals by name, in one order under the default settings.
+## PF7795 as built (12-24): a torus and a parallel cylinder a hair off tangent are cut by their closed form
+
+- **The case.** `24512-round-end-misses-tangency-by-1e-4-rad#5`: a round of 0.6 along an arc of 10 ends where the arc misses
+  tangency with a cylinder of 42 by 4e-8. The crossing turns there in a knee of radius 6e-5. Under Sample the general
+  intersector cut its curves at the knee or marched through it by whether a square about the point was resolved, which the
+  last digits of the extents decided: two boxes 4e-10 apart gave a cut and a march, and the marched curve read the knee's
+  radius a tenth off (8.07e-5 where it is 7.34e-5), so the body failed the check on one and passed on the other.
+- **Change.** `tube::tangent` answers for parallel axes whose cylinder's circle comes within the approximation tolerance of one
+  of the torus's equators (`near_level`), as it did for a node or a touch: the closed form goes first, in both modes.
+  Decided from the two surfaces alone. Both routes were there before; only which goes first changed. The tolerance is
+  the one `walks` already reads an equator missed by. Past it the general method goes first, as before.
+- The curves are the closed form's cubics through points of the section itself, no node put in its place: each states its
+  distance from both walls, proved span by span over its whole length.
+- A cylinder given as a net has no closed form and keeps the general method: at 4e-8 off tangent it is refused under Prove
+  (`Unresolved`) and traced under Sample, before and after this row.
+- Tests (scx-ssi `tube.rs`): `a_near_tangent_pair_is_cut_alike_whatever_its_box_s_last_digits` (4e-8 and nine tenths of
+  the tolerance, both sides of tangency, both modes, three boxes, both orders, two frames; fails without the change),
+  `a_pair_past_the_resolution_of_tangency_is_still_traced`, `a_near_tangent_net_twin_stands_on_both_walls`.
+- **Bodies that change**, of the 1,327 Boolean pin-test calls and the 2,108 other Boolean and fillet rows compared with main
+  in both modes. 24512#5: V 30342.424126, its closed form 30342.424125792, as before the change. Four half rings of 1.8/0.6
+  with a boss of 0.07 beside them (`pt-22b6c54426851c00`, `pt-4b7e94e88c3e9631`, `pt-a4dc1789043a69bb`, `pt-fa8591741137dd18`,
+  all `#0`): V 6.397658784, as before and as the two volumes added give (`pi^2 1.8 0.6^2 + pi 0.07^2 0.14`); under Sample they
+  no longer owe `TraceMargin`. The rounds of 51/2 beside 55 and of 8.8/0.8 beside 30 ask the closed form first too; it
+  does not meet its bar there and the general method answers as before.
+- sampled: none added; under Sample these curves are proved ones now. retries: none. splits: none; one section, two ways of
+  computing it.
+- slow-downs: under Sample these pairs' curves are heavier: 1,934 knots each at 4e-8, where the sampled march made 122 and 138 (or
+  142 with the two walls swapped), so what reads the edge after pays for them. Under Prove they are lighter (the proved
+  march made 4,307 and 4,349). Time not measured. Fewer spans from the closed form is BL15s-perf's open item.
