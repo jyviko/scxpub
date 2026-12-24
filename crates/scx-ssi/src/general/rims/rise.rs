@@ -236,14 +236,16 @@ impl Rim<'_> {
 /// - in a strip of the side's own patch along it, and a box of the other about the side's pcurve,
 ///   the patches meet at most once at each parameter of the side, and only nearer the side than
 ///   the strip is wide ([`Work::meets_once`]). `p` is in that box: its curve runs on beside the
-///   side to the stretch and along it, and no other curve is there;
+///   side to the stretch's end. Beyond that end this says only that no second curve is in the
+///   strip, not how far the one goes;
 /// - all the way from `p` to the stretch's end that curve is on both patches as trimmed, but for
 ///   the stretch's own side ([`Found::stays`]): it goes on into the other patch across `p`'s side,
 ///   and comes to no other side of either. One that enters going away from the stretch goes on
 ///   past `p`, and starts there; one that leaves by another side ends there, and the stretch is
 ///   another curve;
 /// - on that way it is within `tol` of the side. So where it does leave across the stretch's own
-///   side, what is left out is no farther from the side, which is in contact all along, than that.
+///   side, what is left out is no farther from the side, which is in contact all along, than that:
+///   up to its end the stretch covers the curve to `tol`.
 ///
 /// Two curves that leave the other patch side by side, however near, are not one: between them
 /// the patches part and come back, so the strip that holds both has no such proof, and `p` is a
