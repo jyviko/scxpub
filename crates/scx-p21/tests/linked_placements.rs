@@ -210,9 +210,29 @@ fn a_placing_relationship_joins_no_sides() {
     );
 }
 
-/// Where a plain link joins the two sides themselves, the representations the relationship
-/// names are asked alone, as they were before links counted.
+/// A plain link between the assembly's representation and the part's own does not make the two
+/// one shape: a relationship places one in the other. What each side lists still says whose an
+/// item is, also in the representations linked to it.
 #[test]
-fn sides_linked_to_each_other_are_asked_alone() {
-    stands_at_50(&(rep(160, &[3, 2]) + &rep(170, &[101, 1]) + &plain(180, 160, 170)));
+fn a_plain_link_beside_the_placement_joins_no_sides() {
+    let beside = plain(180, 160, 170);
+    stands_at_50(&(rep(160, &[3, 2]) + &rep(170, &[101, 1]) + &beside));
+    let linked = plain(181, 161, 160) + &plain(182, 170, 171) + &plain(183, 170, 160);
+    let part = rep(170, &[]) + &rep(171, &[101, 1]);
+    stands_at_50(&(rep(160, &[]) + &rep(161, &[3, 2]) + &part + &linked));
+    // The assembly's own representation lists the origin they share, the linked ones the rest.
+    stands_at_50(&(rep(160, &[1]) + &rep(161, &[2]) + &part + &linked));
+}
+
+/// Where links join the two sides by way of a third representation, the two the relationship
+/// names are asked alone.
+#[test]
+fn sides_joined_through_another_are_asked_alone() {
+    stands_at_50(
+        &(rep(160, &[3, 2])
+            + &rep(170, &[101, 1])
+            + &rep(171, &[])
+            + &plain(180, 160, 171)
+            + &plain(181, 171, 170)),
+    );
 }

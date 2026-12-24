@@ -38,7 +38,8 @@
 // `index_of` became `Faults::needed`, and a definition's formation and product are optional.
 // The two items of an `ITEM_DEFINED_TRANSFORMATION` are looked for in every representation
 // plainly linked to either side, as the pin does since #31491 (`plain_link_groups`), written anew
-// in `product::sides`; a link that places a component joins no two.
+// in `product::sides`; a link that places a component joins no two, nor does any other between
+// the same two (the pin joins them, and then reads crossed items as written).
 //! The product structure of a STEP file as plain data: the products and their definitions
 //! (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43),
 //! the relationships between representations with or without a transformation and the
@@ -1243,9 +1244,18 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             placing.insert(rel);
         }
     }
-    let plain = link_ids.iter().filter_map(|(id, [r1, r2])| {
+    let ends = |[r1, r2]: &[u64; 2]| Some((*rep_index.get(r1)?, *rep_index.get(r2)?));
+    // The two representations a placement relates are an assembly and its part: no other link
+    // between the same two makes them one shape.
+    let placed: BTreeSet<(usize, usize)> = link_ids
+        .iter()
+        .filter(|(id, _)| placing.contains(id))
+        .filter_map(|(_, of)| ends(of))
+        .flat_map(|(a, b)| [(a, b), (b, a)])
+        .collect();
+    let plain = link_ids.iter().filter_map(|(id, of)| {
         let joins = link_params(ex.get(*id)?)?.operator.is_none() && !placing.contains(id);
-        joins.then_some((*rep_index.get(r1)?, *rep_index.get(r2)?))
+        ends(of).filter(|of| joins && !placed.contains(of))
     });
     let sides = Sides::new(&out.representations, plain);
     // Relationships between representations.
