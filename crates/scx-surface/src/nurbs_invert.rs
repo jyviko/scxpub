@@ -44,7 +44,9 @@
 //!   drops a node whose box is not below the incumbent less the gap `eps`; at a leaf of the
 //!   tree each patch still open is bounded and the patches are refined in order of their
 //!   bounds, each best first (a heap keyed by the bound, then a
-//!   sequence number: a total order), each piece halved by de Casteljau at 1/2 in the
+//!   sequence number: a total order), each piece halved by de Casteljau at its
+//!   midpoint, the floating point value itself (a net halved at 1/2 is not the surface over the
+//!   part's `uv` where the midpoint was rounded: row PF7831), in the
 //!   parameter along which its control polygon is more than twice as long, else in both
 //!   (a tiny weight crowds the surface into a thin strip, which quartering would need about
 //!   `1 / width` pieces to cover), until the least bound left is not below the incumbent
@@ -53,8 +55,9 @@
 //!   by more than `eps` starts a Newton run
 //!   there. A parameter whose interval holds no floating point value inside (a knot span
 //!   of one ulp, whose patch can still be long) is not halved: the piece becomes its two
-//!   edges there, the only `uv`s that exist. Every region dropped is no nearer than the
-//!   answer less `eps`, so the foot is the global nearest over the floating point `uv`s to
+//!   edges there, the only `uv`s that exist; what lies between them is at none, and widens the
+//!   gap certified where it may be nearer ([`invert_gapped`]). Every other region dropped is no
+//!   nearer than the answer less `eps`, so the foot is the global nearest over the floating point `uv`s to
 //!   `eps`: [`GAP_REL`] of the control net's diagonal (the box of every control point)
 //!   plus the first incumbent's distance.
 //! - **Rounding.** A piece's coefficients carry their blossoming's, shift's and halvings'
@@ -152,7 +155,8 @@ pub(crate) fn invert(
 
 /// [`invert`], and the gap the search certified: no point of `n` is nearer to `p` than the
 /// search's foot less it (infinite where `p` is not finite). It is `eps` but where a piece
-/// was closed at its rounding ([`Piece::rounding`]).
+/// was closed at its rounding ([`Piece::rounding`]) or had no floating point parameter to halve
+/// it at ([`Piece::collapses`]).
 ///
 /// `wide` is a gap the caller has use for (finite, not negative): the search certifies the
 /// larger of it and its own relative `eps`, and so ends as soon as no region may beat the
@@ -288,6 +292,7 @@ fn sampled_nearest(
         best_uv: n.domain().min(),
         eps: 0.0,
         slack: 0.0,
+        between_sq: f64::INFINITY,
         enough_sq: 0.0,
         stop,
         seq: 0,
@@ -347,6 +352,7 @@ pub(crate) fn local_foot(
         best_uv: start,
         eps: 0.0,
         slack: 0.0,
+        between_sq: f64::INFINITY,
         enough_sq: 0.0,
         stop,
         seq: 0,
@@ -364,7 +370,7 @@ const DECIDE_PIECES: usize = 256;
 /// Whether every point of the surface whose [`patches`] these are is farther than `d` from
 /// `p`: `Some(true)` proved (each piece of the patches bounded below past `d`, the bounds of the search), `Some(false)` where a
 /// corner of a piece, a point of the surface, is within `d`, `None` past [`DECIDE_PIECES`]
-/// pieces or where `p` is not finite. Each patch's first piece and each piece tested is one
+/// pieces, at a piece with no floating point parameter to halve it at, or where `p` is not finite. Each patch's first piece and each piece tested is one
 /// unit of `budget`; each test polls `stop`.
 pub(crate) fn farther_than(
     patches: &[Patch],
@@ -397,7 +403,8 @@ pub(crate) fn farther_than(
         if piece.corners().iter().any(|(sq, _)| *sq <= d * d) {
             return Ok(Some(false));
         }
-        if tested >= DECIDE_PIECES {
+        // A piece that would collapse leaves out all it holds between its two edges.
+        if tested >= DECIDE_PIECES || piece.collapses() {
             return Ok(None);
         }
         let parts = piece.split()?;
@@ -446,8 +453,8 @@ const FOOT_OFF: f64 = 1e-9;
 /// - `uv` is at that minimum ([`Convex::settled`]): where Newton stopped is not taken for it;
 /// - every point of the surface outside the box is farther from `p` than the point at `uv` is,
 ///   its rounding included (the bounds of the search), so the minimum is the surface's. A part
-///   of it is in the box where all its parameters are ([`Ends`]), and one that may be as near
-///   and has no floating point parameter to halve it at is not shown farther.
+///   of it that may be as near and has no floating point parameter to halve it at is not shown
+///   farther.
 ///
 /// `false` proves nothing: beside a pole, a fold, a seam or a crease one or the other fails.
 fn sole_foot(
@@ -497,6 +504,7 @@ fn sole_foot(
         return Ok(false);
     };
     let [u, v] = convex.over;
+    let inside = |b: &Piece| u.lo <= b.lo.x && b.hi.x <= u.hi && v.lo <= b.lo.y && b.hi.y <= v.hi;
 
     let tree = n.patch_tree();
     if tree.nodes().is_empty() {
@@ -526,15 +534,14 @@ fn sole_foot(
             if work.len() >= SOLE_PIECES {
                 return Ok(false);
             }
-            let piece = Piece::of_patch(&patch, p)?;
-            work.push((Ends::of_patch(&piece), piece));
+            work.push(Piece::of_patch(&patch, p)?);
         }
     }
     let mut tested = 0_usize;
-    while let Some((ends, piece)) = work.pop() {
+    while let Some(piece) = work.pop() {
         budget.charge(1).map_err(Halt::Exhausted)?;
         stop.check().map_err(|_| Halt::Stopped)?;
-        if piece.lb_sq > d_sq || ends.within(convex.over) {
+        if piece.lb_sq > d_sq || inside(&piece) {
             continue;
         }
         tested += 1;
@@ -550,73 +557,9 @@ fn sole_foot(
         if parts.is_empty() {
             return Ok(false);
         }
-        work.extend(
-            parts
-                .into_iter()
-                .map(|part| (ends.of_part(&piece, &part), part)),
-        );
+        work.extend(parts);
     }
     Ok(true)
-}
-
-/// Where a piece's ends are in `u` and `v`. Its net is halved at exactly 1/2 and its `lo` and
-/// `hi` at the midpoint rounded, so past one inexact halving they are not where the net ends:
-/// these enclose that.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Ends {
-    lo: [Ivl; 2],
-    hi: [Ivl; 2],
-}
-
-impl Ends {
-    /// A patch ends at its knots.
-    fn of_patch(b: &Piece) -> Self {
-        let at = |t: f64| Ivl::new(t, t);
-        Self {
-            lo: [at(b.lo.x), at(b.lo.y)],
-            hi: [at(b.hi.x), at(b.hi.y)],
-        }
-    }
-
-    /// The ends of `part`, one of the parts `whole`, of these ends, is split to by halving
-    /// (not to its edges, [`Piece::collapses`]): an end it does not share with `whole` is the
-    /// middle.
-    fn of_part(&self, whole: &Piece, part: &Piece) -> Self {
-        // Exact unless the sum was rounded, or its half was (in the subnormals).
-        let middle = |a: Ivl, b: Ivl| {
-            let ((s, e), (t, f)) = (two_sum(a.lo, b.lo), two_sum(a.hi, b.hi));
-            let (lo, hi) = (0.5 * s, 0.5 * t);
-            let (under, over) = (e < 0.0 || 2.0 * lo > s, f > 0.0 || 2.0 * hi < t);
-            Ivl {
-                lo: if under { lo.next_down() } else { lo },
-                hi: if over { hi.next_up() } else { hi },
-            }
-        };
-        let (mu, mv) = (
-            middle(self.lo[0], self.hi[0]),
-            middle(self.lo[1], self.hi[1]),
-        );
-        let or = |same: bool, end: Ivl, mid: Ivl| if same { end } else { mid };
-        Self {
-            lo: [
-                or(part.lo.x == whole.lo.x, self.lo[0], mu),
-                or(part.lo.y == whole.lo.y, self.lo[1], mv),
-            ],
-            hi: [
-                or(part.hi.x == whole.hi.x, self.hi[0], mu),
-                or(part.hi.y == whole.hi.y, self.hi[1], mv),
-            ],
-        }
-    }
-
-    /// Whether all between the ends is in the box `over`.
-    fn within(&self, over: [Ivl; 2]) -> bool {
-        let [u, v] = over;
-        u.lo <= self.lo[0].lo
-            && self.hi[0].hi <= u.hi
-            && v.lo <= self.lo[1].lo
-            && self.hi[1].hi <= v.hi
-    }
 }
 
 /// A box over which half the squared distance from a point to a surface's piece is proved
@@ -724,7 +667,7 @@ impl Convex {
 /// Whether every point of `n` is proved farther than `d` from `p`: the search of [`invert`]
 /// with `d` as its incumbent, so a region is opened only where its bound is within `d`, and none
 /// any more once a point within `d` is found. `false` where one was found, a piece closed at its
-/// rounding, or `p` or `d` is not finite.
+/// rounding or had no floating point parameter to halve it at, or `p` or `d` is not finite.
 pub(crate) fn all_farther_than(
     n: &NurbsSurface<3>,
     p: Point3,
@@ -749,12 +692,13 @@ pub(crate) fn all_farther_than(
         best_uv: n.domain().min(),
         eps: 0.0,
         slack: 0.0,
+        between_sq: f64::INFINITY,
         enough_sq: d_sq,
         stop,
         seq: 0,
     };
     Index::new(n, tree, p).search(&mut search, 0, budget)?;
-    Ok(search.best_sq >= d_sq && search.slack <= 0.0)
+    Ok(search.best_sq >= d_sq && search.gap() <= 0.0)
 }
 
 /// The `uv` of the nearest point of `n` to `p` (finite), and the gap the search certified,
@@ -778,6 +722,7 @@ fn nearest(
         best_uv: n.domain().min(),
         eps: 0.0,
         slack: 0.0,
+        between_sq: f64::INFINITY,
         enough_sq: 0.0,
         stop,
         seq: 0,
@@ -812,7 +757,7 @@ fn nearest(
     // Polish the place: the search fixed the distance, Newton fixes the `uv`.
     let best = search.best_uv;
     search.newton(best, budget)?;
-    Ok((search.best_uv, search.eps.max(search.slack)))
+    Ok((search.best_uv, search.gap()))
 }
 
 // ---------------------------------------------------------------- the Bezier patches
@@ -1147,14 +1092,14 @@ impl Piece {
         }
         // Each part halved straight from its net (row SD157: the whole net was copied first).
         let halve_u = |lo: Point2, hi: Point2, net: &[Hb]| {
-            let (a, b) = halved(net, self.degrees, true);
+            let (a, b) = halved_at(net, self.degrees, true, off_half(self.lo.x, self.hi.x));
             [
                 (lo, Point2::new(m.x, hi.y), a),
                 (Point2::new(m.x, lo.y), hi, b),
             ]
         };
         let halve_v = |lo: Point2, hi: Point2, net: &[Hb]| {
-            let (a, b) = halved(net, self.degrees, false);
+            let (a, b) = halved_at(net, self.degrees, false, off_half(self.lo.y, self.hi.y));
             [
                 (lo, Point2::new(hi.x, m.y), a),
                 (Point2::new(lo.x, m.y), hi, b),
@@ -1176,21 +1121,80 @@ impl Piece {
     }
 }
 
+/// How far past the middle of `[lo, hi]`, as a fraction of it, the midpoint computed for it
+/// is: 0 where that is exact, else to a relative error under `2 eps`. Over an interval a few
+/// floating point values long it is a good part of it.
+fn off_half(lo: f64, hi: f64) -> f64 {
+    let (s, e) = two_sum(lo, hi);
+    // What the sum lost, and its half (in the subnormals); one of them is 0.
+    let lost = e + (s - 2.0 * (0.5 * s));
+    if lost == 0.0 {
+        0.0
+    } else {
+        -0.5 * (lost / (hi - lo))
+    }
+}
+
+/// The point `1/2 + off` of the way from `a` to `b` and its error, `off` ([`off_half`], at
+/// most 1/2 in size) within `2 eps` of itself: the inputs' errors mixed as the values are,
+/// one rounding of each of the two sums, and under `5 eps` of the step, rounded up.
+fn near_mid(a: &Hb, b: &Hb, off: f64) -> Hb {
+    let mut out = ([0.0; 4], [0.0; 4]);
+    for k in 0..4 {
+        let (va, vb) = (at(&a.0, k), at(&b.0, k));
+        let (m, step) = (0.5 * (va + vb), off * (vb - va));
+        let v = m + step;
+        let mixed = (0.5 - off) * at(&a.1, k) + (0.5 + off) * at(&b.1, k);
+        let e = mixed * (1.0 + 8.0 * f64::EPSILON)
+            + f64::EPSILON * (0.5 * (m.abs() + v.abs()) * (1.0 + f64::EPSILON) + 6.0 * step.abs());
+        if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
+            *slot = v;
+            *err = up(e);
+        }
+    }
+    out
+}
+
 /// A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`.
 pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
+    halved_by(net, degrees, along_u, mid)
+}
+
+/// [`halved`], but `off` past the middle ([`off_half`]): where the piece's `uv` is halved, so
+/// that each part's net is the surface over the part's own `lo` and `hi`, its error included.
+fn halved_at(net: &[Hb], degrees: (usize, usize), along_u: bool, off: f64) -> (Vec<Hb>, Vec<Hb>) {
+    if off == 0.0 {
+        // perf: [`near_mid`]'s own point there.
+        return halved(net, degrees, along_u);
+    }
+    // perf: dearer than a plain midpoint; 5% on 2000 searches of a bicubic net of 81 patches.
+    halved_by(net, degrees, along_u, |a, b| near_mid(a, b, off))
+}
+
+/// A net split in `u` (`along_u`) or in `v`, `step` making each level's points.
+fn halved_by(
+    net: &[Hb],
+    degrees: (usize, usize),
+    along_u: bool,
+    step: impl Fn(&Hb, &Hb) -> Hb,
+) -> (Vec<Hb>, Vec<Hb>) {
     if degrees == (3, 3)
         && let Ok(net) = <&[Hb; 16]>::try_from(net)
     {
-        return halved_bicubic(net, along_u);
+        return halved_bicubic(net, along_u, step);
     }
-    split_net(net, degrees, along_u, mid)
+    split_net(net, degrees, along_u, step)
 }
 
-/// [`halved`] of a bicubic net: each line's de Casteljau levels written out, the same
-/// midpoints of the same points as [`split_net`] makes, so the same parts bit for bit
+/// [`halved_by`] of a bicubic net: each line's de Casteljau levels written out, the same
+/// points as [`split_net`] makes, so the same parts bit for bit
 /// (row SD157: the patches a NURBS inversion halves are bicubic, and the general levels'
 /// buffer and lookups were most of a halving's work).
-fn halved_bicubic(net: &[Hb; 16], along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
+fn halved_bicubic(
+    net: &[Hb; 16],
+    along_u: bool,
+    step: impl Fn(&Hb, &Hb) -> Hb,
+) -> (Vec<Hb>, Vec<Hb>) {
     let (mut lower, mut upper) = (*net, *net);
     let put = |part: &mut [Hb; 16], k: usize, x: Hb| {
         if let Some(slot) = part.get_mut(k) {
@@ -1205,9 +1209,9 @@ fn halved_bicubic(net: &[Hb; 16], along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
                 .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
         };
         let (p0, p1, p2, p3) = (p(0), p(1), p(2), p(3));
-        let (a, b, c) = (mid(&p0, &p1), mid(&p1, &p2), mid(&p2, &p3));
-        let (d, e) = (mid(&a, &b), mid(&b, &c));
-        let f = mid(&d, &e);
+        let (a, b, c) = (step(&p0, &p1), step(&p1, &p2), step(&p2, &p3));
+        let (d, e) = (step(&a, &b), step(&b, &c));
+        let f = step(&d, &e);
         for (k, x) in [(0, p0), (1, a), (2, d), (3, f)] {
             put(&mut lower, idx(k), x);
         }
@@ -1588,6 +1592,10 @@ struct Search<'a> {
     /// The most a piece closed at its rounding ([`Piece::rounding`]) may hold a point nearer
     /// than the incumbent: the certified gap is the larger of this and `eps`.
     slack: f64,
+    /// The least bound (squared) of a piece that became its two edges
+    /// ([`Piece::collapses`]): what it holds between them, at no floating point `uv`, is no
+    /// nearer than this. Infinite where there was none.
+    between_sq: f64,
     /// An incumbent nearer than this (squared) ends the search: no nearer one is asked for. 0
     /// asks for the nearest.
     enough_sq: f64,
@@ -1610,6 +1618,24 @@ impl Search<'_> {
         }
         let t = self.best_sq.sqrt() - self.eps;
         if t > 0.0 { t * t } else { 0.0 }
+    }
+
+    /// The certified gap of the finished search: no point of the surface is nearer than the
+    /// incumbent less it.
+    fn gap(&self) -> f64 {
+        let gap = self.eps.max(self.slack);
+        if self.between_sq < self.best_sq {
+            gap.max(self.short(self.between_sq))
+        } else {
+            gap
+        }
+    }
+
+    /// How far the bound `lb_sq` (squared) lies below the incumbent, rounded up: the two
+    /// square roots rounded, each under `eps / 2` of the incumbent.
+    fn short(&self, lb_sq: f64) -> f64 {
+        let best = self.best_sq.sqrt();
+        up(best - lb_sq.sqrt() + f64::EPSILON * best)
     }
 
     /// Whether a region bounded below by `lb_sq` may hold a nearer point.
@@ -1763,14 +1789,15 @@ impl Search<'_> {
                 continue;
             }
             // Within `eps` and twice its rounding of the incumbent: no halving would close
-            // it, so it is closed here and widens the certified gap (the two square roots
-            // rounded, each under `eps / 2` of the incumbent).
-            let best = self.best_sq.sqrt();
-            let short = up(best - piece.lb_sq.sqrt() + f64::EPSILON * best);
+            // it, so it is closed here and widens the certified gap.
+            let short = self.short(piece.lb_sq);
             let rounding = piece.rounding();
             if rounding.is_finite() && short <= self.eps + 2.0 * rounding {
                 self.slack = self.slack.max(short);
                 continue;
+            }
+            if piece.collapses() {
+                self.between_sq = self.between_sq.min(piece.lb_sq);
             }
             for child in piece.split_below(Some(self.target_sq()))? {
                 if self.open(child.lb_sq) {

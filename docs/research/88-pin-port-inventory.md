@@ -154006,3 +154006,17 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 - **Cost**, op only, instructions, Prove / Sample: 30 sides by 0.782, main 194.6M / 139.4M, here 194.4M / 139.2M, solidcore 679M; the row's case 436M / 298M
   (main refuses at 357M / 223M).
 - Tests: `tests/crossing_passes.rs`: four that build, in both orders and modes (the 50-sided prism, two picks beside one side, a covered edge, 18 of the 19 rims; the other is refused in reverse), and one that holds 5 of the 23 refusals by name, in one order under the default settings.
+
+## PF7831 as built (2026-12-24): a piece's net is cut where its parameters are
+
+- A piece of the certified search kept its middle as the midpoint of two floating point values, rounded, and halved its net at exactly 1/2. Over a knot span a few values long the
+  net was then not the surface over the piece's `uv`, and at a span of one value the piece became its two edges: a foot at a parameter that exists was lost, and a foot 1/16 off
+  returned as the nearest (`a_search_misses_no_foot_between_the_values_of_a_short_span`).
+- `Piece::split_below` cuts the net at the midpoint itself: the exact rounding of it (`off_half`) moves each de Casteljau point (`near_mid`), its error counted. Where the
+  midpoint is exact that is the halving as it was, bit for bit.
+- perf: 2,000 searches of a bicubic net of 81 patches on uneven knots take 3.704G instructions for 3.529G (+5.0%), the same feet and the same units.
+- What lies between two neighbouring floating point parameters is at no `uv`. The search answers over the `uv`s there are, and its gap, which is claimed of the whole surface, reaches
+  the least bound of such a piece (`Search::between_sq`). `farther_than`, `all_farther_than` and `sole_foot` prove nothing past one.
+- `sole_foot`'s own intervals of where a piece ends (the third landing of PF7134) are gone: the piece's `lo` and `hi` are where its net ends.
+- The other users of `halved` (`certificate::circle`, `kind`, `tilt`) bound their pieces without the parameters, which only place a witness: unchanged.
+- sampled: none. retries: none. splits: none. No pin function was ported.

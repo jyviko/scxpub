@@ -322,6 +322,10 @@ fn a_net_split_in_place_is_de_casteljaus_levels_made_whole() {
                 let (a, b) = halved(net, degrees, along_u);
                 let (x, y) = split_whole(net, degrees, along_u, mid);
                 assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
+                let off = -0.03125;
+                let (a, b) = halved_at(net, degrees, along_u, off);
+                let (x, y) = split_whole(net, degrees, along_u, |p, q| near_mid(p, q, off));
+                assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
                 let s = 0.3125;
                 let (a, b) = split_at(net, degrees, along_u, s);
                 let (x, y) = split_whole(net, degrees, along_u, |p, q| lerp(p, q, s, 0.0, 1.0));
@@ -697,15 +701,15 @@ fn a_foot_newton_stopped_short_of_is_not_proved() {
     }
 }
 
-/// Three flat strips, `y` along `v`, through `(-2, 1/16)`, `(2, 1/16)`, `(1, 1/32)` and
-/// `(-2, -1/16)` in `(x, z)`, over the `u` spans `[0, 1, 2, 2 + last]`; with `back`, over their
+/// Three flat strips, `y` along `v`, through `(-2, 1/16)`, `(second, 1/16)`, `(1, 1/32)`
+/// and `(-2, -1/16)` in `(x, z)`, over the `u` spans `[0, 1, 2, 2 + last]`; with `back`, over their
 /// negatives, the strips in the other order.
-fn strips(last: f64, back: bool) -> NurbsSurface<3> {
+fn strips(second: f64, last: f64, back: bool) -> NurbsSurface<3> {
     let end = 2.0 + last;
     let mut knots = vec![0.0, 0.0, 1.0, 2.0, end, end];
     let mut rows = [
         [-2.0, 0.0625],
-        [2.0, 0.0625],
+        [second, 0.0625],
         [1.0, 0.03125],
         [-2.0, -0.0625],
     ];
@@ -735,7 +739,7 @@ fn a_foot_between_the_last_two_parameters_of_a_piece_is_not_missed() {
     for (last, at) in [(3.0 * h, h), (1.0, 1.0 / 3.0)] {
         for back in [false, true] {
             let what = format!("{last:e} long, back {back}");
-            let n = strips(last, back);
+            let n = strips(2.0, last, back);
             let put = |t: f64| Point2::new(if back { -t } else { t }, 0.5);
             let (local, truth) = (put(0.5), put(2.0 + at));
             let budget = &mut Budget::unlimited();
@@ -757,41 +761,90 @@ fn a_foot_between_the_last_two_parameters_of_a_piece_is_not_missed() {
     }
 }
 
-/// The ends kept for a piece hold where its net ends, however its `lo` and `hi` were rounded:
-/// `[2, 2 + 3 h]`, `h` the spacing there, is halved at `2 + 3/2 h` and its lower half at
-/// `2 + 3/4 h`, which round to `2 + 2 h` and `2 + h`. Exact halvings keep them points.
+/// Over a knot span three floating point values long after two of 1, the corner nearest
+/// `(0, 1/2, 0)` leads Newton to a foot 1/16 off, and the point itself is on the last strip: the
+/// search finds it, from no start given, and proves nothing farther than it is.
 #[test]
-fn a_pieces_ends_hold_where_its_net_ends() {
+fn a_search_misses_no_foot_between_the_values_of_a_short_span() {
+    let stop = Stop::new();
+    let p = Point3::new(0.0, 0.5, 0.0);
     let h = 2.0 * f64::EPSILON;
-    let lower = |b: &Piece, ends: Ends| {
-        let parts = b.split().unwrap();
-        let part = parts.iter().find(|q| q.lo == b.lo && q.hi.x < b.hi.x);
-        let part = part.unwrap().clone();
-        (ends.of_part(b, &part), part)
-    };
-    let last = |n: &NurbsSurface<3>| {
-        let patch = n.kept_patch(2).unwrap();
-        let piece = Piece::of_patch(&patch, Point3::new(0.0, 0.5, 0.0)).unwrap();
-        assert_eq!(piece.lo.x, 2.0);
-        (Ends::of_patch(&piece), piece)
-    };
-    let (ends, whole) = last(&strips(3.0 * h, false));
-    let (e1, half) = lower(&whole, ends);
-    assert_eq!(half.hi.x, 2.0 + 2.0 * h);
-    assert_eq!(e1.lo[0], Ivl::new(2.0, 2.0));
-    assert_eq!(e1.hi[0], Ivl::new(2.0 + h, 2.0 + 2.0 * h));
-    // Its lower half ends between 2 + h / 2 and 2 + h, the sums' own rounding outward.
-    let (e2, quarter) = lower(&half, e1);
-    assert_eq!(quarter.hi.x, 2.0 + h);
-    assert!(e2.hi[0].lo <= 2.0 && e2.hi[0].hi >= 2.0 + h, "{e2:?}");
-    assert!(quarter.collapses());
-    // The box to the label alone does not hold the half; one to the enclosure's end does.
-    let to = |t: f64| [Ivl::new(2.0, t), Ivl::new(0.0, 1.0)];
-    assert!(!e1.within(to(2.0 + h)));
-    assert!(e1.within(to(2.0 + 2.0 * h)));
+    for (last, at) in [(3.0 * h, h), (1.0, 1.0 / 3.0)] {
+        for back in [false, true] {
+            let what = format!("{last:e} long, back {back}");
+            let n = strips(0.5, last, back);
+            let x = if back { -2.0 - at } else { 2.0 + at };
+            let budget = &mut Budget::unlimited();
+            let (inv, gap) = invert_gapped(&n, p, None, None, 0.0, budget, &stop).unwrap();
+            let foot = inv.foot();
+            assert!(foot.distance < 1e-12, "{what}: {foot:?}");
+            assert!((foot.at.x - x).abs() < 1e-9, "{what}: {foot:?}");
+            assert!(gap < 1e-10, "{what}: {gap}");
+            let far = all_farther_than(&n, p, 0.03, budget, &stop).unwrap();
+            assert!(!far, "{what}");
+            let far = farther_than(&patches(&n), p, 0.03, budget, &stop).unwrap();
+            assert_ne!(far, Some(true), "{what}");
+        }
+    }
+}
 
-    let (ends, whole) = last(&strips(1.0, false));
-    let (e1, _) = lower(&whole, ends);
-    assert_eq!(e1.hi[0], Ivl::new(2.5, 2.5));
-    assert!(!whole.collapses());
+/// Over a span one floating point value long the surface between its two edges is at no `uv`:
+/// the foot is another strip's, the gap certified reaches the nearer points between, and
+/// nothing is proved farther than they are.
+#[test]
+fn a_gap_holds_what_lies_between_two_neighbouring_parameters() {
+    let stop = Stop::new();
+    let p = Point3::new(0.0, 0.5, 0.0);
+    for back in [false, true] {
+        let n = strips(0.5, 2.0 * f64::EPSILON, back);
+        let budget = &mut Budget::unlimited();
+        let (inv, gap) = invert_gapped(&n, p, None, None, 0.0, budget, &stop).unwrap();
+        let d = inv.foot().distance;
+        assert!((d - 0.0625).abs() < 1e-12, "{d}");
+        assert!(gap >= d && gap < d + 1e-12, "{gap}");
+        assert!(!all_farther_than(&n, p, 0.03, budget, &stop).unwrap());
+        let far = farther_than(&patches(&n), p, 0.03, budget, &stop).unwrap();
+        assert_eq!(far, None);
+    }
+}
+
+/// Each part of a split holds the surface at its own ends, to its coefficients' errors, on a
+/// span three floating point values long, whose midpoints are a sixth of it off its middles.
+#[test]
+fn a_parts_net_ends_at_its_own_parameters() {
+    let h = 2.0 * f64::EPSILON;
+    let n = strips(2.0, 3.0 * h, false);
+    let patch = n.kept_patch(2).unwrap();
+    let mut work = vec![Piece::of_patch(&patch, Point3::new(0.0, 0.0, 0.0)).unwrap()];
+    let mut ends = Vec::new();
+    while let Some(b) = work.pop() {
+        if !b.collapses() {
+            work.extend(b.split().unwrap());
+            continue;
+        }
+        for (t, k) in [(b.lo.x, b.index(0, 0)), (b.hi.x, b.index(1, 0))] {
+            // x runs from 1 to -2 over the three steps of the span.
+            let (step, c) = ((t - 2.0) / h, b.net[k]);
+            assert!((c.0[0] - (1.0 - step)).abs() <= c.1[0], "{step}: {c:?}");
+            assert!(c.1[0] < 1e-14, "{c:?}");
+            ends.push(step);
+        }
+    }
+    for step in [0.0, 1.0, 2.0, 3.0] {
+        assert!(ends.contains(&step), "{step}: {ends:?}");
+    }
+}
+
+/// The midpoint's offset from the middle, where the sum is rounded, where its half is (three of
+/// the least subnormals long), and where neither is.
+#[test]
+fn a_midpoint_is_told_from_the_middle() {
+    let h = 2.0 * f64::EPSILON;
+    let sixth = 1.0 / 6.0;
+    assert!((off_half(2.0, 2.0 + 3.0 * h) - sixth).abs() < 1e-15);
+    assert!((off_half(-2.0 - 3.0 * h, -2.0) + sixth).abs() < 1e-15);
+    let least = f64::from_bits(1);
+    assert!((off_half(0.0, 3.0 * least) - sixth).abs() < 1e-15);
+    assert_eq!(off_half(2.0, 2.0 + 2.0 * h), 0.0);
+    assert_eq!(off_half(0.0, 1.0), 0.0);
 }
