@@ -22,8 +22,8 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
-use scx_boolean::{BooleanOp, boolean};
+use scx_blend::{BlendAsk, Chamfer, GrooveTipError, InsertError, Size, blend};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, Origin};
 use scx_curve::{Closest, Curve};
@@ -31,6 +31,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -347,8 +348,8 @@ fn a_turned_slits_bevels_owe_their_pair() {
 /// One pair is left open at the first (a debt, row `PF8080`): under Sample the held net turns
 /// across the joint of two of the rim's links, so each bevel is cut there into two faces, at different
 /// places on the two sides. The check does not decide how deep the one's face runs into the
-/// other's beside the end of that cut: 0 to 3.3e-5, where 1e-5 is allowed. Nothing else may be open,
-/// and nothing found.
+/// other's beside the end of that cut, a corner of both: 0 to 3.3e-5, where 1e-5 is allowed.
+/// Nothing else may be open, and nothing found.
 #[test]
 fn an_untilted_slit_is_trimmed_on_its_mirror() {
     let s = 0.9999 * 17.0 * fmath::tan(f64::to_radians(10.0));
@@ -359,9 +360,17 @@ fn an_untilted_slit_is_trimmed_on_its_mirror() {
     assert_eq!(report.class, scx_check::Class::Solid);
     assert!(report.list.is_empty(), "{:?}", report.list);
     let bevel = |f| matches!(out.face(f).unwrap().surface(), Surface::Procedural(_));
+    // the end of the one bevel's cut, on the other's rim
+    let joint = Point3::new(0.0, -5.2559, 5.1518);
+    let at_joint = |f| {
+        (out.edges())
+            .filter(|e| e.fins().any(|fin| fin.face == f))
+            .flat_map(|e| [e.start().point(), e.end().point()])
+            .any(|p| p.distance(joint) < 1e-3)
+    };
     let known = |u: &scx_check::Undecided| match u {
         scx_check::Undecided::FacesCross { a, b, depth, .. } => {
-            bevel(*a) && bevel(*b) && depth.upper() < 4e-5
+            [*a, *b].into_iter().all(|f| bevel(f) && at_joint(f)) && depth.upper() < 4e-5
         }
         _ => false,
     };
@@ -542,8 +551,8 @@ const TURNED: [(f64, f64, f64); 14] = [
 /// the seam of its tube angle, which the slit does not reach, and past 1.4129 (tilt 2) and 1.4124
 /// (tilt 15) the two chamfers have passed each other under the tube. The part is the union of the two
 /// walls' cuts at every size (row `PF7095`): built it has the truth's volume, and nothing is found
-/// or left open but on the slits of `open`. Its Boolean may refuse the slits of `refused` by name,
-/// the torus against a bevel; no other.
+/// or left open, but for one pair on the slits of `open` (a debt, row `PF8080`). Its Boolean may
+/// refuse the slits of `refused` by name, the torus against a bevel; no other.
 fn a_turned_slit(cut: Proofs, proofs: Proofs, refused: &[(f64, f64)], open: &[(f64, f64)]) {
     let mut failed = Vec::new();
     for (tilt, s, want) in TURNED {
@@ -551,14 +560,32 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, refused: &[(f64, f64)], open: &[(f
         let body = grooved_turned(true, 6.15, 5.0, tilt, cut);
         let out = match chamfer_under(&body, &rims(&body), s, proofs) {
             Ok((out, _)) => out,
-            Err(InsertError::GrooveTip { .. }) if refused.contains(&(tilt, s)) => continue,
+            Err(InsertError::GrooveTip {
+                cause:
+                    GrooveTipError::Boolean(BooleanError::Unsupported(BooleanUnsupported::SsiPair {
+                        ..
+                    })),
+                ..
+            }) if refused.contains(&(tilt, s)) => continue,
             Err(e) => {
                 failed.push(format!("{what}: {e:?}"));
                 continue;
             }
         };
         let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
-        let told = report.undecided.is_empty() || open.contains(&(tilt, s));
+        // where one is left open it is the two bevels' own crossing, not followed to its end
+        let bevel = |f| matches!(out.face(f).unwrap().surface(), Surface::Procedural(_));
+        let known = |u: &scx_check::Undecided| match u {
+            scx_check::Undecided::SsiRefused { a, b, cause } => {
+                bevel(*a) && bevel(*b) && matches!(cause, SsiError::Stalled { .. })
+            }
+            _ => false,
+        };
+        let told = match report.undecided.as_slice() {
+            [] => true,
+            [one] => open.contains(&(tilt, s)) && known(one),
+            _ => false,
+        };
         if !told || !report.list.is_empty() || report.class != scx_check::Class::Solid {
             failed.push(format!("{what}: {report:?}"));
         }
