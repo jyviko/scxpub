@@ -3108,8 +3108,9 @@ mod tests {
                             why: RollWhy::FarEdge { .. },
                             ..
                         }) if bow > 0.0 => {}
-                        // (the Boolean refuses these nets: the ball was decided and counted before it)
-                        Err(InsertError::KeptEdge { .. }) if bow == 0.0 => {}
+                        // (the Boolean refuses the nets with knots from 2^34: the ball was decided and
+                        // counted before it)
+                        Err(InsertError::KeptEdge { .. }) if bow == 0.0 && base != 0.0 => {}
                         Err(e) => panic!("{what}: {e:?}"),
                     }
                 }

@@ -160655,3 +160655,17 @@ which takes off more than the ball does: 10.635 for 9.003 mm3 at 25 degrees, `R`
   an integral over the ball's centres gives (no kernel in it), Full clean: 144 cells, run before the joint rule took in a
   marched mitre; the tests ran on the final rule. Walls leaning 20 and 5 degrees: 2.683136, by a count of points 2.6835 (0.0012). The pin refuses `R` 8, `r` 6 at 5 and 15 degrees.
 - Tests: `leaning_rim`. sampled: none added. retries: none. slow-downs: two passes in place of one at these corners only.
+## PF8354 as built (2026-12-24): the corners of a shared region on a closed net's cut
+
+- Case: a block 8 x 8 x 2 on nets, its top on a net closed along one parameter, the top's trims ending on the net's cut or a little past
+  it. A round wider than the wall, on the top edge that runs along that parameter, keeps the wall's far edge: `Defect(Build)`.
+- Cause: the strip the top shares with the cutter's flat top is found on the planes the two nets are read as, and its corners are carried
+  back to the nets by their feet (`scx-boolean` `reading.rs`, `own_uv`). A foot is given on the net's own knots, so a corner on the cut came
+  back at the first knot while the face lies before the last. The strip's middle, where the two sides are compared, then lay on the part
+  of the net that runs round behind the block: the sides read opposite, and the strip was kept with an edge of one face.
+- Cure: where the polygon is made. Each foot is taken on the copy of the net's uv nearest the face's own trims (`in_cover`, from
+  `Face::uv_cover`), so a region that crosses the cut runs on across it. A net that closes without a recorded period has its two ends only:
+  a foot nearer the trims round the cut is taken to the end on their side. The uv as written, both parameters, is held to the point the
+  foot was accepted for within the one reach (`on_both`): a period added rounds, and over a knot span of 2^-40 that is 1.2e-4 mm. Where it
+  is not a place of that point the overlap is not read here and the pair is the general intersector's. No reader of the polygon changed.
+- sampled: none. retries: none. splits: none.
