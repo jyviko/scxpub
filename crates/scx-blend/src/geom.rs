@@ -11427,6 +11427,20 @@ impl Ctx<'_> {
     }
 }
 
+/// Where the round of `run` stands on its support `s` at `t`: a marched round's ball's own contact
+/// there (row PF7932: the trace's foot, up to 1e-6 off, would tilt the round along the whole rail),
+/// where that lies within `reach` of the traced foot; else the traced foot.
+pub(crate) fn foot(run: &Run, s: &Support, t: f64, reach: f64) -> Point3 {
+    let traced = s.surface().point(s.rail().point(t));
+    if run.closed().is_some() {
+        return traced;
+    }
+    run.exact()
+        .and_then(|round| crate::closed::contact(run.blend(), round, s.surface(), traced))
+        .filter(|p| p.distance(traced) <= reach)
+        .unwrap_or(traced)
+}
+
 /// The rail on support `s` of an analytic round over `over`: the spine moved rigidly through the traced foot
 /// at the run's middle (a line along a line, a coaxial circle along a circle), where it
 /// stands within the traced rail's bound plus `tol` of the traced rail at [`CHECKS`]
@@ -11445,14 +11459,7 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
             || at(t0),
             |line| line.point(line.direction().dot(at(t0) - line.origin())),
         ),
-        // a marched round's foot is where its ball touches the support (row PF7932): the
-        // trace's own foot, up to 1e-6 off, would tilt the round along the whole rail
-        (Some(round), on) if run.closed().is_none() => {
-            crate::closed::contact(run.blend(), round, on, at(t0))
-                .filter(|p| p.distance(at(t0)) <= reach)
-                .unwrap_or_else(|| at(t0))
-        }
-        _ => at(t0),
+        _ => foot(run, s, t0, reach),
     };
     let holds = |curve: &Curve| {
         (0..CHECKS).all(|k| {

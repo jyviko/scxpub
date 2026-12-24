@@ -155514,3 +155514,23 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF7932 as built (2026-12-24)
+
+A post with its upright edge rounded first and its rim second: lowering the top gave a wrong body
+without a word (522.5965921 for 522.3286475; flat -8, radius 0.3).
+
+- **Cause.** `analytic_rail` (scx-blend) laid the rim's rail through the trace's own foot, up to
+  1e-6 off, so scx-offset did not read the face as a round and moved the top as if it were none.
+- **Rail.** A marched round's rail goes through the ball's own contact (`geom::foot`), where that
+  lies within the reach the rail is held to; else the traced foot, as before.
+- **Reading.** A cylinder or torus between two faces at an angle whose rails are proved within
+  `zone / radius` of tangent, but not closely enough to read, is refused by name
+  (`BlendWhy::NotTangent`), never moved as an ordinary face.
+- **A rail that touches an edge** (`runout::crossing`, row PT10b) ends at the least of its side from
+  the edge. That least is now read at the same contact. On the traced foot it stood 5.5e-6 off the
+  touch to either side, and the two ends of a round that closes on one point passed each other by
+  more than the zone (`16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5`, Sample).
+- **Open.** At that touch the drum's top and the boss's are two discs meeting at a point. The body
+  keeps them as one face, which the full check names (`VertexNotManifold`), before this row too.
+  The same part with the boss's wall one closed face is refused, before this row too.

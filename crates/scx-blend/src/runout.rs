@@ -747,10 +747,18 @@ fn crossing_owing(
         // end, kept as a crossing is, where its point is on the edge to the reach. A least of
         // the other side is a rail that crosses the edge and back between two samples, nearly
         // tangent (#2358, a radius just under the one whose rail touches the rim): its end is
-        // the first crossing, from the sample before
+        // the first crossing, from the sample before. The least is read where the ball touches
+        // the support, as the rail will stand (row PF7932): the side is flat about it, and the
+        // traced foot's own waver, 3e-12, moved it 5.5e-6 along the rail, so the two ends of a
+        // round that closes on one point passed each other by more than the zone
         None if (1..SCAN).contains(&near.0) => {
             let (positive, from) = (lo.1 > 0.0, at(near.0 - 1));
-            let m = least([from, at(near.0 + 1)], positive, side, budget)?;
+            let within = run.bound() + body.resolution().approx().mm();
+            let contact = |t: f64, budget: &mut Budget| {
+                let p = crate::geom::foot(run, s, t, within);
+                side_of(s, curve, (t, p), budget, stop)
+            };
+            let m = least([from, at(near.0 + 1)], positive, contact, budget)?;
             match side(m, budget)? {
                 Some(g) if g != 0.0 && (g > 0.0) != positive => {
                     touches = false;
@@ -1791,8 +1799,19 @@ fn side(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, Missed> {
+    let p = s.surface().point(s.rail().point(t));
+    side_of(s, curve, (t, p), budget, stop)
+}
+
+/// [`side`], of the point `p` of the support at the rail's `t`.
+fn side_of(
+    s: &Support,
+    curve: &Curve,
+    (t, p): (f64, Point3),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
     let uv = s.rail().point(t);
-    let p = s.surface().point(uv);
     let Some(n) = s.surface().normal(uv, [Approach::Above; 2]) else {
         return Ok(None);
     };
