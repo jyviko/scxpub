@@ -84,14 +84,17 @@ pub(crate) fn find(
         .iter()
         .map(|s| s.faces)
         .chain(ff.coincident.iter().map(|c| c.faces))
+        // stated tangent along an edge, which holds the contact
+        .chain(found.tangent.iter().map(|t| [t.0, t.1]))
         .collect();
+    let twins = crate::twin_faces::TwinFaces::of(ops, &found.pairs);
     let mut out: Vec<NearTouch> = Vec::new();
     for at in 0..found.pairs.len() {
         stop.check()?;
         let Some(&(fa, fb)) = found.pairs.get(at) else {
             break;
         };
-        if answered.contains(&[fa, fb]) {
+        if answered.contains(&[fa, fb]) || twins.stand_in(fa, fb) {
             continue;
         }
         let (Some(a), Some(b)) = (ops.a.face(fa), ops.b.face(fb)) else {

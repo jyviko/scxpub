@@ -160443,3 +160443,26 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
   round of this blend (row PF8538). The test takes at most those two.
 - Not landed: reading the wrapped arcs off the body and planning the pass once, which changes no figure here (row PF8539).
 - sampled: none new. retries: none. slow-downs: none. pin-shape: none.
+
+
+
+## PF7300 as built (12-24): a touch along a leaning wall's ruling the Boolean does not join is said
+
+- **The case.** A long wall leaning a hair over a flat face, a net's valley or a plain rod 1000 long tilted 3e-8, is within the
+  resolution of it over a part of its length only (a third here). The two have no section, so stage 4 answers them as apart and the
+  Boolean builds two solids standing clear, silently. The body is right to the resolution and stays; what was missing is the word.
+- **What is new.** `WarningKind::TouchNotJoined { at, gap, bound, proved }`, one for each contact, on a face of the result: a place of the
+  contact on the wall, how far the flat face is from there, how far that figure may be off, and whether the contact is proved. `proved: false`
+  is given only where neither the contact nor clearance is. It never refuses and never changes a body.
+- **How it is found.** After stage 4, for each pair of a plane (or a net read as one) and a cylinder or an extrusion (its net included) that has
+  no section and no shared region:
+  - `scx_ssi::analytic::near_rulings`: the height over the plane is the generator's plus a term linear along the ruling, the same for
+    each, so the nearest rulings are where the generator's height turns, and each is within the tolerance over one stretch;
+  - `scx_boolean::near_touch` cuts that stretch to both trimmed faces by halving (`side_of_cell`) and reads the distance at a place inside
+    both. A place nearer a merged point, a section or a lying edge than the wall is wide within the tolerance is held already: nothing is said.
+- **Not covered.** A pair that also has a section elsewhere (a second valley of one wall); a stretch no longer than the wall is wide there;
+  walls that are no extrusion (cones, twisted nets). The touch line itself is PF7555.
+- **Pin** (d917cbe37f, the rod of radius 2 on its cylinder and on nets): the same bodies apart, 9 faces, and no word. Beyond solidcore.
+- Tests: `scx-ssi` `near/tests.rs` (the stretch's ends and width in closed form), `scx-make` `touch_not_joined.rs` (valley and rod, own surfaces
+  and nets, union and both differences, both orders, both modes; clear, cut to the faces, and touching all along).
+- sampled: none. retries: none. slow-downs: one pass over the pairs without a section, `// perf:` in `near_touch.rs`.
