@@ -142,7 +142,17 @@ pub(crate) fn collapsing(
                     .any(|g| own.as_ref().is_some_and(|s| s.contains(&g)) || lists(g, f))
             });
             if by_definition {
-                // a stored round is procedural, never a ruling (`rules`), so it names no rail
+                // A stored round is procedural, never a ruling (`rules`): its rails are its
+                // definition's supports (row PF7689).
+                let across = body
+                    .edge(e)
+                    .into_iter()
+                    .flat_map(|x| x.fins().map(|n| n.face));
+                for n in across.filter(|n| own.as_ref().is_some_and(|s| s.contains(n))) {
+                    if n != f && !rails.contains(&n) {
+                        rails.push(n);
+                    }
+                }
                 continue;
             }
             let ruling = body

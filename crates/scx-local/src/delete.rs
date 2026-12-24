@@ -7742,9 +7742,7 @@ fn band_try(
         let s = work.surface_of(*f)?;
         let nurbs = matches!(s, Surface::Nurbs(_));
         let round = is_blend(s);
-        if !(nurbs || round || is_analytic(s))
-            || matches!(s, Surface::Sphere(_) | Surface::Torus(_))
-        {
+        if !(nurbs || round || is_analytic(s)) || matches!(s, Surface::Torus(_)) {
             return Ok(None);
         }
         if nurbs {
