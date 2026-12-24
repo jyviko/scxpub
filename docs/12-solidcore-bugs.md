@@ -219,6 +219,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-units-guessed`](#step-units-guessed): a STEP file with missing, conflicting or odd units is read at the wrong size without a word.
 - [`step-pmi-applies-to-star`](#step-pmi-applies-to-star): a STEP export writes `*` for a datum size's `applies_to`, an explicit attribute, so the size says it applies to nothing.
 - [`step-pmi-datum-name`](#step-pmi-datum-name): a STEP export writes a datum's letters as its name, which AP242 requires empty.
+- [`step-crossed-items-beside-a-plain-link`](#step-crossed-items-beside-a-plain-link): a STEP part whose placement items are written the other way round goes to the wrong side where a plain relationship also joins the assembly's representation and the part's.
 - [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
 - [`sphere-box-capped-foot-round-refused`](#sphere-box-capped-foot-round-refused): a box just above a sphere, its foot round wide enough to be capped by the box's top over most of a side, is refused (`TooLarge`); a little narrower it builds.
 - [`sphere-seam-loop-read-as-slit`](#sphere-seam-loop-read-as-slit): a ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.
@@ -2362,6 +2363,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: `DATUM('',$,#17,.F.,'A')`.
 - Evidence: `crates/scx-step/tests/write/pmi.rs`, `datums_and_frames_are_written_on_their_faces_and_the_file_imports_the_same`; research 100, "Schema fixes over the source".
 - Seen: pin 784a872481 (its own export).
+
+### `step-crossed-items-beside-a-plain-link`
+
+**Crossed placement items are read as written where a relationship without a transformation also joins the two representations.**
+
+- Input: an assembly's representation `#160` listing the placement at x = 50 and the part's `#170` listing its origin; the `ITEM_DEFINED_TRANSFORMATION` has the two the other way round; a `SHAPE_REPRESENTATION_RELATIONSHIP` between `#160` and `#170`, beside the placement or placing a second use of the part.
+- Truth: the lists say whose each item is: the part stands at x = 50.
+- solidcore (pin d917cbe37f, `step/product.rs` `plain_link_groups`, run): puts both representations in one group, finds each item on both sides and reads them as written: x = -50, no word.
+- scx (PF8533): a link that places a component joins no two representations, nor another between the same two: x = 50.
+- Evidence: `crates/scx-p21/tests/linked_placements.rs`, `a_plain_link_beside_the_placement_joins_no_sides` and `a_placing_relationship_joins_no_sides`.
+- Row: none (scx right). Seen: pin d917cbe37f.
 
 ### `step-offset-past-curvature`
 
