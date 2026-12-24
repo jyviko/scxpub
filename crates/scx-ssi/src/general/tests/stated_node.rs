@@ -8,7 +8,7 @@ use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -16,7 +16,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::error::SsiError;
 use crate::general::{Branch, End, Ends, Rim, RimCrossing, Traced, intersect_crossing_under};
@@ -24,7 +24,7 @@ use crate::general::{Branch, End, Ends, Rim, RimCrossing, Traced, intersect_cros
 use super::super::by_arms;
 use super::super::loops::{Judged, Seed, Side, Site};
 use super::super::march::{Rule, march};
-use super::super::touch_end::{AtRim, Strip, TouchEnd, stated_node, touch_end};
+use super::super::touch_end::{AtRim, Strip, TouchEnd, owing, stated_node, touch_end};
 
 const RES: f64 = 1e-6;
 
@@ -792,6 +792,111 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     }
 }
 
+/// Where squares were left to the end, a march whose curve then has no certificate still owes the end its
+/// arms, and says so. Two cylinders of radii 1 and 1 - 1e-6 cross square to each other, one curve of
+/// theirs passing the stated touch 1.4e-3 by inside the first one's extent. The second, asked for over
+/// more than a turn, has no form to prove a span on. Where no square was left to the end the refusal is
+/// the span's. A budget that runs out is said as that.
+#[test]
+fn a_march_that_fails_before_its_arms_are_told_owes_them() {
+    const LESS: f64 = 1.0 - 1e-6;
+    let cylinder = |along: Vec3, radius: f64| {
+        let frame = Frame::new(Point3::ORIGIN, along, Vec3::Z).unwrap_or_else(|| panic!("frame"));
+        let c = Cylinder::new(frame, Length::from_mm(radius), Sense::Forward);
+        Surface::Cylinder(c.unwrap_or_else(|e| panic!("{e:?}")))
+    };
+    let (a, b) = (cylinder(Vec3::X, 1.0), cylinder(Vec3::Y, LESS));
+    let extent = |u: [f64; 2]| {
+        Extent2d::from_bounds(u[0], -0.8, u[1], 0.8).unwrap_or_else(|| panic!("extent"))
+    };
+    // the angle by arc length
+    let top = 0.4;
+    let (ae, be, past) = (extent([0.0, top]), extent([-1.0, 1.0]), extent([-3.5, 3.5]));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let t = stated_node([&a, &b], [&ae, &be], TOUCH, 1e-5, &mut budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|| panic!("no node"));
+    assert!(
+        t.held > 1.5e-3 && t.chart.is_some() && t.crossed == 0,
+        "{t:?}"
+    );
+    let seeds = [1.0, -1.0].map(|way| {
+        let c = a.point(Point2::new(top, 0.0));
+        let p = Point3::new(way * (LESS * LESS - c.z * c.z).sqrt(), c.y, c.z);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let foot = (b.invert(p, None, Some(&be), &mut budget, &stop))
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .into_foot()
+            .at;
+        assert!((b.point(foot) - p).length() < 1e-12, "{foot:?}");
+        let site = Site::Edge {
+            surface: 0,
+            side: Side::UHigh,
+        };
+        Seed::found(p, [Point2::new(top, p.x), foot], site)
+    });
+    let marched = |owes: bool, on: &Extent2d, budget: &mut Budget| {
+        march(
+            [&a, &b],
+            [&ae, on],
+            &seeds,
+            &[],
+            &[],
+            &[TouchEnd { owes, ..t }],
+            1e-5,
+            1e-5,
+            Some(Length::from_mm(1e-5)),
+            None,
+            false,
+            Rule::CERTIFIED,
+            budget,
+            &Stop::new(),
+        )
+        .map(|m| m.branches.len())
+    };
+    let free = marched(false, &past, &mut Budget::unlimited());
+    assert!(
+        matches!(free, Err(SsiError::Uncertified { .. })),
+        "{free:?}"
+    );
+    let owed = marched(true, &past, &mut Budget::unlimited());
+    assert_eq!(owed, Err(SsiError::NodeArms { at: t.point }));
+    let mut cut = 0;
+    for k in 0..40 {
+        match marched(true, &be, &mut Budget::new(1 << k)) {
+            Ok(n) => assert_eq!(n, 1),
+            Err(e) => {
+                assert!(matches!(e, SsiError::Budget(_)), "{k}: {e:?}");
+                cut += 1;
+            }
+        }
+    }
+    assert!((1..40).contains(&cut), "{cut}");
+}
+
+/// Any refusal of a pair that owes an end its arms names the end, but for the budget and the stop; with
+/// no end owed each is what it was.
+#[test]
+fn a_refusal_that_owes_an_end_names_it() {
+    let (_, _, t) = half_ground(0.0);
+    let at = Point3::new(7.0, 8.0, 9.0);
+    let node = SsiError::NodeArms { at: t.point };
+    for e in [
+        SsiError::Uncertified { at },
+        SsiError::Untraced { at },
+        SsiError::Unresolved {
+            at,
+            size: Length::from_mm(RES),
+        },
+    ] {
+        assert_eq!(owing(e, [&t]), node);
+        assert_eq!(owing(e, []), e);
+    }
+    assert_eq!(owing(SsiError::Stopped, [&t]), SsiError::Stopped);
+    let other = SsiError::NodeArms { at };
+    assert_eq!(owing(other, [&t]), other);
+}
+
 /// The plane `z = 1` as the net `(u, v + q(u), 1)` over `-1..1` each way, `q` a bump of `dip` over
 /// `u` from 1e-4 to 5e-4, `dip * 64 t^3 (1 - t)^3`, twice continuous with the 0 it is elsewhere: of its
 /// middle piece's control points of degree 6 the middle one alone is off 0, by `3.2 dip`.
@@ -1059,4 +1164,49 @@ fn a_curve_that_enters_and_leaves_between_two_of_its_points_crosses_twice() {
     assert_eq!(crossed(0.04), Some(0));
     // on the sphere itself neither is proved
     assert_eq!(crossed(0.05), None);
+}
+
+/// A point outside the sphere by less than its distance's rounding is on neither side as far as is told.
+/// A curve that ends, starts or turns there has no answer, where read by its rounded distance the first
+/// crossed nothing and the second once. One that goes on there crosses once, the knot of its two spans
+/// at that point or not; and one that comes there from outside and goes on in, once too.
+#[test]
+fn a_crossing_is_told_by_the_enclosed_distance() {
+    let whole = met(30.0, -5.0, -2e-7, Proofs::Sample).unwrap_or_else(|e| panic!("{e}"));
+    let [first, ..] = whole.branches.as_slice() else {
+        panic!("{whole:?}")
+    };
+    let r = scx_num::fmath::powi(2.0, -10);
+    let y = r * scx_num::fmath::powi(2.0, -30);
+    let (near, on, far) = ([0.5 * r, y, 0.0], [r, y, 0.0], [2.0 * r, y, 0.0]);
+    assert!((Point3::new(r, y, 0.0) - Point3::ORIGIN).length() <= r);
+    let crossed = |points: &[[f64; 3]]| {
+        line(points.to_vec(), [ON_SIDE; 2], first)
+            .crosses(Point3::ORIGIN, r)
+            .map(|c| c.len())
+    };
+    for points in [
+        vec![near, on],
+        vec![on, far],
+        vec![on, near],
+        vec![far, on],
+        vec![near, on, near],
+        vec![far, on, far],
+    ] {
+        assert_eq!(crossed(&points), None, "{points:?}");
+    }
+    for points in [
+        vec![near, far],
+        vec![near, on, far],
+        vec![far, on, near],
+        vec![near, [r - y, y, 0.0], on, [r + y, y, 0.0], far],
+    ] {
+        assert_eq!(crossed(&points), Some(1), "{points:?}");
+    }
+    assert_eq!(crossed(&[far, on, near, on, far]), Some(2));
+    // the crossing is by the point, and an arm's
+    let rim = line(vec![near, on, far], [ON_SIDE; 2], first).crosses(Point3::ORIGIN, r);
+    let dirs = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y];
+    let arms: Option<Vec<_>> = rim.map(|c| c.iter().map(|c| c.arm(&dirs)).collect());
+    assert_eq!(arms, Some(vec![Some(Vec3::X)]));
 }

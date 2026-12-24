@@ -157,6 +157,16 @@ impl TouchEnd {
     }
 }
 
+/// The refusal `e` of a pair whose stated ends `ends` still owe their arms: [`SsiError::NodeArms`] at the
+/// first of them, so that an answer read in the pair's place is held to them ([`super::by_arms`]),
+/// whatever it was that kept the march from finding them. The budget and the stop stay what they are.
+pub(super) fn owing<'t>(e: SsiError, ends: impl IntoIterator<Item = &'t TouchEnd>) -> SsiError {
+    match (e, ends.into_iter().next()) {
+        (SsiError::Budget(_) | SsiError::Stopped | SsiError::NodeArms { .. }, _) | (_, None) => e,
+        (_, Some(t)) => SsiError::NodeArms { at: t.point },
+    }
+}
+
 /// A crossing of the rim of a stated end's disc by a curve found, from the end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AtRim {

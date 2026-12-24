@@ -117,7 +117,8 @@ pub enum SsiError {
     },
     /// The curve's crossings of the extents' sides beside a stated node, inside the disc where the
     /// surfaces are proved within the resolution of each other, are not one to each arm that
-    /// their touch sends into the extents there: which curve ends at the node is not decided.
+    /// their touch sends into the extents there: which curve ends at the node is not decided. Or the pair
+    /// was refused for another cause while a stated node was still owed its arms.
     NodeArms {
         /// The node.
         at: Point3,

@@ -1031,7 +1031,8 @@ fn moved(
     }
 }
 
-/// Whether `t`, read after the march refused the arms of the stated node at `at`, may be answered:
+/// Whether `t`, read after the pair was refused with the arms of the stated node at `at` still owed, may
+/// be answered, that node and every other stated one with a disc being held to it:
 /// only where its curves cross the rim of the node's proved disc once by each arm that leads into
 /// the extents ([`march::by_each_arm`]), and have as many ends inside the disc as the surfaces' own are
 /// proved to have there ([`all_ends`]). One that misses an arm, has two curves by one, or leaves out a
@@ -1054,21 +1055,32 @@ fn by_arms(
     stop: &Stop,
 ) -> Result<(), SsiError> {
     let zone = res.zone().mm();
+    let mut met = false;
     for c in crossings {
-        if let &RimCrossing::Node { at: stated } = c
-            && let Some(end) = touch_end::stated_node(s, e, stated, zone, budget, stop)?
-            && (end.point - at).length() <= zone
-        {
-            let rims: Option<Vec<Vec<AtRim>>> = (t.branches.iter())
-                .map(|b| b.crosses(end.point, end.held))
-                .collect();
-            let Some(rims) = rims else { break };
-            if all_ends(t, &end, &rims, zone)
-                && march::by_each_arm(s, e, &end, &rims.concat(), zone, budget, stop)
-            {
-                return Ok(());
-            }
+        let &RimCrossing::Node { at: stated } = c else {
+            continue;
+        };
+        let Some(end) = touch_end::stated_node(s, e, stated, zone, budget, stop)? else {
+            continue;
+        };
+        let named = (end.point - at).length() <= zone;
+        if end.held == 0.0 && !named {
+            continue;
         }
+        let rims: Option<Vec<Vec<AtRim>>> = (t.branches.iter())
+            .map(|b| b.crosses(end.point, end.held))
+            .collect();
+        let whole = rims.is_some_and(|rims| {
+            all_ends(t, &end, &rims, zone)
+                && march::by_each_arm(s, e, &end, &rims.concat(), zone, budget, stop)
+        });
+        if !whole {
+            return Err(SsiError::NodeArms { at: end.point });
+        }
+        met |= named;
+    }
+    if met {
+        return Ok(());
     }
     Err(SsiError::NodeArms { at })
 }
@@ -1761,6 +1773,11 @@ fn surveyed(
 /// no valley is sought either, unless the answer is only read ([`Rule::by_leaves`]): the pin's search of its leaf pairs away from the curves found
 /// (`find_interior_curves_from_node_pairs`, `AdvSurfaceIntersector::find_interior_curves`)
 /// solves each pair from its middles and has no critical-point survey (row PF4518).
+///
+/// # Errors
+///
+/// A refusal of a pair some of whose squares were left to a stated end is [`SsiError::NodeArms`] at it
+/// ([`touch_end::owing`]).
 fn settled(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -1768,6 +1785,44 @@ fn settled(
     swap: bool,
     search: bool,
     touch: &[TouchEnd],
+    aim: Option<Length>,
+    gaps: Option<[f64; 2]>,
+    rule: Rule,
+    rims: &[(Curve, Extent1d)],
+    known: Option<&mut Known<'_>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, bool), SsiError> {
+    let mut ends = touch.to_vec();
+    settled_to(
+        [a, b],
+        [ae, be],
+        survey,
+        swap,
+        search,
+        touch,
+        &mut ends,
+        aim,
+        gaps,
+        rule,
+        rims,
+        known,
+        budget,
+        stop,
+    )
+    .map_err(|e| touch_end::owing(e, ends.iter().filter(|t| t.owes)))
+}
+
+/// [`settled`], `ends` the touch ends as the survey leaves them: `touch` at first, then those it meets
+/// itself, and each that squares were left to marked so ([`TouchEnd::owes`]).
+fn settled_to(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    survey: &Survey,
+    swap: bool,
+    search: bool,
+    touch: &[TouchEnd],
+    ends: &mut Vec<TouchEnd>,
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
     rule: Rule,
@@ -1847,7 +1902,6 @@ fn settled(
     // through a tangent crossing, a double root its seed solve cannot isolate, refused the
     // NURBS pair outright, where the pin reports the crossing and traces the branches
     // through it).
-    let mut ends: Vec<TouchEnd> = touch.to_vec();
     let (plans, aside) = if search && rule.samples() {
         // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
         // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
@@ -1893,7 +1947,7 @@ fn settled(
                 // A square over a stated node's disc is the node's once its pair is, which then owes
                 // the march's finding each of its arms ([`TouchEnd::takes`]).
                 let (uv, space) = ([pair.a.uv, pair.b.uv], [pair.a.bbox, pair.b.bbox]);
-                for t in &mut ends {
+                for t in &mut *ends {
                     match t.takes([a, b], uv, space, at, size) {
                         Judged::Refused => {}
                         Judged::Node => {

@@ -1565,7 +1565,9 @@ pub(crate) fn march(
             runs.extend(join(bwd, fwd));
         }
     }
-    m.tie(&mut runs)?;
+    if let Err(e) = m.tie(&mut runs) {
+        return Err(m.still_owing(e));
+    }
     let mut out_nodes: Vec<Node> = m
         .nodes
         .iter()
@@ -1580,7 +1582,7 @@ pub(crate) fn march(
     let mut branches = Vec::with_capacity(runs.len());
     for r in runs {
         let first = r.verts.first().map(|v| v.p);
-        match m.branch(r, crossing, swap)? {
+        match m.branch(r, crossing, swap).map_err(|e| m.still_owing(e))? {
             Some(b) => branches.push(b),
             // No longer than the resolution: every point of it stands for its start.
             None => fruitless.extend(first),
@@ -3477,6 +3479,13 @@ impl March<'_, '_> {
             left.swap_remove(i);
         }
         left.is_empty()
+    }
+
+    /// The refusal `e` met before the curves of the ends in [`Self::accounted`] are held to their arms
+    /// ([`Self::all_by_each`]): it leaves the first of them owing them ([`touch_end::owing`]).
+    fn still_owing(&self, e: SsiError) -> SsiError {
+        let ends = self.accounted.iter().filter_map(|&k| self.touch.get(k));
+        touch_end::owing(e, ends)
     }
 
     /// Whether the curves `branches`, as they are answered, cross the rim of stated end `t`'s proved

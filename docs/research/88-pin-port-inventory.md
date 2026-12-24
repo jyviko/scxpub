@@ -152713,6 +152713,10 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   until each lies inside, outside, or only nears or leaves the end, by its control points (`Branch::crosses`). The march was read at its
   vertices before, with half a chord assumed for how far the curve stands off it between two. What is bounded is the curve answered;
   that it is the surfaces' own is each span's certificate, proved in Prove and sampled in Sample (`Owed::MarchCert`), as everywhere.
+- Which side of the rim a point is on is read off its enclosed distance (12-24, review of 1255R). Where that does not tell, the pieces
+  that near or leave the end are read on as one until it does, over a knot too; a curve that starts, ends or turns there has no answer.
+- A pair refused for any other cause while a stated end is owed its arms is refused as `NodeArms` (`touch_end::owing`), the budget and
+  the stop apart: an answer read in its place in Sample is then held to `by_arms` too, for every stated end with a disc.
 - The box over a disc is `cover::chart_box`, shared with PF7997, rounded outwards.
 
 ## PF7480 as built (2026-12-23): a boss run up to the crest of a round held as a net ends on it
