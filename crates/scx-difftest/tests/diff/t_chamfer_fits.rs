@@ -430,3 +430,49 @@ fn a_held_chamfer_builds_at_the_limit_it_is_named() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// Two chamfers that hold their distances all along (row PF1992) and are not built yet: each is
+/// refused by name, with no size, where the bodies built before were wrong. A later slice builds
+/// them and turns this test round, each against its truth.
+///
+/// - The two edges of a bore tangent to a revolved cut (#14283), equal 1: the held chamfer
+///   removes 47.42434 (within 5e-6), by two integrals that share no code; both narrow it into
+///   its tangent ends as D75 rules. The body built before removed 17.47.
+/// - The S-shaped chain of a round cut across a wall (#7073), equal 3: between 492 and 556
+///   removed. That is the case's own bound from 400 sections, not the exact volume. The body
+///   built before removed 442.6.
+#[test]
+fn held_chamfers_whose_rails_find_no_end_are_refused_without_a_size() {
+    for (what, path, key, picks, d, removed) in [
+        (
+            "tangent bore",
+            "kernel_cases/fillets/14283-chamfer-tangent-bore-edges.bodies.json.gz",
+            "b12",
+            &[18_u64, 17][..],
+            1.0,
+            [47.424_335, 47.424_345],
+        ),
+        (
+            "S-shaped wall",
+            "kernel_cases/fillets/t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall.bodies.json.gz",
+            "b73",
+            &[23, 24, 25, 26, 27],
+            3.0,
+            [492.0, 556.0],
+        ),
+    ] {
+        let o = opened(path, key);
+        match blended(&o, picks, "chamfer", d) {
+            Err(InsertError::Geom {
+                cause: GeomError::RunOut { .. },
+                ..
+            }) => {}
+            Err(e) => panic!("{what}: refused otherwise: {e:?}"),
+            Ok(b) => panic!(
+                "{what} builds (solid: {}) and removes {}, the truth in {removed:?}: assert that",
+                solid(&b),
+                volume(&o.body) - volume(&b),
+            ),
+        }
+    }
+}

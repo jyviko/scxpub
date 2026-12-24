@@ -4,7 +4,11 @@
 //! 20 mm cube's top right edge chamfered 6, a vertical edge at the front or the back rounded
 //! 1.5, the bevel's lower edge rounded 1, then the tangent chain through the bevel's top
 //! corner chamfered 0.4. The chain runs onto a degenerate tangent cusp between the two
-//! rounds, at its start or its end; both hands build sound and take material off.
+//! rounds, at its start or its end. The pin builds both hands.
+//!
+//! Refused by name since a chamfer holds its distances all along (row PF1992): the trace stops
+//! one step short of the cusp and no rail reaches the end face. The body built before took
+//! 0.620563 off where the held chamfer takes 0.714460. To be built by a later slice.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,7 +17,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, GeomError, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -25,6 +29,10 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
+
+/// What the chain's chamfer removes: each foot 0.4 along its own side in the plane square to the
+/// edge (D59), integrated apart from both kernels over the sections of the three edges.
+const REMOVED: f64 = 0.714_460;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -135,7 +143,7 @@ fn tangent_chain(b: &Brep, pick: EdgeId, degrees: f64) -> Vec<EdgeId> {
 }
 
 #[test]
-fn chamfer_chain_ending_at_single_branch_tangent_cusp_builds_both_hands() {
+fn chamfer_chain_ending_at_single_branch_tangent_cusp_is_refused_both_hands() {
     for (y_face, label) in [(0.0, "front"), (20.0, "back")] {
         let doc = Document::default();
         let cube = block(
@@ -166,11 +174,18 @@ fn chamfer_chain_ending_at_single_branch_tangent_cusp_builds_both_hands() {
         let before = vol(&b);
         let chain = tangent_chain(&b, edge_at(&b, [16.25, y_face, 17.75]), 2.0);
         assert_eq!(chain.len(), 3, "{label}: {chain:?}");
-        let got = run(&b, chain, chamfer(0.4)).unwrap_or_else(|e| panic!("{label}: {e:?}"));
-        sound(label, &got);
-        // each foot 0.4 along its own side in the plane square to the edge (D59), integrated apart
-        // from both kernels over the sections of the three edges
-        let removed = before - vol(&got);
-        assert!((removed - 0.714_460).abs() < 2e-5, "{label}: {removed}");
+        match run(&b, chain, chamfer(0.4)) {
+            // no size is named: none is known to build
+            Err(InsertError::Geom {
+                cause: GeomError::RunOut { .. },
+                ..
+            }) => {}
+            Err(e) => panic!("{label}: refused otherwise: {e:?}"),
+            Ok(got) => {
+                sound(label, &got);
+                let removed = before - vol(&got);
+                panic!("{label} builds and removes {removed}, the truth {REMOVED}: assert that");
+            }
+        }
     }
 }
