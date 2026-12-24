@@ -215,3 +215,108 @@ fn countersinks_on_one_lid_end_at_their_own_parallels() {
         no_tool(&moved.changes);
     }
 }
+
+/// The profile `(radius, height)` turned about the z axis.
+fn turned(profile: &[[f64; 2]], cx: &mut Cx<'_>) -> Brep {
+    use scx_num::vector2d::Point2;
+    let points = profile.iter().map(|&[r, z]| Point2::new(r, z));
+    let sides = points
+        .clone()
+        .zip(points.cycle().skip(1))
+        .map(|(p, q)| scx_planar::Segment::line(p, q))
+        .collect();
+    let region = scx_planar::Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+    let f = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    scx_make::revolve(&region, &f, scx_make::Turn::Full, cx)
+        .unwrap()
+        .body
+}
+
+/// A frustum's volume.
+fn frustum(a: f64, b: f64, h: f64) -> f64 {
+    core::f64::consts::PI * h * (a * a + a * b + b * b) / 3.
+}
+
+/// The outer wall tapers from 12 to 10 over the whole height, so the lid never passes it. The
+/// countersink at the lid's hole still goes, for a move as for an offset.
+#[test]
+fn a_taper_the_lid_does_not_pass_is_no_obstacle() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = turned(
+        &[[3., 0.], [12., 0.], [10., 17.], [3.5, 17.], [3., 16.5]],
+        cx,
+    );
+    let lid = b
+        .faces()
+        .find(
+            |f| matches!(f.surface(), Surface::Plane(p) if (p.frame().origin().z - 17.).abs() < 1e-8),
+        )
+        .unwrap()
+        .id();
+    for d in [0.25_f64, 0.5, 0.625, 3.] {
+        let h = 17. - d;
+        let left = (0.5 - d).max(0.);
+        let hole = core::f64::consts::PI * 9. * (h - left) + frustum(3., 3. + left, left);
+        let want = frustum(12., 12. - 2. * h / 17., h) - hole;
+        let moved = direct::move_faces(&b, &[lid], Motion::Offset(mm(-d)), cx).unwrap();
+        assert!((valid(&moved.body, cx) - want).abs() < 1e-7, "{d}");
+        assert_eq!(moved.body.faces().len(), if left > 0. { 5 } else { 4 });
+        no_tool(&moved.changes);
+        // An offset of exactly the band's height is refused.
+        if d != 0.5 {
+            let ask = [(lid, mm(-d))];
+            let by = scx_offset::offset_faces(&b, &ask, scx_offset::Join::Extend, cx).unwrap();
+            assert!((valid(&by.body, cx) - want).abs() < 1e-7, "{d}");
+        }
+    }
+}
+
+/// A picked chamfer goes with the cap, and one whose cylinder is replaced by a wider one is
+/// judged against the new cylinder: neither is healed away.
+#[test]
+fn a_band_moved_with_the_cap_or_its_wall_stays() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (b, [_, cap]) = stock(cx);
+    let beside = |face: FaceId, cone: bool| {
+        b.faces()
+            .find(|f| {
+                (if cone {
+                    matches!(f.surface(), Surface::Cone(_))
+                } else {
+                    matches!(f.surface(), Surface::Cylinder(_))
+                }) && f.uses().any(|u| u.edge().fins().any(|v| v.face == face))
+            })
+            .unwrap()
+            .id()
+    };
+    let land = beside(cap, true);
+    let wall = beside(land, false);
+    let made = direct::move_faces(&b, &[cap, land], Motion::Translate(-Vec3::Z * 0.5), cx).unwrap();
+    assert!((valid(&made.body, cx) - volume(16.5, [0.2, 0.2])).abs() < 1e-7);
+    assert_eq!(made.changes.faces.kept(land), [land]);
+
+    // The cone runs on to radius 10.1 at 16.7, below the new cap at 16.75.
+    let shift = Affine::translation(-Vec3::Z * 0.25);
+    let lid = b
+        .face(cap)
+        .unwrap()
+        .surface()
+        .transformed(&shift)
+        .unwrap()
+        .0;
+    let Surface::Cylinder(c) = b.face(wall).unwrap().surface() else {
+        unreachable!()
+    };
+    let wide = scx_surface::Cylinder::new(*c.frame(), mm(10.1), c.sense()).unwrap();
+    let with = [(cap, lid), (wall, Surface::Cylinder(wide))];
+    let made = direct::replace_faces(&b, &with, cx).unwrap();
+    let want = frustum(9.8, 10.1, 0.3)
+        + core::f64::consts::PI * 10.1 * 10.1 * (16.7 - 0.3)
+        + frustum(10.1, 10.05, 0.05);
+    assert!((valid(&made.body, cx) - want).abs() < 1e-7);
+    assert_eq!(made.changes.faces.kept(land), [land]);
+}

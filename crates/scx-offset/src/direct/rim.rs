@@ -76,10 +76,20 @@ fn passed(
             let Surface::Cone(cone) = land.surface() else {
                 continue;
             };
+            // Leave a band that cannot be read, or that the cap does not
+            // reach: a tapered hole elsewhere on the lid is no obstacle.
+            // The move itself refuses one that it would pass.
             if cone.frame().z().as_vec().cross(n).length() > EPS {
-                return None;
+                continue;
             }
-            let (rim, wall, q) = other_end(land, edge.id(), n, tick)?;
+            let Some((rim, wall, q)) = other_end(land, edge.id(), n, tick) else {
+                continue;
+            };
+            let reach = (p - q).dot(n);
+            let zone = body.resolution().zone().mm();
+            if !reach.is_finite() || reach <= zone || reach - depth > zone {
+                continue;
+            }
             let wall = body.face(wall)?;
             let Surface::Cylinder(c) = wall.surface() else {
                 return None;
@@ -87,18 +97,13 @@ fn passed(
             if c.frame().z().as_vec().cross(n).length() > EPS {
                 return None;
             }
-            let reach = (p - q).dot(n);
-            let zone = body.resolution().zone().mm();
             // Subtracting transformed origins can lose one representable
             // step in the travel direction. Never use a modelling zone
             // of travel, or absorb a resolvable radial change on a steep cone.
             let step = |t: f64| t.abs().next_up() - t.abs();
             let space = step(q.x) * n.x.abs() + step(q.y) * n.y.abs() + step(q.z) * n.z.abs();
             let noise = (EPS * c.radius().mm()).max(space).min(zone * 1e-4);
-            if !reach.is_finite()
-                || reach <= zone
-                || (reach - depth) * cone.slope().abs().max(1.) > noise
-            {
+            if (reach - depth) * cone.slope().abs().max(1.) > noise {
                 continue;
             }
             if let Request::Supports(with) = request {
