@@ -158022,3 +158022,24 @@ two rounds are tangent to the top there, so to each other, and the mitre was ref
 - **Callers that refuse an answer that owes** (scx-blend `turn::traced_rounds`, `mixed/three_two`) ask `general::intersect`, which takes none of the sampled steps, so this debt never reaches them.
 - Tests: scx-ssi `general/tests/rim_lost.rs` `one_of_two_crossings_is_no_answer`, `a_curve_does_not_answer_for_another_s_start`, `a_start_in_one_contact_with_a_curve_s_end_is_not_lost`, `a_second_crossing_three_resolutions_on_is_lost`; scx-boolean `imprint::pair_tests`; `general/tests/algebraic.rs` `a_fitted_form_s_touches_are_kept_past_the_sides_reading` (the routing of touches alone, slice 1 of PF7324).
 - sampled: `StartUnheld`, pending. retries: none. slow-downs (the dearest known: the form twins of `pt-732d32dfe126fca6` and `pt-990b7438a9633b61`, +11% of the Boolean's work, 4.98e6 to 5.55e6 and 4.70e6 to 5.22e6 units under Prove): a fitted form's answer with a curve pays the sides' search and a classification of each point found; a start where the patches meet that is on no curve, a pcurve for each curve's end beside it.
+
+## PF7527 as built (12-24): a sheet parted off its iso lines is thickened
+
+A lofted tube split by a plane along its length was refused `Edge` by the thicken: two pieces of one spline surface, joined by a smooth edge
+that is no iso line.
+
+- **Why it was refused.** The offset of a spline surface is a net fitted over the box it is asked on. Each piece asked on its own box, so the two
+  offsets were two nets, and an image of the edge would lie on one of them only.
+- **What it does now.** Pieces of one surface joined so, directly or through others (`thicken::shared_offsets`), take one offset over all their
+  boxes together, with what that offset owes. The edge's image is made from one use's pcurve, and its record is proved for the other use's
+  own (`spline_rim::image::also_holds`); where that gap is not proved within the aim, the edge is refused as before.
+- **Still refused, by name.** Such an edge on a procedural surface (`Edge`): a revolution's circle or ruling moves in closed form, and nothing there
+  proves the kept pcurves of either use against that image at equal parameters. A plain arc about the axis counts as one, since at its own
+  angle it is no straight line in uv. Such an edge between two different spline surfaces (`Edge`); a piece with a crease that ends tangent, whose offset
+  is extended past that side (`Net`).
+- **The pin** makes each face's offset apart and one image per use, and moves a lifted trim curve to the other use where both lie on one surface
+  (`same_surface_twin`). One offset for all needs no such move.
+- Tests: `a_saddle_parted_askew_is_thickened_and_its_faces_moved_on` (three pieces, both sides, both proof modes; volume and areas by Steiner's
+  formula), `a_split_lofted_tubes_face_is_thickened_and_moved_on` (the area by an integral over the splines, made outside the program),
+  `a_turned_walls_pieces_joined_along_an_arc_are_refused` (a revolution's pieces, the arc's pcurve exact, a polyline, or a polyline with a bump).
+- sampled: none. retries: none.
