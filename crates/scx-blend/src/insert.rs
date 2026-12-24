@@ -4317,7 +4317,7 @@ fn blend_asked(
             }
             Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
         };
-        let Blended { done, made, fills } = blend_asked(&flat, asks, opts, pass, cx)?;
+        let Blended { done, made, fills } = blend_asked(&flat, asks, opts, cx)?;
         let changes = first.then(done.changes, &done.body, |o| o);
         return Ok(Blended::new(
             Done::new(done.body, changes, done.report),
