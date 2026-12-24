@@ -225,6 +225,22 @@ fn shape(
             if sa == sb || fa == fb || !(c.contains(&fa) && c.contains(&fb)) {
                 return None;
             }
+            // row PF7802: two end faces that run on smoothly into each other there (a barrel
+            // and the web tangent to it) are one end, plain: a rail runs out on its own
+            // support, and the face on that support's side edge cuts it
+            if smooth_into(body, v, [fa, fb]) {
+                let mut cut = None;
+                for (j, ends) in traced.iter().enumerate() {
+                    let s = *supports.get(j)?;
+                    let mine = if s == sa { fa } else { fb };
+                    match (left_onto(j), ends.get(end)?) {
+                        (Some(onto), _) if onto == mine => {}
+                        (None, TraceEnd::RunsOut { .. }) if cut.is_none() => cut = Some(mine),
+                        _ => return None,
+                    }
+                }
+                return cut.map(|f| (f, None));
+            }
             // one rail leaves onto its side's face (the end face), the other runs out
             let mut shape = None;
             for (j, ends) in traced.iter().enumerate() {
@@ -251,6 +267,58 @@ fn shape(
         }
         _ => None,
     }
+}
+
+/// The edge between the two end faces of a plain end at `v` ([`shape`]) that run on smoothly
+/// into each other there (row `PF7802`), and the support whose side edge is on the one that
+/// does not cut the round: the edge runs on between the two to the end of that support's rail.
+pub(crate) fn smooth_seam(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+) -> Option<(EdgeId, FaceId)> {
+    let others = plan.corner(v)?.others();
+    if others.len() != 3 {
+        return None;
+    }
+    let cut = plain_end_face(body, plan, v, e)?;
+    let supports = run_at(plan, e, v)?.0.faces();
+    let on = |x: EdgeId| -> Vec<FaceId> {
+        body.edge(x)
+            .map_or_default(|x| x.fins().map(|f| f.face).collect())
+    };
+    let (seam, other) = others.iter().find_map(|&x| match on(x)[..] {
+        [f, g]
+            if (f == cut || g == cut)
+                && !supports.contains(&f)
+                && !supports.contains(&g)
+                && smooth_into(body, v, [f, g]) =>
+        {
+            Some((x, if f == cut { g } else { f }))
+        }
+        _ => None,
+    })?;
+    let support = supports.into_iter().find(|s| {
+        others
+            .iter()
+            .any(|&x| on(x).contains(s) && on(x).contains(&other))
+    })?;
+    Some((seam, support))
+}
+
+/// Whether faces `f` and `g` touch one plane at vertex `v`, the material on one side of it.
+fn smooth_into(body: &Brep, v: VertexId, faces: [FaceId; 2]) -> bool {
+    let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return false;
+    };
+    let outward = |f| {
+        crate::cliff::outward_at(body, f, at).or_else(|| crate::free_cap::outward_at(body, f, v))
+    };
+    let [Some(m), Some(n)] = faces.map(outward) else {
+        return false;
+    };
+    m.dot(n) > 0.0 && m.cross(n).length() <= crate::crease::SMOOTH * m.length() * n.length()
 }
 
 /// Whether the side edge at the end's vertex `v` between support `s` and end face `f` ends

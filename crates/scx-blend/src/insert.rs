@@ -17921,9 +17921,14 @@ fn refuse_ends(
                     let crowd = crowded.iter().any(|c| c.vertex == *vertex);
                     // a support's own seam in a run-out end re-ends on its rail (#2843)
                     let seam = crate::runout::seam_in_end(body, plan, *vertex, f.sole());
-                    let others = plan
-                        .end_others(*vertex)
-                        .map_or(0, |c| c.iter().filter(|&&x| Some(x) != seam).count());
+                    // and the edge between two end faces smooth into each other runs on
+                    // between them to a rail's end (row PF7802)
+                    let smooth = crate::runout::smooth_seam(body, plan, *vertex, f.sole());
+                    let others = plan.end_others(*vertex).map_or(0, |c| {
+                        c.iter()
+                            .filter(|&&x| Some(x) != seam && smooth.is_none_or(|(s, _)| s != x))
+                            .count()
+                    });
                     if !cliff && !crowd && others != 2 {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
@@ -19690,7 +19695,23 @@ impl Insert<'_> {
             // a crowded end's edges on the face across from the end face keep ending at the
             // vertex; the run-out rail's support meets the end face from it (row PT15g)
             let crowd = self.crowded.iter().find(|c| c.vertex == v).copied();
+            // the edge between two end faces smooth into each other runs on to the end of the
+            // rail on the support beside the one that does not cut the round (row PF7802)
+            let smooth = match self.plan.corner(v).map(crate::Corner::blended) {
+                Some(&[e]) => crate::runout::smooth_seam(self.body, self.plan, v, e),
+                _ => None,
+            };
             for x in others.unwrap_or_default() {
+                if let Some((_, support)) = smooth.filter(|s| s.0 == x) {
+                    let mut ends = (self.verts.iter())
+                        .filter(|n| n.at == v && n.faces.contains(&support))
+                        .map(|n| n.id);
+                    let (Some(to), None) = (ends.next(), ends.next()) else {
+                        return Err(InsertError::Trim { edge: x, vertex: v });
+                    };
+                    self.reend_onto(x, v, v, Some(to), budget)?;
+                    continue;
+                }
                 if self.rolls.removes(x)
                     || spokes.iter().any(|s| s.2.0.edge == x)
                     // a met crest end's support edge goes whole ([`Insert::meet_crests`])
@@ -27127,7 +27148,7 @@ impl Insert<'_> {
             .iter()
             .filter(|n| only.map_or(n.at == key, |o| n.id == o))
         {
-            if !one && !n.faces.iter().any(|f| on.contains(f)) {
+            if !one && only.is_none() && !n.faces.iter().any(|f| on.contains(f)) {
                 continue;
             }
             // a NURBS edge's foot by the certified search (row `BL14h`); the analytic kinds

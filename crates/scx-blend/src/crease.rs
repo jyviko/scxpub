@@ -5001,7 +5001,7 @@ fn rail(
 
 /// The least sine of the angle between two faces' normals across an edge that is not
 /// smooth.
-const SMOOTH: f64 = 1e-6;
+pub(crate) const SMOOTH: f64 = 1e-6;
 
 /// An edge of `face` other than `rounded` across which the face runs on smoothly into the
 /// next (normals parallel at the edge's middle, the faces continuing each other). An edge at

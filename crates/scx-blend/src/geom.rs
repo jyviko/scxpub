@@ -3666,6 +3666,24 @@ fn ready(
             else {
                 continue;
             };
+            // a rail traced past its face to both ends of the run may lie on the face wholly past
+            // one of them (row PF7802): its end at each is looked for from the middle of the
+            // rail, or the far side of a round end face would be met first
+            let inner = match (traced, run.past().get(k), run.faces().get(k)) {
+                ([TraceEnd::RunsOut { .. }, TraceEnd::RunsOut { .. }], Some(true), Some(&on))
+                    if let Some(r) = crate::turn::circle_of(run.blend()) =>
+                {
+                    match crate::enters_past_end::rail_middle(body, e, on, r, budget, stop) {
+                        Ok(at) => at.unwrap_or(inner),
+                        Err(crate::TraceError::Exhausted(x)) => {
+                            return Err(GeomError::Exhausted(x));
+                        }
+                        Err(crate::TraceError::Stopped) => return Err(GeomError::Stopped),
+                        Err(_) => inner,
+                    }
+                }
+                _ => inner,
+            };
             // an end whose side edge runs on across seams' vertices to the chain's other
             // end: its crest may lie on the pieces beyond (row PF4831)
             let facing = crestable

@@ -387,6 +387,7 @@ mod round_on_earlier_round;
 mod round_on_spring_line_wall;
 mod round_on_turned_seam;
 mod round_over_opening;
+mod round_past_edge_end_barrels;
 mod round_past_its_end;
 mod round_past_opening;
 mod round_tangency;

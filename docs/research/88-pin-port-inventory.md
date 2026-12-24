@@ -158163,6 +158163,23 @@ two rounds are tangent to the top there, so to each other, and the mitre was ref
 - Result: the 21 slopes and radii the pin builds are built, Full clean (4 before). Their NURBS twins are all built at the same size; for six of
   them the full check finds nothing wrong but does not decide a pair of faces almost tangent beside the vertex they share (`SsiRefused`, row PF8004; the test names the pairs).
 - Tests: `slight_turn_smooth_end`. sampled: none. retries: none.
+
+### PF7802 slice 2 as built (12-24): a round whose rail lies past its edge's end (pin #36708)
+
+A wall stands on a floor between two barrels, its foot from the bore (20) to the outside (25). A round of `r` has its rail on the floor from
+`sqrt(400 - r^2)` to `sqrt(625 - r^2)`: past the middle of the foot from r 11, wholly past its end from r 15. Main refused r 14 and up
+(`Unrolled Off, Crowded`); the pin builds r 10 to 20, both feet together and with the barrel's seam turned.
+
+- `enters_past_end::rail_middle` (pin `clear_rails_entering_face_past_ends`, `trace_reach.rs`): the pin steps a ball past both ends, 32 stations; between two
+  planes the rail is a line, so the side edges from the foot's two ends are followed to their first meeting with it, exactly. A part of the floor
+  no side edge leads to does not count. Where the rail lies between the two, the round is traced on the floor carried on past its face.
+  Not where that stretch holds the foot's own middle: there something on the floor holds the rail off (a wall across it), and it is trimmed as before.
+- `geom`: the rail's end at either side is looked for from its own middle. From the far end of the trace the far side of the bore came first.
+- `runout::shape`: two end faces that run on smoothly into each other at the vertex (the barrel and the web tangent to it) are one plain end, cut by the
+  face beside the rail that runs out; `smooth_seam`: the edge between the two runs on to the wall's rail.
+- Result: 9 of 9 at the integral's volume, Full clean (1 before). As NURBS nets the parts are refused at every size, r 10 included, as on main.
+- Tests: `round_past_edge_end_barrels`. sampled: none. retries: none.
+
 ## PF7637 as built (12-24): an answer with a curve is held to the starts its curves miss
 
 - **Before.** Where the general method refused a pair, an answer of a later step was taken as soon as it held one curve, though the sides had found the start of another. A fitted form's curves were taken before the sides were read at all.
