@@ -152726,8 +152726,8 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   60), its NURBS twin took 1/2 (30): the band's reading (`WallBand::of`, through `carry_on::wedge`) and the route into the walls
   (`round_into_wall`) read stored planes alone, so a net's wall was never judged. A wall's foot along any curve but a line, or a ring's
   circle, was read as clear. A wall bowed as a parabola, its net twin: main took 30, the truth is 30 - 2 sqrt(50) / 15 = 29.057190958;
-  its round took 12.876110196 for 12.736988577 (Simpson's rule over the wall). The route into the walls does not take a
-  curved net wall, so the twin is now refused; as made it is right, on main too.
+  its round took 12.876110196 for 12.736988577 (Simpson's rule over the wall). As made it is right, on main too; the twin was refused by this row and builds since
+  PF7037.
 - Now: the band is read on faces proved planes (`flat::Flats`), and the route first puts the net planes at the picks on their planes, as
   `carry_on` does. A foot not read in closed form is judged on the curves and surfaces there are (`unread_foot`): in the band, the
   blend goes into the wall or is refused as into the material (`IntoMaterial`); not decided, into the wall or refused as not
@@ -152766,6 +152766,25 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   largest size that fits, as main does on the step's twin (518 M) and the pin on a refused round. By callgrind the search for that size (the
   pin's `note_fit_on_its_faces`, 384 balls between two nets) is 809 and 884 M, the blend at that size, which shows it builds, 129 and
   131 M, and the refusal itself under 70 M. The refusal is known before either; without them it names no size.
+
+## PF7037 as built (2026-12-23): a curved net wall is gone into as a stored one is
+
+- Fault: the net twins of a slab with a bowed wall and of a disc with a boss were refused (main too for the disc), though as made both build.
+  The route into the walls first puts the flat nets on their planes (`flat::flatten`), and gave up on every curved foot: the foot was traced
+  anew as another curve (124 control points for 4), which `edge_stays` cannot compare.
+- PF7233 keeps a circle so. Now a NURBS curve too, where its control points prove all of it on the plane (`kept_lines`). Its ends are read
+  again, so `edge_stays` compares the piece of the one curve between the old and the new parameter, boxed, whole turns apart on a circle
+  (`same_piece`, for PF7233's `same_arc`). A round wall's net has a circle for its foot, read as an arc (`round_into_wall::piece`).
+- The control points themselves do not prove it: a rational curve is evaluated from its stored `w P`, which are rounded. `hull_on` encloses
+  the height of each stored `w P` over the plane against `w` times half the tolerance, and refuses where rounding leaves it open.
+- An edge that records a sampled foot (`NurbsEdgeFoot`, as a Boolean leaves on such a foot) is kept only where its curve is proved within the
+  zone of every face it bounds (`on_its_faces`). The code alone says nothing of the curve, since joined debts keep the lower code. The
+  record stays on the edge.
+- The net twins take the closed forms in both modes: chamfers 29.057190958, 29.776142375 (bowed) and 46.600291028 (disc), rounds
+  12.736988577, 12.847839354 and 24.025251785, the last the pin's too. Promotion off, no net is a plane and all are refused as before.
+- sampled: none new. retries: none new. slow-downs: one certified search per face of an edge with a sampled foot, not measured; the trace of such
+  a foot is no longer made. The crease trim's own
+  replacement reads the same rule.
 
 ## PF6819 as built (2026-12-22): a low step's top edge and the slab's edge before it, picked together
 
