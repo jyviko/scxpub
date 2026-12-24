@@ -27,6 +27,7 @@ use scx_brep::{
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{atan, cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -1722,37 +1723,213 @@ fn a_touch_leaves_nothing_on_the_crossing_it_ends_at() {
     }
 }
 
-/// Where neither body is a kind distances are enclosed from, a dip within the coincidence is
-/// neither cut nor called a touch: it is refused by name, at the line. A deeper one cuts.
+/// The half cylinder y >= 0 of radius `r` over `z`, as its exact net.
+fn tube_net(r: f64, z: [f64; 2]) -> Brep {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0]);
+    let c = Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+    // a cylinder's u is a length along its arc
+    on_net(
+        &c.to_nurbs(&Extent2d::from_bounds(0.0, z[0], PI * r, z[1]).unwrap())
+            .unwrap(),
+    )
+}
+
+/// The flat y = `y` over x in +-`half` and `z`, as a net of one bilinear patch.
+fn flat_net(y: f64, half: f64, z: [f64; 2]) -> Brep {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let knots = |[a, b]: [f64; 2]| scx_nurbs::KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let points = [-half, half]
+        .into_iter()
+        .flat_map(|x| z.map(|z| [x, y, z]))
+        .collect();
+    let net = Net::new(2, 2, points).unwrap();
+    on_net(&NurbsSurface::new(knots([-half, half]), knots(z), net, None).unwrap())
+}
+
+/// Two nets, promotion disabled (row PF6666): a tube resting on a flat along a line, or dipping
+/// past it within the coincidence, cuts neither; from 1.1e-5 each is in three pieces. The flat's
+/// middle piece is `2 sqrt(2 r d - d^2)` wide, the tube's `2 r acos(1 - d / r)`.
 #[test]
-fn an_unproved_depth_is_refused_where_it_is() {
+fn two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of() {
     let doc = Document::default();
-    let tool = as_nurbs(&bow(10.0, 8.0, doc));
+    let (r, len) = (10.0, 8.0);
     let settings = Settings::new().with_geometry_promotion_disabled(true);
-    for (d, cuts) in [(9e-6, false), (1e-3, true)] {
-        let flat = as_nurbs(&wall(10.0 - d, 12.0, 8.0, None, doc));
+    let mut wrong = Vec::new();
+    for d in [0.0, 2e-6, 9e-6, 1.1e-5, 3e-5, 1e-3] {
+        // the tool runs past the target's ends, or ends with it
+        for over in [0.0, 1.0] {
+            for flat_cut in [true, false] {
+                let name = format!("dip {d:e}, the tool {over} longer, flat cut {flat_cut}");
+                let span = |own: bool| {
+                    if own { [0.0, len] } else { [-over, len + over] }
+                };
+                let flat = flat_net(r - d, 12.0, span(flat_cut));
+                let tube = tube_net(r, span(!flat_cut));
+                let (target, tool) = if flat_cut {
+                    (&flat, &tube)
+                } else {
+                    (&tube, &flat)
+                };
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = split_sheet(target, tool, &mut cx);
+                if d <= 1e-5 {
+                    if !matches!(
+                        got,
+                        Err(BooleanError::Refused(BooleanRefusal::Trim(
+                            TrimRefusal::OnlyTouches
+                        )))
+                    ) {
+                        wrong.push(format!("{name}: {:?}", got.map(|g| g.len())));
+                    }
+                    continue;
+                }
+                let got: Vec<f64> = match got {
+                    Ok(g) => g.iter().map(|p| area(&p.body)).collect(),
+                    Err(e) => {
+                        wrong.push(format!("{name}: {e:?}"));
+                        continue;
+                    }
+                };
+                let middle = got.iter().copied().fold(f64::INFINITY, f64::min);
+                let want = 2.0
+                    * len
+                    * if flat_cut {
+                        (2.0 * r * d - d * d).sqrt()
+                    } else {
+                        r * scx_num::fmath::acos(1.0 - d / r)
+                    };
+                // the cut's place along the dip is the root of its 1e-8 rounding
+                if got.len() != 3 || (middle - want).abs() > 1e-2 * want {
+                    wrong.push(format!("{name}: {got:?}, the middle {want}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The flat over x in +-11 and `z`, at y = `y[0]` where z starts and `y[1]` where it ends, one
+/// sheet of a net over +-12. With `back`, the net turns at x = 12 and comes back over the same x
+/// that much higher, outside the face.
+fn flat_that_turns_back(y: [f64; 2], back: Option<f64>, z: [f64; 2]) -> Brep {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let mut knots = vec![-12.0, -12.0, 12.0];
+    let mut rows = vec![[-12.0, 0.0], [12.0, 0.0]];
+    match back {
+        None => knots.push(12.0),
+        Some(b) => {
+            knots.extend([13.0, 37.0, 37.0]);
+            rows.extend([[12.0, b], [-12.0, b]]);
+        }
+    }
+    let points = rows
+        .iter()
+        .flat_map(|&[x, up]| [0, 1].map(|k| [x, y[k] + up, z[k]]))
+        .collect();
+    let net = NurbsSurface::new(
+        scx_nurbs::KnotVector::new(1, knots).unwrap(),
+        scx_nurbs::KnotVector::new(1, vec![z[0], z[0], z[1], z[1]]).unwrap(),
+        Net::new(rows.len(), 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let face = Extent2d::from_bounds(-11.0, z[0], 11.0, z[1]).unwrap();
+    scx_brep::iso_face::iso_sheet(
+        &Surface::Nurbs(std::sync::Arc::new(net.clone())),
+        &net,
+        scx_brep::iso_face::box_loops(&face).unwrap(),
+        true,
+        &mut Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+    .0
+}
+
+/// How deep a tube dips past a flat is read from the flat's face, not from a part of its net past
+/// the trim that comes back 1.8e-5 beyond it (row PF6666). The dip deepens along the line, from a
+/// sixth, so near the middle, where the cut is read first, it is within the coincidence (1e-5):
+/// 0.9 of that at its deepest only touches and 1.5 of it cuts in three, with that part as
+/// without it, and either one cut by the other.
+#[test]
+fn a_dip_is_read_from_the_face_not_from_its_nets_hidden_return() {
+    let doc = Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (r, len) = (10.0, 8.0);
+    let mut wrong = Vec::new();
+    for d in [0.9e-5, 1.5e-5] {
+        for back in [None, Some(1.8e-5)] {
+            for flat_cut in [true, false] {
+                let name = format!("dip {d:e}, back {back:?}, flat cut {flat_cut}");
+                let flat = flat_that_turns_back([r - d / 6.0, r - d], back, [0.0, len]);
+                let tube = tube_net(r, [0.0, len]);
+                let (target, tool) = if flat_cut {
+                    (&flat, &tube)
+                } else {
+                    (&tube, &flat)
+                };
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = split_sheet(target, tool, &mut cx);
+                // 2 sqrt(2 r d) wide, d linear along the length: of the tube's too, to 1e-6 of it
+                let whole = |d: f64| 2.0 * (2.0 * r * d).sqrt() * d * 2.0 / 3.0;
+                let want = len * (whole(d) - whole(d / 6.0)) / (d - d / 6.0);
+                match got {
+                    Err(BooleanError::Refused(BooleanRefusal::Trim(TrimRefusal::OnlyTouches)))
+                        if d <= 1e-5 => {}
+                    Ok(g) if d > 1e-5 && g.len() == 3 => {
+                        let least = g
+                            .iter()
+                            .map(|p| area(&p.body))
+                            .fold(f64::INFINITY, f64::min);
+                        // the cut's place along the dip is the root of its 1e-8 rounding
+                        if (least - want).abs() > 1e-2 * want {
+                            wrong.push(format!("{name}: the middle {least}, want {want}"));
+                        }
+                    }
+                    got => wrong.push(format!("{name}: {:?}", got.map(|g| g.len()))),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Where the depth is not proved the refusal says that, and never that the tool only touches (row
+/// PF6666): the flat ends `end` past the line a half tube rests on, so the tube beside the line has
+/// no foot on it past there.
+#[test]
+fn a_depth_past_the_tools_own_end_is_refused_as_unproved() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let doc = Document::default();
+    let knots = |[a, b]: [f64; 2]| scx_nurbs::KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    for end in [1e-3, 5e-3] {
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let points = [-12.0, end]
+            .into_iter()
+            .flat_map(|x| [0.0, 8.0].map(|z| [x, 10.0, z]))
+            .collect();
+        let net = Net::new(2, 2, points).unwrap();
+        let flat = NurbsSurface::new(knots([-12.0, end]), knots([0.0, 8.0]), net, None).unwrap();
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        match split_sheet(&flat, &tool, &mut cx) {
-            Ok(got) => assert_eq!((cuts, got.len()), (true, 3)),
+        match split_sheet(&tube_net(10.0, [0.0, 8.0]), &on_net(&flat), &mut cx) {
             Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::TouchDepth {
                 at,
                 ..
-            })) => {
-                assert!(!cuts);
-                assert!((at.y - 10.0).abs() < 1e-3 && at.x.abs() < 0.1, "{at:?}");
-            }
-            Err(e) => panic!("dip {d:e}: {e:?}"),
+            })) => assert!((at.y - 10.0).abs() < 1e-6 && at.x.abs() < 1e-6, "{at:?}"),
+            other => panic!("end {end}: {:?}", other.map(|v| v.len())),
         }
     }
 }
 
-/// One unproved dip refuses the whole split, a plain crossing elsewhere with it: the cubic
-/// y = k x^2 (x - a) crosses the flat y = c once below x = 0 and dips 1.7e-7 past it at
-/// x = 2a/3, both of them nets. Two pieces are right; cutting at the crossing alone would take
-/// the dip for shallow unproved, and cutting at both gives three (row PF6666).
+/// A dip within the coincidence leaves the crossing beside it alone, both of them nets: the
+/// cubic y = k x^2 (x - a) crosses the flat y = c once below x = 0 and dips 1.7e-7 past it at
+/// x = 2a/3. Two pieces, parted at the crossing (row PF6666: refused `TouchDepth` before, and
+/// cut in three before that).
 #[test]
-fn an_unproved_dip_refuses_the_crossing_beside_it_too() {
+fn a_dip_within_the_coincidence_leaves_the_crossing_beside_it() {
     let doc = Document::default();
     let (k, a) = (0.017_841_347_110_312_124, 2.640_843_651_239_226);
     let c = -0.048_680_009_357_449_09;
@@ -1773,12 +1950,33 @@ fn an_unproved_dip_refuses_the_crossing_beside_it_too() {
     let settings = Settings::new().with_geometry_promotion_disabled(true);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    match split_sheet(&bent, &flat, &mut cx) {
-        Err(BooleanError::Unsupported(scx_boolean::BooleanUnsupported::TouchDepth {
-            at, ..
-        })) => assert!((at.x - 2.0 * a / 3.0).abs() < 0.01, "{at:?}"),
-        other => panic!("{:?}", other.map(|v| v.len())),
+    let got = split_sheet(&bent, &flat, &mut cx).unwrap();
+    let mut got: Vec<f64> = got.iter().map(|p| area(&p.body)).collect();
+    got.sort_by(f64::total_cmp);
+    // the crossing by bisection, and the length of the curve up to it by Simpson's rule
+    let y = |x: f64| k * x * x * (x - a) - c;
+    let (mut lo, mut hi) = (-3.0, 0.0);
+    for _ in 0..80 {
+        let m = 0.5 * (lo + hi);
+        if y(m) < 0.0 { lo = m } else { hi = m }
     }
+    let speed = |x: f64| scx_num::fmath::hypot(k * x * (3.0 * x - 2.0 * a), 1.0);
+    let n = 2000;
+    let h = (lo + 3.0) / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let w = match i {
+                0 => 1.0,
+                i if i == n => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            w * speed(-3.0 + h * f64::from(i))
+        })
+        .sum();
+    assert_eq!(got.len(), 2, "{got:?}");
+    let want = 8.0 * sum * h / 3.0;
+    assert!((got[0] - want).abs() <= 1e-6, "{got:?}, want {want}");
 }
 
 /// A target run up to a tool stops where it touches it: the tube comes out as its half up to

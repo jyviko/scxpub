@@ -353,6 +353,8 @@ pub enum Node {
     Raised(crate::extruded::Raised),
     /// A loft from one profile to another ([`crate::loft`]).
     Loft(crate::loft::Loft),
+    /// A loft through two or more profiles held to guide rails ([`crate::railed`]).
+    Railed(crate::railed::Railed),
     /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
     Swept(crate::swept::Swept),
     /// A profile turned the whole way round an axis ([`crate::revolved`], PF7134).
@@ -782,6 +784,7 @@ impl Case {
                     | Node::Extruded(_)
                     | Node::Raised(_)
                     | Node::Loft(_)
+                    | Node::Railed(_)
                     | Node::Swept(_)
                     | Node::Revolved(_)
                     | Node::Sheet(_),
@@ -873,6 +876,7 @@ impl Case {
             | Node::Extruded(_)
             | Node::Raised(_)
             | Node::Loft(_)
+            | Node::Railed(_)
             | Node::Swept(_)
             | Node::Revolved(_)
             | Node::Turned(_)

@@ -70,6 +70,7 @@ use crate::pinch;
 mod caps;
 mod handles;
 mod lens;
+mod partition;
 mod run_on;
 mod seam_off;
 mod wafer;
@@ -408,8 +409,10 @@ fn kept_apart(
             settled.strips.push([pa, pb]);
         }
         settled.strip_edges.insert(i);
-        for p in [pa, pb] {
+        for [p, q] in [[pa, pb], [pb, pa]] {
             settled.class.insert(p, Class::On { same: true });
+            let &(_, g) = cls.owner.get(&q).ok_or_else(defect)?;
+            settled.hosts.insert(p, g);
         }
     }
     Ok(out)
@@ -1049,6 +1052,8 @@ fn selected(
         .chain(parted_b.iter().map(|&(pb, pa, _)| (pb, (pa, true))))
         .collect();
     let a_gives: BTreeSet<FaceId> = b_stands.values().map(|&(pa, _)| pa).collect();
+    // PF6526: the pieces at the operands' own walls, between two solid regions of one.
+    let partitions = partition::walls(ops, cls, rule, labels, lone)?;
     for (&f, &(side, of)) in order.chain(lone_last) {
         if wedges.gone.contains(&f) {
             m.draft.remove_face(f);
@@ -1081,6 +1086,27 @@ fn selected(
             }
             continue;
         }
+        let place = partitions.get(&f).copied();
+        match place {
+            Some(partition::Place::Stays(cell)) => {
+                kept.insert(
+                    f,
+                    Kept {
+                        side,
+                        of,
+                        back: false,
+                        both: Some((rule.solid)(cell)),
+                        cells: [cell, cell],
+                    },
+                );
+                continue;
+            }
+            Some(partition::Place::Goes) => {
+                m.draft.remove_face(f);
+                continue;
+            }
+            Some(partition::Place::Between(_)) | None => {}
+        }
         let back = material_back(ops.of(side), of)?;
         let sides = match (cls.lying.get(&f).filter(|_| out_of_wedge.is_none()), c) {
             (Some(&g), Class::On { same }) if side == Side::B => match partners.get(&f) {
@@ -1105,6 +1131,10 @@ fn selected(
                 None => labels.sides(ops, side, of, c, back)?,
             },
             _ => labels.sides(ops, side, of, c, back)?,
+        };
+        let sides = match place {
+            Some(partition::Place::Between(cells)) => Some(cells),
+            _ => sides,
         };
         // PF3958: a strip's copy of `b` standing for it takes `a`'s piece's cells.
         let sides = if a_gives.contains(&f) {
@@ -2814,8 +2844,15 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     // 0.008 mm lead wall 2.3e-5 rad off a 30 mm wall, 6.9e-4 mm apart at its far edge, stays
     // two faces). perf: eight corner heights per pair of plane faces found coincident.
     if let (Surface::Plane(p0), Surface::Plane(p1)) = (s0, s1) {
+        // Nor may a corner move: an edge of the absorbed face goes where its other face meets the
+        // survivor's plane, its height off that plane over the sine of the angle between the two,
+        // past the tolerance beside a face at a shallow angle (PF7886: 3.5e-6 at 9 degrees is
+        // 2.2e-5). perf: the edges of both faces, only for two planes that are not one record.
         let tol = ops.closed_form_tol(a0, a1)?;
-        return Ok(box_on(p0, &u0, p1, tol) && box_on(p1, &u1, p0, tol));
+        return Ok(box_on(p0, &u0, p1, tol)
+            && box_on(p1, &u1, p0, tol)
+            && corners_stay(ops.of(k0.side), f0, p1, tol)
+            && corners_stay(ops.of(k1.side), f1, p0, tol));
     }
     // Other kinds both ways round, so the answer does not hang on which face is met first.
     // perf: a second closed form per pair of faces met across an edge, asked only when the
@@ -2827,6 +2864,53 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
         a0,
         crate::geom::rims([f1, f0], ops.a.resolution()),
     )?))
+}
+
+/// Whether each corner of the plane face `f` stays within `tol` where `f` is moved onto the plane
+/// `other`, which it lies along: at an edge with another plane face the corner goes along that
+/// face, its height off `other` over the sine of the angle of that face to it.
+///
+/// A plane face across an edge that lies on `other` too, the whole of it by its box ([`box_on`]),
+/// makes no corner there: the edge stays within `tol` of both, whether the merge takes that face
+/// along (a piece of one mitre plane) or not. As it may, its own corners are held to the same.
+/// The heights of its vertices alone do not show it: a half disc that leans away from its
+/// diameter has both of them on it.
+///
+/// Scope: plane faces across an edge only. A corner beside a curved face is not looked at.
+// perf: the edges of `f` and of the faces that run on from it in its plane, each face once.
+fn corners_stay(body: &Brep, f: scx_brep::Face<'_>, other: &scx_surface::Plane, tol: f64) -> bool {
+    let (n, o) = (*other.frame().z(), other.frame().origin());
+    let height = |v: scx_brep::Vertex<'_>| n.dot(v.point() - o).abs();
+    let mut moving = vec![f.id()];
+    let mut next = 0;
+    while let Some(&id) = moving.get(next) {
+        next += 1;
+        let Some(face) = body.face(id) else {
+            return false;
+        };
+        for e in face.uses().map(scx_brep::Use::edge) {
+            let high = height(e.start()).max(height(e.end()));
+            for x in e.fins() {
+                if moving.contains(&x.face) {
+                    continue;
+                }
+                let Some(beside) = body.face(x.face) else {
+                    return false;
+                };
+                let Surface::Plane(p) = beside.surface() else {
+                    continue;
+                };
+                if high <= tol * n.cross(*p.frame().z()).length() {
+                    continue;
+                }
+                if !beside.uv_box().is_some_and(|u| box_on(p, &u, other, tol)) {
+                    return false;
+                }
+                moving.push(x.face);
+            }
+        }
+    }
+    true
 }
 
 /// Whether the plane face over `ke` on `k` lies within `tol` of `other` (strictly, as the
@@ -5199,5 +5283,149 @@ mod circle_join_tests {
             assert_eq!(joined(Some(&a), Some(&b), 4e-6), Err(Apart));
             assert!(joined(Some(&a), Some(&b), 0.0).is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::{Kept, Membership, Operands, Side, coincide, corners_stay};
+    use crate::{BooleanOp, boolean};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document, Face, FaceId};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Plane, Surface};
+    use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+
+    const TOL: f64 = 1e-5;
+
+    fn solid(sides: Vec<Segment>, on: &Frame, z0: f64, z1: f64) -> Brep {
+        let doc = Document::default();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(z0), Length::from_mm(z1));
+        extrude(&region, on, span, &doc).unwrap().body
+    }
+
+    fn lines(p: &[[f64; 2]]) -> Vec<Segment> {
+        let at = |i: usize| Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+        (0..p.len())
+            .map(|i| Segment::line(at(i), at(i + 1)))
+            .collect()
+    }
+
+    /// The face whose outward normal is `n` to 1e-6 and which holds `at` in its box.
+    fn facing(b: &Brep, n: Vec3, at: Point3) -> Face<'_> {
+        b.faces()
+            .find(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let u = f.uv_box().unwrap();
+                let q = p.frame().to_local(at);
+                (*p.frame().z()).cross(n).length() < 1e-6
+                    && q.z.abs() < TOL
+                    && (u.x_min()..=u.x_max()).contains(&q.x)
+                    && (u.y_min()..=u.y_max()).contains(&q.y)
+            })
+            .unwrap()
+    }
+
+    /// A slab under the square `[0, 1] x [-1, 0]` and the half disc on its side `y = 0`, up to
+    /// `high`: the top over the disc leans up from the diameter by `lean`, its arc in one piece
+    /// or in two parted at the crown.
+    fn arched(high: f64, lean: f64, parted: bool) -> Brep {
+        let at = Point2::new;
+        let (centre, start, end) = (at(0.5, 0.0), at(1.0, 0.0), at(0.0, 0.0));
+        let mut sides = lines(&[[0.0, 0.0], [0.0, -1.0], [1.0, -1.0], [1.0, 0.0]]);
+        sides.pop();
+        if parted {
+            let crown = at(0.5, 0.5);
+            sides.push(Segment::arc(centre, start, crown, Sense::Forward));
+            sides.push(Segment::arc(centre, crown, end, Sense::Forward));
+        } else {
+            sides.push(Segment::arc(centre, start, end, Sense::Forward));
+        }
+        let post = solid(sides, &Frame::WORLD, -2.0, 2.0);
+        let across = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let bent = lines(&[
+            [-1.5, -1.0],
+            [2.0, -1.0],
+            [2.0, high + 2.0 * lean],
+            [0.0, high],
+            [-1.5, high],
+        ]);
+        let bent = solid(bent, &across, -1.0, 2.0);
+        let doc = Document::default();
+        boolean(
+            &post,
+            &bent,
+            BooleanOp::Intersect,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    }
+
+    /// The answers of [`coincide`] for the square's top at `high` and the top at 0 of the block
+    /// beside it, the square's body first and second.
+    fn as_one(high: f64, lean: f64, parted: bool) -> [bool; 2] {
+        let a = arched(high, lean, parted);
+        let block = lines(&[[1.0, -1.0], [2.0, -1.0], [2.0, 0.0], [1.0, 0.0]]);
+        let b = solid(block, &Frame::WORLD, -1.0, 0.0);
+        let f = facing(&a, Vec3::Z, Point3::new(0.5, -0.5, high)).id();
+        let g = facing(&b, Vec3::Z, Point3::new(1.5, -0.5, 0.0)).id();
+        let kept = |side, of| Kept {
+            side,
+            of,
+            back: true,
+            both: None,
+            cells: [Membership::default(); 2],
+        };
+        let ask = |a, b, of: [FaceId; 2]| {
+            let ops = Operands { a, b };
+            coincide(ops, kept(Side::A, of[0]), kept(Side::B, of[1])).unwrap()
+        };
+        [ask(&a, &b, [f, g]), ask(&b, &a, [g, f])]
+    }
+
+    /// The half disc leans up from the square's side, so where the square's top goes onto the
+    /// block's, half the tolerance lower, their line goes 50 tolerances: the two tops stay two.
+    /// Both vertices of the disc stand on the block's plane to half the tolerance; parting the
+    /// arc at its crown, or the order, changes nothing.
+    #[test]
+    fn a_face_whose_vertices_alone_lie_on_the_plane_does_not_move_with_it() {
+        for parted in [false, true] {
+            assert_eq!(as_one(TOL / 2.0, 0.01, parted), [false; 2], "{parted}");
+        }
+    }
+
+    /// The same bodies with the disc level: the whole of it lies on the block's plane.
+    #[test]
+    fn a_face_that_lies_on_the_plane_whole_does_not_hold_the_merge() {
+        for parted in [false, true] {
+            assert_eq!(as_one(TOL / 2.0, 0.0, parted), [true; 2], "{parted}");
+        }
+    }
+
+    /// A wall in two pieces of one plane: the merge may take both, so the corner at the far end
+    /// of the second counts for the first.
+    #[test]
+    fn a_corner_of_the_next_piece_of_the_wall_counts() {
+        let wall = |end: &[[f64; 2]]| {
+            let mut p = vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+            p.extend_from_slice(end);
+            solid(lines(&p), &Frame::WORLD, 0.0, 1.0)
+        };
+        let to = Frame::new(Point3::new(0.0, -3.5e-6, 0.0), -Vec3::Y, Vec3::X).unwrap();
+        let stays = |b: &Brep| {
+            let f = facing(b, -Vec3::Y, Point3::new(0.5, 0.0, 0.5));
+            assert!(f.uv_box().unwrap().x_max() - f.uv_box().unwrap().x_min() < 1.5);
+            corners_stay(b, f, &Plane::new(to), TOL)
+        };
+        assert!(stays(&wall(&[[2.0, 3.0], [0.0, 3.0]])));
+        // 8.5 degrees: the corner would go 2.4e-5
+        assert!(!stays(&wall(&[[4.0, 0.3], [4.0, 3.0], [0.0, 3.0]])));
     }
 }

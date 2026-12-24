@@ -84,3 +84,17 @@ fn spindles_join_with_their_seams_through_the_crossings() {
 fn spindles_join_with_their_seams_turned_apart() {
     joined_at([30.0, 60.0, 90.0]);
 }
+
+/// At 30, 60 and 45 the sampled search for where a spindle's seam meets another spindle
+/// starts beside its way in and steps past its own cell's end.
+#[test]
+fn spindles_join_where_a_seam_is_searched_from_a_cells_end() {
+    joined_at([30.0, 60.0, 45.0]);
+}
+
+/// At 10, 20 and 45 the seam dips into the other spindle and out again, and the search
+/// starts midway between the two.
+#[test]
+fn spindles_join_where_a_seam_dips_shallowly() {
+    joined_at([10.0, 20.0, 45.0]);
+}

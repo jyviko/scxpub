@@ -59,7 +59,7 @@ use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::pcurve::{
-    ExactLoop, KeptUses, PcurveWriteError, gap_work, placed, pole_segment, use_ends,
+    ExactLoop, KeptUses, PcurveWriteError, gap_budget, placed, pole_segment, use_ends,
 };
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, Fin, LoopRecord, UseGeom};
 use crate::slit::{places, under_half_a_wrap};
@@ -567,12 +567,12 @@ fn off_face(
         }
         if let UseGeom::Pcurve { curve: pc, .. } = &u.geom {
             let surface = &rec.surface;
-            let mut budget = Budget::new(gap_work(pc, curve));
+            let mut budget = gap_budget(surface, pc, curve, interval);
             let image =
                 pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
             least = reached(image).map_or(least, |g| least.min(g.upper()));
             if least > floor {
-                let mut budget = Budget::new(gap_work(pc, curve));
+                let mut budget = gap_budget(surface, pc, curve, interval);
                 let whole =
                     curve_surface_gap(curve, interval, surface, aim, &mut budget, &Stop::new());
                 match reached(whole) {
@@ -1935,8 +1935,10 @@ impl Draft {
             }
             k => k,
         };
-        // an exact spline pair's knot removal is its own (PF2139)
-        let off = if joined.method == Method::Interval && joined.grown > 0.0 {
+        // what the uses said the pieces stood off counts by whichever route the join moved them: a
+        // joint knot's removal stated the move alone, `4.2e-13` certified on a cone rib's round for
+        // a curve `2.4e-7` off its face (PF7592)
+        let off = if joined.grown > 0.0 {
             self.stood_off([first, second], &faces)
         } else {
             (0.0, None)
@@ -2003,7 +2005,7 @@ impl Draft {
     /// kept. `None` for a distance that is no accuracy.
     ///
     /// perf: PF7512: one or two gap searches a face of each such edge, only where the record
-    /// kept states less than the zone. Each search has a budget of its own ([`gap_work`]), not the
+    /// kept states less than the zone. Each search has a budget of its own ([`gap_budget`]), not the
     /// operation's, so many joins in one operation are bounded one by one, not together.
     fn over_unstated(
         &self,
@@ -2440,7 +2442,8 @@ fn same_pcurve(a: &Curve2, b: &Curve2) -> bool {
         && (p.y - q.y).abs() <= RUN_ON * scale
 }
 
-/// The pcurve of two uses, `a` then `b` along the edge, when they are one curve and `b`
+/// The pcurve of two uses, `a` then `b` along the edge, when they are one curve (or two lifts
+/// of one, [`scx_curve::OnChart::serves`]) and `b`
 /// starts where `a` ends in parameter (no period between): over the joined interval.
 pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Option<UseGeom> {
     let (
@@ -2456,9 +2459,21 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
     else {
         return None;
     };
-    if !same_pcurve(ca, cb) {
-        return None;
-    }
+    // two lifts of one curve, each over its own piece, are one pcurve where one serves the
+    // other's piece too (row PF7073)
+    let one = match (ca, cb) {
+        (Curve2::OnChart(p), Curve2::OnChart(q)) => {
+            if p.serves(q, ib.min(), ib.max()) {
+                ca
+            } else if q.serves(p, ia.min(), ia.max()) {
+                cb
+            } else {
+                return None;
+            }
+        }
+        _ if same_pcurve(ca, cb) => ca,
+        _ => return None,
+    };
     let scale = 1.0 + ia.max().abs().max(ib.min().abs());
     let shift = ia.max() - ib.min();
     let step = shift.abs() <= RUN_ON * scale
@@ -2471,7 +2486,7 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
         && (ia.min() - interval.min()).abs() <= RUN_ON * scale
         && (ib.max() + shift - interval.max()).abs() <= RUN_ON * (scale + shift.abs());
     runs.then(|| UseGeom::Pcurve {
-        curve: ca.clone(),
+        curve: one.clone(),
         interval,
     })
 }

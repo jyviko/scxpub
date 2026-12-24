@@ -951,8 +951,11 @@ impl Run {
     }
 
     /// An upper bound on the distance from a stored rail's point to the exact foot, over
-    /// both rails' runs: certified by the spans, or a closed-form run's rounding-level bound
-    /// ([`Run::closed_form`]).
+    /// both rails' runs, certified by the spans. A closed-form run ([`Run::closed_form`]) has
+    /// its rounding-level figure instead, made of what its rails were read to miss: beside an
+    /// axis that may be the residuals to the support and to its normal alone, which give no
+    /// general distance to the exact foot there (`closed::off_contact`). A closing piece's
+    /// fitting gap is in it too ([`Run::closes`]).
     #[must_use]
     pub fn bound(&self) -> f64 {
         if let Some(c) = &self.closed {
@@ -969,6 +972,32 @@ impl Run {
             }
         }
         b
+    }
+
+    /// What `bound`, this run's over some part of it, adds to the reach within which two points
+    /// of its rails are one ([`crate::insert::vertex_reach`]). A closed-form run's adds no more
+    /// than [`closed::REACH_SHARE`] of the tolerance `tol`, however much rounding its bound
+    /// holds far from the origin (row PF7476); that much is still part of its bound.
+    ///
+    /// Why so little may do: two such runs' errors to one common point add, each (but for a
+    /// closing piece's fit) is held under one tolerance ([`crate::closed::most_bound`]), and the
+    /// reach is four without them. It is a rounding-level construction, not a proof: near an
+    /// axis the bound is made of residuals to the support and its normal, which are no distance
+    /// to the exact foot ([`Run::bound`]).
+    ///
+    /// A closing piece's fit ([`Closed::fit`]) is added whole beside that: it comes after
+    /// `most_bound` is asked and is geometry, not rounding.
+    pub(crate) fn reaching(&self, tol: f64, bound: f64) -> f64 {
+        match &self.closed {
+            Some(c) => ((bound - c.fit).min(closed::REACH_SHARE * tol) + c.fit).min(bound),
+            None => bound,
+        }
+    }
+
+    /// How near two points of this run's rails are one, at the tolerance `tol`
+    /// ([`Run::reaching`]).
+    pub(crate) fn one_point(&self, tol: f64) -> f64 {
+        crate::insert::vertex_reach(tol, self.reaching(tol, self.bound()))
     }
 
     /// [`Run::bound`] at spine parameter `t` alone: over the spans that hold `t`, both
@@ -4372,6 +4401,10 @@ struct Tracer<'a> {
     /// its kind, carried to the run where the arm was taken ([`Run::exit_past_end`]); `None`
     /// where such a station refuses the run.
     exit_past_end: Option<Owed>,
+    /// Per end of the edge, how far (3D) past it a round's rail runs before it crosses the
+    /// other blend's at the pin's concave corner there ([`concave_crossing`]), `0` where there
+    /// is none, or for a chamfer ([`Tracer::before_crossing`]).
+    to_crossing: [f64; 2],
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
@@ -5791,6 +5824,7 @@ fn run<R: Reach>(
         },
         exits: None,
         exit_past_end: None,
+        to_crossing: [0.0; 2],
         proofs: rims.proofs(),
         creased: None,
     };
@@ -5834,6 +5868,11 @@ fn run<R: Reach>(
                 stop,
             )?;
         }
+    }
+    // rounds alone: a chamfer's net is cut to another size than its analytic face's (row
+    // `PF6008`), so past that bound it would build a body of the wrong size that is refused now
+    if section == Section::Circle {
+        tracer.to_crossing = to_crossing;
     }
     let limit = |join: Option<VertexId>, across: bool, t: f64, dir: f64, crossing: f64| match join {
         Some(_) if !across => t,
@@ -8738,7 +8777,7 @@ pub(crate) fn rails_cross(
             return Ok(Some([ta, tb]));
         }
         let slope = |run: &Run, i: usize, t: f64| -> Option<Vec3> {
-            let h = DIFF_STEP * (1.0 + t.abs());
+            let h = DIFF_STEP * (run.blend().spine().unit() + t.abs());
             let (lo, hi) = (foot(run, i, t - h)?, foot(run, i, t + h)?);
             Some((hi - lo) * (0.5 / h))
         };
@@ -8766,7 +8805,7 @@ pub(crate) fn rails_cross(
 /// sixteen units in the last place of each coordinate, the solve's own residual.
 const ROUNDING_FEET: f64 = 16.0 * f64::EPSILON;
 
-/// The central difference step of [`rails_cross`]'s slopes, per unit of `1 + |t|`: the cube
+/// The central difference step of [`rails_cross`]'s slopes, per unit of the spine's parameter and `|t|`: the cube
 /// root of the unit roundoff, which balances its truncation and rounding errors.
 const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 
@@ -11542,6 +11581,24 @@ impl<'a> Tracer<'a> {
         Ok(())
     }
 
+    /// Whether `t`, past the edge's end toward `dir`, stands before the place where
+    /// this blend's rail crosses the other's at the concave corner there (row `PF7426`):
+    /// within the first-order estimate ([`concave_crossing`]) and half as far again, the
+    /// extension factor's room ([`scx_surface::blend::SURFACE_EXTENSION`]) for a rail that
+    /// bends: how far to look, no proof that they cross. Chosen before the march, for its clip alone ([`Blend::clip_to_extension`]): the
+    /// run's limit and what the corner makes of the rails are not changed.
+    fn before_crossing(&self, t: f64, dir: f64) -> bool {
+        let k = usize::from(dir > 0.0);
+        let (Some(&c), Some(&end)) = (self.to_crossing.get(k), self.edge_t.get(k)) else {
+            return false;
+        };
+        if !(c > 0.0) || (t - end) * dir < 0.0 {
+            return false;
+        }
+        let at = |t: f64| self.blend.spine().jet::<0>(t, Approach::Above).point;
+        (at(t) - at(end)).length() < c * (1.0 + scx_surface::blend::SURFACE_EXTENSION)
+    }
+
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
     /// faces, or until a rail measured over the face it rolled off leaves its face
     /// ([`Tracer::led_off`]). The valleys' change-overs it passes are its leg's
@@ -11717,6 +11774,12 @@ impl<'a> Tracer<'a> {
             // a corner, so that another bound cuts the step, has not met this one: the march
             // goes on to that bound. A cut step too short to move `t` off `cur.t()` is the
             // pin's zero clipped step (`StepSolve`: `is_zero(step_size)`), the hit too.
+            //
+            // Nor does a bound that stands before the other blend's rail at a concave corner (row
+            // PF7426): beside an edge shorter than the radius, the side face's half domain ends
+            // short of where the two blends meet, which the pin refuses there (`TooLarge`). Each
+            // bound is judged by itself: one past the crossing cuts the step as anywhere, also
+            // on the support whose other bound was passed over.
             let asked = t1 - cur.t();
             let clip = here.blend.clip_to_extension(
                 &cur,
@@ -11725,6 +11788,7 @@ impl<'a> Tracer<'a> {
                     !here.past.get(j).copied().unwrap_or(true)
                         && !open.get(j).copied().unwrap_or(true)
                 }),
+                |h| here.before_crossing(cur.t() + h, dir),
             );
             let bound = clip.limit.map(|l| (cur.t() + clip.h, l));
             if asked * dir > 0.0
@@ -14505,6 +14569,7 @@ mod tests {
                 sampled: None,
                 exits: None,
                 exit_past_end: None,
+                to_crossing: [0.0; 2],
                 proofs: Proofs::Sample,
                 creased: None,
             }
@@ -15879,6 +15944,7 @@ mod tests {
             sampled: None,
             exits: None,
             exit_past_end: None,
+            to_crossing: [0.0; 2],
             proofs: Proofs::Prove,
             creased: None,
         }
@@ -17352,6 +17418,7 @@ mod tests {
             sampled: None,
             exits: None,
             exit_past_end: None,
+            to_crossing: [0.0; 2],
             proofs: Proofs::Prove,
             creased: None,
         };

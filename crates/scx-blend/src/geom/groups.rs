@@ -133,7 +133,8 @@ pub(super) fn shared(
     let taken: Vec<bool> = out.iter().map(Option::is_some).collect();
     let free =
         |i: usize| !taken.get(i).copied().unwrap_or(true) && items.get(i).is_some_and(eligible);
-    for path in paths(body, items, usize::MAX, free)
+    // a ring on one net keeps one seam, however many its supports have (row PF7158)
+    for path in paths(body, items, 1, free)
         .into_iter()
         .filter_map(|p| led_by_radial(body, items, p, tol))
     {
@@ -450,8 +451,8 @@ fn paths(
 
 /// Each group of `next` that closes on itself (every member linked at both ends, back to the
 /// first) unlinked at its Joins on a support's seam: its one face would be closed, and a
-/// closed face keeps its seam. At most `cuts` of a ring's Joins are unlinked: a round group's
-/// one closed form needs one seam however many its supports have.
+/// closed face keeps its seam. At most `cuts` of a ring's Joins are unlinked: a round or net
+/// group's one closed surface needs one seam however many its supports have.
 fn cut_rings_at_seams(next: &mut Links, cuts: usize) {
     for start in 0..next.len() {
         let mut ring = Vec::new();
@@ -1088,9 +1089,19 @@ fn group(
         crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
         _ => GeomError::Stopped,
     };
-    let Some(jr) =
-        crate::trace::joined_run(body, &m0.run, end0, &links, to, size, tol, budget, stop)
-            .map_err(typed)?
+    let Some(jr) = crate::trace::joined_run(
+        body,
+        &m0.run,
+        end0,
+        &links,
+        (&mk.run, far),
+        to,
+        size,
+        tol,
+        budget,
+        stop,
+    )
+    .map_err(typed)?
     else {
         return Ok(None);
     };

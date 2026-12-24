@@ -37,6 +37,7 @@ pub mod nurbs;
 pub mod own;
 pub mod pin;
 pub mod points;
+pub mod railed;
 pub mod revolved;
 pub mod run;
 pub mod script;
