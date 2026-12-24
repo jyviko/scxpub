@@ -140,11 +140,14 @@ pub(crate) fn align_rims(
             let bounds = if let Some(b) = corners {
                 b
             } else {
-                let b = work.work_box(&BTreeSet::new())?;
+                let Some(b) = unless_spent(work.work_box(&BTreeSet::new()))? else {
+                    return Ok(());
+                };
                 corners = Some(b);
                 b
             };
-            let Some(point) = work.hit(line, new, old, &bounds)? else {
+            // A hit that is not read leaves the wall to the replacement, whose refusal it is.
+            let Some(Some(point)) = unless_spent(work.hit(line, new, old, &bounds))? else {
                 continue 'wall;
             };
             let v = point - frame.origin();
@@ -153,9 +156,6 @@ pub(crate) fn align_rims(
             };
             let x = x.as_vec();
             if r <= work.tol || (old - frame.origin()).dot(x) <= work.tol {
-                continue 'wall;
-            }
-            if (x - frame.x().as_vec()).length() * r <= work.tol {
                 continue 'wall;
             }
             target = match target {
@@ -168,7 +168,10 @@ pub(crate) fn align_rims(
                 }
             };
         }
-        if let Some(surface) = target.and_then(|(x, _)| with_seam(new, x)) {
+        // The supplied seam already ends at every fixed one: read at the wider rim, as
+        // the two rays are.
+        let turned = target.filter(|&(x, r)| (x - frame.x().as_vec()).length() * r > work.tol);
+        if let Some(surface) = turned.and_then(|(x, _)| with_seam(new, x)) {
             work.new.insert(*id, surface);
             // A rigid carry would put the old seam back. Reintersect
             // this wall instead, including its other rim.
