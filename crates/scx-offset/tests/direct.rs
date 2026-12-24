@@ -20,6 +20,7 @@ use scx_surface::{Surface, blend::Section};
 mod bar;
 mod mixed;
 mod post;
+mod ringed;
 mod stops;
 mod termination;
 
