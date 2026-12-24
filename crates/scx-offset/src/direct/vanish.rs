@@ -12,6 +12,7 @@ use crate::thin::outward_plane;
 use scx_brep::{Edge, EdgeShape};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::expansion::Expansion;
 use scx_num::vector3d::Point3;
 
 fn straight(edge: Edge<'_>) -> bool {
@@ -22,6 +23,32 @@ fn straight(edge: Edge<'_>) -> bool {
             ..
         }
     )
+}
+
+/// How far `p` lies past the plane through `q`, times the length of
+/// its normal `m`. The stored coordinates are subtracted and multiplied
+/// exactly and rounded once. The origin of a plane can lie far out along
+/// it, where a rounded difference loses the whole height of a bevel.
+fn over(p: Point3, (q, m): (Point3, Vec3)) -> f64 {
+    let term = |a: f64, b: f64, c: f64| Expansion::difference(a, b).mul(&Expansion::of(c));
+    let d = p - q;
+    if ![d, m].iter().all(|v| v.dot(*v).is_finite()) {
+        return f64::NAN;
+    }
+    term(p.x, q.x, m.x)
+        .add(&term(p.y, q.y, m.y))
+        .add(&term(p.z, q.z, m.z))
+        .quotient(&Expansion::of(1.))
+}
+
+/// [`outward_plane`] with its origin moved to the foot of one of the
+/// face's own corners, so that plain arithmetic on it rounds no more
+/// than the coordinates of the body do.
+fn local_plane(face: scx_brep::Face<'_>) -> Option<(Point3, Vec3)> {
+    let (p, n) = outward_plane(face)?;
+    let q = face.uses().next()?.start().point();
+    let foot = q - n * over(q, (p, n));
+    foot.to_vec().dot(n).is_finite().then_some((foot, n))
 }
 
 fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f64> {
@@ -36,7 +63,7 @@ fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f6
             // almost parallel plane can have a very distant origin.
             let m = q.frame().z().as_vec();
             (m.cross(n).length() <= 64. * f64::EPSILON)
-                .then(|| (q.frame().origin() - p).dot(m) / m.dot(n))
+                .then(|| -over(p, (q.frame().origin(), m)) / m.dot(n))
         }
         Request::Motion(_) => None,
     }
@@ -153,7 +180,7 @@ fn closes(
         if let (Some(target), Some(ends)) = (target, ends) {
             let m = target.frame().z().as_vec();
             for end in ends {
-                let gap = (end - target.frame().origin()).dot(m) / m.dot(n);
+                let gap = over(end, (target.frame().origin(), m)) / m.dot(n);
                 if !gap.is_finite() || gap * at.signum() > rounding {
                     return Some(false);
                 }
@@ -315,7 +342,7 @@ fn isolated(
             if rate * moves.dot(m) <= 0. {
                 return Some(false);
             }
-            (at - plane.frame().origin()).dot(m) / rate
+            over(at, (plane.frame().origin(), m)) / rate
         } else {
             first - d.abs()
         };
@@ -572,7 +599,7 @@ fn joined(
                 return None;
             };
             let m = target.frame().z().as_vec();
-            let left = (q - target.frame().origin()).dot(m) / m.dot(n);
+            let left = over(q, (target.frame().origin(), m)) / m.dot(n);
             let gap = (1. - time) * (q - p).dot(n) + time * left;
             if !gap.is_finite() || gap.abs() > zone {
                 return None;
@@ -839,11 +866,11 @@ impl Prism {
         walls: &[FaceId],
         tick: &mut impl FnMut() -> Option<()>,
     ) -> Option<Self> {
-        let mut before = outward_plane(body.face(*walls.last()?)?)?;
+        let mut before = local_plane(body.face(*walls.last()?)?)?;
         let mut corners = Vec::with_capacity(walls.len());
         for &id in walls {
             tick()?;
-            let wall = outward_plane(body.face(id)?)?;
+            let wall = local_plane(body.face(id)?)?;
             corners.push(corner(before, wall, lid)?);
             before = wall;
         }
@@ -876,7 +903,7 @@ fn reached_ridge(
     d: f64,
     at: f64,
     (top, up): (Point3, Vec3),
-    wall: Vec3,
+    (side, wall): (Point3, Vec3),
     prism: &Prism,
     ends: &[Point3; 2],
     zone: f64,
@@ -899,23 +926,27 @@ fn reached_ridge(
     if rate <= eps {
         return None;
     }
-    let scale = top.max_dimension() + p.max_dimension() + at;
-    let noise = (eps * scale).min(zone * rate / 128.);
-    for &end in ends {
-        let gap = (end - q).dot(m) - shift;
-        if !gap.is_finite() || gap > noise {
-            return None;
-        }
-    }
     // The prism lies under the lid and inside the wall, so only a
     // tilt along their ridge can bring another corner further out.
     let along = up.cross(wall);
     let vv = along.dot(along);
-    if m.cross(wall).dot(along) <= eps * vv
-        || up.cross(m).dot(along) <= eps * vv
+    let (rise, run) = (m.cross(wall).dot(along), up.cross(m).dot(along));
+    if rise <= eps * vv
+        || run <= eps * vv
         || m.dot(along).abs() * prism.span > zone * rate / 128. * vv.sqrt()
     {
         return None;
+    }
+    let scale = top.max_dimension() + p.max_dimension() + at;
+    let noise = (eps * scale).min(zone * rate / 128.);
+    for &end in ends {
+        // The corner is rounded. Take off what it lies past the lid
+        // and the wall itself, so that the gap is the ridge's own.
+        let off = (over(end, (top, up)) * rise + over(end, (side, wall)) * run) / vv;
+        let gap = over(end, (q, m)) - shift - off;
+        if !gap.is_finite() || gap > noise {
+            return None;
+        }
     }
     // The end panels can vanish as a group only at a
     // common time on the requested path.
@@ -948,7 +979,7 @@ fn prism_rim(
     let zone = body.resolution().zone().mm();
     let eps = 128. * f64::EPSILON;
     let lid = common_cap(body, ids, request, tick)?;
-    let (top, up) = outward_plane(body.face(lid)?)?;
+    let (top, up) = local_plane(body.face(lid)?)?;
     let mut base = None;
     for f in body.faces() {
         tick()?;
@@ -957,7 +988,7 @@ fn prism_rim(
         };
         if f.id() != lid
             && (n + up).length() <= eps
-            && (top - p).dot(up) > zone
+            && over(top, (p, up)) > zone
             && base.replace(f).is_some()
         {
             return None;
@@ -1023,7 +1054,7 @@ fn prism_rim(
             return None;
         }
         let f = body.face(id)?;
-        let (p, n) = outward_plane(f)?;
+        let (p, n) = local_plane(f)?;
         let d = distance(request, index, p, n)?;
         let mut at_lid = None;
         let mut side = None;
@@ -1037,7 +1068,7 @@ fn prism_rim(
                     return None;
                 }
             } else if boundary.contains_key(&k) {
-                let wall = outward_plane(body.face(k)?)?;
+                let wall = local_plane(body.face(k)?)?;
                 let Some(at) = planar_meeting(p, n, (top, up), wall) else {
                     continue;
                 };
@@ -1051,7 +1082,7 @@ fn prism_rim(
                     d,
                     at,
                     (top, up),
-                    wall.1,
+                    wall,
                     &prism,
                     prism.tops.get(&k)?,
                     zone,
@@ -1096,7 +1127,7 @@ fn prism_rim(
         // A short end panel can separate two cuts. The cap and one
         // stationary upright bound its opposite edges. Both cuts
         // must pass the corner at their common transverse plane.
-        let (o, z) = outward_plane(f)?;
+        let (o, z) = local_plane(f)?;
         if z.dot(up).abs() > eps
             || f.loops().len() != 1
             || !matches!(f.loops().next()?.uses().len(), 3 | 4)
@@ -1120,14 +1151,14 @@ fn prism_rim(
         };
         let wall_ends = boundary.get(&w)?;
         let wall_tops = prism.tops.get(&w)?;
-        let (x, m) = outward_plane(body.face(w)?)?;
+        let (x, m) = local_plane(body.face(w)?)?;
         let q = corner((o, z), (x, m), (top, up))?;
         let mut shared = false;
         if cuts[1].is_none() && !f.uses().any(|u| (u.start().point() - q).length() <= zone) {
             return None;
         }
         for k in cuts.into_iter().flatten() {
-            let (p, n) = outward_plane(body.face(k)?)?;
+            let (p, n) = local_plane(body.face(k)?)?;
             let d = distance(request, *ids.get(&k)?, p, n)?;
             let h = (q - p).dot(n);
             if !h.is_finite()
@@ -1137,7 +1168,7 @@ fn prism_rim(
                 return None;
             }
             let side = spans.get(&k)?;
-            let (v, t) = outward_plane(body.face(*side)?)?;
+            let (v, t) = local_plane(body.face(*side)?)?;
             // The intersection on the transverse plane must be
             // the actual shared corner, not an extension of either
             // wall beyond the finite prism.
