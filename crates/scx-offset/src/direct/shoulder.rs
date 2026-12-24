@@ -163,7 +163,7 @@ fn lump(face: Face<'_>) -> Option<RegionId> {
 }
 
 /// The lumps that hold any face of `own`.
-fn lumps(b: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<RegionId> {
+pub(super) fn lumps(b: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<RegionId> {
     own.iter()
         .filter_map(|&f| b.face(f).and_then(lump))
         .collect()

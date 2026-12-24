@@ -2,21 +2,21 @@
 //! A pocket's flat floor offset out through the underside, or past a bore under it (row PF6995,
 //! SolidCraft's `modify_history_tests.rs`, #36456, by Offset Face): the body less the space the
 //! floor sweeps, never a pocket hung below the block or a bore whole inside the pocket.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
-use scx_local::{LocalError, LocalRefusal, MoveRefusal, moved_through};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, moved_through};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces};
+use scx_offset::{Join, OffsetError, direct, offset_faces};
 use scx_surface::Surface;
 
 fn mm(v: f64) -> Length {
@@ -143,33 +143,91 @@ fn swept(b: &Brep, by: f64) -> Result<Option<f64>, LocalError> {
     moved_through::<NoItems>(b, &with, &mut PlainCx::new().cx(&d)).map(|x| x.map(|x| vol(&x.body)))
 }
 
-/// A slot right across the block: its floor through the underside parts the block, which the
-/// swept space refuses and the join answers with the room there is.
+/// The volumes of the lumps of `b`, least first.
+fn lump_volumes(b: &Brep) -> Vec<f64> {
+    let d = Document::default();
+    let mut all: Vec<f64> = b
+        .lumps()
+        .map(|l| vol(&b.part(&[l], &d).unwrap().0))
+        .collect();
+    all.sort_by(f64::total_cmp);
+    all
+}
+
+/// A slot 10 wide right across the block, its floor 5 above the underside, with and without a
+/// bore along x under it (row PF7643). Short of the underside one lump: `60000 - 10 50 19.5`,
+/// less `PI` for each of the 50 the bore still runs. From the underside on the block is in two,
+/// 20 and 30 long, with the bore in each, and nothing thin is left between them. The offset
+/// gives both; the swept space, the local move and the direct move refuse the parting by name.
+/// The bore decides nothing, and neither do nets for the planes.
 #[test]
-fn a_slots_floor_offset_until_the_block_parts_names_the_room() {
+fn a_slots_floor_offset_through_the_underside_leaves_both_pieces() {
     let whole = block([0.0; 3], [60.0, 50.0, 20.0]);
-    let b = bored(&less(&whole, &block([20.0, -1.0, 5.0], [30.0, 51.0, 30.0])));
-    for by in [-5.0, -5.5] {
-        assert!(
-            matches!(
-                swept(&b, by),
-                Err(LocalError::Refused(LocalRefusal::Move(
-                    MoveRefusal::Separates { .. }
-                )))
-            ),
-            "{by}"
-        );
-        let asks: Vec<_> = floors(&b).into_iter().map(|f| (f, mm(by))).collect();
-        let d = Document::default();
-        let e = offset_faces(&b, &asks, Join::Extend, &mut PlainCx::new().cx(&d)).unwrap_err();
-        let OffsetError::NoRoom {
-            deepest: Some(room),
-            ..
-        } = e
-        else {
-            panic!("{by}: {e:?}");
-        };
-        assert!((room.mm() - 5.0).abs() < 1e-6, "{by}: {room:?}");
+    let slot = less(&whole, &block([20.0, -1.0, 5.0], [30.0, 51.0, 30.0]));
+    let drilled = bored(&slot);
+    let twin = scx_bodyq::nurbs_twin(&drilled, &[]).unwrap().body;
+    let parts = |e: &LocalError| {
+        matches!(
+            e,
+            LocalError::Refused(LocalRefusal::Move(MoveRefusal::Separates { .. }))
+        )
+    };
+    for (name, b, bore) in [
+        ("plain", &slot, 0.0),
+        ("bored", &drilled, PI),
+        ("nets", &twin, PI),
+    ] {
+        let floor: Vec<FaceId> = b
+            .faces()
+            .filter(|f| {
+                f.uses()
+                    .all(|u| (u.start().point().z - 5.0).abs() < 1e-9 && u.start().point().x > 19.0)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(floor.len(), 1, "{name}");
+        for (by, lumps) in [
+            (-4.5, vec![50250.0 - 50.0 * bore]),
+            (-5.0, vec![20000.0 - 20.0 * bore, 30000.0 - 30.0 * bore]),
+            (-5.5, vec![20000.0 - 20.0 * bore, 30000.0 - 30.0 * bore]),
+        ] {
+            let d = Document::default();
+            let asks: Vec<_> = floor.iter().map(|&f| (f, mm(by))).collect();
+            let made = offset_faces(b, &asks, Join::Extend, &mut PlainCx::new().cx(&d))
+                .unwrap_or_else(|e| panic!("{name} {by}: {e:?}"));
+            let got = lump_volumes(&made.body);
+            assert_eq!(got.len(), lumps.len(), "{name} {by}: {got:?}");
+            for (v, want) in got.iter().zip(&lumps) {
+                assert!(
+                    (v - want).abs() < 1e-9 * want,
+                    "{name} {by}: {v} for {want}"
+                );
+            }
+            let report = scx_check::check(
+                &made.body,
+                &mut PlainCx::new().cx(&d),
+                scx_check::Scope::Full,
+            )
+            .unwrap();
+            assert!(report.is_clean(), "{name} {by}: {report:?}");
+            let motion = Motion::Offset(mm(by));
+            let direct = direct::move_faces(b, &floor, motion, &mut PlainCx::new().cx(&d));
+            if lumps.len() == 1 {
+                let v = vol(&direct.unwrap().body);
+                assert!((v - lumps[0]).abs() < 1e-9 * v, "{name} {by}: {v}");
+                continue;
+            }
+            let e = direct.unwrap_err();
+            assert!(
+                matches!(&e, OffsetError::Local(e) if parts(e)),
+                "{name} {by}: {e:?}"
+            );
+            if name != "nets" {
+                let local = scx_local::move_faces(b, &floor, motion, &mut PlainCx::new().cx(&d));
+                assert!(parts(&local.unwrap_err()), "{name} {by}");
+                assert!(parts(&swept(b, by).unwrap_err()), "{name} {by}");
+            }
+        }
     }
 }
 
@@ -219,9 +277,8 @@ fn a_floor_and_the_wall_beside_it_are_edited_past_other_faces() {
         for _ in 0..2 {
             picks.reverse();
             let d = Document::default();
-            let by = scx_local::Motion::Translate(Vec3::new(by[0], by[1], by[2]));
-            let done =
-                scx_offset::direct::move_faces(&b, &picks, by, &mut PlainCx::new().cx(&d)).unwrap();
+            let by = Motion::Translate(Vec3::new(by[0], by[1], by[2]));
+            let done = direct::move_faces(&b, &picks, by, &mut PlainCx::new().cx(&d)).unwrap();
             let v = vol(&done.body);
             assert!((v - want).abs() < 1e-7 * want, "{v} against {want}");
             let full = scx_check::check(
@@ -248,11 +305,10 @@ fn a_lone_blocks_top_edited_past_its_bottom_is_no_solid() {
         for by in [-20.0, -21.0, -30.0] {
             let d = Document::default();
             for motion in [
-                scx_local::Motion::Translate(Vec3::new(0.0, 0.0, by)),
-                scx_local::Motion::Offset(mm(by)),
+                Motion::Translate(Vec3::new(0.0, 0.0, by)),
+                Motion::Offset(mm(by)),
             ] {
-                let e =
-                    scx_offset::direct::move_faces(&b, &[top], motion, &mut PlainCx::new().cx(&d));
+                let e = direct::move_faces(&b, &[top], motion, &mut PlainCx::new().cx(&d));
                 assert!(
                     matches!(e, Err(OffsetError::NoSolid)),
                     "{name} {by}: {:?}",

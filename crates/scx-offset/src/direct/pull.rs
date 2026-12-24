@@ -15,15 +15,17 @@
 //! footprint's sweep through the lump the end belongs to, and across its
 //! gaps; another lump in the way was not picked and stays, also where the
 //! pull uses up the end's whole lump. A pull that uses up the whole body
-//! is refused. A round at the foot between the wall and that face is used
-//! up with the post. Where the rounds stand on that face inside one
-//! closed outline, what is inside it goes down to the end, or to the face
-//! past it. Where the foot is open (a post beside the block) the rounds
-//! are taken off first and the corner made sharp. A post whose plane
-//! walls lean is left to the winding route, which runs the walls on
-//! ([`leans`]). Anything else is left to the local edit and the winding
-//! route. The direct move and the face offset both come here, so they
-//! agree.
+//! is refused. One that parts the lump, a slot's floor pushed out through
+//! the underside, gives both pieces by the face offset; the direct move
+//! refuses it, as the local move does ([`parted`]). A round at the foot
+//! between the wall and that face is used up with the post. Where
+//! the rounds stand on that face inside one closed outline, what is
+//! inside it goes down to the end, or to the face past it. Where the foot
+//! is open (a post beside the block) the rounds are taken off first and
+//! the corner made sharp. A post whose plane walls lean is left to the
+//! winding route, which runs the walls on ([`leans`]). Anything else is
+//! left to the local edit and the winding route. The direct move and the
+//! face offset both come here, so they agree on all but the parting.
 //!
 //! perf: a body with a NURBS face among those read is read again as its
 //! analytic faces, whole, on every pull of such a face, where the
@@ -31,7 +33,7 @@
 //! costs a prism and a Boolean, three to four times what its own route
 //! took where that built the body.
 use super::shoulder::{
-    Levels, Piece, advance, advance_over, cut, level, neighbours, own_faces, pieces, prism,
+    Levels, Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, pieces, prism,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface};
 use crate::thin::outward_plane;
@@ -304,6 +306,21 @@ pub(crate) fn past_flush(
     };
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
+}
+
+/// The faces of `ends` whose pull in `made` left their lump of `b` in more
+/// than one piece.
+pub(super) fn parted(
+    b: &Brep,
+    ends: impl Iterator<Item = FaceId>,
+    made: &Done<Moved>,
+) -> Vec<FaceId> {
+    // An end stands on one lump, and each piece keeps a face of it.
+    ends.filter(|&id| {
+        let stock = b.face(id).map_or_default(|end| own_faces(b, end));
+        lumps(&made.body, &carried(made, &stock)).len() > 1
+    })
+    .collect()
 }
 
 /// The faces that `made` leaves of `stock`.

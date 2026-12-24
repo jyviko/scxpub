@@ -27,6 +27,8 @@
 //! ruling D129). The shoulder it passes, which nobody picked, stays. They
 //! are one face only where the two are level. Pulled back it cuts its own
 //! lump alone, and plane walls that lean run on, so the section changes.
+//! A pull that would part its lump is refused here, `Separates`, as the
+//! local move refuses it. The face offset returns the pieces.
 //!
 //! A single bore may cross straight or circular risers and open corners
 //! in stock with a common interior section (up to two supports at
@@ -52,7 +54,7 @@ use scx_brep::{
     Brep, Entity, FaceId, Origin, Origins,
     op::{Cx, Done},
 };
-use scx_local::{LocalRefusal, Motion, Moved, ReplaceRefusal};
+use scx_local::{LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
 use scx_num::{math::Affine, units::Length, vector3d::Vec3};
 use scx_surface::Surface;
 
@@ -712,6 +714,12 @@ fn construct(
     if let Some(asks) = levels(body, faces, request)
         && let Some(made) = cx.metered(&mut remaining, |cx| pull::past_flush(body, &asks, cx))?
     {
+        let parted = pull::parted(body, asks.iter().map(|a| a.0), &made);
+        if !parted.is_empty() {
+            return Err(OffsetError::Local(
+                LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+            ));
+        }
         return Ok(own(made));
     }
     // One whose walls lean runs them on into the stock, as the face
