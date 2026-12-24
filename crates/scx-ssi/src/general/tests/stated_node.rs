@@ -21,7 +21,7 @@ use crate::error::SsiError;
 use crate::general::{RimCrossing, Traced, intersect_crossing_under};
 
 use super::super::by_arms;
-use super::super::loops::{Judged, Seed, Site};
+use super::super::loops::{Judged, Seed, Side, Site};
 use super::super::march::{Rule, march};
 use super::super::touch_end::{Strip, TouchEnd, stated_node, touch_end};
 
@@ -690,12 +690,16 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
     let ([a, b], [ae, be], t) = half_ground(1e-9);
     assert!(t.held > 0.0 && t.chart.is_some(), "{t:?}");
     let (sin, cos) = scx_num::fmath::sin_cos(30_f64.to_radians());
-    let seed = |x: f64, y: f64| {
+    let seed = |x: f64, y: f64, side: Side| {
         let uv = [
             Point2::new(cos * x + sin * y, cos * y - sin * x),
             Point2::new(0.5 * (1.0 + x), 0.5 * (1.0 + y)),
         ];
-        Seed::found(Point3::new(3.0 + x, 2.0 + y, 0.0), uv, Site::Interior)
+        Seed::found(
+            Point3::new(3.0 + x, 2.0 + y, 0.0),
+            uv,
+            Site::Edge { surface: 1, side },
+        )
     };
     let marched = |seeds: &[Seed], owes: bool| {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -720,7 +724,7 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
         )
         .map(|m| m.branches.len())
     };
-    let (up, back) = (seed(0.0, 0.5), seed(-0.5, 0.0));
+    let (up, back) = (seed(0.0, 1.0, Side::VHigh), seed(-1.0, 0.0, Side::ULow));
     assert_eq!(marched(&[up, back], true), Ok(2));
     assert_eq!(marched(&[up], false), Ok(1));
     for one in [up, back] {

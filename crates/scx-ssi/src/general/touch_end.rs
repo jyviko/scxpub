@@ -390,12 +390,14 @@ fn passes(
     let (ha, hb, h) = forms(&charts(off.hi)?, [[1; 2]; 2])?;
     let (least, by) = turned(h, slope + most(hb) * gap)?;
     let d = off.hi.max(1.25 * by);
-    // perf: up to `PIECES` enclosures a parameter of each surface per stated node: 10 or so of a
+    // Half as wide as `pieces` makes them for a sign alone: at a disc a tenth past where the curve
+    // passes, four_ways has to tell a sign of `f` from none within a tenth of `least`.
+    // perf: up to `PIECES` enclosures a parameter of each surface per stated node: 20 or so of a
     // round of radius 0.25, one where a surface turns little over the disc.
     let over = charts(d)?;
     let n = [
-        pieces(&ta, over[0].over, most(ha).hi, least),
-        pieces(&tb, over[1].over, most(hb).hi, least),
+        pieces(&ta, over[0].over, most(ha).hi, 0.5 * least),
+        pieces(&tb, over[1].over, most(hb).hi, 0.5 * least),
     ];
     let (own, other, h) = forms(&over, n)?;
     let slope = slope + most(other) * gap;
@@ -407,11 +409,11 @@ fn passes(
     // the disc is about the tangency: what of it lies about `at`
     let held = (wide - off).lo.max(0.0);
     // about `at`, `off` from where the terms are read; the rim's points, on the surfaces, stand
-    // over the plane's between 0.95 of `held` and `held`
+    // over the plane's between 0.98 of `held` and `held`
     let m = slope + most(h) * off;
     let g = gap * (one + slope) + m * off;
-    let low = (slope + most(own) * wide).hi <= 0.3;
-    let held = if low && four_ways(h, g, m, 0.95 * held) {
+    let low = (slope + most(own) * wide).hi <= 0.19;
+    let held = if low && four_ways(h, g, m, 0.98 * held) {
         held
     } else {
         0.0
@@ -441,7 +443,7 @@ fn along_its_axes(h: [Ivl; 3]) -> [Ivl; 3] {
 /// of `t` either `f` has one sign, or it only grows or only falls along the circle. Between two
 /// ranges of a sign it then has one zero where the signs differ and none where they do not.
 fn four_ways(h: [Ivl; 3], g: Ivl, m: Ivl, r: f64) -> bool {
-    const SIDE: u32 = 32;
+    const SIDE: u32 = 64;
     if r.is_nan() || r <= 0.0 {
         return false;
     }
