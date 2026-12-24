@@ -8,7 +8,7 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -141,4 +141,24 @@ fn a_cones_net_is_no_sweep() {
     let over = Extent2d::from_bounds(0.0, 0.0, turn, 10.0).unwrap();
     let net = Surface::Nurbs(Arc::new(s.to_nurbs(&over).unwrap()));
     assert!(near_rulings(&net, &over, &floor(), TOL).is_empty());
+}
+
+/// None for an oblique wall standing on the plane by its rim, a whole circle: it is within the
+/// tolerance of the plane 2e-5 up from the rim and all 40 across.
+#[test]
+fn a_slanted_wall_standing_on_its_rim_has_no_stretch() {
+    let f = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    let c = Circle::new(f, Length::from_mm(20.0), Sense::Forward).unwrap();
+    let c = Curve::Circle(c);
+    let u = Extent1d::new(0.0, TAU).unwrap();
+    let v = Extent1d::new(0.0, 1.0).unwrap();
+    let e = Extrusion::new(&c, u, Vec3::new(40.0, 32.0, 0.0), v).unwrap();
+    let u = e.range();
+    let s = Surface::Procedural(Arc::new(Procedural::new(e).unwrap()));
+    let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap();
+    let net = Surface::Nurbs(Arc::new(s.to_nurbs(&over).unwrap()));
+    for s in [s, net] {
+        let got = near_rulings(&s, &over, &floor(), TOL);
+        assert!(got.is_empty(), "{got:?}");
+    }
 }

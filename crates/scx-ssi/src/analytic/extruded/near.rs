@@ -226,8 +226,17 @@ fn on_sweep(sweep: &Sweep<'_>, (n, p0): (Vec3, Point3), tol: f64) -> Option<Vec<
             reach(places.get(i - 1)?.0, places.get(i)),
         ];
         let q = curve.point(t);
-        let width = strip
+        // read between the ends too: a closed generator lying along the plane ends where it starts
+        let mut over = vec![strip[0]];
+        over.extend((from..i).filter_map(|j| Some(places.get(j)?.0)));
+        over.push(strip[1]);
+        let middles: Vec<f64> = over
+            .windows(2)
+            .map(|w| 0.5 * w.iter().sum::<f64>())
+            .collect();
+        let width = over
             .iter()
+            .chain(&middles)
             .map(|&x| (curve.point(x) - q).length())
             .fold(0.0, f64::max);
         if (v[1] - v[0]) * sweep.along.length() <= 2.0 * width {
