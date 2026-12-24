@@ -382,7 +382,6 @@ pub fn stated(before: &Brep, after: &Brep) -> f64 {
                 },
                 _ => 0.0,
             };
-            println!("STATED {:?}: edges {far:.3e}, net {net:.3e}", f.id());
             let far = far.max(net);
             let area = scx_mass::face_area(
                 f,

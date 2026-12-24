@@ -936,7 +936,6 @@ fn a_held_chamfers_rails_stand_within_their_bound_between_the_knots() {
                     run.bound(),
                     run.sampled()
                 );
-                println!("{line}");
                 if over > 1e-12 || worst > tol || length > 2.0 * tol || run.sampled() != Some(want)
                 {
                     failed.push(line);

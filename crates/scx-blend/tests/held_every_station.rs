@@ -328,7 +328,6 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
         assert_eq!(named, asked, "{what}: the edges its made faces name");
         assert_eq!(kept, had, "{what}: the faces kept");
         let got = before - vol(&out.done.body);
-        println!("{what}: removed {got}, off {:+e}", got - removed);
         assert!(
             (got - removed).abs() < TOL,
             "{what}: {got} ({:+e})",

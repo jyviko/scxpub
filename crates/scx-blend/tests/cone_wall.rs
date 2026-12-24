@@ -413,7 +413,6 @@ fn a_held_chamfer_s_miss_on_the_cone_wall_shrinks_with_the_resolution() {
             let within = held_within(&doc);
             let v = chamfered_in(doc, turn, d);
             let miss = v.as_ref().map(|v| v - truth);
-            eprintln!("turn {turn} d {d} at {zone}: {miss:?}");
             if !miss.as_ref().is_ok_and(|m| m.abs() < within) {
                 out.push(format!("turn {turn} d {d} at {zone}: {miss:?}"));
             }

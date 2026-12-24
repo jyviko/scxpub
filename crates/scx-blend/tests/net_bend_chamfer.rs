@@ -155,14 +155,13 @@ fn corner(body: &Brep) -> EdgeId {
     e
 }
 
-/// `edges` of `body` chamfered `d`: whether it is built clean with the volume `want`.
+/// `edges` of `body` chamfered `d`: built clean with the volume `want`, or what is wrong.
 fn judged(
-    name: &str,
     (body, edges): (&Brep, &[EdgeId]),
     (d, want): (f64, f64),
     proofs: Proofs,
     promoted: bool,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let ask = BlendAsk {
         edges: edges.to_vec(),
         size: Size::Chamfer(Chamfer::Equal(mm(d))),
@@ -176,28 +175,24 @@ fn judged(
                 scx_check::check(&b.done.body, cx, Scope::Full)
             })
             .unwrap();
-            if !r.is_clean() {
-                println!(
-                    "BEND {name} {proofs:?} d {d}: {:?} {:?}",
-                    r.list, r.undecided
-                );
-            }
             let says = crate::sc::stated(body, &b.done.body);
-            Ok((size(&b.done.body), r.is_clean(), says))
+            let found = if r.is_clean() {
+                String::new()
+            } else {
+                format!("{:?} {:?}", r.list, r.undecided)
+            };
+            Ok((size(&b.done.body), found, says))
         }
     };
-    let text = match &got {
-        Err(e) => e.chars().take(200).collect::<String>(),
-        Ok((v, clean, says)) => {
-            format!(
-                "{v:.7}, off {:+.3e}, stated {says:.3e}; clean {clean}",
-                v - want
-            )
-        }
-    };
-    println!("BEND {name} {proofs:?} promotion {promoted} d {d}: want {want:.7}: {text}");
+    let (v, found, says) = got?;
     // no farther off than the body itself says, the truths being read to 1e-6
-    got.map(|(v, clean, says)| clean && (v - want).abs() <= says + 1e-6)
+    if found.is_empty() && (v - want).abs() <= says + 1e-6 {
+        return Ok(());
+    }
+    Err(format!(
+        "{v:.7}, off {:+.3e}, stated {says:.3e}; {found}",
+        v - want
+    ))
 }
 
 /// A side of the slab's section, by its parameter from the chamfered corner.
@@ -214,20 +209,21 @@ fn a_chamfer_beside_a_bent_wall_keeps_its_distances() {
         ("cylinder", rounded.clone(), round),
         ("cylinder nets", nets(&rounded), round),
     ];
-    let mut wrong = 0;
+    let mut wrong = Vec::new();
     for (name, body, side) in bodies {
         let e = [corner(&body)];
         for proofs in [Proofs::Sample, Proofs::Prove] {
             for promoted in [true, false] {
                 for d in [1.0, 3.0] {
                     let want = size(&body) - taken(side, d);
-                    let ok = judged(name, (&body, &e), (d, want), proofs, promoted);
-                    wrong += usize::from(ok != Ok(true));
+                    if let Err(e) = judged((&body, &e), (d, want), proofs, promoted) {
+                        wrong.push(format!("{name} {proofs:?} promotion {promoted} d {d}: {e}"));
+                    }
                 }
             }
         }
     }
-    assert_eq!(wrong, 0);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The plate 40 x 20 x 40 as nets, half a ball of radius 10 cut out of its face `y = 0` or standing
@@ -265,7 +261,7 @@ fn balled(lean: f64, op: BooleanOp) -> (Brep, Vec<EdgeId>) {
 /// the refusal at the seam stands.
 #[test]
 fn a_ball_s_rim_on_nets_keeps_its_distances_whatever_way_its_axis_leans() {
-    let mut wrong = 0;
+    let mut wrong = Vec::new();
     for (name, op, want) in [
         ("pocket", BooleanOp::Subtract, 29_873.770_371_9),
         ("dome", BooleanOp::Union, 34_126.229_628_1),
@@ -274,16 +270,16 @@ fn a_ball_s_rim_on_nets_keeps_its_distances_whatever_way_its_axis_leans() {
             let (body, rim) = balled(lean, op);
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let label = format!("{name} lean {lean}");
-                let got = judged(&label, (&body, &rim), (1.0, want), proofs, false);
-                let ok = match &got {
-                    Ok(right) => *right,
-                    Err(e) => lean == 1.0 && e.contains("AtSeam"),
-                };
-                wrong += usize::from(!ok);
+                let got = judged((&body, &rim), (1.0, want), proofs, false);
+                if let Err(e) = got
+                    && !(lean == 1.0 && e.contains("AtSeam"))
+                {
+                    wrong.push(format!("{label} {proofs:?}: {e}"));
+                }
             }
         }
     }
-    assert_eq!(wrong, 0);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A body of [`a_chamfer_between_nets_that_bend_keeps_its_distances`] by its kind and its wall's
@@ -408,13 +404,12 @@ fn a_chamfer_between_nets_that_bend_keeps_its_distances() {
         let (body, rims) = walled(kind, r);
         let want = size(&body) - taken;
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            let name = format!("{kind} {r}");
-            let got = judged(&name, (&body, &rims), (d, want), proofs, false);
+            let got = judged((&body, &rims), (d, want), proofs, false);
             // open: a rim that runs over the block's own side, beside a wall that is a curved net,
             // is refused by name, as on main; its truth stands in the table above
             let open = kind == "slit" && d == 3.0;
             let named = matches!(&got, Err(e) if e.contains("Unrolled") && e.contains("NotPlane"));
-            if got != Ok(true) && !(open && named) {
+            if got.is_err() && !(open && named) {
                 wrong.push(format!("{kind} {r} {d} {proofs:?}: {got:?}"));
             }
         }

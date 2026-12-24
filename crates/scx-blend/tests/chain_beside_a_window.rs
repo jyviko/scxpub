@@ -243,7 +243,6 @@ fn takes_off(b: &Brep, out: &Brep, d: f64, what: &str) {
     assert_eq!(class(out), Class::Solid, "{what}");
     let (_, want) = REMOVED.iter().find(|r| r.0 == d).unwrap();
     let removed = vol(b) - vol(out);
-    eprintln!("{what}: {:.3e} off", removed - want);
     assert!((removed - want).abs() < 4e-5, "{what}: {removed}, {want}");
 }
 

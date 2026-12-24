@@ -316,6 +316,11 @@ const TURNED: [(f64, f64, f64); 14] = [
 /// No face trimmed at the turns bounds that body, and it is refused by name (row `PF1992`).
 const TURNS_MEET: f64 = 1.4129;
 
+/// How near that size ([`TURNS_MEET`]) the mitre between the two chamfers may be refused as not
+/// found, whichever side of it: their rails graze round the tube there, and pass within the
+/// tolerance of each other. Main refuses these sizes too; the volumes above are what they take.
+const GRAZES: f64 = 5e-4;
+
 /// Row `PF7314`: at these sizes each rail runs on round the tube past the torus's outer circle,
 /// the seam of its tube angle, which the slit does not reach. The seam is cut where the two
 /// rails cross it, its piece between them gone: the circle was left whole, a face whose edges
@@ -332,6 +337,7 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs) {
                 cause: CornerError::TurnsPassed { .. },
                 ..
             }) if s > TURNS_MEET => continue,
+            Err(InsertError::Mitre { .. }) if (s - TURNS_MEET).abs() < GRAZES => continue,
             Ok(_) if s > TURNS_MEET => {
                 failed.push(format!("{what}: built past its turns' meeting"));
                 continue;

@@ -152,7 +152,6 @@ fn chamfer_square_to_circle_loft() {
         let removed = loft_volume - loft_vol(&made);
         // no farther off than the body itself says, but for the crease's integral
         let (miss, says) = (removed - want, stated(&body, &made));
-        println!("LOFT {point:?} at {d}: removed {removed}, off {miss:e}, stated {says:e}");
         let truth = if i < 8 { 1e-6 } else { 5e-5 };
         assert!(
             miss.abs() <= says + truth,
