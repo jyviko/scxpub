@@ -374,6 +374,12 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
     Ok(())
 }
 
+/// An asked edge's end on touching walls: the edge, the vertex and, per wall, the way its foot leaves.
+type Closing = (EdgeId, VertexId, [(FaceId, Vec3); 2]);
+
+/// A wall, the way a foot leaves the vertex on it, and whether the wall is a bore's ([`closing_feet`]).
+type Foot = (FaceId, Vec3, bool);
+
 /// Two equal chamfers of held distances that end at one vertex `v` where the walls of their
 /// edges turn tangent, and run into each other along a wall they share (row `PF7293`): refused
 /// by name before any trace, as the corner they would need, the two meeting in an edge from `v`,
@@ -406,7 +412,7 @@ pub(crate) fn chamfers_meet(
     stop: &Stop,
 ) -> Result<(), InsertError> {
     // each asked edge's end on touching walls: the vertex and, per wall, the way its foot leaves
-    let mut ends: Vec<(EdgeId, VertexId, [(FaceId, Vec3); 2])> = Vec::new();
+    let mut ends: Vec<Closing> = Vec::new();
     for a in asks {
         let d = match a.size {
             Size::Chamfer(Chamfer::Equal(d)) => d,
@@ -466,7 +472,7 @@ fn closing_feet(
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[(FaceId, Vec3, bool); 2]>, InsertError> {
+) -> Result<Option<[Foot; 2]>, InsertError> {
     let Some(edge) = body.edge(e) else {
         return Ok(None);
     };

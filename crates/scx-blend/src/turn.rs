@@ -614,16 +614,16 @@ const TURN_PLACES: u32 = 256;
 /// wrong sign.
 fn in_spines_turn(f: &BlendFace, d: Extent2d, at: Point2, zone: f64) -> Extent2d {
     let u = d.x_interval();
-    let turn = blend_of(f).and_then(|b| match b.spine().single() {
-        Some(c) => c.domain().period(),
-        // a rim of more edges than one: its spine is their curves joined, with no period of its
-        // own, and passes its first point again after a turn all the same
-        None => {
+    let turn = blend_of(f).and_then(|b| {
+        let own = b.spine().single().and_then(|c| c.domain().period());
+        // a rim of more edges than one, or one of a spline: its spine has no period of its own, and
+        // passes its first point again after a turn all the same
+        own.or_else(|| {
             let inside = 0.1 * u.length();
             [at.x, u.min() + inside, u.max() - inside]
                 .into_iter()
                 .find_map(|from| spines_turn(b.spine(), u, from, zone))
-        }
+        })
     });
     let Some(turn) = turn.filter(|&turn| u.length() > turn) else {
         return d;

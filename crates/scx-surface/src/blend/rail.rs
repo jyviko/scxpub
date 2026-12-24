@@ -2813,8 +2813,10 @@ impl Blend {
         let (mut at, (mut uv, true)) = (from, station(from, seed)?) else {
             return None;
         };
-        for k in 1..=NARROWING_STEP.1 {
-            let t = to + (from - to) * NARROWING_STEP.0.powi(k);
+        let mut left = 1.0;
+        for _ in 0..NARROWING_STEP.1 {
+            left *= NARROWING_STEP.0;
+            let t = to + (from - to) * left;
             let (next, full) = reached(at, t, uv)?;
             if !wide(next) {
                 return None;

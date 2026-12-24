@@ -397,13 +397,12 @@ fn walk_section(
         let next = Point2::new(x.x + inv[1] * step * ee, x.y + inv[3] * step * ee);
         // where the section passes beside a pole of a net, the parameters of the two nodes on
         // either side are far apart: the step taken in space is read on the surface instead
-        now = match settled(next, node) {
-            Some(found) => found,
-            None => {
-                let near = Point3::ORIGIN + p + along * step;
-                let read = s.invert(near, None, None, &mut Budget::new(REREAD), &Stop::new());
-                settled(read.ok()?.foot().at, node)?
-            }
+        now = if let Some(found) = settled(next, node) {
+            found
+        } else {
+            let near = Point3::ORIGIN + p + along * step;
+            let read = s.invert(near, None, None, &mut Budget::new(REREAD), &Stop::new());
+            settled(read.ok()?.foot().at, node)?
         };
         tau = node;
         see(now.2, now.3);

@@ -6230,9 +6230,10 @@ fn run<R: Reach>(
     // row PF1992: the rails turn a corner where the chamfer starts to narrow, so the spans end
     // there as they do at a joint of the spine
     for (after, end) in [(false, ta.min(tb)), (true, ta.max(tb))] {
-        let turns = if narrows[usize::from(after)] {
-            turn_at[usize::from(after)]
-        } else if narrows[usize::from(!after)] {
+        let (own, other) = (usize::from(after), usize::from(!after));
+        let turns = if narrows.get(own) == Some(&true) {
+            turn_at.get(own).copied().flatten()
+        } else if narrows.get(other) == Some(&true) {
             // an edge cut where its chamfer starts to narrow ([`crate::narrow_split`]): the corner
             // is at its other end, where the chord first touches a face
             let there = seed_blend.station_from(end, seeds).ok();
@@ -6403,7 +6404,7 @@ fn run<R: Reach>(
     // the edge there; past it the wedge has turned over and holds no section. Where the crease ends
     // there instead (a loft's, on its end face) the chamfer runs on as at any other end
     for ((l, c), t) in lims.iter_mut().zip(&mut caps).zip([ta, tb]) {
-        if kept[usize::from(t > tm)] && turns_over(body, e, t, budget, stop)? {
+        if kept.get(usize::from(t > tm)) == Some(&true) && turns_over(body, e, t, budget, stop)? {
             (*l, *c) = (t, t);
         }
     }
@@ -6700,7 +6701,7 @@ fn run<R: Reach>(
     let mut vanish = vanishing(body, e, [ta, tb], joins, tol / tracer.scale, budget, stop)?;
     for slot in &mut vanish {
         // one the chamfer is held up to does not vanish
-        *slot = slot.filter(|&(t, _)| !kept[usize::from(t > tm)]);
+        *slot = slot.filter(|&(t, _)| kept.get(usize::from(t > tm)) != Some(&true));
     }
     let tracer = Tracer {
         vanish,
@@ -7831,7 +7832,7 @@ fn met_past(
             budget,
             stop,
         ) {
-            Ok(Onward::Runs(on)) => on,
+            Ok(Onward::Runs(on)) => *on,
             Ok(Onward::Touch | Onward::Side) => continue,
             Ok(Onward::Stalled) | Err(crate::rib_march::Miss::Declined) => return Err(stalled),
             Err(crate::rib_march::Miss::Exhausted(x)) => return Err(TraceError::Exhausted(x)),

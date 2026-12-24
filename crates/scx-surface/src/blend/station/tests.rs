@@ -2272,7 +2272,7 @@ fn a_hollow_mitre_s_chamfer_starts_to_narrow_where_its_feet_reach_the_bars_top_l
             let found = b.narrows_from(0.0, end, seed, 1e-5).unwrap();
             let left = (end - found).abs();
             assert!(
-                (left - want).abs() < 2.0 * want.powi(3),
+                (left - want).abs() < 2.0 * want * want * want,
                 "{d} {end}: {left}, {want}"
             );
         }
