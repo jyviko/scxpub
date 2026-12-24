@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 use std::sync::Arc;
 
 use scx_curve::Line2;

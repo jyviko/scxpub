@@ -408,6 +408,13 @@ pub fn node_label(case: &Case, i: usize) -> String {
                 profile_about(b)
             )
         }
+        Some(Node::Railed(l)) => format!(
+            "loft through {} sections on {} rails{}{}",
+            l.sections.len(),
+            l.rails.len(),
+            if l.stretch { ", stretched" } else { "" },
+            if l.nurbs { ", NURBS sections" } else { "" }
+        ),
         Some(Node::Revolved(r)) => format!("revolved {}", profile_about(&r.profile)),
         Some(Node::Turned(t)) => format!("node {} turned {} deg", t.body, num(t.angle)),
         Some(Node::Sheet(s)) => {
