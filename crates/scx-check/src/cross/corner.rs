@@ -1982,9 +1982,11 @@ fn hull(a: Ivl, b: Ivl) -> Ivl {
 /// `PF7997`: a box sized from the partials there alone ended before a ridge in the ball).
 /// `own` is the face's uv box ([`Face::uv_box`]); without one the ball's box is read whole.
 /// The box is then cut to [`near_part`] about `s(foot)`: the parameters whose image may
-/// come within `reach` (row `PF2380`).
+/// come within `reach` (row `PF2380`), [`general::image_slack`] added, as `s.point(foot)` is a
+/// rounding of it.
 fn chart_box(s: &Surface, own: Option<Extent2d>, foot: Point2, reach: f64) -> Option<Extent2d> {
     let bx = general::ball_cover(s, foot, reach, own)?;
+    let reach = (reach + general::image_slack(s, foot)?) * (1.0 + 4.0 * f64::EPSILON);
     near_part(s, bx, s.point(foot), reach)
 }
 
@@ -3409,9 +3411,13 @@ pub(super) fn local(
         // `K` (`plane_hull`) is read with them: within `about` of `V`, the inner disc (under
         // the allowance), the apexes and the tangency (within it too), and the foot.
         let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
-        let Some(wide) = chart_box(s, o, foot, past) else {
+        let (Some(wide), Some(slack)) =
+            (chart_box(s, o, foot, past), general::image_slack(s, foot))
+        else {
             return Local::Open;
         };
+        // the cells are read about `s.point(foot)`, a rounding of the point the reach is from
+        let past = (past + slack) * (1.0 + 4.0 * f64::EPSILON);
         // A face passing twice: every pass's ends within the chart's box (row `PF5395`).
         let held = |e: &Extent2d| {
             e.x_min() >= wide.x_min()

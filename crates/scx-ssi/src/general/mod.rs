@@ -110,7 +110,7 @@ use scx_nurbs::Approach;
 use scx_surface::{Surface, SurfaceError};
 
 use crate::error::{Refusal, SingularKind, SsiError};
-pub use cover::ball_cover;
+pub use cover::{ball_cover, image_slack};
 use march::Rule;
 pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};

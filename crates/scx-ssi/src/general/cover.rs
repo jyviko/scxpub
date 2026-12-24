@@ -97,7 +97,12 @@ const SIDE_HALVINGS: u32 = 7;
 
 /// A box of the parameters of `s` that holds every point of it joined to `s(uv)` by a way on the
 /// surface within `reach` of `s(uv)`, the way's parameters all in `own` where one is given (a face's
-/// own box) and in the surface's domain. `None` where none is proved.
+/// own box) and in the surface's domain. `None` where none is proved. The ball may be taken about the
+/// surface's own point at `uv` or about `s.point(uv)`, its rounding: [`image_slack`] is added to the
+/// reach, or the closed form keeps a part of the reach for it, so both are held.
+///
+/// A connected curve on the surface that stays in the ball and has one point's parameters in the box
+/// has them all there: it leaves the box over no side.
 ///
 /// Such a way starts in the box, so it leaves it over one of its sides only. Each side is proved
 /// farther than `reach` from `s(uv)`, by enclosures of the surface over parts of it, but for one where
@@ -111,8 +116,8 @@ const SIDE_HALVINGS: u32 = 7;
 // a part of a side, for each side.
 #[must_use]
 pub fn ball_cover(s: &Surface, uv: Point2, reach: f64, own: Option<Extent2d>) -> Option<Extent2d> {
-    let first = ball_box(s, uv, reach)?;
     let at = s.point(uv);
+    let first = ball_box(s, uv, reach)?;
     let d = s.domain();
     let ends = |d: ParamDomain, own: Option<(f64, f64)>| {
         let (lo, hi) = own.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
@@ -138,9 +143,17 @@ pub fn ball_cover(s: &Surface, uv: Point2, reach: f64, own: Option<Extent2d>) ->
         let (v0, v1) = ((uv.y - c).max(ends_v.0), (uv.y + e).min(ends_v.1));
         Extent2d::from_bounds(u0, v0, u1, v1)
     };
-    if plain(s, uv, at, reach, far) {
-        return within(far);
+    let cut = within(far)?;
+    let open = [
+        cut.x_min() > ends_u.0,
+        cut.x_max() < ends_u.1,
+        cut.y_min() > ends_v.0,
+        cut.y_max() < ends_v.1,
+    ];
+    if plain(s, uv, at, reach, cut, open) {
+        return Some(cut);
     }
+    let reach = (reach + image_slack(s, uv)?) * (1.0 + gamma(2));
     for _ in 0..=WIDENED {
         let bx = within(far)?;
         let (u0, u1, v0, v1) = (bx.x_min(), bx.x_max(), bx.y_min(), bx.y_max());
@@ -164,27 +177,49 @@ pub fn ball_cover(s: &Surface, uv: Point2, reach: f64, own: Option<Extent2d>) ->
     None
 }
 
-/// Whether the sides of a box, `far` from `uv` (low and high along `u`, then along `v`), are past the
-/// ball of `reach` about `at`, the point at `uv`, by the kind's closed form; false for every other kind.
+/// How far the surface's own point at `uv` may stand from `s.point(uv)`, which is rounded: the farthest
+/// of its enclosure there. A ball of `reach` about the one lies in the ball of `reach` and this about
+/// the other. `None` where the point has no enclosure.
+#[must_use]
+pub fn image_slack(s: &Surface, uv: Point2) -> Option<f64> {
+    let far = s
+        .box_over(Extent2d::from_point(uv)?)?
+        .max_distance_to_point(s.point(uv));
+    let far = far * (1.0 + gamma(8));
+    far.is_finite().then_some(far)
+}
+
+/// Whether the sides of the box `bx` about `uv` that `open` names (low and high along `u`, then along
+/// `v`) are past the ball of `reach` about `at`, the point at `uv`, by the kind's closed form; false
+/// for every other kind. A side not open is one no way passes.
 ///
 /// On a plane a side is as far from the point as its parameter is. On a cylinder of radius `r` so are
 /// the sides across the axis; a side along it, an arc `h` of `u` away, is `2 r sin(h / 2 r) >= 2 h / pi`
-/// away for `h` up to half the turn, and two sides farther than that close it. [`ball_box`]'s sides
-/// stand twice the reach away by the parameters, so `4 / pi` of it at least.
-fn plain(s: &Surface, uv: Point2, at: Point3, reach: f64, far: [f64; 4]) -> bool {
-    let (along_u, size) = match s {
-        Surface::Plane(p) => (1.0, p.frame().origin().to_vec().length()),
+/// away for `h` up to half the turn, and is not told past that; a box longer than the turn as it is
+/// here, cut to the caller's, needs neither. [`ball_box`]'s sides stand twice the reach away by the
+/// parameters, so `4 / pi` of it at least.
+fn plain(s: &Surface, uv: Point2, at: Point3, reach: f64, bx: Extent2d, open: [bool; 4]) -> bool {
+    let (turn, size) = match s {
+        Surface::Plane(p) => (None, p.frame().origin().to_vec().length()),
         Surface::Cylinder(c) => {
+            let Some(turn) = s.domain().u.period() else {
+                return false;
+            };
             let origin = c.frame().origin().to_vec().length();
-            (FRAC_2_PI, origin + c.radius().mm())
+            (Some(turn), origin + c.radius().mm())
         }
         _ => return false,
     };
-    // an eighth of the reach is left for the rounding of `at`, the box and the frame's axes
+    // The distances are from the surface's own point. An eighth of the reach is left for `at`, which is
+    // rounded, for the box's sides and for the frame's axes.
     let least = 1.125 * reach;
+    let along_u = |h: f64| turn.map_or(h >= least, |p| h <= 0.5 * p && FRAC_2_PI * h >= least);
+    let round = turn.is_some_and(|p| bx.x_length() > p);
+    let [a, b, c, d] = open;
     gamma(32) * (size + uv.x.abs() + uv.y.abs() + at.to_vec().length() + reach) < 0.0625 * reach
-        && far[0].min(far[1]) * along_u >= least
-        && far[2].min(far[3]) >= least
+        && (round || (!a || along_u(uv.x - bx.x_min())) && (!b || along_u(bx.x_max() - uv.x)))
+        && (!c || uv.y - bx.y_min() >= least)
+        && (!d || bx.y_max() - uv.y >= least)
 }
 
 /// Whether the surface over the side from `a` to `b` is proved farther than `reach` from `at`, by its
@@ -305,21 +340,21 @@ mod tests {
         let mut held = 0;
         for shift in [0.0, 1e3, 1e9] {
             let frame = Frame::new(Point3::new(shift, -shift, shift), Vec3::Z, Vec3::X).unwrap();
-            let r = 2.0;
-            let round = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+            let round = Cylinder::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap();
             for s in [Surface::Plane(Plane::new(frame)), Surface::Cylinder(round)] {
                 for reach in [1e-9, 1e-3, 1.0, 2.0, 3.0, 3.9] {
                     let uv = Point2::new(0.7, -5.0);
                     let at = s.point(uv);
                     let bx = ball_box(&s, uv, reach).unwrap();
                     let (u0, u1, v0, v1) = (bx.x_min(), bx.x_max(), bx.y_min(), bx.y_max());
-                    let far = [uv.x - u0, u1 - uv.x, uv.y - v0, v1 - uv.y];
-                    if !plain(&s, uv, at, reach, far) {
-                        assert!(shift > 0.0 && reach < 1e-2, "{reach} {shift}");
+                    if !plain(&s, uv, at, reach, bx, [true; 4]) {
+                        assert!(
+                            shift > 0.0 && reach < 1e-2 || reach > 3.0,
+                            "{reach} {shift}"
+                        );
                         continue;
                     }
                     held += 1;
-                    assert_eq!(ball_cover(&s, uv, reach, None).unwrap(), bx);
                     let turned = s.domain().u.period().is_some_and(|p| u1 - u0 > p);
                     for i in 0..=64 {
                         let t = f64::from(i) / 64.0;
@@ -334,11 +369,55 @@ mod tests {
                 }
             }
         }
-        assert!(held >= 24, "{held}");
+        assert!(held >= 20, "{held}");
         // half the box is not past the ball
         let s = Surface::Plane(Plane::new(Frame::WORLD));
         let o = Point2::new(0.0, 0.0);
-        assert!(!plain(&s, o, s.point(o), 1.0, [1.0; 4]));
+        let half = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        assert!(!plain(&s, o, s.point(o), 1.0, half, [true; 4]));
+    }
+
+    /// A box that spans the whole turn until the caller's box cuts it is no whole turn: what is left
+    /// of the cylinder in the ball, on past half the turn, is held (t2 1255E).
+    #[test]
+    fn a_cylinder_s_box_cut_on_one_side_holds_the_arc_past_half_the_turn() {
+        let unit = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let s = Surface::Cylinder(unit);
+        let foot = Point2::new(0.0, 0.0);
+        let at = s.point(foot);
+        // past the diameter all of the arc is in the ball; just under it, all but by the far point
+        for reach in [2.1, 1.999, 1.9] {
+            for (lo, hi) in [(0.0, 6.0), (-6.0, 0.0)] {
+                let own = Extent2d::from_bounds(lo, -5.0, hi, 5.0).unwrap();
+                let bx = ball_cover(&s, foot, reach, Some(own)).unwrap();
+                // the arc joined to the foot within the ball, by samples
+                let away = hi + lo;
+                let mut seen = 0;
+                for i in 0..=600 {
+                    let u = away * f64::from(i) / 600.0;
+                    if s.point(Point2::new(u, 0.0)).distance(at) > reach {
+                        break;
+                    }
+                    seen = i;
+                    assert!(bx.x_min() <= u && u <= bx.x_max(), "{reach} {u} {bx:?}");
+                }
+                assert_eq!(seen == 600, reach > 2.0, "{reach} {seen}");
+            }
+        }
+    }
+
+    /// The ball about the surface's own point is held with the one about its rounding, which stands
+    /// off it by a few units in the last place.
+    #[test]
+    fn a_ball_s_box_allows_for_the_rounding_of_its_middle() {
+        let far = Frame::new(Point3::new(1e9, 1e9, 1e9), Vec3::Z, Vec3::X).unwrap();
+        let round = Cylinder::new(far, Length::from_mm(3.0), Sense::Forward).unwrap();
+        for s in [Surface::Cylinder(round), Surface::Plane(Plane::new(far))] {
+            let slack = image_slack(&s, Point2::new(0.7, 0.3)).unwrap();
+            assert!(slack > 0.0 && slack < 1e-5, "{slack}");
+        }
+        let slack = image_slack(&slowed(5.0, |_| 0.0), Point2::new(17.0, 0.3)).unwrap();
+        assert!(slack < 1e-12, "{slack}");
     }
 
     /// Two walls touch at the middle, one bent away from the other until that one follows it, past

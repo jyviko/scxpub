@@ -156778,9 +156778,17 @@ node missed a bump that way. The other users, each asked whether it must hold a 
   parameters over the box. Sides are rounded outward and the reach is compared with the stored sides.
 - `ball_cover` asks for no chart. A way on the surface within the reach leaves the box over a side only, so
   each side is proved past the ball by enclosures of the surface over parts of it, or moved out. On a
-  plane and a cylinder the first box is shown past it in closed form (`cover::plain`).
-- Both hold the sheet through the point. A part of the surface that comes back within the reach from
-  farther off is not held, as before.
+  plane and a cylinder the first box is shown past it in closed form (`cover::plain`), asked of the box
+  as the caller's own box cuts it: a cylinder's whole turn cut on one side is no whole turn.
+- The point the ball is about is rounded. `image_slack`, how far the surface's own point may stand from
+  it, is added to the reach in `ball_cover` and where `cross/corner` prunes cells by the ball.
+- Both hold the part of the surface joined to the point within the reach. Another part that comes back
+  within the reach from farther off is not held, as before.
+- So the seam's strip states its angle for the part the section runs on. On a plane, cylinder, cone,
+  sphere or torus there is no other in a ball about one of its points. On any other surface the ball is
+  read from the section's own pcurve, whose stated distance must be within the radius read
+  (`Wall::traced`, `Wall::foot`), and not from the nearest point, which may be on another part. A
+  section with no pcurve there proves no strip.
 - Where no box is proved the caller refuses, or stays undecided, as it does without a bend or a normal.
 - Tests: `general::cover::tests`, `seam_strip::tests`, and
   `cross::corner::tests::a_ball_s_part_of_a_face_holds_a_ridge_where_the_parameters_slow_down`, all on

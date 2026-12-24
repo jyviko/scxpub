@@ -25,6 +25,8 @@
 //!    section's pieces widened by a radius `rho`, from each surface's normals over the uv box
 //!    holding its points in the ball ([`Surface::normal_angle_over`] over
 //!    [`general::ball_cover`]); the width `band / sin theta` is proved once it is within `rho`.
+//!    What is read is the part of each surface in the ball that is joined there to the section's
+//!    own trace on it ([`Wall::foot`]), no other part that comes into the ball;
 //!    The band is the coincidence of the seam's recorded accuracy;
 //! 3. each end of the section lies within the width of the seam piece's end it pairs with;
 //! 4. the section and the seam piece are proved within the width of each other
@@ -65,7 +67,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
@@ -282,16 +284,25 @@ fn strip(
     if !pairs.iter().all(|(_, f, _, t)| gap(f, t) <= widest) {
         return Ok(None);
     }
+    let trace = |side: Side| {
+        let i = idx(side);
+        // a pcurve given by the surface's own chart states 0: it is off by the curve's distance
+        let stated = s.stated.as_ref()?;
+        let off = stated.on_surface.get(i)? + stated.curve.to_surfaces().mm();
+        Some((s.pcurves.get(i)?.as_ref()?, off * (1.0 + gamma(2))))
+    };
     let walls = [
         Wall {
             surface: fo.surface(),
             side,
             face: own,
+            trace: trace(side),
         },
         Wall {
             surface: fx.surface(),
             side: side.other(),
             face: other,
+            trace: trace(side.other()),
         },
     ];
     let Some(width) = width(walls, &s.curve, &s.t, band, budget, stop)? else {
@@ -677,7 +688,7 @@ const FINE: f64 = 0.02;
 /// The strip's width (module docs, 2): how far across itself the section `curve` over `t`
 /// of `own` and `other` is known where each surface is known to `band`, `band / sin theta`
 /// with `theta` a lower bound of the angle between the surfaces wherever the exact curve can
-/// lie (the pin's `seam_strip_width` through `sweep_intersection_reach` and `reach_of`).
+/// lie on the part of each surface the section runs on (the pin's `seam_strip_width` through `sweep_intersection_reach` and `reach_of`).
 /// The radius `rho` about the curve the angle is read over starts at four bands and grows
 /// fourfold until the width is within it; `None` where no radius proves it.
 ///
@@ -710,11 +721,14 @@ fn width(
 }
 
 /// A lower bound of the sine of the angle between the two surfaces at every point of both
-/// within `rho` of `curve` over `t` (the pin's `least_crossing_sine`). The curve is cut at
+/// within `rho` of `curve` over `t` on the part of each surface the section runs on: what is
+/// joined to the section's trace within the ball it is read in (the pin's
+/// `least_crossing_sine`). `None` where a surface may come into the ball in another part and the
+/// section's trace on it is not known to within `rho` ([`Wall::traced`]). The curve is cut at
 /// its hull breaks into pieces, each in a ball ([`Curve::piece_ball`]) widened by `rho`;
 /// over each ball the angle is read from each surface's normals over the uv box that holds
-/// the surface's points in that ball ([`general::ball_cover`] about the foot of the ball's
-/// centre, its reach the ball plus the foot's distance): [`Surface::normal_angle_over`]
+/// the surface's points in that ball ([`general::ball_cover`] about [`Wall::foot`], its reach
+/// the ball plus the foot's distance): [`Surface::normal_angle_over`]
 /// reads the angles of `own`'s normals and of `other`'s to `other`'s normal at the foot, and
 /// the crossing is at least the first's least angle as lines less the second's spread. A
 /// piece is halved while the spreads together are wider than [`FINE`] and it is larger than
@@ -728,6 +742,9 @@ fn least_sine(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, BooleanError> {
+    if ![own, other].iter().all(|w| w.traced(t, rho)) {
+        return Ok(None);
+    }
     let Some(cuts) = curve.hull_breaks(t.min(), t.max()) else {
         return Ok(None);
     };
@@ -751,8 +768,8 @@ fn least_sine(
             return Ok(None);
         };
         let ball = (piece + rho) * (1.0 + gamma(2));
-        let read = crossing(own, other, centre, ball, budget, stop)?;
         let mid = 0.5 * (x + y);
+        let read = crossing(own, other, centre, ball, mid, budget, stop)?;
         let halves = piece > rho && x < mid && mid < y;
         match read {
             Some((theta, wide)) if wide <= FINE || !halves => {
@@ -768,7 +785,8 @@ fn least_sine(
     Ok((least.is_finite() && least > 0.0).then_some(least))
 }
 
-/// How `own` and `other` cross at every point of both within `ball` of `centre`: a lower
+/// How `own` and `other` cross at every point of both within `ball` of `centre` joined there to
+/// the section's trace, `mid` a parameter of the section's piece in the ball: a lower
 /// bound of the angle between them (above zero, below a quarter turn) and the two normal
 /// spreads together; `None` where either surface has no box or normal there, or no angle is
 /// proved.
@@ -777,12 +795,13 @@ fn crossing(
     other: Wall<'_>,
     centre: Point3,
     ball: f64,
+    mid: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, BooleanError> {
     let (Some((bo, _)), Some((bx, axis))) = (
-        ball_uv(own, centre, ball, budget, stop)?,
-        ball_uv(other, centre, ball, budget, stop)?,
+        ball_uv(own, centre, ball, mid, budget, stop)?,
+        ball_uv(other, centre, ball, mid, budget, stop)?,
     ) else {
         return Ok(None);
     };
@@ -804,26 +823,28 @@ fn crossing(
     Ok((theta > 0.0 && theta < FRAC_PI_2).then_some((theta, wide)))
 }
 
-/// The uv box of `s` that holds every point of it within `ball` of `centre` joined to the foot of
-/// `centre` within the reach (the sheet the section runs on), and the unit
-/// normal at the foot of `centre`: [`general::ball_cover`] about the foot, its reach the ball
-/// plus the foot's distance from `centre`.
+/// The uv box of `on`'s surface that holds every point of it within `ball` of `centre` joined there to
+/// the section's trace, and the unit normal at the foot ([`Wall::foot`]): [`general::ball_cover`]
+/// about the foot, its reach the ball plus the foot's distance from `centre`.
+///
+/// The trace over the section's piece is a connected curve on the surface that stays in the ball
+/// ([`Wall::traced`]) and has the foot on it, so the box holds all of it, and what is joined to it.
 fn ball_uv(
     on: Wall<'_>,
     centre: Point3,
     ball: f64,
+    mid: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Extent2d, Vec3)>, BooleanError> {
     let s = on.surface;
-    let inv = s
-        .invert(centre, None, None, budget, stop)
-        .map_err(|e| on.failed(e))?;
-    let foot = inv.foot();
-    let reach = (ball + foot.distance) * (1.0 + gamma(4));
+    let Some(foot) = on.foot(centre, mid, budget, stop)? else {
+        return Ok(None);
+    };
+    let reach = (ball + s.point(foot).distance(centre)) * (1.0 + gamma(8));
     let (Some(bx), Some(n)) = (
-        general::ball_cover(s, foot.at, reach, None),
-        s.normal(foot.at, [Approach::Above; 2]),
+        general::ball_cover(s, foot, reach, None),
+        s.normal(foot, [Approach::Above; 2]),
     ) else {
         return Ok(None);
     };
@@ -836,9 +857,63 @@ struct Wall<'s> {
     surface: &'s Surface,
     side: Side,
     face: FaceId,
+    /// The section's pcurve on the surface, on the section's own parameter, and how far the
+    /// surface along it may stand from the section, where the section has them.
+    trace: Option<(&'s Curve2, f64)>,
 }
 
 impl Wall<'_> {
+    /// Whether all of the surface in any ball about a point of it is one connected part. So it is on a
+    /// plane and on a surface of a line or a circle turned about an axis it does not cross (a
+    /// cylinder, a cone's nappe, a sphere, a ring or horn torus): of the points of one ring the nearer
+    /// in angle is the nearer, so each point in the ball is joined there to one on the point's own
+    /// meridian, and the ball cuts a line in one stretch and a circle in one arc.
+    const fn one_part(&self) -> bool {
+        matches!(
+            self.surface,
+            Surface::Plane(_)
+                | Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+        )
+    }
+
+    /// Whether the part of the surface the section runs on over `t` is told from any other: there is
+    /// no other ([`Self::one_part`]), or the section's trace is known over `t` to within `rho`, so
+    /// it stays in the ball of a piece of the section widened by `rho`.
+    fn traced(&self, t: &Extent1d, rho: f64) -> bool {
+        self.one_part()
+            || self.trace.is_some_and(|(p, off)| {
+                let over = match p {
+                    Curve2::Nurbs(n) => n.domain().min() <= t.min() && t.max() <= n.domain().max(),
+                    _ => true,
+                };
+                over && off <= rho
+            })
+    }
+
+    /// The parameters the ball about `centre` is read from: on the section's trace at `mid`, a
+    /// parameter of the section's piece in the ball, or the nearest to `centre` where every point in
+    /// the ball is of one part. A net's nearest point may be on another part of it, which the section
+    /// does not run on.
+    fn foot(
+        &self,
+        centre: Point3,
+        mid: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Point2>, BooleanError> {
+        if self.one_part() {
+            let inv = self
+                .surface
+                .invert(centre, None, None, budget, stop)
+                .map_err(|e| self.failed(e))?;
+            return Ok(Some(inv.foot().at));
+        }
+        Ok(self.trace.map(|(p, _)| p.point(mid)))
+    }
+
     /// `e`, a failure of a query of this face's surface, as the stage reports it.
     const fn failed(self, e: SurfaceError) -> BooleanError {
         BooleanError::of_surface(e, self.side.operand(), self.face, NurbsSite::SeamStrip)
@@ -913,7 +988,9 @@ fn apply(points: &mut Vec<Point>, ff: &mut FaceFace, joins: &[Join], dropped: &[
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    use scx_curve::Line2;
     use scx_num::frame::Frame;
+    use scx_num::vector2d::Vec2;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::Plane;
@@ -948,10 +1025,14 @@ mod tests {
         // the plane square to `x` through the middle
         let across = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
         let plane = Surface::Plane(Plane::new(across));
+        // the section: the net's ruling through the middle
+        let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap();
+        let line = Curve2::Line(line);
         let wall = |surface| Wall {
             surface,
             side: Side::A,
             face: FaceId::from_raw(0),
+            trace: Some((&line, 0.0)),
         };
         let mut budget = Budget::unlimited();
         let read = |own, other, budget: &mut Budget| {
@@ -960,6 +1041,7 @@ mod tests {
                 wall(other),
                 Point3::ORIGIN,
                 ball,
+                0.0,
                 budget,
                 &Stop::new(),
             )
@@ -972,5 +1054,49 @@ mod tests {
                 "{angle:?}"
             );
         }
+    }
+
+    /// A net folded back over itself, its two parts 1 apart: the ball about a point nearer the upper
+    /// part is read on the lower one, where the section runs. With no trace known neither is read (t2
+    /// 1255E).
+    #[test]
+    fn a_ball_is_read_on_the_part_the_section_runs_on() {
+        let us = KnotVector::new(1, vec![0.0, 0.0, 10.0, 11.0, 21.0, 21.0]).unwrap();
+        let vs = KnotVector::new(1, vec![-9.0, -9.0, 9.0, 9.0]).unwrap();
+        let points = [(0.0, 0.0), (10.0, 0.0), (10.0, 1.0), (0.0, 1.0)]
+            .iter()
+            .flat_map(|&(x, z)| [-9.0, 9.0].map(|y| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(us, vs, Net::new(4, 2, points).unwrap(), None).unwrap();
+        let fold = Surface::Nurbs(std::sync::Arc::new(net));
+        let line = Line2::new(Point2::new(3.0, 0.0), Vec2::new(0.0, 1.0)).unwrap();
+        let line = Curve2::Line(line);
+        let mut wall = Wall {
+            surface: &fold,
+            side: Side::A,
+            face: FaceId::from_raw(0),
+            trace: Some((&line, 1e-6)),
+        };
+        let centre = Point3::new(3.0, 0.0, 0.6);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        // the nearest point is on the upper part
+        let near = fold.invert(centre, None, None, &mut budget, &stop).unwrap();
+        assert!((near.foot().at.x - 18.0).abs() < 1e-9, "{near:?}");
+        let (bx, _) = ball_uv(wall, centre, 0.7, 0.0, &mut budget, &stop)
+            .unwrap()
+            .unwrap();
+        assert!(
+            bx.x_min() < 3.0 && 3.0 < bx.x_max() && bx.x_max() < 10.0,
+            "{bx:?}"
+        );
+        let t = Extent1d::new(-1.0, 1.0).unwrap();
+        assert!(wall.traced(&t, 1e-6) && !wall.traced(&t, 1e-7));
+        wall.trace = None;
+        assert!(!wall.traced(&t, 1.0));
+        assert!(
+            ball_uv(wall, centre, 0.7, 0.0, &mut budget, &stop)
+                .unwrap()
+                .is_none()
+        );
     }
 }
