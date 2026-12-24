@@ -517,8 +517,8 @@ fn walls_moved_into_a_tapered_pocket_use_up_its_floor() {
 }
 
 /// The point of the pocket would come out through the underside, 8 down, or into a hollow
-/// between 7 and 12 down: the walls do not end the pocket alone, and it is refused by the
-/// floor's name.
+/// between 7 and 12 down: the walls do not end the pocket alone, and it is refused, by the
+/// floor's name or for want of room behind it.
 #[test]
 fn a_tapered_pocket_whose_point_meets_the_body_is_refused() {
     let hollow = cuboid([-6.0, -6.0, -12.0], [6.0, 6.0, -7.0]);
@@ -530,14 +530,15 @@ fn a_tapered_pocket_whose_point_meets_the_body_is_refused() {
         for b in [pit(n, 8.0, Nets::None), holed] {
             let floor = level(&b, -6.0);
             let refused = with_cx(|cx| offset_faces(&b, &[(floor, mm(by))], Join::Extend, cx));
-            assert!(
-                matches!(
-                    &refused,
-                    Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }))
-                        if faces.contains(&floor)
-                ),
-                "{n} {by}: {refused:?}"
-            );
+            // or there is no room behind it: the wall under the floor is 2 thick
+            let named = match &refused {
+                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces, ..
+                })) => faces.contains(&floor),
+                Err(OffsetError::NoRoom { .. }) => true,
+                _ => false,
+            };
+            assert!(named, "{n} {by}: {refused:?}");
         }
     }
 }
