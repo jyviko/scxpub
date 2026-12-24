@@ -11,7 +11,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, Use, UseGeom, UvSide};
+use scx_brep::{Brep, Edge, Face, FaceId, Use, UseGeom, UvSide};
 use scx_curve::{Circle, Curve, Curve2, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -225,29 +225,20 @@ impl<'a> Rim<'a> {
     }
 }
 
-/// The most times a trim or an edge with no box over all of it is halved for stretches that have one.
+/// The most times a trim with no box over all of it is halved for stretches that have one.
 const BOX_HALVINGS: u32 = 8;
 
-/// The whole of `edge`, in stretches where it has no box as one, as a rational curve whose weights are not told from
-/// zero over all of it. `None` where a stretch has none however short.
-pub(super) fn stretches(edge: Edge<'_>) -> Option<Vec<Piece<'_>>> {
-    if let Some(e) = whole_edge(edge) {
-        return Some(vec![e]);
-    }
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+/// The trim of the whole of `u`, proved to stand off its edge by `gap` at most: in stretches where it has no box as
+/// one, as a curve right round an axis has no enclosure in uv that is told from the axis.
+fn whole_trim(u: Use<'_>, gap: Option<f64>) -> Option<Vec<Trim<'_>>> {
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
         return None;
     };
-    in_stretches((interval.min(), interval.max()), |a, b| {
-        piece(Of::Edge(edge), Some((curve, a, b)))
-    })
-}
-
-/// `of` over `t0..t1`, halved where it is `None`.
-fn in_stretches<T>((t0, t1): (f64, f64), of: impl Fn(f64, f64) -> Option<T>) -> Option<Vec<T>> {
+    let near = gap.and_then(|g| Some((whole_edge(u.edge())?, g)));
     let mut out = Vec::new();
-    let mut left = vec![(t0, t1, 0)];
+    let mut left = vec![(interval.min(), interval.max(), 0)];
     while let Some((a, b, depth)) = left.pop() {
-        if let Some(t) = of(a, b) {
+        if let Some(t) = trim(u, curve, (a, b), near) {
             out.push(t);
             continue;
         }
@@ -258,18 +249,6 @@ fn in_stretches<T>((t0, t1): (f64, f64), of: impl Fn(f64, f64) -> Option<T>) -> 
         left.extend([(m, b, depth + 1), (a, m, depth + 1)]);
     }
     Some(out)
-}
-
-/// The trim of the whole of `u`, proved to stand off its edge by `gap` at most: in stretches where it has no box as
-/// one, as a curve right round an axis has no enclosure in uv that is told from the axis.
-fn whole_trim(u: Use<'_>, gap: Option<f64>) -> Option<Vec<Trim<'_>>> {
-    let UseGeom::Pcurve { curve, interval } = u.geom() else {
-        return None;
-    };
-    let near = gap.and_then(|g| Some((whole_edge(u.edge())?, g)));
-    in_stretches((interval.min(), interval.max()), |a, b| {
-        trim(u, curve, (a, b), near)
-    })
 }
 
 /// The stretch `t0..t1` of the trim `curve` of `at`; `near` is a stretch of the edge that holds the same one, with

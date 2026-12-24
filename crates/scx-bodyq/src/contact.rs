@@ -818,12 +818,18 @@ impl<'a> Strays<'a> {
     }
 
     /// The edges that may stand off their faces, alone, without their trims: what the faces' cells do not hold, where
-    /// none of those was set aside. `None` where one has no box, even in stretches.
+    /// none of those was set aside. `None` where one has no box, not of its control points either.
     fn edges(self) -> Option<Vec<Part<'a>>> {
         let mut out = Vec::new();
         for e in self.body.map_or_else(Vec::new, |b| edges_of(b, self.faces)) {
             if trim::stray_of(e, self.faces) > 0.0 {
-                out.extend(trim::stretches(e)?.into_iter().map(Part::Piece));
+                let whole = match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        hulled(Of::Edge(e), (curve, interval.min(), interval.max()))
+                    }
+                    EdgeShape::Collapsed => whole_edge(e),
+                };
+                out.push(Part::Piece(whole?));
             }
         }
         Some(out)
@@ -857,6 +863,18 @@ fn piece<'a>(of: Of<'a>, span: Option<(&'a Curve, f64, f64)>) -> Option<Piece<'a
         }
         (None, Of::Probe(..)) => return None,
     };
+    boxed(of, span, p)
+}
+
+/// [`piece`], boxed by the curve's control points where its interval form encloses nothing, as over the many knots of
+/// a long spline.
+fn hulled<'a>(of: Of<'a>, span: (&'a Curve, f64, f64)) -> Option<Piece<'a>> {
+    let (c, t0, t1) = span;
+    piece(of, Some(span)).or_else(|| boxed(of, Some(span), c.enclose_over(t0, t1)))
+}
+
+/// The piece of `of` over `span` in the box `p`; `None` when that is not finite.
+fn boxed<'a>(of: Of<'a>, span: Option<(&'a Curve, f64, f64)>, p: Point3<Ivl>) -> Option<Piece<'a>> {
     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
         return None;
     }
@@ -2666,7 +2684,7 @@ fn split<'a>(
             let mut out = Vec::with_capacity(2);
             for (lo, hi) in [(t0, m), (m, t1)] {
                 budget.charge(1)?;
-                let Some(k) = piece(e.of, Some((c, lo, hi))) else {
+                let Some(k) = hulled(e.of, (c, lo, hi)) else {
                     return Ok(None);
                 };
                 out.push(Part::Piece(k));
