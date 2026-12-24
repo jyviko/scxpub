@@ -14042,9 +14042,17 @@ fn into_material(
     cx: &mut Cx<'_>,
 ) -> Result<(Option<Owed>, Vec<crate::crease::Floor>), InsertError> {
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
-    let (owed, unread, floors) = off_into_material(body, plan, asks, opts, budget, cx)?;
+    let Feet {
+        owed,
+        unread,
+        beyond,
+        floors,
+    } = off_into_material(body, plan, asks, opts, budget, cx)?;
     for u in unread {
         unread_foot(body, plan, asks, &u, budget, cx)?;
+    }
+    if let Some(into) = beyond {
+        return Err(into);
     }
     // the pin's zero angular tolerance: the least angle the reading takes (its band is open
     // at zero); a smooth crossing is passed over before it is read
@@ -14144,6 +14152,7 @@ fn off_into_material(
     let mut owed = None;
     let mut unread = Vec::new();
     let mut floors = Vec::new();
+    let mut beyond = None;
     let mut flats = crate::flat::Flats::default();
     for o in plan.overflows() {
         let Overflow::Off {
@@ -14191,11 +14200,15 @@ fn off_into_material(
             owed = owed.or(read.retried);
             let band = read.value;
             // the other face only where the contact is not known to be on it, as the trace reads
-            // `off`; a band not read there is the trace's to judge, not this face's
-            if face != off
+            // `off`; a band not read there is the trace's to judge, not this face's. A rim's blend
+            // kept out of the walls is judged on both by the feet its band runs over (row PF8362):
+            // off a low disc's side it was cut in under the post on its top
+            let beside = face != off;
+            let rim = judged.is_some() && on_circle(body, edge);
+            if beside
                 && !match &band {
-                    Some(b) => b.off(body, face, budget, cx)?,
-                    None => false,
+                    Some(b @ WallBand::Strip { .. }) => b.off(body, face, budget, cx)?,
+                    Some(WallBand::Ring { .. }) | None => rim,
                 }
             {
                 continue;
@@ -14220,24 +14233,102 @@ fn off_into_material(
                 cx,
             )?;
             if let Some(across) = feet.across {
-                return Err(InsertError::IntoMaterial { edge, across, face });
+                let into = InsertError::IntoMaterial { edge, across, face };
+                // the face the trace names answers first, its feet not read yet among it: that
+                // refusal names the size that fits
+                if beside && rim && !unread.is_empty() {
+                    beyond = beyond.or(Some(into));
+                    continue;
+                }
+                return Err(into);
             }
             floors.extend(feet.floors.into_iter().map(floor));
-            unread.extend(feet.unread.into_iter().map(|foot| UnreadFoot {
-                chain,
-                edge,
-                face,
-                foot,
-                band: band.clone(),
-            }));
+            for foot in feet.unread {
+                // the trace did not say this face is left: a foot past the section's reach on it is
+                // no foot of the blend's
+                if beside
+                    && band.is_none()
+                    && past_reach(body, [edge, foot], face, ask, budget, cx)?
+                {
+                    continue;
+                }
+                unread.push(UnreadFoot {
+                    chain,
+                    edge,
+                    face,
+                    foot,
+                    band: band.clone(),
+                });
+            }
         }
     }
-    Ok((owed, unread, floors))
+    Ok(Feet {
+        owed,
+        unread,
+        beyond,
+        floors,
+    })
 }
 
-/// What [`off_into_material`] reads: a retry owed, the feet it does not read in closed form, and
-/// those a chamfer's section stops on.
-type Feet = (Option<Owed>, Vec<UnreadFoot>, Vec<crate::crease::Floor>);
+/// What [`off_into_material`] reads.
+struct Feet {
+    /// A retry owed.
+    owed: Option<Owed>,
+    /// The feet it does not read in closed form.
+    unread: Vec<UnreadFoot>,
+    /// The refusal a rim's other face gives where the `unread` ones give none.
+    beyond: Option<InsertError>,
+    /// The feet a chamfer's section stops on.
+    floors: Vec<crate::crease::Floor>,
+}
+
+/// Whether `edge` runs along a circle.
+fn on_circle(body: &Brep, edge: EdgeId) -> bool {
+    matches!(
+        body.edge(edge).map(scx_brep::Edge::shape),
+        Some(EdgeShape::Curve {
+            curve: Curve::Circle(_),
+            ..
+        })
+    )
+}
+
+/// Whether the foot of `[edge, foot]` is proved farther from the picked edge than the contact of
+/// `ask` on `face` stands, `face` the wall along the axis of a rim on an exact plane (its rulings
+/// straight, so the setback on it is that distance). `false` where the reach is not proved.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn past_reach(
+    body: &Brep,
+    [edge, foot]: [EdgeId; 2],
+    face: FaceId,
+    ask: &BlendAsk,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let shape = |e| match body.edge(e).map(scx_brep::Edge::shape) {
+        Some(EdgeShape::Curve { curve, interval }) => Some((curve, *interval)),
+        _ => None,
+    };
+    let (Some(from), Some(foot)) = (shape(edge), shape(foot)) else {
+        return Ok(false);
+    };
+    let Some(floor) =
+        crate::tight::faces_of(body, edge).and_then(|faces| faces.into_iter().find(|&f| f != face))
+    else {
+        return Ok(false);
+    };
+    let Some(up) = crate::flat::exact_plane(body, floor, budget, cx.stop)? else {
+        return Ok(false);
+    };
+    let Some(reach) = reach_of(body, edge, [floor, face], [Some(up), None], ask, face) else {
+        return Ok(false);
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    stands_off(foot, from, reach + 2.0 * tol, budget, cx.stop)
+}
 
 /// Whether `ask`, a chamfer of one size along its edge, stops on the floor `f`
 /// ([`crate::crease::coaxial_floor`]).
@@ -14580,20 +14671,28 @@ fn reach_on(
         return Ok(None);
     };
     let beside = crate::flat::exact_plane(body, other, budget, stop)?;
-    Ok(reach_of(body, edge, [face, other], [Some(up), beside], ask))
+    Ok(reach_of(
+        body,
+        edge,
+        [face, other],
+        [Some(up), beside],
+        ask,
+        face,
+    ))
 }
 
 /// [`reach_on`] on the first of the edge's `[face, other]`, whose surfaces' natural normals are
-/// `planes`, exact planes both or the first alone.
+/// `planes`, exact planes both or the first alone; the reach is that on `on`, one of the two.
 fn reach_of(
     body: &Brep,
     edge: EdgeId,
     [face, other]: [FaceId; 2],
     planes: [Option<Vec3>; 2],
     ask: &BlendAsk,
+    on: FaceId,
 ) -> Option<f64> {
     let faces = crate::tight::faces_of(body, edge)?;
-    let i = faces.iter().position(|&f| f == face)?;
+    let i = faces.iter().position(|&f| f == on)?;
     let EdgeShape::Curve { curve, interval } = body.edge(edge)?.shape() else {
         return None;
     };

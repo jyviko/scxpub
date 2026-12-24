@@ -19,7 +19,9 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, WallFoot, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, WallFoot, blend_with,
+};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
     VertexId, VertexRecord,
@@ -64,6 +66,16 @@ fn chamfered(
     over: EdgeOverflow,
     wall_foot: WallFoot,
 ) -> Result<Brep, String> {
+    chamfer(b, e, size, over, wall_foot).map_err(|e| format!("refused: {e:.200}"))
+}
+
+fn chamfer(
+    b: &Brep,
+    e: EdgeId,
+    size: Chamfer,
+    over: EdgeOverflow,
+    wall_foot: WallFoot,
+) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges: vec![e],
         size: Size::Chamfer(size),
@@ -74,9 +86,7 @@ fn chamfered(
         wall_foot,
         ..BlendOptions::default()
     };
-    with_cx(|cx| blend_with(b, &[ask], &options, cx))
-        .map(|d| d.done.body)
-        .map_err(|e| format!("refused: {e:.200}"))
+    with_cx(|cx| blend_with(b, &[ask], &options, cx)).map(|d| d.done.body)
 }
 
 fn flat_beside(b: &Brep, e: EdgeId) -> FaceId {
@@ -398,4 +408,158 @@ fn a_floor_that_leans_off_a_large_rims_axis_is_not_taken_for_one_about_it() {
     let why = ask(8e-10).unwrap_err();
     println!("lean 8e-10: {why}");
     assert!(why.starts_with("refused"), "{why}");
+}
+
+/// `n` strips' sum over `0..w` from the rim of the depth `depth(u)` turned about the axis at
+/// radius 5, `out` where the strips stand outside the rim.
+fn turned(depth: impl Fn(f64) -> f64, w: f64, out: bool) -> f64 {
+    // Simpson's rule on 20 000 pairs: exact on a straight piece to rounding, 1e-9 at a kink
+    let n = 40_000_u32;
+    let du = w / f64::from(n);
+    let at = |i: u32| {
+        let u = f64::from(i) * du;
+        depth(u) * if out { 5.0 + u } else { 5.0 - u }
+    };
+    let inner: f64 = (1..n)
+        .map(|i| at(i) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    TAU * (at(0) + inner + at(n)) * du / 3.0
+}
+
+/// A disc of radius 5, `h` high, with a post `w` smaller on it: on a plate, or free. And a hole of
+/// that radius with a floor `h` down, in a recess `w` wider.
+fn between_walls(h: f64, w: f64) -> [(&'static str, Brep, [f64; 3]); 3] {
+    let up = [0.0, 0.0, 1.0];
+    let plate = block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
+    let disc = cylinder([0.0, 0.0, 10.0], up, 5.0, h);
+    let post = cylinder([0.0, 0.0, 10.0 + 0.5 * h], up, 5.0 - w, 5.0);
+    let recess = cut(&plate, &cylinder([0.0, 0.0, 8.0], up, 5.0 + w, 3.0));
+    let bore = cylinder([0.0, 0.0, 8.0 - h], up, 5.0, 3.0);
+    let rim = [0.0, 5.0, 10.0 + h];
+    [
+        ("disc", union(&union(&plate, &disc), &post), rim),
+        ("free disc", union(&disc, &post), rim),
+        ("bore", cut(&recess, &bore), [0.0, 5.0, 8.0]),
+    ]
+}
+
+/// The volume taken: the body is clean and one solid under Full.
+fn sound(body: &Brep, o: &Brep) -> f64 {
+    let report = with_cx(|cx| scx_check::check(o, cx, Scope::Full).unwrap());
+    let clean = report.is_clean() && report.class == Class::Solid;
+    assert!(clean, "{:?} {:?}", report.list, report.undecided);
+    vol(body) - vol(o)
+}
+
+/// Row `PF8362`: both faces beside the rim are shorter than the chamfer, a wall at the far side of
+/// each. It stops on both, what is left of its chord between them. Before, it stopped at the one
+/// the trace names and cut in under the other's wall: 12.2145 for 10.0699 at 0.6. Where the floors
+/// leave nothing of the chord it is refused with a size that fits, as the pin refuses them all.
+#[test]
+fn a_chamfer_past_both_faces_of_a_rim_stops_at_both_walls() {
+    let mut wrong = Vec::new();
+    for (h, w, a, b) in [
+        (0.6, 0.6, 1.0, 1.0),
+        (0.6, 0.3, 1.0, 0.8),
+        (0.3, 0.6, 0.8, 1.0),
+        (0.2, 0.2, 1.0, 1.0),
+        (0.5, 0.5, 1.0, 1.0),
+    ] {
+        for (what, body, rim) in between_walls(h, w) {
+            let e = edge_at(&body, rim);
+            let size = Chamfer::Distances {
+                first: mm(a),
+                second: mm(b),
+                along: flat_beside(&body, e),
+            };
+            let case = format!("{what} {h} by {w}, {a} by {b}");
+            let takes = turned(|u| h.min(b * (1.0 - u / a)), w, what == "bore");
+            // past the corner of the two floors, or through it
+            let gone = w / a + h / b <= 1.0 + 1e-9;
+            let got = chamfer(&body, e, size, EdgeOverflow::RollPast, WallFoot::Stop)
+                .map(|o| sound(&body, &o));
+            let right = match &got {
+                Ok(took) => (took - takes).abs() < 1e-7,
+                Err(InsertError::TooLarge { fits, .. }) => {
+                    gone && what != "free disc" && *fits > 0.0 && *fits < h.min(w)
+                }
+                Err(_) => false,
+            };
+            if !right {
+                wrong.push(format!("{case}: {got:?}, not {takes}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF8362`: a round of 1 on the free disc's rim, its ball tangent to the top, and to the
+/// side or through the far rim where that is kept: the post on the disc stands whole. The pin
+/// builds the same (0.8432686, 4.4731067, 5.8032005); before, the round cut in under the post.
+#[test]
+fn a_round_past_both_faces_of_a_free_disc_leaves_its_post_whole() {
+    for (h, over) in [
+        (0.2, EdgeOverflow::KeepEdges),
+        (0.6, EdgeOverflow::KeepEdges),
+        (0.6, EdgeOverflow::RollPast),
+    ] {
+        let [_, (_, body, rim), _] = between_walls(h, h);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&body, rim)],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let options = BlendOptions {
+            edge_overflow: over,
+            wall_foot: WallFoot::Stop,
+            ..BlendOptions::default()
+        };
+        let o = with_cx(|cx| blend_with(&body, &[ask], &options, cx).unwrap())
+            .done
+            .body;
+        let foot = if over == EdgeOverflow::KeepEdges {
+            (1.0 - (1.0 - h) * (1.0 - h)).sqrt()
+        } else {
+            1.0
+        };
+        let depth = |u: f64| h.min(1.0 - (1.0 - (foot - u) * (foot - u)).max(0.0).sqrt());
+        let (took, takes) = (sound(&body, &o), turned(depth, h, false));
+        assert!(
+            (took - takes).abs() < 1e-6,
+            "{h} {over:?}: {took}, not {takes}"
+        );
+    }
+}
+
+/// Row `PF8362`: a post inside the chamfer's band on the disc's top but not about its axis is no
+/// floor of the section. A small pin keeps its column; a wide post is refused, never undercut.
+#[test]
+fn a_chamfer_past_a_low_disc_s_side_does_not_cut_under_a_post_off_its_axis() {
+    let up = [0.0, 0.0, 1.0];
+    let plate = block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
+    let disc = union(&plate, &cylinder([0.0, 0.0, 10.0], up, 5.0, 0.2));
+    let made = |x: f64, r: f64| {
+        let body = union(&disc, &cylinder([x, 0.0, 9.0], up, r, 5.0));
+        let e = edge_at(&body, [0.0, 5.0, 10.2]);
+        let size = Chamfer::Equal(mm(1.0));
+        let made = chamfer(&body, e, size, EdgeOverflow::RollPast, WallFoot::Stop);
+        (body, made)
+    };
+    let whole = turned(|u| (1.0 - u).min(0.2), 1.0, false);
+    let (body, pinned) = made(4.5, 0.2);
+    let (took, takes) = (sound(&body, &pinned.unwrap()), whole - PI * 0.04 * 0.2);
+    assert!((took - takes).abs() < 1e-7, "{took}, not {takes}");
+    // the wide one by its foot
+    let (body, wide) = made(0.3, 4.5);
+    let Err(InsertError::IntoMaterial { across, .. }) = wide else {
+        panic!("{:?}", wide.map(|o| vol(&body) - vol(&o)));
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Circle(foot),
+        ..
+    } = body.edge(across).unwrap().shape()
+    else {
+        panic!("{across:?}");
+    };
+    assert!((foot.radius().mm() - 4.5).abs() < 1e-9);
 }

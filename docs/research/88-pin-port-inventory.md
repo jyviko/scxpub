@@ -160826,3 +160826,23 @@ the face's chart where the pcurve is the curve's chart image, which is right onl
   and nets, union and both differences, both orders, both modes; clear, cut to the faces, and touching all along; a plane with a far origin, a
   touch neither proved nor clear, a face of larger accuracy), `near_touch.rs` (a distance with no enclosure, a place beside the flat face's side, a plane of axes longer than 1).
 - sampled: none. retries: none. slow-downs: one pass over the pairs without a section, `// perf:` in `near_touch.rs`.
+
+## PF8362 as built (2026-12-24): a rim's blend past both its short faces, a wall on each
+
+- The case: a disc of radius 5 standing 0.2 above its plate with a post of radius 4.8 on it, the disc's rim chamfered by 1. After PF7856 it took 5.14384: the
+  section stopped on the plate, the foot of the face the trace names, and was cut in under the post, the foot of the other. A free disc with a post was cut under
+  the post before PF7856 too, by chamfers and rounds, 5.14383 and 3.48297 at 0.2.
+- `insert::off_into_material` now judges both faces of an edge along a circle, by the feet the blend's band runs over; an edge between planes was judged so already
+  (PF6617). A foot of the wall face that is not read in closed form is passed where it is proved past the section's reach there (`past_reach`).
+- `crease::chord_floors` cuts the section on both floors. What is left of the chord between them is built: 0.6 by 0.6 takes 10.06985. Where nothing longer than the
+  tolerance is left it is refused, naming a size that fits (not the greatest).
+- The pin refuses every such chamfer ("would take off part of the body beyond its sheet"). It builds the rounds of 1 on the free disc: 0.8432686 at 0.2, 4.4731067 and
+  5.8032005 (rolled past) at 0.6; scx gives the same, and so do the integrals in `rim_chamfer_past_wall`.
+- `WallFoot::CutUnder` is unchanged: it cuts under both walls, as asked.
+- sampled: none. retries: none.
+
+## PF8287 (2026-12-24): controls beside an edge of a bowed cap
+
+- `bowed_cap_edges`: two cap edges rounded 0.5 round `K` rounded 0.5 or 1 under a cap of radius 20, beside a hole's rim in the cap and beside a floor under `K`'s round.
+  0.001 short of the edge, and touching it, the ball takes the integral over its own sections (1.1178238, 1.1049303), in either pick order, Sample and Prove.
+  0.001 past it the blend is refused by name. No code changed. The pin refuses all the hole's cases, the short one too.
