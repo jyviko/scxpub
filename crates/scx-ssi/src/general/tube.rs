@@ -1771,6 +1771,10 @@ pub fn touching_loop(a: &Surface, b: &Surface) -> Option<TouchingLoop> {
 /// within the gap of its level): `None` for any other pair. A pair without one is
 /// transversal everywhere, which the general method traces with far fewer vertices, so it
 /// answers first there and the closed form only where it refuses (80 BL15s-perf as built).
+///
+/// Parallel axes whose circle comes within `tol`, how far a fitted curve may stand from the
+/// true one, of a level without touching
+/// it are the closed form's too ([`near_level`], row PF7795).
 pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bool> {
     let p = Pair::of_within(a, b, |small| tol.min(bar * bar / (32.0 * small)))?;
     let gap = tol.min(bar * bar / (32.0 * p.small));
@@ -1785,7 +1789,26 @@ pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bo
         return None;
     }
     let (_, nodes, touches) = walks(&p, gap, |top| p.is_node(top, tol, bar)).ok()?;
-    Some(!nodes.is_empty() || !touches.is_empty())
+    Some(!nodes.is_empty() || !touches.is_empty() || near_level(&p, tol))
+}
+
+/// Whether an extreme of the cylinder's circle, `d + r_k` or `|d - r_k|`, stands within `tol`
+/// of a level `R -+ r` (parallel axes). The curves turn there in a knee, whose radius falls to
+/// zero with the miss, and the general method cannot tell the point from a node: it cut its
+/// curves there or marched through by whether a square about it was resolved, which the
+/// extents' last digits decided. A round of 0.6 ended `4e-8` off tangent of a cylinder of 42
+/// (`round_end_near_tangent`), its extents `4e-10` apart, was cut in one and marched in the
+/// other, a tenth off the knee's radius. The closed form's points are the knee's own.
+///
+/// perf: under Sample the closed form's curves hold some fifteen times the sampled march's knots
+/// there (1,934 for 122 to 142), about half the proved march's (PF7795).
+fn near_level(p: &Pair<'_>, tol: f64) -> bool {
+    let d = p.d();
+    [d + p.rk, (d - p.rk).abs()].into_iter().any(|extreme| {
+        [p.big - p.small, p.big + p.small]
+            .into_iter()
+            .any(|level| (extreme - level).abs() <= tol)
+    })
 }
 
 #[cfg(test)]

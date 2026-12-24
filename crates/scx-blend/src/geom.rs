@@ -1927,6 +1927,15 @@ impl From<scx_surface::one_to_one::Halted> for GeomError {
     }
 }
 
+impl From<crate::flat::Halt> for GeomError {
+    fn from(h: crate::flat::Halt) -> Self {
+        match h {
+            crate::flat::Halt::Exhausted(e) => Self::Exhausted(e),
+            crate::flat::Halt::Stopped => Self::Stopped,
+        }
+    }
+}
+
 impl From<Stopped> for GeomError {
     fn from(_: Stopped) -> Self {
         Self::Stopped
@@ -3384,7 +3393,9 @@ fn ready(
                         *sq = Some(*p.frame());
                     }
                     true
-                } else if let Some(cap) = crate::corner::missed_side_cap(body, plan, v, e) {
+                } else if let Some(cap) =
+                    crate::corner::missed_side_cap(body, plan, v, e, budget, stop)?
+                {
                     let at_v = tv.get(end).copied();
                     if let Surface::Plane(p) = &cap.plane
                         && cap.spokes.iter().any(|s| Some(s.t) != at_v)
@@ -8869,29 +8880,8 @@ impl Ctx<'_> {
                     return Ok(false);
                 };
                 for h in hits {
-                    let point = match h {
-                        CurveSurfaceHit::Point { point, .. } => point,
-                        // the rail runs along the cut's surface there, as a round as wide as
-                        // its wall ends along the wall's far edge, on the face across it: the
-                        // cut, on that surface too, is clear where the two are proved to come
-                        // near each other at the rail's end alone (row `PF7063`)
-                        // perf: one search of the cut against the rail's stretch
-                        CurveSurfaceHit::Overlap { t } => {
-                            let (run, cut) = (rail.curve(), rib.curve());
-                            match run.meets_only_at(
-                                t,
-                                cut,
-                                rib.over(),
-                                reach,
-                                l,
-                                2.0 * reach,
-                                self.stop,
-                            ) {
-                                Ok(true) => continue,
-                                Ok(false) => return Ok(false),
-                                Err(_) => return Err(GeomError::Stopped),
-                            }
-                        }
+                    let CurveSurfaceHit::Point { point, .. } = h else {
+                        return Ok(false);
                     };
                     if (point - l).length() <= reach {
                         continue;

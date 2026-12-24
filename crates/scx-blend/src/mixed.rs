@@ -43,6 +43,7 @@
 //! ([`turned_over`]).
 
 pub(crate) mod algebra;
+pub(crate) mod chamfer_pair;
 pub(crate) mod concave_nxn;
 pub(crate) mod convex_nxn;
 mod flat_gap;

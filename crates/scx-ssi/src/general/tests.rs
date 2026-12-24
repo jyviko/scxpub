@@ -890,6 +890,7 @@ mod slot_corner;
 mod survey_ceiling;
 mod tangent;
 mod through_share;
+mod tiny_windows;
 mod tube_top;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.

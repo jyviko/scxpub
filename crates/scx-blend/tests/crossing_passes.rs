@@ -710,3 +710,130 @@ fn the_faces_made_in_passes_name_the_edges_asked() {
     let picks = [(0, 2.0), (1, 2.0), (2, 2.0), (3, 2.0)];
     tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
 }
+
+/// The corners of the regular polygon of `n` sides in the circle of radius 24.
+fn regular(n: usize) -> Vec<P> {
+    (0..n)
+        .map(|k| {
+            let (s, c) = scx_num::fmath::sin_cos(std::f64::consts::TAU * k as f64 / n as f64);
+            [24.0 * c, 24.0 * s]
+        })
+        .collect()
+}
+
+/// Row `PF7768`: every top edge of a 50-sided prism but one. The chamfers beside the edge left
+/// pass each other across it, so one of them goes in a later turn, and its neighbour in the run
+/// goes on past their corner to it: a turn of 7.2 degrees there is no smooth end.
+#[test]
+fn all_but_one_top_edge_of_a_many_sided_prism_are_chamfered() {
+    let c = regular(50);
+    let picks: Vec<(usize, f64)> = (0..49).map(|i| (i, 0.25)).collect();
+    let want = less_half_spaces(&c, 10.0, &picks);
+    // slice by slice: the full ring's cut, and what the side left keeps of it, a trapezium to
+    // the depth where its top edge is gone and a triangle below
+    assert!((want - 18_043.345_642_795).abs() < 1e-6, "{want}");
+    tops_chamfered(&c, &picks, want);
+    // the kept side in the middle of the order
+    let picks: Vec<(usize, f64)> = (20..69).map(|i| (i % 50, 0.25)).collect();
+    tops_chamfered(&c, &picks, want);
+}
+
+/// The two edges beside one side alone: the side turns from each by 9 degrees or less, and the
+/// rail along the top runs on past the vertex, further than the edge's own march, to that side.
+#[test]
+fn a_rail_runs_on_past_a_nearly_straight_vertex_to_the_other_chamfer() {
+    for (n, d) in [(40, 0.441_853), (50, 0.25), (60, 0.25)] {
+        let c = regular(n);
+        let picks: Vec<(usize, f64)> = (0..n).filter(|i| i % 2 == 0).map(|i| (i, d)).collect();
+        tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
+    }
+}
+
+/// The edge that goes alone has the run's next chamfer at its other end, whose band covers it
+/// whole: the turns are built apart and intersected, as where a band across a side covers it.
+#[test]
+fn an_edge_covered_by_the_next_chamfer_of_the_run_is_still_built() {
+    for (n, d) in [(12, 6.8), (20, 2.5524), (30, 1.147_486)] {
+        let c = regular(n);
+        let picks: Vec<(usize, f64)> = (0..n - 1).map(|i| (i, d)).collect();
+        tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
+    }
+}
+
+/// A wavering rim of `n` sides, its corners at `24 (1 + ripple sin 2t)` from the axis, and its
+/// top edges but every `keep`th, by `d`.
+fn wavering(n: usize, keep: usize, d: f64, ripple: f64) -> (Vec<P>, Vec<(usize, f64)>) {
+    let corner = |k: usize| {
+        let t = std::f64::consts::TAU * k as f64 / n as f64;
+        let ((s, c), wave) = (
+            scx_num::fmath::sin_cos(t),
+            scx_num::fmath::sin_cos(2.0 * t).0,
+        );
+        let r = 24.0 * (1.0 + ripple * wave);
+        [r * c, r * s]
+    };
+    let picks = (0..n).filter(|i| (i + 1) % keep != 0).map(|i| (i, d));
+    ((0..n).map(corner).collect(), picks.collect())
+}
+
+/// Row `PF7768`: every other top edge, or two of each three, of a prism whose sides turn by
+/// different angles, some under 10 degrees: a band passes the side left over at some of them.
+#[test]
+fn the_chamfers_of_a_wavering_rim_meet_across_the_sides_left() {
+    for (n, keep, d, ripple) in [
+        (25, 2, 0.8, 0.12),
+        (25, 3, 0.8, 0.12),
+        (28, 2, 0.8, 0.08),
+        (28, 2, 0.8, 0.12),
+        (28, 2, 2.4, 0.12),
+        (28, 3, 0.8, 0.08),
+        (28, 3, 0.8, 0.12),
+        (32, 2, 0.8, 0.12),
+        (32, 2, 2.4, 0.04),
+        (32, 2, 2.4, 0.08),
+        (32, 3, 0.8, 0.08),
+        (32, 3, 0.8, 0.12),
+        (36, 2, 2.4, 0.04),
+        (36, 3, 0.8, 0.08),
+        (36, 3, 0.8, 0.12),
+        (40, 2, 2.4, 0.04),
+        (40, 2, 2.4, 0.08),
+        (40, 2, 2.4, 0.12),
+    ] {
+        let (c, picks) = wavering(n, keep, d, ripple);
+        tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
+    }
+}
+
+/// Wavering rims not built yet: a rail runs past the whole side left and off its end face. They
+/// are refused by name, never built with a stub (2 to 98 mm3 over before row `PF7628`).
+#[test]
+fn a_wavering_rim_whose_rail_leaves_its_end_face_is_refused() {
+    for (n, d, ripple) in [
+        (25, 1.4, 0.08),
+        (28, 1.4, 0.12),
+        (32, 1.4, 0.04),
+        (36, 0.8, 0.08),
+        (40, 1.4, 0.12),
+    ] {
+        let (c, picks) = wavering(n, 2, d, ripple);
+        let stock = prism(&c, 10.0);
+        let edges = picks.iter().map(|&(i, _)| {
+            let (a, b) = (c[i], c[(i + 1) % n]);
+            edge_at(
+                &stock,
+                [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]), 10.0],
+            )
+        });
+        let ask = BlendAsk {
+            edges: edges.collect(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        };
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let refused = blend_with(&stock, &[ask], &BlendOptions::default(), &mut cx).unwrap_err();
+        assert_eq!(refused.name(), "blend_unrolled", "{n} {d} {ripple}");
+    }
+}

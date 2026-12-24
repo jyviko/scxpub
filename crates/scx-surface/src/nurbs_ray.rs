@@ -668,6 +668,55 @@ mod tests {
         }
     }
 
+    /// Row PF7383: a ray that dips `dip` into a rational quarter cylinder and out again is hit
+    /// at both crossings, `sqrt(dip (2 r - dip))` either side of its deepest place over the
+    /// arc's plane, where the dip is far under the tolerance too: the ray fire solves by
+    /// [`Local::local_solve`] on its own, its hits not read as runs.
+    #[test]
+    fn a_ray_dipping_shallowly_into_a_quarter_cylinder_hits_it_twice() {
+        let (r, h) = (2.6, core::f64::consts::FRAC_1_SQRT_2);
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![-30.0, -30.0, 30.0, 30.0]).unwrap();
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for ([x, z], w) in [[r, 0.0], [r, r], [0.0, r]].into_iter().zip([1.0, h, 1.0]) {
+            for y in [-30.0, 30.0] {
+                points.push([x, y, z]);
+                weights.push(w);
+            }
+        }
+        let w = Some(Net::new(3, 2, weights).unwrap());
+        let n = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), w).unwrap();
+        let se = n.domain();
+        let s = Surface::Nurbs(Arc::new(n));
+        let ts = |h: &[CurveSurfaceHit]| -> Vec<f64> {
+            h.iter()
+                .filter_map(|h| match h {
+                    CurveSurfaceHit::Point { t, .. } => Some(*t),
+                    CurveSurfaceHit::Overlap { .. } => None,
+                })
+                .collect()
+        };
+        for a in [0.3, 0.7, 0.785, 1.0] {
+            for lean in [0.0, 0.5] {
+                for dip in [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8] {
+                    let (c, sn) = (fmath::cos(a), fmath::sin(a));
+                    let mid = Point3::new((r - dip) * c, 1.0, (r - dip) * sn);
+                    let along = Vec3::new(-sn, lean, c);
+                    let d = along.normalized().unwrap().as_vec();
+                    let line = Curve::Line(Line::new(mid - d * 5.0, d).unwrap());
+                    let ce = Extent1d::new(0.0, 10.0).unwrap();
+                    let half = (dip * (2.0 * r - dip)).sqrt() * along.length();
+                    let got = ts(&sampled(&line, &ce, &s, &se, &mut Budget::unlimited()));
+                    let [t0, t1] = got[..] else {
+                        panic!("{a} {lean} {dip:e}: two hits wanted: {got:?}");
+                    };
+                    let off = (t0 - 5.0 + half).abs().max((t1 - 5.0 - half).abs());
+                    assert!(off < 1e-9, "{a} {lean} {dip:e}: {got:?}, half {half}");
+                }
+            }
+        }
+    }
+
     /// Row PF5467 (a SolidCraft user's blade, the twist-0 control): an elliptic cylinder held
     /// as one closed net of four rational quadratic quarters (semi-axes 5 along x and 10 along
     /// y, 10 high, `u` repeating every 4 from the seam at the major tip (0, 10)), and a face of

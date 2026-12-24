@@ -39,15 +39,20 @@
 //! here they are followed through the composed [`Changes`].
 
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
-use scx_boolean::{BooleanOp, NoItems, boolean};
+use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
+use scx_curve::{Curve, CurveError};
 use scx_make::{Span, Turn};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{Place, Region, Segment};
 use scx_repair::heal_cusps_kept;
 use scx_surface::Surface;
@@ -186,7 +191,7 @@ impl Quadric {
 
 /// The material of one of the round's faces carried on across the opening, as a solid
 /// reaching past the column every way (the pin's `Support`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Support {
     /// What lies behind a plane: the prism of the square of half-width `half` about
     /// `origin` in (`x`, `y`), `x × y` the plane's outward normal, from `from` to `to` along
@@ -210,6 +215,23 @@ enum Support {
         axis: Vec3,
         inside: bool,
     },
+    /// The side of the surface `by` its normal points to (`front`), or the other: a wall
+    /// written as a NURBS surface, as it stands (row `PF7262`). What it is applied to, or
+    /// `block` where that is given, is cut by the surface's whole domain, which must divide it.
+    Net {
+        by: Surface,
+        front: bool,
+        block: Option<Box<Block>>,
+    },
+}
+
+/// A box over ranges of `frame`'s axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Block {
+    frame: Frame,
+    x: [f64; 2],
+    y: [f64; 2],
+    levels: [f64; 2],
 }
 
 /// Where a concave round's end on an opening's wall is carried on across the opening (the
@@ -222,6 +244,9 @@ struct PastOpening {
     profile: Region,
     /// The column's extent along the direction from the frame's origin.
     levels: [f64; 2],
+    /// The part of the column taken, where that is not all of it: past the NURBS face it
+    /// stands through (row `PF7262`).
+    stands: Option<Support>,
     /// The material of the round's two faces at its end, carried on.
     supports: [Support; 2],
     /// The material of the faces the walls rise to over the floor.
@@ -808,6 +833,7 @@ fn plan_at(
             frame,
             profile,
             levels,
+            stands: None,
             supports: [a, c],
             lids,
             beyond,
@@ -1032,6 +1058,7 @@ fn plan_over_at(
         frame,
         profile,
         levels,
+        stands: None,
         supports: [sa, sc],
         lids,
         // a step past the end along the edge, inside the opening
@@ -1182,12 +1209,50 @@ fn column(p: &PastOpening, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
         .iter()
         .map(|h| h.segments().to_vec())
         .collect();
-    m.prism(&p.frame, outer, holes, p.levels, cx)
+    let Some(col) = m.prism(&p.frame, outer, holes, p.levels, cx)? else {
+        return Ok(None);
+    };
+    match &p.stands {
+        Some(past) => within(&col, past, m, cx),
+        None => Ok(Some(col)),
+    }
 }
 
 /// The material of `s` within `within`: `None` where a step gives nothing.
-fn within(within: &Brep, s: Support, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
-    let (tool, how) = match s {
+fn within(within: &Brep, s: &Support, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
+    let (tool, how) = match *s {
+        Support::Net {
+            ref by,
+            front,
+            block: None,
+        } => return beside(within, by, front, m, cx),
+        Support::Net {
+            ref by,
+            front,
+            block: Some(ref b),
+        } => {
+            let at = [
+                [b.x[0], b.y[0]],
+                [b.x[1], b.y[0]],
+                [b.x[1], b.y[1]],
+                [b.x[0], b.y[1]],
+            ]
+            .map(|[x, y]| Point2::new(x, y));
+            let sides = at
+                .iter()
+                .zip(at.iter().cycle().skip(1))
+                .map(|(a, b)| Segment::line(*a, *b))
+                .collect();
+            let Some(whole) = m.prism(&b.frame, sides, Vec::new(), b.levels, cx)? else {
+                return Ok(None);
+            };
+            let Some(side) = beside(&whole, by, front, m, cx)? else {
+                return Ok(None);
+            };
+            return Ok(m
+                .op(within, &side, BooleanOp::Intersect, cx)?
+                .map(|d| d.body));
+        }
         Support::Behind {
             origin,
             x,
@@ -1271,6 +1336,25 @@ fn within(within: &Brep, s: Support, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Bre
         }
     };
     Ok(m.op(within, &tool, how, cx)?.map(|d| d.body))
+}
+
+/// The part of `within` on the side `front` of the surface `by`: `None` where it does not
+/// divide `within` or the split is refused.
+fn beside(within: &Brep, by: &Surface, front: bool, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Brep> {
+    let sides = m.run(
+        cx,
+        |cx| split(within, &Tool::Surface(by), cx),
+        |r| r.as_ref().map_or(0, |s| s.done.report.work),
+    )?;
+    let sides = match sides {
+        Ok(s) => s,
+        Err(e) => return m.failed(e.kind(), || crate::insert::OverOpeningWhy::Boolean(e), cx),
+    };
+    if sides.front.is_empty() || sides.back.is_empty() {
+        return Ok(None);
+    }
+    let side = if front { &sides.front } else { &sides.back };
+    Ok(sides.done.body.part(side, cx.doc).ok().map(|(b, _)| b))
 }
 
 const OUTSIDE: PointClass = PointClass::In(RegionId::OUTSIDE);
@@ -1373,10 +1457,14 @@ fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Change
 
 /// The edges of `body` through `p`: on each of the edge's faces and within `tol` of the
 /// edge itself (the pin's `edges_through`): of two spans of one curve between the same two
-/// faces, only the span holding `p`.
+/// faces, only the span holding `p`. Of those, the edges that run along `along`, the
+/// direction there of the edge `p` was read on, to the angle a chain runs on over
+/// ([`TURN_OVER_ANGLE`]): where a vertex stands at `p`, an edge that only ends there is not
+/// the edge meant (row PF7104: a rim's middle at the top of its wall's seam).
 pub(crate) fn edges_through(
     body: &Brep,
     p: Point3,
+    along: Vec3,
     tol: f64,
     over: Option<FaceId>,
     cx: &mut Cx<'_>,
@@ -1429,7 +1517,17 @@ pub(crate) fn edges_through(
             continue;
         }
         match closest_to_point(body, &[], &[e], p, &mut budget, cx.stop) {
-            Ok(Some(n)) if n.distance.mm() <= tol => out.push(e),
+            Ok(Some(n)) if n.distance.mm() <= tol => {
+                let runs = runs_along(body, e, (p, along), tol, &mut budget, cx.stop);
+                match runs {
+                    Ok(true) => out.push(e),
+                    Ok(false) => {}
+                    Err(e) => {
+                        cx.scratch.note_charged(budget.used());
+                        return Err(e);
+                    }
+                }
+            }
             Err(e) if stops(e.kind()) => {
                 cx.scratch.note_charged(budget.used());
                 return Err(stopped(e.kind(), cx));
@@ -1440,6 +1538,77 @@ pub(crate) fn edges_through(
     }
     cx.scratch.note_charged(budget.used());
     Ok(Some(out))
+}
+
+/// Whether edge `e` runs along `along`, either way, at its point nearest `p`, to
+/// [`TURN_OVER_ANGLE`] ([`curve_runs_along`]). An edge with no curve does not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn runs_along(
+    body: &Brep,
+    e: EdgeId,
+    at: (Point3, Vec3),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+        body.edge(e).map(scx_brep::Edge::shape)
+    else {
+        return Ok(false);
+    };
+    curve_runs_along(curve, interval, at, tol, budget, stop)
+}
+
+/// Whether the piece of `curve` over `interval` runs along `along`, either way, at its point
+/// nearest `p`, to [`TURN_OVER_ANGLE`]. That point is on the piece ([`Curve::foot_within`]):
+/// the foot of a `p` just past an end is the end, not the curve's own past it, where a small
+/// arc has turned on. A piece with no point within `tol` of `p`, no direction there, or
+/// whose foot is refused, does not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn curve_runs_along(
+    curve: &Curve,
+    interval: &Extent1d,
+    (p, along): (Point3, Vec3),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let foot = match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(inv) => curve.foot_within(interval, p, inv),
+        Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(false),
+    };
+    if foot.distance > tol {
+        return Ok(false);
+    }
+    let there = direction(curve, interval, foot.at);
+    Ok(there.is_some_and(|d| d.cross(along).length() <= fmath::sin(TURN_OVER_ANGLE)))
+}
+
+/// The unit direction of `curve` at `at`, read from inside `interval`.
+fn direction(curve: &Curve, interval: &Extent1d, at: f64) -> Option<Vec3> {
+    let side = if at < interval.max() {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    curve.jet::<1>(at, side).d[0].normalized().map(Vec3::from)
+}
+
+/// The middle of edge `e` and its unit direction there ([`edges_through`]).
+pub(crate) fn edge_middle_along(body: &Brep, e: EdgeId) -> Option<(Point3, Vec3)> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let at = interval.evaluate(0.5);
+    Some((curve.point(at), direction(curve, interval, at)?))
 }
 
 /// The middle point of edge `e`.
@@ -1698,12 +1867,12 @@ fn columns(
         let groups: Vec<Vec<Support>> = if p.both {
             vec![p.supports.to_vec()]
         } else {
-            p.supports.iter().map(|s| vec![*s]).collect()
+            p.supports.iter().map(|s| vec![s.clone()]).collect()
         };
         for group in groups {
             let mut fill = col.clone();
             // within the round's face(s), below the part's top over the opening
-            for s in group.into_iter().chain(p.lids.iter().copied()) {
+            for s in group.iter().chain(&p.lids) {
                 let Some(under) = within(&fill, s, m, cx)? else {
                     return Ok(Columns::Failed);
                 };
@@ -1815,7 +1984,7 @@ fn built(
     } = made_from;
     let mut mids = Vec::with_capacity(picked.len());
     for &e in picked {
-        let Some(mid) = edge_middle(body, e) else {
+        let Some(mid) = edge_middle_along(body, e) else {
             return Ok(None);
         };
         mids.push((e, mid));
@@ -1870,10 +2039,10 @@ fn built(
     let tolerance = plans.iter().map(|p| p.tolerance).fold(0.0_f64, f64::max);
     let mut at: Vec<EdgeId> = Vec::new();
     let over = m.hard_wall();
-    for &(_, mid) in &mids {
+    for &(_, (mid, along)) in &mids {
         let Some(through) = m.run(
             cx,
-            |cx| edges_through(&filled, mid, tolerance, over, cx),
+            |cx| edges_through(&filled, mid, along, tolerance, over, cx),
             |_| 0,
         )??
         else {
@@ -2062,6 +2231,43 @@ mod tests {
             acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
             basis: Basis::Measured,
         })
+    }
+
+    /// Row PF7104 (t2's review 1239M): a quarter of a circle of radius 1e-4, `p` on the circle
+    /// 0.05 past either end, 5e-6 off it: within a reach of 1e-5. The curve's own foot of `p`
+    /// is past the end, where the circle has turned 2.865 degrees, over the 2 a chain runs on
+    /// over. The arc runs along its own tangent at its end, not along the one past it; and past
+    /// the reach along none.
+    #[test]
+    fn a_small_arc_runs_as_it_does_at_its_end_not_past_it() {
+        const R: f64 = 1e-4;
+        const PAST: f64 = 0.05;
+        let quarter = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
+        let runs = |c: &Curve, at: (Point3, Vec3), tol: f64| {
+            curve_runs_along(c, &quarter, at, tol, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let c = scx_curve::Circle::new(Frame::WORLD, Length::from_mm(R), sense).unwrap();
+            let c = Curve::Circle(c);
+            let unit =
+                |t: f64| Vec3::from(c.jet::<1>(t, Approach::Above).d[0].normalized().unwrap());
+            for (end, out) in [(quarter.min(), -PAST), (quarter.max(), PAST)] {
+                let p = c.point(end + out);
+                // the case is what it says: within the reach, the curve's own foot past the end
+                let off = p.distance(c.point(end));
+                assert!((off - 2.0 * R * fmath::sin(PAST / 2.0)).abs() < 1e-15 && off < 1e-5);
+                assert!(!c.invert(p, Some(&quarter)).unwrap().is_inside());
+                for way in [1.0, -1.0] {
+                    let (own, past) = (unit(end) * way, unit(end + out) * way);
+                    assert!(runs(&c, (p, own), 1e-5), "{sense:?} {end} {way}: missed");
+                    assert!(!runs(&c, (p, past), 1e-5), "{sense:?} {end} {way}: taken");
+                    assert!(
+                        !runs(&c, (p, own), 0.9 * off),
+                        "{sense:?} {end} {way}: off it"
+                    );
+                }
+            }
+        }
     }
 
     /// A sheet in `z = 0` bounded by the cubic `(0, 0) (5, 0) (10, 0) (10, 0.01)`, which turns
