@@ -155,6 +155,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-cuts-under-a-square-wall-beside-a-leaning-one`](#round-cuts-under-a-square-wall-beside-a-leaning-one): a round that stops on a wall cuts under it once a second wall on the same face leans, even 13 mm away.
 - [`round-under-a-leaning-boss-jumps-with-its-size`](#round-under-a-leaning-boss-jumps-with-its-size): what a round leaves under a leaning boss jumps as the round grows past the foot, from the boss's own sides to straight down.
 - [`nearly-square-side-turned-on-its-mean-plane`](#nearly-square-side-turned-on-its-mean-plane): a side that rises along a bend's axis by up to the resolution is swept as a plane at its middle height, and the body loses volume without saying so.
+- [`union-loses-a-cylinder-dipping-under-the-tolerance`](#union-loses-a-cylinder-dipping-under-the-tolerance): a large cylinder on splines, 5e-6 into a block's face, is lost from the union.
+- [`tapered-cylinder-dipping-into-a-top-refused-or-negative`](#tapered-cylinder-dipping-into-a-top-refused-or-negative): a cylinder on splines that grows by 5e-6 to 3e-5 over its length and dips by that into a block's top: half the unions and differences are refused, one is a body of negative volume.
 
 **Wrong intersections, projections and sections**
 
@@ -1856,6 +1858,27 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx (PF7446): the same plane, and the body records what it moves (`Brep::removed`, with its warning): at most `T R L h / 4`, `R` the farther end's distance from the axis and `L` the side's width. The volume stays off by the formula above, within that. At h = 0 nothing is recorded.
 - Evidence: a print over 576 sweeps and 96 revolves in scx, and the sweeps of one sense in solidcore. Tests: scx-make `a_nearly_square_side_swept_round_a_bend_records_the_volume_it_moves` and its revolved and leaning-section twins.
 - Row: PF7446 (scx's own fix). Seen: pin 6fc7c8262c. Not asked: solidcore's revolve.
+
+### `union-loses-a-cylinder-dipping-under-the-tolerance`
+
+**The union of a block and a large cylinder on spline faces that dips 5e-6 into one of its faces is the block alone in volume, and the geometry check calls it valid.**
+- Input: a block 10 deep and 20 high along z, and a cylinder of radius 200 and height 10 inside that height, its axis along z at (1000, 0, 0), its faces written as their exact splines, its seam a quarter turn from the contact; the block's face stands 5e-6 inside the wall.
+- Truth: the block plus `10 pi 200^2` (1,256,637.06) less the overlap, `(40/3) h sqrt(2 r h)` = 2.98e-6 at h = 5e-6.
+- solidcore (6fc7c8262c, `boolean`, then `check`): 1,256,637.06 short of that, the cylinder's whole volume. The check says valid; the export fails ("a closed shell bounds two regions and encloses one").
+- Beside it: 22 of 24 such unions (radii 2, 20 and 200, x 0 and 1000, four places of the seam) are right. Radius 2 at x = 1000 with the seam on the contact gives the volume of a touch, 3e-7 more than the truth. As an analytic cylinder the radius 200 union gives a touch's volume (3e-6 more).
+- scx (PF6749): every one of them built, told from a touch by its volume, Full clean.
+- Evidence: `crates/scx-make/tests/net_touch.rs`, `a_cylinder_on_nets_passes_within_a_zone_of_a_blocks_top`.
+- Row: none for the pin; scx refused most of these before PF6749. Seen: pin 6fc7c8262c.
+
+### `tapered-cylinder-dipping-into-a-top-refused-or-negative`
+
+**A cylinder on spline faces whose radius grows by half a resolution zone to three over its length, dipping into a block's top by that growth, is refused in half the unions and differences, and one difference is a body of negative volume.**
+- Input: a cone of base radius 2 or 20, height 10, its top radius 5e-6, 1.5e-5 or 3e-5 larger, its faces written as their exact splines, lying along a block's top (the block 20 along the cone, 5 past it at either end, 2 r + 10 wide and 10 deep), its near end touching the top and its far end the growth inside it. Seam at 0, 45 and 270 degrees about the axis.
+- Truth: the block's `200 (2 r + 10)`, for the union plus the frustum `10 pi / 3 (r^2 + r R + R^2)`, each less the overlap, under 1e-6 of the whole.
+- solidcore (bce254529d, `boolean`, then `check`): of 36, 18 are right and valid; 17 are refused, 13 with `Status(1001)`, 2 `LoopLeftOpen`, 2 `ResultBoundsNoMaterial`. One, block less cone at radius 2, growth 1.5e-5, seam at 270, is 2925.66 short of a truth of 2800, so of negative volume; both checks call it invalid. Tilted to lie on the top along one ruling, all 36 are right and valid.
+- scx (PF7402): all 72 built with the right volume. Its Full check does not settle all of them: the order about the contact ruling is left undecided, and the crossing's trims read as sharp.
+- Evidence: `crates/scx-make/tests/net_touch.rs`, `a_cylinder_a_few_zones_off_one_lies_on_a_blocks_top_or_dips_into_it`.
+- Row: none for the pin. Seen: pin bce254529d.
 
 ## Wrong intersections, projections and sections
 

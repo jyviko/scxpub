@@ -228,7 +228,7 @@ fn a_dip_under_a_wide_rim_is_stated_at_its_own_depth() {
 /// cone's, off an extrusion by as much, so to both sides of where one is read as an extrusion.
 /// Tilted by that taper it lies on the block's top along one ruling; upright its far end dips
 /// into the top by the growth and its near end touches. Every union and difference is built, with the
-/// volume of what is there, in both modes, and no two of its faces cross or are left undecided.
+/// volume of what is there, in both modes, and the Full check finds no two of its faces crossing.
 ///
 /// Open: the Full check does not settle all of these bodies. Where the wall lies on the top it cannot
 /// tell the order of the faces about the ruling, tangent there, and where it dips in, the trims of
@@ -297,19 +297,19 @@ fn a_cylinder_a_few_zones_off_one_lies_on_a_blocks_top_or_dips_into_it() {
                             })
                             .unwrap();
                             let known = read
-                            .list
-                            .iter()
-                            .all(|f| matches!(f, Finding::TrimShape { .. }))
-                            && read.undecided.iter().all(|u| {
-                                matches!(
-                                    u,
-                                    Undecided::RadialOrder {
-                                        why: Why::Tangent,
-                                        ..
-                                    }
-                                )
-                            });
-                        if !known {
+                                .list
+                                .iter()
+                                .all(|f| matches!(f, Finding::TrimShape { .. }))
+                                && read.undecided.iter().all(|u| {
+                                    matches!(
+                                        u,
+                                        Undecided::RadialOrder {
+                                            why: Why::Tangent,
+                                            ..
+                                        }
+                                    )
+                                });
+                            if !known {
                                 wrong.push(format!("{what}: {read:?}").chars().take(400).collect());
                             }
                         }
