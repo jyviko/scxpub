@@ -2029,7 +2029,8 @@ fn close_turns(gap: f64) -> Blend {
 }
 
 /// Row PF6732 (t2 1222fE, 2): two knots the feet turn at, closer than the difference's step.
-/// A sampled knot at either, or between them, reads the rate of the piece it is asked for on
+/// A held chamfer's sampled knot (row `PF1992`; its rule is read here on a round's feet, which
+/// have a closed form) at either, or between them, reads the rate of the piece it is asked for on
 /// both sides, whichever way the march runs, never a probe past the other knot; the spans
 /// between them have their own length. The ball of radius 1 on the planes stands at
 /// `X = x + (y - 1) y' / x'` along the edge, so at the turns, where `y' = 0` within the gap,
@@ -2041,7 +2042,7 @@ fn a_sampled_knot_between_two_close_turns_reads_its_own_piece() {
     let end = 1.0 + gap;
     let at = |t: f64, side: Approach| {
         let s = station::solve(&b, t).unwrap();
-        b.rail_knot_sampled(&s, side).unwrap()
+        b.rail_knot_sampled_at_end(&s, side).unwrap()
     };
     let (below, above) = (Approach::Below, Approach::Above);
     for (t, side, bend) in [
@@ -2053,11 +2054,14 @@ fn a_sampled_knot_between_two_close_turns_reads_its_own_piece() {
         (end, above, BENDS[2]),
     ] {
         let k = at(t, side);
+        let x = super::station_x(k.station().unwrap());
+        // the rule a held chamfer's knots are read by
+        let near = |u: f64| station::feet_from(&b, u, x).map(|f| super::feet_x(&f));
+        let rates = b.sampled_dx_by_sides(t, x, side, near).unwrap().unwrap();
         for i in [0, 2] {
-            let got = k.velocity()[i];
+            let got = rates[i];
             assert!((got - (2.0 + bend)).abs() <= 0.02, "{t} {side:?}: {got}");
         }
-        let x = super::station_x(k.station().unwrap());
         let (_, sides) = b.feet_sides_sampled(t, x, [true, true]).unwrap();
         let want = match t {
             1.0 => [BENDS[0], BENDS[1]],
@@ -2093,7 +2097,10 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
                 Ok([u; 4])
             }
         };
-        assert!(b.sampled_dx(1.0, [1.0; 4], side, other_only).is_err());
+        assert!(
+            b.sampled_dx_by_sides(1.0, [1.0; 4], side, other_only)
+                .is_err()
+        );
         let own_only = |u: f64| {
             if sign * (u - 1.0) < 0.0 {
                 Err(u)
@@ -2102,7 +2109,7 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
             }
         };
         let got = b
-            .sampled_dx(1.0, [1.0; 4], side, own_only)
+            .sampled_dx_by_sides(1.0, [1.0; 4], side, own_only)
             .unwrap()
             .unwrap();
         assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
@@ -2111,7 +2118,10 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
     let end = 1.0 + f64::EPSILON;
     let any = |u: f64| Ok::<_, f64>([u; 4]);
     for (t, side) in [(1.0, Approach::Above), (end, Approach::Below)] {
-        let got = b.sampled_dx(t, [t; 4], side, any).unwrap().unwrap();
+        let got = b
+            .sampled_dx_by_sides(t, [t; 4], side, any)
+            .unwrap()
+            .unwrap();
         assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
         let sign = if side == Approach::Above { 1.0 } else { -1.0 };
         let other_only = |u: f64| {
@@ -2121,7 +2131,7 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
                 Ok([u; 4])
             }
         };
-        assert!(b.sampled_dx(t, [t; 4], side, other_only).is_err());
+        assert!(b.sampled_dx_by_sides(t, [t; 4], side, other_only).is_err());
     }
 }
 

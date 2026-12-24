@@ -2285,10 +2285,24 @@ impl Blend {
         side: Approach,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<Option<[f64; 4]>, E> {
-        if !self.held_along() {
-            return self.sampled_dx_by_breaks(t, x, side, near).map(Some);
+        if self.held_along() {
+            self.sampled_dx_by_sides(t, x, side, near)
+        } else {
+            self.sampled_dx_by_breaks(t, x, side, near).map(Some)
         }
-        let d = SAMPLED_STEP * (1.0 + t.abs());
+    }
+
+    /// [`Blend::sampled_dx`] of a held chamfer: a difference near a turning knot is one-sided, on
+    /// the side of the nearer one, at such a knot on `side`'s, and no probe passes another
+    /// ([`Blend::side_dx`]).
+    fn sampled_dx_by_sides<E>(
+        &self,
+        t: f64,
+        x: [f64; 4],
+        side: Approach,
+        near: impl Fn(f64) -> Result<[f64; 4], E>,
+    ) -> Result<Option<[f64; 4]>, E> {
+        let d = SAMPLED_STEP * (self.spine().unit() + t.abs());
         let turn = |from: f64, to: f64| self.turning_knot_between(from, to);
         let one_sided = if turn(t.next_down(), t.next_up()).is_some() {
             Some(side)
@@ -2373,7 +2387,7 @@ impl Blend {
             Approach::Above => 1.0,
             Approach::Below => -1.0,
         };
-        let d = SAMPLED_STEP * (1.0 + t.abs());
+        let d = SAMPLED_STEP * (self.spine().unit() + t.abs());
         // looked for past the farther probe, which so is short of it
         // (one a rounding from `t` is the turn at `t` itself)
         let end = self.turning_knot_ahead(t, t + 3.0 * s * d, SIDE_ROOM);
