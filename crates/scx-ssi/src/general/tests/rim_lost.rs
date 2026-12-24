@@ -25,6 +25,8 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
+use super::super::loops::Side;
+use super::super::rims::{Rims, rims};
 use super::super::{Branch, SsiError, Traced, intersect_crossing_under};
 
 /// The net of `degree` in `v` on one Bezier span each way.
@@ -85,17 +87,7 @@ fn wrong_of(t: &Traced, h: f64, c: f64) -> Option<String> {
 /// where it is traced on the closed form, `Ok(false)` where it is refused.
 fn outcomes(h: f64, c: f64) -> Vec<(String, Result<bool, String>)> {
     let mm = Length::from_mm;
-    let square = patch(
-        [0.0, 1.0],
-        [-1.0, 1.0],
-        1,
-        vec![
-            [0.0, -1.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [1.0, -1.0, 0.0],
-            [1.0, 1.0, 0.0],
-        ],
-    );
+    let square = square();
     let reach = 1.5_f64;
     // The blossom of y^3 at the ends' mixes.
     let cube = [-1.0, 1.0, -1.0, 1.0].map(|s| s * reach * reach * reach);
@@ -160,4 +152,146 @@ fn a_crossing_beside_a_side_within_the_resolution_is_traced() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Pairs whose crossing leaves by a side that stays within the tolerance of the net for over a
+/// hundredth of its length, down to a hundredth of the resolution off it: one curve on the closed
+/// form in both modes and orders (row PF2812: with that range read as a stretch, Sample refused
+/// them, and answered the last with a curve that ends off the crossing). One may be refused.
+#[test]
+fn a_crossing_out_through_a_long_near_range_is_traced() {
+    let mut wrong = Vec::new();
+    for (h, c) in [
+        (1e-7, 1e-2),
+        (1e-7, 1e-3),
+        (0.25e-6, 3e-4),
+        (0.75e-6, 5e-5),
+        (0.99e-6, 3e-4),
+        (0.99e-6, 1e-4),
+        (1e-8, 1e-3),
+    ] {
+        for (at, got) in outcomes(h, c) {
+            match got {
+                Ok(true) => {}
+                // Both its ends are found; the side `x = 0` is read as coincident there.
+                Ok(false) if (h, c) == (0.25e-6, 3e-4) => {}
+                Ok(false) => wrong.push(format!("{at}: refused")),
+                Err(e) => wrong.push(format!("{at}: {e}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the sides of `a` and `b` hold ([`rims`]), in `proofs`.
+fn sides(a: &(Surface, Extent2d), b: &(Surface, Extent2d), proofs: Proofs) -> Rims {
+    let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+    rims(
+        [&a.0, &b.0],
+        [&a.1, &b.1],
+        res,
+        res.zone(),
+        proofs,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap()
+}
+
+/// The square `z = 0` over `x` in 0..1 and `y` in -1..1.
+fn square() -> (Surface, Extent2d) {
+    patch(
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        1,
+        vec![
+            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+    )
+}
+
+/// The square's side `x = 1` lies along the end of the net `z = h + c x y^3`, within the
+/// tolerance of it for a tenth of its length, and goes through it once, across the crossing: a
+/// point there, no stretch, though the range is long (row PF2812: the stretch took the crossing's
+/// start with it). So does the net's own side.
+#[test]
+fn a_range_the_crossing_runs_across_is_a_point() {
+    let reach = 1.5_f64;
+    let cube = [-1.0, 1.0, -1.0, 1.0].map(|s| s * reach * reach * reach);
+    for (h, c) in [
+        (0.25e-6, 1e-2),
+        (0.25e-6, 1e-3),
+        (0.75e-6, 5e-5),
+        // The surfaces cross at 1.4e-6 there, under the angle taken for parallel.
+        (1e-8, 1e-3),
+    ] {
+        let mut pts = Vec::new();
+        for x in [-1.0, 1.0] {
+            for (y, k) in [-reach, -0.5, 0.5, reach].into_iter().zip(cube) {
+                pts.push([x, y, h + c * x * k]);
+            }
+        }
+        let twist = patch([-1.0, 1.0], [-reach, reach], 3, pts);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for r in [
+                sides(&square(), &twist, proofs),
+                sides(&twist, &square(), proofs),
+            ] {
+                let at = format!("h {h} c {c} {proofs:?}: {r:?}");
+                assert!(r.undecided.is_empty(), "{at}");
+                assert!(r.stretches.iter().all(|s| s.on.1 != Side::UHigh), "{at}");
+                let there: Vec<_> = r.points.iter().filter(|p| p.point.x > 0.5).collect();
+                assert!(!there.is_empty(), "{at}");
+                // The root, to a height of 1e-15 over the slope there.
+                let y = -fmath::cbrt(h / c);
+                let slack = 1e-15 / (3.0 * c * y * y);
+                for p in there {
+                    assert!((p.point.y - y).abs() <= slack.max(1e-12), "{y}, {at}");
+                }
+            }
+        }
+    }
+}
+
+/// A wall standing on the curve `z = h + c y^3` crosses the plane `z = 0` along the plane's end,
+/// `x = 1`, as far as its foot is below it: from the corner to where the foot comes through. That
+/// range stays a stretch, for the crossing runs along it.
+#[test]
+fn a_range_the_crossing_runs_along_is_a_stretch() {
+    let (h, c, reach) = (0.25e-6, 1e-2, 1.5_f64);
+    let cube = [-1.0, 1.0, -1.0, 1.0].map(|s| s * reach * reach * reach);
+    let mut pts = Vec::new();
+    for z in [0.0, 1.0] {
+        for (y, k) in [-reach, -0.5, 0.5, reach].into_iter().zip(cube) {
+            pts.push([1.0, y, z + h + c * k]);
+        }
+    }
+    let wall = patch([0.0, 1.0], [-reach, reach], 3, pts);
+    let through = -fmath::cbrt(h / c);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let r = sides(&wall, &square(), proofs);
+        assert!(!r.stretches.is_empty(), "{proofs:?}: {r:?}");
+        let mut whole = false;
+        for s in &r.stretches {
+            assert_eq!(s.on, (1, Side::UHigh), "{proofs:?}");
+            let [from, to] = [&s.ends[0], &s.ends[1]].map(|e| e.point.y);
+            if from <= -1.0 + 1e-12 {
+                whole = (to - through).abs() <= 1e-6;
+                continue;
+            }
+            // Past there the foot is off the plane: a further piece is one within the tolerance.
+            for y in [from, to] {
+                let foot = (h + c * y * y * y).abs();
+                assert!(
+                    y >= through - 1e-6 && foot <= 1e-6,
+                    "{proofs:?}: {from} to {to}"
+                );
+            }
+        }
+        assert!(whole, "{proofs:?}: {r:?}");
+    }
 }
