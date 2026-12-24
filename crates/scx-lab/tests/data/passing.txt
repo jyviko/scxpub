@@ -136,8 +136,6 @@ pin post_cross_cut_seam ring_seam_85
 pin post_cross_cut_seam ring_seam_86
 pin post_cross_cut_seam ring_seam_87
 pin post_cross_cut_seam ring_seam_88
-pin post_cross_cut_seam ring_seam_93
-pin post_cross_cut_seam ring_seam_95
 pin spindles one_tilt_0_1
 pin spindles one_tilt_0_1_nurbs
 pin spindles star_made_45
@@ -286,6 +284,11 @@ scx hole_tangent_wall gap1_chamfer_3
 scx hole_tangent_wall round_2
 scx hole_tangent_wall three_walls_gaps_round
 scx post_cross_cut_seam bore_seam_split_nurbs
+scx post_cross_cut_seam ring_seam_100
+scx post_cross_cut_seam ring_seam_101
+scx post_cross_cut_seam ring_seam_91
+scx post_cross_cut_seam ring_seam_95_r1_45
+scx post_cross_cut_seam ring_seam_98
 scx post_cross_cut_seam seam_100
 scx post_cross_cut_seam seam_260
 scx post_cross_cut_seam seam_90_nurbs
