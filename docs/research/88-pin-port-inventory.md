@@ -155070,6 +155070,36 @@ whose seam the window had cut a new seam.
 - **Refused by name:** a buried ball closed again (its wall would be a new shell; solidcore refuses too); a window over a seam or a pole when several faces move at once.
 - solidcore refuses every closing (docs/12 `plane-moved-past-a-round-recess-refused`).
 
+
+
+## PF7861 as built (12-24): a short wall between a pocket's corner and a hole closes under the wall
+
+- The pin's #37233 (solidcraft#37004), `offset_executive::short_wall`, ported as `strip::short` and called from `strip::rails` where the pin
+  calls it. A pocket runs into a round hole and leaves a short side between its corner and the hole. Moved in by more than a certain
+  distance that side is empty, its two ends having changed places. Main kept it, turned round, and cut the wall beside the hole too thin: 96 mm3
+  too little on the pin's part, clean in the full check.
+- Decided up front in the section across the three walls (lines and circles): the two corners are followed inward from where they
+  are, and the side is out where they have passed each other and its neighbours meet. It is then deleted from the cavity's source, as
+  the other strips are.
+- The three walls need not be exactly parallel: rulings that drift apart by the tolerance over the wall's length are read as one direction. The
+  section takes a plane by its whole equation at its own height and a cylinder where its axis crosses it, wherever along the direction
+  their frames stand. The tilt over the body's height, and rounding, are carried to the corners (`4 drift / sine`, held only where the
+  curves turn by less than half the sine in that disc), and the side is out only where its corners have passed each other by more.
+  What that leaves open stays in, as on main: a side within that much of closing, or a corner too shallow for the bound.
+- A round wall is read only where it runs less than half a turn between its corners, told by the side of each corner's ruling its face lies
+  on. The long way round stays in, as on main.
+- Not taken out where the hole's wall may come back out past the pocket's next side: the outline is not right with the side left out
+  either. Ruled out only where, at every height, the two stay apart (outside or inside each other), or cross before the corner of a straight next side, or the wall
+  between them is gone as well; a wall there that is not read keeps the short side in. The test's part is refused `FacesUndecided`, as before; the pin refuses too.
+- Nets are not read, so a short side beside one goes as it did. Over ten slots, walls of 1, 2, 3.6 and 5 and every mix of the three walls on
+  nets, both modes: 560 answers, all refused, none wrong. Most name the edge that vanishes (`TopologyChanges`). With the slot's side alone on
+  its net, and at a wall of 5 with the hole on its net and the short side not, it is the gate that cannot tell whether two faces cross
+  (`FacesUndecided`): seen at each size tried, not shown for others.
+- Checked against the plate's volume by hand, five slots and their mirror images; the pin at c72e97cac7 gives the same ten.
+- Tests: `shell_short_wall` (both of the pin's, the nets), and the pin's four unit tests in `strip::short`.
+- Cost (instructions:u, release, op only, the pin's part with the slot from 0): main 21.4M Prove and 21.7M Sample, with the wrong body; now 19.5M
+  and 19.8M; the pin 12.07G. The parts refused cost what they did (the hole that comes back out 11.4M; all nets 4.91G Prove, 3.30G Sample).
+
 sampled: none. retries: none.
 
 ## PF7831 as built (2026-12-24): a piece's net is cut where its parameters are
