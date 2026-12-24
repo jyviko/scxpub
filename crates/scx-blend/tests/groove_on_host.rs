@@ -26,6 +26,7 @@ use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, Origin};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
@@ -393,8 +394,15 @@ fn a_corner_a_bevel_ends_off_says_how_far() {
 /// and still nothing but its own circles cuts it.
 #[test]
 fn a_turned_slit_leaves_the_toruss_own_seams() {
-    for (s, closes) in [(0.3, true), (1.2, true), (1.5, false)] {
-        let body = grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample);
+    // (just below its wrap a wall's chamfer turns the torus's frame to keep its seam off the
+    // band: at half 10, turned 2 degrees)
+    for (z_a, half, tilt, s, closes) in [
+        (6.15, 5.0, 15.0, 0.3, true),
+        (6.15, 5.0, 15.0, 1.2, true),
+        (6.15, 5.0, 15.0, 1.5, false),
+        (8.0, 10.0, 2.0, 3.015_191, true),
+    ] {
+        let body = grooved_turned(true, z_a, half, tilt, Proofs::Sample);
         let (out, _) = chamfer_under(&body, &rims(&body), s, Proofs::Sample).unwrap();
         // the torus's edges with torus on both sides
         let cuts = |b: &Brep| {
@@ -409,8 +417,21 @@ fn a_turned_slit_leaves_the_toruss_own_seams() {
         };
         let own = cuts(&body);
         let left = cuts(&out);
+        // and the torus is still on its own frame
+        let torus = |b: &Brep| {
+            let mut on = b.faces().map(|f| f.surface().clone());
+            on.find(|s| matches!(s, Surface::Torus(_)))
+        };
+        assert_eq!(torus(&out), torus(&body), "s {s}");
         for (c, over) in &left {
-            let known = own.iter().any(|(o, _)| o == c);
+            // on one of its own circles all along, wherever it starts there
+            let known = own.iter().any(|(o, _)| {
+                let Curve::Circle(o) = o else { return false };
+                (0..=8).all(|k| {
+                    let p = c.point(over.min() + f64::from(k) / 8.0 * over.length());
+                    o.closest(p).distance < 1e-9
+                })
+            });
             assert!(known, "s {s}: cut from {:?}", c.point(over.min()));
         }
         // the circle at the back stands in the plane x = 0

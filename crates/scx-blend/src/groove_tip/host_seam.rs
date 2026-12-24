@@ -12,17 +12,26 @@
 //! are imprinted on the host's faces, and the cuts that stood in for them are taken out. Where
 //! it has none, the face does not close that way any more (a bevel's rail that runs round is its
 //! edge), nothing stands in for the seam, and the body is left as it is.
+//!
+//! A wall's chamfer may also have turned the host's frame about the ring's axis, to keep its
+//! seam off the band. The united faces are first written on the part's own frame again
+//! ([`seated`]), so that what is the host's is told by its surface here and after.
 
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
 use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, NoItems, imprint_curves};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, Origin, Origins, VertexId};
-use scx_curve::Curve;
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, FaceId, FitCause, Origin, Origins, PcurveWriteError, VertexId,
+};
+use scx_curve::{Circle, Curve};
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
-use scx_surface::Surface;
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::vector3d::Point3;
+use scx_surface::{Surface, Torus};
 
 use super::GrooveTipError;
 
@@ -31,6 +40,77 @@ struct Seam {
     edge: EdgeId,
     curve: Curve,
     over: Extent1d,
+}
+
+/// Whether `s` is the torus `t` with its frame turned about the ring's axis.
+fn turned(s: &Surface, t: &Torus) -> bool {
+    let Surface::Torus(o) = s else { return false };
+    let (f, g) = (o.frame(), t.frame());
+    f.origin() == g.origin()
+        && f.z() == g.z()
+        && f.x() != g.x()
+        && (o.major(), o.minor(), o.sense(), o.pole())
+            == (t.major(), t.minor(), t.sense(), t.pole())
+}
+
+/// `united` with each of its faces on the host's torus on the host's own frame; `None` where no
+/// face's was turned.
+///
+/// # Errors
+///
+/// [`GrooveTipError::Seam`] where a face's curves are not written on that frame within what
+/// their edges record.
+fn seated(
+    united: &Brep,
+    host: &Surface,
+    t: &Torus,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Done<NoItems>>, GrooveTipError> {
+    let off: Vec<FaceId> = united
+        .faces()
+        .filter(|f| turned(f.surface(), t))
+        .map(scx_brep::Face::id)
+        .collect();
+    if off.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = united.edit();
+    for f in off {
+        draft.edit_face(f, |r| r.surface = host.clone());
+        let fitted = draft
+            .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
+            .map_err(|e| match e {
+                _ if cx.stop.is_set() => GrooveTipError::Boolean(BooleanError::Cancelled),
+                PcurveWriteError::Fit {
+                    cause: FitCause::Exhausted(_),
+                    ..
+                } => GrooveTipError::Boolean(BooleanError::Exhausted {
+                    limit: budget.limit(),
+                }),
+                _ => GrooveTipError::Seam,
+            })?;
+        if fitted.iter().any(|u| u.raise.is_some()) {
+            return Err(GrooveTipError::Seam);
+        }
+    }
+    let (out, changes) = draft
+        .finish_sides_carried(cx.doc, &[united])
+        .map_err(|_| GrooveTipError::Seam)?;
+    let report = Report::new(Vec::new(), Vec::new(), Vec::new(), 0);
+    Ok(Some(Done::new(out, changes, report)))
+}
+
+/// Whether two curves are one circle, wherever each starts and whichever way it runs.
+fn one_circle(a: &Curve, b: &Curve) -> bool {
+    let (Curve::Circle(c), Curve::Circle(d)) = (a, b) else {
+        return a == b;
+    };
+    let (r, z) = (c.radius().mm(), c.frame().z().as_vec());
+    let near = 1e-14 * (r + c.frame().origin().to_vec().length());
+    (r - d.radius().mm()).abs() <= near
+        && c.frame().origin().distance(d.frame().origin()) <= near
+        && z.cross(d.frame().z().as_vec()).length() <= 1e-14
 }
 
 /// Whether both sides of `e` are the host's.
@@ -63,11 +143,23 @@ fn seams(part: &Brep, host: &Surface) -> Vec<Seam> {
 fn stand_ins(body: &Brep, host: &Surface, own: &[Seam]) -> Vec<EdgeId> {
     cuts(body, host)
         .filter(|e| match e.shape() {
-            EdgeShape::Curve { curve, .. } => !own.iter().any(|s| s.curve == *curve),
+            EdgeShape::Curve { curve, .. } => !own.iter().any(|s| one_circle(&s.curve, curve)),
             EdgeShape::Collapsed => false,
         })
         .map(|e| e.id())
         .collect()
+}
+
+/// The parameter of `c` nearest `p`.
+fn angle(c: &Circle, p: Point3) -> f64 {
+    let (f, w) = (c.frame(), p - c.frame().origin());
+    let (x, y) = (w.dot(f.x().as_vec()), w.dot(f.y().as_vec()));
+    let turn = fmath::atan2(y, x);
+    if c.sense() == Sense::Reversed {
+        -turn
+    } else {
+        turn
+    }
 }
 
 /// The stretches of `seam`, a circle, that no edge of `body` on it covers, each longer than `least`
@@ -78,13 +170,17 @@ fn missing(body: &Brep, seam: &Seam, least: f64) -> Vec<Extent1d> {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
         };
-        if *curve != seam.curve {
+        let (Curve::Circle(c), true) = (&seam.curve, one_circle(&seam.curve, curve)) else {
             continue;
-        }
-        // the same arc as many turns on as the seam's stretch is written
-        let turn = ((interval.min() - seam.over.min()) / TAU).floor() * TAU;
+        };
+        // the arc in the seam's own angle, from the end the seam's way comes to first
+        let half = interval.length() / 2.0;
+        let mid = angle(c, curve.point(interval.min() + half));
+        let start = mid - half;
+        // and as many turns on as the seam's stretch is written
+        let turn = ((start - seam.over.min()) / TAU).floor() * TAU;
         for by in [turn, turn + TAU] {
-            let [a, b] = [interval.min() - by, interval.max() - by];
+            let [a, b] = [start - by, start - by + 2.0 * half];
             left = left
                 .into_iter()
                 .flat_map(|[lo, hi]| [[lo, hi.min(a)], [lo.max(b), hi]])
@@ -98,12 +194,12 @@ fn missing(body: &Brep, seam: &Seam, least: f64) -> Vec<Extent1d> {
 }
 
 /// What putting the host's seams back did to the united body, as one edit of it; `None` where
-/// nothing stands in for a seam of the `part`'s.
+/// the host's frame is its own and nothing stands in for a seam of the `part`'s.
 ///
 /// # Errors
 ///
 /// [`GrooveTipError::Boolean`] for an imprint that does not finish, and [`GrooveTipError::Seam`]
-/// where a cut that stands in for a seam does not come out.
+/// where the host's frame is not put back, or a cut that stands in for a seam does not come out.
 pub(super) fn put_back(
     part: &Brep,
     united: &Brep,
@@ -115,16 +211,16 @@ pub(super) fn put_back(
         return Ok(None);
     };
     let own = seams(part, host);
-    if stand_ins(united, host, &own).is_empty() {
-        return Ok(None);
+    let mut done = seated(united, host, t, budget, cx)?;
+    if stand_ins(done.as_ref().map_or(united, |d| &d.body), host, &own).is_empty() {
+        return Ok(done);
     }
     let zone = united.resolution().zone();
     let least = zone.mm() / (t.major().mm() + t.minor().mm());
-    let mut done: Option<Done<NoItems>> = None;
     // the seams partly there first: their ends are the face's own vertices
     let mut gaps: Vec<(bool, Cut)> = Vec::new();
     for s in own.iter().filter(|s| matches!(s.curve, Curve::Circle(_))) {
-        for gap in missing(united, s, least) {
+        for gap in missing(done.as_ref().map_or(united, |d| &d.body), s, least) {
             let whole = gap.length() >= TAU - least;
             gaps.push((
                 whole,
@@ -243,7 +339,7 @@ pub(super) fn name(part: &Brep, host: &Surface, done: &mut Done<NoItems>) {
     };
     for (e, from) in &mut done.changes.edges.created {
         let on = done.body.edge(*e).and_then(|e| match e.shape() {
-            EdgeShape::Curve { curve, .. } => own.iter().find(|s| s.curve == *curve),
+            EdgeShape::Curve { curve, .. } => own.iter().find(|s| one_circle(&s.curve, curve)),
             EdgeShape::Collapsed => None,
         });
         if let Some(s) = on {
