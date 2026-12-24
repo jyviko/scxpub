@@ -145,6 +145,8 @@ impl scx_brep::Located for ReplaceUnsupported {
 }
 
 #[cfg(test)]
+mod circle_cut_tests;
+#[cfg(test)]
 mod closure_tests;
 mod continued;
 mod flip;
@@ -6552,6 +6554,11 @@ fn same_direction(a: Vec3, b: Vec3) -> bool {
 /// the old branch, even past the trim. Preferring a far hit on the old
 /// arc can put opposite ends of one ruling on different lines. A tangent
 /// start has no preferred branch and keeps the ordinary trim rule.
+///
+/// So too a tilted cut of a `seam` (a circle with one face on both its
+/// sides), while the old end stays on its side of the diameter as it
+/// turns. An end that does not, or stands too near the diameter to tell,
+/// keeps the ordinary trim rule.
 fn continues_circle_cut(
     c: &Curve,
     seam: bool,
@@ -6578,18 +6585,30 @@ fn continues_circle_cut(
     if !seam {
         return false;
     }
-    // A seam is a chart cut, not the physical limit of the face. The
-    // two hits are symmetric about a diameter perpendicular to the
-    // chord. If the old end stays strictly on the same side of that
-    // diameter as it turns, the nearer hit continues this end, even
-    // when only the other hit lies inside the old trim.
     let next = m.cross(circle.frame().z().as_vec());
-    let alignment = side.dot(next);
-    let projected = radial.dot(next) * alignment.signum();
-    next.length() > SAME_DIRECTION
-        && alignment.abs() > SAME_DIRECTION * side.length() * next.length()
-        && projected.abs() > tol * next.length()
-        && projected.is_sign_positive() == branch.is_sign_positive()
+    // A seam is a chart cut, not the physical limit of the face. The two hits
+    // stand a half chord either side of the diameter square to the chord, so
+    // the hit on the old end's side of it is the nearer one, and, as long as
+    // the end keeps its side while the chord turns, the one this end moves to,
+    // even when only the other hit lies inside the old trim. With `half` the
+    // half chord and `off` the old end's distance from the diameter, the far
+    // hit is farther by at least `half * off / r` (the squares differ by
+    // `4 * half * off`, the distances add up to at most `4 r`): past the
+    // tolerance, nearness alone tells the two apart ([`Work::hit_contact`]).
+    let aligned = side.dot(next);
+    if next.length() <= SAME_DIRECTION || aligned.abs() <= SAME_DIRECTION {
+        return false;
+    }
+    let r = circle.radius().mm();
+    let turned = radial.dot(next);
+    // the products are rounded by a few `EPSILON * r`: a margin past that
+    if branch.abs() <= SAME_DIRECTION * r || turned.abs() <= SAME_DIRECTION * r {
+        return false;
+    }
+    let off = turned.abs() / next.length();
+    let depth = (to.frame().origin() - circle.frame().origin()).dot(m) / next.length();
+    let half = (r * r - depth * depth).max(0.).sqrt();
+    (turned * aligned > 0.) == (branch > 0.) && half * off > tol * r
 }
 
 /// The sphere face among `faces` where they are one sphere and one cylinder whose axis line
