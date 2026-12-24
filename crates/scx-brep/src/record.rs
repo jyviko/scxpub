@@ -197,6 +197,24 @@ impl LoopRecord {
     pub const fn new(uses: Vec<EdgeUse>) -> Self {
         Self { uses }
     }
+
+    /// The uses without the slits among them: an edge run one way and then straight back along the
+    /// same pcurve. The two runs undo each other: without them the loop winds about every place as
+    /// often as before and holds the same signed area.
+    pub(crate) fn unslit(&self) -> Vec<&EdgeUse> {
+        let mut kept: Vec<&EdgeUse> = Vec::with_capacity(self.uses.len());
+        for u in &self.uses {
+            let back = kept
+                .last()
+                .is_some_and(|k| k.edge == u.edge && k.sense != u.sense && k.geom == u.geom);
+            if back {
+                kept.pop();
+            } else {
+                kept.push(u);
+            }
+        }
+        kept
+    }
 }
 
 /// One pass of a face's loop along an edge: the edge, which way, and its image in the

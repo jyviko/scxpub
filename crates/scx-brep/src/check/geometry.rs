@@ -649,25 +649,6 @@ impl<'a> Piece<'a> {
     }
 }
 
-/// `uses` without the slits among them: an edge run one way and then straight back along the same
-/// pcurve. The two runs undo each other, so without them every place is covered as often as before.
-/// Followed as pieces they would be read apart: where a slit slants little across the rows (a coil's
-/// helix on the rod it touches, row PF7888), moving it by a zone moves it many zones along a row.
-fn unslit(uses: &[EdgeUse]) -> Vec<&EdgeUse> {
-    let mut kept: Vec<&EdgeUse> = Vec::with_capacity(uses.len());
-    for u in uses {
-        let back = kept
-            .last()
-            .is_some_and(|k| k.edge == u.edge && k.sense != u.sense && k.geom == u.geom);
-        if back {
-            kept.pop();
-        } else {
-            kept.push(u);
-        }
-    }
-    kept
-}
-
 /// The loops of `face` in pieces: each use broken at its pcurve's knots, and the straight steps
 /// over the joints' gaps and the pcurves' breaks, which close each loop as [`overlaps`] does.
 /// `None` once they are more than [`FOLLOWED_PIECES`].
@@ -675,7 +656,10 @@ fn pieces_of(face: &FaceRecord) -> Option<Vec<Piece<'_>>> {
     let mut pieces: Vec<Piece<'_>> = Vec::new();
     for l in &face.loops {
         let first = pieces.len();
-        for u in unslit(&l.uses) {
+        // Followed as pieces a slit's two runs would be read apart: where it slants little across
+        // the rows (a coil's helix on the rod it touches, row PF7888), moving it by a zone moves it
+        // many zones along a row.
+        for u in l.unslit() {
             match &u.geom {
                 UseGeom::Point(p) => pieces.push(Piece::step(*p, *p)),
                 UseGeom::Pcurve { curve, interval } => {

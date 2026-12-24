@@ -114,3 +114,21 @@ fn a_thin_crescent_is_signed_by_its_closed_form_not_its_samples() {
     assert_eq!(lp.is_outer(&plane), Some(true));
     assert_eq!(reversed(&lp).is_outer(&plane), Some(false));
 }
+
+/// A slit, the half ellipse run and straight back, holds no area: alone it is neither an outer loop
+/// nor a hole, and inside the crescent's own loop it leaves the crescent's sign (row PF7888: the
+/// helix a coil touches its rod along).
+#[test]
+fn a_slit_alone_has_no_side_and_leaves_a_loops_own() {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let (lp, _) = crescent();
+    let out = EdgeUse::new(EdgeId::from_raw(1), Sense::Forward, lp.uses[0].geom.clone());
+    let back = EdgeUse::new(out.edge, Sense::Reversed, out.geom.clone());
+    let slit = LoopRecord::new(vec![out.clone(), back.clone()]);
+    assert_eq!(slit.is_outer(&plane), None);
+    let mut with = lp.uses;
+    with.splice(0..0, [back, out]);
+    let with = LoopRecord::new(with);
+    assert_eq!(with.is_outer(&plane), Some(true));
+    assert_eq!(reversed(&with).is_outer(&plane), Some(false));
+}
