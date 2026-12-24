@@ -509,8 +509,8 @@ impl Search<'_> {
                 if !self.may_meet(&leaf_box) {
                     continue;
                 }
-                let mut todo: Vec<_> = ranges.iter().rev().copied().collect();
-                while let Some((t, b)) = todo.pop() {
+                let mut todo: Vec<_> = ranges.iter().rev().map(|&(t, b)| (t, b, t)).collect();
+                while let Some((t, b, whole)) = todo.pop() {
                     self.tick(budget)?;
                     if b.is_some_and(|b| b.intersect(leaf_box).is_none()) {
                         continue;
@@ -522,10 +522,21 @@ impl Search<'_> {
                     // half whose box misses the leaf's is no pair.
                     let split = bigger || self.turn_deg(t) > LEAF_TURN_DEG;
                     if split && let Some(halves) = super::halves(t) {
-                        todo.extend(halves.into_iter().rev().map(|h| (h, self.span_box(h))));
+                        todo.extend(
+                            halves
+                                .into_iter()
+                                .rev()
+                                .map(|h| (h, self.span_box(h), whole)),
+                        );
                         continue;
                     }
-                    self.local_pair(&Cell { u, v, t }, bigger, &mut roots, budget)?;
+                    let [pu, pv] = job.clip;
+                    let room = Cell {
+                        u: pu,
+                        v: pv,
+                        t: whole,
+                    };
+                    self.local_pair(&Cell { u, v, t }, &room, bigger, &mut roots, budget)?;
                 }
             }
         }
@@ -740,10 +751,13 @@ impl Search<'_> {
     }
 
     /// `SmCSIGlobalSolver::LocalSolve` on one patch and one piece of the curve: the pin's
-    /// guesses, each solved locally; the roots within `tol` inside the cell are kept.
+    /// guesses, each solved locally; each within `room`, the whole patch's clip and
+    /// curve piece: a leaf is where a solve starts, not where it must end (row PF8448: a crossing
+    /// 6e-4 from a corner of four leaves was met from none of them, held in its own).
     fn local_pair(
         &self,
         cell: &Cell,
+        room: &Cell,
         bigger: bool,
         roots: &mut Vec<Root>,
         budget: &mut Budget,
@@ -783,7 +797,7 @@ impl Search<'_> {
             *first = (uv, t);
         }
         for (uv, t) in guesses {
-            if let Some(r) = self.local_solve(cell, uv, t, budget)? {
+            if let Some(r) = self.local_solve(room, uv, t, budget)? {
                 roots.push(r);
             }
         }
