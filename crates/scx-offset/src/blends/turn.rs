@@ -419,6 +419,9 @@ fn apply_turn<K>(
         }
         // Recognize stops on the original body, just as restore does.
         // Removing an outer blend can change the shape of a neighbour.
+        // perf: each layer is a removal of its own. Where the walls are nets its cut can take
+        // minutes in scx-boolean's edge and face contacts: seen on a block with four blends
+        // in a chain, an edit that was refused at once while the bevel's size was misread.
         let inside = with_ends(body, &inner, &[])?;
         if middle.is_empty() {
             return strip(stock, &inner, &inside, cx, step).map(Some);
