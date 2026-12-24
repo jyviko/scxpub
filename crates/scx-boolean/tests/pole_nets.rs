@@ -3,7 +3,12 @@
 //! different places, each less a quarter wedge about the centre's upright, one or both turned to
 //! NURBS, joined. Volumes are the ball's by angle.
 
-#![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_methods)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::disallowed_methods,
+    clippy::indexing_slicing
+)]
 
 use core::f64::consts::PI;
 
