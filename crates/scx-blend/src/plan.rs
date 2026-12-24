@@ -217,6 +217,9 @@ pub struct Corner {
     /// At a closed edge's Join: the seams that lie inside the round's band, taken out of
     /// [`Corner::others`] (the pin's `seams_short_of_rails`, [`crate::short_seam`]).
     short_seams: Vec<crate::short_seam::ShortSeam>,
+    /// The balls' own seams that end at the vertex, which are no edges of the corner, taken out
+    /// of [`Corner::others`] ([`crate::ball_seam`], rows `PF7447`, `PF7490`).
+    own_seams: Vec<crate::ball_seam::BallSeam>,
     /// At a [`CornerKind::Turn`]: the seams of the support both blends run along (both fins on
     /// it), taken out of [`Corner::others`] (row `PF4882`). The pin's corner ring counts such a
     /// seam as one more edge and classifies the Turn the same (`total_eus` 3 or 4,
@@ -273,6 +276,12 @@ impl Corner {
     /// not among [`Corner::others`] ([`crate::short_seam`]).
     pub(crate) fn short_seams(&self) -> &[crate::short_seam::ShortSeam] {
         &self.short_seams
+    }
+
+    /// The balls' own seams at the vertex, not among [`Corner::others`]: each goes, and is laid
+    /// again to the face's new boundary ([`crate::ball_seam`]).
+    pub(crate) fn own_seams(&self) -> &[crate::ball_seam::BallSeam] {
+        &self.own_seams
     }
 
     /// The seams at a Turn of the support both blends run along, not among
@@ -4832,6 +4841,7 @@ fn plan_body(
                         others,
                         sides: None,
                         short_seams: Vec::new(),
+                        own_seams: Vec::new(),
                         turn_seams: Vec::new(),
                         slight: false,
                         runs_out: false,
@@ -5006,7 +5016,7 @@ fn corner_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Corner>, PlanError> {
-    let others = others_at(body, v, &blended)?;
+    let (others, own_seams) = corner_edges(body, v, &blended)?;
     let first_ask = blended
         .first()
         .and_then(|e| ctx.ask_of.get(e))
@@ -5182,6 +5192,7 @@ fn corner_at(
             others,
             sides,
             short_seams,
+            own_seams,
             turn_seams,
             slight,
             runs_out: runs_out && kind == CornerKind::End(EndKind::OnEndFace),
@@ -5323,7 +5334,21 @@ fn turn_of_two(
 /// The edges at `v` besides the `blended` ones, each once. A collapsed edge (a pole of a
 /// sphere the rim runs through, which a record's body gains on import) is a point: it stands
 /// between no side faces, so it is not one of them (PF1369; the pin's body has no such edge).
+///
+/// Nor is a ball's own seam that ends there, `v` on the ball's pole ([`crate::ball_seam`], row
+/// `PF7447`): the face lies on both its sides.
 fn others_at(body: &Brep, v: VertexId, blended: &[EdgeId]) -> Result<Vec<EdgeId>, PlanError> {
+    corner_edges(body, v, blended).map(|(others, _)| others)
+}
+
+/// [`others_at`], with the balls' own seams left out of them. They stay among the edges at a
+/// closed edge's vertex, and where nothing else stands between two blended edges, which may be
+/// links of a closed chain: no corners ([`crate::short_seam`]'s).
+fn corner_edges(
+    body: &Brep,
+    v: VertexId,
+    blended: &[EdgeId],
+) -> Result<(Vec<EdgeId>, Vec<crate::ball_seam::BallSeam>), PlanError> {
     let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
     let mut others = Vec::new();
     for e in vertex.edges() {
@@ -5335,7 +5360,16 @@ fn others_at(body: &Brep, v: VertexId, blended: &[EdgeId]) -> Result<Vec<EdgeId>
             others.push(id);
         }
     }
-    Ok(others)
+    for &e in blended {
+        if is_closed(body, e)? {
+            return Ok((others, Vec::new()));
+        }
+    }
+    let (rest, seams) = crate::ball_seam::parted(body, v, others.clone());
+    if rest.is_empty() && blended.len() == 2 {
+        return Ok((others, Vec::new()));
+    }
+    Ok((rest, seams))
 }
 
 /// How two blends whose edges run on into each other at a vertex meet across the edges

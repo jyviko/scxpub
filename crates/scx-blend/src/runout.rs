@@ -162,7 +162,7 @@ fn shape(
     // ([`crossing`]) and the end face is the other side's
     let seams: Vec<(FaceId, EdgeId)> = supports
         .iter()
-        .filter_map(|&s| own_seam(body, s, v).map(|x| (s, x.id())))
+        .filter_map(|&s| side_seam(body, s, v).map(|x| (s, x.id())))
         .collect();
     let others: Vec<EdgeId> = corner
         .others()
@@ -1862,7 +1862,7 @@ fn beyond(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(f64, bool), Missed> {
-    let Some(seam) = own_seam(body, support, v) else {
+    let Some(seam) = side_seam(body, support, v) else {
         return past_vertex(
             body,
             s,
@@ -1910,7 +1910,7 @@ pub(crate) fn seam_in_end(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> O
     let (run, _) = run_of(plan, e)?;
     run.faces()
         .iter()
-        .find_map(|&s| own_seam(body, s, v).map(scx_brep::Edge::id))
+        .find_map(|&s| side_seam(body, s, v).map(scx_brep::Edge::id))
 }
 
 /// Whether edge `x` runs on into edge `y` at their common vertex `v`: they leave `v`
@@ -1921,6 +1921,11 @@ pub(crate) fn runs_on(body: &Brep, x: EdgeId, y: EdgeId, v: VertexId) -> bool {
         (Some(a), Some(b)) => a.dot(b) <= -fmath::cos(PARALLEL_ANGLE_RAD),
         _ => false,
     }
+}
+
+/// [`own_seam`] where the seam is an edge of the end: a ball's at its pole is not ([`crate::ball_seam`]).
+fn side_seam(body: &Brep, face: FaceId, v: VertexId) -> Option<scx_brep::Edge<'_>> {
+    own_seam(body, face, v).filter(|x| crate::ball_seam::no_edge(body, v, x.id()).is_none())
 }
 
 /// The edge at `v` whose two fins are both on `face`: the face's own seam ending there.

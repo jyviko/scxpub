@@ -7328,6 +7328,7 @@ mod gap_tests {
     }
 }
 
+mod pole_seat;
 #[cfg(test)]
 mod seam_stays;
 mod seam_stretch;
@@ -18819,6 +18820,12 @@ struct Insert<'a> {
     /// once the insert is done (row `PF994`); and the vertex of a cap built into its end face
     /// across a step face's wall (row `PF3985`).
     continued: Vec<VertexId>,
+    /// Each pole of a ball's face taken out with its corner's vertex (row `PF7287`), and those
+    /// put back, inside the face, whose vertices stay ([`pole_seat`]).
+    poles_left: Vec<pole_seat::PoleLeft>,
+    seated: Vec<VertexId>,
+    /// Those of them on the face's new boundary.
+    on_rim: Vec<VertexId>,
     /// Each vertex first recorded by a rail end owed at samples ([`Owed::RailEnd`]), its
     /// accuracy measured again from what is built once the insert is done ([`remeasured`],
     /// row `PF1583`).
@@ -19724,6 +19731,9 @@ impl<'a> Insert<'a> {
             exits: seam_exit::SeamExits::default(),
             open: Vec::new(),
             continued: Vec::new(),
+            poles_left: Vec::new(),
+            seated: Vec::new(),
+            on_rim: Vec::new(),
             rail_ends: Vec::new(),
             leave_ends: Vec::new(),
             seams_ended: Vec::new(),
@@ -19772,6 +19782,7 @@ impl Insert<'_> {
         // the old edges' ends, before anything is written but the faces rolls consume
         self.cleared = self.rolls.clear(self.draft)?;
         self.drop_short_seams()?;
+        self.lift_own_seams()?;
         self.exits = self.seam_exits(all, budget)?;
         let mut corners = Vec::new();
         let mut rails: Vec<Rails> = Vec::with_capacity(all.len());
@@ -21058,6 +21069,7 @@ impl Insert<'_> {
                 }
             }
         }
+        self.seat_poles(&mut new_edges, budget)?;
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
             for e in f.edges().iter() {
@@ -21071,6 +21083,9 @@ impl Insert<'_> {
             self.draft.remove_edge(b.edge);
         }
         for v in corners {
+            if self.seated.contains(&v) {
+                continue;
+            }
             // a continued side edge keeps its corner, between it and its continuation, till
             // the two are joined (row PF994)
             if !is_capped(v) && !extended.iter().any(|x| x.vertex == v) {
@@ -21454,6 +21469,13 @@ impl Insert<'_> {
             .map(scx_brep::Face::id)
             .collect();
         for face in faces {
+            self.poles_left.push(pole_seat::PoleLeft {
+                face,
+                vertex: v,
+                u: 0.0,
+                seam: None,
+                line: None,
+            });
             self.draft
                 .edit_face(face, |rec| {
                     for l in &mut rec.loops {
