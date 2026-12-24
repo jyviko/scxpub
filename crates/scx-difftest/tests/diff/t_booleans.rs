@@ -1822,12 +1822,31 @@ const TWIN_COUNT_FILE: &str = concat!(
 /// NURBS twins of its operands, however each operand was made (module `form_twin`).
 #[test]
 fn form_twin_booleans() {
+    let cs = crate::form_twin::in_shard(twin_calls());
+    let rows = twin_rows(&cs.items);
+    let report = crate::form_twin::gate("booleans", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    eprintln!("{report}");
+}
+
+/// The Boolean twins `form_twin_kept.txt` lists, in every run (row PF8248).
+#[test]
+fn kept_form_twins_of_booleans() {
+    let cs = crate::form_twin::kept_share("booleans", twin_calls());
+    crate::form_twin::kept("booleans", &twin_rows(&cs.items));
+}
+
+/// Every call of the form-twin pass, by key.
+fn twin_calls() -> Vec<(String, Call)> {
     let mut cs: Vec<(String, Call)> = Vec::new();
     for (tag, set) in [("", calls()), ("pt/", pt_calls())] {
         cs.extend(set.into_iter().map(|c| (format!("{tag}{}", c.key), c)));
     }
-    let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
+    cs
+}
+
+/// The twin run of each of `calls`.
+fn twin_rows(calls: &[(String, Call)]) -> crate::form_twin::Rows {
+    crate::form_twin::pass(calls, |key, c, watch| {
         if c.bad.is_some() || HANGS.iter().any(|(k, _)| *k == c.key) {
             return Err("left out of the pass".to_owned());
         }
@@ -1849,9 +1868,7 @@ fn form_twin_booleans() {
                 .map_err(|l| l.why())
         };
         crate::form_twin::judge(key, &bodies, run, watch)
-    });
-    let report = crate::form_twin::gate("booleans", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
-    eprintln!("{report}");
+    })
 }
 
 /// The pin's Boolean tests whose twins' round walls are read as one place by the proof of
