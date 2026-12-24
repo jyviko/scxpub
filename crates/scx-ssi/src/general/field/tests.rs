@@ -1141,6 +1141,9 @@ fn a_pole_contact_taken_out_leaves_the_places_of_the_others() {
             assert!(matches!(got, Err(SsiError::Unresolved { .. })), "{layout}");
         } else {
             assert!(got.unwrap().is_empty(), "{layout}");
+        }
+    }
+}
 
 /// A net of bilinear or higher Bezier spans over the unit square.
 fn bezier(k: [usize; 2], points: Vec<[f64; 3]>) -> Surface {
