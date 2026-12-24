@@ -115,7 +115,8 @@ impl Rim {
         // Rounded: it only finds where the two points lie.
         let squared = |t: f64| {
             let (s, c) = sin_cos(t);
-            let [x, y] = [0, 1].map(|i| q[i].mid() + c * a[i].mid() + s * b[i].mid());
+            let on = |q: Ivl, a: Ivl, b: Ivl| q.mid() + c * a.mid() + s * b.mid();
+            let (x, y) = (on(q[0], a[0], b[0]), on(q[1], a[1], b[1]));
             x * x + y * y
         };
         let find = |sign: f64| {
@@ -143,24 +144,32 @@ impl Rim {
             let (s, c) = sin_cos(t);
             let e = [c, s].map(Ivl::from);
             let one = sqrt(inner(e, e));
-            [0, 1].map(|i| add(q[i], add(mul(a[i], e[0]), mul(b[i], e[1])).div_ulp(one)))
+            let on = |q: Ivl, a: Ivl, b: Ivl| add(q, add(mul(a, e[0]), mul(b, e[1])).div_ulp(one));
+            [on(q[0], a[0], b[0]), on(q[1], a[1], b[1])]
         };
         let size = |v: P| sqrt(add(v[0].square(), v[1].square()));
         let (low, high) = (point(find(-1.)), point(find(1.)));
         let near = (size(low).hi + self.slack).next_up();
         let least = (size(high).lo - self.slack).next_down();
-        // A little above the farthest point's own k. That adds some 1e-9 of the
-        // distance, and keeps the quotient below clear of its rounding where
-        // this k is an eigenvalue itself (a circle beside a leaning wall).
+        // The farthest point's own k, but not below the greater eigenvalue,
+        // which it may equal (a circle beside a leaning wall). Raising it a
+        // little adds some 1e-9 of the distance and keeps the quotient below
+        // clear of its rounding there.
         let [x, y] = [a, b].map(|v| inner(v, high).mid());
-        let k = Ivl::from(scx_num::vector3d::sqrt(x * x + y * y) * (1. + 4e-9));
+        let (na, nb, off) = (inner(a, a).mid(), inner(b, b).mid(), inner(a, b).mid());
+        let half = 0.5 * (na - nb);
+        let root = scx_num::vector3d::sqrt;
+        let top = 0.5 * (na + nb) + root(half * half + off * off);
+        let k = Ivl::from(root(x * x + y * y).max(top) * (1. + 4e-9));
+        // Eliminated from the larger pivot, so that the small one divides only
+        // what vanishes with it.
+        let [a, b] = if na < nb { [a, b] } else { [b, a] };
         let (da, db, nab) = (sub(k, inner(a, a)), sub(k, inner(b, b)), inner(a, b));
-        let det = sub(mul(da, db), nab.square());
         let (ga, gb) = (inner(a, q), inner(b, q));
-        let most = if da.is_positive() && db.is_positive() && det.is_positive() {
-            let mixed = mul(mul(ga, gb), nab);
-            let sides = add(mul(ga.square(), db), mul(gb.square(), da));
-            let rest = add(sides, add(mixed, mixed)).div_ulp(det);
+        let last = sub(db, nab.square().div_ulp(da));
+        let most = if da.is_positive() && last.is_positive() {
+            let left = add(gb, mul(nab, ga).div_ulp(da));
+            let rest = add(ga.square().div_ulp(da), left.square().div_ulp(last));
             (sqrt(add(add(inner(q, q), k), rest)).hi + self.slack).next_up()
         } else {
             f64::INFINITY

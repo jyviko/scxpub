@@ -89,3 +89,138 @@ fn a_conical_bevel_can_break_through_and_close_again() {
     assert_eq!(back.body.face(lid2).unwrap().uses().count(), 1);
     assert!((valid(&back.body, cx) - v).abs() < 1e-6);
 }
+
+/// The faces and rim edge of a bevel on stock along Z, the seam of its wall
+/// and of the bevel at the given angles, its cap square to `n` through
+/// (0, 0, 17) with a rim of 9.25 and a 45 degree bevel.
+fn leaning(n: Vec3, seams: [f64; 2], cx: &mut Cx<'_>) -> Brep {
+    let dir = |deg: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Vec3::new(c, s, 0.)
+    };
+    let bar = Frame::new(Point3::ORIGIN, Vec3::Z, dir(seams[0])).unwrap();
+    let bar = scx_make::cylinder(&bar, mm(10.), mm(40.), cx).unwrap().body;
+    let foot = Point3::new(0., 0., 17.) - n * 60.;
+    let x = dir(seams[1]) - n * n.dot(dir(seams[1]));
+    let cone = Frame::new(foot, n, x).unwrap();
+    let cone = scx_make::cone(&cone, [mm(69.25), mm(9.25)], mm(60.), cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(&bar, &cone, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body
+}
+
+const LEAN: Vec3 = Vec3::new(0.28, 0., 0.96);
+
+/// The volumes are integrals over the depth below the cap of what the bevel
+/// leaves of the wall's section, worked out apart from the kernel.
+#[test]
+fn a_bevel_on_leaning_stock_opens_and_closes_wherever_the_seams_lie() {
+    use scx_brep::op::{NoTrace, Proofs, Settings};
+    const HOME: f64 = 5_309.955_706_409_6;
+    // Both sideways moves pass the wall by 0.15 and 1.25 on one side only.
+    // At 0.9 up the lean the rim is still 0.22 inside.
+    let up = Vec3::new(0.96, 0., -0.28);
+    let opening = [
+        (Vec3::Y * 0.9, 5_296.580_208_646_4),
+        (Vec3::Y * 2., 5_251.719_385_380_4),
+        (up * 2., 5_269.402_512_592_1),
+    ];
+    let inside = (up * 0.9, 5_305.731_937_142_5);
+    // Every move with the seams off the lean; the first with them on it, across
+    // it, and sampled.
+    let runs = [
+        (Proofs::Prove, [37., 200.], 3),
+        (Proofs::Prove, [0., 0.], 1),
+        (Proofs::Prove, [90., 90.], 1),
+        (Proofs::Sample, [37., 200.], 1),
+    ];
+    for (proofs, seams, count) in runs {
+        let settings = Settings::new().with_proofs(proofs);
+        let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let b = leaning(LEAN, seams, cx);
+        let (cap, cone, edge) = rim(&b);
+        assert!((valid(&b, cx) - HOME).abs() < 1e-6);
+        let at = |b: &Brep, id: FaceId, v: Vec3| {
+            let s = b.face(id).unwrap().surface();
+            (id, s.transformed(&Affine::translation(v)).unwrap().0)
+        };
+        for (v, want) in opening.into_iter().take(count) {
+            let out = direct::move_faces(&b, &[cap, cone], Motion::Translate(v), cx)
+                .unwrap_or_else(|e| panic!("{seams:?} {v:?}: {e:?}"));
+            no_tool(&out.changes);
+            let (lid, cut, arc) = rim(&out.body);
+            let got = valid(&out.body, cx);
+            assert!((got - want).abs() < 1e-6, "{seams:?} {v:?} {got}");
+            assert_eq!(out.changes.edges.kept(edge), [arc]);
+            assert_eq!(out.changes.faces.kept(cap), [lid]);
+            assert_eq!(out.changes.faces.kept(cone), [cut]);
+            // Back home, and to where the rim clears the wall by less
+            // than its projection narrows.
+            for (to, want) in [(Vec3::ZERO, HOME), inside] {
+                let with = [at(&out.body, lid, to - v), at(&out.body, cut, to - v)];
+                let back = direct::replace_faces(&out.body, &with, cx)
+                    .unwrap_or_else(|e| panic!("{seams:?} {v:?} to {to:?}: {e:?}"));
+                no_tool(&back.changes);
+                let (lid2, cut2, circle) = rim(&back.body);
+                let got = valid(&back.body, cx);
+                assert!((got - want).abs() < 1e-6, "{seams:?} {v:?} to {to:?} {got}");
+                assert_eq!(back.changes.edges.kept(arc), [circle]);
+                assert_eq!(back.changes.faces.kept(lid), [lid2]);
+                assert_eq!(back.changes.faces.kept(cut), [cut2]);
+                assert_eq!(back.body.face(lid2).unwrap().uses().count(), 1);
+            }
+        }
+    }
+}
+
+/// A hole, a void and a bevel at the other end are no part of the restored
+/// stock, so the edit must not take this way and lose them.
+#[test]
+fn nothing_else_on_the_stock_is_lost() {
+    use scx_boolean::BooleanOp::{Intersect, Subtract};
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let hole = scx_make::cylinder(&frame(0., 0., -1.), mm(2.), mm(6.), cx)
+        .unwrap()
+        .body;
+    let void = scx_make::sphere(&frame(0., 0., 6.), mm(2.), cx)
+        .unwrap()
+        .body;
+    let foot = scx_make::cone(&frame(0., 0., 0.), [mm(9.), mm(39.)], mm(30.), cx)
+        .unwrap()
+        .body;
+    for (tool, op) in [(&hole, Subtract), (&void, Subtract), (&foot, Intersect)] {
+        let b = scx_boolean::boolean(&b, tool, op, cx).unwrap().body;
+        let whole = valid(&b, cx);
+        let cap = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z > 10.))
+            .unwrap();
+        let cone = cap.uses().next().unwrap().edge();
+        let cone = cone.fins().find(|f| f.face != cap.id()).unwrap().face;
+        // The move takes as much off the bevel as off the plain stock.
+        let taken = 5_323.477_838_893_1 - 5_308.007_541_675_5;
+        if let Ok(out) = direct::move_faces(&b, &[cap.id(), cone], Motion::Translate(Vec3::X), cx) {
+            assert!((valid(&out.body, cx) - (whole - taken)).abs() < 1e-6);
+        }
+    }
+}
+
+/// The same body in nets has no cylinder or cone to read.
+#[test]
+fn a_nurbs_twin_of_the_bevel_is_refused_or_right() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let (cap, cone, _) = rim(&b);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    if let Ok(out) = direct::move_faces(&twin, &[cap, cone], Motion::Translate(Vec3::X), cx) {
+        assert!((valid(&out.body, cx) - 5_308.007_541_675_5).abs() < 1e-5);
+    }
+}
