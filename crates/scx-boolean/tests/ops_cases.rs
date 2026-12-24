@@ -1633,7 +1633,7 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
             // compared exactly, and nothing is left undecided.
             assert!(
                 got.edges()
-                    .filter_map(|e| e.accuracy())
+                    .filter_map(scx_brep::Edge::accuracy)
                     .flat_map(|r| r.basis.debts().iter())
                     .all(|debt| debt.owes() != Some(Owed::ScxRetry)),
                 "{label}: owes a retry"
