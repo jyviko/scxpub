@@ -39,6 +39,7 @@ point round_1
 point round_1_nurbs
   note NURBS twin of round_1: The default: the dimple/notch curves rounded 1.
   mode sample
+  runs full
   param R 10.0
   param blend round
   param edges all
@@ -91,6 +92,7 @@ point round_0_5
 point round_0_5_nurbs
   note NURBS twin of round_0_5: The curves rounded 0.5.
   mode sample
+  runs full
   param R 10.0
   param blend round
   param edges all
