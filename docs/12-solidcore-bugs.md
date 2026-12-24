@@ -160,6 +160,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`arch-under-a-wide-bar-short`](#arch-under-a-wide-bar-short): a bar wider than an arch's half width, swept round the arch and its closing base, builds a body up to 43% short with no warning.
 - [`bands-past-the-other-edge-read-clear`](#bands-past-the-other-edge-read-clear): rounds of a slot's floor or a post's uprights past the face they share are refused naming no size, or a size that is refused too.
 - [`balls-with-poles-apart-joined-inside-out`](#balls-with-poles-apart-joined-inside-out): two balls of one size on one centre, poles apart, each less a wedge, join to a body whose loop is the wrong way round or that lacks most of the ball.
+- [`cube-corner-beside-a-balls-pole-is-invalid`](#cube-corner-beside-a-balls-pole-is-invalid): a ball centred on a cube's edge, the cube turned by 1e-5 rad, gives solids that fail solidcore's own check, and one union 1.8e-4 short.
 - [`pole-touch-union-drops-a-ball`](#pole-touch-union-drops-a-ball): two equal balls overlapping by a few resolutions, one touching just off the other's pole, unite to one ball in one order, with a clean check.
 - [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
 - [`pin-sphere-box-mixed-corner-not-rolled`](#pin-sphere-box-mixed-corner-not-rolled): a box standing out of a sphere, every edge rounded in one blend, gets corners where its upright rounds meet the junction round that are not rounds of the asked radius (too full everywhere, a sharp V notch where the sphere's seam runs through the corner).
@@ -1914,6 +1915,16 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: builds the truth, Full clean, no warning, from every start both ways at 285 to 305 degrees (each piece's start, and inside a piece, which is swept as from its first corner, PF4039): each arc lead is swept alone and cut by its own mitre, the arc's run by both mitres (PF4040). From 310 degrees under `[-1, 4.5]` (320 under `[0, 4.5]`) it refuses `TightArc`, as scx main.
 - Evidence: `crates/scx-make/tests/sweep.rs::a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred`; research 88, "PF4040 as built".
 - Seen: pin 1dd23931a8. Pin 4ea5c83307 refuses the sector at 280 to 302.5 degrees ("runs into itself"), plain and holed, instead of building it short.
+
+### `cube-corner-beside-a-balls-pole-is-invalid`
+
+**A ball centred on a cube's edge, its poles at the edge's ends, and the cube turned by about the resolution: every solid fails solidcore's own check, and one union is short.**
+
+- Input: ball of radius 1 about (0, 0, 1), poles along z, seam at +x; cube of side 2 from the origin, turned 1e-5 rad about (-0.6, -0.8, 0) through the origin, or about (0.6, 0.8, 0).
+- Truth: with `d` the turn times `kx - ky` for the axis `k`, the two share `pi/3 + d pi/2` to first order (what is left out is under 2e-10). Union 11.1415895, intersection 1.0472007, cube less ball 6.9527993; about the other axis the union is 11.1415958.
+- solidcore (every fix on, run): the volumes about the first axis are right to 1e-9, but all three bodies fail its check (`CheckLevel::All`), as at 3e-5; at 1e-4 it refuses (`Status(1001)`). About the second axis the union is 11.1414121, 1.8e-4 short, and fails the check too.
+- scx (PF8299): the first axis built, those volumes, Full clean. The second axis is refused (`Defect(Seeds)`).
+- Evidence: crates/scx-boolean/tests/ball_on_a_turned_edge.rs. Seen: pin d917cbe37f.
 
 ### `pole-touch-union-drops-a-ball`
 
