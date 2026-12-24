@@ -99,6 +99,23 @@ impl Local {
         (kept && off.is_finite()).then_some((moved, off))
     }
 
+    /// `s` moved into the frame as the intersector asks it: [`Self::surface`], a NURBS side
+    /// written as one point kept one ([`NurbsSurface::less_with_poles`], row `PF7605`: beside a
+    /// pole that parted by the rounding of its far coordinates the walls' normals turn over, and
+    /// the search was left undecided there). With it, a bound from above on how far a point of
+    /// such a surface lies from its exact place, which the face's accuracy carries; 0 for any other
+    /// (what its move rounds is not added: module doc).
+    ///
+    /// [`NurbsSurface::less_with_poles`]: scx_nurbs_surface::NurbsSurface::less_with_poles
+    pub(super) fn asked(&self, s: &Surface) -> Option<(Surface, f64)> {
+        if let Surface::Nurbs(n) = s {
+            let (moved, off) = n.less_with_poles([self.c.x, self.c.y, self.c.z]).ok()?;
+            let off = off.unwrap_or(0.0);
+            return off.is_finite().then(|| (moved.into(), off));
+        }
+        self.surface(s).map(|(moved, _)| (moved, 0.0))
+    }
+
     /// `c` moved into the frame, and how far at most a point of it lies from its exact place
     /// ([`NurbsCurve::less`]).
     pub(super) fn curve_in(&self, c: &NurbsCurve<3>) -> Option<(NurbsCurve<3>, f64)> {

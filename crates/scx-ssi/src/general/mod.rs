@@ -102,6 +102,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -777,19 +778,31 @@ fn moved(
     };
     // Each surface's move into the frame is kept with the store for the pair's other asks
     // and later pairs in the same frame (row PF3625).
-    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<Arc<Surface>> {
+    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<(Arc<Surface>, f64)> {
         match store.as_deref_mut() {
             Some(st) => st
                 .moved
                 .entry(id(s, l.bits()))
-                .or_insert_with(|| l.surface(s).map(|(s, _)| Arc::new(s)))
+                .or_insert_with(|| l.asked(s).map(|(s, off)| (Arc::new(s), off)))
                 .clone(),
-            None => l.surface(s).map(|(s, _)| Arc::new(s)),
+            None => l.asked(s).map(|(s, off)| (Arc::new(s), off)),
         }
     };
     let local =
         local::Local::of(a, ae, b, be).and_then(|l| Some((l, moved_in(&l, a)?, moved_in(&l, b)?)));
     let frame = local.as_ref().map_or([0; 3], |(l, _, _)| l.bits());
+    // A side kept one point stands off the face's own by that much: the face's accuracy has it.
+    let acc = match &local {
+        Some((_, (_, oa), (_, ob))) => [(acc[0], *oa), (acc[1], *ob)].map(|(acc, off)| {
+            if off > 0.0 {
+                // no accuracy only where the sum overflows
+                Accuracy::new(Length::from_mm(round_up(acc.length().mm() + off))).unwrap_or(acc)
+            } else {
+                acc
+            }
+        }),
+        None => acc,
+    };
     let mut keep: Keep<'_> = store.map(|st| (st, [id(a, frame), id(b, frame)]));
     let mut here = |a: &Surface, b: &Surface| {
         // A rim stretch with a touch on it is answered by the along reading, decided before
@@ -944,7 +957,7 @@ fn moved(
             t
         }
     };
-    if let Some((l, la, lb)) = local {
+    if let Some((l, (la, _), (lb, _))) = local {
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
         Ok((l.traced(compacted(t, [&*la, &*lb], budget))?, owed))
     } else {

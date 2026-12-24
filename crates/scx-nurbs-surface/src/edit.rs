@@ -23,8 +23,10 @@
 //! | `Surface::extended_by_distance`, Natural mode (`surface/extend.rs`) | [`NurbsSurface::extended`], to a parameter box (no distance solve) |
 
 use scx_num::certified::gamma;
+use scx_num::eft::less_product;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::{norm3_upper, round_up};
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError, less_point};
@@ -661,6 +663,70 @@ impl NurbsSurface<3> {
             _ => Self::new(u, v, self.points().map(|&p| less(p, None)), None)?,
         };
         Ok((moved.with_periods_of(self.periods()), off))
+    }
+
+    /// [`Self::less`], a side written as one point kept one: the side's control points `P` are
+    /// one point bit for bit, but their stored `w P` each round, so moved by their numerators
+    /// they part by the rounding of the far coordinates (`3e-11` at 229 m) and the surface has
+    /// no pole there. Such a side is moved as its point is. The second value bounds from above how
+    /// far a point of the moved surface lies from its exact place, as [`Self::less`]'s does: a
+    /// point is a mean of the control points, so the most any of them is off, each rounded up.
+    /// `None` where no side is so written, and the surface is [`Self::less`]'s.
+    ///
+    /// # Errors
+    ///
+    /// The surface's own cause where a moved point is not finite.
+    pub fn less_with_poles(&self, c: [f64; 3]) -> Result<(Self, Option<f64>)> {
+        let (moved, mut off) = self.less(c)?;
+        let (Some(w), Some(h)) = (self.weights(), self.weighted_points()) else {
+            // moved alike, points that are one stay one
+            return Ok((moved, None));
+        };
+        let net = self.points();
+        let (rows, cols) = (net.nrows(), net.ncols());
+        let one = |mut side: Box<dyn Iterator<Item = Option<&[f64; 3]>> + '_>| {
+            let first = side.next().flatten();
+            first.is_some() && side.all(|p| p == first)
+        };
+        let row = |i: usize| one(Box::new((0..cols).map(move |j| net.get(i, j))));
+        let col = |j: usize| one(Box::new((0..rows).map(move |i| net.get(i, j))));
+        let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+        let sides = [row(0), row(last_row), col(0), col(last_col)];
+        if sides == [false; 4] {
+            return Ok((moved, None));
+        }
+        let mut weighted = Vec::with_capacity(rows * cols);
+        for i in 0..rows {
+            for j in 0..cols {
+                let (Some(&p), Some(&h), Some(&w), Some(&to)) = (
+                    net.get(i, j),
+                    h.get(i, j),
+                    w.get(i, j),
+                    moved.weighted_points().and_then(|m| m.get(i, j)),
+                ) else {
+                    return Ok((moved, None));
+                };
+                let on = [i == 0, i == last_row, j == 0, j == last_col];
+                if !on.iter().zip(sides).any(|(on, one)| *on && one) {
+                    weighted.push(to);
+                    continue;
+                }
+                // the one point moved, and how far the stored numerator's exact place is from it
+                let (mut to, mut by) = ([0.0; 3], [0.0; 3]);
+                for ((((to, by), p), h), c) in to.iter_mut().zip(&mut by).zip(p).zip(h).zip(c) {
+                    *to = (p - c) * w;
+                    let (exact, err) = less_product(h, c, w);
+                    *by = round_up(round_up((exact - *to).abs()) + err);
+                }
+                off = off.max(round_up(norm3_upper(by) / w));
+                weighted.push(to);
+            }
+        }
+        let weighted = Net::new(rows, cols, weighted)?;
+        let knots = |axis| self.knot_vector(axis).clone();
+        let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        let moved = Self::from_homogeneous(u, v, weighted, w.clone())?;
+        Ok((moved.with_periods_of(self.periods()), Some(off)))
     }
 }
 
@@ -1596,5 +1662,51 @@ mod tests {
         // the x of the far side, 1, less a third: half a last place at most
         let (_, off) = plain.less([1.0 / 3.0, 0.0, far]).unwrap();
         assert!(off > 0.0 && off <= f64::EPSILON / 2.0, "{off}");
+    }
+
+    /// Row `PF7605`: a corner patch's far side written as one point at 229 m, whose stored `w P`
+    /// stand for points that part by the rounding there. Moved to the origin by its numerators the
+    /// side is no point; kept one, every point of it is the same to the rounding of a unit's
+    /// size, and what that moved is stated. A side any distance long is moved as it is stored.
+    #[test]
+    fn a_side_written_as_one_point_is_moved_as_one() {
+        let c = [100_000.0, -200_000.0, 50_000.0];
+        let pole = [100_005.3, -199_994.7, 50_024.9];
+        let net_of = |last: [[f64; 3]; 3]| {
+            let first = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+            let first = first.map(|p| core::array::from_fn(|k| p[k] + c[k]));
+            let points = Net::new(2, 3, [first, last].concat()).unwrap();
+            let half = core::f64::consts::FRAC_1_SQRT_2;
+            let weights = Net::new(2, 3, vec![1.0, half, 1.0, 0.9, 0.7 * half, 0.3]).unwrap();
+            let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            NurbsSurface::new(u, v, points, Some(weights)).unwrap()
+        };
+        // how far the second row's points lie from its first
+        let spread = |s: &NurbsSurface<3>| {
+            let p = |j: usize| *s.points().get(1, j).unwrap();
+            (1..3)
+                .flat_map(|j| (0..3).map(move |k| (p(j)[k] - p(0)[k]).abs()))
+                .fold(0.0_f64, f64::max)
+        };
+        let s = net_of([pole; 3]);
+        let (by_numerators, _) = s.less(c).unwrap();
+        let apart = spread(&by_numerators);
+        assert!(apart > 1e-12, "{apart}");
+        let (kept, off) = s.less_with_poles(c).unwrap();
+        assert!(spread(&kept) <= 64.0 * f64::EPSILON, "{}", spread(&kept));
+        let off = off.unwrap();
+        assert!(off >= 0.5 * apart && off < 1e-10, "{off} of {apart}");
+        for j in 0..3 {
+            // the other side as it is stored
+            let row = |s: &NurbsSurface<3>| *s.weighted_points().unwrap().get(0, j).unwrap();
+            assert_eq!(row(&kept), row(&by_numerators));
+        }
+
+        let long = pole.map(|x| x + 1e-10);
+        assert_ne!(long, pole);
+        let s = net_of([pole, pole, long]);
+        let (kept, off) = s.less_with_poles(c).unwrap();
+        assert_eq!((kept, off), (s.less(c).unwrap().0, None));
     }
 }

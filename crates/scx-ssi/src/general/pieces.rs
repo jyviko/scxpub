@@ -177,8 +177,9 @@ pub(crate) struct CellStore {
     /// Each surface moved into a pair's local frame ([`Local::surface`](super::local)), by
     /// its [`SideId`] (its place and the frame's bits), `None` where the move is refused (row
     /// PF3625: a dense net was copied and moved again for every ask of a pair). The
-    /// same move gives the same bits.
-    pub(super) moved: BTreeMap<SideId, Option<Arc<Surface>>>,
+    /// same move gives the same bits. With each, how far its poles were moved
+    /// ([`Local::asked`](super::local)).
+    pub(super) moved: BTreeMap<SideId, Option<(Arc<Surface>, f64)>>,
 }
 
 impl CellStore {

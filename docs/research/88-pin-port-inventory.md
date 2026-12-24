@@ -156646,3 +156646,41 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   `shell-ball-notch-ceiling-gone-refused`).
 - Not built: a NURBS skin and bore (refused as before; the pin builds the notch alone so, 4407.812021 at 0.6 and 1523.751411 at 0.2).
 - Tests: `scx-offset/tests/acid_shells.rs`. Sampled: none. Retries: none.
+
+## PF7605 as built (12-23, area-far-pole-check-1): a pole stays a pole in the frame a pair is asked in
+
+A block's top loop chamfered 5.5 round uprights of 5 was built right, but from (5000, -10000, 2500) outwards Full left pairs
+of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up to six of them, at the patch's pole.
+
+- Cause: PF6984 moves a far net into the pair's frame by its stored numerators `w P`. A corner patch's side is written as one
+  point, but each of its `w P` rounds on its own, so the side arrived there about `3e-11` long and the search beside it did
+  not end. Putting back the move by the points alone clears every pair; the numerators are what PF6984 needs to read a touch.
+- `NurbsSurface::less_with_poles` moves by the numerators and a side whose control points are one point, bit for bit, as that
+  point. It bounds from above how far the moved net then lies from its exact place. A side any distance long is moved as it
+  is stored. `Local::asked` uses it for the pairs asked; the reading of a touch
+  (`held_as_traced`) keeps `Local::surface`.
+- That displacement `off` is in the answer (reading 1236H (b): at `x = 2^36` a bound of `6e-14` was stated of a crossing off by
+  `3.8e-6`). Where either net of a pair kept a pole, both surfaces' displacements are carried (`general/restated.rs`):
+  - each side's accuracy has both, so the coincidence is at least their sum; one that cannot hold it declines the move and the
+    pair is asked where it lies;
+  - `on_surface`, the bound of a branch that claims `ToSurfaces`, the walls' spans and what the pin's test read grow by `off` (the
+    larger side's where the bound is of both): they compare points at one uv;
+  - `definitions` are proved with `off` in the caller's gaps;
+  - `ToIntersection` and `away` grow by a proved bound on how far the crossing moved: the march's Krawczyk test on the finished
+    curve, its residual widened by both `off` and its Jacobian by the displacement's own partials, so it holds for the net as stored.
+    Where a span does not close (a tangent node, a pole, a graze) the crossing is not claimed: the branch claims `ToSurfaces` and
+    keeps its contact (`walls` present and empty, as PF3776 writes a branch through a crossing strip).
+- An empty answer stays a proof: pieces are dropped only where they are apart by more than the coincidence.
+- Not changed: a pair with no such side is answered bit for bit as before; what an ordinary net's move rounds is stated in the
+  module doc and not added.
+- Tests: `a_side_written_as_one_point_is_moved_as_one`,
+  `a_chamfer_past_its_round_corners_is_checked_whole_away_from_the_origin` (five places to 23 m, built there, and built at the
+  origin and placed there; turned as well to 2.3 m). `general::tests::restated`, at `x = 2^36`: one side moved, both, a plane
+  leaning `1e-2`, `1e-3` (proved again, `2.2e-3` and `2.7e-2` where `3.8e-6` over the lean is the shift) and `1e-4` (not claimed),
+  and an ordinary far net, whose bounds are pinned to the bit.
+- Open, not this cause (row PF7698): the same body turned by a general rotation and placed from 11 m out leaves up to eight such pairs
+  undecided. It does so with the move by the points put back too, with the same pairs. The poles are one point there, bit
+  for bit; what else parts is not known.
+- sampled: none. retries: none. slow-downs: four sides compared a rational net moved, once a frame; a net with such a side is
+  formed twice. A pair with one pays a Krawczyk test a span of each crossing branch, on up to 5 boxes and 8 halvings where it does not
+  close, charged a unit each.
