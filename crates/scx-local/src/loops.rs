@@ -1779,20 +1779,24 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
             .iter()
             .all(|v| v.is_finite())
     };
-    // A chart projection can lose its bound over a wide interval even
-    // when the whole trim is regular. Give only those intervals a few
-    // cuts. A true singularity must still prevent a proof.
-    let mut retries = 3;
+    // A chart projection can lose its bound over a wide interval even when the whole trim is
+    // regular: the box of a torus trim's points holds the tube's centre until the piece is
+    // about as short as the tube is thick, so a slender ring takes more halvings than a stout
+    // one. Only those pieces are halved. One on a true singularity (a pole) stays unbounded
+    // at any length: after as many halvings as a double has bits it is as short as its own
+    // rounding, and there is no proof.
+    // perf: a trim through a pole is refused after 53 rounds, each making two boxes a pole.
+    let mut halvings = f64::MANTISSA_DIGITS;
     loop {
         let total: usize = rings.iter().map(|r| r.pieces.len()).sum();
         if total > MAX_BOX_PIECES {
             return BoxVerdict::Unchecked;
         }
         if rings.iter().flat_map(|r| &r.pieces).any(unbounded) {
-            if retries == 0 {
+            if halvings == 0 {
                 return BoxVerdict::Unchecked;
             }
-            retries -= 1;
+            halvings -= 1;
             let marked = rings
                 .iter()
                 .map(|r| r.pieces.iter().map(unbounded).collect())
