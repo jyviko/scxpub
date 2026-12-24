@@ -302,10 +302,15 @@ fn ring(
         return Err(invalid());
     }
     let pole = s.frame().origin() + n * r;
-    if a.contains_uv(p.invert(pole, None).foot().at) != Some(scx_brep::UvSide::Inside)
-        || !super::end::holds(b, s, pole, zone)
-    {
+    if a.contains_uv(p.invert(pole, None).foot().at) != Some(scx_brep::UvSide::Inside) {
         return Ok(None);
+    }
+    match super::end::holds(b, s, pole, zone) {
+        Some(true) => {}
+        Some(false) => return Ok(None),
+        // Within the resolution of contact the wall may stay as it is.
+        None if h >= r - zone => return Ok(None),
+        None => return Err(invalid()),
     }
     // The new loop is a hole clear of every other edge of the sphere's face. An edge past the
     // plane (a seam, a pole, another opening) would be crossed by it.

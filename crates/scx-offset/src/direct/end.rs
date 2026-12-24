@@ -507,38 +507,78 @@ pub(super) fn edge_top(
     }
 }
 
-/// Whether `q`, a point of the sphere `s` of face `f`, lies inside the face. Its own seam and
-/// poles bound the chart, not the face: a point on them is inside when it is clear of every
-/// edge `f` shares with another face.
+/// Whether `q`, a point of the sphere `s` of face `f`, lies inside the face; `None` when that
+/// is not proved.
 pub(super) fn holds(
     f: scx_brep::Face<'_>,
     s: &scx_surface::Sphere,
     q: scx_num::vector3d::Point3,
     zone: f64,
-) -> bool {
-    match f.contains_uv(s.invert(q, None).foot().at) {
-        Some(scx_brep::UvSide::Inside) => true,
-        Some(scx_brep::UvSide::Outside) => false,
-        Some(scx_brep::UvSide::Near) | None => {
-            f.uses().all(|u| {
-                let e = u.edge();
-                if e.fins().all(|w| w.face == f.id()) {
-                    return true;
-                }
-                if let scx_brep::EdgeShape::Curve {
-                    curve: scx_curve::Curve::Circle(c),
-                    ..
-                } = e.shape()
-                {
-                    let d = q - c.frame().origin();
-                    let z = d.dot(c.frame().z().as_vec());
-                    let across = (d - c.frame().z().as_vec() * z).length() - c.radius().mm();
-                    return scx_num::fmath::hypot(z, across) > zone;
-                }
-                e.curve_box().is_some_and(|bx| !bx.contains_point(q, zone))
-            }) && f.uses().any(|u| u.edge().fins().all(|w| w.face == f.id()))
+) -> Option<bool> {
+    settled(f.contains_uv(s.invert(q, None).foot().at), f, q, zone)
+}
+
+/// [`holds`], given what the trim says of `q`. The face's own seam and poles bound its chart
+/// and not the face, so a point on them reads as near the boundary or as nothing at all. It is
+/// inside when one of them, as far as it is kept, is nearer to `q` than any edge the face
+/// shares with another: the great arc from `q` to that point of the face never leaves the ball
+/// about `q` of that radius, so it crosses no such edge.
+fn settled(
+    read: Option<scx_brep::UvSide>,
+    f: scx_brep::Face<'_>,
+    q: scx_num::vector3d::Point3,
+    zone: f64,
+) -> Option<bool> {
+    match read {
+        Some(scx_brep::UvSide::Inside) => return Some(true),
+        Some(scx_brep::UvSide::Outside) => return Some(false),
+        Some(scx_brep::UvSide::Near) | None => {}
+    }
+    // The face lies on both sides of its own seam. An edge with one use is a free border.
+    let own = |e: scx_brep::Edge<'_>| {
+        e.fins().all(|w| w.face == f.id())
+            && (matches!(e.shape(), scx_brep::EdgeShape::Collapsed) || e.fins().count() == 2)
+    };
+    let mut reach = f64::INFINITY;
+    for u in f.uses() {
+        let e = u.edge();
+        if !own(e) {
+            continue;
+        }
+        for v in [e.start(), e.end()] {
+            reach = reach.min((v.point() - q).length());
+        }
+        if let scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            interval,
+        } = e.shape()
+            && let scx_num::invert::Inversion::Inside(foot) = c.invert(q, Some(interval))
+        {
+            reach = reach.min(foot.distance);
         }
     }
+    if !reach.is_finite() {
+        return None;
+    }
+    let reach = reach + zone;
+    let clear = f
+        .uses()
+        .map(scx_brep::Use::edge)
+        .filter(|&e| !own(e))
+        .all(|e| {
+            if let scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } = e.shape()
+            {
+                let d = q - c.frame().origin();
+                let z = d.dot(c.frame().z().as_vec());
+                let across = (d - c.frame().z().as_vec() * z).length() - c.radius().mm();
+                return scx_num::fmath::hypot(z, across) > reach;
+            }
+            e.curve_box().is_some_and(|bx| !bx.contains_point(q, reach))
+        });
+    clear.then_some(true)
 }
 
 enum Cut {
@@ -690,12 +730,15 @@ fn crosses(
             continue;
         }
         charge_trim(f, tick)?;
-        if !holds(f, s, pole, zone) {
+        let held = holds(f, s, pole, zone);
+        if held == Some(false) {
             continue;
         }
         charge_trim(face, tick)?;
         if face.contains_uv(plane.invert(pole, None).foot().at) == Some(scx_brep::UvSide::Inside) {
             pockets.insert(f.id());
+            // The section finds out for itself whether the ball is there. A window needs it proved.
+            isolated &= held.is_some();
         }
     }
     // Keep an ordinary bevel on its own local path unless the
@@ -865,6 +908,67 @@ mod tests {
             )
             .unwrap();
             assert_eq!(out.is_some(), tilt == 0.);
+        }
+    }
+
+    /// The upper cap of a ball of 5, cut off at z = 3: it keeps its pole and its seam down to the
+    /// rim. A trim that cannot tell leaves only the edges to go by. The seam and the pole show the
+    /// points on and beside them to be inside, and say nothing of the ball below the rim.
+    #[test]
+    fn an_undecided_point_is_inside_only_beside_the_seam_the_face_keeps() {
+        use scx_brep::{EdgeShape, UvSide};
+
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let ball = scx_make::sphere(&Frame::WORLD, Length::from_mm(5.), cx)
+            .unwrap()
+            .body;
+        let under = Frame::new(Point3::new(-10., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+        let under = scx_make::block(&under, [20., 20., 13.].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let cap = scx_boolean::boolean(&ball, &under, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let f = cap
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap();
+        let seam = f
+            .uses()
+            .map(scx_brep::Use::edge)
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { .. }) && e.fins().all(|w| w.face == f.id())
+            })
+            .unwrap();
+        let EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            interval,
+        } = seam.shape()
+        else {
+            panic!("the seam is a meridian")
+        };
+        let middle = c.point(0.5 * (interval.min() + interval.max()));
+        assert!(middle.z > 3.5 && middle.z < 4.9);
+        let zone = cap.resolution().zone().mm();
+        let pole = Point3::new(0., 0., 5.);
+        for read in [None, Some(UvSide::Near)] {
+            let at = |q| settled(read, f, q, zone);
+            assert_eq!(at(middle), Some(true));
+            assert_eq!(at(pole), Some(true));
+            // Below the rim, on the meridian the seam ran along and on the one across from it.
+            let (x, y) = (middle.x, middle.y);
+            let out = 4. / scx_num::fmath::hypot(x, y);
+            for (k, z) in [(out, -3.), (-out, -3.), (0., -5.)] {
+                assert_eq!(at(Point3::new(x * k, y * k, z)), None);
+            }
+            // On the rim, at the seam's own end.
+            assert_eq!(at(Point3::new(x * out, y * out, 3.)), None);
+        }
+        // What the trim proves stands.
+        for (read, inside) in [(UvSide::Inside, true), (UvSide::Outside, false)] {
+            assert_eq!(settled(Some(read), f, middle, zone), Some(inside));
         }
     }
 }

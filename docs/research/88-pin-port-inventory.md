@@ -153430,7 +153430,9 @@ names throughout; a rim keeps its name while it is there, and one made where the
 whose seam the window had cut a new seam.
 - **One route, read from the geometry** (`direct/end.rs` `crosses`): in place only when every other edge of the ball's face, its seam and poles included, stays clear of the
   cut and the recess still hangs on the body with its windows off; else the section. A refusal is final. The seam decides the route, never the solid.
-- **First contact** on a seam or a pole is contact inside the face (`end.rs` `holds`).
+- **First contact** on a seam or a pole reads as near the boundary, or as nothing. It is inside the face (`end.rs` `holds`) where the seam or pole the
+  face keeps is nearer to it than every edge shared with another face, so that no such edge lies between. What that does not show either goes to the
+  section, or, in an edit in place, is refused by the two faces' names.
 - **Refused by name:** a buried ball closed again (its wall would be a new shell; solidcore refuses too); a window over a seam or a pole when several faces move at once.
 - solidcore refuses every closing (docs/12 `plane-moved-past-a-round-recess-refused`).
 
