@@ -1071,8 +1071,7 @@ fn swept_onto(b: &Brep, f: FaceId, mid: f64, rise: f64) -> scx_brep::op::Done<()
 /// t2 1226C: a pocket's floor moved to just over the underside, the gap a web over the floor
 /// and, where the leaning walls end at x 43.5, a zone and more, or none. The space is not landed
 /// on the underside. The first gap is the zone to 32 roundings and the Boolean closes that: it
-/// says so. Its bound is the area on one side times the zone, which is 6e-8 of itself short of
-/// what is gone where the walls lean: the Boolean's own record, not asked for more here.
+/// says so, and its bound holds all that is gone, the walls' lean included.
 #[test]
 fn a_gap_that_leaning_walls_carry_past_a_web_is_named_only_where_it_closes() {
     let t = 2.0_f64.powi(-51);
@@ -1091,14 +1090,11 @@ fn a_gap_that_leaning_walls_carry_past_a_web_is_named_only_where_it_closes() {
         holds(&done.body, through, 10);
         let said: f64 = done.body.removed().iter().map(|r| r.bound).sum();
         assert_eq!(done.report.warnings.is_empty(), !web, "{mid}");
-        // The walls' width is 39 at the underside, less half the height over it.
-        let gone = if web {
-            390.0 * mid - 2.5 * mid * mid
-        } else {
-            0.0
-        };
+        // The walls' width is 39 at the underside, less half the height over it: the web holds
+        // 390 m - 2.5 m^2, and its tilt adds nothing. The box round it holds more.
+        let gone = if web { (390.0 * mid).next_up() } else { 0.0 };
         assert!(
-            said >= gone * (1.0 - 1e-7) && said <= gone * (1.0 + 1e-5),
+            said >= gone && said <= gone * (1.0 + 1e-5),
             "{said} of {gone}"
         );
     }
@@ -1135,6 +1131,11 @@ fn a_gap_of_the_zone_is_closed_and_named_and_none_is_no_web() {
         assert_eq!(done.report.warnings.len(), warns, "{under}");
         assert_eq!(done.body.removed().len(), gone, "{under}");
         let said: f64 = done.body.removed().iter().map(|r| r.bound).sum();
-        assert!(said >= 100.0 * gap * (1.0 - 1e-15), "{under}: {said}");
+        let lost = if gap > 0.0 {
+            (100.0 * gap).next_up()
+        } else {
+            0.0
+        };
+        assert!(said >= lost, "{under}: {said} of {lost}");
     }
 }

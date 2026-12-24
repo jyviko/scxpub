@@ -58,7 +58,8 @@ use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::units::Length;
+use scx_num::tol::coincidence_reach_3d;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
@@ -87,6 +88,8 @@ struct Space {
     /// Where it ends on a face less than the zone past the new plane: how it closes the web
     /// between, its area at most, and its thickness at most (mm² and mm).
     web: Option<(Removal, f64, f64)>,
+    /// The way it goes, along the face's normal.
+    way: Vec3,
 }
 
 /// A face the way ends less than the zone short of, over all of the way: its plane and the most
@@ -287,9 +290,9 @@ fn space(
         }
     };
     let add = (far > 0.0) == (out > 0.0);
+    let way = if far > 0.0 { z } else { -z };
     let web = match land {
         Some((Surface::Plane(past), _)) => {
-            let way = if far > 0.0 { z } else { -z };
             let Some((area, thick)) = web_bound(&body, q.frame(), past.frame(), way, zone) else {
                 // The walls carry the way to where the web may be none, or a whole zone: it ends
                 // where it was asked.
@@ -309,6 +312,7 @@ fn space(
         lies,
         add,
         web,
+        way,
     }))
 }
 
@@ -510,9 +514,22 @@ fn through<K>(
         return Ok(None);
     };
     let mut made: Option<Done<K>> = None;
-    for s in order.into_iter().filter_map(|i| spaces.get(i)) {
+    for i in order {
+        let (Some(s), Some((f, to)), Some(land)) = (spaces.get(i), with.get(i), land.get(i)) else {
+            continue;
+        };
         let from = made.as_ref().map_or(body, |d| &d.body);
-        let step = joined(from, &s.body, s.add, cx)?;
+        let mut step = joined(from, &s.body, s.add, cx)?;
+        let end = land.as_ref().filter(|_| s.web.is_some());
+        raise_films(
+            &mut step,
+            from,
+            body,
+            *f,
+            end.map_or(to, |l| &l.0),
+            s.way,
+            cx,
+        )?;
         let mut changes = step.changes;
         tool_faces_as(&mut changes, |g| {
             let f = *s.lies.get(&g)?;
@@ -736,6 +753,99 @@ fn order(body: &Brep, spaces: &[Space], cx: &mut Cx<'_>) -> Result<Option<Vec<us
         out.push(left.remove(at));
     }
     Ok(Some(out))
+}
+
+/// Raises the bounds `step`, the Boolean of `from` with the space `f` of `body` sweeps `way` onto the
+/// plane `end`, put on the films it left out there: it states the area on one face times the
+/// zone, short where the walls beside a film lean and carry it wider. PF7541 bounds that in the
+/// Boolean, for all it leaves out, and takes this function away.
+///
+/// Proof. A film at the space's end lies between `end` and a flat face `g` of `from` read as one
+/// place with it, and within the space's own walls run on past `end`. Somewhere over the space the
+/// two are no more than the coincidence `reach` apart, and nowhere over the bodies' box, `size`
+/// across, more than `deep = reach + tilt size`. So the film lies in the space made `2 deep` longer,
+/// and over the plane in that space's box: its [`rectangle`]. Where the longer space is
+/// not made, a film still lies over the two bodies it is between, in the box of `from` and the space.
+///
+/// Every new record is raised, whichever pair it is of: a bound may be loose. Not proved here: a film
+/// at a face that is not flat, or leans over [`STEEP`] against the end, or along the space's sides.
+///
+/// perf: the space made once more, and one height test per flat face, only where a film was left out.
+fn raise_films(
+    step: &mut Done<scx_boolean::NoItems>,
+    from: &Brep,
+    body: &Brep,
+    f: FaceId,
+    end: &Surface,
+    way: Vec3,
+    cx: &mut Cx<'_>,
+) -> Result<(), LocalError> {
+    let mut old = from.removed().to_vec();
+    let mut new = Vec::new();
+    for (i, r) in step.body.removed().iter().enumerate() {
+        match old.iter().position(|o| o == r) {
+            Some(k) => {
+                old.swap_remove(k);
+            }
+            None => new.push(i),
+        }
+    }
+    let (false, Surface::Plane(q), Some(own)) = (
+        new.is_empty(),
+        end,
+        body.face(f).and_then(Face::bounding_box),
+    ) else {
+        return Ok(());
+    };
+    let on = q.frame();
+    let n = on.z().as_vec();
+    let res = cx.doc.resolution();
+    let whole = from
+        .bounding_box()
+        .into_iter()
+        .chain(step.body.bounding_box())
+        .fold(own, Extent3d::union);
+    let far = whole
+        .corners()
+        .iter()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0_f64, |a, x| a.max(x.abs()));
+    let reach = coincidence_reach_3d(res, Accuracy::ZERO, Accuracy::ZERO, far).mm();
+    let tilt = from
+        .faces()
+        .filter_map(|g| match g.surface() {
+            Surface::Plane(g) => {
+                let m = g.frame().z().as_vec();
+                let tilt = m.cross(n).length() + 4.0 * f64::EPSILON;
+                let near = tilt <= STEEP
+                    && gaps(own, on, g.frame(), way)
+                        .iter()
+                        .any(|h| h.lo <= 2.0 * reach);
+                near.then_some(tilt)
+            }
+            _ => None,
+        })
+        .fold(0.0_f64, f64::max);
+    // The height over a plane grows by the tangent, no more than twice the sine here.
+    let deep = reach + 2.0 * tilt * whole.size().length();
+    let longer = Frame::new(on.origin() + way * (2.0 * deep), n, on.x().as_vec()).ok();
+    let longer = match longer {
+        Some(to) => space(body, f, &Surface::Plane(Plane::new(to)), None, cx)?,
+        None => None,
+    };
+    let b = longer.and_then(|s| s.body.bounding_box()).unwrap_or(whole);
+    let [x, y] = rectangle(b, on).map(|i| Ivl::from(i.hi) - Ivl::from(i.lo));
+    let bound = (x * y * Ivl::from(deep)).hi;
+    let mut draft = step.body.edit();
+    for i in new {
+        draft.raise_removed(i, bound);
+    }
+    // Only the records change: the changes stand as they are.
+    step.body = draft
+        .finish(cx.doc)
+        .map_err(|un| LocalError::from(LocalDefect::Finish(un.cause)))?
+        .0;
+    Ok(())
 }
 
 /// `made` with the webs its spaces closed on its record and in its report, each on the moved
