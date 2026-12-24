@@ -39,7 +39,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FitCause, PcurveWriteError, VertexId,
+    Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FitCause, PcurveWriteError,
+    VertexId,
 };
 use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
@@ -1978,23 +1979,30 @@ pub(crate) fn kept_lines(
 /// plane as they are: each numerator `H` of weight `w` within `w tol` of it, `|n . (H - w o)| <=
 /// w tol |n|` for the plane's origin `o` and normal `n`, enclosed. The control points do not say
 /// it: `H` is their rounded product with `w`. `false` where rounding leaves it open.
+///
+/// Asked of both normals the frame gives: its `x` and `y` crossed, square to the points the
+/// surface's own parameters give, and its stored `z`, which every certified gap from a plane is
+/// read along (row PF8011, t2 1264W). They differ by rounding, more than a small length far out.
 fn hull_on(c: &NurbsCurve<3>, p: &Plane, tol: f64) -> bool {
     let enclosed = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
     let dot = |[a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]| a * x + b * y + c * z;
     let f = p.frame();
     let o = enclosed(f.origin() - Point3::ORIGIN);
-    // the plane's own directions decide: the frame's z is square to them but for rounding
+    // the frame's z is square to the plane's own directions but for rounding
     let ([a, b, c0], [x, y, z]) = (enclosed(f.x().into()), enclosed(f.y().into()));
     let n = [b * z - c0 * y, c0 * x - a * z, a * y - b * x];
-    let reach = Ivl::from(tol) * dot(n, n).sqrt();
+    let along = [n, enclosed(f.z().into())].map(|n| (n, Ivl::from(tol) * dot(n, n).sqrt()));
     let near = |h: &[f64; 3], w: f64| {
         let w = Ivl::from(w);
         let mut off = h.map(Ivl::from);
         for (x, o) in off.iter_mut().zip(o) {
             *x = *x - w * o;
         }
-        let (height, most) = (dot(n, off), w * reach);
-        w.is_positive() && height.is_finite() && most.is_finite() && height.mag() <= most.lo
+        w.is_positive()
+            && along.iter().all(|&(n, reach)| {
+                let (height, most) = (dot(n, off), w * reach);
+                height.is_finite() && most.is_finite() && height.mag() <= most.lo
+            })
     };
     match (c.weighted_points(), c.weights()) {
         (Some(h), Some(w)) => h.len() == w.len() && h.iter().zip(w).all(|(h, w)| near(h, *w)),
@@ -2722,6 +2730,89 @@ mod tests {
         Surface::Cylinder(scx_surface::Cylinder::new(f, r, scx_num::frame::Sense::Forward).unwrap())
     }
 
+    /// What a turn leaves of a proof that an edge is within `a` of its faces, and its certificate.
+    fn left_length(a: f64) -> (Recorded, Cert) {
+        let c = Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: Length::from_mm(a),
+            method: scx_num::cert::Method::Interval,
+            reads: Reads::NONE,
+        };
+        let left = Recorded {
+            acc: Accuracy::new(Length::from_mm(a)).unwrap(),
+            basis: Basis::Unproven(c),
+        };
+        (left, c)
+    }
+
+    /// `body` with its edge `edge` on `curve` over [0, 1], recording `r`.
+    fn on_curve(body: &Brep, edge: EdgeId, curve: Curve, r: Recorded) -> Brep {
+        let doc = Document::default();
+        let mut d = body.edit();
+        let g = d.edge_mut(edge).unwrap();
+        g.shape = EdgeShape::Curve {
+            curve,
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        g.accuracy = Some(Arc::new(r));
+        for f in body.edge(edge).unwrap().fins() {
+            d.write_pcurves_fitting(
+                f.face,
+                &doc,
+                scx_brep::op::Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        }
+        d.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// Row PF8011 (t2 1264W): the edge (1024, t, h), `h = 2^-41 + 3 2^-48`, and a plane through the
+    /// origin whose frame's `z` is (0, 0, 1) and whose `x` leans by 2^-51: the edge is `h` off it along
+    /// `z`, and 3 2^-48 off its `x` and `y`. A length of 2^-46 does not hold for the plane, whether the
+    /// edge is a line or a NURBS curve; one of 2^-40 does.
+    #[test]
+    fn a_length_left_of_a_proof_is_read_along_the_planes_own_z() {
+        let two = |n: i32| scx_num::fmath::powi(2.0, n);
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let h = two(-41) + 3.0 * two(-48);
+        let at = Frame::new(Point3::new(1014.0, 0.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+        let sizes = [10.0, 1.0, 10.0].map(Length::from_mm);
+        let made = scx_make::block(&at, sizes, &mut cx).unwrap();
+        let top_right = |e: &Edge<'_>| {
+            [e.start(), e.end()].iter().all(|v| {
+                let q = v.point();
+                (q.x - 1024.0).abs() < 1e-9 && q.z.abs() < 1e-9
+            })
+        };
+        let old = made.body.edges().find(top_right).unwrap();
+        let ends = [old.start(), old.end()].map(|v| [1024.0, v.point().y.round(), h]);
+        let [a, b] = ends.map(|[x, y, z]| Point3::new(x, y, z));
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+        let curves = [
+            Curve::Line(Line::through(a, b).unwrap()),
+            Curve::Nurbs(Arc::new(net)),
+        ];
+        let lean = Vec3::new(1.0, 0.0, two(-51));
+        let on = Plane::new(Frame::from_axes(Point3::ORIGIN, lean, Vec3::Z).unwrap());
+        let on = Surface::Plane(on);
+        let tol = Accuracy::new(Length::from_mm(TOL)).unwrap();
+        for curve in curves {
+            for (a, states) in [(two(-46), TOL), (two(-40), two(-40))] {
+                let (left, c) = left_length(a);
+                let body = on_curve(&made.body, old.id(), curve.clone(), left);
+                let e = body.edge(old.id()).unwrap();
+                let mut work = Budget::unlimited();
+                let now = stated_again(e, (&left, c), &on, tol, &mut work, &stop);
+                assert_eq!(now.acc.length(), Length::from_mm(states), "{curve:?} {a}");
+            }
+        }
+    }
+
     /// Row PF8011 (t2 1263B): the edge (2^-44, 0, t) is 2^-44 off the cylinder through the z axis,
     /// near its axis (radius 1) and far from it (radius 1024, where 1024 + 2^-44 rounds to 1024 and
     /// the distance read in plain floating point is zero). A length of a quarter of that does not
@@ -2745,34 +2836,8 @@ mod tests {
             [old.start(), old.end()].map(|v| Point3::new(gap, 0.0, v.point().z.round()));
         let line = Line::through(from, to).unwrap();
         for a in [0.25 * gap, 4.0 * gap] {
-            let c = Cert {
-                claim: Claim::CurveOnSurfaces,
-                bound: Length::from_mm(a),
-                method: scx_num::cert::Method::Interval,
-                reads: Reads::NONE,
-            };
-            let left = Recorded {
-                acc: Accuracy::new(Length::from_mm(a)).unwrap(),
-                basis: Basis::Unproven(c),
-            };
-            let mut d = made.body.edit();
-            let g = d.edge_mut(edge).unwrap();
-            g.shape = EdgeShape::Curve {
-                curve: Curve::Line(line),
-                interval: Extent1d::new(0.0, 1.0).unwrap(),
-            };
-            g.accuracy = Some(Arc::new(left));
-            for f in old.fins() {
-                d.write_pcurves_fitting(
-                    f.face,
-                    &doc,
-                    scx_brep::op::Proofs::Prove,
-                    &mut Budget::unlimited(),
-                    &stop,
-                )
-                .unwrap();
-            }
-            let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let (left, c) = left_length(a);
+            let body = on_curve(&made.body, edge, Curve::Line(line), left);
             let e = body.edge(edge).unwrap();
             for r in [1.0, 1024.0] {
                 let (on, mut work) = (upright(-r, r), Budget::unlimited());

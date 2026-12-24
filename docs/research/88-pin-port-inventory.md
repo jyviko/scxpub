@@ -159299,7 +159299,10 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
   trace's `fit_open_end` starts at the edge's middle, both as for no record. `flat::record_allows` lets a net
   with such a length on an edge go on its plane, cylinder or sphere, and `flat::stated_again` states the length again: the edge's distance from each face's surface, the old figure where it is
   proved to hold for the new surface, else the approximation tolerance. What proves it, there and at the
-  approximation tolerance (`flat::stays_on`), is the certified gap (`curve_surface_gap`) with its rounding: the closed forms in plain floating point read zero for a line 2^-44 off a cylinder of radius 1024. An unproven zero keeps the net, so a certified zero that a turn leaves unproven does too, where the body as made goes on
+  approximation tolerance (`flat::stays_on`), is the certified gap (`curve_surface_gap`) with its rounding: the closed forms in plain floating point read zero for a line 2^-44 off a cylinder of radius 1024. A NURBS curve's
+  hull (`hull_on`) is asked along the plane's stored `z` too, which the certified gaps are read along: it differs by rounding from the frame's `x` and `y` crossed (`a_length_left_of_a_proof_is_read_along_the_planes_own_z`).
+- `Recorded::larger_covers` (PF8167) says no for a length inside the resolution beside a piece that records none. A turn used to drop the length and make it yes, so two pieces of one curve could join on a turned body and not on the
+  body as made; both now answer alike. Seen by reading and in `an_edge_keeps_the_length_of_a_proof_the_map_does_not_follow`, no part met. An unproven zero keeps the net, so a certified zero that a turn leaves unproven does too, where the body as made goes on
   its plane (`a_certified_zero_a_turn_leaves_unproven_keeps_the_bottom_on_its_net`). Without `fit_open_end`'s, one chamfer built on a turned body today was refused.
 - What builds on a turned body: 39 bodies found to lose a proof in a turn under Prove, in 14 of 40 parts of the lab, none
   of them searched to its end (time ran out, so there are more). On 34 of them, and part of the other five, their edges rounded and chamfered, faces offset

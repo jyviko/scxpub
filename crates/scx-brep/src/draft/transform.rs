@@ -2431,7 +2431,15 @@ mod mended {
             assert!(matches!(rec.basis, Basis::Unproven(_)), "{k}");
             let mm = rec.acc.length().mm();
             assert!((mm - 1.0e-6 * k).abs() <= 1e-18, "{k}: {mm:e}");
+            // beside a piece that records nothing the two still differ as they did, so a joined
+            // edge takes the length for both no more than before the map; scaled up, the other
+            // piece records the resolution grown, which covers both
+            let none = bounds.map(None, entity(), None, || None).unwrap().rec;
+            let covers = Recorded::larger_covers(Some(&rec), none.as_deref(), bounds.zone);
+            assert_eq!(covers, k > 1.0, "{k}");
         }
+        let zone = map(1.0, 30.0).1.zone;
+        assert!(!Recorded::larger_covers(Some(&had), None, zone));
     }
 
     /// The four things a record can be before the map, and what its image is where it reads a
