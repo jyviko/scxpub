@@ -7997,16 +7997,12 @@ fn pairs<'o>(
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
                 out.decided.extend(decided.map(|basis| ([fa, fb], basis)));
-                // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
-                // built from the answer as a sampled answer's proof is; and a start its curves
-                // do not hold (PF7637), each by itself.
+                // The tracing's own debts, owed by the result built from the answer as a sampled
+                // answer's proof is, each by itself: its retry (PF1216, `Owed::ScxRetry`), a start
+                // its curves do not hold (PF7637), and a sliver (PF3006) or a meeting of the nets
+                // (PF7882) left out as read at stations.
                 out.sampled
                     .extend(traced.debts().map(|owed| ([fa, fb], owed)));
-                // PF3006: a sliver left out is read at stations (`Owed::RimStripWidth`), owed
-                // by the result built from the answer.
-                if !traced.strips.is_empty() {
-                    out.sampled.push(([fa, fb], Owed::RimStripWidth));
-                }
                 out.strips
                     .extend(traced.strips.iter().map(|&t| ([fa, fb], t)));
                 if read {

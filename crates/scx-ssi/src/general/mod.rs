@@ -842,7 +842,7 @@ fn moved(
         // sampled pair pays the closed forms' images and that test (PF3007's declared cost).
         let mut kept = None;
         if sampled {
-            match rim_curves::rim_stretch([a, b], [ae, be], acc, res, rule, budget, stop)? {
+            match rim_curves::rim_stretch([a, b], [ae, be], acc, gaps, res, rule, budget, stop)? {
                 Ok(Ok((t, owed))) => return Ok((t, Some(owed))),
                 Ok(Err(at)) => {
                     return Err(SsiError::Unresolved {
@@ -924,8 +924,16 @@ fn moved(
                     pointed => pointed,
                 };
                 let touches = fitted.as_ref().is_some_and(|t| !t.touches.is_empty());
-                let left = match rim_curves::trace([a, b], [ae, be], acc, res, kept, budget, stop)?
-                {
+                let left = match rim_curves::trace(
+                    [a, b],
+                    [ae, be],
+                    acc,
+                    gaps,
+                    res,
+                    kept,
+                    budget,
+                    stop,
+                )? {
                     Ok((t, _)) if touches && t.branches.is_empty() && t.coincident.is_empty() => {
                         rim_curves::Left::new()
                     }
@@ -1410,6 +1418,7 @@ fn leaves_marched(
         owed: sampled_seeds(m.owed, rule, false, found),
         start_unheld: false,
         strips: Vec::new(),
+        by_fits: false,
     })
 }
 
@@ -2102,6 +2111,7 @@ fn settled(
                 .min(),
             start_unheld: false,
             strips: Vec::new(),
+            by_fits: false,
         },
         searched,
     ))

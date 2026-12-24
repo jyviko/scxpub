@@ -872,6 +872,7 @@ mod pole_limit;
 mod region;
 mod restated;
 mod rim_contact;
+mod rim_contact_start;
 mod rim_corner;
 mod rim_curves;
 mod rim_foot;

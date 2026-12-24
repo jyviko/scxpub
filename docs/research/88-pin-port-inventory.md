@@ -158958,3 +158958,33 @@ A STEP solid whose spline top is split by an edge that needs its 5,000 control p
 - Not covered: a shared face the two solids divide into triangles differently has no equal triangles, so no fins, and is refused as before.
 - sampled: none. retries: none. slow-downs: one counting sort of the triangles in every weld.
 - Tests: scx-mesh `weld::a_fin_is_taken_out_and_named` (the pin's tetrahedron), `weld::a_mesh_still_bad_without_its_fin_is_refused_by_its_place_in_the_soup`, `joined::boxes_that_share_a_whole_face_are_one_box`, `joined::a_mesh_of_nothing_but_fins_is_refused_as_empty`, `repeats::a_reversed_twin_is_not_a_repeat` (was refused as `Winding`).
+
+
+## PF7882 as built (2026-12-24, area-lab-tapered-ovals-1): a start beside a touch line is part of it
+
+- The case: two tapered ovals of one sketch, joined, the taller or level one's walls touching the other's along a line from the shared foot. The
+  pair of walls was refused: the touch was found along both sides, but beside its foot each wall's bottom edge stays within the coincidence of
+  the other wall for about 0.012 mm, and the far end of that way was taken for the start of a crossing, whose march stalled.
+- The pin: `is_same_tangent_cluster` drops such a start by three points between two starts within `10 sqrt(tol size)`. Not ported as written: scx
+  proves that the side, from the start to the stretch's end, is in the stretch's contact (`rims::rise::in_contact`), with no distance of its own.
+  That is all the debt-free proof says: it is local to the side, not of the whole stretch.
+- The bound that proof shows of the side is `end_reach`, `tol (1 + 1/64)`, not `tol`: the search may end an overlap that far off since PF2812, and here
+  it does, at 1.00013e-5 against 1e-5. Nothing reads the answer as `tol`: it drops a start, and gives no curve and no distance.
+- Leaning in, the two fitted nets also cross 1.8e-5 beside the touch, their slopes 1e-6 apart there. The walls do not. Such a start is left out
+  only where the walls' gap at it, and between the two meetings along the touch, is estimated within the sum of the two bounds
+  the fits state (`Pair::is_of_the_fits`), which the Boolean tells. The touch is sampled between the knot crossings found on both walls, 17
+  stations each; a pcurve that turns back inside one of its pieces can pass two crossings unseen. A crossing that starts there and leaves the touch further up is kept. The same two
+  nets asked as surfaces of their own have no such bound, and are refused as before.
+- One pair changes its debt: leaning out, A lower, the walls were answered by the tangent trace (`TangentTrace`); the sides answer them now.
+- sampled: that second reading alone, at points: `Owed::RimStripWidth`, in both modes, carried apart from the answer's other debt
+  (`Traced::by_fits`, `Traced::debts`), so that neither hides the other.
+- Truths: the volumes by the integral of the two drafted outlines' union (`scx-lab/tests/two_ovals.rs`, both leans, A 20 and 25 high, one sketch
+  or two); the touch line in closed form (`general/tests/rim_contact_start.rs`).
+- The proof is asked only where the same samples show no line leaving the touch by more than the coincidence: one may start beside the touch's end.
+  `Pair::left`, for pairs the sides left undecided, asks the proof without them.
+- `a_line_that_leaves_the_touch_over_a_short_span_is_seen` tests the reading by itself, no whole pair: a line 2e-5 or 1e-3 beside the touch leaves it to 0.05 over 0.27
+  of 20 of height, which 65 even heights miss. The pair as a whole does not show it: the touch alone is answered there without this change too,
+  the line lost (PF8220).
+- Open, not of this change (PF8378): with the walls on the x < 0 side of the touch the crossing beside it is not reported by the search of the sides,
+  so the touch alone is answered and nothing owed, exact nets too. So the join leaning in, A 25 high, does not state `RimStripWidth`.
+- retries: none. pin-shape: none.
