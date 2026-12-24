@@ -18,7 +18,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
 use crate::error::SsiError;
-use crate::general::{Branch, RimCrossing, Traced, intersect_crossing_under};
+use crate::general::{Branch, End, Ends, Rim, RimCrossing, Traced, intersect_crossing_under};
 
 use super::super::by_arms;
 use super::super::loops::{Judged, Seed, Side, Site};
@@ -815,29 +815,27 @@ fn an_end_counts_the_curves_ends_on_the_sides_in_its_disc() {
     assert!(t.held > 1e-3 && t.chart.is_none(), "{t:?}");
 }
 
-/// The upper curve crosses the rim by each arm that leads into the extents in every one of these.
-/// Where the survey left squares to the end, it is not taken for all there is where a side cuts out a
-/// piece of the lower one; where none does, it is.
+/// Of a flat net over the saddle the upper curve alone is in the extents, and crosses the rim by each arm
+/// that leads there. Where the survey left squares to the end, it is all there is only if the curves have
+/// no end on the sides in the disc: with two counted there, the same march is refused.
 #[test]
 fn a_piece_between_two_ends_on_a_side_is_not_passed_over() {
-    let marched = |(dip, low, gap): (f64, f64, f64)| {
-        let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
-        let end = [TouchEnd {
-            owes: true,
-            ..node_over_a_side(dip, low, gap)
-        }];
-        let y = 1.0;
-        let x = (y * y - gap).sqrt();
+    let (dip, low, gap) = CLEAR[0];
+    let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
+    let marched = |t: TouchEnd| {
+        let end = [TouchEnd { owes: true, ..t }];
+        let x = (1.0 - gap).sqrt();
         let seed = |x: f64| {
-            let uv = [Point2::new(x, y), Point2::new(x, y)];
-            let site = Site::Edge {
-                surface: 1,
-                side: Side::VHigh,
-            };
-            Seed::found(Point3::new(x, y, 1.0), uv, site)
+            let uv = [Point2::new(x, 1.0), Point2::new(x, 1.0)];
+            let side = Side::VHigh;
+            Seed::found(
+                Point3::new(x, 1.0, 1.0),
+                uv,
+                Site::Edge { surface: 1, side },
+            )
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let aim = Some(Length::from_mm(1e-5));
+        let (rule, aim) = (Rule::CERTIFIED, Some(Length::from_mm(1e-5)));
         march(
             [&a, &b],
             [&ae, &be],
@@ -850,62 +848,108 @@ fn a_piece_between_two_ends_on_a_side_is_not_passed_over() {
             aim,
             None,
             false,
-            Rule::CERTIFIED,
+            rule,
             &mut budget,
             &stop,
         )
         .map(|m| m.branches.len())
     };
-    for case in CUT_OUT {
-        let refused = marched(case);
-        assert!(
-            matches!(refused, Err(SsiError::NodeArms { .. })),
-            "{case:?}: {refused:?}"
-        );
-    }
-    assert_eq!(marched(CLEAR[0]), Ok(1));
+    let t = node_over_a_side(dip, low, gap);
+    assert_eq!(marched(t), Ok(1));
+    let two = marched(TouchEnd { crossed: 2, ..t });
+    assert_eq!(two, Err(SsiError::NodeArms { at: t.point }));
 }
 
-/// The pair itself: an answer holds the piece between the side's two crossings, or the pair is refused.
-/// Read in place of the refusal, the answer without that piece is not taken.
+/// Neither pair is answered without the piece its side cuts out: both are refused.
 #[test]
-fn an_answer_holds_the_piece_a_side_cuts_out_in_the_disc() {
-    let res = Resolution::new(Length::from_mm(2e-5)).unwrap_or_else(|| panic!("resolution"));
-    let short = |b: &Branch| {
-        let ps = b.curve.points();
-        ps.iter()
-            .all(|&[x, y, z]| (Point3::new(x, y, z) - TOUCH).length() < 2e-3)
-    };
+fn a_pair_whose_side_cuts_a_piece_out_in_the_disc_is_refused() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for (dip, low, gap) in CUT_OUT {
             let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
             let found = met_pair([&a, &b], [&ae, &be], TOUCH, 2e-5, proofs);
-            eprintln!(
-                "{proofs:?} {dip} {low}: {:?}",
-                found.as_ref().map(|t| t.branches.len())
-            );
-            let Ok(t) = found else { continue };
-            let (piece, rest): (Vec<Branch>, Vec<Branch>) =
-                t.branches.iter().cloned().partition(short);
-            assert_eq!(piece.len(), 1, "{proofs:?} {dip} {low}: {t:?}");
-            let read = |t: &Traced| {
-                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                let node = [RimCrossing::Node { at: TOUCH }];
-                let (s, e) = ([&a, &b], [&ae, &be]);
-                by_arms(t, TOUCH, &node, s, e, res, &mut budget, &stop)
-            };
-            assert_eq!(read(&t), Ok(()), "{proofs:?} {dip} {low}");
-            let without = Traced {
-                branches: rest,
-                ..t.clone()
-            };
-            assert!(read(&without).is_err(), "{proofs:?} {dip} {low}");
+            assert!(found.is_err(), "{proofs:?} {dip} {low}: {found:?}");
         }
-        let (dip, low, gap) = CLEAR[0];
+    }
+}
+
+/// Read in place of a refusal, the upper curve alone answers for the pair where that is all there is, and
+/// not where a side cuts a piece out of the lower one: only with that piece, from end to end, does it.
+#[test]
+fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
+    let whole = met(30.0, -5.0, -2e-7, Proofs::Sample).unwrap_or_else(|e| panic!("{e}"));
+    let [first, ..] = whole.branches.as_slice() else {
+        panic!("{whole:?}")
+    };
+    let line = |points: Vec<[f64; 3]>| {
+        let last = points.len() - 1;
+        let mut knots = vec![0.0];
+        knots.extend((0_u32..).take(last + 1).map(f64::from));
+        knots.push(knots[last + 1]);
+        let knots = KnotVector::new(1, knots).unwrap_or_else(|e| panic!("{e:?}"));
+        let curve = NurbsCurve::new(knots, points, None).unwrap_or_else(|e| panic!("{e:?}"));
+        Branch {
+            curve: Arc::new(curve),
+            ends: Ends::Open {
+                start: End::Rim(Rim::A),
+                end: End::Rim(Rim::A),
+            },
+            ..first.clone()
+        }
+    };
+    let res = Resolution::new(Length::from_mm(2e-5)).unwrap_or_else(|| panic!("resolution"));
+    let read = |(dip, low, gap): (f64, f64, f64), branches: Vec<Branch>| {
         let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
-        let t = met_pair([&a, &b], [&ae, &be], TOUCH, 2e-5, proofs)
-            .unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
-        assert_eq!(t.branches.len(), 1, "{proofs:?}: {t:?}");
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let node = [RimCrossing::Node { at: TOUCH }];
+        let t = Traced {
+            branches,
+            ..whole.clone()
+        };
+        let at = node_over_a_side(dip, low, gap).point;
+        by_arms(&t, at, &node, [&a, &b], [&ae, &be], res, &mut budget, &stop)
+    };
+    // points far closer beside the touch than away from it
+    let upper = |gap: f64| {
+        let x = |k: i32| scx_num::fmath::powi(f64::from(k) / 200.0, 3);
+        line(
+            (-200..=200)
+                .map(|k| [x(k), (gap + x(k) * x(k)).sqrt(), 1.0])
+                .collect(),
+        )
+    };
+    let lower = |gap: f64, [from, to]: [f64; 2], n: u32| {
+        let x = |k: u32| from + (to - from) * (f64::from(k) / f64::from(n));
+        line(
+            (0..=n)
+                .map(|k| [x(k), -(gap + x(k) * x(k)).sqrt(), 1.0])
+                .collect(),
+        )
+    };
+    // where each side cuts the lower curve
+    let dips = |x: f64| {
+        let s = (x - 1e-4) / 4e-4;
+        CUT_OUT[0].0 * 64.0 * scx_num::fmath::powi(s * (1.0 - s), 3) + (CUT_OUT[0].2 + x * x).sqrt()
+    };
+    let root = |mut over: f64, mut under: f64| {
+        for _ in 0..60 {
+            let m = 0.5 * (over + under);
+            if dips(m) > 0.0 { over = m } else { under = m }
+        }
+        0.5 * (over + under)
+    };
+    let straight = (CUT_OUT[1].1 * CUT_OUT[1].1 - CUT_OUT[1].2).sqrt();
+    let cuts = [[root(1e-4, 3e-4), root(5e-4, 3e-4)], [-straight, straight]];
+    for (case, cut) in CUT_OUT.into_iter().zip(cuts) {
+        let gap = case.2;
+        assert!(read(case, vec![upper(gap)]).is_err(), "{case:?}");
+        let both = vec![upper(gap), lower(gap, cut, 32)];
+        assert_eq!(read(case, both), Ok(()), "{case:?}");
+        // twice the same piece has its ends at one place each
+        let twice = vec![upper(gap), lower(gap, cut, 32), lower(gap, cut, 32)];
+        assert!(read(case, twice).is_err(), "{case:?}");
+    }
+    for case in CLEAR {
+        assert_eq!(read(case, vec![upper(case.2)]), Ok(()), "{case:?}");
     }
 }
 
