@@ -157222,3 +157222,38 @@ shared arc. Two changes, both proofs, the same in Prove and Sample:
 Shell alone, G instructions, Prove / Sample / pin: 1 tooth 1.31 / 1.24 / 0.93; 5 teeth 6.56 / 6.17 / 4.39 (from 52.1 / 51.7); 10 teeth 13.2 / 12.4 / 9.29.
 The pin has no such gate for a shell: its face-against-face check (`offset_executive::breakthrough`) runs for a local operation only and skips faces that share an edge. Not ported.
 What is left is mostly a rim against the cavity's side walls, about 450 cells a pair, cut along the edge as finely as across it. Cutting across it first would take far fewer.
+
+
+## PF7544 as built (12-23): a gap a rounding over the zone is closed or a wall
+
+A flat face moved to leave a gap over a parallel face was asked of the Boolean only where the gap was under the zone. The Boolean and the full
+check call two faces one place up to `coincidence_reach_3d`, the zone and the rounding of the coordinates about them. In between, from the
+zone to 1.07e-13 over it on a body 30 across, the gap stood and the body failed the full check (`FacesCross`).
+
+- `swept::least_gap` reads that same reach, with both faces' rim accuracies, for two faces whose outward sides face each other. The sweep's readings of whether a face is met, passed or come
+  onto use it (`through`, `in_turn`, `passes`). It is taken at twice the coordinates, as leaning walls may carry a face past the boxes read; the
+  Boolean, asked, decides with its own reach, and where it changes nothing the plain move is made.
+- One behaviour: a gap within the reach is closed and named (`FeatureRemoved`, its volume on the record), one past it is a wall.
+- Two faces that face one way have a step beside them, not a gap: it stands from the zone on, as before, and passes the full check
+  (scx-offset `at_zone_edges.rs` `a_riser_the_zone_tall_to_one_ulp_builds_decided`; a first cut closed one an ulp over the zone, and that test caught it).
+- The pin (bce254529d, `transform_face_with`, both contracts) leaves the gap standing at every width tried: half the zone, the zone, 5e-14 to
+  1e-12 over it and 3e-5; its check passes each. The zone's rule here is scx's own (a feature under the resolution goes, with a record).
+
+Tests: scx-local `tests/sc_b36_through.rs` `a_gap_a_rounding_over_the_zone_*`: a boss under a plate, at the origin and a metre along (where the band
+is 3.66e-12 wide), one face moved and both, against closed volumes, Full clean.
+Sampled: none. Retries: none. Slow-down: a move that leaves a gap from the zone to twice that rounding over it now pays the space and a Boolean;
+each parallel face that may be met has its rim's records read. Not measured.
+
+## PF7541 follow-up and PF7598, first part, as built (2026-12-24)
+
+- The rounds that find a tilted film's thickness (`footprint::grown`) were said to end because the walls are finitely many. They need not: the box
+  the film can reach is grown by four times its thickness on each side, so with the same walls in it a thicker film is still read wider. The sum of
+  what follows is `1 / (1 - 8 3^(1/2) tilt)` of a round's step. Each round now takes that sum, so another is needed only where a face more comes in.
+- From a tilt of `1 / (16 3^(1/2))`, two degrees, and never past it at less, the thickness is what the planes part over the box round both bodies: the
+  film lies over faces of theirs. True, and very loose there. The tilt is now the tangent; it was the sine, less than what the planes part.
+- PF7598, first part: parted copies, a strip's lumps and a lost or pinched wall are bounded by `footprint::lump_volume`, the film's bound over the whole
+  first face, in place of area times thickness. Never less than that was.
+- Open: a wafer's record, a mouth's, a traced strip's and a widened vertex's (PF7598). Films whose first face is a cone, a torus or a net, and an
+  infinite bound, which `scx-record` refuses to read back (PF7597).
+- Tests: `footprint/tests.rs` `a_film_that_tilts_*`, `a_lump_beside_a_flaring_wall_*`.
+- sampled: none. retries: none. splits: none. slow-down: one film bound per such record; not measured.
