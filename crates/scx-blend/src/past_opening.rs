@@ -1518,7 +1518,7 @@ pub(crate) fn edges_through(
         }
         match closest_to_point(body, &[], &[e], p, &mut budget, cx.stop) {
             Ok(Some(n)) if n.distance.mm() <= tol => {
-                let runs = runs_along(body, e, p, along, &mut budget, cx.stop);
+                let runs = runs_along(body, e, (p, along), tol, &mut budget, cx.stop);
                 match runs {
                     Ok(true) => out.push(e),
                     Ok(false) => {}
@@ -1541,7 +1541,7 @@ pub(crate) fn edges_through(
 }
 
 /// Whether edge `e` runs along `along`, either way, at its point nearest `p`, to
-/// [`TURN_OVER_ANGLE`]. An edge with no direction there, or whose foot is refused, does not.
+/// [`TURN_OVER_ANGLE`] ([`curve_runs_along`]). An edge with no curve does not.
 ///
 /// # Errors
 ///
@@ -1549,8 +1549,8 @@ pub(crate) fn edges_through(
 fn runs_along(
     body: &Brep,
     e: EdgeId,
-    p: Point3,
-    along: Vec3,
+    at: (Point3, Vec3),
+    tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
@@ -1559,13 +1559,36 @@ fn runs_along(
     else {
         return Ok(false);
     };
-    let at = match curve.invert_within(p, Some(interval), budget, stop) {
-        Ok(inv) => inv.foot().at,
+    curve_runs_along(curve, interval, at, tol, budget, stop)
+}
+
+/// Whether the piece of `curve` over `interval` runs along `along`, either way, at its point
+/// nearest `p`, to [`TURN_OVER_ANGLE`]. That point is on the piece ([`Curve::foot_within`]):
+/// the foot of a `p` just past an end is the end, not the curve's own past it, where a small
+/// arc has turned on. A piece with no point within `tol` of `p`, no direction there, or
+/// whose foot is refused, does not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn curve_runs_along(
+    curve: &Curve,
+    interval: &Extent1d,
+    (p, along): (Point3, Vec3),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let foot = match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(inv) => curve.foot_within(interval, p, inv),
         Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(CurveError::Stopped) => return Err(InsertError::Stopped),
         Err(_) => return Ok(false),
     };
-    let there = direction(curve, interval, at);
+    if foot.distance > tol {
+        return Ok(false);
+    }
+    let there = direction(curve, interval, foot.at);
     Ok(there.is_some_and(|d| d.cross(along).length() <= fmath::sin(TURN_OVER_ANGLE)))
 }
 
@@ -2208,6 +2231,43 @@ mod tests {
             acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
             basis: Basis::Measured,
         })
+    }
+
+    /// Row PF7104 (t2's review 1239M): a quarter of a circle of radius 1e-4, `p` on the circle
+    /// 0.05 past either end, 5e-6 off it: within a reach of 1e-5. The curve's own foot of `p`
+    /// is past the end, where the circle has turned 2.865 degrees, over the 2 a chain runs on
+    /// over. The arc runs along its own tangent at its end, not along the one past it; and past
+    /// the reach along none.
+    #[test]
+    fn a_small_arc_runs_as_it_does_at_its_end_not_past_it() {
+        const R: f64 = 1e-4;
+        const PAST: f64 = 0.05;
+        let quarter = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
+        let runs = |c: &Curve, at: (Point3, Vec3), tol: f64| {
+            curve_runs_along(c, &quarter, at, tol, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let c = scx_curve::Circle::new(Frame::WORLD, Length::from_mm(R), sense).unwrap();
+            let c = Curve::Circle(c);
+            let unit =
+                |t: f64| Vec3::from(c.jet::<1>(t, Approach::Above).d[0].normalized().unwrap());
+            for (end, out) in [(quarter.min(), -PAST), (quarter.max(), PAST)] {
+                let p = c.point(end + out);
+                // the case is what it says: within the reach, the curve's own foot past the end
+                let off = p.distance(c.point(end));
+                assert!((off - 2.0 * R * fmath::sin(PAST / 2.0)).abs() < 1e-15 && off < 1e-5);
+                assert!(!c.invert(p, Some(&quarter)).unwrap().is_inside());
+                for way in [1.0, -1.0] {
+                    let (own, past) = (unit(end) * way, unit(end + out) * way);
+                    assert!(runs(&c, (p, own), 1e-5), "{sense:?} {end} {way}: missed");
+                    assert!(!runs(&c, (p, past), 1e-5), "{sense:?} {end} {way}: taken");
+                    assert!(
+                        !runs(&c, (p, own), 0.9 * off),
+                        "{sense:?} {end} {way}: off it"
+                    );
+                }
+            }
+        }
     }
 
     /// A sheet in `z = 0` bounded by the cubic `(0, 0) (5, 0) (10, 0) (10, 0.01)`, which turns
