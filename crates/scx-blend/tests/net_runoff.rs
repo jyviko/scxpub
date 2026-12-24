@@ -114,8 +114,12 @@ fn whole(angle: f64) -> f64 {
 /// side face: its centre `r` under the top, `sqrt(r^2 - (r - 10)^2)` from the far edge.
 fn far_edge_kept(angle: f64, r: f64) -> f64 {
     let far = HIGH / angle.to_radians().tan();
-    let c = far + (r * r - (r - HIGH).powi(2)).sqrt();
-    // the area between the arc and x = 20: that of the rectangle from x = c, plus the arc's
+    kept_beside(far + (r * r - (r - HIGH).powi(2)).sqrt(), r)
+}
+
+/// The volume left by a ball of radius `r > 10` that touches the top at x = `c`: the area between
+/// its arc and x = 20 is that of the rectangle from x = `c`, plus the arc's.
+fn kept_beside(c: f64, r: f64) -> f64 {
     let part = |z: f64| 0.5 * (z * (r * r - z * z).sqrt() + r * r * (z / r).asin());
     LONG * (HIGH * (20.0 - c) + part(r) - part(r - HIGH))
 }
@@ -905,6 +909,43 @@ fn a_top_over_half_the_resolution_off_its_plane_rolls_past_with_a_warning() {
                     }
         });
         assert!(said, "{proofs:?}: {:?}", got.done.report.warnings);
+    }
+}
+
+/// Row `PF8484`: the end a net standing out of its plane. The Boolean that cuts it states a distance
+/// on its edge with the floor, inside the resolution, which says no more than an edge that states
+/// nothing: the edge stays the line it is when the end is put on its plane. Met again it is not
+/// found, and the round was refused `GapDoesNotClose`. The volume is the closed
+/// form's and what the end's bow adds over the section left, also in by as much.
+#[test]
+fn a_round_rolls_past_beside_an_end_that_stands_out_of_its_plane() {
+    let r = 12.0;
+    let touch = r / 48.0_f64.to_radians().tan();
+    // the bow over z from -5 to 15, past x = 40, times the section's width at z; z = 10 - 10 w^2,
+    // as the width's slope is unbounded where the ball touches the top
+    let n = 2000_u32;
+    let per_bow = (0..n).fold(0.0, |sum, i| {
+        let w = (f64::from(i) + 0.5) / f64::from(n);
+        let z = HIGH * (1.0 - w * w);
+        let wide = 20.0 - touch + (r * r - (z - (HIGH - r)).powi(2)).sqrt();
+        let u = (z + 5.0) / 20.0;
+        sum + wide * (4.0 * u * (1.0 - u) - 0.75) * 2.0 * HIGH * w / f64::from(n)
+    });
+    for end in [1e-7, 1e-6, 9e-6, -9e-6] {
+        let p = prism_ended([0.0; 2], end);
+        for proofs in PROOFS {
+            let size = Size::Radius(Length::from_mm(r));
+            let (v, faces, edges) = p
+                .blended(size, proofs, EdgeOverflow::RollPast)
+                .unwrap_or_else(|e| panic!("end {end:e} {proofs:?}: {e:?}"));
+            let truth = kept_beside(touch, r) + per_bow * end;
+            // the volume is asked to 1e-10 of itself, 7.2e-7
+            assert!(
+                (v - truth).abs() < 2e-6,
+                "end {end:e} {proofs:?}: {v} against {truth}"
+            );
+            assert_eq!((faces, edges), (6, 12), "end {end:e} {proofs:?}");
+        }
     }
 }
 
