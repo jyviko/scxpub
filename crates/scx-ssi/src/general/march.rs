@@ -6961,6 +6961,147 @@ mod node_tests {
         [graph(0.0, 0.0, 0.0), Surface::Nurbs(Arc::new(s))]
     }
 
+    /// The floor, and a net of degree 7 by 1 closed in `u`: `z = x (y - g) / 100`, `g` a polynomial of
+    /// degree 6 in `t`, first over `x` from `c` to `c + long` (`first`, `t` along it), then a way
+    /// round, then over `x` from `c - 1/2` to `c` (`last`, `t` along it), its seam at `x = c`.
+    /// They cross at the origin along the `y` axis and `y = g`.
+    fn closed(c: f64, long: f64, first: [f64; 7], last: [f64; 7]) -> ([Surface; 2], [f64; 2]) {
+        const P: usize = 7;
+        const K: f64 = 0.01;
+        const CHOOSE: [[f64; 8]; 8] = {
+            let mut c = [[0.0; 8]; 8];
+            let mut n = 0;
+            while n < 8 {
+                c[n][0] = 1.0;
+                let mut k = 1;
+                while k <= n {
+                    c[n][k] = c[n - 1][k - 1] + c[n - 1][k];
+                    k += 1;
+                }
+                n += 1;
+            }
+            c
+        };
+        // The control points of `(x, y, z)` over `x = from + t by`, for `y` at -1 and 1.
+        let piece = |from: f64, by: f64, g: [f64; 7]| {
+            (0..=P).map(move |i| {
+                [-1.0, 1.0].map(|y| {
+                    let mut z = [0.0; P + 1];
+                    for (m, g) in g.iter().enumerate() {
+                        let h = if m == 0 { y - g } else { -g };
+                        z[m] += K * from * h;
+                        z[m + 1] += K * by * h;
+                    }
+                    let z = (0..=i)
+                        .map(|m| z[m] * CHOOSE[i][m] / CHOOSE[P][m])
+                        .sum::<f64>();
+                    [from + by * i as f64 / 7.0, y, z]
+                })
+            })
+        };
+        let mut rows: Vec<[[f64; 3]; 2]> = piece(c, long, first).collect();
+        let last: Vec<_> = piece(c - 0.5, 0.5, last).collect();
+        let (a, b) = (rows[P], last[0]);
+        for i in 1..P {
+            let t = i as f64 / 7.0;
+            rows.push([0, 1].map(|j| {
+                let of = |k: usize| a[j][k] + (b[j][k] - a[j][k]) * t;
+                [of(0), of(1), of(2) + 5.0]
+            }));
+        }
+        rows.extend(last);
+        let row = rows[0];
+        *rows.last_mut().unwrap() = row;
+        let u = [0.0, long, long + 1.0, long + 1.5];
+        let knots = [vec![u[0]; 8], vec![u[1]; 7], vec![u[2]; 7], vec![u[3]; 8]].concat();
+        let net = Net::new(rows.len(), 2, rows.concat()).unwrap();
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(KnotVector::new(P, knots).unwrap(), kv, net, None).unwrap();
+        (
+            [graph(0.0, 0.0, 0.0), Surface::Nurbs(Arc::new(s))],
+            [u[0], u[3]],
+        )
+    }
+
+    /// The arm along `x` from the origin on the floor, its window down to `y = -floor`, and on
+    /// [`closed`]'s net: as held to `far`, by the net's place among the two.
+    fn held_across(
+        ([flat, round], [lo, hi]): &([Surface; 2], [f64; 2]),
+        c: f64,
+        floor: f64,
+        far: f64,
+        swap: bool,
+    ) -> Held {
+        let r = 1e-5;
+        let (cut, whole) = (
+            above(-floor),
+            Extent2d::from_bounds(*lo, -1.0, *hi, 1.0).unwrap(),
+        );
+        let here = Point2::new(hi - c, 0.0);
+        let (s, e, at) = if swap {
+            ([round, flat], [&whole, &cut], [here, AT[0]])
+        } else {
+            ([flat, round], [&cut, &whole], [AT[0], here])
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+        assert_eq!(m.side(usize::from(!swap)).seam, [true, false]);
+        m.nodes.push(NodeRec {
+            point: Point3::new(0.0, 0.0, 0.0),
+            uv: at,
+            slots: [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y].map(|d| (d, false)),
+            err: r,
+            read: false,
+        });
+        let st = m.state(at).unwrap();
+        let vel = [0, 1].map(|k| st.j[k].velocity(Vec3::X).unwrap());
+        let mut held = m.held_about(st.p, r, Vec3::X, &at, &vel, far).unwrap();
+        m.hold(&mut held, 0, Vec3::X, &at, &vel, far).unwrap();
+        held
+    }
+
+    /// The dip is on the piece past the seam alone, its two end jets those of a piece with none: the
+    /// arm runs on straight into it by the piece the node is on, and is out of the floor's window
+    /// there. It is held no further than where it leaves; with no dip past the seam, all the way.
+    #[test]
+    fn an_arm_that_dips_out_past_a_seam_is_not_held_over_the_dip() {
+        let (c, long) = (1.0 / 512.0, 1.0 / 128.0);
+        for deep in [0.0, 10.0 * long] {
+            // `-deep (4 t (1 - t))^3`.
+            let dip = [0.0, 0.0, 0.0, -1.0, 3.0, -3.0, 1.0].map(|g| 64.0 * deep * g);
+            let s = closed(c, long, dip, [0.0; 7]);
+            for swap in [false, true] {
+                let held = held_across(&s, c, 4.0 * long, c + long, swap);
+                if deep == 0.0 {
+                    assert!(held.to >= c + long, "{swap}: {held:?}");
+                } else {
+                    // Out by a coincidence well before the dip's middle.
+                    assert!(
+                        held.to > 0.0 && held.to < c + 0.5 * long,
+                        "{swap}: {held:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The piece the node is on bends down, and goes on out of the floor's window past the seam; the
+    /// piece that is there runs level within it. So the arm is not shown to leave.
+    #[test]
+    fn an_arm_is_not_out_by_the_piece_before_a_seam() {
+        let (c, long) = (1.0 / 512.0, 1.0 / 128.0);
+        // `y = -8 x^2` over `x = c - 1/2 + t / 2`, and its value at the seam.
+        let from = c - 0.5;
+        let bend = [-8.0 * from * from, -8.0 * from, -2.0, 0.0, 0.0, 0.0, 0.0];
+        let level = [-8.0 * c * c, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let s = closed(c, long, level, bend);
+        for swap in [false, true] {
+            // The bend is there at `x = c sqrt 2`.
+            let held = held_across(&s, c, 16.0 * c * c, c + long, swap);
+            assert!(!held.left && held.to > 0.0, "{swap}: {held:?}");
+        }
+    }
+
     /// The arm along `x` leaves the floor's window and is back before its first step's end, where the
     /// step's guess is exact and its tangent straight ([`dipping`]): at the resolution, `deep` ten
     /// times it, and in a chart near isometric where the way there is twenty times the step. No step
