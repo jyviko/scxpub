@@ -1040,3 +1040,32 @@ fn a_void_touching_the_skin_along_a_line_from_a_shared_vertex_touches_it() {
         );
     }
 }
+
+/// The box with the void from its corner, emptied and filled again: the void shares one vertex with
+/// the skin and stays a void, `27 - 4/6` of material between them.
+#[test]
+fn a_void_that_meets_the_skin_in_a_point_is_not_filled() {
+    let doc = Document::default();
+    let (body, ..) = void_from_a_corner(1.0, [false; 2]);
+    let mut d = body.edit();
+    for r in body.regions().filter(|r| r.is_solid()) {
+        d.region_mut(r.id()).unwrap().solid = false;
+    }
+    let empty = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    assert!(!empty.regions().any(|r| r.is_solid()));
+    let filled = empty.fill_closed_shells(&doc).unwrap();
+    for (a, b) in filled.regions().zip(body.regions()) {
+        assert_eq!((a.id(), a.is_solid()), (b.id(), b.is_solid()));
+    }
+    let v = scx_mass::volume(
+        &filled,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let want = 27.0 - 4.0 / 6.0;
+    assert!((v - want).abs() < 1e-9 * want, "{v} {want}");
+}

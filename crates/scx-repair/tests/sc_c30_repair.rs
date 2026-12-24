@@ -705,3 +705,165 @@ fn a_closed_shell_is_filled_beside_an_open_one() {
     assert!((area(&filled) - 1100.0).abs() < 1e-9);
     assert_eq!(filled.regions().filter(|r| r.is_solid()).count(), 1);
 }
+
+/// The unit cells of the box `n`, each in the region `of` names (0 the outside), as one body that
+/// holds nothing: a unit square wherever two cells of different regions meet, a shell for each set
+/// of a region's sides joined through edges.
+fn cells(n: [i32; 3], of: impl Fn([i32; 3]) -> usize) -> Brep {
+    use scx_brep::{EdgeGeom, EdgeShape, FaceRecord, VertexRecord};
+    use scx_num::frame::Sense;
+    let doc = Document::default();
+    let at = |c: [i32; 3]| {
+        let within = c.iter().zip(n).all(|(&x, n)| (0..n).contains(&x));
+        if within { of(c) } else { 0 }
+    };
+    // Each square's corners counter-clockwise about its axis, and the regions above and below it.
+    let mut squares: Vec<([[i32; 3]; 4], [usize; 2])> = Vec::new();
+    for k in 0..3 {
+        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+        for x in 0..=n[0] {
+            for y in 0..=n[1] {
+                for z in 0..=n[2] {
+                    let c = [x, y, z];
+                    let mut below = c;
+                    below[k] -= 1;
+                    let sides = [at(c), at(below)];
+                    if sides[0] == sides[1] {
+                        continue;
+                    }
+                    let corner = |a: i32, b: i32| {
+                        let mut p = c;
+                        p[u] += a;
+                        p[v] += b;
+                        p
+                    };
+                    let ring = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+                    squares.push((ring, sides));
+                }
+            }
+        }
+    }
+    let sides_of = |i: usize| (0..4).map(move |j| (i, j));
+    let key = |a: [i32; 3], b: [i32; 3]| if a < b { (a, b) } else { (b, a) };
+    // The shell of each square's side, named by its least (square, side).
+    let mut shell: Vec<[(usize, usize); 2]> =
+        (0..squares.len()).map(|i| [(i, 0), (i, 1)]).collect();
+    loop {
+        let mut least: BTreeMap<_, (usize, usize)> = BTreeMap::new();
+        for (i, (ring, regions)) in squares.iter().enumerate() {
+            for (_, j) in sides_of(i) {
+                for s in 0..2 {
+                    let at = (key(ring[j], ring[(j + 1) % 4]), regions[s]);
+                    let l = least.entry(at).or_insert(shell[i][s]);
+                    *l = (*l).min(shell[i][s]);
+                }
+            }
+        }
+        let mut moved = false;
+        for (i, (ring, regions)) in squares.iter().enumerate() {
+            for (_, j) in sides_of(i) {
+                for s in 0..2 {
+                    let l = least[&(key(ring[j], ring[(j + 1) % 4]), regions[s])];
+                    moved |= l < shell[i][s];
+                    shell[i][s] = shell[i][s].min(l);
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    let mut d = Draft::new();
+    let mut regions = BTreeMap::from([(0, RegionId::OUTSIDE)]);
+    let mut shells = BTreeMap::new();
+    let mut vertices = BTreeMap::new();
+    let mut edges = BTreeMap::new();
+    let point = |p: [i32; 3]| Point3::new(p[0].into(), p[1].into(), p[2].into());
+    for (i, (ring, of)) in squares.iter().enumerate() {
+        let sides = [0, 1].map(|s| {
+            let r = *regions
+                .entry(of[s])
+                .or_insert_with(|| d.add_region(false).unwrap());
+            *shells
+                .entry(shell[i][s])
+                .or_insert_with(|| d.add_shell(ShellRecord::new(r)).unwrap())
+        });
+        let mut uses = Vec::new();
+        for j in 0..4 {
+            let (a, b) = (ring[j], ring[(j + 1) % 4]);
+            let (lo, hi) = key(a, b);
+            let ends = [lo, hi].map(|p| {
+                *vertices
+                    .entry(p)
+                    .or_insert_with(|| d.add_vertex(VertexRecord::new(point(p))).unwrap())
+            });
+            let e = *edges.entry((lo, hi)).or_insert_with(|| {
+                let line = scx_curve::Line::through(point(lo), point(hi)).unwrap();
+                let shape = EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(line),
+                    interval: scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+            });
+            uses.push((
+                e,
+                if a == lo {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
+            ));
+        }
+        let [o, p, q] = [0, 1, 2].map(|j| point(ring[j]));
+        let plane = Frame::new(o, (p - o).cross(q - p), p - o).unwrap();
+        let plane = scx_surface::Surface::Plane(scx_surface::Plane::new(plane));
+        let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, sides, loops)).unwrap();
+    }
+    // Added square by square, the fins of an edge of three or four are in no order round it.
+    for &e in edges.values() {
+        d.order_fins(e, 1e-6).unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// How deep a space lies is told by the boundaries round it (t2, 1266A), each body of unit cells and
+/// the cells of material counted: walls that part a skin's inside leave it all material; a cavity is
+/// one though a wall parts it, though it touch the skin along an edge, or in a corner point. The
+/// middle one of 27 cells, each its own, is told by none and refused by name.
+#[test]
+fn a_cavity_is_told_from_a_cell_by_the_boundary_round_it() {
+    let doc = Document::default();
+    let cell = |c: [i32; 3], of: [i32; 3]| usize::from(c == of);
+    let slabs = cells([3; 3], |c| usize::try_from(c[2]).unwrap() + 1);
+    let parted = cells([4, 3, 3], |c| {
+        1 + cell(c, [1, 1, 1]) + 2 * cell(c, [2, 1, 1])
+    });
+    // The column at x, y = 0 is outside: the skin turns in along the cavity's edge there.
+    let by_an_edge = cells([3; 3], |c| match c {
+        [0, 0, _] => 0,
+        _ => 1 + cell(c, [1, 1, 1]),
+    });
+    // The corner cell is outside, and the cavity meets it in one point.
+    let by_a_point = cells([3; 3], |c| match c {
+        [0, 0, 0] => 0,
+        _ => 1 + cell(c, [1, 1, 1]),
+    });
+    for (what, body, want) in [
+        ("slabs", slabs, 27.0),
+        ("a parted cavity", parted, 34.0),
+        ("a cavity by an edge", by_an_edge, 23.0),
+        ("a cavity by a point", by_a_point, 25.0),
+    ] {
+        let filled = body
+            .fill_closed_shells(&doc)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let v = volume(&filled);
+        assert!((v - want).abs() < 1e-9 * want, "{what}: {v} {want}");
+    }
+    let all = cells([3; 3], |[x, y, z]| {
+        usize::try_from(1 + x + 3 * y + 9 * z).unwrap()
+    });
+    let e = all.fill_closed_shells(&doc).unwrap_err();
+    assert_eq!(e.name(), "fill_region_unplaced");
+}

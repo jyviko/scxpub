@@ -159616,10 +159616,13 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - Differs from the pin: it takes out only a loop made of such edges alone. A slit that runs in from the outline is left there and fails the
   check; here it goes too. A slit whose removal would leave it open which run bounds the face stays, as `LoopCause::SlitKept`.
 - Not ported: the pass that moves a face's outer loop to the head of its list. A body here whose outer loop is not first does not finish.
-- `Brep::fill_closed_shells` is SolidCraft's (#37086): the space in each closed shell is material, empty in a shell inside that, and so on, told
-  by how many connected sets of faces lie between it and the outside. An open sheet beside it stays a sheet. Ids do not change.
+- `Brep::fill_closed_shells` is SolidCraft's (#37086): the space in each closed shell is material, empty in a shell inside that, and so on. An
+  open sheet beside it stays a sheet. Ids do not change. The pin tells how deep a region lies from the order its shells are listed in; here it is
+  told from the boundaries: faces joined through edges of two uses, and those that close only together (a skin and the wall inside it, by an odd
+  count of uses at their edge). A cavity that touches the skin in a point or along an edge stays one (t2, 1266A: a common vertex joined them, and
+  the cavity was filled). A region inside a boundary with no face to the region round it is refused by name, `fill_region_unplaced`.
 - Truth: a block of 1000 again, 6 faces, 12 edges and 8 vertices, its slit inside a face or run in from a corner, on planes and on nets; a box
-  with a cavity and a box in that, 27000 - 1000 + 64; a closed box beside an open one, 1000.
+  with a cavity and a box in that, 27000 - 1000 + 64; a closed box beside an open one, 1000; cavities that touch the skin, 27 - 4/6 and in unit cells.
 - sampled: none. retries: none. slow-downs: none, both run only where they are asked for.
 ## PF6087 `is_foot` as built (2026-12-24): whether a surface point is the foot of a point
 

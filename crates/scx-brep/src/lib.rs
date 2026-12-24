@@ -74,6 +74,7 @@ pub use draft::{
     RadialOrder, Refusal, ReverseError, SplitError, TransformError, Voids, Why,
 };
 pub use error::{Absent, TableFull};
+pub use fill_shells::FillShellsError;
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use line_piece::LinePiece;
