@@ -229,25 +229,30 @@ impl Cast {
             .is_none_or(|b| slab(&b, self.ray.p, self.ray.d, self.ray.len).is_some())
     }
 
-    /// The faces whose boxes the ray comes near, in id order.
-    fn faces<'a>(&self, body: &'a Brep) -> impl Iterator<Item = Face<'a>> {
+    /// The faces whose boxes the ray comes near, each with its box, in id order.
+    fn faces<'a>(&self, body: &'a Brep) -> impl Iterator<Item = (Face<'a>, Option<Extent3d>)> {
         body.faces_meeting(self.window)
-            .filter(move |f| self.comes_near(f.bounding_box()))
+            .map(|f| (f, f.bounding_box()))
+            .filter(|&(_, bx)| self.comes_near(bx))
     }
 
-    /// A depth no hit of `face` lies before: where the ray enters the face's box, rounded down.
+    /// A depth no hit of `face` lies before: where the ray enters `bx`, the face's box, rounded
+    /// down, or 0 where that is not known.
     ///
-    /// The box holds the face grown by its rim's records and is grown here by the aperture and
-    /// those records once more, as a hit may lie within them of an edge that lies within them of
-    /// the surface. The depth's rounding, and that of the hits', is a rounding of the ray's
-    /// points, so it is taken as a growth of the box too.
-    fn entry(&self, body: &Brep, face: Face<'_>) -> f64 {
+    /// The box holds the face grown by its rim's records and the resolution. It is grown here by
+    /// the aperture and by as much once more, as a hit may lie within them of an edge that lies
+    /// within them of the surface. The depth's rounding, and that of the hits', is a rounding of
+    /// the ray's points, so it is taken as a growth of the box too.
+    fn entry(&self, face: Face<'_>, bx: Option<Extent3d>) -> f64 {
         let Ray { p, d, len } = self.ray;
         let size = len + p.x.abs().max(p.y.abs()).max(p.z.abs());
-        let room =
-            self.aperture + coincidence(body, face.rim_accuracy()) + rounding_of_copies(size).mm();
-        face.bounding_box()
-            .and_then(|b| b.expanded(room))
+        // perf: how far the box was grown is read off it: the records themselves are found by a
+        // walk of the rim, which on a face of many edges costs more than its search.
+        bx.zip(face.surface_box())
+            .and_then(|(b, own)| {
+                let grown = own.x_min() - b.x_min();
+                b.expanded(self.aperture + grown + rounding_of_copies(size).mm())
+            })
             .and_then(|b| slab(&b, p, d, len))
             .map_or(0.0, |(entry, _)| entry)
     }
@@ -305,7 +310,7 @@ pub fn pick(
     let mut hits: Vec<RayPicked> = Vec::new();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
     let mut vertices: BTreeSet<VertexId> = BTreeSet::new();
-    for face in cast.faces(body) {
+    for (face, _) in cast.faces(body) {
         stop.check()?;
         if want == EntityKind::Face {
             face_hits(body, face, &ray, aperture, &mut hits, budget, stop)?;
@@ -388,7 +393,10 @@ pub fn pick_first(
     let Some(cast) = Cast::new(body, origin, direction, aperture)? else {
         return Ok(None);
     };
-    let mut faces: Vec<_> = cast.faces(body).map(|f| (cast.entry(body, f), f)).collect();
+    let mut faces: Vec<_> = cast
+        .faces(body)
+        .map(|(f, bx)| (cast.entry(f, bx), f))
+        .collect();
     faces.sort_by(|(a, f), (b, g)| a.total_cmp(b).then(f.id().cmp(&g.id())));
     let mut first: Option<RayPicked> = None;
     let mut hits: Vec<RayPicked> = Vec::new();
