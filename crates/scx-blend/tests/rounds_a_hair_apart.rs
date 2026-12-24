@@ -44,7 +44,7 @@ fn edge_along(b: &Brep, p: Point3, d: Vec3) -> EdgeId {
             }
             EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect();
     let [one] = found[..] else {
         panic!("{} edges along {p:?} {d:?}", found.len())
