@@ -55,7 +55,8 @@
 //! section in the widest free stretch, else its middle), since the span bound reads a span's
 //! nodes straight across the skin's `u`; a rail that stands on it crosses it nowhere. The skin
 //! is written as one wall from each of the sections' corners to the next, two where they have
-//! none, sharing their seams; with [`SpaceEnds::Capped`], plane caps on the first and last sections' planes close it.
+//! none, sharing their seams; with [`SpaceEnds::Capped`], plane caps on the first and last sections' planes close it,
+//! the solid facing out whichever way round the sections are drawn and whichever is given first.
 //!
 //! **Refused**, naming why: fewer than two sections or a rail count outside `1..=16`; open
 //! and closed sections mixed, or a section not finite; rails covering the whole loop of a
@@ -88,6 +89,7 @@ use super::rails::{
     met_on, one_way, owe_kept, section_normals, slab_between,
 };
 use super::runs::{Unified, unify_column};
+use super::sheet::ring_area;
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -210,7 +212,8 @@ enum Shape {
 
 /// The walls of `done`'s skin closed round its sections, cut where the skin creases (a corner of
 /// the sections, [`creases`]: a wall runs smooth from one to the next, PF7610), at the middle of
-/// its `u` where it creases nowhere, with the plane `caps` on its first and last rows if given (a solid, as the closed planar
+/// its `u` where it creases nowhere, with the plane `caps` on its first and last rows if given (a solid, its walls facing out whichever
+/// way round the sections are drawn, as the closed planar
 /// loft's [`Plan::body`](super::build::Plan::body)); every span is proved within the
 /// tolerance.
 fn tube(
@@ -218,7 +221,24 @@ fn tube(
     caps: Option<[Cap; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SpaceLoft>, MakeError> {
-    let skin = &done.skinned.surface;
+    // The walls of a solid face out of it: where the first section goes round clockwise about the
+    // way the loft leaves it (its cap faces against that way), the skin is turned over (row
+    // PF7735), so either order of the sections gives the one solid. The way round is read off
+    // points of the section; the finished body's own check still proves that its faces face out.
+    let turned = match &caps {
+        Some([first, _]) => {
+            let row = done
+                .skinned
+                .surface
+                .iso(ParamAxis::V, done.skinned.surface.domain().y_min())
+                .map_err(LoftError::from)?;
+            let (_, _, area) = ring_area(core::iter::once(&row))?;
+            (area.dot(first.out) > 0.0).then(|| done.skinned.surface.reversed(ParamAxis::U))
+        }
+        None => None,
+    };
+    let over = turned.is_some();
+    let skin = turned.as_ref().unwrap_or(&done.skinned.surface);
     let dom = skin.domain();
     let (mut us, owed) = creases(skin, (dom.x_min(), dom.x_max()));
     if let Some(owed) = owed {
@@ -234,7 +254,9 @@ fn tube(
         None => Assembly::one_sheet(cx.doc)?,
     };
     let Cells {
-        faces: walls, rows, ..
+        faces: mut walls,
+        rows,
+        ..
     } = Grid {
         skin,
         us: &us,
@@ -251,6 +273,10 @@ fn tube(
         own_length: &[],
     }
     .write(&mut asm, cx)?;
+    if over {
+        // in the order the sections are drawn
+        walls.reverse();
+    }
     let ends = match caps {
         Some([first, last]) => Some([
             cap_face(&mut asm, first, false, &[&rows[0]])?,

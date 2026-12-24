@@ -155514,3 +155514,17 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF7735 as built (12-24): a solid on rails faces out in either order of its sections
+
+- Case: the four-square dish as one curve per section, given top first: `loft_rails_space` refused it `InsideOut`; so did a dish given bottom first with its curves run the other
+  way round. The walls of a tube face as the sections run, and nothing turned them for the capped one.
+- Now `tube` turns the finished skin over (`NurbsSurface::reversed`, exact) where the first section goes round clockwise about the way the loft leaves it, decided once before the
+  faces are made. No second try. The stations, the wires and the bounds are those of the skin as drawn, the rails'
+  nodes are given in the turned skin's own `u` (its negative, exact), and the walls are listed in the order the sections are drawn.
+- The way round is read off points of the first section, as `loft_capped` reads it (`ring_area`, shared). It is a choice, not a proof: the body's own check that its faces face out still
+  stands behind it, and a loft it finds turned is refused `InsideOut` as before.
+- An open tube is left as drawn. The pin builds the capped one in both orders on 2 and 4 rails, and on one rail refuses it bottom first at low rises
+  (docs/12 `loft-on-one-rail-refused-from-its-level-end`).
+- sampled: none. retries: none. slow-downs: one row of the skin read for a capped tube, not measured. splits: none.
+- Tests: `rails_carry_a_dish_whose_middle_starts_level` (top first on 1, 2 and 4 rails), `a_solid_on_rails_faces_out_whichever_way_its_sections_run`.

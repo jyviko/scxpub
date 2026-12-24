@@ -883,20 +883,8 @@ impl Chain {
 
     /// The plane of the closed section, if it lies in one within `zone`.
     fn area(&self, zone: f64) -> Result<Option<(Point3, Vec3)>, LoftError> {
-        let mut ring = Vec::new();
-        for (c, _) in &self.pieces {
-            for (a, b) in spans(c) {
-                for k in 0..SPAN_SAMPLES {
-                    let t = a + (b - a) * (k as f64 / SPAN_SAMPLES as f64);
-                    ring.push(Point3::from_array(c.point(t, Approach::Above)?));
-                }
-            }
-        }
-        let middle = mean(&ring);
+        let (ring, middle, twice) = ring_area(self.pieces.iter().map(|(c, _)| c))?;
         let next = || ring.iter().zip(ring.iter().cycle().skip(1));
-        let twice = next().fold(Vec3::new(0.0, 0.0, 0.0), |s, (&p, &q)| {
-            s + (p - middle).cross(q - middle)
-        });
         let Some(n) = twice.normalized().map(Vec3::from) else {
             return Ok(None);
         };
@@ -1506,6 +1494,30 @@ fn middle_of(c: &Chain) -> Point3 {
         let all: Vec<Point3> = c.pieces.iter().flat_map(|(c, _)| points_of(c)).collect();
         mean(&all)
     })
+}
+
+/// Points round the closed loop of `curves`, their mean, and twice the area of the polygon through
+/// them, a vector along the axis it goes round counter-clockwise.
+pub(super) fn ring_area<'a>(
+    curves: impl Iterator<Item = &'a NurbsCurve<3>>,
+) -> Result<(Vec<Point3>, Point3, Vec3), LoftError> {
+    let mut ring = Vec::new();
+    for c in curves {
+        for (a, b) in spans(c) {
+            for k in 0..SPAN_SAMPLES {
+                let t = a + (b - a) * (k as f64 / SPAN_SAMPLES as f64);
+                ring.push(Point3::from_array(c.point(t, Approach::Above)?));
+            }
+        }
+    }
+    let middle = mean(&ring);
+    let twice = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .fold(Vec3::new(0.0, 0.0, 0.0), |s, (&p, &q)| {
+            s + (p - middle).cross(q - middle)
+        });
+    Ok((ring, middle, twice))
 }
 
 /// [`loft_capped`]'s refusals, decided on the sections before any skin, and the winding: every
