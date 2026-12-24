@@ -224,16 +224,28 @@ fn counts(b: &Brep) -> [usize; 3] {
 /// bottom rim's two; the two uprights at the corners.
 const ONE_BAND: [usize; 3] = [5, 9, 6];
 
+/// The counts of a blend over `n` bites apart, one band ([`ONE_BAND`] for one): each more bite
+/// parts the wall and the bottom rim again (its own face and one more of the wall's), with two
+/// more curves on the band's outline, two on the bottom rim and two uprights.
+fn over(n: usize) -> [usize; 3] {
+    [3 + 2 * n, 3 + 6 * n, 2 + 4 * n]
+}
+
 /// Blends the whole top rim of `body` and holds the result to one band, a clean check and the
 /// derived volume.
 fn one_band(name: &str, body: &Brep, edges: Vec<EdgeId>, ask: Ask, proofs: Proofs) {
+    one_band_over(1, name, body, edges, ask, proofs);
+}
+
+/// [`one_band`] over `n` bites apart.
+fn one_band_over(n: u8, name: &str, body: &Brep, edges: Vec<EdgeId>, ask: Ask, proofs: Proofs) {
     let out = blended(body, edges, ask, proofs).unwrap_or_else(|e| panic!("{name} {ask:?}: {e}"));
     assert_eq!(bands(&out), 1, "{name} {ask:?} {proofs:?}: bands");
-    assert_eq!(counts(&out), ONE_BAND, "{name} {ask:?} {proofs:?}");
+    assert_eq!(counts(&out), over(n.into()), "{name} {ask:?} {proofs:?}");
     let r = with_cx(proofs, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
     assert!(r.list.is_empty(), "{name} {ask:?}: {:?}", r.list);
     assert!(r.undecided.is_empty(), "{name} {ask:?}: {:?}", r.undecided);
-    let (got, want) = (vol(&out), truth(ask, 1.0));
+    let (got, want) = (vol(&out), truth(ask, f64::from(n)));
     assert!(
         (got - want).abs() < 1e-9 * want,
         "{name} {ask:?}: {got} for {want}"
@@ -365,4 +377,47 @@ fn split_wall() -> Brep {
             .unwrap()
             .body
     })
+}
+
+/// Every size the bite's radius to the wall's height, and the chamfer.
+const PAST_THE_BITE: [Ask; 4] = [Ask::Round(11.0, KEEP), ROUND, Ask::Round(19.0, KEEP), BEVEL];
+
+/// Row PF7104: the wall's seam across from the bite, so that the rim is one edge with the
+/// seam's end at its middle: the seam is not taken for the rim on the part filled again.
+#[test]
+fn a_seam_across_from_the_bite_is_not_the_rim() {
+    for (x, seam, at) in [(0.0, 0.0, 180.0), (0.0, 150.0, -30.0), (2000.0, 0.0, 180.0)] {
+        let b = disc(x, seam, &[at]);
+        for ask in PAST_THE_BITE {
+            let name = format!("x {x} seam {seam} at {at}");
+            one_band(&name, &b, rim(&b), ask, Proofs::Sample);
+        }
+        one_band("prove", &b, rim(&b), ROUND, Proofs::Prove);
+    }
+}
+
+/// Row PF7105: more bites than one, each larger than what the blend leaves of it on the top.
+/// The rim is a run between each two of them, and the band is one all the same. The bites
+/// across from each other hold one's own seam and the wall's within them; three leave the
+/// wall's seam in a bite, on a run, or in the middle of one.
+#[test]
+fn a_blend_over_several_bites_is_one_band() {
+    let bites: [&[f64]; 5] = [
+        &[-30.0, 60.0],
+        &[-30.0, 150.0],
+        &[0.0, 180.0],
+        &[-30.0, 90.0, 210.0],
+        &[0.0, 40.0, 200.0],
+    ];
+    for at in bites {
+        let n = u8::try_from(at.len()).unwrap();
+        let b = disc(0.0, 0.0, at);
+        for ask in PAST_THE_BITE {
+            one_band_over(n, &format!("{at:?}"), &b, rim(&b), ask, Proofs::Sample);
+        }
+    }
+    let b = disc(0.0, 0.0, &[-30.0, 60.0]);
+    one_band_over(2, "prove", &b, rim(&b), ROUND, Proofs::Prove);
+    let far = disc(2000.0, 0.0, &[-30.0, 60.0]);
+    one_band_over(2, "x 2000", &far, rim(&far), ROUND, Proofs::Sample);
 }

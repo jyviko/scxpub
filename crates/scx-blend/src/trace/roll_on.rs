@@ -988,6 +988,7 @@ fn march_piece(
             .or_else(|| on_round.then_some(Owed::TraceOnRound)),
         exits: run.exits(),
         exit_past_end: None,
+        to_crossing: [0.0; 2],
         proofs: run.proofs(),
         entry: None,
         past: [false, false],

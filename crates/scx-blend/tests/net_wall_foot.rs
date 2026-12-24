@@ -44,27 +44,30 @@ fn round_to_the_wall() -> f64 {
     0.5 - (circle(1.0) - circle(0.5))
 }
 
-/// `by` 1 on the edge at `at` of `body` as made takes `takes`; its net twin, whose curved wall the
-/// route into the walls does not take, is refused by name, geometry promoted or not.
-fn as_made_takes(what: &str, body: &Brep, at: [f64; 3], by: (By, bool), takes: f64) {
+/// `by` 1 on the edge at `at` of `body` as made takes `truth`, and so does its net twin (row
+/// PF7037); with geometry promotion off, where no net is read as a plane, that is refused by name.
+fn as_made_takes(what: &str, body: &Brep, at: [f64; 3], by: (By, bool), truth: f64) {
     let (by, round) = by;
     let out = by(body, &[edge_at(body, at)], 1.0).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     sound(what, &out);
     let took = vol(body) - vol(&out);
-    assert!((took - takes).abs() < 1e-7, "{what}: {took}, not {takes}");
-    for promote in [true, false] {
-        as_nets_refused(what, body, at, round, promote);
+    assert!((took - truth).abs() < 1e-7, "{what}: {took}, not {truth}");
+    let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let got = takes(&net, ask_of(&net, at, round), proofs)
+            .unwrap_or_else(|e| panic!("{what}, net, {proofs:?}: {e:?}"));
+        assert!(
+            (got - truth).abs() < 1e-6,
+            "{what}, net, {proofs:?}: {got}, not {truth}"
+        );
     }
+    as_nets_refused(what, body, at, round, false);
 }
 
-/// The blend of 1 at `at` on the net twin, under Prove and Sample, its planes read as planes
-/// (`promote`) or not: the wall's foot is judged on the nets, and the blend that would run under
-/// it is refused: into the material, or as a foot not decided under Prove, whose arm proves only
-/// that a foot is clear.
-fn as_nets_refused(what: &str, body: &Brep, at: [f64; 3], round: bool, promote: bool) {
-    let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
-    let ask = BlendAsk {
-        edges: vec![edge_at(&net, at)],
+/// The round or chamfer of 1 on the edge of `b` at `at`.
+fn ask_of(b: &Brep, at: [f64; 3], round: bool) -> BlendAsk {
+    BlendAsk {
+        edges: vec![edge_at(b, at)],
         size: if round {
             Size::Radius(mm(1.0))
         } else {
@@ -75,7 +78,16 @@ fn as_nets_refused(what: &str, body: &Brep, at: [f64; 3], round: bool, promote: 
         } else {
             Section::Chord
         },
-    };
+    }
+}
+
+/// The blend of 1 at `at` on the net twin, under Prove and Sample, its planes read as planes
+/// (`promote`) or not: the wall's foot is judged on the nets, and the blend that would run under
+/// it is refused: into the material, or as a foot not decided under Prove, whose arm proves only
+/// that a foot is clear.
+fn as_nets_refused(what: &str, body: &Brep, at: [f64; 3], round: bool, promote: bool) {
+    let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    let ask = ask_of(&net, at, round);
     let doc = Document::default();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let settings = Settings::new()
@@ -159,8 +171,8 @@ fn simpson(f: impl Fn(f64) -> f64, from: f64, to: f64) -> f64 {
 
 /// The wall bows towards the edge: `y = 0.5 + s^2 / 100` at `s` along from its middle. A chamfer
 /// keeps `(0.5 - s^2 / 100)^2 / 2` past it for `s^2 < 50`, which integrates to
-/// `2 / 15 sqrt(50)`; a round what [`round_past`] sums to over the same. The net twin took
-/// the whole band before; it is refused.
+/// `2 / 15 sqrt(50)`; a round what [`round_past`] sums to over the same. The net twin,
+/// which took the whole band before, takes the same (row PF7037).
 #[test]
 fn a_curved_net_wall_is_never_cut_under() {
     let body = bowed(1.5, -0.5);
@@ -187,7 +199,8 @@ fn a_net_wall_bowed_away_is_not_cut_under_at_its_ends() {
 }
 
 /// The wall is a cylinder: a disc of radius 20 with a boss of 19.5 on it, its rim's chamfer
-/// `2 pi rho (rho - 19)` over `rho` in 19.5..20. Its net twin is refused.
+/// `2 pi rho (rho - 19)` over `rho` in 19.5..20, its round `2 pi (19 + t) (1 - sqrt(1 - t^2))`
+/// over `t` in 0.5..1, and its net twin the same (row PF7037).
 #[test]
 fn a_disc_s_rim_stops_on_the_boss() {
     let up = [0.0, 0.0, 1.0];
@@ -198,6 +211,12 @@ fn a_disc_s_rim_stops_on_the_boss() {
     let at = |x: f64| x * x * x / 3.0 - 19.0 * x * x / 2.0;
     let takes = 2.0 * PI * (at(20.0) - at(19.5));
     as_made_takes("chamfer", &body, [-20.0, 0.0, 0.0], (chamfer, false), takes);
+    let at = |t: f64| {
+        let s = (1.0 - t * t).sqrt();
+        19.0 * (t - 0.5 * (t * s + scx_num::fmath::asin(t))) + 0.5 * t * t + s * s * s / 3.0
+    };
+    let takes = 2.0 * PI * (at(1.0) - at(0.5));
+    as_made_takes("round", &body, [-20.0, 0.0, 0.0], (round, true), takes);
 }
 
 /// What `ask` takes of `body` under `proofs`, or the refusal.
@@ -416,4 +435,116 @@ fn a_boss_elsewhere_costs_the_net_twin_no_blend() {
             }
         }
     }
+}
+
+/// `size` on the edge at `at` as two chamfers, the chord of a ball and a distance, and as a
+/// round, on `body` and its net twin, under Prove and Sample, geometry promoted or not: each takes
+/// what stopping on the wall takes, `[chamfer, round]`. The twin takes no other amount: where
+/// `builds` does not say that it builds with its planes read as planes, and wherever they are not
+/// read, it is refused for the wall by name.
+fn stops_or_is_refused(
+    what: &str,
+    body: &Brep,
+    (at, size): ([f64; 3], f64),
+    want: [f64; 2],
+    builds: bool,
+) {
+    let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    let [chamfer, round] = want;
+    let kinds = [
+        (Size::Radius(mm(size)), Section::Chord, chamfer),
+        (
+            Size::Chamfer(Chamfer::Equal(mm(size))),
+            Section::Chord,
+            chamfer,
+        ),
+        (Size::Radius(mm(size)), Section::Circle, round),
+    ];
+    for (nets, b) in [(false, body), (true, &net)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for promote in [true, false] {
+                for (size, section, want) in &kinds {
+                    let what = format!("{what}, nets {nets}, {proofs:?}, {promote}, {size:?}");
+                    let ask = BlendAsk {
+                        edges: vec![edge_at(b, at)],
+                        size: size.clone(),
+                        section: *section,
+                    };
+                    let must = !nets || (builds && promote);
+                    match takes_with(b, ask, (proofs, promote)) {
+                        Ok(got) => {
+                            assert!((got - want).abs() < 1e-6, "{what}: {got}, not {want}");
+                        }
+                        Err(e) => assert!(!must && is_the_wall_s(&e), "{what}: {e:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row `PF7783`: a blend wider than the tread it lies on, 3 deep before the riser. Its net twin was
+/// cut under the riser with nothing said (a chamfer of 3.5 left 1577.5 of the part for 1580).
+#[test]
+fn a_blend_wider_than_a_tread_is_not_cut_under_the_riser_on_nets() {
+    let bar = extrude_xy(
+        polygon(&[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [7.0, 5.0],
+            [7.0, 10.0],
+            [0.0, 10.0],
+        ]),
+        vec![],
+        0.0,
+        20.0,
+    );
+    for d in [3.5, 5.0] {
+        // the round's section over the tread, `x` in from the edge: `x = d - d cos a`
+        let end = scx_num::fmath::acos((d - 3.0) / d);
+        let round = simpson(
+            |a| d * (1.0 - scx_num::fmath::sin(a)) * d * scx_num::fmath::sin(a),
+            0.0,
+            end,
+        );
+        let want = [20.0 * (3.0 * d - 4.5), 20.0 * round];
+        let what = format!("bar {d}");
+        stops_or_is_refused(&what, &bar, ([10.0, 5.0, 10.0], d), want, true);
+    }
+}
+
+/// Row `PF7783`: a bar on a pin of radius 8 under its middle, the bar's lower edge 10 from the
+/// pin's axis blended by 3: the pin stands in the band from 2 in. What it holds up is kept, over
+/// its chord `16 sin a` at `10 - 8 cos a` in. The net twin, whose pin is a curved net the route
+/// into the walls does not take, was cut under the pin (35581.8579 for 35583.9624); it is refused.
+#[test]
+fn a_bar_s_edge_over_a_pin_is_not_cut_under_the_pin_on_nets() {
+    let bar = extrude_xy(
+        polygon(&[[-50.0, -10.0], [50.0, -10.0], [50.0, 10.0], [-50.0, 10.0]]),
+        vec![],
+        30.0,
+        45.0,
+    );
+    let up = [0.0, 0.0, 1.0];
+    let body = union(&cylinder([0.0; 3], up, 8.0, 30.0), &bar);
+    let (sin, cos) = (scx_num::fmath::sin, scx_num::fmath::cos);
+    let kept = |depth: &dyn Fn(f64) -> f64| {
+        let end = scx_num::fmath::acos(7.0 / 8.0);
+        simpson(
+            |a| depth(10.0 - 8.0 * cos(a)) * 16.0 * sin(a) * 8.0 * sin(a),
+            0.0,
+            end,
+        )
+    };
+    let round = |t: f64| 3.0 - (9.0 - (3.0 - t) * (3.0 - t)).sqrt();
+    let want = [
+        450.0 - kept(&|t| 3.0 - t),
+        100.0 * 9.0 * (1.0 - PI / 4.0) - kept(&round),
+    ];
+    assert!(
+        (vol(&body) - want[0] - 35_583.962_404).abs() < 1e-5,
+        "{want:?}"
+    );
+    stops_or_is_refused("pin", &body, ([0.0, -10.0, 30.0], 3.0), want, false);
 }

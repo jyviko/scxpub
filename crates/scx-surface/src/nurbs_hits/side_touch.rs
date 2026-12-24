@@ -171,7 +171,7 @@ impl Search<'_> {
 
     /// Whether the curve's point half way between `t` and `t2` lies within `tol` of the
     /// surface, its foot found from half way between `uv` and `uv2`.
-    fn one_run(
+    pub(super) fn one_run(
         &self,
         t: f64,
         uv: Point2,

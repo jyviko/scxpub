@@ -236,6 +236,7 @@ fn march_joined(
             .or_else(|| at_seam.then_some(Owed::TraceAtSeam)),
         exits: first.exits,
         exit_past_end: first.exit_past_end,
+        to_crossing: [0.0; 2],
         proofs: first.proofs,
         creased: None,
     };

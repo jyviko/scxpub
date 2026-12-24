@@ -81,7 +81,7 @@ use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
-use super::crossing::{crossing, named, turned_round};
+use super::crossing::{centred, crossing, named, turned_round};
 use super::draft::DraftEnd;
 use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
@@ -91,6 +91,7 @@ use super::leave::{self, Leave, LimitedSwell, Swell};
 use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
+use super::scale::Scale;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{ChordEnds, SectionPlane, skinned};
@@ -353,7 +354,9 @@ impl crate::Record for LoftFaces {
 pub struct LoftCertificate {
     /// A certified bound (mm) of the distance from each wire (section or station) to the
     /// skin's row at its parameter, over every point of the wire (CN4's
-    /// [`Skinned::through`]).
+    /// [`Skinned::through`]), and for a loft through curves in space also of how far taking
+    /// knots out moved its sections from the curves drawn, when they were brought to one knot
+    /// vector.
     pub through: f64,
     /// The wires skinned: the sections and the stations added between them.
     pub wires: usize,
@@ -512,6 +515,8 @@ fn uncapped_within(
     let zone = cx.doc.resolution().zone().mm();
     let skin = &plan.plain.surface;
     let us = plan.cuts(skin).us;
+    let neck = centred(skin, &plan, &us, zone)?.is_some_and(|s| s != Scale::Open);
+    owe_neck(neck.then_some(Owed::LoftNeck), cx);
     if let Some(at) = turned_round(skin, &us, zone) {
         return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
@@ -558,14 +563,14 @@ fn loft_within(
     let marked = how.folds.iter().any(|f| !f.is_empty());
     let crossed = |plan: &Plan| {
         if marked {
-            Ok(())
+            Ok(None)
         } else {
             crossing(plan, zone, stop)
         }
     };
     let first = crossed(&plan);
     if let Some(made) = super::flat::flat(&plan, cx)? {
-        first?;
+        owe_neck(first?, cx);
         return Ok(made);
     }
     let inside_out = |e: &MakeError| {
@@ -580,7 +585,7 @@ fn loft_within(
             let plan = planned(Way::Back, cx, budget)?;
             // Matched anew, its sections may lie back where the first plan's did not.
             lies_back(&plan, &how.folds, zone, budget, stop)?;
-            crossed(&plan)?;
+            owe_neck(crossed(&plan)?, cx);
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
@@ -591,7 +596,7 @@ fn loft_within(
         }
         // Only now: a loft that is inside out may cross itself this way round and not the other.
         other => {
-            first?;
+            owe_neck(first?, cx);
             other
         }
     }
@@ -649,8 +654,18 @@ fn loft_to_point_within(
     // PF1047).
     let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
-    crossing(&plan, cx.doc.resolution().zone().mm(), cx.stop)?;
+    owe_neck(
+        crossing(&plan, cx.doc.resolution().zone().mm(), cx.stop)?,
+        cx,
+    );
     made(&plan, cx)
+}
+
+/// Records [`Owed::LoftNeck`] where [`crossing`] left a neck open or without its vertex.
+fn owe_neck(owed: Option<Owed>, cx: &mut Cx<'_>) {
+    if let Some(owed) = owed {
+        cx.scratch.owe(owed, None);
+    }
 }
 
 /// The plain loft's body of `plan`.
@@ -1191,35 +1206,47 @@ impl Plan {
     /// `[j, j + 1]`, and inside it the skin is cut at each knot of full multiplicity where it
     /// creases (the module doc, "Faces at the skin's creases").
     pub(super) fn cuts(&self, skin: &NurbsSurface<3>) -> Cuts {
-        let p = skin.degree(ParamAxis::U);
-        let inner: Vec<f64> = skin
-            .knot_vector(ParamAxis::U)
-            .breakpoints()
-            .filter(|&(t, m)| m >= p && t > 0.0 && t < self.walls() as f64 && t != t.floor())
-            .map(|(t, _)| t)
-            .collect();
-        let mut owed = None;
+        let (creases, owed) = creases(skin, (0.0, self.walls() as f64));
         let mut us = vec![0.0];
         let mut of = Vec::new();
         for j in 0..self.walls() {
             let (lo, hi) = (j as f64, (j + 1) as f64);
-            for &t in inner.iter().filter(|&&t| lo < t && t < hi) {
-                // perf: test 4 at each full knot inside a wall: +4.9% on a loft of three circles
-                // (5.16M -> 5.42M instructions, their quarter knots read and left whole).
-                if creased_at(skin, ParamAxis::U, t) {
-                    us.push(t);
-                    of.push(j);
-                } else {
-                    // Owed::SurfaceHealth: read smooth by test 4's samples, as the pin's
-                    // CalculateContinuities reads it, and left in one face.
-                    owed = Some(Owed::SurfaceHealth);
-                }
+            for &t in creases.iter().filter(|&&t| lo < t && t < hi) {
+                us.push(t);
+                of.push(j);
             }
             us.push(hi);
             of.push(j);
         }
         Cuts { us, of, owed }
     }
+}
+
+/// Where `skin` creases strictly between `lo` and `hi` along its sections, at whole numbers (the
+/// walls' joints of a [`Plan`]'s skin, cut whatever the skin does there) apart: each knot of full
+/// multiplicity [`creased_at`] reads creased, increasing. [`Owed::SurfaceHealth`] where one was
+/// read smooth by its samples and left out ([`Cuts::owed`]).
+pub(super) fn creases(skin: &NurbsSurface<3>, (lo, hi): (f64, f64)) -> (Vec<f64>, Option<Owed>) {
+    let p = skin.degree(ParamAxis::U);
+    let mut owed = None;
+    // perf: test 4 at each full knot inside a wall: +4.9% on a loft of three circles
+    // (5.16M -> 5.42M instructions, their quarter knots read and left whole).
+    let at = skin
+        .knot_vector(ParamAxis::U)
+        .breakpoints()
+        .filter(|&(t, m)| m >= p && t > lo && t < hi && t != t.floor())
+        .map(|(t, _)| t)
+        .filter(|&t| {
+            let creased = creased_at(skin, ParamAxis::U, t);
+            if !creased {
+                // Owed::SurfaceHealth: read smooth by test 4's samples, as the pin's
+                // CalculateContinuities reads it, and left in one face.
+                owed = Some(Owed::SurfaceHealth);
+            }
+            creased
+        })
+        .collect();
+    (at, owed)
 }
 
 /// How many times [`refined_across`] halves every span across the sections at most: the pin's
