@@ -329,7 +329,12 @@ fn a_turned_slits_bevels_owe_their_pair() {
     let owed = WarningKind::Sampled {
         owed: Owed::EditPairs,
     };
-    for (tilt, s, owes) in [(15.0, 1.5, true), (15.0, 1.2, true), (0.0, 1.5, false)] {
+    for (tilt, s, owes) in [
+        (15.0, 1.5, true),
+        (15.0, 1.412_966, true),
+        (15.0, 1.2, true),
+        (0.0, 1.5, false),
+    ] {
         let body = grooved_turned(true, 6.15, 5.0, tilt, Proofs::Sample);
         let (_, warnings) = chamfer_under(&body, &rims(&body), s, Proofs::Sample).unwrap();
         let said = warnings.iter().any(|w| w.kind == owed);
@@ -452,24 +457,19 @@ fn a_turned_slit_leaves_the_toruss_own_seams() {
 /// Row `PF7435`: the turned slits past the wrap. The torus face left is 1.02 turns long, since the
 /// slit's sides lean past each other, and is asked over one turn of it: a rail past that turn's end
 /// was met again at the other, with no band there, and the torus against its bevel was undecided.
+/// Row `PF7774`: at 1.412966, 2.4e-5 past the wrap, the two long rails pass close to each other.
 #[test]
 fn a_turned_slits_bevels_that_run_round_are_decided() {
-    turned_at_union(15.0, (6.15, 5.0), 1.5, Proofs::Sample, 69_010.530_02);
+    for (s, want) in [(1.5, 69_010.530_02), (1.412_966, 69_019.163_06)] {
+        turned_at_union(15.0, (6.15, 5.0), s, Proofs::Sample, want);
+    }
 }
 
-/// 2.4e-5 past the wrap a long rail of each bevel gets no band (row `PF7774`); at 5 degrees the
-/// union refuses the torus against a bevel (row `PF7775`); at 20 the long rail's band needs more
-/// pieces than are tried (row `PF8294`).
+/// At 20 degrees the long rail's band needs more pieces than are tried (row `PF8294`).
 #[test]
-#[ignore = "PF7774, PF7775, PF8294: no band along a rail at 15 and 20 degrees, a union refused at 5"]
-fn the_other_turned_slits_whose_bevels_run_round_are_decided() {
-    for (tilt, s, want) in [
-        (15.0, 1.412_966, 69_019.163_01),
-        (5.0, 1.5, 69_010.202),
-        (20.0, 1.5, 69_010.710_35),
-    ] {
-        turned_at_union(tilt, (6.15, 5.0), s, Proofs::Sample, want);
-    }
+#[ignore = "PF8294: no band along a rail at 20 degrees"]
+fn a_slit_turned_20_degrees_whose_bevels_run_round_is_decided() {
+    turned_at_union(20.0, (6.15, 5.0), 1.5, Proofs::Sample, 69_010.710_35);
 }
 
 /// Row `PF7435`, the control: the slit at 15 degrees with a fold of one bevel, from under its rail,
@@ -595,6 +595,24 @@ fn a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found() {
         let on = into(turn(hit));
         assert!(strip.0 < on && on < strip.1, "{proofs:?}: {hit:?} at {on}");
         assert!((hit - rail).length() > 0.1, "{proofs:?}: {hit:?}");
+    }
+}
+
+/// Row `PF7775`: the turned slits whose bevel's rail runs so near the edge of the torus face's
+/// window that it leaves it and comes back at a shallow angle. Under Sample the union took the
+/// place it leaves at, read a second time on the window's edge, for the start of another curve,
+/// and refused the pair. Volumes by the ray integral of the two chamfered parts' union, outside
+/// the kernel, at 400 rays by 2000.
+#[test]
+fn a_turned_slits_rail_that_leaves_the_toruss_window_is_united() {
+    for (tilt, s, want) in [
+        (5.0, 1.5, 69_010.202_04),
+        (2.0, 1.342_295, 69_025.406_87),
+        (0.1, 1.499_838, 69_010.169_64),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            turned_at_union(tilt, (6.15, 5.0), s, proofs, want);
+        }
     }
 }
 

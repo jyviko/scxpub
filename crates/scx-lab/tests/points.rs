@@ -712,12 +712,6 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             ],
             Passing::Scx,
         ),
-        // at the volume, the check leaves the torus against each bevel undecided (PF7774)
-        (
-            "groove_tip_in_sphere",
-            &["torus_tilt_between"],
-            Passing::Undecided,
-        ),
         // no truth is known
         (
             "ramp_pinched_round",
