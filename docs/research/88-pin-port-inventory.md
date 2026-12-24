@@ -161212,5 +161212,15 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   `scx_local::move_faces` still refuses the shelf and the notch, `PassesEnd` (PF8482). It builds the sunk boss:
   a foot that is one hole in one face, with all the outline's walls round it and no other, is no gap
   (`swept.rs`, `stands_in`). A boss flush with its plate's side has no such foot and is refused there.
+- **A cup's rim is a face with a hole in it.** Moved in past the cavity's floor it takes the floor along:
+  30 x 20 x 10 with walls 1.5, rim in by 8.6, gives 840, 1.4 thick, and from 10 on nothing is left
+  and the move is refused (`NoRoom`, with how far it can go). This changes what the test `TG23` in `pin_move_pm1_5c.rs` asked for, 885.9, which kept the
+  cavity's floor as an island 27 x 17, 0.1 high (ruled 2026-12-24, coordinator). The same block with the
+  hole cut into it answers alike; what decides is that every face of the body is a plane, not how it was
+  made. With a round hole or cavity Offset Face refuses both, `PassesEnd`, until PF8500.
+- **The direct move past the floors of holes, on any body.** An end that reaches nothing at its outline and passes
+  only floors of holes in it is pulled in stages (`pull.rs`, `through_holes`): at each floor the two are
+  one face, and that face goes on. It was so before PF7643's single cut; 14 rows of PF8465's map were
+  lost by that, a round, a square and a stepped hole beside a void among them. Offset Face does not take it yet.
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one.

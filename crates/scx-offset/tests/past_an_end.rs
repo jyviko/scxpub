@@ -139,6 +139,45 @@ fn a_top_moved_past_a_square_holes_floor_leaves_no_post() {
     moved(&b, 60., -30., 1200. * 30.);
 }
 
+/// A block with a square hole cut into it and the same block shelled open at its top are one shape,
+/// and come out alike: short of the floor, on it, past it and all the way through.
+#[test]
+fn a_cup_and_a_block_with_a_hole_are_one_shape() {
+    let whole = block([0.; 3], [30., 20., 10.]);
+    let cut = less(&whole, &[block([1.5, 1.5, 1.5], [28.5, 18.5, 30.])]);
+    let shelled = run(Proofs::Prove, |cx| {
+        scx_offset::shell(&whole, &[top(&whole, 10.)], mm(-1.5), Join::Extend, cx)
+    })
+    .unwrap()
+    .body;
+    for b in [&cut, &shelled] {
+        moved(b, 10., -8.4, 600. * 1.6 - 459. * 0.1);
+        for by in [8.5, 8.6, 9.9] {
+            moved(b, 10., -by, 600. * (10. - by));
+        }
+        for by in [10., 12.] {
+            let (f, by) = (top(b, 10.), mm(-by));
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let offset = run(proofs, |cx| {
+                    offset_faces(b, &[(f, by)], Join::Extend, cx).err()
+                });
+                let direct = run(proofs, |cx| {
+                    direct::move_faces(b, &[f], Motion::Offset(by), cx).err()
+                });
+                for said in [offset, direct] {
+                    assert!(
+                        matches!(
+                            said,
+                            Some(OffsetError::NoRoom { .. } | OffsetError::NoSolid)
+                        ),
+                        "{said:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A hole in a hole's floor, and floors at two heights beside each other.
 #[test]
 fn floors_at_several_heights_join_one_by_one() {
