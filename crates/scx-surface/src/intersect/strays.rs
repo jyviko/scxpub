@@ -183,10 +183,11 @@ pub(super) struct Motion<'a> {
 /// perf: against the code before stretches with a far end were read, per call. A line against a cone
 /// is told by one place ([`line`]) and reads no cell: no more, and a third where it lies on the cone. A
 /// stretch too short to leave `tol` at its pace (an end beside its root), or that leaves the surface
-/// at more than a grazing angle, is read from its ends alone: a line across a torus 12 % more. A
-/// ball's seam a hair past a cone's wall is parted where it passes the axis ([`Turns::over_axis`]): 7 %
-/// more. A circle told by its side of a torus's wall ([`Turns::settle`]): 5 to 9 % more, and 49 %
-/// (168 k to 250 k instructions) where both crossings are found by halving, the equation's being lost.
+/// at more than a grazing angle, is read from its ends alone: a line across a torus 12 % more, 14 % where
+/// an end is known to be apart from it, as the stretch beside that end is read too. A
+/// ball's seam a hair past a cone's wall is parted where it passes the axis ([`Turns::over_axis`]): 8 %
+/// more. A circle told by its side of a torus's wall ([`Turns::settle`]): 5 to 11 % more, and 50 %
+/// (167 k to 251 k instructions) where both crossings are found by halving, the equation's being lost.
 ///
 /// # Errors
 ///
