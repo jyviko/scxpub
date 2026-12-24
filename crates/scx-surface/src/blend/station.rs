@@ -577,7 +577,7 @@ const NEAREST_SAMPLES: u32 = 64;
 /// face), in the plane square to the spine through `p`. That plane's station is the spine's
 /// point nearest `p`: the nearest of [`NEAREST_SAMPLES`] steps over `over`, then Newton on
 /// `(p - c) . c' = 0`. `None` where Newton does not settle on a least distance, its station is not
-/// in `over` (the chamfer has none there: t2 1245C), `p` is off its plane, the section has no length
+/// in `over` or as far outside it as `past` (the chamfer has none there: t2 1245C), `p` is off its plane, the section has no length
 /// to `p`, or `p` lies short of the seam the support was rolled onto over, where the section is
 /// still on the face before. Sampled, as every held length (`Owed::ChamferAlong`).
 pub(super) fn held_to(
@@ -585,7 +585,7 @@ pub(super) fn held_to(
     k: usize,
     p: Point3,
     uv: Point2,
-    over: [f64; 2],
+    (over, past): ([f64; 2], [f64; 2]),
 ) -> Option<f64> {
     let s = blend.supports().get(k)?;
     let [lo, hi] = over;
@@ -615,7 +615,8 @@ pub(super) fn held_to(
         return None;
     }
     let slack = 1e-9 * (hi - lo).abs();
-    if !(lo.min(hi) - slack <= t && t <= lo.max(hi) + slack) {
+    let [before, after] = past;
+    if !(lo.min(hi) - before - slack <= t && t <= lo.max(hi) + after + slack) {
         return None;
     }
     let (c, d) = heading(blend, t);

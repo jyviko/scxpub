@@ -916,12 +916,19 @@ impl Blend {
     /// The distance of the chamfer held from the edge whose foot on support `k` is `p`, that
     /// support's point at `uv`: the length along the support's section from the edge to `p`, in
     /// the plane square to the edge through `p` (row `PF1992`, ruling D59). `over` is the span
-    /// of the spine its station is looked for from. Whatever the blend's own size. `None` where
-    /// no station near `over` has `p` in its plane or the section has no length to it. A length
+    /// of the spine its station is looked for from, `past` how far before and after that it may be
+    /// found. Whatever the blend's own size. `None` where no station there has `p` in its plane or the section has no length to it. A length
     /// read by quadrature, with no enclosure.
     #[must_use]
-    pub fn held_to(&self, k: usize, p: Point3, uv: Point2, over: [f64; 2]) -> Option<f64> {
-        station::held_to(self, k, p, uv, over)
+    pub fn held_to(
+        &self,
+        k: usize,
+        p: Point3,
+        uv: Point2,
+        over: [f64; 2],
+        past: [f64; 2],
+    ) -> Option<f64> {
+        station::held_to(self, k, p, uv, (over, past))
     }
 
     /// Whether its size is a law read along its edge's arc length ([`Law::arc_length`], row

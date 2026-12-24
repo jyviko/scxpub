@@ -2529,7 +2529,14 @@ fn a_distance_is_read_only_at_a_station_of_the_span() {
         Section::Chord,
     )
     .unwrap();
-    let read = |x: f64, over| b.held_to(0, Point3::new(x, 1.0, 0.0), Point2::new(x, 1.0), over);
+    let past = |x: f64, over, past| {
+        b.held_to(0, Point3::new(x, 1.0, 0.0), Point2::new(x, 1.0), over, past)
+    };
+    let read = |x: f64, over| past(x, over, [0.0; 2]);
+    // where the chamfer runs on past its span, as far as that and no farther
+    assert_eq!(past(3.0, [0.0, 1.0], [2.5, 1.5]), None);
+    assert_eq!(past(3.0, [0.0, 1.0], [0.0, 2.5]), Some(1.0));
+    assert_eq!(past(-2.0, [0.0, 1.0], [2.5, 0.0]), Some(1.0));
     assert_eq!(read(100.0, [0.0, 1.0]), None);
     assert_eq!(read(-0.5, [0.0, 1.0]), None);
     for (x, over) in [(100.0, [0.0, 100.0]), (0.5, [0.0, 1.0]), (1.0, [0.0, 1.0])] {
