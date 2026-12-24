@@ -15,45 +15,33 @@
 //! share. It proves in every mode; a pair it cannot settle leaves the space unfilled too.
 //!
 //! That test passes over faces that meet only on the boundary of one, and a sheet can enter the
-//! solid just there: down through the edges round a face printed on the cube's top. So a sheet's
-//! face and a solid's of one set that have no vertex in common must be proved clear of each
-//! other as well ([`clear`]).
+//! solid just there: down through the edges round a face printed on the cube's top. So of a
+//! sheet's face and a solid's of one set that share no edge it is asked as well whether they
+//! touch where no vertex they share holds it ([`scx_check::faces_touch_pairs`], the check's test
+//! of shells apart).
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::BodyqError;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Entity, Face, FaceId, Finished, VertexId};
+use scx_brep::{Brep, Entity, Face, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::Budget;
 
-use super::skin::clear;
 use super::{is_sheet, lost, not_solid};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported};
 use crate::stitch::Build;
 
-/// The vertices of `f`'s edges.
-fn corners(body: &Brep, f: Face<'_, Finished>) -> BTreeSet<VertexId> {
-    f.record()
-        .loops
-        .iter()
-        .flat_map(|l| &l.uses)
-        .filter_map(|u| body.edge(u.edge))
-        .flat_map(|e| [e.start().id(), e.end().id()])
-        .collect()
-}
-
 impl Build<'_> {
     // perf: the full check's crossing test on each pair of faces whose boxes meet, one of them
-    // of a filled set, before the result is given; then one distance search for each such pair
-    // of a sheet's face and a solid's with no vertex in common (row PF6547)
+    // of a filled set, before the result is given, and whether a sheet's face touches a solid's
+    // (row PF6547)
     /// Why the spaces of `body` may not be filled: two faces cross, or are not proved not to.
     /// `body` is the trial body, with every face the filling would remove, and `sets` are the
     /// faces of the connected sets with a space to fill. A pair is asked where one of the two is
     /// of `sets`, but for two faces one solid came with, which the stitch did not bring
     /// together. Faces that lie on each other over an area cross; in a line or a point they only
-    /// touch, which is refused as not settled between a sheet and a solid of `sets` where no
-    /// vertex they share holds it.
+    /// touch, which is not settled between a sheet and a solid of `sets` where no edge or vertex
+    /// they share holds it.
     pub(super) fn crossed(
         &self,
         body: &Brep,
@@ -61,29 +49,41 @@ impl Build<'_> {
         cx: &Cx<'_>,
         budget: &mut Budget,
     ) -> Result<Option<StitchError>, StitchError> {
-        let mut pairs = BTreeSet::new();
+        let mut pairs = [BTreeSet::new(), BTreeSet::new()];
         for &a in sets {
             let f = body.face(a).ok_or_else(lost)?;
             let bx = f.bounding_box().ok_or_else(|| self.face_query(a))?;
-            let own = (!is_sheet(&self.draft, a)?).then(|| self.name_face(a).0);
-            for b in body.faces_meeting(bx).map(scx_brep::Face::id) {
+            let sheet = is_sheet(&self.draft, a)?;
+            let own = (!sheet).then(|| self.name_face(a).0);
+            for b in body.faces_meeting(bx).map(Face::id) {
                 budget.charge(1)?;
                 if a == b {
                     continue;
                 }
-                if own.is_some_and(|own| own == self.name_face(b).0) && !is_sheet(&self.draft, b)? {
+                let other = is_sheet(&self.draft, b)?;
+                if own.is_some_and(|own| own == self.name_face(b).0) && !other {
                     continue;
                 }
-                pairs.insert((a.min(b), a.max(b)));
+                let [cross, touch] = &mut pairs;
+                let asked = if sheet != other && sets.contains(&b) {
+                    touch
+                } else {
+                    cross
+                };
+                asked.insert((a.min(b), a.max(b)));
             }
         }
-        let pairs: Vec<_> = pairs.into_iter().collect();
-        let (found, open) =
-            scx_check::faces_cross_pairs(body, &pairs, budget, cx.stop).map_err(|e| match e {
-                CheckError::Exhausted { limit } => StitchError::Exhausted { limit },
-                CheckError::Cancelled => StitchError::Cancelled,
-                _ => lost(),
-            })?;
+        let [cross, touch] = pairs.map(|p| p.into_iter().collect::<Vec<_>>());
+        let failed = |e| match e {
+            CheckError::Exhausted { limit } => StitchError::Exhausted { limit },
+            CheckError::Cancelled => StitchError::Cancelled,
+            _ => lost(),
+        };
+        let (mut found, mut open) =
+            scx_check::faces_cross_pairs(body, &cross, budget, cx.stop).map_err(failed)?;
+        let (f, o) = scx_check::faces_touch_pairs(body, &touch, budget, cx.stop).map_err(failed)?;
+        found.extend(f);
+        open.extend(o);
         // the sheet's face of the two, for the solid's stood before it
         let named = |a: FaceId, b: FaceId| -> Result<_, StitchError> {
             let at = if is_sheet(&self.draft, a)? { a } else { b };
@@ -96,48 +96,26 @@ impl Build<'_> {
                 return Ok(Some(not_solid(operand, at, SolidFault::Crossing)));
             }
         }
-        let touching = |a: FaceId, b: FaceId| -> Result<_, StitchError> {
-            let (operand, at) = named(a, b)?;
-            Ok(Some(StitchError::Unsupported(StitchUnsupported::Nesting {
-                operand,
-                at,
-                why: NestingPending::Touching,
-            })))
+        let (a, b) = match (found.first(), open.first()) {
+            (Some(Finding::ShellsTouch { a, b, .. }), _)
+            | (
+                None,
+                Some(
+                    Undecided::FacesCross { a, b, .. }
+                    | Undecided::SsiRefused { a, b, .. }
+                    | Undecided::FacesTangent { a, b, .. }
+                    | Undecided::ShellsTouch { a, b, .. },
+                ),
+            ) => (*a, *b),
+            (None, None) => return Ok(None),
+            // the pairs' tests leave nothing else
+            _ => return Err(lost()),
         };
-        if let Some(open) = open.first() {
-            return match *open {
-                Undecided::FacesCross { a, b, .. }
-                | Undecided::SsiRefused { a, b, .. }
-                | Undecided::FacesTangent { a, b, .. } => touching(a, b),
-                // the pairs' test leaves nothing else open
-                _ => Err(lost()),
-            };
-        }
-        for (a, b) in pairs {
-            if !sets.contains(&a)
-                || !sets.contains(&b)
-                || is_sheet(&self.draft, a)? == is_sheet(&self.draft, b)?
-            {
-                continue;
-            }
-            cx.stop.check()?;
-            let (fa, fb) = (
-                body.face(a).ok_or_else(lost)?,
-                body.face(b).ok_or_else(lost)?,
-            );
-            if !corners(body, fa).is_disjoint(&corners(body, fb)) {
-                continue;
-            }
-            match clear(body, fa, fb, budget, cx.stop) {
-                Ok(true) => {}
-                Ok(false) => return touching(a, b),
-                Err(BodyqError::Exhausted { limit }) => {
-                    return Err(StitchError::Exhausted { limit });
-                }
-                Err(BodyqError::Cancelled) => return Err(StitchError::Cancelled),
-                Err(_) => return Err(lost()),
-            }
-        }
-        Ok(None)
+        let (operand, at) = named(a, b)?;
+        Ok(Some(StitchError::Unsupported(StitchUnsupported::Nesting {
+            operand,
+            at,
+            why: NestingPending::Touching,
+        })))
     }
 }

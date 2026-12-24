@@ -119,8 +119,9 @@ reports the volume of the common. It makes no cycle and moves no layer, since `s
 and `scx-boolean` layer 7.
 
 A sixth, `scx-stitch` → `scx-check`, was added on 12-24 (row PF6547): a sheet stitched onto a solid
-fills the space it closes only where the faces left are proved not to cross, by the crossing test
-the full check runs, so the two cannot disagree. `scx-check` depends on nothing at or above
+fills the space it closes only where the faces it brings together, those the fill removes among
+them, are proved not to cross, by the crossing test the full check runs, so the two cannot
+disagree. `scx-check` depends on nothing at or above
 `scx-stitch`, so it makes no cycle; `layers.txt` lists it below already.
 
 Step 8's edges were added on 11-29 (research 78 §6.2, coordinator ruling E; each is a capability
