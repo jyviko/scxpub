@@ -152473,3 +152473,122 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - **Pin:** no function ported; it refuses more of these (docs/12 `rods-on-nearly-one-axis-refused`).
 - A wider form, for any two crossing cylinders, is on branch `area-near-axis-1`: it changed curves in ordinary parts and was not finished.
 - sampled: none. retries: none.
+
+
+## PF7023 as built (2026-12-22): a curved edge leaving a corner beside a face is cut where it crosses the face
+
+- **Case.** A slab whose top is a disc of radius 2 cut by a chord, its corner `(0, tip)`, against a block leaning 0.05 or
+  0.1 over `y = 0`. The corner stands `lean tip` off the block's plane, within the coincidence, and the arc crosses the
+  plane `10 tip` on. Of the 24 operations with the tip `2e-5` past, 4 were Full clean, 8 had two faces crossing and 12
+  were undecided (`VertexOffEdge`); with it `5e-5` past, all 24 were refused (`Defect(Seeds)`).
+- **The pin** (6fc7c8262c, fixes on) builds the 24 operations near the origin and the 24 at `x = 2000`, its check valid,
+  within 1.5e-13 of the volume by hand, with a vertex at the arc's crossing and, in the common part, none at the corner.
+- **Cause.** `scx_surface::intersect::classify` places a near run's one hit at the end of the curve where the run holds one
+  (a thin lens, case 20390-edge-notches). The crossing was lost, so the section `y = 0` was cut obliquely at the corner off
+  it, or not at all.
+- **What tells a crossing from a touch: `contact::passes_beside`.** From a corner within the reach of a face, a wall of the
+  edge is proved to pass that face where the two cross farther than the reach from the corner and, at twice the reach over
+  the sine of their angle, the bends of both are worth less than the reach: the wall is through the face one way and out of its
+  coincidence the other. The corner's own height within the reach is a premise of that, asked in the function for both its callers
+  (in `drop_loose` the point is a merged one, with a gap of its own); without it nothing is proved. A ball's pole or a rod's seam a hair from a face turns back within the coincidence and is not
+  one. Both conditions are bounds (`bend_bound`, the readings' gaps, rounding); no kind of body is named.
+- **Four changes.**
+  - `contact::ef`: at an end hit where a wall passes, the edge is read again with that end apart, and a crossing farther
+    than the reach is a hit of its own beside the corner's. `scx_surface` is unchanged. The first form gave every curve's
+    run its crossing (`intersect::run_hits`) and lost six built cases: a pole's seam along a face, and exact touches.
+  - `faceface::passed_by` replaces PF3718's `cut_off` and `cuts_off_corner`: an oblique cut at a face's vertex past the reach
+    is dropped where every meeting of the curve with that vertex's edges on the face is proved and has a cut of its own.
+    It covers the wedge (one crossing on each edge) and the disc (two on the arc, none on the chord), and does not
+    depend on which hit is nearest.
+  - `faceface::drop_loose`: a stretch of an edge that stands for a section, ends inside the face at a point nothing else
+    there reaches, and has a wall that passes the face there, is no contact. Kept, a union held it as an edge of four faces
+    (`Defect(Build)`). Without the last condition it took out the pinch under a block's top. What stage 2 read as lying is never
+    dropped.
+  - `faceface::stays_within`: a window whose signed distance from the face's surface is proved to turn nowhere is read by its two
+    ends (`scx_surface::curve_surface_end_gaps`: the derivative enclosed over the whole window has one sign), any other by the gap
+    search. Both are enclosures. The case: a drill's wall `1e-5` from a cut ball's rim vertex (`pt-ae1aa2213971605e#0`, the pin's
+    `a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`). The new crossing on the ball's seam gives a window up to that
+    vertex, which stands at the reach to the last digit; the search ended at [9.99999985e-6, 1.000000015e-5] undecided, and the body
+    owed `ScxRetry`. An end whose bracket holds the reach is now compared exactly (`scx_surface::curve_point_past`): the stored
+    numbers summed exactly from the surface's origin on, the sine and cosine to `2^-150`, for a circle or ellipse against a plane, a
+    sphere or a cylinder. Every other pair stays undecided there. The distance is the one in space from the plane, the centre or
+    the axis: a frame keeps axes some roundings off unit and square, and coordinates along them read a point just past a ball as
+    within it (t2, 1231M). The gap search, the ends' readings and the closed forms of a line and of a circle square to a
+    cylinder measure the same way (`gap::About`: from the origin and the stored `z` alone, its length divided out; a sphere in the
+    coordinates of space): `2^20` up a cylinder whose `x` leans `2^-51` along its axis, a window's ends were read 4.7e-10 too near
+    and it was called within (t2, 1233X). One budget unit per comparison. A second form took stage 2's reading of such an end as the
+    answer. Review (t2, 1223W) moved a circle and its plane by `2^26`: an end `1.0001` reach off reads as `0.99987` in doubles
+    there, and the window was called within.
+    Found in review of a first form, which took the largest distance over the roots and turns `intersect_curve` isolates: those
+    are merged by parameter, so on a line `2^-14` long at `2^36` the far end was lost and a window leaving the plane by 6.6e-5
+    was called within 1e-5.
+- **Changed expectation.** PF3718's `a_bowed_edge_crossed_twice_leaves_the_corner_s_cut` asserted that the cut stands. By hand:
+  the section is the line `y = 0`; the arc crosses it at `x = -10 tip`, the chord leaves the corner upwards and never does; so the
+  line is inside the disc from that crossing on and passes `tip` under the corner, twice the coincidence. A cut there takes
+  the section off its own line. The old rule asked for a crossing on each of the two edges and kept the cut where it
+  could not tell; the Booleans it was tried on never had the near crossing.
+- Tests: `bowed_tip` (6 leans, tips and places, 3 operations, both orders, a NURBS twin of either body, Prove and Sample:
+  volume by hand, the pin's counts, Full clean); `tests::corner_cut`;
+  `intersect::a_largest_distance_proved_at_an_end_is_the_search_s` (random pieces against the gap search);
+  `window_tests` in `faceface` (the narrow line both ways and from two origins, a bulge between two near ends, an end at the
+  reach to the last digit on either side of it, an end `1e-4` of the reach from it at `0`, `2^26` and `-2^40`);
+  the grazing drill's test also asks that nothing owes `ScxRetry`.
+- Kept beside the added crossing, PF3718's own rule fails 72 of `bowed_tip`'s 144 runs (`Defect(Trace)` in those read), so its
+  expectation could not stand.
+- Sweeps, on the final code: the original 48 operations (lean 0.05 and
+  0.1, tip `2e-5` and `5e-5`, both orders, Prove and Sample), the same at `x = 2000` and at `x = 1e5`, and PF3718's 72 wedges: all
+  216 Full clean, the volumes worked by hand met within 2e-11 at `1e5` and 5e-13 nearer.
+- Costs (instructions:u, release, op alone, best of 3; Sample, then Prove; the pin on another host):
+
+  | | main | this | pin |
+  |---|---|---|---|
+  | disc, tip `2e-5`, union | 5.47 M, 5.04 M | 6.90 M, 6.39 M | 31.9 M |
+  | the same, subtract | 6.31 M, 5.87 M | 7.72 M, 7.22 M | 29.2 M |
+  | the same, intersect | 4.74 M, 4.30 M | 5.91 M, 5.40 M | 27.7 M |
+  | disc, tip `5e-5`, union | refused | 6.04 M, 5.54 M | 32.2 M |
+  | wedge, tip `2e-5`, union | 7.10 M, 6.99 M | 7.32 M, 7.23 M | 22.4 M |
+  | cut ball and grazing drill, union | 94.8 M, 167.4 M | 98.7 M, 165.9 M | not measured |
+  | the same, subtract | 96.8 M, 179.0 M | 93.8 M, 159.7 M | not measured |
+  | block and rod, block and ball | | within 0.1 % | |
+
+  The exact comparison of an end, added after these, is 0.1 M of the grazing drill's (0.1 %) and is not reached by the disc's.
+
+- Not covered: a straight edge leaving a corner beside a curved face, whose crossing is still read as its end; and a corner whose
+  walls, or the face, are nets that read as no plane, cylinder or torus, where nothing is proved and the answer is as before.
+- sampled: none new. retries: none. slow-downs: the disc at `2e-5` up to 1.28 times, the wedge and the grazing
+  drill's union in Sample 1.04 times main's, the second read of
+  the arc and `passed_by`'s searches.
+
+## PF7302 as built (12-23): a straight edge leaving a corner beside a curved face is cut where it crosses the face
+
+- **Case.** A slab with straight edges, its corner `2e-5` or `5e-5` past the line where its top crosses a rod or a ball (radius 10 or
+  40, leaning 0.05 or 0.1 there), the right edge rising (one crossing) or falling (a wedge's tip, two). Of 320 operations 32 intersections
+  were built with two faces crossing, and all 80 with the ball at `5e-5` were refused (`Defect(Trace)`).
+- **The pin** (6fc7c8262c, fixes on) builds all 192 it was asked (three operations, both orders), its check valid, at the volume
+  worked out by integration, with a vertex at each crossing.
+- **One cause of both.** `intersect::classify` keeps a near run's root only for a line against a plane; a straight edge's crossing of a
+  curved face was read as its end at the corner. `contact::ef` now adds it as PF7023 does for a bent edge, where a wall passes the face.
+- **What that uncovered.** The slab's top and the ball between the crossing and the tip are one place, and `classify::strips` read
+  a cylinder or a plane against a plane so, not a ball. The two were kept with an edge of four faces between them, which no radial order
+  fits, and 16 unions were refused (`Defect(Build)`), 8 of them built with PF7023 alone. `ball_gap` reads the pair: the plane's piece bounded by its
+  lines and circles, the ball's proved to be on the plane's side of its middle. The rod's twin was already read so.
+  A line's ends are taken from the point they are measured from, summed exactly from the stored numbers: a line whose parameter
+  starts `2^40` off has its points `3e-5` beside it in doubles (t2, 1231M).
+- scx's union has 9 faces to the pin's 10 for the rod and the ball both: the pin keeps the tip's piece of the slab's top, scx joins the
+  strip. The volumes are the same.
+- Tests: `straight_tip` (rod and ball, both tips, both slopes, six operations, Prove and Sample: Full clean, volume by integration,
+  a vertex at each crossing); `classify::tests` for `ball_gap` on a cap and on the rest of its ball.
+- Costs (M instructions:u, release, op alone, Sample; radius 10, lean 0.1, the falling edge; main at 93dd666901; the pin's twins on
+  the same host):
+
+  | | main | this | pin |
+  |---|---|---|---|
+  | rod, tip `2e-5`: union, subtract, intersect | 5.8, 5.7, 5.7 (the last wrong) | 9.0, 9.6, 8.7 | 36.4, 35.4, 35.1 |
+  | rod, tip `5e-5` | 10.9, 11.5, 10.6 | 8.8, 9.5, 8.5 | 36.5, 35.6, 35.2 |
+  | ball, both tips | refused | 16.4 to 19.1 | 188.4 to 191.1 |
+  | a rod or a ball through a block | | within 0.1 % | |
+
+- Not covered: a strip between a ball and a cylinder or another ball, or on a cone or a torus, is still read as two places.
+- slow-downs: the rod at `2e-5`, up to 1.69 times main in Sample and 1.80 times in Prove: the edge's second read at the corner and
+  the faces cut at the added crossing.
+- sampled: none new. retries: none. pin-shape: none.
