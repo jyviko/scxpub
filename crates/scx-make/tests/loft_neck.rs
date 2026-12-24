@@ -13,7 +13,7 @@ use core::f64::consts::{PI, SQRT_2};
 
 use scx_brep::op::{Outcome as _, PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document, Entity};
-use scx_check::{Finding, Scope, check};
+use scx_check::{Finding, Scope, Undecided, check};
 use scx_make::loft::{
     Crossed, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft, loft_to_point,
     loft_uncapped,
@@ -63,6 +63,12 @@ fn whole(sections: &[Section]) -> Result<Made<LoftFaces>, LoftRefusal> {
 /// thing the full check finds. Its volume is `truth`, a sum of parts none of which is below 0, so
 /// neither lobe is inside out.
 fn pinched_at(m: &Made<LoftFaces>, at: Point3, truth: f64, faces: usize) {
+    let open = pinched_but_for(m, at, truth, faces);
+    assert!(open.is_empty(), "{open:?}");
+}
+
+/// [`pinched_at`], but for the pairs of faces the check does not decide.
+fn pinched_but_for(m: &Made<LoftFaces>, at: Point3, truth: f64, faces: usize) -> Vec<Undecided> {
     let named: Vec<(Entity, Point3)> = m
         .warnings()
         .iter()
@@ -83,9 +89,9 @@ fn pinched_at(m: &Made<LoftFaces>, at: Point3, truth: f64, faces: usize) {
     assert!((got - truth).abs() < 1e-6, "{got} {truth}");
     let doc = Document::default();
     let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
     let only = matches!(found.list[..], [Finding::VertexNotManifold { vertex, .. }] if vertex == v);
     assert!(only, "{:?}", found.list);
+    found.undecided
 }
 
 fn squares(widths: [f64; 3], angle: f64) -> Result<Brep, LoftRefusal> {
@@ -326,7 +332,6 @@ fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
     let k: f64 = 141.0 / 125.0;
     // The integral of (1 - v)^2 (1 - k v)^2.
     let share = 1.0 / 3.0 - k / 6.0 + k * k / 30.0;
-    let to = Point3::new(40.0, 0.0, 12.0);
     let rect = |z: f64, a: f64| {
         let p = [(a, 0.5 * a), (-a, 0.5 * a), (-a, -0.5 * a), (a, -0.5 * a)]
             .map(|(x, y)| Point2::new(x, y));
@@ -337,20 +342,41 @@ fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
                 .collect(),
         )
     };
-    for (sections, area, faces) in [
-        ([rect(0.0, 10.0), rect(10.0, 0.1)], 200.0, 9),
-        ([circle(0.0, 10.0), circle(10.0, 0.1)], 100.0 * PI, 3),
+    let rects = || [rect(0.0, 10.0), rect(10.0, 0.1)];
+    let circles = || [circle(0.0, 10.0), circle(10.0, 0.1)];
+    for (sections, area, faces, out) in [
+        (rects(), 200.0, 9, 0.0),
+        (rects(), 200.0, 9, 4.0),
+        (rects(), 200.0, 9, 40.0),
+        (circles(), 100.0 * PI, 3, 0.0),
+        (circles(), 100.0 * PI, 3, 40.0),
     ] {
+        let to = Point3::new(out, 0.0, 12.0);
         let doc = Document::default();
         let m = loft_to_point(&sections, to, LoftEnd::Free, &mut PlainCx::new().cx(&doc)).unwrap();
-        // The middle goes from 0 at both sections, 5/6 of the way for the second, to 40.
+        // The middle goes from 0 at both sections, 5/6 of the way for the second, to `out`.
         let v = 1.0 / k;
-        let x = 40.0 * v * (v - 5.0 / 6.0) * 6.0;
-        pinched_at(
-            &m,
-            Point3::new(x, 0.0, 12.0 * v),
-            12.0 * area * share,
-            faces,
+        let x = out * v * (v - 5.0 / 6.0) * 6.0;
+        let place = Point3::new(x, 0.0, 12.0 * v);
+        let open = pinched_but_for(&m, place, 12.0 * area * share, faces);
+        // Far out the lobes are needles, 0.006 wide at a distance of 1 from the point, and the
+        // check does not decide two walls beside each other along the edge into it. Nothing else.
+        for pair in &open {
+            let Undecided::SsiRefused { a, b, .. } = *pair else {
+                unreachable!("{pair:?}")
+            };
+            let edges = |f| -> Vec<_> {
+                let face = m.body.face(f).unwrap();
+                face.loops()
+                    .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                    .collect()
+            };
+            let (ea, eb) = (edges(a), edges(b));
+            assert!(ea.iter().any(|e| eb.contains(e)), "{out} {pair:?}");
+        }
+        assert!(
+            open.is_empty() || (out == 40.0 && faces == 9),
+            "{out} {open:?}"
         );
     }
 }
