@@ -309,12 +309,15 @@ const TURNED: [(f64, f64, f64); 14] = [
     (15.0, 1.5, 69_010.530_050),
 ];
 
-/// The size between [`TURNED`]'s past which the slit's two chamfers lap: at the tube's lowest line
-/// each foot stands `s` from its rim and the rims about 2 x 1.412942 apart ([`grooved`]'s s*). The
-/// chamfers' turns at the slit's two tips come toward each other round the tube, to y -0.843 and
-/// 0.787 at 1.41 (tilt 2; -0.800 and 0.754 at tilt 15), and past it they have passed each other.
+/// The size past which the slit's two chamfers lap, by the slit's tilt: there the two rails' feet, each
+/// the size straight from its rim in the plane square to it, no longer cross under the tube. Solved
+/// on the torus and the two walls alone (Newton for each foot, the rails compared at 800 places
+/// round the tube, the size halved to 1e-8); with no tilt it gives [`grooved`]'s closed form,
+/// 1.412942, to 4e-7. At 15 degrees it is 5.8e-4 less: at 1.4125 the rails pass 2.8e-4 apart. The
+/// chamfers' turns at the slit's two tips come toward each other round the tube, to y -0.844 and
+/// 0.787 at 1.41 (tilt 2; -0.796 and 0.757 at tilt 15), and past it they have passed each other.
 /// No face trimmed at the turns bounds that body, and it is refused by name (row `PF1992`).
-const TURNS_MEET: f64 = 1.4129;
+const TURNS_MEET: [(f64, f64); 2] = [(2.0, 1.412_931), (15.0, 1.412_367)];
 
 /// How near that size ([`TURNS_MEET`]) the mitre between the two chamfers may be refused as not
 /// found, whichever side of it: their rails graze round the tube there, and pass within the
@@ -329,16 +332,17 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs) {
     let mut failed = Vec::new();
     for (tilt, s, want) in TURNED {
         let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}");
+        let meet = TURNS_MEET.iter().find(|m| m.0 == tilt).unwrap().1;
         let body = grooved_at([0.0, tilt], true, 6.15, 5.0, cut);
         let picked = rims(&body);
         let (out, _) = match chamfer_under(&body, &picked, s, proofs) {
-            // the last two sizes' turns pass each other on the tube's inner side
+            // past the meeting the turns have passed each other under the tube
             Err(InsertError::CornerSolve {
                 cause: CornerError::TurnsPassed { .. },
                 ..
-            }) if s > TURNS_MEET => continue,
-            Err(InsertError::Mitre { .. }) if (s - TURNS_MEET).abs() < GRAZES => continue,
-            Ok(_) if s > TURNS_MEET => {
+            }) if s > meet => continue,
+            Err(InsertError::Mitre { .. }) if (s - meet).abs() < GRAZES => continue,
+            Ok(_) if s > meet => {
                 failed.push(format!("{what}: built past its turns' meeting"));
                 continue;
             }

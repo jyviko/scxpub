@@ -18,7 +18,7 @@ const PLACES: u32 = 256;
 const FOOT_STEPS: u32 = 32;
 
 /// The stretch of `over`, a run of the blend's spine, that passes each place of a closed rim once
-/// and holds `at`, as near its middle as the run allows. `None` where the run is no longer than a
+/// and holds `at`, about half a turn of it either side where the run allows. `None` where the run is no longer than a
 /// turn, its spine does not come back, or what the stretch leaves out is not shown to repeat what it
 /// keeps: a place passed twice with one tangent is a turn only where the spine goes on as it did
 /// ([`repeats`]). A size that varies along the spine, or narrows into an end, makes the second lap
@@ -48,19 +48,20 @@ fn cut_to_turn(spine: &Spine, over: Extent1d, at: f64, zone: f64) -> Option<Exte
     )?;
     // two copies of one edge stand apart by what its joints allow
     let zone = spine.gaps().into_iter().fold(zone, f64::max);
-    // the first and the last turn of the run, and one between them about `at`
-    let first = back_at(spine, run, run.min(), true, zone)?;
-    let last = back_at(spine, run, run.max(), false, zone)?;
-    let about = at - 0.5 * (first - run.min());
-    let turn = if about <= run.min() {
-        Extent1d::new(run.min(), first.min(run.max()))?
-    } else if about >= last {
-        Extent1d::new(last.max(run.min()), run.max())?
+    let on = |t: f64| back_at(spine, run, t, true, zone);
+    let back = |t: f64| back_at(spine, run, t, false, zone);
+    // the run's first turn and its last
+    let first = Extent1d::new(run.min(), on(run.min())?.min(run.max()))?;
+    let last = Extent1d::new(back(run.max())?.max(run.min()), run.max())?;
+    // half a turn on from `at`, or back from it, is one end, and that place's other pass the other
+    let turn = if let Some(next) = on(at) {
+        let end = 0.5 * (at + next);
+        back(end).map_or(Some(first), |start| Extent1d::new(start, end))?
+    } else if let Some(before) = back(at) {
+        let start = 0.5 * (before + at);
+        on(start).map_or(Some(last), |end| Extent1d::new(start, end))?
     } else {
-        Extent1d::new(
-            about,
-            back_at(spine, run, about, true, zone)?.min(run.max()),
-        )?
+        first
     };
     (turn.min() <= at
         && at <= turn.max()
