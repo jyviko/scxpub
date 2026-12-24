@@ -8138,3 +8138,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   To 2.3, where the foot's far wall is still short of the edge, it is right.
 - scx did the same until PF8548; now right at all of them.
 - Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
+
+### `cut-a-hair-inside-a-body-edge-takes-nothing`
+
+**A box that starts a hair inside the edge a twisted wall rises from is taken off a body, and the body comes back uncut.**
+- Input (from #36755): a block 50 high with an edge at y = 21, a leg lofted on it from a 47 x 21 rectangle to the same rectangle turned 5 degrees, 30 up; less the box
+  x 37.25..57.25, z 50..85, from y = 21 + d back.
+- Truth: the leg's back wall leans out past y = 21, so the box takes about 67.6 of it: 126867.36 is left, within 600 |d|.
+- solidcore (c72e97cac7, the application's fixes on, run): d = -5e-7, -5e-6 and -9e-6 give 126934.94, the body uncut, reported valid. d = 1e-7 is refused (`LoopLeftOpen`).
+  d = 0, 5e-7, 2e-6, 5e-6, 9e-6, 1.1e-5 and 1.5e-5 are right.
+- scx (row PF7890): right for each of these.
+- Row: none (scx right). Evidence: `crates/scx-offset/tests/cut_on_body_edge.rs`.

@@ -2048,6 +2048,22 @@ fn settled_to(
     // through a tangent crossing, a double root its seed solve cannot isolate, refused the
     // NURBS pair outright, where the pin reports the crossing and traces the branches
     // through it).
+    //
+    // The named site `Owed::NodeNotCrossing` again, for a touch the surfaces only come near each
+    // other at (row PF7890: a plane 5e-7 off the edge a twisted wall leans out from, whose curves
+    // pass the point 0.02 off on either side and were joined there). Prove arm: the contact as
+    // proved, an end. Sample arm: a touch a curve goes by ([`TouchEnd::is_passed_by`]) is none, and
+    // the curves are walked from the seeds past it, as the pin's trace, which has no crossing nodes,
+    // walks them.
+    let mut missed: Option<Point3> = None;
+    let mut is_end = |t: &TouchEnd| {
+        let past = rule.samples() && t.is_passed_by([a, b], [ae, be], tol);
+        if past {
+            missed.get_or_insert(t.point);
+        }
+        !past
+    };
+    ends.retain(&mut is_end);
     let (plans, aside) = if search && rule.samples() {
         // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
         // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
@@ -2104,7 +2120,7 @@ fn settled_to(
                     }
                 }
                 match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
-                    Ok(Some((t, touch_end::Contact::Crossing))) => {
+                    Ok(Some((t, touch_end::Contact::Crossing))) if is_end(&t) => {
                         if !ends
                             .iter()
                             .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
@@ -2177,6 +2193,7 @@ fn settled_to(
             }
             if let Some((t, touch_end::Contact::Crossing)) =
                 touch_end([a, b], [ae, be], at, tol, found.floor(), budget, stop)?
+                && is_end(&t)
             {
                 ends.push(t);
             }
@@ -2254,6 +2271,13 @@ fn settled_to(
         && inner_pairs.is_empty()
         && touch.is_empty()
     {
+        // The curves beside a touch left out are walked from their seeds: with none they are lost.
+        if let Some(at) = missed {
+            return Err(SsiError::Unresolved {
+                at,
+                size: Length::from_mm(tol),
+            });
+        }
         return Ok((
             Traced {
                 touches,
@@ -2417,6 +2441,7 @@ fn settled_to(
             owed: sampled_seeds(m.owed, rule, search, found)
                 .into_iter()
                 .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
+                .chain(missed.map(|_| Owed::NodeNotCrossing))
                 .min(),
             also: Vec::new(),
             beside: false,

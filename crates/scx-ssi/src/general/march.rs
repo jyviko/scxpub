@@ -364,7 +364,7 @@ pub(super) const NEAR: f64 = 4.0;
 /// point within ten times `this_approx_tol_3d` of a found curve as on it where the surfaces do
 /// not part between the two ([`March::on_found`]). Under the sampled rule a survey node whose
 /// curve passes further off than this is not a crossing (`Owed::NodeNotCrossing`).
-const PIN_ON_CURVE: f64 = 10.0;
+pub(super) const PIN_ON_CURVE: f64 = 10.0;
 
 /// The steps to either side of an exit on a stretch over which the point where the surfaces
 /// touch is bracketed ([`March::stretch_touch`]): the step's length in as many parts.

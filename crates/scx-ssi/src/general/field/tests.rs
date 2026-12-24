@@ -704,6 +704,7 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 chart: None,
                 crossed: 0,
                 owes: false,
+                bend: None,
             });
         }
         let end = vs[4].p;

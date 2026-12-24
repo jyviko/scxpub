@@ -19,6 +19,7 @@ use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
 use super::super::rim_curves::{edge_crossings_last, trace};
 use super::super::rims::{normal, rims};
+use super::super::touch_end::{self, touch_end};
 use super::super::{
     Branch, End, Ends, NodeKind, OnSurface, Rim, Traced, intersect, intersect_sampled,
 };
@@ -1145,4 +1146,144 @@ fn kept_boxes_of_a_traced_line_answer_as_fresh_ones() {
     }
     // the curve's ends and a point near its middle are met, the far box is not
     assert!((3..7).contains(&met), "{met}");
+}
+
+/// #36755: the wall from the straight side `y = 0`, `z = 0` to that side turned 5 degrees about
+/// its middle, 30 up, and the plane `y = off` through `x` in `[-10, 10]`: the two meet along
+/// `sin(5) w (x0 - x) = off` nearly, a line up from the side at `off = 0`, a hyperbola beside it.
+fn twisted(f: &Frame, off: f64) -> [Patch; 2] {
+    let (s, c) = (fmath::sin(5f64.to_radians()), fmath::cos(5f64.to_radians()));
+    let wall = patch(f, [0.0, 1.0], [0.0, 1.0], |i, j| {
+        let (u, w) = (line([-23.5, 23.5], i), line([0.0, 1.0], j));
+        let top = [u * c + 10.5 * s, -10.5 - u * s + 10.5 * c];
+        [u + (top[0] - u) * w, top[1] * w, 30.0 * w]
+    });
+    let at = Frame::new(place(f, [0.0, off, 0.0]), *f.y() * -1.0, *f.x()).unwrap();
+    let plane = Surface::Plane(Plane::new(at));
+    [
+        wall,
+        (
+            plane,
+            Extent2d::from_bounds(-10.0, -5.0, 10.0, 35.0).unwrap(),
+        ),
+    ]
+}
+
+/// How far the wall of [`twisted`] stands past the plane `y = off` at the place of `p`, a point of
+/// it in the frame's own coordinates.
+fn past(p: [f64; 3], off: f64) -> f64 {
+    let (s, c) = (fmath::sin(5f64.to_radians()), fmath::cos(5f64.to_radians()));
+    let w = p[2] / 30.0;
+    let u = (p[0] - 10.5 * s * w) / (1.0 + w * (c - 1.0));
+    w * (10.5 * c - 10.5 - u * s) - off
+}
+
+/// Where the plane of [`twisted`] is parallel to the wall, on the side it twists from, the two part
+/// as a saddle: `y = -w (10.5 (1 - cos 5) + u sin 5)`, whose form in `x` and `z` there has the
+/// eigenvalues `m -+ r`. With the plane on the side the crossing's curves meet at that point; off it
+/// they are a hyperbola about it, and turn beside it `sqrt(2 off / l)` away on the radius
+/// `sqrt(2 off l) / k`, `l` the eigenvalue of `off`'s sign and `k` the other in size. A curve of this
+/// size (30 or so) may turn on a few thousandths, so from `5e-7` a curve goes by; at `1e-9` it would
+/// turn on 8e-4, a corner.
+#[test]
+fn a_contact_says_how_the_curves_go_by_it() {
+    let (s, c) = (fmath::sin(5f64.to_radians()), fmath::cos(5f64.to_radians()));
+    let [f, _] = frames();
+    let x = -10.5 * (1.0 - c) / s;
+    let across = -s / 30.0;
+    let up = 2.0 * s * (10.5 * s + x * (c - 1.0)) / 900.0;
+    let (m, r) = (0.5 * up, (0.25 * up * up + across * across).sqrt());
+    for off in [0.0, 1e-9, 5e-7, -5e-7, 9e-7] {
+        let [a, b] = twisted(&f, off);
+        let at = place(&f, [x, 0.5 * off, 0.0]);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
+        let (met, contact) = touch_end(s, e, at, 0.0, res().zone().mm(), &mut budget, &stop)
+            .unwrap()
+            .unwrap();
+        assert_eq!(contact, touch_end::Contact::Crossing, "{off:e}");
+        assert_eq!(met.is_passed_by(s, e, TOL), off.abs() > 1e-8, "{off:e}");
+        let Some(by) = met.bend else {
+            assert!(off == 0.0, "{off:e}");
+            continue;
+        };
+        let (l, k) = if off > 0.0 {
+            (m + r, r - m)
+        } else {
+            (r - m, m + r)
+        };
+        let want = (2.0 * off.abs() / l).sqrt();
+        // The gap is read less the rounding of the points, `1024 eps` of their size (under 100).
+        let slack = 1024.0 * f64::EPSILON * 100.0 / off.abs() + 1e-3;
+        assert!(
+            (by.off / want - 1.0).abs() < slack,
+            "{off:e}: {by:?} {want}"
+        );
+        let turn = want * l / k;
+        assert!(
+            (by.radius / turn - 1.0).abs() < slack,
+            "{off:e}: {by:?} {turn}"
+        );
+    }
+}
+
+/// #36755 (row PF7890): the plane a hair off the side the wall twists up from. Where the two cross
+/// farther than the resolution from the side's ends, the crossing is one curve from the plane's own
+/// side to the wall's top, whatever part of the resolution the plane stands off by; nearer, the side
+/// is itself the crossing, and the curve up ends on it.
+///
+/// From `8.5e-7` to the resolution the sides leave this open, and the march answers the pair (the
+/// whole cut, `cut_on_body_edge` in scx-offset, asks it there).
+#[test]
+fn a_plane_a_hair_off_the_side_a_wall_twists_from_meets_it_in_one_curve() {
+    let [f, _] = frames();
+    let local = |p: Point3| {
+        let d = p - place(&f, [0.0; 3]);
+        [
+            d.dot(f.x().as_vec()),
+            d.dot(f.y().as_vec()),
+            d.dot(f.z().as_vec()),
+        ]
+    };
+    for off in [
+        0.0, 1e-9, 5e-8, 2e-7, 5e-7, 8e-7, 2e-6, 1.5e-5, -5e-8, -2e-7, -5e-7, -8e-7, -2e-6,
+    ] {
+        let [a, b] = twisted(&f, off);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
+        let met = trace(s, e, ACC, None, res(), None, &mut budget, &stop).unwrap();
+        let (t, _) = met.unwrap_or_else(|left| panic!("{off:e}: {left:?}"));
+        if off.abs() < 2e-8 {
+            assert_eq!((t.branches.len(), t.nodes.len()), (3, 1), "{off:e}");
+            continue;
+        }
+        let [curve] = t.branches.as_slice() else {
+            panic!("{off:e}: {} curves", t.branches.len());
+        };
+        assert!(t.nodes.is_empty(), "{off:e}");
+        for i in 0..=64 {
+            let p = local(at(curve, f64::from(i) / 64.0));
+            assert!(
+                (p[1] - off).abs() < 5e-6 && past(p, off).abs() < 5e-6,
+                "{off:e}: {p:?}"
+            );
+        }
+        let mut ends = [0.0, 1.0].map(|s| local(at(curve, s)));
+        ends.sort_by(|p, q| p[2].total_cmp(&q[2]));
+        // An end is a point of the curve, which the answer states lies within `reach` of each
+        // surface: there the two stand apart by no more than both, read along `y`, square to the
+        // plane and under 8 degrees off square to the wall (a cosine over 0.99).
+        let [a, b] = curve.certificate.on_surface.map(|o| match o {
+            OnSurface::Within(reach) => reach.mm(),
+            o @ OnSurface::Exact => panic!("{off:e}: {o:?}"),
+        });
+        let apart = a / 0.99 + b;
+        assert!(apart < 1e-6, "{off:e}: {apart:e}");
+        assert!((ends[0][0].abs() - 10.0).abs() < apart, "{off:e}: {ends:?}");
+        assert!((ends[1][2] - 30.0).abs() < apart, "{off:e}: {ends:?}");
+        assert!(
+            ends.iter().all(|p| past(*p, off).abs() < apart),
+            "{off:e}: {ends:?}"
+        );
+    }
 }

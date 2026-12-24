@@ -161400,3 +161400,30 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF7890 as built (2026-12-24, area-lab-body-edge-1): a plane a hair off the side a wall leans out from
+
+- The case (pin #36755): a leg lofted with a 5 degree turn on a block, cut by a box whose front stands 5e-7 off the edge the leg's wall rises from. scx refused it, or ran on
+  without an answer at other parts of the resolution.
+- Why: the wall leans at most 0.03 rad to the box's front beside that edge. The two stand within the resolution of each other all along it, while they cross along a hyperbola
+  1e-5 to 0.1 mm away. Four places took nearness of the surfaces for nearness of the crossing:
+  - `rims`: a side within the tolerance of the other patch was a stretch, the crossing itself. The box's side face found the true crossing 7e-5 up, so the two faces' curves did
+    not meet. Now the gap over the sine of the angle, at the side's ends, has to be within the tolerance too. A side beside the patch by more than a pcurve may stand off is no
+    stretch; it was undecided, the fit only failing.
+  - `rim_curves::strip_foot`: a start within the strip was kept as a start where its foot lay 1e-9 past the stretch's end.
+  - the Sample march's touch ends: a place where the surfaces are parallel and within the resolution was a contact both curves run through, and Sample joined them there with edges 0.02
+    to 0.1 mm wide. About a contact with a gap the curves are a hyperbola, so the contact now says how far off they pass and on what radius they turn (`TouchEnd::bend`). Under the Sample
+    arm a curve goes by it where it passes further off than the pin's on-curve reach (`Owed::NodeNotCrossing`, ten coincidences) and turns no tighter than the pin lets a curve turn
+    (`bounded_radius_tol`, a ten-thousandth of its size); a tighter bend is a corner, and the branches end there. #36755 at 5e-7 turns on 0.018 where 0.005 is allowed: a curve.
+    `tapered_stadium`'s raised halves turn on 3.3e-4 at most where 0.002 is allowed: a corner, and walking past it made an edge the check refuses (`CurveShape`). Prove keeps the proved
+    contact: it is right at every offset, and #26766's cabin block, whose exact touch is 1.65e-6 open once its round is read as a net, needs it.
+  - `rim_point`: the closest place of the plane's other upright side to the wall's foot was a start, though the surfaces cross 2e-6 below that foot, off the wall. A side the crossing runs
+    along and past, where the patches do not meet, is `Class::Beside`.
+- The pin cuts rightly at 5e-7 and at most offsets, refuses 1e-7, and hands the body back uncut for the offsets under zero (docs/12
+  `cut-a-hair-inside-a-body-edge-takes-nothing`). No pin function was ported.
+- Truths: the volume in closed form at 16 offsets from -1.5e-5 to 1.5e-5, both modes, full check clean (`scx-offset/tests/cut_on_body_edge.rs`); the curve on both surfaces
+  and its ends on their sides at 13 offsets (`general/tests/rim_curves.rs`).
+- retries: none. sampled: `Owed::NodeNotCrossing` at the touch ends of the Sample march (prove + sample).
+- Open: from 8.5e-7 to the resolution the sides leave the pair undecided (the plane's upright side against the wall), and the march answers it; the whole cut is asked at
+  9e-7 on both sides.
+- Cost, the cut alone, in instructions (Sample, Prove): 0.12 and 0.13 G on the edge, 0.71 and 0.78 G at 5e-7, 0.39 and 0.47 G at 2e-6. The pin: 0.505, 5.687 and 1.503 G.
