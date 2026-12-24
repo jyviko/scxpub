@@ -2793,6 +2793,7 @@ fn flat_apart(
 /// closes to the points `tips` along lines ([`Reach::tips`]), so what the neighbours gain or
 /// lose is bounded by the deleted faces' edges and by segments between their ends and `tips`:
 /// all of it lies in the hull of those, and a hull is on one side of a plane where they are.
+/// The deleted faces' vertices are held with their reaches, which an edge may end short by.
 /// They are boxed in the plane's own frame, its normal one of the axes. The gate's boxes are
 /// held in a frame of the deleted faces' and hold more: round a three-sided tip, turned to one
 /// of its walls, such a box has corners farther out than the tip's own (PF8309).
@@ -2814,6 +2815,15 @@ fn plane_apart(
         let g = body.face(g).ok_or_else(|| absent(g.into()))?;
         let uses: Vec<_> = g.uses().map(|u| u.record().clone()).collect();
         all = all.union(edges_box(body, held, &uses)?);
+        // An edge may end off its vertex by both their reaches: a spoke grows from there.
+        for v in g.uses().map(scx_brep::Use::start) {
+            let reach = |a: Option<&Recorded>| a.map_or(0.0, |a| a.acc.length().mm());
+            let edges = v.edges().map(|e| reach(e.accuracy())).fold(0.0, f64::max);
+            let ball = held
+                .hull([v.point()])
+                .and_then(|b| b.expanded(reach(v.accuracy()) + edges));
+            all = all.union(ball.ok_or(LocalDefect::NoBox)?);
+        }
     }
     let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
     let all = all.expanded(grow).ok_or(LocalDefect::NoBox)?;
@@ -6367,12 +6377,14 @@ fn collapse_runs(
         patch = patch.union(gap_box(body, work.held, g)?);
     }
     // Planes alone, closing along lines: the hull of the deleted faces and the new points
-    // holds the heal ([`plane_apart`]).
+    // holds the heal ([`plane_apart`]). Not asked where a new edge ends at a kept junction,
+    // which is no new point: the boxes, which hold the edge itself, speak there.
     let plane = |f: FaceId| {
         body.face(f)
             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     };
-    let flat = runs.iter().all(|r| plane(r.face))
+    let flat = kept == 0
+        && runs.iter().all(|r| plane(r.face))
         && faces.iter().all(|&g| plane(g))
         && grown.iter().all(|(_, c, ..)| matches!(c, Curve::Line(_)))
         && cand.edges.iter().all(|e| matches!(e.curve, Curve::Line(_)));

@@ -158914,7 +158914,10 @@ wall reaches the bottom, and on the round it stands still where the round leaves
   lines, what the heal adds or takes off lies in the hull of the deleted faces' edges and the new points. A plane face whose own plane has
   all of that strictly on one side, by more than the resolution, is clear. A face that meets the heal has its plane through that hull, so
   none is cleared wrongly.
+- The hull holds the deleted faces' corners with their stated reaches: an edge may end short of its corner by those, and a wall's edge
+  runs on from there. Where the closure keeps a corner and starts a new edge at it, the shortcut is not asked and the boxes decide.
 - Tests: `scx-local/tests/delete_tip_beside.rs`: three to five walls, five turns, the arm from 0.001 over the point; an arm 0.01 off the
-  tip's side; and four that stand in the tip, refused.
+  tip's side; four that stand in the tip, refused; and a
+  corner 10 zones off its edges' ends, gone or kept, of three and four walls, under a block 5 zones over those ends, refused.
 - The pin's answer where the arm does meet the tip: docs/12 `delete-top-under-an-arm-its-tip-meets-overlaps`.
 - Sampled: none. Retries: none. Slow-downs: one box more for each plane face whose box meets such a heal's; not measured.

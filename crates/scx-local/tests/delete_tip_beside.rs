@@ -6,17 +6,21 @@
 
 use crate::common;
 
-use common::{class, with_cx};
+use common::{class, doc, with_cx};
 use core::f64::consts::{PI, TAU};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, EdgeShape, FaceId, UseGeom};
 use scx_check::Class;
 use scx_local::{LocalError, delete_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
+use std::sync::Arc;
 
 fn polyhedron(points: &[Point3], faces: &[Vec<usize>]) -> Brep {
     with_cx(|cx| scx_make::polyhedron(points, faces, cx))
@@ -133,6 +137,145 @@ fn an_arm_beside_the_tip_stops_it_only_where_it_stands_in_it() {
                 Some(LocalError::Refused(_) | LocalError::Unsupported(_))
             ),
             "{from} {under}: {refused:?}"
+        );
+    }
+}
+
+/// A block 10 wide from the origin, its corner there cut off 3 along each edge (`runs` 3), or
+/// its edge along y cut so (4). With `kept`, the upright edge over the cut is taken off too, by
+/// a plane from the cut's corner J at (0, 0, 3) to 1.4 along x and y at the top: that plane is
+/// met at J alone, and the closure keeps J. The body, the cut's face, and the volume closed.
+fn cut_corner(runs: usize, kept: bool) -> (Brep, FaceId, f64) {
+    let solid = |points: &[[f64; 3]], faces: &[Vec<usize>]| {
+        let points: Vec<_> = points
+            .iter()
+            .map(|p| Point3::new(p[0], p[1], p[2]))
+            .collect();
+        polyhedron(&points, faces)
+    };
+    let four = [vec![0, 2, 1], vec![0, 1, 3], vec![1, 2, 3], vec![0, 3, 2]];
+    let less = |a: &Brep, b: &Brep| {
+        with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let block = cuboid([0.0; 3], [10.0; 3]);
+    let tool = if runs == 3 {
+        solid(
+            &[[0.0; 3], [3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]],
+            &four,
+        )
+    } else {
+        solid(
+            &[
+                [0.0; 3],
+                [3.0, 0.0, 0.0],
+                [0.0, 0.0, 3.0],
+                [0.0, 10.0, 0.0],
+                [3.0, 10.0, 0.0],
+                [0.0, 10.0, 3.0],
+            ],
+            &[
+                vec![0, 1, 2],
+                vec![3, 5, 4],
+                vec![0, 3, 4, 1],
+                vec![1, 4, 5, 2],
+                vec![2, 5, 3, 0],
+            ],
+        )
+    };
+    let mut b = less(&block, &tool);
+    let mut want = 1000.0;
+    if kept {
+        let wedge = [
+            [0.0, 0.0, 10.0],
+            [0.0, 1.4, 10.0],
+            [1.4, 0.0, 10.0],
+            [0.0, 0.0, 3.0],
+        ];
+        b = less(&b, &solid(&wedge, &four));
+        want -= 1.4 * 1.4 / 2.0 * 7.0 / 3.0;
+    }
+    let cut = b
+        .faces()
+        .find(|f| {
+            f.uses().count() == runs
+                && f.uses().all(|u| {
+                    let p = u.start().point();
+                    let y = if runs == 3 { p.y } else { 0.0 };
+                    (p.x + y + p.z - 3.0).abs() < 1e-9
+                })
+        })
+        .unwrap()
+        .id();
+    (b, cut, want)
+}
+
+/// The corner J of [`cut_corner`] may stand off the ends of its edges by the reach it states:
+/// here 10 zones up, the cut's own edges ending where they did. The closure starts from J where
+/// it is kept, and otherwise from the end of the upright edge, which ends at J. A wide block laid
+/// over the corner, 5 zones over the cut's edges, is clear of the closure with J on their ends
+/// and is met by it with J up.
+#[test]
+fn a_corner_off_its_edges_ends_is_in_what_the_closure_reaches() {
+    let zone = doc().resolution().zone().mm();
+    let lid = cuboid([-20.0, -20.0, 3.0 + 5.0 * zone], [20.0, 20.0, 20.0]);
+    for (runs, kept) in [(3, false), (4, false), (3, true), (4, true)] {
+        let what = format!("{runs} {kept}");
+        let (b, cut, want) = cut_corner(runs, kept);
+        closes(&what, (b.clone(), cut, want));
+        let j = b
+            .vertices()
+            .find(|v| v.point().distance(Point3::new(0.0, 0.0, 3.0)) < 1e-9)
+            .unwrap();
+        let mut d = b.edit();
+        let r = d.vertex_mut(j.id()).unwrap();
+        r.point = Point3::new(0.0, 0.0, 3.0 + 10.0 * zone);
+        r.accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(11.0 * zone)).unwrap(),
+            basis: Basis::Stated,
+        }));
+        if !kept {
+            let upright = j.edges().find(|e| e.fins().all(|x| x.face != cut)).unwrap();
+            let beside: Vec<_> = upright.fins().map(|x| x.face).collect();
+            let EdgeShape::Curve { curve, interval } = &mut d.edge_mut(upright.id()).unwrap().shape
+            else {
+                unreachable!()
+            };
+            let (lo, hi) = (interval.min(), interval.max());
+            let rise = (curve.point(hi).z - curve.point(lo).z) / (hi - lo);
+            let (up, by) = (rise > 0.0, 10.0 * zone / rise.abs());
+            let (lo, hi) = if up { (lo + by, hi) } else { (lo, hi - by) };
+            *interval = Extent1d::new(lo, hi).unwrap();
+            // on a plane a pcurve runs with its edge
+            let short = *interval;
+            for f in beside {
+                let loops = &mut d.face_mut(f).unwrap().loops;
+                for u in loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                    if let UseGeom::Pcurve { interval, .. } = &mut u.geom
+                        && u.edge == upright.id()
+                    {
+                        *interval = short;
+                    }
+                }
+            }
+        }
+        let up = d.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+        let under = |b: &Brep| {
+            let both = with_cx(|cx| scx_stitch::gather(&[b, &lid], cx))
+                .unwrap()
+                .body;
+            with_cx(|cx| delete_faces(&both, &[cut], cx)).map(|d| d.body.faces().len())
+        };
+        // the lid's six faces, and the corner's without the cut
+        assert_eq!(under(&b).unwrap(), b.faces().len() + 5, "{what}");
+        let met = under(&up);
+        assert!(
+            matches!(
+                met,
+                Err(LocalError::Refused(_) | LocalError::Unsupported(_))
+            ),
+            "{what}: {met:?}"
         );
     }
 }
