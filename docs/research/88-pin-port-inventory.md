@@ -156672,3 +156672,14 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - sampled: none. retries: none. splits: none. slow-downs: the shells are found once more for each mesh, a sort of the sides and one pass over the triangles, and the pairs of
   triangles whose boxes meet per cavity; `speaker` and `Shells::lies` cost the shell's points times the other's triangles where no point is clear, or where a crossing is shallow. Not measured on this tip.
 - Tests: scx-mesh `tests/faceted.rs` (`a_cavity_*`, `a_pocket_*`), `nesting::tests`, `joined::tests`.
+
+### Loft on rails: a section whose spans are a few roundings long, as built (12-24)
+
+- `two_rails::unit` maps a curve's knots onto `[0, 1]`. The mapped knots round. Where a span is only some roundings of the parameter long, a knot midway
+  between two others lands off the middle, and the curve bends. Measured with the fix switched off, on quadratics whose last two spans are 1 to 4 roundings
+  long on `[1, 4]` and `[-4, 4]`: the loft's end rows stood 0.022 to 0.088 mm off the drawn curve.
+- Now a curve with a span whose length changes by more than `REMOVAL` (131072) roundings of itself has its spans taken apart first (`runs::spans_apart`),
+  so a knot that moves changes the parameter and not the shape. Two knots that come to one number are refused by name, `LoftRefusal::SpansTooShort`.
+- Test: scx-make `a_section_with_spans_too_short_for_the_unit_range_is_not_bent`, five curves against their closed form: exact, or that refusal.
+- sampled: none. retries: none. slow-downs: one pass over the distinct knots, not measured. pin-shape: ours; what the pin does here was not read.
+  forgone: none. splits: none. solidcore bugs: none.

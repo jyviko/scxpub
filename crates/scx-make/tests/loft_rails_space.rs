@@ -961,7 +961,6 @@ fn a_section_with_spans_too_short_for_the_unit_range_is_not_bent() {
         ) {
             Ok(made) => made,
             Err(e) => {
-                println!("TS1 {from} {steps}: {e:?}");
                 if !matches!(e, LoftError::Refused(LoftRefusal::SpansTooShort)) {
                     bad.push(format!("{from} {steps}: {e:?}"));
                 }
@@ -979,7 +978,6 @@ fn a_section_with_spans_too_short_for_the_unit_range_is_not_bent() {
                     off = off.max(to.iter().fold(f64::MAX, |m, q| m.min(q.distance(*p))));
                 }
             }
-            println!("TS1 {from} {steps} at {v}: {off}");
             if off > 3e-3 {
                 bad.push(format!("{from} {steps} at {v}: {off} off"));
             }
