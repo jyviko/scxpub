@@ -123,7 +123,7 @@ fn oblique_flat_can_cross_either_end_and_return() {
     }
 }
 
-fn in_both(f: impl Fn(&mut Cx<'_>)) {
+pub(super) fn in_both(f: impl Fn(&mut Cx<'_>)) {
     use scx_brep::op::{NoTrace, Proofs, Settings};
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let settings = Settings::new().with_proofs(proofs);
@@ -135,7 +135,7 @@ fn in_both(f: impl Fn(&mut Cx<'_>)) {
 
 /// `b` less the material past the plane at `h` from the origin, whose
 /// normal turns by `degrees` from X toward `up`.
-fn flat(b: &Brep, degrees: f64, up: Vec3, h: f64, cx: &mut Cx<'_>) -> Brep {
+pub(super) fn flat(b: &Brep, degrees: f64, up: Vec3, h: f64, cx: &mut Cx<'_>) -> Brep {
     let a = degrees.to_radians();
     let n = Vec3::X * scx_num::fmath::cos(a) + up * scx_num::fmath::sin(a);
     let x = Vec3::X.cross(up);
@@ -483,7 +483,7 @@ fn two_ends(ridge: f64, cx: &mut Cx<'_>) -> Brep {
 }
 
 /// The plane face across `n` on its side of the origin.
-fn facing(b: &Brep, n: Vec3) -> FaceId {
+pub(super) fn facing(b: &Brep, n: Vec3) -> FaceId {
     b.faces()
         .find(|g| {
             matches!(g.surface(), Surface::Plane(t)
