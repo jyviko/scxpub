@@ -2269,9 +2269,9 @@ fn band_crossings(
 /// The view [`band_crossings`] looks along at a seam `g` of the curved face the span `s` lies
 /// on: the face's normal at the middle of the one of the two edges that is a line, a ruling,
 /// along which the normal does not turn, so it is the normal where they cross; at the seam's
-/// middle where neither is one. Two edges that cross are seen to cross from anywhere: the view
-/// decides only whether that can be proved, and what it shows beside is held to the edges'
-/// reach. `None` where `g` is no seam of the face, or the face is a net.
+/// middle where neither is one. A view can hide a crossing, or show one of edges that pass each
+/// other at different depths: what it shows is taken only where the two points themselves are
+/// within the edges' reach. `None` where `g` is no seam of the face, or the face is a net.
 fn seam_view(
     ops: Operands<'_>,
     s: &Span,

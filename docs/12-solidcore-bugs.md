@@ -7946,7 +7946,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 **The small end of a healed cone pocket can be moved in, but not out, when the part stands away from the origin.**
 
-- Input: a cone 15 to 5 over a height of 17 with a flat 2.75 off its axis, cut out of the block 60 x 60 x 27; the flat deleted, then the small end moved by 1. Placed at (2300, -810, 1500), and turned about an axis through (902.6, 2382.6, 775.8).
+- Input: a cone 15 to 5 over a height of 17 with a flat 2.75 off its axis, cut out of the block 60 x 60 x 27; the flat deleted, then the small end moved by 1. Placed in space by a turn about (1, 2, 3) through the origin and then a shift by (2300, -810, 1500) or (902.6, 2382.6, 775.8).
 - Truth: the cone's frustum in closed form.
 - solidcore (d917cbe37f, every fix on, run): heals the flat and moves the end in by 1 exactly at every place tried; out by 1 it refuses at these two, "a UV box outside its surface's patches".
 - scx (PF8138): builds both ways at every place.
