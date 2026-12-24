@@ -519,8 +519,9 @@ struct Cut {
     past: Option<FaceId>,
     /// A face of the round a rail runs off across a cliff at this end (the pin's cliff
     /// overflow, `fillet_cliff_overflow`, row `BL16-rest`): the face ends short of the rail
-    /// along the end face's edge, so the region runs on past it and the faces it changes are
-    /// checked after the Boolean ([`ran_past`]).
+    /// along the end face's edge, or the face goes on beside that edge's line past its far
+    /// vertex ([`crate::turned_back`]), so the region runs on past it and the faces it changes
+    /// are checked after the Boolean ([`ran_past`]).
     cliff: Option<FaceId>,
     /// The planar end face whose plane this is.
     on: Option<FaceId>,
@@ -6274,7 +6275,7 @@ fn line_cap(
             continue;
         }
         match r.faces.get(k).copied() {
-            Some(f) if cliff.is_none() && off_cliff(body, r, es, (f, g), at, (o, q), tol) => {
+            Some(f) if cliff.is_none() && ended_past_side(body, r, es, (f, g), at, (o, q), tol) => {
                 cliff = Some(f);
             }
             _ => runs_on = true,
@@ -7574,14 +7575,15 @@ fn crease_end(
     None
 }
 
-/// Whether the rail of `r` on face `f` runs off `f` across a cliff at the end vertex `at`
-/// of end face `g` (row `BL16-rest`; the pin's cliff overflow, `fillet_cliff_overflow`
-/// `cut_fillet_at_open_end`, whose open end is cut by a planar end face): the rail crosses
-/// `g`'s plane at `q` on the line of the edge between `f` and `g` at the vertex, and the
-/// rail (through `o`) lies past that edge's far end already at the vertex's station, so `f`
-/// ends short of the rail there. A rail on `f` at the vertex that only crosses `g`'s plane
-/// past the edge's end (a shallow crease, [`crease_end`]) is not off a cliff.
-fn off_cliff(
+/// Whether end face `g`'s plane ends the rail of `r` on face `f` past the far end of their
+/// side edge at the end vertex `at`: the rail (through `o`) crosses that plane at `q` on the
+/// edge's line past its far end, and either it lies past that end already at the vertex's
+/// station, `f` ending short of it there (row `BL16-rest`, the pin's cliff overflow
+/// `cut_fillet_at_open_end`), or `f` goes on beside the edge's line past its far vertex while
+/// `g` stops there (the turned-back end, [`crate::turned_back`]). A rail on `f` at the vertex
+/// that only crosses `g`'s plane past the end of an edge `f` ends at (a shallow crease,
+/// [`crease_end`]) is neither.
+fn ended_past_side(
     body: &Brep,
     r: &Round,
     es: &[EdgeId],
@@ -7619,7 +7621,21 @@ fn off_cliff(
         let t = (q - at).dot(c) / len2;
         let off = q - (at + c * t);
         let tv = (pv - at).dot(c) / len2;
-        t > 1.0 && off.dot(off) <= tol * tol && tv > 1.0 && (pv - far).length() > tol
+        if !(t > 1.0 && off.dot(off) <= tol * tol) {
+            return false;
+        }
+        if tv > 1.0 && (pv - far).length() > tol {
+            return true;
+        }
+        // the turned-back end: `f` goes on beside the edge's line past its far vertex, where
+        // `g` stops
+        let w = if (a - at).length() <= tol {
+            edge.end().id()
+        } else {
+            edge.start().id()
+        };
+        crate::corner::reflex_at(body, f, w) == Some(true)
+            && crate::turned_back::stops_at(body, *e, w, (f, g), c) == Some(true)
     })
 }
 

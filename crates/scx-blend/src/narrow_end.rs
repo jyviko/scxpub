@@ -19,10 +19,12 @@
 //!   on past it would notch that material (row `PF6539`). There the pin's cut on `E`'s plane
 //!   stands, whatever the size.
 //! - The face `F` beyond `E` at `v'` (the one face there that is neither `E` nor `G`) must be
-//!   a plane standing square to `G` or leaning back over it. A face that bevels `G`'s edge
-//!   there is another blend ending on `E` (a chamfer of `G`'s next edge, built before): the
-//!   two blends meet past `E`, and the pin's cut on `E`'s plane settles that (rule 3), as the
-//!   cube's top chamfers past its upright ones are built (`pin_move_pm1_2c.rs`).
+//!   a plane, or curved and sharp to `E`, standing square to `G` or leaning back over it. A
+//!   face that bevels `G`'s edge there is another blend ending on `E` (a chamfer of `G`'s next
+//!   edge, built before): the two blends meet past `E`, and the pin's cut on `E`'s plane
+//!   settles that (rule 3), as the cube's top chamfers past its upright ones are built
+//!   (`pin_move_pm1_2c.rs`), and as a round beside a chamfered narrow end is, whose two cuts
+//!   share no volume (row `PF8446`).
 //! - (1) The cap lies flush on `F` where `F` crosses the run-out. Its plane through
 //!   `v'` must stay past `v`'s section plane over the whole section, so it never cuts the
 //!   chain's own run before its end: across the section's widest span `s` the plane leans
@@ -36,6 +38,8 @@
 //!   itself. Where `F` turns away from the round instead, nothing of the body stands beside
 //!   the run-out, and a cap would leave a stub of the edge's corner: the round runs on there
 //!   ([`crate::crease`]'s `line_cap`).
+//!   A curved `F` is read by its normal at `v'` and takes this cap alone, where it leaves `E` at
+//!   a corner (row `PF8446`): its plane there is no face of the body to lie flush on.
 //! - (3) Where no edge of `E` from `v` ends inside the band, or the face beyond is not one
 //!   plane square to `G` or leaning back, the pin's cut on `E`'s plane stands (the caller's).
 //! - An end that meets another chamfer of the same request across `E`
@@ -160,13 +164,21 @@ pub(crate) fn run_out(
                 }
             }
         }
-        // the one face beyond, a plane standing square to `G` or leaning back over it: one
+        // the one face beyond, standing square to `G` or leaning back over it: one
         // that bevels `G`'s edge there (another blend ending on `E`, built before) meets this
         // blend past `E`, which the pin's cut on `E`'s plane settles (rule 3)
         let [f] = beyond.as_slice() else {
             return Ok(None);
         };
-        let (Some(nf), Some(ng)) = (facing(*f)?, facing(g)?) else {
+        let (plane, Some(ng)) = (facing(*f)?, facing(g)?) else {
+            return Ok(None);
+        };
+        // a curved face beyond is read at v' alone, and only (2) caps past it (row PF8446)
+        let curved = || {
+            let n = out?;
+            curved_normal(body, n, (*f, g), (far, q))
+        };
+        let Some(nf) = plane.or_else(curved) else {
             return Ok(None);
         };
         if nf.dot(ng) > BEVEL {
@@ -174,7 +186,8 @@ pub(crate) fn run_out(
         }
         // (1) the body's own face beyond `end` at v', crossing the run-out
         let c = nf.dot(t).abs();
-        let on_face = (c > 0.0 && d * c >= s * (1.0 - c * c).max(0.0).sqrt()).then_some((*f, nf));
+        let on_face = (plane.is_some() && c > 0.0 && d * c >= s * (1.0 - c * c).max(0.0).sqrt())
+            .then_some((*f, nf));
         // (2) otherwise the plane through v' square to the run-out
         if sec.round && on_face.is_none() && !out.is_some_and(|n| goes_on(body, n, *f, g, far)) {
             return Ok(None);
@@ -205,6 +218,31 @@ pub(crate) fn runs_past(body: &Brep, edge: EdgeId, v: VertexId, end: FaceId, tol
             && body
                 .vertex(if a == v { b } else { a })
                 .is_some_and(|w| (vx.point() - w.point()).dot(d) > tol)
+    })
+}
+
+/// The outward unit normal at `far`, the point `at`, of the curved face `f` past the end face
+/// `end` of normal `n`, by the face's own surface and side: a face rounding the edge of the support
+/// `g` is tangent to `g` there, which no edge of it can tell the side of. `None` where it has no one
+/// normal there, or unless the body goes on past `end` ([`goes_on`]) round a sharp corner: a face
+/// tangent to `end` carries it on.
+fn curved_normal(
+    body: &Brep,
+    n: Vec3,
+    (f, g): (FaceId, FaceId),
+    (far, at): (VertexId, Point3),
+) -> Option<Vec3> {
+    let along = body.vertex(far)?.edges().find_map(|e| {
+        let on = |x: FaceId| e.fins().any(|u| u.face == x);
+        (on(f) && on(g)).then(|| leaving(body, e.id(), far))?
+    })?;
+    if along.dot(n) <= crate::crease::SMOOTH {
+        return None;
+    }
+    crate::cliff::outward_at(body, f, at).or_else(|| {
+        let face = body.face(f)?;
+        let up = crate::corner::net_normal_at(face, face.surface(), far)?;
+        crate::chain::outward(body, f, up)
     })
 }
 
