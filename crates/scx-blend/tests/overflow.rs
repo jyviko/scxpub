@@ -1195,5 +1195,18 @@ fn an_open_circle_chamfer_keeps_the_wall_loop_simple() {
 #[test]
 fn an_open_ellipse_chamfer_keeps_both_rails_on_one_turn() {
     let (before, after) = chamfer_notch_arc(0.06, 0.4);
-    assert!(vol(&after) > vol(&before));
+    // The fill between the wall, the round and the chamfer's lines, each 0.4 from the arc along
+    // the wall and along the round in the plane square to the arc, integrated outside the kernel
+    // (its last three refinements lie within 4e-8 of each other). The body may miss it by the
+    // resolution over the chamfer's face, no larger than d by the square root of 2 wide and a
+    // quarter turn of the outer foot's circle long.
+    let truth = 0.035_541_32;
+    let (r, d) = (0.15, 0.4);
+    let face = d * 2.0_f64.sqrt() * 0.5 * PI * (r + d);
+    let room = Document::default().resolution().zone().mm() * face;
+    let added = vol(&after) - vol(&before);
+    assert!(
+        (added - truth).abs() <= room,
+        "{added} is not {truth} within {room}"
+    );
 }
