@@ -157538,3 +157538,29 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - Cost, instructions a call: the check of the curve of #390 306.0 k -> 281.6 k. The corner list on a plain joint 3663 -> 3696; on a rational one 3923 -> 6382 at the origin, 7355 at 630000.
 - sampled: none. retries: none. Tests: `shape_check::tests::a_short_joint_keeps_its_kink_verdict_after_translation`, `a_far_joint_reads_as_its_exact_curve_does`,
   `a_joint_near_the_limit_turns_as_its_numerators_do_not_as_its_points`, `a_rational_joint_turns_as_its_stored_numerators_do`.
+### PF8095 as built (2026-12-24, PR #383 by @voki6)
+
+- A bevel round a cylinder's top, moved sideways until its inner rim touches the wall, narrows to nothing at one vertex, its two
+  rims tangent there. `scx_tess::curved::strip` walks such a strip out from the vertex and protects each edge up to its first
+  point where the strip is resolved. It protected the facing chord whole, though it had already found the station on it; the first
+  triangle could then face backwards, and points put inside do not shorten a chord. The face was left out.
+- The station is now walked as a point of its own edge where the rung to it is at least the resolution's zone wide and both pieces
+  can be cut. The part from the vertex to it stays protected.
+- The PR did this at the first rung only. Ours: until the facing edge has a resolved point of its own. On a bevel 0.2 wide the rung
+  that first resolves the strip comes later, and the face was still left out at chords of 0.01 and 0.005.
+- Sweep: bevels 0.2, 0.75 and 3 wide, slopes 0.5, 1 and 2, moved three ways, seams turned, short of the contact, at it and past it
+  by 1e-6 to 1e-2, mirrored and far from the origin, eleven chords from 0.5 to 0.005, NURBS twins. 492 bodies, seven ways of
+  meshing. Closed, turned outwards, the area and volume by integration. Sound on main and not now: 0. Newly sound: 4,935 meshes.
+
+| real surfaces, meshes not sound | main | the PR | as built | solidcore |
+|---|---|---|---|---|
+| at the contact, display (616) | 214 | 42 | 34 | 0 of 77 asked |
+| at the contact, proved (616) | 187 | 9 | 1 | not split by mode |
+| 1e-6 and 1e-4 short of it, display (1,584) | 981 | 767 | 759 | 0 of 22 asked |
+| 1e-6 and 1e-4 past it, display (1,584) | 624 | 212 | 212 | 0 of 22 asked |
+
+- Short of the contact the rims share no vertex and there is no strip to walk; most of what is left there is what PR #373 mends.
+- Not covered: 16 bodies at the contact with the seams turned, whose Boolean runs out of 4 GB or 90 s, on main as well.
+- Cost: 173 bodies stored in the crates' tests, a chord of 0.002 of the size, display mesh, release: 49,114 M instructions before and
+  after, none more than 0.1 % apart; 172 keep their triangle count, the PR's own body goes from 396 to 406.
+- sampled: none. retries: none. slow-downs: none.
