@@ -8,28 +8,33 @@
 //! which nobody picked, stays, and so does the stock behind a hole
 //! through the post. A pull that ends flush leaves one joined face.
 //!
-//! The rule is chosen from the input: every wall beside an end is
-//! square to it, and one end at least reaches a parallel face across a
-//! wall: one that faces as the end does, or the walls' far end where the
-//! stock goes on beside them, as it does once a first pull has passed the
-//! faces beside the end. A round at the foot between the wall and that
-//! face is used up with the post. Where the rounds stand on that face inside one closed
-//! outline, what is inside it goes down to the end, or to the face past it.
-//! Where the foot is open (a post beside the block) the rounds are taken
-//! off first and the corner made sharp. A post whose plane walls lean is
-//! left to the winding route, which runs the walls on ([`leans`]).
-//! Anything else is left to the local edit and the winding route. The
-//! direct move and the face offset both come here, so they agree.
+//! The rule is chosen from the input: every wall beside an end is square
+//! to it, and one end at least reaches a parallel face across a wall: one
+//! that faces as the end does, or the walls' far end, as it is once a
+//! first pull has passed the faces beside the end. The cut is the
+//! footprint's sweep through the lump the end belongs to, and across its
+//! gaps; another lump in the way was not picked and stays, also where the
+//! pull uses up the end's whole lump. A pull that uses up the whole body
+//! is refused. A round at the foot between the wall and that face is used
+//! up with the post. Where the rounds stand on that face inside one
+//! closed outline, what is inside it goes down to the end, or to the face
+//! past it. Where the foot is open (a post beside the block) the rounds
+//! are taken off first and the corner made sharp. A post whose plane
+//! walls lean is left to the winding route, which runs the walls on
+//! ([`leans`]). Anything else is left to the local edit and the winding
+//! route. The direct move and the face offset both come here, so they
+//! agree.
 //!
 //! perf: a body with a NURBS face among those read is read again as its
 //! analytic faces, whole, on every pull of such a face, where the
 //! context lets an operation recognise them. A face offset past flush
 //! costs a prism and a Boolean, three to four times what its own route
 //! took where that built the body.
-use super::shoulder::{Levels, Piece, advance, advance_over, level, neighbours, pieces, prism};
+use super::shoulder::{
+    Levels, Piece, advance, advance_over, cut, level, neighbours, own_faces, pieces, prism,
+};
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface};
 use crate::thin::outward_plane;
-use scx_brep::Face;
 use scx_local::blend::Recognised;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
@@ -203,20 +208,28 @@ pub(crate) fn past_flush(
         let Some(end) = b.face(id) else {
             return Ok(None);
         };
-        let Some(Levels { next, treads }) = level(end, b, -1.) else {
+        let Some(Levels { next, .. }) = level(end, b, -1.) else {
             return Ok(None);
         };
-        // An end whose walls lead to another end moves with it.
-        let ahead = neighbours(end).into_iter().filter_map(|w| b.face(w));
-        if ahead
+        // An end whose walls lead to another end ahead of it moves with
+        // it. Two that part, a slot's, each cut their own way.
+        let Some((p, out)) = outward_plane(end) else {
+            return Ok(None);
+        };
+        let parts = |g: FaceId| {
+            b.face(g).and_then(outward_plane).is_some_and(|(q, n)| {
+                n.cross(out).length() <= 64. * f64::EPSILON && (q - p).dot(out) > zone
+            })
+        };
+        let across = neighbours(end).into_iter().filter_map(|w| b.face(w));
+        if across
             .flat_map(neighbours)
-            .any(|g| g != id && picks.contains(&g))
+            .any(|g| g != id && picks.contains(&g) && !parts(g))
         {
             return Ok(None);
         }
         let foot = cx.metered(&mut budget, |cx| foot(b, id, travel, cx))?;
-        reached |= foot.is_some()
-            || (travel + zone >= next && (!treads.is_empty() || goes_on_beside(b, end)));
+        reached |= foot.is_some() || travel + zone >= next;
         feet.push(foot);
     }
     if !reached {
@@ -249,8 +262,9 @@ pub(crate) fn past_flush(
             Some((_, from, to)) if travel <= to => from,
             _ => travel,
         };
-        made = Some(step(b, made, id, |b, id| {
-            advance(b, id, -own, cx, &mut budget)
+        let stock = b.face(id).map_or_default(|end| own_faces(b, end));
+        made = Some(step(b, made, (id, &stock), |b, end| {
+            advance(b, end, -own, cx, &mut budget)
         })?);
         let Some((outline, from, to)) = ring else {
             continue;
@@ -266,8 +280,8 @@ pub(crate) fn past_flush(
             if travel - from <= zone {
                 continue;
             }
-            step(b, made, id, |b, id| {
-                advance_over(b, id, &outline, from - travel, cx, &mut budget)
+            step(b, made, (id, &stock), |b, end| {
+                advance_over(b, end, &outline, from - travel, cx, &mut budget)
             })?
         } else {
             let Some(before) = made else {
@@ -275,7 +289,7 @@ pub(crate) fn past_flush(
             };
             let after = less(
                 &before.body,
-                id,
+                (id, &carried(&before, &stock)),
                 &outline,
                 (p - out * to, out),
                 to - from,
@@ -292,44 +306,28 @@ pub(crate) fn past_flush(
     Ok(Some(made))
 }
 
-/// Whether the stock goes on beside the column behind `end`: some face is
-/// neither the end, nor a wall beside it, nor a parallel face across a
-/// wall. A pull past the far end of the walls then takes the column and
-/// leaves the rest; from a column alone it would leave nothing.
-fn goes_on_beside(b: &Brep, end: Face<'_>) -> bool {
-    let Some((_, out)) = outward_plane(end) else {
-        return false;
-    };
-    let mut own = neighbours(end);
-    let across: Vec<FaceId> = own
-        .iter()
-        .filter_map(|&w| b.face(w))
-        .flat_map(neighbours)
-        .filter(|&g| {
-            b.face(g)
-                .and_then(outward_plane)
-                .is_some_and(|(_, n)| n.cross(out).length() <= 64. * f64::EPSILON)
-        })
-        .collect();
-    own.extend(across);
-    own.insert(end.id());
-    b.faces().any(|f| !own.contains(&f.id()))
+/// The faces that `made` leaves of `stock`.
+fn carried(made: &Done<Moved>, stock: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
+    let kept = |&f: &FaceId| made.changes.faces.kept(f);
+    stock.iter().flat_map(kept).collect()
 }
 
-/// `op` on the end `id` of `b` as `made` leaves it, after `made`.
+/// `op` on the end `id` of `b` and the faces `stock` of its lump as `made`
+/// leaves them, after `made`. They are carried by history, not found again
+/// from the end: a cut may leave the lump in pieces, and the end gone.
 fn step(
     b: &Brep,
     made: Option<Done<Moved>>,
-    id: FaceId,
-    op: impl FnOnce(&Brep, FaceId) -> Result<Done<Moved>, OffsetError>,
+    (id, stock): (FaceId, &BTreeSet<FaceId>),
+    op: impl FnOnce(&Brep, (FaceId, &BTreeSet<FaceId>)) -> Result<Done<Moved>, OffsetError>,
 ) -> Result<Done<Moved>, OffsetError> {
     let Some(made) = made else {
-        return op(b, id);
+        return op(b, (id, stock));
     };
     let [at] = made.changes.faces.kept(id)[..] else {
         return Err(super::topology(&[id]));
     };
-    let after = op(&made.body, at)?;
+    let after = op(&made.body, (at, &carried(&made, stock)))?;
     Ok(made.then(after))
 }
 
@@ -347,7 +345,7 @@ fn level_with(outline: &[Piece], out: Vec3, (p, depth): (Point3, f64)) -> Option
 /// `outline`, in the plane through the first.
 fn less(
     b: &Brep,
-    id: FaceId,
+    (id, own): (FaceId, &BTreeSet<FaceId>),
     outline: &[Piece],
     (at, out): (Point3, Vec3),
     height: f64,
@@ -358,16 +356,8 @@ fn less(
         Frame::toward_first(at, out, &[Vec3::X, Vec3::Y]).ok_or_else(|| super::topology(&[id]))?;
     let span = scx_make::Span::new(Length::from_mm(0.), Length::from_mm(height));
     let tool = prism(b, id, outline, &frame, span, cx, budget)?;
-    let made = super::stage(
-        cx,
-        budget,
-        |cx| {
-            crate::shell::solid_boolean(b, &tool, scx_boolean::BooleanOp::Subtract, cx)
-                .map_err(OffsetError::Boolean)
-        },
-        |d| Some(&d.report),
-    )?;
-    Ok(super::own(made.kind()))
+    let (made, _) = cut(b, (id, own), &tool, &[], cx, budget)?;
+    Ok(super::own(made))
 }
 
 /// Whether an end of `asks` passes a parallel face across a plane wall

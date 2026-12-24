@@ -25,7 +25,8 @@
 //! own footprint, swept the whole way: growing the solid it adds that
 //! sweep (row PF7508), pulled back into the stock it cuts it (row PF7643,
 //! ruling D129). The shoulder it passes, which nobody picked, stays. They
-//! are one face only where the two are level.
+//! are one face only where the two are level. Pulled back it cuts its own
+//! lump alone, and plane walls that lean run on, so the section changes.
 //!
 //! A single bore may cross straight or circular risers and open corners
 //! in stock with a common interior section (up to two supports at

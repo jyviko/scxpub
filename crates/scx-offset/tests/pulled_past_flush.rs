@@ -470,3 +470,172 @@ fn the_planes_may_face_either_way() {
         assert_eq!(seen.len(), 4, "each plane both ways: {seen:?}");
     }
 }
+
+/// `parts` made one body.
+fn all(parts: &[Brep]) -> Brep {
+    let (first, rest) = parts.split_first().unwrap();
+    rest.iter()
+        .fold(first.clone(), |b, p| both(&b, p, BooleanOp::Union))
+}
+
+/// The one face at height `z` with every corner at `x` or past it.
+fn shelf(b: &Brep, z: f64, x: f64) -> FaceId {
+    let found: Vec<_> = at(b, z)
+        .into_iter()
+        .filter(|&f| {
+            let face = b.face(f).unwrap();
+            face.uses().all(|u| u.start().point().x > x - 1e-9)
+        })
+        .collect();
+    let [one] = found[..] else {
+        panic!("{found:?}")
+    };
+    one
+}
+
+/// A shelf nobody picked, off to the side at the very level the pull ends on and facing as the
+/// end does. Whether the end is gone, and which face it is now, is read off its own footprint:
+/// the shelf a little higher or lower changes nothing.
+#[test]
+fn a_shelf_off_to_the_side_does_not_decide() {
+    for (post, by, v, kept) in [
+        (side_post(), 28., 7040., 0),
+        (boss(), 28., 7280., 0),
+        (side_post(), 13., 8384., 1),
+        (boss(), 13., 7784., 1),
+    ] {
+        for off in [0., 0.01, -0.01, 1e-3] {
+            let z = by - 17. + off;
+            let b = all(&[
+                with(core::slice::from_ref(&post)),
+                block([10., -10., -10.], [20., 10., 25.]),
+                block([20., -10., z], [30., 10., 25.]),
+            ]);
+            let ledge = shelf(&b, z, 20.);
+            let end = at(&b, -17.);
+            let made = pulled(&b, &end, by);
+            let what = format!("by {by}, shelf {off} off");
+            near(volume(&made.body), v + 7000. + 200. * (25. - z), &what);
+            assert_eq!(made.kept, [kept], "{what}");
+            let done = run(|cx| direct::move_faces(&b, &end, Motion::Offset(mm(-by)), cx)).unwrap();
+            assert_eq!(done.changes.faces.kept(ledge), [ledge], "{what}");
+            assert!(!done.changes.faces.kept(end[0]).contains(&ledge), "{what}");
+        }
+    }
+}
+
+/// An arm over the block, joined to it at the side, with a pin of radius 1 hanging from it to 6
+/// above the block's top, in line with the boss. A pull to the pin's level stops on the pin,
+/// and past it cuts the pin: it is stock of the one lump under the footprint. With a hole of
+/// radius 2 down the boss the pin is not under it, and the end is gone.
+#[test]
+fn a_hole_in_the_end_is_not_its_footprint() {
+    let b = all(&[
+        with(&[boss()]),
+        block([10., -10., -10.], [14., 10., 24.]),
+        block([-1.5, -1.5, 20.], [10., 1.5, 24.]),
+        cylinder([0., 0., 16.], 1., 4.),
+    ]);
+    let holed = both(&b, &cylinder([0., 0., -20.], 2., 31.), BooleanOp::Subtract);
+    let whole = 7280. + 2720. + 138. + 4. * PI;
+    for (by, cut) in [(32.99, 0.), (33., 0.), (33.01, 0.01), (35., 2.)] {
+        let made = pulled(&b, &at(&b, -17.), by);
+        near(volume(&made.body), whole - PI * cut, &format!("by {by}"));
+        assert_eq!(made.kept, [usize::from(by >= 33.)], "by {by}");
+        let made = pulled(&holed, &at(&holed, -17.), by);
+        near(volume(&made.body), whole, &format!("holed by {by}"));
+        assert_eq!(made.kept, [0], "holed by {by}");
+    }
+}
+
+/// Another lump in line with the column, past its far end or in a gap of its own lump, was not
+/// picked: it stays whole, its faces too. An arm of the end's own lump past it is cut.
+#[test]
+fn another_lump_in_the_way_stays() {
+    let other = block([-4., -4., 12.], [4., 4., 18.]);
+    let over = [
+        block([10., -10., -10.], [14., 10., 24.]),
+        block([-10., -10., 20.], [10., 10., 24.]),
+    ];
+    for (post, area, outer) in [(boss(), 36., 0.), (side_post(), 48., 96.)] {
+        for armed in [false, true] {
+            let mut parts = vec![with(core::slice::from_ref(&post))];
+            if armed {
+                parts.extend(over.clone());
+            }
+            parts.push(other.clone());
+            let b = all(&parts);
+            assert_eq!(b.lumps().count(), 2);
+            let theirs = [at(&b, 12.), at(&b, 18.)].concat();
+            assert_eq!(theirs.len(), 2);
+            let end = at(&b, -17.);
+            for by in [13., 28., 29., 31., 35., 36., 39.] {
+                let into: f64 = if armed { f64::max(by - 37., 0.) } else { 0. };
+                let more = if armed { 2720. + 1600. } else { 0. };
+                let want = 8000. + 384. + more - area * (by.min(27.) - 7. + into)
+                    + outer * f64::max(20. - by, 0.);
+                let what = format!("by {by}, armed {armed}");
+                let made = pulled(&b, &end, by);
+                near(volume(&made.body), want, &what);
+                assert_eq!(made.body.lumps().count(), 2, "{what}");
+                assert_eq!(made.kept, [usize::from(by < 27. || into > 0.)], "{what}");
+                let done =
+                    run(|cx| direct::move_faces(&b, &end, Motion::Offset(mm(-by)), cx)).unwrap();
+                for &f in &theirs {
+                    assert_eq!(done.changes.faces.kept(f), [f], "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// A block pushed through itself leaves nothing of it, which alone is no body. Another lump,
+/// beside it or in the way, is what is left, whole: 4 x 4 x 4.
+#[test]
+fn a_block_pushed_through_itself_leaves_another_lump_whole() {
+    let alone = block([-10.; 3], [10.; 3]);
+    for lo in [[20., 0., 0.], [-2., -2., 12.]] {
+        let far = block(lo, [lo[0] + 4., lo[1] + 4., lo[2] + 4.]);
+        let b = both(&alone, &far, BooleanOp::Union);
+        assert_eq!(b.lumps().count(), 2);
+        for by in [20., 21., 24., 30.] {
+            let end = at(&alone, -10.);
+            let moved = run(|cx| direct::move_faces(&alone, &end, Motion::Offset(mm(-by)), cx));
+            assert!(
+                moved.is_err(),
+                "move by {by}: {:?}",
+                moved.map(|d| volume(&d.body))
+            );
+            let asks = [(end[0], mm(-by))];
+            let offset = run(|cx| offset_faces(&alone, &asks, Join::Extend, cx));
+            assert!(
+                offset.is_err(),
+                "offset by {by}: {:?}",
+                offset.map(|d| volume(&d.body))
+            );
+            let made = pulled_to(&b, &at(&b, -10.), by, 20.);
+            near(volume(&made.body), 64., &format!("{lo:?} by {by}"));
+            assert_eq!(made.body.faces().len(), 6, "{lo:?} by {by}");
+            assert_eq!(made.kept, [0], "{lo:?} by {by}");
+        }
+        let made = pulled_to(&b, &at(&b, -10.), 19., 20.);
+        near(volume(&made.body), 464., &format!("{lo:?} by 19"));
+    }
+}
+
+/// The boss with its foot rounded and another lump over the block. The pull past the foot cuts
+/// twice, and the second cut keeps to the end's lump too, the end gone by then or not.
+#[test]
+fn a_rounded_foot_keeps_to_its_lump() {
+    let other = block([-4., -4., 12.], [4., 4., 18.]);
+    let b = footed(&all(&[with(&[boss()]), other]), |p| {
+        p.x.abs() < 4. && p.y.abs() < 4.
+    });
+    assert_eq!(b.lumps().count(), 2);
+    for by in [7.01, 13., 28., 35.] {
+        let made = pulled(&b, &at(&b, -17.), by);
+        let want = 8384. - 36. * (f64::min(by, 27.) - 7.);
+        near(volume(&made.body), want, &format!("by {by}"));
+        assert_eq!(made.kept, [usize::from(by < 27.)], "by {by}");
+    }
+}

@@ -157435,19 +157435,26 @@ pull reaches a parallel face across a wall. From there on they give one body, to
 - Main's face offset refused a round boss, a round post and a bored boss from flush on; they build now.
 - At 27 the end is gone and the cut is a hole through the block. Main's face offset builds that, so it stays, by both operations.
 - A second pull goes on from the body the first one leaves. There the faces the end passed stand behind it, and its walls end at the far side alone: that end counts as reached
-  where the stock goes on beside the column (`goes_on_beside`). So on the side post 13 and then 14 give the body of 27, which main refused by both operations, and an L's foot
+  too. So on the side post 13 and then 14 give the body of 27, which main refused by both operations, and an L's foot
   pushed down through its bottom leaves the upright, as main's face offset had it and its direct move refused.
-- A slot's end pushed out through the block's side is the same case (its walls' far end is that side): with a round hole elsewhere it builds, 3620 - 10 PI, where main and solidcore
-  refuse. Both ends of the slot at once are still refused there.
+- A slot's end pushed out through the block's side is the same case (its walls' far end is that side): with a round hole elsewhere it builds, 3620 - 10 PI = 3588.5841, where main and
+  solidcore refuse. Both ends at once build too, 3600 - 10 PI: two picked ends that part each cut their own way. The hole decides neither.
+- **The end afterwards** is read off the lineage of the prism's cap, not off which faces lie in the end's plane (`shoulder::advance_over`). A cap that left no face lies on a face of the
+  same lump, where the pull came to it through a gap (that face takes the end in, decided by the area the two share, holes respected, `stops_on`), or bounds nothing: the end is gone.
+  So a shelf nobody picked, off to the side at the final level or inside a hole of the end, says nothing.
+- **What is cut** is the footprint's sweep through the lump the end belongs to, over the whole distance and across that lump's own gaps. Another lump in the way was not picked and stays,
+  its faces and ids too (`shoulder::cut`) Where the pull uses up the end's whole lump, the others are the body that is left; alone it is refused, `NoSolid` (since PF7149 main's direct move gave a body of nothing). The lump's faces are carried from cut to cut by the history, since a cut may leave it in pieces.
 - Left: a blind pocket's floor (a boss pushed 13) taken on through the far face is built by the face offset and refused by the direct move, as on main.
 - A round at the foot goes with the post. Between its start and flush the end widens to the rounds' outline: over a square of side a the section at the height h is
   a^2 + 4 a w + PI w^2, w = 1 - sqrt(2 h - h^2) for radius 1, since the ball stays on the corner's upright edge through the quarter turn.
-- Leaning plane walls run on into the stock, by the face offset's own route (`leans`).
-- `scx_local::move_faces` still refuses the post exactly flush and past it.
+- Leaning plane walls run on into the stock, by the face offset's own route (`leans`): the pick is the area between the walls, so a draft changes the section on the way. The literal
+  prism is for walls square to the end.
+- All this is `scx-offset`'s two entry points. `scx_local::move_faces`, which SolidCraft's face move calls, has PF7149's sweep: it builds the side post past flush and both posts through the
+  block, and still refuses the side post exactly flush and the boss from flush to the far side (rest of PF7636). It cuts another lump in the way too.
 - Nothing is said yet of the walls used up on the way (D128); that follows PF7500's warnings.
 - Lab case `post_pushed_back`. solidcore refuses its planes from flush on, but for the boss exactly flush. With `nurbs` on, where nets are not read as planes, scx refuses from flush
   on too, and there solidcore builds that boss (row PF7816). Main refuses the same boss of nets at flush even where it may read them.
 
-sampled: none. retries: none. slow-downs: a body with a net near the end is read again as its analytic faces, whole (`// perf:` in `pull.rs`). Instructions for one call, optimised build with
+sampled: none. retries: none. slow-downs: a body with a net near the end is read again as its analytic faces, whole (`// perf:` in `pull.rs`); another lump near the prism costs one more Boolean (`// perf:` in `shoulder.rs`). Instructions for one call, optimised build with
 debug assertions, main then this branch: side post at 13, direct move 68.9M, 24.8M; face offset 7.5M, 24.8M; boss at 13, 44.9M, 20.5M and 5.4M, 20.6M. Short of flush and on a plain box
 both are within 3% of main. So a face offset past flush costs three to four times main's; solidcore refuses it.
