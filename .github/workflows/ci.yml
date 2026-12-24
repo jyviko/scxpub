@@ -413,7 +413,8 @@ jobs:
       - run: cargo clippy --manifest-path crates/scx-lab/Cargo.toml --all-targets -- -D warnings
       # which test points: all on main and the gates, without those marked `runs full` on a branch, but
       # for the cases it changed (ci_lane.py; PF8070). Not set, or not read, is all
-      - run: cargo test --manifest-path crates/scx-lab/Cargo.toml
+      # every test program, also after a red one: `points` runs before most of the cases' own tests
+      - run: cargo test --manifest-path crates/scx-lab/Cargo.toml --no-fail-fast
         env:
           SCX_LAB_POINTS: ${{ needs.gate.outputs.points }}
       # the library builds for the browser (the viewer's worker), the kernel crates under it too
@@ -440,7 +441,7 @@ jobs:
           save-if: ${{ startsWith(github.ref, 'refs/heads/ci/gate-') }}
       - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab-pin/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab-pin/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml
+      - run: cargo test --manifest-path crates/scx-lab-pin/Cargo.toml --no-fail-fast
 
   # The case lab's viewer (PF5719, crates/scx-lab-view, its own workspace): clippy natively, for
   # the browser and for Windows, its tests (a case built and meshed for drawing), and the browser
@@ -484,7 +485,7 @@ jobs:
         run: cargo xtask warm-target prepare --target crates/scx-lab-view/target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab-view/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path crates/scx-lab-view/Cargo.toml
+      - run: cargo test --manifest-path crates/scx-lab-view/Cargo.toml --no-fail-fast
       # without the pin: the server route, and no pin crate compiled (the build's own list says so)
       - run: cargo clippy --manifest-path crates/scx-lab-view/Cargo.toml --all-targets --no-default-features -- -D warnings
       - run: "! cargo tree --manifest-path crates/scx-lab-view/Cargo.toml --no-default-features -e normal --prefix none | grep -E '^(scx-lab-pin|solidcore)'"
