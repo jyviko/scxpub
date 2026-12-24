@@ -79,7 +79,7 @@ fn a_flare_or_an_undercut_at_the_end_of_a_round_is_no_chamfer() {
     });
 }
 
-fn shared(b: &Brep, f: FaceId, g: FaceId) -> EdgeId {
+pub(super) fn shared(b: &Brep, f: FaceId, g: FaceId) -> EdgeId {
     let mut all = b
         .edges()
         .filter(|e| e.fins().any(|n| n.face == f) && e.fins().any(|n| n.face == g));
@@ -89,7 +89,7 @@ fn shared(b: &Brep, f: FaceId, g: FaceId) -> EdgeId {
 }
 
 /// One edge blended: the body, its new face and where `ids` went.
-fn put<const N: usize>(
+pub(super) fn put<const N: usize>(
     b: &Brep,
     edge: EdgeId,
     (size, section): (Size, Section),
