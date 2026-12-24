@@ -377,7 +377,7 @@ fn lift(
     })
 }
 
-/// The plane `from` moved along its normal by `by`, just past what `reach` measures over a
+/// The plane `surface` moved along its normal by `by`, just past what `reach` measures over a
 /// plane, by more than `zone` once it is stored. A stored plane is off by the roundoff of its
 /// coordinates, so that is added to the travel, and the plane is read back as it is stored.
 fn clear_of(
@@ -410,8 +410,8 @@ mod tests {
     /// 0.75 and a quarter of that up: a plane asked for 2e-5 over it is stored under it.
     #[test]
     fn a_plane_is_clear_of_the_other_end_as_it_is_stored() {
-        let (high, zone) = (2_f64.powi(39), 1e-5);
-        let top = 0.75 + 2_f64.powi(-15);
+        let (high, zone) = (scx_num::fmath::powi(2., 39), 1e-5);
+        let top = 0.75 + scx_num::fmath::powi(2., -15);
         for up in [high, -1.5 * high] {
             let o = Point3::new(0., 0., up);
             let wall = Wall::new(&Frame::new(o, Vec3::Z, Vec3::X).unwrap(), 11.);
