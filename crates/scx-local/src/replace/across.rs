@@ -45,6 +45,7 @@ use std::collections::BTreeSet;
 use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, Use, UseGeom};
 use scx_curve::Curve2;
 use scx_num::cert::Recorded;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, atan2, cos, sin};
@@ -325,28 +326,81 @@ impl Image {
             let seen = self.seen(uv.mid(), |along| self.surface.range_along(along, uv))?;
             return Some(vec![seen]);
         };
-        let domain = net.domain();
-        // Wider than the rounding of a patch's cut at a parameter, so that the cut patches hold the
-        // box, and one that only touches the wider box holds nothing of it.
-        let over = |x: Ivl, [lo, hi]: [f64; 2]| {
-            let pad = lo.abs().max(hi.abs()).max(hi - lo) * CUT;
-            (x.lo >= lo - pad && x.hi <= hi + pad)
-                .then(|| [(x.lo - pad).max(lo), (x.hi + pad).min(hi)])
+        // A direction with a period is read at the parameters' own places in it, as evaluation does.
+        let domain = self.surface.domain();
+        let home = |d: ParamDomain, x: Ivl| {
+            d.wrapped(x.lo, x.hi).map_or_else(
+                || vec![x],
+                |parts| parts.iter().map(|&(lo, hi)| Ivl::new(lo, hi)).collect(),
+            )
         };
-        let u = over(near.x, [domain.x_min(), domain.x_max()])?;
-        let v = over(near.y, [domain.y_min(), domain.y_max()])?;
-        let uv = Extent2d::from_bounds(u[0], v[0], u[1], v[1])?;
-        let boxes = self
-            .surface
+        let (us, vs) = (home(domain.u, near.x), home(domain.v, near.y));
+        let mut boxes = Vec::new();
+        for &u in &us {
+            for &v in &vs {
+                boxes.extend(self.part(net.domain(), u, v)?);
+            }
+        }
+        (!boxes.is_empty()).then_some(boxes)
+    }
+
+    /// [`Image::boxes`] of the net over `u x v`: its patches cut to what lies in `domain`, and what
+    /// runs past an end, where the net goes on as its end piece, within its slopes there times
+    /// how far it runs. `None` where it runs past an end by more than rounding.
+    fn part(&self, domain: Extent2d, u: Ivl, v: Ivl) -> Option<Vec<Seen>> {
+        let ends = [
+            [domain.x_min(), domain.x_max()],
+            [domain.y_min(), domain.y_max()],
+        ];
+        let within = |x: Ivl, [lo, hi]: [f64; 2]| {
+            let off = lo.abs().max(hi.abs()).max(hi - lo) * ROUNDING;
+            (x.lo >= lo - off && x.hi <= hi + off).then(|| {
+                // Wider than the rounding of a patch's cut at a parameter, which goes with the
+                // patch's length and not with where it lies, so that the cut patches hold the box,
+                // and one that only touches the wider box holds nothing of it.
+                let pad = (hi - lo) * ROUNDING;
+                [
+                    (x.lo - pad).next_down().max(lo),
+                    (x.hi + pad).next_up().min(hi),
+                ]
+            })
+        };
+        let (iu, iv) = (within(u, ends[0])?, within(v, ends[1])?);
+        let uv = Extent2d::from_bounds(iu[0], iv[0], iu[1], iv[1])?;
+        // The strips past the ends, the other direction whole, each with the steps into it from
+        // the end. perf: an enclosure's own rounding past an end makes one too.
+        let mut past = Vec::new();
+        for (along_u, x, [lo, hi]) in [(true, u, ends[0]), (false, v, ends[1])] {
+            for (from, to, step) in [
+                (x.lo, lo, Ivl::from(x.lo) - Ivl::from(lo)),
+                (hi, x.hi, Ivl::from(x.hi) - Ivl::from(hi)),
+            ] {
+                if from < to {
+                    let strip = if along_u {
+                        Extent2d::from_bounds(from, v.lo, to, v.hi)
+                    } else {
+                        Extent2d::from_bounds(u.lo, from, u.hi, to)
+                    }?;
+                    let step = step.hull(Ivl::from(0.0));
+                    past.push((along_u, step, self.surface.along_form(strip)?));
+                }
+            }
+        }
+        self.surface
             .bezier_patches_over(&uv)?
             .iter()
             .filter_map(|patch| patch.clipped(&uv))
             .map(|patch| {
                 let hull = patch.hull()?;
-                self.seen(hull.uv().mid(), |along| Some(hull.range_along(along)))
+                self.seen(hull.uv().mid(), |along| {
+                    past.iter()
+                        .try_fold(hull.range_along(along), |r, (along_u, step, strip)| {
+                            let slope = strip.along(along)?;
+                            Some(r + *step * if *along_u { slope.du } else { slope.dv })
+                        })
+                })
             })
-            .collect::<Option<Vec<_>>>()?;
-        (!boxes.is_empty()).then_some(boxes)
+            .collect()
     }
 
     /// The box, seen from the axis, of a part of the surface about its point at `mid`, `range` an
@@ -379,8 +433,8 @@ impl Image {
     }
 }
 
-/// The part of a net's parameters a box is widened by before the net is cut to it.
-const CUT: f64 = 4096.0 * f64::EPSILON;
+/// The part of a parameter's size taken for rounding, well over any of an enclosure or a cut.
+const ROUNDING: f64 = 4096.0 * f64::EPSILON;
 
 /// An open round's boundary: its rulings, and where each other edge runs.
 struct Round {
@@ -719,6 +773,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
     use super::*;
 
@@ -851,6 +906,97 @@ mod tests {
         assert!(!read([at(1.0, 10.0), at(1.0, 20.0)], &Curve2::Line(slant)));
     }
 
+    /// Whether every point of `curve`'s image on `net` lies in one of the boxes of its piece, the
+    /// use whole and in 2, 8 and 64 pieces.
+    fn holds(image: &Image, c: &Cylinder, net: &Surface, curve: &Curve2) -> bool {
+        [1, 2, 8, 64].into_iter().all(|pieces| {
+            (0..pieces).all(|k| {
+                let at = |s: f64| (f64::from(k) + s) / f64::from(pieces);
+                let boxes = image.boxes([at(0.0), at(1.0)]).unwrap();
+                (0..=10).all(|s| {
+                    let p = net.point(curve.point(at(f64::from(s) / 10.0)));
+                    let (turn, height, _) = about(c, p);
+                    boxes.iter().any(|[a, h]| {
+                        let past = (turn - a[0] + 1e-12).rem_euclid(TAU);
+                        past <= a[1] - a[0] + 2e-12
+                            && h[0] - 1e-11 <= height
+                            && height <= h[1] + 1e-11
+                    })
+                })
+            })
+        })
+    }
+
+    /// The segment from `a` to `b` over `[0, 1]`.
+    fn segment(a: [f64; 2], b: [f64; 2]) -> Curve2 {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        Curve2::Nurbs(Arc::new(
+            NurbsCurve::<2>::new(knots, vec![a, b], None).unwrap(),
+        ))
+    }
+
+    /// A net goes on past its end: a rim off it, by less than the rounding of parameters as large as
+    /// its own, runs off the walls too, and does not clear them. One on the end does.
+    #[test]
+    fn a_rim_past_the_net_s_end_is_seen_past_it() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let over = Extent2d::from_bounds(1.0, 0.0, 9.0, 60.0).unwrap();
+        let base = 2.0_f64.powi(30);
+        let round = c.to_nurbs(&over).unwrap();
+        let high = KnotVector::new(1, vec![base, base, base + 60.0, base + 60.0]).unwrap();
+        assert_eq!(round.knot_vector(ParamAxis::V).knots().len(), 4);
+        let net = NurbsSurface::<3>::new(
+            round.knot_vector(ParamAxis::U).clone(),
+            high,
+            round.points().clone(),
+            round.weights().cloned(),
+        )
+        .unwrap();
+        let net = Surface::Nurbs(Arc::new(net));
+        let off = 2.0_f64.powi(-11);
+        for (v, height) in [(base - off, -off), (base + 60.0 + off, 60.0 + off)] {
+            let curve = segment([2.0, v], [8.0, v]);
+            let at = about(&c, net.point(curve.point(0.5))).1;
+            assert!((at - height).abs() < 1e-9, "{at}");
+            let image = Image::new(&c, &net, &curve, Extent1d::new(0.0, 1.0).unwrap());
+            assert!(holds(&image, &c, &net, &curve), "{v}");
+            assert!(!image.all(|[_, h]| h[0] >= -1e-6 && h[1] <= 60.0 + 1e-6));
+        }
+        for (v, height) in [(base, 0.0), (base + 60.0, 60.0)] {
+            let unit = Extent1d::new(0.0, 1.0).unwrap();
+            let line = Line2::through(Point2::new(2.0, v), Point2::new(8.0, v)).unwrap();
+            for (curve, run) in [
+                (segment([2.0, v], [8.0, v]), unit),
+                (Curve2::Line(line), Extent1d::new(0.0, 6.0).unwrap()),
+            ] {
+                let image = Image::new(&c, &net, &curve, run);
+                assert!(image.all(|[_, h]| h[0] >= height - 1e-6 && h[1] <= height + 1e-6));
+            }
+        }
+    }
+
+    /// A net that closes is read across its cut at the parameters' own places, by a rounding or by
+    /// half a turn.
+    #[test]
+    fn a_use_across_a_closed_net_s_cut_is_seen_on_both_sides() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let turn = c.domain().u.period().unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, turn, 60.0).unwrap();
+        let net = c.to_nurbs(&over).unwrap().with_periods();
+        let end = net.domain().x_max();
+        assert!(net.period(ParamAxis::U).is_some());
+        let net = Surface::Nurbs(Arc::new(net));
+        for past in [1e-13, 1.0, 0.5 * turn] {
+            for (a, b) in [(-past, 3.0), (end - 3.0, end + past)] {
+                let curve = segment([a, 10.0], [b, 20.0]);
+                let image = Image::new(&c, &net, &curve, Extent1d::new(0.0, 1.0).unwrap());
+                assert!(holds(&image, &c, &net, &curve), "{a} to {b}");
+            }
+        }
+    }
+
     /// The image of a pcurve on a net, seen from a leaning axis: every point of it lies in one of
     /// the boxes at every halving, on a rim and on a ruling the boxes are no wider than the image,
     /// and a bow of 2e-6 shows, along the axis or about it.
@@ -882,23 +1028,11 @@ mod tests {
                 let curve = NurbsCurve::<2>::new(knots, poles.to_vec(), None).unwrap();
                 let curve = Curve2::Nurbs(Arc::new(curve));
                 let image = Image::new(&c, &net, &curve, Extent1d::new(0.0, 1.0).unwrap());
+                assert!(holds(&image, &c, &net, &curve), "{poles:?} {sense:?}");
                 for pieces in [1, 2, 8, 64] {
                     for k in 0..pieces {
                         let at = |s: f64| (f64::from(k) + s) / f64::from(pieces);
                         let boxes = image.boxes([at(0.0), at(1.0)]).unwrap();
-                        for s in 0..=10 {
-                            let p = net.point(curve.point(at(f64::from(s) / 10.0)));
-                            let (turn, height, _) = about(&c, p);
-                            assert!(
-                                boxes.iter().any(|[a, h]| {
-                                    let past = (turn - a[0] + 1e-12).rem_euclid(TAU);
-                                    past <= a[1] - a[0] + 2e-12
-                                        && h[0] - 1e-11 <= height
-                                        && height <= h[1] + 1e-11
-                                }),
-                                "{poles:?} {sense:?}: {turn} {height} in none of {boxes:?}"
-                            );
-                        }
                         for [a, h] in boxes {
                             assert!((a[1] - a[0]) * 5.0 <= most[0], "{poles:?}: {a:?}");
                             assert!(h[1] - h[0] <= most[1], "{poles:?}: {h:?}");
