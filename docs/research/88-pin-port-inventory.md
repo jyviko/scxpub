@@ -157374,3 +157374,31 @@ five turns, the one for an open round or one open chain of one radius (`seam_pie
   Not measured for solids that overlap. For a cavity that touches nothing (with PF8001; `faceted` on a ball of 10 with a hollow ball, middle of 5 runs on a busy machine, before and now): 12480 triangles 0.51 and 0.54 s, and
   0.70 and 0.78 s with the hollow at 9.99; 50560 triangles 2.80 and 3.26 s, and 3.65 and 3.90 s.
 - Tests: scx-mesh `tests/joined.rs`, volumes by hand, in every order of the solids.
+
+
+## PF7856 as built (2026-12-24): a rim's chamfer past the short face beside it (#35133)
+
+A low boss's or a shallow counterbore's rim chamfered wider than its side is high. scx refused it: PF6951 judges the side's circular foot
+as a wall's, and the route into the walls plans no circular foot. solidcore builds it (`rim_run_out`).
+
+- Change: `insert::off_into_material` passes a foot that is a concave circle about the rim's own axis, the face across it a plane square
+  to the axis or a coaxial cylinder or cone (`crease::coaxial_floor`), and names it as a `Floor`. The crease trim, asked alone and up
+  front, cuts the chord's section along that floor; a floor it cannot cut so is refused. Only under `EdgeOverflow::RollPast` and
+  `WallFoot::Stop`, for a chamfer on one rim edge of its own chain; under the default (KeepEdges) it is refused as before until PF7858; cut under keeps the whole triangle (d7).
+- The foot and the floor are held to lengths about the whole turn, not to directions alone (review 1241X): the floor's axis offset, its
+  lean times the farthest place of the section's floor line, and the foot's distance off it, over the sine at which the chord meets it
+  (`ReadFloor::strays`), within the approximation tolerance. A floor leaning 8e-10 under a rim of radius 1e5 is refused.
+- The section's line is the generator of the floor's surface moved onto the rim's axis, not the line square to the floor's own normal at the
+  foot (review 1244I): beside the axis a cone's normal turns out of the half plane, and that line left the cone by 9 tolerances at a crossing
+  4e7 tolerances out with no lean at all. The generator keeps the foot's distance from the moved surface over its whole length, so the
+  bound is the foot's gap and twice the displacement at the farther end (`crease::tests::a_cone_beside_the_axis_is_followed_along_its_generator`).
+- Every length in that bound is an enclosure from the stored frame (review 1247U): the foot's height over a cone's origin 2^40 away rounds by
+  more than the tolerance, and the plain reading gave a foot nearly 3 tolerances off the cone no gap. What the frame does not hold is the
+  foot's gap; the crossing's own residual off the line is added; a turn counts as twice its sine, the bound of its chord
+  (`a_cone_with_its_origin_far_off_is_read_to_what_its_frame_holds`).
+- A plane floor's normal is the product of its stored x and y, which its points are made of, not its stored z (review 1254D): 2^33 from its
+  origin the two part by most of the tolerance (`a_plane_with_its_origin_far_off_is_read_by_its_own_two_directions`).
+- Tests: `rim_chamfer_past_wall`: boss, counterbore, half a boss, straight step; five sizes, equal and two distances; both overflow and
+  both wall-foot settings; closed forms by Pappus, each Full clean.
+- Not held: rims written as nets are refused with the size that fits, as before (row PF7912); solidcore's default keeps the far edge (PF7858).
+- retries: none. slow-downs: not measured; one read of each concave foot of a face a chamfer's rail is off.

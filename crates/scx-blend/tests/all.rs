@@ -349,6 +349,7 @@ mod rim_across_seam;
 mod rim_blend_by_a_wall;
 mod rim_blend_tangent_wall;
 mod rim_chamfer_apex;
+mod rim_chamfer_past_wall;
 mod rim_curved_away;
 mod rim_full_width;
 mod rim_near_axis;
