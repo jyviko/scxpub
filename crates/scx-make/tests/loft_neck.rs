@@ -388,7 +388,9 @@ fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
                 9 => rectangle(z, a, nurbs),
                 _ => ring(z, a, nurbs),
             };
-            let sides = [side(0.0, 10.0), side(10.0, 0.1), dot(to)];
+            let (first, second) = (side(0.0, 10.0), side(10.0, 0.1));
+            let last = dot(to, first.len());
+            let sides = [first, second, last];
             let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
             let also = pinched_but_for(&m, place, truth, faces);
             assert_eq!(also.len(), open.len(), "{also:?}");
@@ -546,12 +548,12 @@ fn rectangle(z: f64, a: f64, nurbs: bool) -> Vec<PatchSide> {
         .collect()
 }
 
-/// A section that is the point `at`.
-fn dot(at: Point3) -> Vec<PatchSide> {
+/// A section of so many curves, each the point `at`.
+fn dot(at: Point3, curves: usize) -> Vec<PatchSide> {
     let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let c = NurbsCurve::new(knots, vec![at.to_array(); 2], None).unwrap();
     let on = c.domain();
-    vec![PatchSide::new(Curve::Nurbs(c.into()), on)]
+    vec![PatchSide::new(Curve::Nurbs(c.into()), on); curves]
 }
 
 fn crosses_its_centre<R>(made: Result<Made<R>, MakeError>) -> bool {
@@ -581,7 +583,7 @@ fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
                     of(40.0, 18.0, nurbs),
                 ]
             };
-            let through = waist(3.0);
+            let through = waist(0.5);
             let capped = loft_capped(&through, 3, &mut PlainCx::new().cx(&doc));
             assert!(crosses_its_centre(capped), "{round} {nurbs}");
             let free = [Leave::default(); 2];
@@ -662,7 +664,7 @@ fn a_neck_out_of_proportion_curve_by_curve_is_owed() {
         let sides = [
             rectangle(0.0, 10.0, false),
             second.collect(),
-            dot(Point3::new(0.0, 0.0, 12.0)),
+            dot(Point3::new(0.0, 0.0, 12.0), 4),
         ];
         let doc = Document::default();
         let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
