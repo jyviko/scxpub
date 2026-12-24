@@ -816,7 +816,10 @@ pub(crate) fn meet(
 /// from the sections; its refusals are the answer. A rail that goes on to leave its face is an
 /// overflow already ([`leaves`]) and takes the same trim, so the end does not turn on how far
 /// the trace ran past the vertex. `None` where no end is such a one, a chain is concave or not
-/// the trim's: the insert then answers as before.
+/// the trim's: the insert then answers as before. Concave chains apart from the convex ones wait
+/// for a second pass and are not in the plan here (row `PF8295`, `insert::overflow_first`); one
+/// that meets a convex chain at a vertex keeps them all in one build, whose cut on the end
+/// face's plane carried on takes too much (row `PF8578`).
 ///
 /// # Errors
 ///
@@ -835,6 +838,27 @@ pub(crate) fn past_narrow(
     {
         return Ok(None);
     }
+    match narrow(body, plan, asks, budget, cx)? {
+        Some(overflow) => crease(body, plan, asks, overflow, budget, cx).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The first run-out end of a convex chain of `plan` that is capped past an end face narrower
+/// than its blend ([`crate::narrow_end::run_out`]), read from the sections; `None` where there
+/// is none. Whether the plan also overflows, or holds concave chains, is the caller's to ask.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn narrow(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Overflow>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
     let mut flats = Flats::default();
     for c in plan.corners() {
         let ([e], Some(vx)) = (c.blended(), body.vertex(c.vertex())) else {
@@ -860,7 +884,9 @@ pub(crate) fn past_narrow(
             .chains()
             .iter()
             .enumerate()
-            .find(|(_, p)| p.chain().links().iter().any(|l| l.covers(*e)))
+            .find(|(_, p)| {
+                p.bend() == Bend::Convex && p.chain().links().iter().any(|l| l.covers(*e))
+            })
             .map(|(k, p)| (k, p.ask()))
         else {
             continue;
@@ -901,13 +927,12 @@ pub(crate) fn past_narrow(
             }
         };
         if cap.is_some() {
-            let overflow = Overflow::End {
+            return Ok(Some(Overflow::End {
                 chain,
                 vertex: v,
                 face: g,
                 met: None,
-            };
-            return crease(body, plan, asks, overflow, budget, cx).map(Some);
+            }));
         }
     }
     Ok(None)

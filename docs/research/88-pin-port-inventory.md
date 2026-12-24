@@ -159197,7 +159197,7 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
 - A round takes either only past an end face known to be a plane, promotion on or off. A curved end cuts the round itself: a quarter circle with a flat front past it was capped on that front, 0.183270 mm^3 short at r 4
   (`a_flat_face_past_a_curved_end_does_not_cut_the_round`). Chamfers are as before.
 - Not covered: with promotion off a blend this wide on nets is refused as before ("the round on the wall along the edge is not built"), and so is a G2 round of both edges. A plan that also
-  holds a concave chain is not the crease trim's and keeps the bevel's plane where its trace stops short (row PF8295).
+  holds a concave chain is not the crease trim's: its convex chains go first (row PF8295 below).
 - splits: rule 2 for a round asks that the part goes on; for a chamfer it does not (PF2702, a test holds its stub). Not added here for chamfers, reported.
 - sampled: none. retries: none. slow-downs: where a run-out's end face goes on past the vertex, the end's section is read once more (`// perf:` at the site).
 - Changed truths: the pin's sheared step (`round_end_past_side_edge.rs`, r 2.5 to 6: `run_out.rs`, and `t_blend_replay` at r 3) keeps the corner between the riser's foot and its plane carried
@@ -161557,3 +161557,24 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8295 as built (12-24, area-lab-bevel-foot-1): a blend still stops at the bevel's foot with a concave edge asked too
+
+- Fault: `crease::past_narrow` (PF8133) takes plans of convex chains alone. With a concave edge asked too, a blend whose trace stops short of the narrow end's far side was cut on the bevel's
+  plane by the insert. A tab with a narrow end 10 long and the root edge of a slot in its front filled at 2: a round of 4 took 191.917467, right 191.906984; an equal chamfer of 4 took
+  473.498520, right 473.331853. Both bodies passed the full check. A blend whose rail leaves the face, or a narrow end 2 long, was right already.
+- Rule: `overflow_first` sends the convex chains first where one leaves its face and no concave chain has a vertex in common with them (PF3187). It now does so too where one is capped past a
+  narrow end (`crease::narrow`, the test `past_narrow` asks), read from the plan before anything is built. The concave edges wait for the second pass whichever ask holds them: one ask of one
+  size on edges of both bends was not split before.
+- The concave edge at the bevel's own foot: the first pass's cap stands on it and leaves it in two pieces, the concave one above the blend and the cap's convex corner below. Both were asked as one
+  chain, read convex from the lower piece, so the asked edge stayed sharp and the stub was rounded (rounds of 5.018 and 6, a chamfer of 6; at 4 refused). Only pieces that are not convex are
+  asked now. A chamfer builds, its fill standing on the chamfer's plane: at fill 1, chamfers of 4 and 6 take 490.092519 and 1111.135548, worked out by hand in the test. A round is refused by
+  name (`BL14h`, the fill's end on the round and its cap): a wrong body before at 5.018 and 6.
+- A face the second pass makes on a piece of an asked edge is told as the asked edge's (`MadeFace::edge`), as `in_turns` does; it named the piece, which the input body does not have.
+- Not covered (row PF8578): a concave edge that meets the blended edge at its other vertex. Their corner is built jointly, so the passes are not split and the blend is still cut on the bevel's
+  plane. Tab with a step out to `y = -40` at `x = 0`, its inner edge filled at 2: an equal chamfer of 4 takes 457.498520, 0.166667 more than the fill first and the chamfer then (457.331853).
+  Rounds there have a joint corner of their own, so neither order gives their truth; as before this row.
+- The pin was not run. It caps each chain's end by itself (`narrow_end_cap_section`).
+- sampled: none new. retries: none. slow-downs: beside a concave chain, the convex chains' run-out ends are read, a section where an end face runs on past one, and two passes where one is
+  capped (`// perf:` at the site); not measured. pin-shape: none. splits: none new.
+- Tests: `scx-blend/tests/narrow_end_round.rs`, `a_concave_edge_asked_too_leaves_the_blend_at_the_bevels_foot` and `the_concave_edge_at_the_bevels_foot_is_filled_above_the_blend`.

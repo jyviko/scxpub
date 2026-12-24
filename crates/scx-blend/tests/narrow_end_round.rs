@@ -8,6 +8,8 @@
 //! from the side, each edge takes `60 A(0)` of the tab and, the bevel having gone `t` in at
 //! `run t / deep` past the edge's end, `(run / deep) int_0^deep A(t) dt` beside the bevel. The
 //! narrow end past it keeps its corner whole.
+//!
+//! Row `PF8295`: with concave edges asked too.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -401,6 +403,201 @@ fn a_flat_face_past_a_curved_end_does_not_cut_the_round() {
                 let got = vol(&body) - vol(&done);
                 assert!((got - want).abs() <= 1e-7, "{what}: took {got}, not {want}");
             }
+        }
+    }
+}
+
+/// Row `PF8295`: [`tab`] with a slot of 90 degrees `|y| <= 3`, 3 deep, in its front, `x = 0`,
+/// whose root edge up the part at `(-3, 0)` is concave and apart from every other blend here.
+fn slotted(past: &[[f64; 2]]) -> Brep {
+    let doc = Document::default();
+    let mut pts = vec![
+        (0.0, -10.0),
+        (0.0, -3.0),
+        (-3.0, 0.0),
+        (0.0, 3.0),
+        (0.0, 10.0),
+    ];
+    pts.extend(past.iter().map(|[l, t]| (-60.0 - l, 10.0 - t)));
+    pts.extend(past.iter().rev().map(|[l, t]| (-60.0 - l, t - 10.0)));
+    pts.dedup();
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(p.0, p.1), Point2::new(q.0, q.1))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(20.0));
+    extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The edge up the part at `(x, y)`.
+fn upright(b: &Brep, x: f64, y: f64) -> EdgeId {
+    let found = b.edges().find(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => [interval.min(), interval.max()].iter().all(|t| {
+            let p = curve.point(*t);
+            (p.x - x).abs() < 1e-9 && (p.y - y).abs() < 1e-9
+        }),
+        EdgeShape::Collapsed => false,
+    });
+    found.unwrap().id()
+}
+
+/// The slot's root edge.
+fn root(b: &Brep) -> EdgeId {
+    upright(b, -3.0, 0.0)
+}
+
+/// What is asked of the body one turn is given.
+type Turn<'a> = &'a dyn Fn(&Brep) -> Vec<BlendAsk>;
+
+/// Row `PF8295`: with a concave edge asked too, each long edge's blend still stops at the
+/// bevel's foot, and the concave round of `rho` adds `20 (1 - pi/4) rho^2`: the body of the two
+/// asked one after the other, in either order. Where the blend's trace stopped short of the
+/// narrow end's far side it was cut on the bevel's plane instead: 0.010483 mm^3 too much a round
+/// of 4, 0.166667 a chamfer. In two asks in either order, and in one ask that holds edges of
+/// both bends.
+#[test]
+fn a_concave_edge_asked_too_leaves_the_blend_at_the_bevels_foot() {
+    let rho = 2.0;
+    let fill = |r: f64| 20.0 * (1.0 - core::f64::consts::FRAC_PI_4) * r * r;
+    let sized = |ask: Ask| match ask {
+        Ask::Round(r) => (Size::Radius(mm(r)), Section::Circle),
+        Ask::Chamfer(d, _) => (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord),
+    };
+    let sharp = |edges: Vec<EdgeId>, ask: Ask| {
+        let (size, section) = sized(ask);
+        BlendAsk {
+            edges,
+            size,
+            section,
+        }
+    };
+    let check = |body: &Brep, turns: &[Turn<'_>], want: f64, proofs, what: &str| {
+        let mut at = body.clone();
+        for asks in turns {
+            let asks = asks(&at);
+            at = within(proofs, true, |cx| {
+                blend_with(&at, &asks, &BlendOptions::default(), cx)
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+            .done
+            .body;
+        }
+        let full = within(proofs, true, |cx| scx_check::check(&at, cx, Scope::Full)).unwrap();
+        assert!(full.list.is_empty(), "{what}: {full:?}");
+        let got = vol(body) - vol(&at);
+        assert!((got - want).abs() <= 1e-7, "{what}: took {got}, not {want}");
+    };
+    for tail in [2.0, 10.0] {
+        let sides = [[0.0, 0.0], [3.0, 3.0], [3.0 + tail, 3.0]];
+        let body = slotted(&sides);
+        for ask in [
+            Ask::Round(4.0),
+            Ask::Round(5.018),
+            Ask::Chamfer(4.0, 4.0),
+            Ask::Chamfer(6.0, 6.0),
+        ] {
+            for ys in [ONE, BOTH] {
+                let cut = |b: &Brep| sharp(ys.iter().map(|y| long(b, *y)).collect(), ask);
+                let round = |b: &Brep| sharp(vec![root(b)], Ask::Round(rho));
+                let want = takes_beside(&sides[..2], ask) * ys.len() as f64 - fill(rho);
+                let what = format!("tail {tail}, {ask:?} on {ys:?}");
+                let together = |b: &Brep| vec![cut(b), round(b)];
+                let turned = |b: &Brep| vec![round(b), cut(b)];
+                check(&body, &[&together], want, Proofs::Sample, &what);
+                check(&body, &[&turned], want, Proofs::Prove, &what);
+                let (first, then) = (|b: &Brep| vec![cut(b)], |b: &Brep| vec![round(b)]);
+                check(&body, &[&first, &then], want, Proofs::Sample, &what);
+                check(&body, &[&then, &first], want, Proofs::Sample, &what);
+            }
+        }
+        // one size on edges of both bends, in one ask
+        for r in [4.0, 4.2] {
+            let all = |b: &Brep| {
+                let edges = vec![long(b, -10.0), root(b), long(b, 10.0)];
+                vec![sharp(edges, Ask::Round(r))]
+            };
+            let want = 2.0 * takes_beside(&sides[..2], Ask::Round(r)) - fill(r);
+            let what = format!("tail {tail}, one ask of {r}");
+            check(&body, &[&all], want, Proofs::Sample, &what);
+        }
+    }
+}
+
+/// Row `PF8295`: the concave edge at the bevel's own foot, `(-63, -7)`, asked at 1 with the long
+/// edge's blend. The blend goes first and its cap stands on that edge, so the edge asked is what
+/// is left of it above the blend; the cap's own corner below is not asked.
+///
+/// The two walls turn by 45 degrees there, so the fill has the section `F` of area `tan(pi/8) -
+/// pi/8`, all of it in the void below the tail's side `y = -7`. A chamfer of `d` leaves it
+/// standing on the chamfer's plane, `z = d - 3 + s` at `s` below that side: it adds
+/// `(23 - d) |F| - int_F s dA`.
+#[test]
+fn the_concave_edge_at_the_bevels_foot_is_filled_above_the_blend() {
+    // `F` from the tail's tangent point to the bevel's, between the walls and the ball
+    let reach = fmath::tan(core::f64::consts::FRAC_PI_8);
+    let (lo, n) = (-reach, 200_000);
+    let h = (reach / 2.0_f64.sqrt() - lo) / f64::from(n);
+    let (mut area, mut moment) = (0.0, 0.0);
+    for i in 0..n {
+        let u = lo + h * (f64::from(i) + 0.5);
+        let wall = u.max(0.0);
+        let ball = 1.0 - (1.0 - (u + reach) * (u + reach)).sqrt();
+        area += (ball - wall) * h;
+        moment += (ball * ball - wall * wall) / 2.0 * h;
+    }
+    assert!((area - (reach - core::f64::consts::FRAC_PI_8)).abs() < 1e-10);
+    let sides = [[0.0, 0.0], [3.0, 3.0], [13.0, 3.0]];
+    let body = tab(&sides);
+    let asks = |size: Size, section| {
+        vec![
+            BlendAsk {
+                edges: vec![upright(&body, -63.0, -7.0)],
+                size: Size::Radius(mm(1.0)),
+                section: Section::Circle,
+            },
+            BlendAsk {
+                edges: vec![long(&body, -10.0)],
+                size,
+                section,
+            },
+        ]
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for d in [4.0, 6.0] {
+            let asked = asks(Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+            let made = within(proofs, true, |cx| {
+                blend_with(&body, &asked, &BlendOptions::default(), cx)
+            })
+            .unwrap_or_else(|e| panic!("chamfer {d}: {e}"));
+            // the fill's face is told as the asked edge's
+            assert!(
+                made.made
+                    .iter()
+                    .any(|m| m.edge() == upright(&body, -63.0, -7.0)),
+                "chamfer {d}"
+            );
+            let done = made.done.body;
+            let full = within(proofs, true, |cx| scx_check::check(&done, cx, Scope::Full)).unwrap();
+            assert!(full.list.is_empty(), "chamfer {d}: {full:?}");
+            let want = takes_beside(&sides[..2], Ask::Chamfer(d, d)) - ((23.0 - d) * area - moment);
+            let got = vol(&body) - vol(&done);
+            assert!(
+                (got - want).abs() <= 1e-7,
+                "chamfer {d}: took {got}, not {want}"
+            );
+        }
+        // the fill's end on a round and its cap is not built: refused, never the edge left sharp
+        for r in [4.0, 5.018, 6.0] {
+            let asked = asks(Size::Radius(mm(r)), Section::Circle);
+            let made = within(proofs, true, |cx| {
+                blend_with(&body, &asked, &BlendOptions::default(), cx)
+            });
+            assert!(made.is_err(), "round {r}");
         }
     }
 }
