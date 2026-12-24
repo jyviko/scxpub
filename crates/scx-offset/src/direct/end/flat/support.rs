@@ -265,8 +265,9 @@ impl Wall {
     /// reaches past by no more than `left`, and by `full` where side flats take nothing from
     /// it: the area of its face on that plane, and its volume. A wedge over a segment of the
     /// disk, no deeper than `left` allows across the axis and no higher than that along it,
-    /// and no wider than the whole disk is past the plane.
-    pub(super) fn wedge(&self, [left, full]: [Ivl; 2], cap: Side, n: Vec3) -> [f64; 2] {
+    /// and no wider than the whole disk is past the plane. `n` may point either way along the
+    /// stored axis. None where no bound is known.
+    pub(super) fn wedge(&self, [left, full]: [Ivl; 2], cap: Side, n: Vec3) -> Option<[f64; 2]> {
         let n = stored(n);
         let left = Ivl::new(left.lo.max(0.), left.hi);
         let size = length(n);
@@ -279,15 +280,20 @@ impl Wall {
         let most = Ivl::new(most.lo.min(self.r.lo), most.hi.min(self.r.hi));
         let two = Ivl::from(2.);
         let chord = mul(two, sqrt(mul(most, sub(mul(two, self.r), most))));
-        let slope = dot(self.z, n).div_ulp(mul(size, length(self.z)));
+        let slope = dot(self.z, n);
+        let slope = Ivl::new(slope.mig(), slope.mag()).div_ulp(mul(size, length(self.z)));
+        if slope.lo <= 0. {
+            return None;
+        }
         let area = mul(chord, depth).div_ulp(slope);
-        [area.hi, mul(area, left).hi]
+        known([area.hi, mul(area, left).hi])
     }
 
     /// Upper bounds for a segment of the wall no higher than `left` past a plane of normal
     /// `n`, from one end of the bar to the other: the area of its flat, and its volume. It
-    /// lies in the rectangle of its deepest chord and its depth at every station.
-    pub(super) fn segment(&self, left: Ivl, n: Vec3, caps: [Side; 2]) -> [f64; 2] {
+    /// lies in the rectangle of its deepest chord and its depth at every station. None where no
+    /// bound is known.
+    pub(super) fn segment(&self, left: Ivl, n: Vec3, caps: [Side; 2]) -> Option<[f64; 2]> {
         let n = stored(n);
         let tilt = length(cross(self.z, n)).div_ulp(mul(length(self.z), length(n)));
         let depth = Ivl::new(left.lo.max(0.), left.hi).div_ulp(tilt);
@@ -307,7 +313,7 @@ impl Wall {
         }
         let long = mul(long, length(self.z));
         let area = mul(chord, long).div_ulp(tilt);
-        [area.hi, mul(mul(chord, depth), long).hi]
+        known([area.hi, mul(mul(chord, depth), long).hi])
     }
 }
 
@@ -356,13 +362,22 @@ impl Round {
 
     /// Upper bounds for what lies past a plane along the axis, no higher than `left`: the area
     /// of its flat, and its volume. The flat lies in the rectangle of the half chords that the
-    /// outer circle and the tube have at that depth, `sqrt(2 r left)` for each radius `r`.
-    pub(super) fn cap(&self, left: Ivl) -> [f64; 2] {
+    /// outer circle and the tube have at that depth, `sqrt(2 r left)` for each radius `r`. None
+    /// where no bound is known.
+    pub(super) fn cap(&self, left: Ivl) -> Option<[f64; 2]> {
         let left = Ivl::new(left.lo.max(0.), left.hi.max(0.));
         let radii = mul(add(self.major, self.minor), self.minor);
         let area = mul(8_f64.into(), mul(left, sqrt(radii)));
-        [area.hi, mul(area, left).hi]
+        known([area.hi, mul(area, left).hi])
     }
+}
+
+/// The upper bounds of an area and a volume, where they are ones.
+fn known(bounds: [f64; 2]) -> Option<[f64; 2]> {
+    bounds
+        .iter()
+        .all(|x| x.is_finite() && *x >= 0.)
+        .then_some(bounds)
 }
 
 #[cfg(test)]
@@ -398,7 +413,7 @@ mod tests {
                     assert_eq!(wall.height(cap, side), [left, 11.].map(Ivl::from));
                 }
             }
-            let [area, bound] = wall.segment(1e-5.into(), -Vec3::X, caps);
+            let [area, bound] = wall.segment(1e-5.into(), -Vec3::X, caps).unwrap();
             let chord = 2. * (1e-5 * (22. - 1e-5_f64)).sqrt();
             assert!(area >= chord * 17. && area < chord * 17. * (1. + 1e-12));
             assert!(bound >= area * 1e-5 && bound < area * 1e-5 * (1. + 1e-12));
@@ -430,6 +445,40 @@ mod tests {
         }
     }
 
+    /// PF7683. What an oblique plane leaves of a unit disk behind a side flat, 5e-6 of it, is
+    /// bounded from above whichever way the wall's axis is stored. The piece is a triangle on the
+    /// disk to 1e-4 of itself: the flat `x + y = 0.6` and the circle close at its tip.
+    #[test]
+    fn a_wedge_has_the_same_bounds_whichever_way_the_axis_points() {
+        let tip = (0.6 + 1.64_f64.sqrt()) / 2.;
+        let left = 5e-6;
+        let n = Vec3::new(0.2, 0., 1.);
+        let long = left * 1.04_f64.sqrt() / 0.2;
+        let across = 1. + tip / (1. - tip * tip).sqrt();
+        let area = across * long * long / 2. * 1.04_f64.sqrt();
+        let volume = across * 0.2 * long * long * long / 6.;
+        let cap = (Point3::new(0., 0., 10.), Vec3::Z);
+        let plane = (Point3::new(tip - long, 0., 10.), n);
+        let side = (Point3::new(0.6, 0., 0.), Vec3::new(1., 1., 0.));
+        let said = [(0., Vec3::Z), (10., -Vec3::Z)].map(|(z, axis)| {
+            let at = Frame::new(Point3::new(0., 0., z), axis, Vec3::X).unwrap();
+            let wall = Wall::new(&at, 1.);
+            let [full, _] = wall.height(cap, plane);
+            let clipped = wall.clipped(cap, plane, side).unwrap();
+            assert!((clipped.mid() - left).abs() < 1e-12 && full.lo > 0.0117);
+            let [a, v] = wall.wedge([clipped, full], cap, n).unwrap();
+            assert!(a >= area * 0.999 && v >= volume * 0.999, "{a} {v}");
+            // Its rectangle is as wide as the whole disk is past the plane.
+            assert!(a < 1e-4 && v < 1e-9, "{a} {v}");
+            // A plane along the axis leaves no wedge over the disk.
+            assert!(wall.wedge([clipped, full], cap, Vec3::X).is_none());
+            [a, v]
+        });
+        for (up, down) in said[0].iter().zip(&said[1]) {
+            assert!((up - down).abs() <= 1e-6 * up, "{said:?}");
+        }
+    }
+
     /// Both ends on one side of the frame's origin, the nearer one read backward: its distance
     /// is taken away, so a divisor rounded the wrong way would leave the flat too short. The
     /// axis is a hair over unit length, and the ends 16 apart along it to 1e-13.
@@ -452,7 +501,7 @@ mod tests {
                     ),
                     (Point3::new(s * (near + 16.), 0., 0.), z * s),
                 ];
-                let [area, bound] = wall.segment(depth.into(), x, caps);
+                let [area, bound] = wall.segment(depth.into(), x, caps).unwrap();
                 assert!(area >= flat * (1. - 1e-12), "{area} {flat}");
                 assert!(area <= flat * (1. + 1e-6), "{area} {flat}");
                 assert!(bound >= flat * depth * (1. - 1e-12));
@@ -484,7 +533,7 @@ mod tests {
                 assert_eq!(ball.apart(one, two, 1e-5), apart);
             }
             // The cap of height h has the area pi h (2 r - h) and less than h times that.
-            let [area, bound] = ball.cap(1e-5.into());
+            let [area, bound] = ball.cap(1e-5.into()).unwrap();
             assert!(
                 area > 22e-5 * core::f64::consts::PI && area < 1.3 * 22e-5 * core::f64::consts::PI
             );

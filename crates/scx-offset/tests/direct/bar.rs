@@ -817,6 +817,73 @@ fn the_side_flat_limits_the_last_point_of_an_oblique_end() {
     }
 }
 
+/// A unit post from 0 to 10, its axis stored upward or downward, clipped at the side plane and
+/// by an oblique end that meets the axis at 10.05; the post without that end; and the end.
+fn oblique(down: bool, side: (Point3, Vec3), cx: &mut Cx<'_>) -> (Brep, Brep, FaceId) {
+    let at = if down {
+        Frame::new(Point3::new(0., 0., 10.), -Vec3::Z, Vec3::X).unwrap()
+    } else {
+        frame(0., 0., 0.)
+    };
+    let mut b = scx_make::cylinder(&at, mm(1.), mm(10.), cx).unwrap().body;
+    let mut stock = b.clone();
+    for (point, normal) in [side, (Point3::new(0., 0., 10.05), Vec3::new(0.2, 0., 1.))] {
+        stock = b;
+        let cut = Frame::new(point, normal, Vec3::Y).unwrap();
+        let [x, y, z] = [cut.x(), cut.y(), cut.z()].map(|a| a.as_vec() * 20.);
+        let at = Frame::new(point - x - y - z, normal, Vec3::Y).unwrap();
+        let tool = scx_make::block(&at, [mm(40.), mm(40.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+    }
+    let id = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p) if {
+                let n = p.frame().z().as_vec();
+                n.x.abs() > 0.1 && n.z.abs() > 0.9
+            })
+        })
+        .unwrap()
+        .id();
+    (stock, b, id)
+}
+
+/// PF7683. A side flat at `x = 0.9`, turned by 4e-5, has one end of its chord 3.5e-5 further out
+/// than the other. An oblique end moved between the two has passed the nearer, and leaves a
+/// triangle 5e-6 high at the further: it is gone, and the record of what it leaves out covers
+/// the triangle, whichever way the wall's axis is stored.
+#[test]
+fn what_an_oblique_end_leaves_is_covered_whichever_way_the_axis_points() {
+    in_both(|cx| {
+        for down in [false, true] {
+            let turn = 4e-5;
+            let side = (Point3::new(0.9, 0., 0.), Vec3::new(1., turn, 0.));
+            let (stock, b, id) = oblique(down, side, cx);
+            let left = 5e-6;
+            // The further end of the chord, on the circle.
+            let square = 1. + turn * turn;
+            let y = (0.9 * turn - (square - 0.81_f64).sqrt()) / square;
+            let last = (0.2 * (0.9 - turn * y) - 0.05) / 1.04_f64.sqrt();
+            let out = direct::move_faces(&b, &[id], Motion::Offset(mm(last - left)), cx).unwrap();
+            no_tool(&out.changes);
+            assert!(out.changes.faces.kept(id).is_empty());
+            assert!((valid(&out.body, cx) - valid(&stock, cx)).abs() < 1e-7);
+            let [r] = out.body.removed() else {
+                panic!("{down}: {:?}", out.body.removed())
+            };
+            let long = left * 1.04_f64.sqrt() / 0.2;
+            let foot = long * long / turn / 2.;
+            let (area, volume) = (foot * 1.04_f64.sqrt(), foot * 0.2 * long / 3.);
+            assert!(r.area >= area * 0.999 && r.area < 1e-4, "{down}: {r:?}");
+            assert!(r.bound >= volume * 0.999 && r.bound < 1e-9, "{down}: {r:?}");
+        }
+    });
+}
+
 /// A bar of radius 11 and length 17 with a chamfer of 0.2 round its top, clipped at `x = 7` and
 /// `y = 8`.
 fn tapered(cx: &mut Cx<'_>) -> (Brep, FaceId) {
@@ -1915,6 +1982,48 @@ fn a_bar_of_nets_from_a_file_is_right_or_refused() {
                     }
                 }
             }
+        }
+    });
+}
+
+/// PF7713. A stroke shorter than the resolution can take the last of a flat. What it leaves,
+/// 7e-6 high along the whole post, is recorded whichever way the wall's axis is stored.
+#[test]
+fn a_last_stroke_under_the_resolution_records_what_it_leaves() {
+    in_both(|cx| {
+        for down in [false, true] {
+            let side = (Point3::new(0.6, 0., 0.), Vec3::new(1., 1., 0.));
+            let (b, ..) = oblique(down, side, cx);
+            let id = b
+                .faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.5)
+                })
+                .unwrap()
+                .id();
+            let last = 1. - 0.6 / 2_f64.sqrt();
+            let near =
+                direct::move_faces(&b, &[id], Motion::Offset(mm(last - 1.5e-5)), cx).unwrap();
+            let kept = near.changes.faces.kept(id);
+            let [face] = kept[..] else {
+                panic!("{down}: {kept:?}")
+            };
+            assert!(near.body.removed().is_empty());
+            let end =
+                direct::move_faces(&near.body, &[face], Motion::Offset(mm(8e-6)), cx).unwrap();
+            assert!(end.changes.faces.kept(face).is_empty());
+            let [r] = end.body.removed() else {
+                panic!("{down}: {:?}", end.body.removed())
+            };
+            let depth: f64 = 7e-6;
+            let area = 10. * 2. * (depth * (2. - depth)).sqrt();
+            // A circular segment fills 2/3 of its rectangle, and a little more.
+            assert!(
+                r.area >= area * (1. - 1e-6) && r.area <= area * (1. + 1e-6),
+                "{down}: {r:?}"
+            );
+            assert!(r.bound >= area * depth * 2. / 3. && r.bound <= area * depth * (1. + 1e-6));
+            assert!((valid(&end.body, cx) - 10. * std::f64::consts::PI).abs() < 1e-8);
         }
     });
 }

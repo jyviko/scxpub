@@ -3,8 +3,8 @@
 //! crossed. The seam is joined again where it stands.
 use super::super::{Cx, OffsetError, scan};
 use super::support::{Round, Side};
-use super::{Brep, EPS, Event, FaceId, FaceSide, outward_plane};
-use scx_brep::op::{Removal, Removed, owing, spanning};
+use super::{Brep, EPS, Event, FaceId, FaceSide, closed, outward_plane};
+use scx_brep::op::{Removed, owing, spanning};
 use scx_brep::{Draft, EdgeId, EdgeShape, UseGeom, VertexId};
 use scx_curve::{AngleLine2, Circle, Curve, Curve2};
 use scx_num::budget::Budget;
@@ -47,17 +47,19 @@ pub(super) fn leave(
             return None;
         }
     }
-    Some(Event::Leaves(wall.id(), removed(left, round.cap(left))))
+    Some(Event::Leaves(wall.id(), removed(left, round.cap(left))?))
 }
 
 /// Silent only where the plane is known to touch the wall or miss it.
-/// Anything else is material the result adds, or may add.
-pub(super) fn removed(left: Ivl, [area, bound]: [f64; 2]) -> Option<Removed> {
-    (left.hi > 0.).then_some(Removed {
-        how: Removal::Closed,
-        area,
-        bound,
-    })
+/// Anything else is material the result adds, or may add, and the edit is
+/// declined where no bound of it is known.
+#[allow(clippy::option_option)] // declined, or nothing to say
+pub(super) fn removed(left: Ivl, piece: Option<[f64; 2]>) -> Option<Option<Removed>> {
+    if left.hi > 0. {
+        Some(Some(closed(piece?)))
+    } else {
+        Some(None)
+    }
 }
 
 /// Beyond the major radius, a plane parallel to the axis cuts a

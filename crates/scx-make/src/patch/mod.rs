@@ -80,6 +80,7 @@ mod matched;
 mod monotone;
 mod n_sided;
 mod on_curved;
+mod ring;
 mod rolling;
 mod weighted;
 
@@ -1009,6 +1010,7 @@ pub use matched::{
     stands_as_height_field,
 };
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
+pub use ring::{RingBreak, RingEdge, ring_breaks};
 
 /// A homogeneous point `(w x, w y, w z, w)`.
 type H = [f64; 4];

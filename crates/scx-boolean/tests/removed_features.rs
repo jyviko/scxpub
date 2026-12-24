@@ -28,7 +28,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{Region, Segment, Span, block, extrude};
+use scx_testkit::bodies::made::{Region, Segment, Span, block, cone, extrude, sphere_cap};
 
 fn at(c: [f64; 3]) -> Frame {
     Frame::new(Point3::new(c[0], c[1], c[2]), Vec3::Z, Vec3::X).unwrap()
@@ -50,6 +50,16 @@ fn volume(b: &Brep) -> f64 {
     )
     .unwrap()
     .value
+}
+
+/// `a op b` where nothing is left: no body to hold to the contract.
+fn nothing_left(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+    assert_eq!(done.body.faces().count(), 0, "{op:?}");
+    done
 }
 
 /// `a op b`, held to the contract.
@@ -88,7 +98,13 @@ fn one(done: &Done<NoItems>, how: Removal, area: f64, volume: f64, exact: f64, t
         "{tag}: area {} against {area}",
         r.area
     );
-    assert!((r.bound - r.area * zone).abs() <= 1e-15 * r.bound, "{tag}");
+    // The area times the zone, and what a wall leaning by a film's own tilt adds (PF7541).
+    let least = r.area * zone;
+    assert!(
+        r.bound >= least && r.bound <= least * (1.0 + 1e-9),
+        "{tag}: bound {} against {least}",
+        r.bound
+    );
     assert!(
         (volume - exact).abs() <= r.bound,
         "{tag}: volume {volume} against {exact}, bound {}",
@@ -211,6 +227,213 @@ fn a_tilted_top_within_the_zone_opens_the_film_and_records_it() {
             500.0 - 48.0,
             &format!("{t0} {t1}"),
         );
+    }
+}
+
+/// The one record of `done` covers `gone`, an upper bound on what was left out, and says no
+/// more than `most` times it.
+#[track_caller]
+fn covers(done: &Done<NoItems>, how: Removal, gone: f64, most: f64, tag: &str) {
+    let [r] = done.body.removed() else {
+        panic!("{tag}: removed {:?}", done.body.removed());
+    };
+    assert_eq!(r.how, how, "{tag}");
+    assert!(
+        r.bound >= gone && r.bound <= gone * most,
+        "{tag}: bound {} against {gone}",
+        r.bound
+    );
+}
+
+/// The thicknesses asked below: half the resolution, one unit under it, itself and one over.
+fn thin() -> [f64; 4] {
+    let zone = Document::default().resolution().zone().mm();
+    [0.5 * zone, zone.next_down(), zone, zone.next_up()]
+}
+
+/// PF7541: the walls beside a film lean, so it is wider on one side than on the other, and the
+/// record covers the whole of it whichever side its area is read on. A pocket 10 deep whose
+/// sides lean by `lean` each, its floor `g` over a plate's underside: the web is 40 wide at the
+/// floor and `40 + 2 lean g` at the underside, so it holds less than ten times the wider of
+/// them times `g`.
+#[test]
+fn a_film_between_leaning_walls_is_bounded_over_its_whole_footprint() {
+    let plate = boxed([0.0; 3], [60.0, 50.0, 20.0]);
+    let side = Frame::new(
+        Point3::new(0.0, 30.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    for g in thin() {
+        for lean in [-0.25, 0.0, 0.25, 0.4] {
+            let up = 20.0 - g;
+            let tool = prism(
+                &[
+                    [10.0, g],
+                    [50.0, g],
+                    [50.0 - lean * up, 20.0],
+                    [10.0 + lean * up, 20.0],
+                ],
+                &side,
+                [0.0, 10.0],
+            );
+            let done = run(&plate, &tool, BooleanOp::Subtract);
+            let tag = format!("web {g} lean {lean}");
+            let wide = (40.0 + 2.0 * f64::max(lean, 0.0) * g).next_up();
+            let gone = ((10.0 * wide).next_up() * g).next_up();
+            let zone = thin()[2];
+            covers(
+                &done,
+                Removal::Opened,
+                gone,
+                (zone / g).max(1.0) * (1.0 + 1e-5),
+                &tag,
+            );
+        }
+    }
+}
+
+/// PF7541: a leaning wall that meets an upright one at a tenth of a radian moves the corner ten
+/// times as far as itself. The pocket is a triangle, its tip at y 25 on the floor and
+/// `lean d / tan` before that `d` under it, its base on y 30.
+#[test]
+fn a_film_that_ends_in_an_acute_corner_is_bounded_over_its_whole_footprint() {
+    let plate = boxed([0.0; 3], [60.0, 50.0, 20.0]);
+    let side = Frame::new(
+        Point3::new(0.0, 30.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let (turn, lean) = (0.1_f64, 0.25);
+    let along = Vec3::new(turn.sin(), turn.cos(), 0.0);
+    let corner = Frame::new(
+        Point3::new(10.0, 25.0, -50.0) - along * 50.0,
+        Vec3::Z,
+        along,
+    )
+    .unwrap();
+    let half = block(
+        &corner,
+        [100.0; 3].map(Length::from_mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    for g in thin() {
+        let up = 20.0 - g;
+        let wall = [[10.0, g], [50.0, g], [50.0, 20.0], [10.0 + lean * up, 20.0]];
+        let tool = run(
+            &prism(&wall, &side, [0.0, 10.0]),
+            &half,
+            BooleanOp::Intersect,
+        );
+        let done = run(&plate, &tool.body, BooleanOp::Subtract);
+        // The sections' integral: tan / 2 (5 + lean d / tan)^2 over the depth d.
+        let tan = turn.tan();
+        let gone = tan / 2.0 * 25.0 * g + 2.5 * lean * g * g;
+        let zone = thin()[2];
+        // The triangle's area is read as its box's, `25 tan`, twice its own. Its leaning wall is
+        // read over all the film can reach, the box of the plate: two zones to each side of the
+        // face, `lean` aside a height, along the box's diagonal.
+        let walls = 4.0 * zone * lean * (60.0_f64 * 60.0 + 50.0 * 50.0 + 20.0 * 20.0).sqrt();
+        covers(
+            &done,
+            Removal::Opened,
+            gone * (1.0 - 1e-9),
+            2.0 * (zone / g).max(1.0) * (1.0 + walls / (25.0 * tan)) * (1.0 + 1e-5),
+            &format!("wedge {g}"),
+        );
+    }
+}
+
+/// PF7541: the same for a gap closed under a post, and for walls that are round: a cone's, and
+/// a ball's, which leans less the farther it goes.
+#[test]
+fn a_film_between_round_walls_is_bounded_over_its_whole_footprint() {
+    use core::f64::consts::PI;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let base = boxed([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]);
+    let zone = thin()[2];
+    for g in thin() {
+        let most = (zone / g).max(1.0) * (1.0 + 1e-4);
+        for [low, high] in [[5.0, 3.0], [3.0, 5.0], [4.0, 4.0]] {
+            let post = cone(&at([0.0, 0.0, g]), [mm(low), mm(high)], mm(8.0), &doc)
+                .unwrap()
+                .body;
+            let done = run(&base, &post, BooleanOp::Union);
+            // The post's wall carried down to the base: a frustum no wider than its wider end.
+            let foot = low + (low - high) / 8.0 * g;
+            let wide = f64::max(low, foot) * (1.0 + 1e-15);
+            let tag = format!("gap {g} post {low} {high}");
+            covers(
+                &done,
+                Removal::Closed,
+                PI * wide * wide * g * (1.0 + 1e-15),
+                most * 4.0 / PI,
+                &tag,
+            );
+        }
+        // A ball of 5 cut 3 over its centre: 4 across there, and wider toward the centre.
+        let up = Frame::new(Point3::new(0.0, 0.0, g - 3.0), Vec3::X, Vec3::Y).unwrap();
+        let dome = sphere_cap(&up, mm(5.0), mm(3.0), &doc).unwrap().body;
+        let done = run(&base, &dome, BooleanOp::Union);
+        let wide = 25.0 - (3.0 - g) * (3.0 - g);
+        let gone = PI * wide * g * (1.0 + 1e-15);
+        covers(
+            &done,
+            Removal::Closed,
+            gone,
+            most * 4.0 / PI,
+            &format!("gap {g} dome"),
+        );
+    }
+}
+
+/// PF7541 (t2 1238D) in the whole operation: a post whose side flares toward the plate it stands
+/// just over, trimmed 4e-5 high. Run on to the plate that side takes the gap `lean g` farther,
+/// up to 0.009. The records hold the gap under the foot and that wedge, and what
+/// the result gained, whichever operand comes first.
+#[test]
+fn a_gap_under_a_flaring_post_is_recorded_past_its_wall() {
+    let (g, wide, rise) = (9e-6, 0.1, 4e-5);
+    let side = Frame::new(
+        Point3::new(0.0, wide, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let plate = boxed([-1.0, -1.0, -5.0], [2.0, 2.0, 5.0]);
+    for lean in [1.0, 100.0, 1000.0] {
+        let post = prism(
+            &[
+                [0.0, g],
+                [wide, g],
+                [wide, 5.0],
+                [lean * rise, 5.0],
+                [lean * rise, g + rise],
+            ],
+            &side,
+            [0.0, wide],
+        );
+        let gone = wide * wide * g + 0.5 * lean * g * g * wide;
+        let apart = volume(&plate) + volume(&post);
+        for (what, a, b) in [("plate", &plate, &post), ("post", &post, &plate)] {
+            let done = run(a, b, BooleanOp::Union);
+            let removed = done.body.removed();
+            let bound: f64 = removed.iter().map(|r| r.bound).sum();
+            let gained = volume(&done.body) - apart;
+            assert!(
+                bound >= gone && bound >= gained,
+                "{lean} {what}: {bound} {gone} {gained}"
+            );
+            assert!(
+                removed.iter().all(|r| r.how == Removal::Closed),
+                "{lean} {what}"
+            );
+        }
     }
 }
 
@@ -367,5 +590,48 @@ fn boolean_all_warns_every_gap_its_steps_close() {
             (v - exact).abs() <= 1e-9 * exact,
             "composed {g}: {v} against {exact}"
         );
+    }
+}
+
+/// t2's rod (1234X) in the whole operation: a unit rod that rises 1e-7 for each unit of its
+/// length, under zero only up to x = 0.1, and a plate whose top is at 9e-6. What they share is
+/// under the resolution all along, and lies under the rod up to x = 90. It goes, and the record
+/// holds all of it, counted by columns between the rod's bottom and the plate's top.
+#[test]
+fn a_rod_that_gains_length_across_a_film_is_recorded_whole() {
+    let (a, top): (f64, f64) = (1e-7, 9e-6);
+    let up = (1.0 + a * a).sqrt();
+    let axis = Frame::new(
+        Point3::new(0.0, 0.0, up - 0.1 * a),
+        Vec3::new(1.0 / up, 0.0, a / up),
+        Vec3::Y,
+    )
+    .unwrap();
+    let mm = Length::from_mm;
+    let rod = cone(&axis, [mm(1.0); 2], mm(100.0), &Document::default())
+        .unwrap()
+        .body;
+    let (nx, ny, wide) = (1000_u32, 400_u32, 0.005);
+    let (dx, dy) = (100.0 / f64::from(nx), 2.0 * wide / f64::from(ny));
+    let mut counted = 0.0;
+    for i in 0..nx {
+        for j in 0..ny {
+            let x = (f64::from(i) + 0.5) * dx;
+            let y = (f64::from(j) + 0.5) * dy - wide;
+            let bottom = a * (x - 0.1) + up * (1.0 - (1.0 - y * y).sqrt());
+            counted += (top - bottom).max(0.0) * dx * dy;
+        }
+    }
+    assert!(counted > 2.925e-7, "{counted}");
+    let below = boxed([-10.0, -10.0, -5.0], [120.0, 20.0, 5.0]);
+    let plate = boxed([-10.0, -10.0, -5.0], [120.0, 20.0, 5.0 + top]);
+    // Its foot, thinner than the resolution, is trimmed off first.
+    let foot = run(&rod, &below, BooleanOp::Subtract).body;
+    for (body, tag) in [(&rod, "whole"), (&foot, "trimmed")] {
+        let gone = nothing_left(body, &plate, BooleanOp::Intersect);
+        covers(&gone, Removal::Opened, counted, 40.0, tag);
+        let left = run(body, &plate, BooleanOp::Subtract);
+        assert_eq!(left.body.faces().count(), 3, "{tag}");
+        covers(&left, Removal::Closed, counted, 40.0, tag);
     }
 }
