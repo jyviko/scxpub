@@ -1438,9 +1438,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **A hole under a concave round's fill is filled in.**
 
 - Input: the 40 x 30 x 20 block with a step 40 x 10 x 10 on its front half; a hole of radius 0.5 about (20, 12) from z = 18 up through the top; the step's foot (y = 10, z = 20) rounded 3. The fill covers the band y 10..13 of the top, so it covers the hole's mouth.
-- Truth: the round re-applied with the hole kept leaves either a closed cavity (the hole 2 deep under the fill, sealed) or no hole open to the outside; neither is the hole kept. The step and fill with the sealed hole is 28077.256661176911 - pi 0.25 2 = 28075.68586985; with the hole filled, 28077.256661176911.
+- Truth: the hole kept, open to the outside: its wall runs on up through the fill, as a hole through the body does there: 28077.256661176911 less the hole's `pi 0.25 2` and the fill over its circle (Simpson's rule in the disc's polar coordinates; the closed form in the test below).
 - solidcore: 28077.256661176911 with 9 faces: the step and its fill alone, the hole's volume under the fill lost without a word.
-- scx: refuses `Kept { SealedCut { edge, cut } }`, naming the asked edge and the hole's wall and floor (ruled 12-05: a sealed void is not the kept feature, and filling it loses the feature silently). `crates/scx-blend/tests/keep_features.rs`, `a_hole_in_a_concave_round_s_band_is_refused`.
+- scx: keeps it open through the fill of every kind of blend, at the closed form to 1e-9 (row PF7469; until then refused as `SealedCut`, ruled 12-05, now left for a cut whose sides are not square to its face). `crates/scx-blend/tests/keep_features.rs`, `a_blind_hole_in_a_concave_round_s_band_stays_open_through_the_fill`; `crates/scx-blend/tests/foot_features.rs`.
 - Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built" and "blend-session4 port slice 1 as built".
 - Seen: current pin.
 
