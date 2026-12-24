@@ -14,7 +14,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean, merge};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -42,8 +42,24 @@ fn solid_regions(b: &Brep) -> usize {
     b.regions().filter(|r| !r.is_outside()).count()
 }
 
+/// `b` passes the full check as a body with walls inside its material: the check names each
+/// shell that has a face with material on both sides ([`Finding::NotSolid`], as it does for a
+/// merge's own cells), decides everything, and finds nothing else.
+fn walled(what: &str, b: &Brep, cx: &mut Cx<'_>) {
+    let report = scx_check::check(b, cx, Scope::Full).unwrap();
+    assert!(
+        report.class == Class::Mixed
+            && report.undecided.is_empty()
+            && !report.list.is_empty()
+            && report
+                .list
+                .iter()
+                .all(|f| matches!(f, Finding::NotSolid { .. })),
+        "{what}: {report:?}"
+    );
+}
+
 #[test]
-#[ignore = "PF6526: the union joins the untouched inner region to the block (the volume is right)"]
 fn a_union_with_a_body_of_two_solid_regions_keeps_both() {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -58,6 +74,7 @@ fn a_union_with_a_body_of_two_solid_regions_keeps_both() {
         .done
         .body;
     assert_eq!(solid_regions(&two), 2);
+    walled("the merge's cells", &two, &mut cx);
     assert!((vol(&two) - 8000.0).abs() <= 1e-9 * 8000.0);
     let rod = cylinder(&at([14.0, 14.0, -1.0]), mm(5.0), mm(22.0), &doc)
         .unwrap()
@@ -70,11 +87,62 @@ fn a_union_with_a_body_of_two_solid_regions_keeps_both() {
         let v = vol(&got);
         assert!((v - want).abs() <= 1e-8 * want, "volume {v}, want {want}");
         assert_eq!(solid_regions(&got), 2, "the inner block stays a region");
-        // mixed: the inner block's faces have material on both sides
-        let report = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
-        assert!(
-            report.is_clean() && report.class == Class::Mixed,
-            "{report:?}"
-        );
+        walled("the union", &got, &mut cx);
+    }
+}
+
+/// A block of 20 cut in two cells by the plane x = 10 (two boxes merged), with a box joined to
+/// it: one that touches both cells makes one region of all the material, and the wall between
+/// them, with that region on both sides, goes; one that touches a single cell leaves the wall.
+/// A cut through the wall leaves it either side of the hole; the common part is parted by it.
+#[test]
+fn a_wall_between_two_regions_goes_where_the_other_body_joins_them() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let cell =
+        |o: [f64; 3], size: [f64; 3]| block(&at(o), size.map(Length::from_mm), &doc).unwrap().body;
+    let halves = [0.0, 10.0].map(|x| cell([x, 0.0, 0.0], [10.0, 20.0, 20.0]));
+    let two = merge(&[&halves[0], &halves[1]], &mut cx)
+        .unwrap()
+        .cells(&mut cx)
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(solid_regions(&two), 2);
+    let across = cell([5.0, 5.0, 5.0], [10.0, 5.0, 25.0]);
+    let beside = cell([2.0, 5.0, 15.0], [5.0, 5.0, 15.0]);
+    let on_top = cell([5.0, 5.0, 20.0], [10.0, 5.0, 10.0]);
+    for (what, tool, op, want, regions) in [
+        ("across", &across, BooleanOp::Union, 8500.0, 1),
+        ("beside", &beside, BooleanOp::Union, 8250.0, 2),
+        ("on top", &on_top, BooleanOp::Union, 8500.0, 1),
+        ("across", &across, BooleanOp::Subtract, 7250.0, 2),
+        ("across", &across, BooleanOp::Intersect, 750.0, 2),
+        ("beside", &beside, BooleanOp::Intersect, 125.0, 1),
+    ] {
+        for (first, second) in [(&two, tool), (tool, &two)] {
+            if op == BooleanOp::Subtract && core::ptr::eq(first, tool) {
+                continue;
+            }
+            let got = boolean(first, second, op, &mut cx)
+                .unwrap_or_else(|e| panic!("{what} {op:?}: {}", e.name()))
+                .body;
+            let v = vol(&got);
+            assert!(
+                (v - want).abs() <= 1e-9 * want,
+                "{what} {op:?}: volume {v}, want {want}"
+            );
+            assert_eq!(solid_regions(&got), regions, "{what} {op:?}");
+            if regions > 1 {
+                walled(what, &got, &mut cx);
+            } else {
+                let report = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+                assert!(
+                    report.is_clean() && report.class == Class::Solid,
+                    "{what} {op:?}: {report:?}"
+                );
+            }
+        }
     }
 }

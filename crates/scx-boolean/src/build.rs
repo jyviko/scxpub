@@ -70,6 +70,7 @@ use crate::pinch;
 mod caps;
 mod handles;
 mod lens;
+mod partition;
 mod run_on;
 mod seam_off;
 mod wafer;
@@ -1046,6 +1047,8 @@ fn selected(
         .chain(parted_b.iter().map(|&(pb, pa, _)| (pb, (pa, true))))
         .collect();
     let a_gives: BTreeSet<FaceId> = b_stands.values().map(|&(pa, _)| pa).collect();
+    // PF6526: the pieces of the operands' own walls, between two solid regions of one.
+    let partitions = partition::walls(ops, &m, cls, rule, labels)?;
     for (&f, &(side, of)) in order.chain(lone_last) {
         if wedges.gone.contains(&f) {
             m.draft.remove_face(f);
@@ -1075,6 +1078,23 @@ fn selected(
                 None => {
                     m.draft.remove_face(f);
                 }
+            }
+            continue;
+        }
+        if let Some(&stays) = partitions.get(&f) {
+            if let Some(cell) = stays {
+                kept.insert(
+                    f,
+                    Kept {
+                        side,
+                        of,
+                        back: false,
+                        both: Some(true),
+                        cells: [cell, cell],
+                    },
+                );
+            } else {
+                m.draft.remove_face(f);
             }
             continue;
         }
