@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `Curve::one_run` and `Curve::one_touch` (research 88, curve port slice 19, the pin's WR-647
+//! `Curve::one_run` (research 88, curve port slice 19, the pin's WR-647
 //! `conic_parts` and `touch_is_alone`) on curves whose contacts are known in closed form, and `Curve::meetings`
 //! proving a touch it used to only find. The pin's certificates have no unit tests of their
 //! own; these are new.
@@ -22,7 +22,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 fn ext(a: f64, b: f64) -> Extent1d {
     Extent1d::new(a, b).unwrap()
@@ -47,11 +47,11 @@ fn a_circle_bends_away_from_its_tangent_line() {
     // than a half turn about the top, and not over a whole turn
     let top = line(p(-2.0, 1.0), p(2.0, 1.0));
     let c = circle();
-    assert!(top.one_touch(&c, ext(FRAC_PI_4, 3.0 * FRAC_PI_4), 1e-6));
-    assert!(top.one_touch(&c, ext(0.1, 3.0), 1e-6));
-    assert!(!top.one_touch(&c, ext(0.0, TAU), 1e-6));
-    // the line's offset from the circle's quadratic, x², turns at the touch
-    assert!(!c.one_run(&top, ext(0.0, 1.0)));
+    assert!(top.one_run(ext(0.0, 1.0), &c, ext(FRAC_PI_4, 3.0 * FRAC_PI_4), 1e-6));
+    assert!(top.one_run(ext(0.0, 1.0), &c, ext(0.1, 3.0), 1e-6));
+    assert!(!top.one_run(ext(0.0, 1.0), &c, ext(0.0, TAU), 1e-6));
+    // the circle's quadratic along the line, x², is least at the touch
+    assert!(c.one_run(ext(0.0, TAU), &top, ext(0.0, 1.0), 1e-6));
 }
 
 #[test]
@@ -60,20 +60,19 @@ fn a_line_crossing_a_circle_moves_through_its_quadratic_once() {
     // grows all the way over its part outside the middle
     let l = line(p(0.5, -0.05), p(1.5, 0.05));
     let c = circle();
-    assert!(c.one_run(&l, ext(0.0, 1.0)));
+    assert!(c.one_run(ext(0.0, TAU), &l, ext(0.0, 1.0), 1e-6));
     // a chord through the middle: G falls, then grows
     let chord = line(p(-2.0, 0.0), p(2.0, 0.0));
-    assert!(!c.one_run(&chord, ext(0.0, 1.0)));
-    assert!(c.one_run(&chord, ext(0.6, 1.0)));
+    assert!(!c.one_run(ext(0.0, TAU), &chord, ext(0.0, 1.0), 1e-6));
+    assert!(c.one_run(ext(0.0, TAU), &chord, ext(0.6, 1.0), 1e-6));
 }
 
 #[test]
 fn two_lines_prove_nothing() {
     let a = line(p(0.0, 0.0), p(1.0, 0.0));
     let b = line(p(0.0, 0.1), p(1.0, 0.0));
-    assert!(!a.one_run(&b, ext(0.0, 1.0)));
-    assert!(!a.one_touch(&b, ext(0.0, 1.0), 1e-6));
-    assert!(!a.one_run(&b, ext(1.0, 1.0)));
+    assert!(!a.one_run(ext(0.0, 1.0), &b, ext(0.0, 1.0), 1e-6));
+    assert!(!a.one_run(ext(0.0, 1.0), &b, ext(1.0, 1.0), 1e-6));
 }
 
 #[test]
@@ -101,9 +100,9 @@ fn a_line_touching_a_circle_is_proved_one_meeting() {
 fn bad_ranges_prove_nothing() {
     let c = circle();
     let l = line(p(0.0, 0.0), p(1.0, 1.0));
-    assert!(!c.one_run(&l, ext(0.0, 0.0)));
+    assert!(!c.one_run(ext(0.0, TAU), &l, ext(0.0, 0.0), 1e-6));
     if let Some(e) = Extent1d::new(0.0, f64::INFINITY) {
-        assert!(!c.one_run(&l, e));
+        assert!(!c.one_run(ext(0.0, TAU), &l, e, 1e-6));
     }
 }
 
@@ -127,16 +126,20 @@ fn two_ellipses_touching_are_one_touch() {
     // where G of the first, x² / 4 + y² − 1, is least along the second, zero, and convex.
     let (a, b) = (ellipse_at(0.0), ellipse_at(2.0));
     let bottom = 3.0 * FRAC_PI_2;
-    assert!(!a.one_run(&b, ext(bottom - 0.3, bottom + 0.3)));
-    assert!(a.one_touch(&b, ext(bottom - 0.3, bottom + 0.3), 1e-6));
-    assert!(b.one_touch(&a, ext(FRAC_PI_2 - 0.3, FRAC_PI_2 + 0.3), 1e-6));
+    assert!(a.one_run(ext(0.0, TAU), &b, ext(bottom - 0.3, bottom + 0.3), 1e-6));
+    assert!(b.one_run(
+        ext(0.0, TAU),
+        &a,
+        ext(FRAC_PI_2 - 0.3, FRAC_PI_2 + 0.3),
+        1e-6
+    ));
     // Not over a whole turn, and not for a reach not above zero.
-    assert!(!a.one_touch(&b, ext(0.0, TAU), 1e-6));
-    assert!(!a.one_touch(&b, ext(bottom - 0.3, bottom + 0.3), 0.0));
+    assert!(!a.one_run(ext(0.0, TAU), &b, ext(0.0, TAU), 1e-6));
+    assert!(!a.one_run(ext(0.0, TAU), &b, ext(bottom - 0.3, bottom + 0.3), 0.0));
     // About (0, 1.5) the second crosses the first twice near its bottom: G dips to -0.75 at
     // (0, 0.5), below any small reach's bound, so the two crossings are not one touch.
     let c = ellipse_at(1.5);
-    assert!(!a.one_touch(&c, ext(bottom - 0.8, bottom + 0.8), 1e-6));
+    assert!(!a.one_run(ext(0.0, TAU), &c, ext(bottom - 0.8, bottom + 0.8), 1e-6));
     // The meetings prove the touch is their one meeting, at (0, 1).
     let m = a
         .meetings(
@@ -207,14 +210,14 @@ fn two_bowls_with_a_corner_between_them_are_not_one_touch() {
     let c = circle();
     for w in WIDTHS {
         let b = bowls(w, 0.0, 2.0);
-        assert!(!axis.one_touch(&b, ext(0.0, 2.0), R), "{w}");
-        assert!(axis.one_touch(&b, ext(0.0, 1.0), R), "{w}");
+        assert!(!axis.one_run(ext(0.0, 1.0), &b, ext(0.0, 2.0), R), "{w}");
+        assert!(axis.one_run(ext(0.0, 1.0), &b, ext(0.0, 1.0), R), "{w}");
         for (count, proved) in both_ways(&b, ext(0.0, 2.0), &axis, ext(0.0, 1.0)) {
             assert!(count == 2 || !proved, "{w}: {count} {proved}");
         }
         let on_top = bowls(w, 1.0, 2.0);
-        assert!(!c.one_touch(&on_top, ext(0.0, 2.0), R), "{w}");
-        assert!(c.one_touch(&on_top, ext(0.0, 1.0), R), "{w}");
+        assert!(!c.one_run(ext(0.0, TAU), &on_top, ext(0.0, 2.0), R), "{w}");
+        assert!(c.one_run(ext(0.0, TAU), &on_top, ext(0.0, 1.0), R), "{w}");
         for (count, proved) in both_ways(&on_top, ext(0.0, 2.0), &c, ext(0.0, TAU)) {
             assert!(count == 2 || !proved, "{w}: {count} {proved}");
         }
@@ -227,8 +230,14 @@ fn a_corner_that_leaves_one_run_is_still_one_touch() {
     let c = circle();
     for w in WIDTHS {
         // a peak half the reach high: the curve is within the reach all the way between
-        assert!(axis.one_touch(&bowls(w, 0.0, 0.5), ext(0.0, 2.0), R), "{w}");
-        assert!(c.one_touch(&bowls(w, 1.0, 0.5), ext(0.0, 2.0), R), "{w}");
+        assert!(
+            axis.one_run(ext(0.0, 1.0), &bowls(w, 0.0, 0.5), ext(0.0, 2.0), R),
+            "{w}"
+        );
+        assert!(
+            c.one_run(ext(0.0, TAU), &bowls(w, 1.0, 0.5), ext(0.0, 2.0), R),
+            "{w}"
+        );
         // a corner on the line, the curve falling to it and rising from it
         let vee = nurbs(
             &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
@@ -236,7 +245,7 @@ fn a_corner_that_leaves_one_run_is_still_one_touch() {
             0.0,
             &[(-2.0, 6.0), (-1.0, 2.0), (0.0, 0.0), (1.0, 2.0), (2.0, 6.0)],
         );
-        assert!(axis.one_touch(&vee, ext(0.0, 2.0), R), "{w}");
+        assert!(axis.one_run(ext(0.0, 1.0), &vee, ext(0.0, 2.0), R), "{w}");
         assert_eq!(
             both_ways(&vee, ext(0.0, 2.0), &axis, ext(0.0, 1.0)),
             [(1, true); 2],
@@ -257,10 +266,10 @@ fn a_bowl_that_dips_through_the_line_is_not_one_touch() {
             0.0,
             &[(-2.0, 9.0), (0.0, -15.0), (2.0, 9.0)],
         );
-        assert!(!axis.one_touch(&b, ext(0.0, 1.0), R), "{w}");
+        assert!(!axis.one_run(ext(0.0, 1.0), &b, ext(0.0, 1.0), R), "{w}");
         // from its lowest point on, and from beside it, it crosses once
-        assert!(axis.one_touch(&b, ext(0.5, 1.0), R), "{w}");
-        assert!(axis.one_touch(&b, ext(0.4, 1.0), R), "{w}");
+        assert!(axis.one_run(ext(0.0, 1.0), &b, ext(0.5, 1.0), R), "{w}");
+        assert!(axis.one_run(ext(0.0, 1.0), &b, ext(0.4, 1.0), R), "{w}");
         for (count, proved) in both_ways(&b, ext(0.0, 1.0), &axis, ext(0.0, 1.0)) {
             assert!(count == 2 || !proved, "{w}: {count} {proved}");
         }
@@ -301,15 +310,15 @@ fn a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof() {
         };
         for reach in [1e-6, R] {
             assert!(
-                tangent.one_touch(&c, ext(0.8, 1.8), reach),
+                tangent.one_run(ext(0.0, 1.0), &c, ext(0.8, 1.8), reach),
                 "{turn} {reach}"
             );
             assert!(
-                big(3.0).one_touch(&c, ext(0.98, 1.08), reach),
+                big(3.0).one_run(ext(0.0, TAU), &c, ext(0.98, 1.08), reach),
                 "{turn} {reach}"
             );
             assert!(
-                big(-1.0).one_touch(&c, ext(0.98, 1.08), reach),
+                big(-1.0).one_run(ext(0.0, TAU), &c, ext(0.98, 1.08), reach),
                 "{turn} {reach}"
             );
         }
@@ -319,4 +328,81 @@ fn a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof() {
             "{turn}"
         );
     }
+}
+
+/// The cubic over `[-e, e]` whose coordinates in reaches are the polynomials with the blossoms
+/// `f`, moved by `to`.
+fn cubic(
+    e: f64,
+    f: &dyn Fn(f64, f64, f64) -> [f64; 3],
+    to: &dyn Fn([f64; 3]) -> [f64; 3],
+) -> Curve {
+    let points = [[-e, -e, -e], [-e, -e, e], [-e, e, e], [e, e, e]]
+        .iter()
+        .map(|&[a, b, c]| to(f(a, b, c).map(|x| x * R)))
+        .collect();
+    let k = KnotVector::new(3, vec![-e, -e, -e, -e, e, e, e, e]).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap()))
+}
+
+#[test]
+fn a_curve_that_leaves_to_the_side_and_comes_back_is_not_one_run() {
+    // x = w s, y = s² / 4, z = 10 (s³ − s) reaches: at s = -1, 0 and 1 within a quarter of a
+    // reach of the x axis, and 3.8 reaches beside it between. Its y alone is one shallow bowl.
+    // The same about the circle's top, z across the circle's plane.
+    let axis = line(p(-1.0, 0.0), p(1.0, 0.0));
+    let c = circle();
+    let over = ext(-1.2, 1.2);
+    for w in WIDTHS {
+        let f = |a: f64, b: f64, c: f64| {
+            let x = (a + b + c) / 3.0;
+            let y = (a * b + b * c + c * a) / 12.0;
+            [w * x, y, 10.0 * (a * b * c - x)]
+        };
+        let s = cubic(1.2, &f, &|q| q);
+        assert!(!axis.one_run(ext(0.0, 1.0), &s, over, R), "{w}");
+        for (count, proved) in both_ways(&s, over, &axis, ext(0.0, 1.0)) {
+            assert!(count == 3 || !proved, "{w}: {count} {proved}");
+        }
+        let s = cubic(1.2, &f, &|[x, y, z]| [x, 1.0 + y, z]);
+        assert!(!c.one_run(ext(0.0, TAU), &s, over, R), "{w}");
+        for (count, proved) in both_ways(&s, over, &c, ext(0.0, TAU)) {
+            assert!(count == 3 || !proved, "{w}: {count} {proved}");
+        }
+    }
+}
+
+#[test]
+fn a_curve_that_rounds_an_end_of_the_line_is_not_one_run() {
+    // x = 5 − 20 s², y = s² / 5, z = 0 reaches: along the x axis past its end at 0, and back
+    let f = |a: f64, b: f64, c: f64| {
+        let q = (a * b + b * c + c * a) / 3.0;
+        [5.0 - 20.0 * q, 0.2 * q + 0.01 * a * b * c, 0.0]
+    };
+    let s = cubic(1.0, &f, &|q| q);
+    let (whole, half) = (ext(-1.0, 1.0), ext(0.1, 1.0));
+    let axis = line(p(-1.0, 0.0), p(0.0, 0.0));
+    assert!(!axis.one_run(ext(0.0, 1.0), &s, whole, R));
+    assert!(axis.one_run(ext(0.0, 1.0), &s, half, R));
+    // a line that runs on past it has no end there
+    let long = line(p(-1.0, 0.0), p(1.0, 0.0));
+    assert!(long.one_run(ext(0.0, 1.0), &s, whole, R));
+}
+
+#[test]
+fn a_touch_in_a_leaning_plane_keeps_its_proof() {
+    // The circle of radius 1 in a plane along no axis, and its tangent at 0.7.
+    let f = Frame::new(
+        Point3::new(3.0, -2.0, 5.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        Vec3::new(-3.0, 0.5, 1.0),
+    )
+    .unwrap();
+    let c = Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let j = c.jet::<1>(0.7, Approach::Above);
+    let tangent = line(j.point - j.d[0], j.point + j.d[0]);
+    assert_eq!(
+        both_ways(&c, ext(0.0, TAU), &tangent, ext(0.0, 1.0)),
+        [(1, true); 2]
+    );
 }
