@@ -4185,8 +4185,27 @@ impl Nearest<'_> {
         if n.knots().get(s..=s + 1) != Some(&[a, b][..]) {
             return 0.0;
         }
-        box_below(&self.p, &span_box(n, s), n.weights().is_some())
+        hull_box(n, s).map_or(0.0, |hull| box_below(&self.p, &hull, false))
     }
+}
+
+/// A box that holds the curve over span `s`, read either way: from its control points, and from
+/// its stored numerators over their weights ([`NurbsCurve::numerators_off`]). Each numerator over
+/// its positive weight is enclosed outward, so the box holds at any weight: a numerator that
+/// underflowed is far from its control point, by more than the rounding [`box_below`] allows a
+/// `rational` curve. `None` for an index the curve has no span at.
+fn hull_box(n: &NurbsCurve<3>, s: usize) -> Option<SpanBox<3>> {
+    let mut hull = span_box(n, s);
+    let (Some(weighted), Some(weights)) = (n.weighted_points(), n.weights()) else {
+        return Some(hull);
+    };
+    let local = s.checked_sub(n.degree())?..=s;
+    for (h, &w) in weighted.get(local.clone())?.iter().zip(weights.get(local)?) {
+        let q = h.map(|x| Ivl::from(x) / Ivl::from(w));
+        hull.add_point(&q.map(|c| c.lo));
+        hull.add_point(&q.map(|c| c.hi));
+    }
+    Some(hull)
 }
 
 /// The nearest distance from every point of the box `p` to `curve` over `[lo, hi]`, and the

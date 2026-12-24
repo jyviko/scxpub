@@ -5848,3 +5848,27 @@ fn a_curve_trimmed_a_rounding_from_a_knot_has_a_decided_distance() {
         wrong.first()
     );
 }
+
+/// The bound of a span no float lies inside holds the curve as stored, whatever its weights: at the
+/// smallest weight there is both stored `x` are zero, the curve passes through the point, and
+/// the divided control points alone say 0.25. At a plain weight they are 0.25 off (row PF8409).
+#[test]
+fn a_spans_hull_holds_a_curve_whose_numerators_underflow() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let (a, b) = (1.0, 1.0_f64.next_up());
+    let below = |w: f64| {
+        let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = vec![[0.25, 0.0, 0.0], [0.25, 1.0, 0.0]];
+        let curve = NurbsCurve::new(knots, points, Some(vec![w; 2])).unwrap();
+        let curve = Curve::Nurbs(Arc::new(curve));
+        let field = Nearest {
+            fine_point: false,
+            p: [0.0, 0.5, 0.0].map(Ivl::from),
+            curve: &curve,
+        };
+        field.span_below(a, b)
+    };
+    assert_eq!(below(f64::from_bits(1)), 0.0);
+    let plain = below(0.7);
+    assert!(plain > 0.249_999 && plain <= 0.25, "{plain}");
+}
