@@ -563,7 +563,7 @@ pub fn restriction_error(
         for h in a.net.iter().chain(&b.net) {
             least = least.min(held(h, 3).lo);
         }
-        if !(least > 0.0) {
+        if least.is_nan() || least <= 0.0 {
             return None;
         }
         let mut off = [0.0_f64; 3];
