@@ -168,11 +168,13 @@ fn a_chain_longer_than_the_side_moves_the_nearer_one() {
 fn a_foot_is_where_a_point_stands_off_along_the_normal() {
     let wall = Cylinder::new(frame(), Length::from_mm(2.0), Sense::Forward).unwrap();
     let wall = Surface::Cylinder(wall);
-    let (angle, z) = (0.7, 1.3);
-    // The wall's `u` is the arc length.
-    let uv = Point2::new(2.0 * angle, z);
-    let out = Vec3::new(cos(angle), sin(angle), 0.0);
-    let round = Vec3::new(-sin(angle), cos(angle), 0.0);
+    // The wall's `u` is no angle (it runs the quarter arcs' own parameter): the way out is read
+    // from where the point is about the axis.
+    let (uv, z) = (Point2::new(1.4, 1.3), 1.3);
+    let q = wall.point(uv);
+    let (c, s) = (q.x / 2.0, q.y / 2.0);
+    assert!((c * c + s * s - 1.0).abs() < 1e-12 && c > 0.1 && s > 0.1 && (q.z - z).abs() < 1e-12);
+    let (out, round) = (Vec3::new(c, s, 0.0), Vec3::new(-s, c, 0.0));
     let at = |r: f64| Point3::new(0.0, 0.0, z) + out * r;
     assert_eq!(wall.is_foot(uv, at(5.0), 1e-9), Some(true));
     assert_eq!(wall.is_foot(uv, at(1.5), 1e-9), Some(true));
