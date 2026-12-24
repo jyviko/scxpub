@@ -3273,6 +3273,34 @@ pub(crate) fn plan_continuing(
     .0
 }
 
+/// Row `PF7140`: [`plan_continuing`] of a closed edge's round, whose trace whole round it is
+/// sampled under [`Proofs::Sample`] as a trace on its faces is ([`crate::closed::Rims::whole_round`]):
+/// the caller ([`crate::crease_ring`]) decides on it and marks what it makes.
+pub(crate) fn plan_whole_round(
+    body: &Brep,
+    asks: &[BlendAsk],
+    faces: [FaceId; 2],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        RunOut::No,
+        false,
+        TracePast::Whole(faces),
+        None,
+        (Earlier::default(), &[]),
+        proofs,
+    )
+    .0
+}
+
 /// Which leaves past their planar end face ([`Plan::beyond`]) a plan runs out there.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RunOut<'a> {
@@ -3295,6 +3323,9 @@ enum TracePast {
     /// These faces, from the start, each run's march past its open ends stopped at the
     /// given stations ([`plan_continuing`]).
     Faces([FaceId; 2], [Option<f64>; 2]),
+    /// These faces, from the start, under a closed edge's round whose trace takes the caller's
+    /// proofs ([`plan_whole_round`]).
+    Whole([FaceId; 2]),
     /// Each chain's face other than this one, from the start ([`plan_walls`]).
     Beside(FaceId),
 }
@@ -3767,6 +3798,7 @@ fn plan_body(
         .rolling_to(to_ends)
         .meeting(earlier.ends)
         .settling_stalls()
+        .whole_round(matches!(past, TracePast::Whole(_)))
         .under(proofs);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row
     // PF7062): kept on the rim it may still build ([`crate::groove_ring`])
@@ -3818,6 +3850,10 @@ fn plan_body(
             walls.dedup();
             traced_past(
                 body, &chain, &a.size, a.section, tolerance, &walls, &rims, budget, stop,
+            )
+        } else if let TracePast::Whole(faces) = past {
+            traced_past(
+                body, &chain, &a.size, a.section, tolerance, &faces, &rims, budget, stop,
             )
         } else if let TracePast::Faces(faces, to) = past {
             crate::trace::traced_past_to(

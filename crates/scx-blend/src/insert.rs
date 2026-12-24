@@ -32191,7 +32191,7 @@ pub(crate) fn owe_vertex(draft: &mut Draft, id: VertexId, gap: f64, owed: Owed) 
 /// [`owe_vertex`] for any basis that is not a bound (Sampled, or Deferred passed on by
 /// `Insert::pass_on`): joined into the vertex's record ([`Basis::join`]), or the vertex's
 /// record at `gap` where it has none. Whether it had none.
-fn mark_vertex(draft: &mut Draft, id: VertexId, gap: f64, basis: Basis) -> bool {
+pub(crate) fn mark_vertex(draft: &mut Draft, id: VertexId, gap: f64, basis: Basis) -> bool {
     let Some(rec) = draft.vertex_mut(id) else {
         return false;
     };
