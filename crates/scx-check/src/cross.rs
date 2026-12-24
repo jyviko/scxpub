@@ -644,7 +644,8 @@
 //! asked where a surface meets itself and refuses. A net proved within `d` of its sphere, up to the
 //! poles, is that sphere for where it lies, so the pair is one surface as two spheres on two frames are,
 //! where the centres, the radii and the nets' distances differ by no more than the allowance together
-//! (`one_ball`); the coincident rule above then scores each face's boundary on the other face's own
+//! (`one_ball`), and no pole of one is a pole of the other (two halves of a dome are asked as
+//! before, by the bands of their meridians); the coincident rule above then scores each face's boundary on the other face's own
 //! surface. No side is read, as beside a plane.
 //!
 //! **A ball's net on a wall** (row `PF7719`). The same net against a cylinder's wall, itself a
@@ -1597,13 +1598,39 @@ fn charted_as(a: &scx_surface::Sphere, b: &scx_surface::Sphere) -> Option<(Surfa
     Some((Surface::Sphere(on), whole))
 }
 
+/// Where a sphere's poles are, or the points a net is drawn to a side at ([`drawn_to_a_point`]).
+fn poles(face: Face<'_>) -> Vec<Point3> {
+    let surface = face.surface();
+    match surface {
+        Surface::Sphere(s) => {
+            let f = s.frame();
+            let up = f.z().as_vec() * s.radius().mm();
+            vec![f.origin() + up, f.origin() - up]
+        }
+        Surface::Nurbs(n) => {
+            let d = n.domain();
+            [
+                (Boundary::UMin, d.min()),
+                (Boundary::UMax, d.max()),
+                (Boundary::VMin, d.min()),
+                (Boundary::VMax, d.max()),
+            ]
+            .into_iter()
+            .filter(|&(side, _)| surface.collapsed_side(side))
+            .map(|(_, corner)| surface.point(corner))
+            .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Two faces on one ball, at least one of them a net proved to be it ([`as_proved`]): the closed
 /// form's answer that the two are one surface, asked of the two spheres on one frame over the whole
 /// ball, with the two and the larger of the nets' distances from them (module doc, "Two nets of one
 /// ball"; row `PF8328`). Every point of a face is within `d` of its sphere, so of the other's by
 /// `d_a + d_b` and what the centres and radii differ by, together: that is no more than `allowed`, or
 /// the pair is asked as before. `None` for any other pair: a net beside a sphere, and two nets of which
-/// one is drawn to a point, are read.
+/// one is drawn to a point, are read, where no pole of one is a pole of the other ([`poles`]).
 // perf: PF8328: one recognition (kinds up to the cylinder) a net beside a sphere, and up to two a
 // pair of nets one of which is drawn to a point, in place of the pair's trace where both are one ball.
 fn one_ball(
@@ -1621,6 +1648,15 @@ fn one_ball(
         (Surface::Nurbs(_), Surface::Nurbs(_)) if drawn_to_a_point(b) => false,
         _ => return None,
     };
+    // Faces with a pole in common are charted about it alike: their bands and strips are read as
+    // before (two halves of a dome).
+    let (at_a, at_b) = (poles(a), poles(b));
+    if at_a
+        .iter()
+        .any(|p| at_b.iter().any(|q| (*q - *p).length() <= allowed))
+    {
+        return None;
+    }
     let mut ball =
         |f: Face<'_>| match as_proved(f, RecognizeKinds::UpToCylinder, allowed, stop, budget)? {
             (Surface::Sphere(s), off) => Some((s, off)),
@@ -12340,6 +12376,9 @@ mod tests {
         };
         let (own, net) = (ball(up, 0.0, 6.0), twin(&ball(up, 0.0, 6.0)));
         let other = twin(&ball(level, 0.0, 6.0));
+        // poles in common: asked as before
+        let upside = twin(&ball(up * -1.0, 0.0, 6.0));
+        assert!(asked(&own, &net).is_none() && asked(&net, &upside).is_none());
         for (a, b) in [(&own, &other), (&net, &other)] {
             for (a, b) in [(a, b), (b, a)] {
                 assert!(matches!(

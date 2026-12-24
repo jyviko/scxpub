@@ -158704,6 +158704,7 @@ Two balls of radius 6 on one centre, poles in different places, each less a wedg
   and the ball was thrown away. No reader takes a ball's side, only its distance, which is proved up to the poles: it is no longer asked for.
 - **The Full check reads the pair as one surface** (`cross.rs::one_ball`): a net beside a sphere, or two nets one of which is drawn to a point, each
   proved within `d` of its sphere, the centres, radii and both `d` within the allowance together. The coincident rule then judges the boundaries.
+  Only where no pole of one is a pole of the other: two halves of a dome are proved by the bands of their meridians, as before.
 - **A ball's seam runs on through a piece charted a period away.** Where a ball's face is put together again, a middle piece of its own seam whose two faces
   both place it at one side was taken for an edge inside and dropped, so the seam ended in the face (`LoopOrientation`, analytic balls too).
   `seam_through` now reads the seam line itself; the seam stays where it lies.
