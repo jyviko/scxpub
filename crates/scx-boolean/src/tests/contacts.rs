@@ -560,3 +560,81 @@ fn one_sided_edge_contacts_build_each_operand() {
     near(volume(&result(&a, &b, SUBTRACT, doc)), 1.0, 1e-9);
     assert_eq!(result(&a, &b, INTERSECT, doc).faces().count(), 0);
 }
+
+/// How a corner on a face is read (row PF7363, [`corner_on`]): a cylinder's seam vertex on a
+/// block's top, or a cavity's on its top from within. Leaning away, the seam leaves by its
+/// direction and the rim by its bend: one point. Standing on its rim's side, the rim crosses the
+/// top: no lone point. Lying along the top, its seam leaves to neither side: a line where stage 2
+/// found the whole seam on the top, and not proved, so refused, where it found none or a part.
+#[test]
+fn a_corner_on_a_face_is_a_point_only_where_every_edge_leaves_to_one_side() {
+    use crate::contact::Span;
+    use crate::faceface::{CornerOn, corner_on};
+    use crate::geom::{Operands, Side};
+    use scx_brep::EdgeShape;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_testkit::bodies::made::cylinder;
+    let doc = Document::default();
+    let slab = cuboid([0.0; 3], [20.0, 20.0, 10.0], doc);
+    let at = Point3::new(5.0, 10.0, 10.0);
+    let top = slab
+        .faces()
+        .find(|f| f.uses().all(|u| u.edge().start().point().z == 10.0))
+        .unwrap();
+    let uv: Point2 = top
+        .surface()
+        .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .foot()
+        .at;
+    // A cylinder of radius 2 along `axis`, its seam from `at` on, `out` from its axis to it.
+    let rod = |axis: Vec3, out: Vec3| {
+        let out = out / out.length();
+        let frame = Frame::new(at - out * 2.0, axis, out).unwrap();
+        cylinder(&frame, Length::from_mm(2.0), Length::from_mm(6.0), &doc)
+            .unwrap()
+            .body
+    };
+    let read = |b: &Brep, spans: &[Span]| {
+        let v = b
+            .vertices()
+            .find(|v| v.point().distance(at) < 1e-9)
+            .unwrap()
+            .id();
+        let ops = Operands { a: &slab, b };
+        corner_on(ops, Side::B, v, (top.id(), uv), spans)
+    };
+    let (x, up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    for side in [1.0, -1.0] {
+        let leaning = rod(x + up * (0.5 * side), x * 0.5 - up * side);
+        assert_eq!(read(&leaning, &[]), CornerOn::Point, "{side}");
+        let lying = rod(x, up * -side);
+        assert_eq!(read(&lying, &[]), CornerOn::Unproved, "{side}");
+        let seam = lying
+            .edges()
+            .find(|e| e.start().id() != e.end().id())
+            .unwrap();
+        let EdgeShape::Curve { interval, .. } = seam.shape() else {
+            panic!("a seam line");
+        };
+        for (hi, want) in [
+            (interval.max(), CornerOn::Through),
+            (interval.mid(), CornerOn::Unproved),
+        ] {
+            let span = Span {
+                side: Side::B,
+                edge: seam.id(),
+                face: top.id(),
+                t: Extent1d::new(interval.min(), hi).unwrap(),
+                ranged: false,
+                read: 1e-5,
+                bridged: None,
+            };
+            assert_eq!(read(&lying, &[span]), want, "{side} {hi}");
+        }
+    }
+    let standing = rod(up + Vec3::new(0.0, 1e-3, 0.0), x);
+    assert_eq!(read(&standing, &[]), CornerOn::Through);
+}

@@ -6526,7 +6526,7 @@ fn corner_lines(
 
 /// How a corner of one side meets the other side's face it lies inside ([`corner_on`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CornerOn {
+pub(crate) enum CornerOn {
     /// At that point alone: its edges all leave the face to one side.
     Point,
     /// Not at a point alone: edges leave to both sides, or one lies along the face.
@@ -6540,12 +6540,12 @@ enum CornerOn {
 /// face's tangent plane by how its curve bends against the face (a closed edge leaves both ways).
 /// A corner whose edges all leave to one side touches the face at that point alone
 /// ([`edge_touches`]), from outside its material (a cube's corner on a block's top, PF3384) or
-/// from inside it (a cavity's corner on the skin, PF7363). An edge stage 2 found lying on the
-/// face (`spans`) is a line contact, which the pieces along it read: a cylinder on a block's top,
-/// its seam on the top.
+/// from inside it (a cavity's corner on the skin, PF7363). An edge that leaves to neither
+/// and that stage 2 found lying on the face from end to end (`spans`) is a line contact, which the
+/// pieces along it read: a cylinder on a block's top, its seam on the top.
 // perf: a normal, and per edge a second derivative and at most one curvature of the face, for
 // each vertex held on a face's inside alone where no section or lying piece ends.
-fn corner_on(
+pub(crate) fn corner_on(
     ops: Operands<'_>,
     side: Side,
     v: VertexId,
@@ -6583,18 +6583,20 @@ fn corner_on(
     };
     let (mut to, mut unproved) = ([false; 2], false);
     for ed in vx.edges() {
-        if spans
-            .iter()
-            .any(|x| x.side == side && x.edge == ed.id() && x.face == face)
-        {
-            return CornerOn::Through;
-        }
         let EdgeShape::Curve { curve, interval } = ed.shape() else {
             unproved = true;
             continue;
         };
         let middle = curve.point(interval.mid());
         let size = middle.distance(vx.point());
+        let whole = |x: &Span| {
+            let short = |t: f64, end: f64| curve.point(t).distance(curve.point(end));
+            x.side == side
+                && x.edge == ed.id()
+                && x.face == face
+                && short(x.t.min().max(interval.min()), interval.min()) <= ops.capture()
+                && short(x.t.max().min(interval.max()), interval.max()) <= ops.capture()
+        };
         for (end, t, way) in [
             (ed.start(), interval.min(), 1.0),
             (ed.end(), interval.max(), -1.0),
@@ -6605,6 +6607,7 @@ fn corner_on(
             match leaves(curve, t, way, size) {
                 Some(true) => to[0] = true,
                 Some(false) => to[1] = true,
+                None if spans.iter().any(whole) => return CornerOn::Through,
                 None => unproved = true,
             }
         }
