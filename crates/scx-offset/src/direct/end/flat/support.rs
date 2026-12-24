@@ -184,12 +184,37 @@ impl Wall {
     }
 
     /// Whether nothing of the bar at `cap` lies past both planes, by more than `clear`. A
-    /// point past both has `(y - p).n + (y - q).m >= 0`.
-    pub(super) fn apart(&self, cap: Side, (p, n): Side, (q, m): Side, clear: f64) -> bool {
-        let (n, m) = (stored(n), stored(m));
+    /// point past both has `(y - p).n u + (y - q).m v >= 0` for any weights `u, v >= 0`.
+    pub(super) fn apart(
+        &self,
+        cap: Side,
+        (p, n): Side,
+        (q, m): Side,
+        [u, v]: [f64; 2],
+        clear: f64,
+    ) -> bool {
+        let (n, m) = (scaled(stored(n), u.into()), scaled(stored(m), v.into()));
         let [centre, rim] = self.top(cap, plus(n, m));
         let to = add(dot(between(p, self.o), n), dot(between(q, self.o), m));
         add(add(centre, rim), to).hi < -clear
+    }
+
+    /// Upper bounds for what lies between the end `cap` and a plane of normal `n` that it
+    /// reaches past by no more than `left`: the area of its face on that plane, and its
+    /// volume. A wedge over a segment of the disk, no deeper than the segment across the
+    /// axis and no higher than `left` along it.
+    pub(super) fn wedge(&self, left: Ivl, cap: Side, n: Vec3) -> [f64; 2] {
+        let n = stored(n);
+        let left = Ivl::new(left.lo.max(0.), left.hi);
+        let size = length(n);
+        let [_, rim] = self.top(cap, n);
+        // The rim is the radius times how fast the gap closes across the axis.
+        let depth = mul(mul(left, size), self.r).div_ulp(rim);
+        let two = Ivl::from(2.);
+        let chord = mul(two, sqrt(mul(depth, sub(mul(two, self.r), depth))));
+        let slope = dot(self.z, n).div_ulp(mul(size, length(self.z)));
+        let area = mul(chord, depth).div_ulp(slope);
+        [area.hi, mul(area, left).hi]
     }
 
     /// Upper bounds for a segment of the wall no higher than `left` past a plane of normal
