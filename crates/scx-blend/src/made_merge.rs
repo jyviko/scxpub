@@ -53,8 +53,10 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, KeptUses, Use, UseGeom};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::round_up;
 use scx_num::units::Length;
@@ -276,8 +278,8 @@ fn net_cover(
 /// the limit is not one in ulps.
 const ONE_NET: f64 = 1e-3;
 
-/// How narrow, in resolutions, a use's lift is searched for the room it leaves: a choice of
-/// method, the bound holds at any width.
+/// How narrow, in shares of the move, a use's lift is searched where it straddles the room it has
+/// to leave: a choice of method, the bound holds at any width.
 const ROOM_WIDTH: f64 = 0.25;
 
 /// Faces of a body on nets of one surface, and the one net that goes on over them all: the first
@@ -377,34 +379,46 @@ fn moved(rec: Option<&Arc<Recorded>>, apart: f64) -> Option<Option<Arc<Recorded>
 }
 
 /// Whether the use `u` still lies within what it and its edge are allowed once its face moves by up
-/// to `apart`. A record of the resolution `zone` or more grows with the move ([`moved`]); a
-/// smaller one, or none, allows a whole resolution before and after, and then the lift itself has
-/// to leave the move free.
-// perf: one lift measured for each use without such a record, on open net faces side by side alone.
+/// to `apart` ([`room_for`]).
 fn has_room(u: Use<'_>, apart: f64, zone: f64) -> bool {
-    let grows = |r: Option<&Recorded>| {
-        r.and_then(Recorded::stated)
-            .is_some_and(|a| a.length().mm() >= zone)
-    };
     let edge = u.edge();
-    if apart == 0.0 || (grows(u.bound()) && grows(edge.accuracy())) {
-        return true;
-    }
+    let states =
+        [u.bound(), edge.accuracy()].map(|r| r.and_then(Recorded::stated).map(|a| a.length().mm()));
     let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. }) =
         (edge.shape(), u.geom())
     else {
-        return false;
+        return apart == 0.0;
     };
-    scx_surface::pcurve_edge_gap(
-        u.face().surface(),
-        pc,
-        curve,
-        interval,
-        scx_surface::Aim::Width(ROOM_WIDTH * zone),
-        &mut Budget::new(BUDGET),
-        &Stop::new(),
+    room_for(
+        apart,
+        zone,
+        states,
+        (u.face().surface(), pc, curve, interval),
     )
-    .is_ok_and(|lift| round_up(lift.upper() + apart) <= zone)
+}
+
+/// Whether a trim whose use and edge state `states` keeps within what each allows once its surface
+/// moves by up to `apart`. A record of the resolution `zone` or more grows with the move
+/// ([`moved`]); a smaller one, or none, allows a whole resolution before and after, and then the
+/// lift itself has to leave the move free.
+// perf: one lift measured for each use without such a record, on open net faces side by side alone.
+fn room_for(
+    apart: f64,
+    zone: f64,
+    states: [Option<f64>; 2],
+    (surface, pcurve, curve, over): (&Surface, &Curve2, &Curve, &Extent1d),
+) -> bool {
+    let grows = |a: Option<f64>| a.is_some_and(|a| a >= zone);
+    if apart == 0.0 || states.into_iter().all(grows) {
+        return true;
+    }
+    let aim = scx_surface::Aim::Decide {
+        allowance: (zone - apart).max(0.0),
+        width: ROOM_WIDTH * apart,
+    };
+    let (budget, stop) = (&mut Budget::new(BUDGET), &Stop::new());
+    scx_surface::pcurve_edge_gap(surface, pcurve, curve, over, aim, budget, stop)
+        .is_ok_and(|lift| round_up(lift.upper() + apart) <= zone)
 }
 
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared
@@ -503,3 +517,37 @@ pub(crate) fn across_shared_nets(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod room_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_curve::{Line, Line2};
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// A trim 9.997e-6 mm off its edge, allowed 1e-5 by no record, has no room for its face to
+    /// move by 6e-9 mm: it would stand past what no record allows. One a little nearer has, and so
+    /// has one whose use and edge both state more, as those grow.
+    #[test]
+    fn a_trim_near_its_allowance_has_no_room_to_move() {
+        let (zone, apart) = (1e-5, 6e-9);
+        let world = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let plane = Surface::Plane(Plane::new(world));
+        let trim = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let over = Extent1d::new(0.0, 10.0).unwrap();
+        let room = |lift: f64, states: [Option<f64>; 2]| {
+            let edge = Curve::Line(Line::new(Point3::new(0.0, 0.0, lift), Vec3::X).unwrap());
+            room_for(apart, zone, states, (&plane, &trim, &edge, &over))
+        };
+        assert!(!room(9.997e-6, [None, None]));
+        assert!(room(9.99e-6, [None, None]));
+        assert!(!room(9.997e-6, [Some(2e-5), None]));
+        assert!(!room(9.997e-6, [Some(1e-6), Some(2e-5)]));
+        assert!(room(9.997e-6, [Some(2e-5), Some(2e-5)]));
+    }
+}

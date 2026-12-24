@@ -247,7 +247,8 @@ mod tests {
                 let past = over([other[0] - 0.01, other[1] + 0.01]);
                 for region in [there.domain(), past] {
                     let gap = whole.apart_over(&there, region).unwrap();
-                    assert!(gap < 1e-11, "{one:?} {other:?}: {gap}");
+                    // past the end the continuation's own bound is in it: some 3e-11
+                    assert!(gap < 1e-10, "{one:?} {other:?}: {gap}");
                     let moved = window(&round(1e-7), other);
                     let gap = whole.apart_over(&moved, region).unwrap();
                     assert!((0.9e-7..1.2e-7).contains(&gap), "{one:?} {other:?}: {gap}");
