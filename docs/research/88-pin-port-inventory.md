@@ -152902,3 +152902,28 @@ test of each open plane face, not measured on other shells.
 - Open: three sizes all different, a leaning odd edge smaller than the pair, and a corner without room keep their setback fill, on nets as on planes.
 - sampled: none new. retries: none. slow-downs: beside nets two passes in place of one pass and the fill. splits: the
   smaller odd round, refused, above.
+## PF7279 as built (12-23): a step's concave edge on a wall that bends both ways
+
+- A corner of one concave round between two convex ones, on a floor that bends both ways, went first (PF6158) only when every corner of the plan was such a corner.
+  A step has another kind at `K`'s back end, so its wall end kept the one-pass patch: up to 0.03 mm3 out on a block of 10, clean, solidcore's too
+  (docs/12 `pin-step-edge-on-a-curved-wall-not-rolled`).
+- `corner::saddle::rolled` now asks each group of concave rounds: it goes first unless another corner takes one of its rounds in the one pass or a saddle pass
+  holds one of its ends. A group that cannot go first holds back only its own corners. PF7282's refusal (a rail that leaves elsewhere, no room on a run) is asked
+  of the groups that do go first, no longer of the whole plan.
+- The size of `K` against its neighbours is not asked: with PF7558's patch at the back end the bodies are at the ball's volume from `K` 0.3 to 1.5.
+- A cylinder and a cone do not bend both ways and keep the patch: PF7525.
+- A mixed plan may now be refused where main built; no loss of a right body was seen. Two grids of mixed plans, main and this, under Sample (spheres 20
+  and 8, both tori, the twisted wall; every edge, or the corner's own with a far corner of another kind):
+  - the step moved, 960 plans: none main built is refused, 118 it refused are built;
+  - a slot of 1 to 3 whose two foot rounds take most of the side's edge between them, 900 plans (one ran past 100 s on main): 36 main built are refused, all of them where 2e-4 to 0.04
+    of that edge is left. The second pass fails there (`Trim`, `Rib`, `Loop`), not PF7282's test, so the refusal is not yet named "no room" (PF7852). Main's 36 bodies are 5e-3 to 0.24 mm3 off the volume from outside
+    the kernel, each with a clean check. 129 plans main refused are built.
+  - On the first grid 116 sphere bodies built here with the corner alone are within 2e-7 mm3 of that volume, and every one main built is more than 1e-5 out, by up to 0.34.
+- Open: six slot plans print no volume at a relative accuracy of 1e-12 (`Defect(StepControl)`, on a torus strip 0.02 wide in the one looked at). That body is
+  clean in the Full check in both modes and its volume is found at 1e-11: scx-mass's, not the blend's (PF7853).
+- Cost of the blend, instructions (release, Sample | Prove), one pass before and two now, `K` 1, every other edge 0.5: sphere 20 120.4 G to 0.53 G |
+  146.9 G to 3.6 G; sphere 8 120.4 G to 0.55 G | 147.1 G to 4.2 G; torus z 122.1 G to 1.7 G | 213.5 G to 9.5 G. The one pass's patch on a curved side is the
+  120 G; the flat step, whose rounds are the same as before, takes 0.23 G in both. The pin was not measured.
+- sampled: none new. retries: none. splits: none new.
+- Tests: scx-blend `odd_edge` (five walls, five sizes, both modes; a slot beside a far corner of another kind, the asks in both orders); `t_blend_replay`'s
+  sphere, torus and twisted wall values, now the ball's, with the turns on the side and the joins of the rolled corner.
