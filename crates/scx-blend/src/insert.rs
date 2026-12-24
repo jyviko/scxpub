@@ -25888,9 +25888,7 @@ impl Insert<'_> {
             // a length inside the zone with no proof behind it (a certificate the body's turn did
             // not follow, row PF8011) was read on the edge's old faces, and says nothing of this
             // one's: measured, as an edge that states none is
-            let states = e
-                .accuracy()
-                .is_some_and(|r| r.beyond(zone) || r.basis.proof().is_some());
+            let states = e.accuracy().is_some_and(|r| r.tells(zone));
             if (states && met.is_none()) || !(spline || joined) {
                 continue;
             }

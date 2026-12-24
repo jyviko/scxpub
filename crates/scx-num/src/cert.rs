@@ -710,6 +710,15 @@ impl Recorded {
     pub fn beyond(&self, zone: Length) -> bool {
         self.acc.length() > zone || self.basis.owes().is_some()
     }
+
+    /// Whether the record tells a reader how the edge it is on was made: [`Self::beyond`], or
+    /// a proof of any length. What is left is a length inside the resolution with no proof
+    /// behind it, as a turn leaves of a certificate it does not follow: the figure the mass
+    /// integrals need, and to any other reader what none says (row PF8011).
+    #[must_use]
+    pub fn tells(&self, zone: Length) -> bool {
+        self.beyond(zone) || self.basis.proof().is_some()
+    }
 }
 
 #[cfg(test)]
