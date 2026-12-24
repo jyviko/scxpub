@@ -186,7 +186,7 @@ if bodies == "axes" && valleys == "none" {
     expect(out, #{ check: "clean", faces: 6 });
 } else if tilt == 0.0 && bodies == "one" && op != "subtract" {
     expect(out, #{ check: "clean", faces: 1 });
-} else if tilt == 0.0 && valleys != "none" {
+} else if bodies == "three" && tilt == 0.0 && valleys != "none" {
     // one face a valley's piece between seams that part it for both its faces
     let faces = if valleys == "half" { 8 } else if valleys == "opposite" { 10 } else if valleys == "one" { 8 } else { 17 };
     expect(out, #{ check: "clean", faces: faces });
