@@ -4,6 +4,7 @@
 //! other.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -11,7 +12,8 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
-use super::super::intersect;
+use super::super::field::FEW_TRIES;
+use super::super::{intersect, intersect_crossing_under};
 
 fn net(k: [usize; 2], points: Vec<[f64; 3]>) -> Surface {
     let kv = |n: usize| KnotVector::new(n - 1, [vec![0.0; n], vec![1.0; n]].concat()).unwrap();
@@ -211,4 +213,46 @@ fn a_wall_that_cuts_a_corner_off_meets_it_however_short_the_stretch() {
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// A wall a hair past a corner, its search cut off before it is proved to miss: nothing is found,
+/// and that empty answer owes the proof, under Prove and Sample alike. With the search whole it is
+/// proved, and owes none.
+#[test]
+fn an_empty_answer_left_unsettled_at_a_corner_owes_its_proof() {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let p = skewed(0.0, 0.5);
+    let w = wall(2.001, -2.5, 4.5, 0.0);
+    for [a, b] in [[&p, &w], [&w, &p]] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (tries, owes) in [(Some(0), true), (None, false)] {
+                FEW_TRIES.set(tries);
+                let got = intersect_crossing_under(
+                    a,
+                    &whole,
+                    b,
+                    &whole,
+                    [Accuracy::ZERO; 2],
+                    [Length::from_mm(0.0); 2],
+                    &[],
+                    Resolution::new(Length::from_mm(1e-5)).unwrap(),
+                    Length::from_mm(1e-6),
+                    true,
+                    proofs,
+                    &mut Budget::new(400_000),
+                    &Stop::new(),
+                );
+                FEW_TRIES.set(None);
+                let mut marked = false;
+                let t = got
+                    .unwrap_or_else(|e| panic!("{proofs:?}: {:?}", e.error))
+                    .settle_with(|_| marked = true)
+                    .0;
+                let n = [t.branches.len(), t.touches.len(), t.coincident.len()];
+                assert_eq!(n, [0; 3], "{proofs:?} {tries:?}");
+                let corner = t.owed == Some(Owed::CornerPass);
+                assert_eq!(corner, owes, "{proofs:?} {tries:?}: {:?} {marked}", t.owed);
+            }
+        }
+    }
 }

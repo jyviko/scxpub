@@ -215,6 +215,8 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::bezier::{patches_within, restriction_error};
+use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{Pole, Sector, Surface};
 
@@ -2142,6 +2144,9 @@ struct Out<'a> {
     /// The surface a point's foot on the field side is sought on: `fs`, or its part over `fe`
     /// alone ([`feet_on`]). The same parameters either way.
     feet: &'a Surface,
+    /// How far at most `feet` lies from `fs` over `fe`, proved ([`restriction_error`]): what is
+    /// proved of a distance from `feet` holds of the face but for this. 0 where it is `fs`.
+    cut: f64,
     ne: &'a Extent2d,
     fe: &'a Extent2d,
     /// The field side's sector over `fe` ([`Surface::sector`]), read once per trace.
@@ -2172,23 +2177,31 @@ struct Out<'a> {
 /// domain, and a net proved planar over all of it ([`Implicit::planar`]: its normals within a
 /// cone and not wound round), which has one place at a point. Chosen from the net before the
 /// trace, never after a foot.
+///
+/// The cut is made in floating point, so it is another net than the face's: with it comes how
+/// far it lies from the face at most ([`restriction_error`]). Where that is not proved to be
+/// within the rounding of the part's own points ([`point_rounding`]), the whole net serves: an
+/// extent across a closed net's seam, whose two lines there are made one, or a sliver of a net
+/// whose far points are of another size than the sliver.
 /// perf: a net asked over part of its domain is read for its plane once a trace, and one not
-/// planar is cut once.
-///
-/// # Errors
-///
-/// [`SsiError::Unresolved`] at the extent's middle where the net is not cut there.
-fn feet_on(fs: &Surface, fe: &Extent2d) -> Result<Option<Surface>, SsiError> {
+/// planar is cut and compared with itself once.
+fn feet_on(fs: &Surface, fe: &Extent2d) -> Option<(Surface, f64)> {
     let Surface::Nurbs(n) = fs else {
-        return Ok(None);
+        return None;
     };
     let whole = n.domain();
     if whole.is_contained_by(fe, 0.0) || Implicit::planar(fs, &whole).is_some() {
-        return Ok(None);
+        return None;
     }
-    fs.to_nurbs(fe)
-        .map(|n| Some(Surface::Nurbs(Arc::new(n))))
-        .map_err(|_| unresolved_at(fs.point(fe.mid()), 0.0))
+    let part = fs.to_nurbs(fe).ok()?;
+    let off = restriction_error(n, fe, &part)?;
+    let size = part.points().points().iter().flatten();
+    let size = size.fold(0.0_f64, |m, x| m.max(x.abs()));
+    let steps = n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2;
+    if off > point_rounding(steps, size) {
+        return None;
+    }
+    Some((Surface::Nurbs(Arc::new(part)), off))
 }
 
 /// The margin of `at` inside `e`, as the pin's `PatchSide::margin` measures it: the least
@@ -2278,10 +2291,14 @@ impl Out<'_> {
             inside: found && past == 0,
             past,
             err,
-            residual: foot.distance,
+            residual: if self.cut > 0.0 {
+                up(foot.distance + self.cut)
+            } else {
+                foot.distance
+            },
             // The foot and its distance are evaluated, each to the rounding of the size.
             apart: gap.map_or(0.0, |gap| {
-                below(foot.distance - up(gap + gamma(64) * p.max_dimension()))
+                below(foot.distance - up(gap + self.cut + gamma(64) * p.max_dimension()))
             }),
         })
     }
@@ -2742,26 +2759,59 @@ fn crossed(
 }
 
 /// How many points [`nearest_cross`] places at most. Each halving of the stretch nearest the face
-/// places one, and a span's parameter halves 52 times: enough to follow two stretches to rounding.
+/// places one, and a stretch of 10 mm is down to rounding after some 45: enough to follow two.
 const NEAREST_TRIES: usize = 128;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test sets [`NEAREST_TRIES`] to on its own thread: no input is known to use them up.
+    pub(super) static FEW_TRIES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`NEAREST_TRIES`], or what a test sets for it.
+fn nearest_tries() -> usize {
+    #[cfg(test)]
+    if let Some(n) = FEW_TRIES.get() {
+        return n;
+    }
+    NEAREST_TRIES
+}
+
+/// How far the net side's point `p` may lie from the exact one at its parameters: a net's, the
+/// pin's `evaluation_rounding` ([`point_rounding`], as [`Out::apart_over`] takes it), any other
+/// kind's, a formula of fewer steps than `gamma(64)` counts.
+fn point_slack(ns: &Surface, p: Point3) -> f64 {
+    let size = p.max_dimension();
+    match ns {
+        Surface::Nurbs(n) => {
+            point_rounding(n.degree(ParamAxis::U) + n.degree(ParamAxis::V) + 2, size)
+        }
+        _ => gamma(64) * (1.0 + size),
+    }
+}
 
 /// A vertex inside the face on the span between `ends`, both outside, over a plane or a net: the
 /// stretch that may come nearest the face is halved until a point is inside or every stretch is
 /// proved to miss it (row PF7608: a wall over the sharp corner of a net for 9e-6 mm of its 10).
 ///
 /// A stretch from `x` to `y` is proved to miss the face in one of two ways. The net side strays
-/// from the chord by [`chord_net`] at most, which both allow for.
+/// from the chord by [`chord_net`] at most, and each end from its exact place by [`point_slack`],
+/// which both allow for.
 ///
 /// - By distance: `x` and `y` are farther from the face, together, than the chord is long
 ///   ([`face_gap`], a proved lower bound).
-/// - By a plane ([`parted`]): the plane through the foot of one of them, square to the way there,
-///   has the whole face on one side and the stretch on the other. A line that runs along a side
-///   of the face a little way off is far longer than it is distant, and is settled so at once.
+/// - By a plane ([`clear_by`]): the plane through the foot of one of them, square to the way
+///   there, has the whole face on one side and the stretch on the other. A line that runs along
+///   a side of the face a little way off is far longer than it is distant, and is settled so at
+///   once.
 ///
-/// A stretch halved down to one parameter passes the face within rounding, at its corner: where
-/// its end is on the face to rounding, that end is the vertex (its run is one point, a touch).
-/// Else, or where a stretch is still open after [`NEAREST_TRIES`], the span is not settled: it is
-/// taken to miss the face, as before, and the answer owes [`Owed::CornerPass`], under either rule.
+/// A stretch no longer than rounding (16 [`point_slack`]s) is one place. Where its end is that
+/// near the face it is a touch there, at its corner, and that end is the vertex (its run is one
+/// point). Stretches beside it are the same touch. Whatever else is left open leaves the span
+/// unsettled, with a touch found or without: a stretch not proved to miss after
+/// [`nearest_tries`] halvings, one whose parameters halve no further before it is that short,
+/// one place not shown to be on the face, a second touch elsewhere. That part is taken to miss
+/// the face, as before, and the answer owes [`Owed::CornerPass`], under either rule.
 /// perf: a foot a halving, and two planes against the face's control points for a stretch that
 /// distance leaves open.
 ///
@@ -2777,39 +2827,64 @@ fn nearest_cross(
     stop: &Stop,
 ) -> Result<Option<Placed>, SsiError> {
     let hull = face_hull(out.fs, out.fe);
+    let hull = hull.as_deref();
+    let slack = |x: &Placed, y: &Placed| point_slack(out.ns, x.p).max(point_slack(out.ns, y.p));
+    // The most a stretch may be long, exact end to exact end and with its straying.
+    let long = |x: &Placed, y: &Placed| {
+        let way = (y.p - x.p).length();
+        up(way * (1.0 + gamma(16)) + 2.0 * (chord_net(x.uv, y.uv, d2) + slack(x, y)))
+    };
     // How far a stretch reaches past the face, at the most: below 0 it holds no point of it.
     let reach = |x: &Placed, y: &Placed| {
-        let stray = chord_net(x.uv, y.uv, d2);
-        let size = x.p.max_dimension().max(y.p.max_dimension());
-        let long = up((y.p - x.p).length() + 2.0 * stray + gamma(64) * size);
-        let past = up(long - below(face_gap(out, x) + face_gap(out, y)));
+        let past =
+            up(long(x, y) + 2.0 * slack(x, y)
+                - below(face_gap(out, hull, x) + face_gap(out, hull, y)));
+        let stray = up(chord_net(x.uv, y.uv, d2) + slack(x, y));
         let missed = past < 0.0
-            || hull
-                .as_deref()
-                .is_some_and(|h| [x, y].iter().any(|v| parted(out.fs, h, v, [x, y], stray)));
+            || hull.is_some_and(|h| {
+                [x, y]
+                    .iter()
+                    .any(|v| clear_by(h, out.fs.point(v.q), v.p, &[x.p, y.p]) > stray)
+            });
         (!missed).then_some(past)
     };
-    // A point the span comes to within rounding of the face, or is left open at.
-    let mut closest: Option<Placed> = None;
+    let mut touch: Option<Placed> = None;
+    let mut unsettled = false;
     let mut open: Vec<(f64, [Placed; 2])> = Vec::new();
     open.extend(reach(&ends[0], &ends[1]).map(|r| (r, ends)));
-    for _ in 0..NEAREST_TRIES {
-        let Some(k) = (0..open.len()).max_by(|&i, &j| {
-            let at = |k: usize| open.get(k).map_or(f64::NEG_INFINITY, |s| s.0);
-            at(i).total_cmp(&at(j))
-        }) else {
-            break;
-        };
+    let mut tries = nearest_tries();
+    while let Some(k) = (0..open.len()).max_by(|&i, &j| {
+        let at = |k: usize| open.get(k).map_or(f64::NEG_INFINITY, |s| s.0);
+        at(i).total_cmp(&at(j))
+    }) {
         let (_, [x, y]) = open.swap_remove(k);
-        let m = x.uv + (y.uv - x.uv) * 0.5;
-        if m == x.uv || m == y.uv {
-            for v in [x, y] {
-                if closest.is_none_or(|c| v.residual < c.residual) {
-                    closest = Some(v);
-                }
+        let near = 16.0 * slack(&x, &y);
+        if long(&x, &y) <= near {
+            let off = |v: &Placed| up((v.p - out.fs.point(v.q)).length());
+            let v = if off(&y) < off(&x) { y } else { x };
+            let same = touch.is_none_or(|t| (t.p - v.p).length() <= 16.0 * near);
+            if off(&v) <= near && same {
+                touch.get_or_insert(Placed {
+                    inside: true,
+                    past: 0,
+                    err: up(err + near),
+                    ..v
+                });
+            } else {
+                unsettled = true;
             }
             continue;
         }
+        let m = x.uv + (y.uv - x.uv) * 0.5;
+        if m == x.uv || m == y.uv {
+            unsettled = true;
+            continue;
+        }
+        if tries == 0 {
+            unsettled = true;
+            break;
+        }
+        tries -= 1;
         let p = out.place(m, err, budget, stop)?;
         if p.inside {
             return Ok(Some(p));
@@ -2820,70 +2895,82 @@ fn nearest_cross(
                 .filter_map(|s| reach(&s[0], &s[1]).map(|r| (r, s))),
         );
     }
-    let left = open.first().map(|(_, [x, _])| *x);
-    let Some(v) = closest.or(left) else {
-        return Ok(None);
-    };
-    let off = up((v.p - out.fs.point(v.q)).length());
-    if off <= gamma(64) * v.p.max_dimension() {
-        return Ok(Some(Placed {
-            inside: true,
-            past: 0,
-            err,
-            ..v
-        }));
+    if unsettled {
+        out.unsettled.get_or_init(|| ());
     }
-    out.unsettled.get_or_init(|| ());
-    Ok(None)
+    Ok(touch)
 }
 
-/// A proved lower bound on the distance from `v` to the face, a plane's extent or a net: a
-/// plane's, to the point clamped into the extent, its nearest, less the rounding; a net's,
-/// [`Placed::apart`].
-fn face_gap(out: &Out<'_>, v: &Placed) -> f64 {
-    match out.fs {
-        Surface::Plane(_) => {
-            below((v.p - out.fs.point(v.q)).length() - up(gamma(64) * v.p.max_dimension()))
-        }
+/// A proved lower bound on the distance from the point `v.p` to the face, a plane's extent or a
+/// net: a plane's, how far the plane through the foot parts them ([`clear_by`]: the foot is
+/// evaluated, and only names the plane); a net's, [`Placed::apart`].
+fn face_gap(out: &Out<'_>, hull: Option<&[[Ivl; 3]]>, v: &Placed) -> f64 {
+    match (out.fs, hull) {
+        (Surface::Plane(_), Some(h)) => clear_by(h, out.fs.point(v.q), v.p, &[v.p]),
+        (Surface::Plane(_), None) => 0.0,
         _ => v.apart,
     }
 }
 
-/// Points whose convex hull holds the face `fs` over `fe`, but for rounding: a net's control
-/// points there (its weights are positive), a plane's four corners. `None` for any other kind and
-/// a net that is not cut there.
-fn face_hull(fs: &Surface, fe: &Extent2d) -> Option<Vec<Point3>> {
+/// Points, each held in a box, whose convex hull holds the face `fs` over `fe`: a net's control
+/// points there, cut from its own at `fe`'s own ends with their errors ([`patches_within`]; past
+/// the domain, on another copy of a closed net, those of the whole net), a plane's four corners
+/// ([`Surface::box_over`]). `None` for any other kind and where they are not proved.
+fn face_hull(fs: &Surface, fe: &Extent2d) -> Option<Vec<[Ivl; 3]>> {
     match fs {
         Surface::Plane(_) => {
             let (lo, hi) = (fe.min(), fe.max());
-            let corners = [lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)];
-            Some(corners.iter().map(|q| fs.point(*q)).collect())
+            [lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)]
+                .into_iter()
+                .map(|q| {
+                    let b = fs.box_over(Extent2d::from_point(q)?)?;
+                    Some([
+                        Ivl::new(b.x_min(), b.x_max()),
+                        Ivl::new(b.y_min(), b.y_max()),
+                        Ivl::new(b.z_min(), b.z_max()),
+                    ])
+                })
+                .collect()
         }
-        Surface::Nurbs(_) => {
-            let n = fs.to_nurbs(fe).ok()?;
-            let at = |p: &[f64; 3]| Point3::new(p[0], p[1], p[2]);
-            Some(n.points().points().iter().map(at).collect())
+        Surface::Nurbs(n) => {
+            let points = |h: &Hull| h.points().to_vec();
+            let Some(own) = patches_within(n, fe) else {
+                let all = n.hulls()?;
+                return Some((0..).map_while(|k| all.get(k)).flat_map(points).collect());
+            };
+            let mut held = Vec::new();
+            for p in &own {
+                held.extend(points(&Hull::of(p, 0.0)?));
+            }
+            Some(held)
         }
         _ => None,
     }
 }
 
-/// Whether the plane through the foot of `v`, square to the way from there to `v`, is proved to
-/// part the face from the stretch between `ends`, which strays from its chord by `stray` at most:
-/// every point of `hull` ([`face_hull`]) is less far along that way than both ends, by more than
-/// the straying and the rounding of the points.
-fn parted(fs: &Surface, hull: &[Point3], v: &Placed, ends: [&Placed; 2], stray: f64) -> bool {
-    let foot = fs.point(v.q);
-    let way = v.p - foot;
-    let along = |p: Point3| way.dot(p - foot);
-    let face = hull.iter().map(|c| along(*c)).fold(0.0, f64::max);
-    let near = along(ends[0].p).min(along(ends[1].p));
-    let size = hull
+/// How far at least every one of `ends` lies past every point of `hull` ([`face_hull`]) along
+/// the way from `foot` to `p`, 0 where they are not proved to: so far apart are the hull and the
+/// chord of `ends`. The way is any direction, and proves what it proves; the rest is enclosed.
+fn clear_by(hull: &[[Ivl; 3]], foot: Point3, p: Point3, ends: &[Point3]) -> f64 {
+    let way = p - foot;
+    let d = [way.x, way.y, way.z].map(Ivl::from);
+    let o = [foot.x, foot.y, foot.z].map(Ivl::from);
+    let dot = |q: [Ivl; 3]| d[0] * (q[0] - o[0]) + d[1] * (q[1] - o[1]) + d[2] * (q[2] - o[2]);
+    let len = (d[0].square() + d[1].square() + d[2].square()).sqrt();
+    let face = hull
         .iter()
-        .chain([&ends[0].p, &ends[1].p])
-        .map(|p| p.max_dimension())
-        .fold(0.0, f64::max);
-    near - face > up(way.length() * (stray + gamma(64) * size) * (1.0 + gamma(16)))
+        .map(|q| dot(*q).hi)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let near = ends
+        .iter()
+        .map(|q| dot([q.x, q.y, q.z].map(Ivl::from)).lo)
+        .fold(f64::INFINITY, f64::min);
+    let by = Ivl::from(near) - Ivl::from(face);
+    if len.lo > 0.0 && face.is_finite() && by.lo > 0.0 {
+        below((by / len).lo)
+    } else {
+        0.0
+    }
 }
 
 /// How many halvings [`slab_cross`] takes at most: past them the span's parameter is
@@ -6590,11 +6677,12 @@ pub(super) fn traced(
             joined: Vec::new(),
         }
     };
-    let part = feet_on(fs, fe)?;
+    let part = feet_on(fs, fe);
     let out = Out {
         ns,
         fs,
-        feet: part.as_ref().unwrap_or(fs),
+        feet: part.as_ref().map_or(fs, |(s, _)| s),
+        cut: part.as_ref().map_or(0.0, |(_, off)| *off),
         ne,
         fe,
         sector: sector.as_ref(),

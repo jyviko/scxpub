@@ -157424,7 +157424,9 @@ that nothing meets.
 
 **Rule.** `feet_on`: a net asked over part of its domain, and not proved planar over the whole of it, is cut to its extent
 before the trace, and feet are sought on the cut. A net planar as a whole has one place at a point and is not cut. The
-choice is made from the net, never after a foot.
+choice is made from the net, never after a foot. The cut is made in floating point, so it is another net: it is only where feet
+are sought, and how far it lies from the face at most (`bezier::restriction_error`, proved from the net's own points) is charged to every
+distance proved with it (`Placed::apart`). Where that is more than the rounding of the part's points, or not proved, the net is not cut.
 
 **Pin** (bce254529d, all fixes on): both intersectors find the one line (x 4, y 0.382840, as tall as the extents share).
 
@@ -157432,7 +157434,8 @@ choice is made from the net, never after a foot.
 straight hook over all six pairs of extents, either order; its two cells cut out as nets of their own, and a bent hook, were right and stay so),
 `cells_of_a_net_that_do_not_meet_share_nothing`.
 
-**Left.** `touch_end` and `crosses_at` still seek feet on the whole net.
+**Left.** `touch_end` and `crosses_at` still seek feet on the whole net. So does a net asked across its seam: `to_nurbs` makes the two
+lines there one, and that move is not charged, so such a net is not cut, and one that also crosses itself is answered as before.
 
 ## PF7608 as built (12-23): a line over a face's corner is found, or proved to miss, however short the stretch
 
@@ -157441,12 +157444,16 @@ the corner for less than a 64th of the span fell between them and was dropped: a
 for 2e-6 to 1e-3 of its side was answered with nothing, not a touch.
 
 **Rule.** Over a plane or a net, `nearest_cross` halves the stretch that may come nearest the face until a point lies on it or
-every stretch is proved to miss it. The proofs, each with the chord's bend and the rounding allowed for: by distance (the
-two ends are farther from the face, together, than the chord is long; the net's distances are PF7015's proved
-`apart`), or by a plane (through the foot of one end, with all the face's control points on one side of it and both ends on
-the other). A pass within rounding of the corner is a touch there. A span neither found nor settled after 128 halvings is
-taken to miss, as before, and the answer owes `Owed::CornerPass` (24, class pending: Prove and Sample alike).
-No test here reaches that. Other kinds of field side keep the 63 places: PF7664.
+every stretch is proved to miss it. The proofs, each with the chord's bend and both ends' rounding allowed for: by distance (the
+two ends are farther from the face, together, than the chord is long), or by a plane (through the foot of one end, with all the
+face on one side of it and both ends on the other). The face is held by its own control points over the extent, cut at the extent's own
+ends with their errors (`bezier::patches_within`), a plane's by its four corners enclosed. A plane's distance is read from the same
+planes, in intervals: the foot as evaluated only names the plane.
+A stretch no longer than rounding whose end is that near the face is a touch there. Whatever else is left open after 128 halvings, or
+whose parameters halve no further, is taken to miss, as before, and the answer owes `Owed::CornerPass` (24, class pending: Prove and
+Sample alike), with a touch found or without, and on an empty answer too. No input here reaches that; the tests cut the 128 short. Other
+kinds of field side keep the 63 places: PF7664. An answer names one debt, the least code: one that owes `TraceMargin` too names that alone, and
+stays pending, until PF7569 carries both.
 
 **A touch cuts nothing.** A 4 x 3 x 2 block standing on one corner on a 30 x 30 x 5 block, all twelve faces nets: cut either way
 the bodies stay whole (24 and 4500 mm3, six faces), and united they are two (4524), Full clean, Prove and Sample, at 0
@@ -157457,4 +157464,7 @@ out, where it gives nothing. The older intersector gives a crossing at 1.3e-4 mm
 
 **Tests** (`general/tests/corner_clip.rs`): `a_wall_that_cuts_a_corner_off_meets_it_however_short_the_stretch` (red on main and on
 PF7015: 32 of 320 asks), `a_wall_across_a_sharp_corner_meets_it_however_short_the_stretch`, `a_wall_through_a_sharp_corner_touches_it`,
-`a_wall_that_runs_close_along_a_side_past_the_corner_is_settled` (these three hold what was right).
+`a_wall_that_runs_close_along_a_side_past_the_corner_is_settled` (these three hold what was right),
+`an_empty_answer_left_unsettled_at_a_corner_owes_its_proof`. For the review (1247T): `bezier_tests.rs` (a sliver whose far point is of
+size 2^40, lost by the restriction; the error of ordinary parts), and in `field/tests.rs` `a_place_lost_where_a_net_is_cut_is_not_proved_off_the_face`,
+`a_plane_extents_gap_is_no_more_than_the_distance`, `a_touch_does_not_settle_a_stretch_left_open_beside_it`.
