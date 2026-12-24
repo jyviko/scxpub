@@ -781,6 +781,14 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
+    if let [a, z] = faces {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::taper::trim(body, [*a, *z], request, cx)
+        })? {
+            return Ok(include(own(made), prior));
+        }
+    }
     // A pair with a face moved out; the next takes only pairs moved in.
     if let [a, b] = faces {
         let prior = remaining.used();

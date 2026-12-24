@@ -28,6 +28,7 @@ mod rim;
 mod ringed;
 mod round;
 mod stops;
+mod taper;
 mod termination;
 
 fn mm(x: f64) -> Length {
