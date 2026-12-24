@@ -58,10 +58,6 @@ fn union(a: &Brep, b: &Brep, proofs: Proofs, doc: Document) -> Result<Brep, Bool
 /// first two spindles touch: the third union's faces end there, past the point by no more
 /// than their trim curves' fit.
 fn joined_at(seams: [f64; 3]) {
-    joined_in(seams, &[Proofs::Sample, Proofs::Prove]);
-}
-
-fn joined_in(seams: [f64; 3], modes: &[Proofs]) {
     let doc = Document::default();
     let [x, y, z] = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -71,7 +67,7 @@ fn joined_in(seams: [f64; 3], modes: &[Proofs]) {
     let sx = spindle(x, y, seams[0], doc);
     let sy = spindle(y, z, seams[1], doc);
     let sz = spindle(z, x, seams[2], doc);
-    for &proofs in modes {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
         let two = union(&sz, &sx, proofs, doc)
             .unwrap_or_else(|e| panic!("{proofs:?} {seams:?}, z and x: {e:?}"));
         let all = union(&two, &sy, proofs, doc)

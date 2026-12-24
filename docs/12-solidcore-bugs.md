@@ -8383,3 +8383,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   A curve along a side read coincident turns the interior search off (`add_boundary_curve`, `check_for_interior_curves = false`), and a line that ends on that side leaves no start on another.
 - scx did the same until PF8689; now both lines, or a refusal where they run 5e-6 to 1e-3 apart beside the rise. `g` 0.01 everywhere is one contact by the depth rule (4e-7 between the walls).
 - Row: PF8689. Evidence: `crates/scx-ssi/src/general/tests/rim_contact_start.rs` `a_line_that_leaves_a_coincident_side_and_comes_back_is_never_lost`. Seen: pin d917cbe37f.
+
+
+### `edge-crossing-beside-a-corner-of-leaves-missed`
+
+**The curve-surface search misses a crossing that lies just beside a corner of four leaves of its surface tree.**
+- Input: two equal spindles (arcs of radius 109/6, 20 long, 6 across) through one middle, each leaning 0.1 or 0.3 mm at the tip from z, the second turned 45 degrees about z; the seam of one against the other's net (`Surface::global_curve_intersect`, tolerance 1e-5).
+- Truth: the seam crosses the other spindle twice, near a tip and near the middle (the points as far along one axis as along the other).
+- solidcore (pin d917cbe37f, the application's fixes on, run): gives the crossing near the tip alone, for either seam. Its local solve, held in a leaf, finds nothing from its guesses in any of the four leaves about the middle one.
+- What a user sees: nothing here. The union still has its vertex there, 4 faces and the right volume (311.324358591 and 315.492186995), so that vertex does not come from this search.
+- scx (PF8448): under Sample a solve starts in the leaf and may end anywhere on the patch, and finds both.
+- Row: none (scx right). Evidence: `a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves` in crates/scx-surface/src/nurbs_hits/seeded.rs. Seen: pin d917cbe37f.

@@ -21,7 +21,11 @@
 //!   the curve's foot of the clamped point; else the piece's ends, then its middle and three more.
 //! - **Local solve** (`Surface::local_curve_intersect`): Newton on `S(u, v) - C(t) = 0` by the
 //!   pin's `LocalSolveNd`, its steps cut to the patch's clip and the piece and shortened where
-//!   they do not close the gap, at most [`LOCAL_STEPS`] steps; where the curve is within
+//!   they do not close the gap, at most [`LOCAL_STEPS`] steps. The leaf is only where the solve
+//!   starts: the pin holds it in the leaf and the leaf's piece of the curve, and so misses a
+//!   crossing 6e-4 from a corner of four leaves (row PF8448); here it may end anywhere on the
+//!   patch and on the piece the curve came to it with, so solves from several leaves may come to
+//!   one root, which the combining takes as one. Where the curve is within
 //!   [`TANGENT_PLANE_DEG`] of the tangent plane the closest pair from there (Newton on the
 //!   squared gap's gradient in `(u, v, t)`) where it does better. A root farther than `tol` is none.
 //! - **Ends** (`LocalSolve`'s span ends at a C0 joint or the interval's end): each end of the
@@ -1472,8 +1476,8 @@ mod tests {
     /// Row PF8448: the seam of a spindle 20 long and 6 across, on an equal spindle whose axis
     /// leans a hair from its own through the same middle. Each stands off its axis by the height
     /// along it alone, so they meet where a point's two heights are equal or opposite: the seam
-    /// crosses the other spindle near its middle and near a tip, at under two degrees to its
-    /// surface. Near the middle the crossing lies by a corner of four of the surface's leaves,
+    /// crosses the other spindle near its middle and near a tip. Near the middle it is
+    /// shallow, 2.5e-4 to the surface at the least lean here, and the crossing lies by a corner of four of the surface's leaves,
     /// and at some leans no solve held in its own leaf comes to it (nor does the pin's). Every
     /// crossing the certified search finds is found, once, on both, and no other. Each is a
     /// crossing: the seam stands hundreds of tolerances off on both sides of it. (The certified
