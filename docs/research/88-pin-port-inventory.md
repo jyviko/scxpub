@@ -161557,3 +161557,30 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF7703 as built, the taper (2026-12-24, area-lab-ovals-cross-1): two ellipse arcs at a sharp corner
+
+- The case: two tapered ovals of one sketch, B 1 mm lower, so they only cross; A cut along B's top, as the user's picks leave it. A's own taper was
+  refused at its two corners (`Seam`), before any join. **The join then builds in Sample; under Prove it is still refused, and PF7703 stays open for that.**
+- The pin does not trace the walls' intersection: `taper` offsets the outline, trims the offsets where they cross (`create_trimmed_offsets`) and rules
+  each wall from its curve to what is left of its offset (`ruled_surface_from_offset`), under the tangent and the round rules. Under `CurveExtension` it refuses a
+  profile with a corner and a piece that is neither a line nor an arc. SolidCraft then takes the tangent rule.
+- scx had that route for lines, arcs and Béziers (PF1473, PF1722). An ellipse arc now takes it too: `plan_ring`'s test of the segments' kinds is gone, as every
+  kind that can stand at a corner passes. The extension rule refuses as before.
+- **What the walls are not.** A ruled wall is off the constant lean, by calculation on the case (5 degrees, 10 high): up to 7.5e-4 mm on A's side, 1.2e-4 mm on its top
+  wall, and the straight seam up to 1.35e-3 mm from where the leaning walls cross. The zone is 1e-5. The debt says so (`RuledCorner`).
+- **The clearance** (`walls_apart_cut`) reads a cut arc's wall by the parameter it is ruled in: a circle's arc by its rational pieces, an ellipse arc by the quarter-arc parameter of its
+  drafted net, broken at the ellipse's axes wherever the arc starts (PF8349). By the angle it looked for the wall of the test's lens beside where it is built. The wall's run
+  (`EllipseRun`: its sense and ends) is chosen once from the segment as given; a descending wall is drafted over it reversed, and the clearance is given it in the cut.
+- Left undecided, though it can be built: the quarter of an ellipse of semi-axes 5 and 3 between its two axes, leaning in 0.1 over 2 (at 0.01 it builds; a circle's quarter and a cubic do at both). By
+  hand: a line at a corner of two lines is held only to a distance of twice the farthest travel, 0.566, and the arc is 0.54 from it where the corner's cell, found by halving, ends.
+- Volumes, A alone leaning in: scx 4323.8634803, solidcore 4323.8635120, the constant lean by an integral of the offset ellipses 4323.9114323. The 0.048 mm3 is the ruled walls'.
+- The test in closed form: the lens of two ellipses of semi-axes 5 and 3, from either corner, up and down, both rules, its walls measured up to 1.66e-3 mm off the lean and its
+  volume within that over the walls; leaning out, the parted corners' tangent planes against the mitred offset integral.
+- The join: B's drafted top wall and A's ruled one share their foot and part by up to 1.2e-4 mm. With the walls drafted on their ellipses (PF8349), on this base, it builds in
+  Sample: A 10 high 10033.2042812, the integral 10033.2042818, solidcore 10033.2042390; A 20 high 11993.2043137, solidcore 11993.2042616. Open: Prove refuses both (`ssi_pair`); at A 25
+  high Sample refuses (`nurbs`) and Prove builds 13608.4110765, solidcore 13608.4084187. Which of those two is nearer the leaning walls was not calculated. PS40, the leaning walls cut by
+  their traced seam, would make the two top walls one.
+- Case lab: `tapered` takes the corner rule as a fifth argument, `two_ovals` has it as the option `corner`; a tapered body's own debts are now in the report. No count of G2 seams is
+  asked under the tangent rule: beside a ruled wall or a tangent plane the walls share the tangent plane, not the curvature. SolidCraft hides only G2 seams, so it would draw these.
+- sampled: `RuledCorner` (154, pending), the existing site. retries: none. splits: none. pin-shape: the ruled walls and the straight seam; the alternative is PS40.
