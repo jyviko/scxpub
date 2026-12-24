@@ -3713,23 +3713,39 @@ fn fins_noted(
     if fins.is_empty() {
         return Ok(made);
     }
-    let Blended { done, made, fills } = made;
     let resolution = body.resolution().zone().mm();
-    let mut draft = done.body.edit();
-    let mut warnings = done.report.warnings;
-    for f in &fins {
+    let removed = fins.iter().map(|f| {
         let area = f.fin.length * 2.0 * f.scale;
-        draft.note_removed(Removed {
+        let removed = Removed {
             how: Removal::Opened,
             area,
             bound: area * resolution,
-        });
+        };
+        (f.face, removed)
+    });
+    removals_noted(made, removed.collect(), budget.used(), cx)
+}
+
+/// `made` with each of `removed` recorded on its body and warned of on the face it was of; `work`
+/// more was spent finding them. `made` as it is where there are none.
+fn removals_noted(
+    made: Blended,
+    removed: Vec<(FaceId, Removed)>,
+    work: u64,
+    cx: &Cx<'_>,
+) -> Result<Blended, InsertError> {
+    if removed.is_empty() {
+        return Ok(made);
+    }
+    let Blended { done, made, fills } = made;
+    let mut draft = done.body.edit();
+    let mut warnings = done.report.warnings;
+    for (face, r) in removed {
         warnings.push(Warning {
-            entity: Entity::Face(f.face),
-            kind: WarningKind::FeatureRemoved {
-                how: Removal::Opened,
-            },
+            entity: Entity::Face(face),
+            kind: WarningKind::FeatureRemoved { how: r.how },
         });
+        draft.note_removed(r);
     }
     let (out, noted) = draft
         .finish(cx.doc)
@@ -3737,12 +3753,7 @@ fn fins_noted(
     let changes = done.changes.then(noted, &out, |o| o);
     warnings.sort();
     warnings.dedup();
-    let report = Report::new(
-        warnings,
-        Vec::new(),
-        Vec::new(),
-        done.report.work + budget.used(),
-    );
+    let report = Report::new(warnings, Vec::new(), Vec::new(), done.report.work + work);
     Ok(Blended::new(Done::new(out, changes, report), made, fills))
 }
 
@@ -4476,7 +4487,15 @@ fn blend_asked(
     // build the face's ridge or apex (row `PF7618`)
     match crate::taken_whole::taken_whole(body, asks, mitres_free(opts), cx)? {
         Taken::No => {}
-        Taken::AtLimit(sizes) => return blend_at_limit(body, asks, &sizes, opts, cx),
+        Taken::AtLimit(sizes, lost) => {
+            let made = blend_at_limit(body, asks, &sizes, opts, cx)?;
+            let lost = lost.into_iter().map(|l| {
+                let how = Removal::Collapsed;
+                let (area, bound) = (l.area, l.bound);
+                (l.face, Removed { how, area, bound })
+            });
+            return removals_noted(made, lost.collect(), 0, cx);
+        }
         Taken::Refused(refused) => return Err(refused),
     }
     // picks whose bands take a strip or a short edge between them whole: their prisms cut

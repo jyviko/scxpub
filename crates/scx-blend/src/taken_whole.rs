@@ -30,12 +30,21 @@
 //! How near the bound that is, is read on the face ([`judged`]): the bands that meet there each stand
 //! off their place at the bound by no more than their own edge's accuracy, so the strip left is
 //! no wider than the section tolerance. A round's foot moves by its radius's change over
-//! `tan(wedge / 2)`, many times that change beside a sharp edge: such a strip is kept. That holds
-//! between planes, so nothing is built at its limit where a support of a picked edge is anything
-//! else: beside a cylinder the foot does not move in proportion to the size, and a ball read
-//! near the edge does not tell where it stands. Only the
+//! `tan(wedge / 2)`, many times that change beside a sharp edge: such a strip is kept. The bands
+//! that only end what is left (the ends of a ridge) are not asked: there is no strip for them to
+//! keep the width of, and they take the bound's size with the others, as the pin's do. Only the
 //! ring round such a face takes the bound's size (row `PF7857`: the strip was built with its ends one
-//! vertex, a body that failed its check).
+//! vertex, a body that failed its check). A strip wider than the zone that goes so, one of up to
+//! two accuracies, is warned of and recorded ([`Lost`], row `PF8426`).
+//!
+//! **Beside a cylinder** (row `PF8426`) a straight edge is one of its rulings, so a band's foot is
+//! a line on the face as between planes, but it does not move in proportion to the radius: inside
+//! a wall of radius 24 square to the top a round of `r` stands `d` in, `r = d - d^2 / 48`. The foot
+//! is a closed form ([`Beside::foot`]), and the programme is read with each such band's line
+//! tangent to it at the size asked: what is left there is then exact, and how it moves with the
+//! size is right to the first order. The bound itself is Newton's on those lines. A chamfer's
+//! foot is its setback along the plane whatever the wall is (ruling D59). Beside any other
+//! surface the balls are compared as before, and nothing is built at its limit.
 //!
 //! Chamfers are judged in setbacks, not in their balls' radii: equal setbacks between unequal
 //! walls have unequal balls, and the bound of a common ball is no common setback.
@@ -177,8 +186,20 @@ pub(crate) enum Taken {
     /// A face is taken whole: the refusal, naming the size that leaves some of it.
     Refused(InsertError),
     /// Every face taken is taken at its limit by mitred blends (module docs): built each alone
-    /// and intersected, each ask at its size here, its own where `None`.
-    AtLimit(Vec<Option<Length>>),
+    /// and intersected, each ask at its size here, its own where `None`; with each strip wider
+    /// than the zone that goes so.
+    AtLimit(Vec<Option<Length>>, Vec<Lost>),
+}
+
+/// A strip of a face left at the size asked, narrower than the section tolerance but wider than the
+/// zone, that the blends at the bound do not leave (row `PF8426`).
+pub(crate) struct Lost {
+    /// The face it was of.
+    pub(crate) face: FaceId,
+    /// Its area, an upper bound (mm²).
+    pub(crate) area: f64,
+    /// An upper bound on the volume between the blends asked and those at the bound (mm³).
+    pub(crate) bound: f64,
 }
 
 /// Whether `asks` take a convex polygon face whole (module docs). Refused:
@@ -212,11 +233,12 @@ pub(crate) fn taken_whole(
             faces.extend(edge.fins().map(|f| f.face));
         }
     }
-    // only between planes does a band's foot move in proportion to its size (module docs)
-    let flat = asks
+    // beside planes and cylinders alone is a band's foot a line, known at every size (module docs)
+    let ruled = asks
         .iter()
         .flat_map(|a| &a.edges)
-        .all(|&e| between_planes(body, e));
+        .all(|&e| between_ruled(body, e));
+    let mut lost: Vec<Lost> = Vec::new();
     let mut taken = false;
     // the edges round faces met at their bound, with it, and whether one is passed
     let (mut limit, mut past): (BTreeMap<EdgeId, f64>, bool) = (BTreeMap::new(), false);
@@ -250,11 +272,12 @@ pub(crate) fn taken_whole(
             .iter()
             .fold([0.0, 0.0], |m, c| [m[0] + c[0] / n, m[1] + c[1] / n]);
         // chamfers alone are read in setbacks (module docs), anything else in balls' radii
-        let setbacks = flat
+        let setbacks = ruled
             && edges
                 .iter()
                 .all(|&e| of(e).is_some_and(|a| matches!(a.size, Size::Chamfer(_))));
         let mut bands: Vec<Band> = Vec::with_capacity(edges.len());
+        let mut beside: Vec<Option<Beside>> = Vec::with_capacity(edges.len());
         let mut first: Option<(EdgeId, f64)> = None;
         let mut fits = true;
         for &e in &edges {
@@ -296,7 +319,8 @@ pub(crate) fn taken_whole(
                 (ax, ay, b) = (-ax, -ay, -b);
             }
             let d_in = STEP_IN * length;
-            let q = half + (x * ax + y * ay) * d_in;
+            let inward = x * ax + y * ay;
+            let q = half + inward * d_in;
             let touch = ball_through(
                 crate::fit::Feet::Proved,
                 &ball,
@@ -319,18 +343,27 @@ pub(crate) fn taken_whole(
             } else {
                 (1.0, roll.per_radius)
             };
+            let wall = ruled.then(|| Beside::of(&ball, k, half, inward)).flatten();
+            // a chamfer's foot stands its setback in along the plane, whatever the wall is
+            let slope = if setbacks && wall.is_some() {
+                1.0
+            } else {
+                through.rho / d_in * unit
+            };
             bands.push(Band {
-                line: [ax, ay, b, through.rho / d_in * unit],
+                line: [ax, ay, b, slope],
                 size: roll.radius * unit,
                 accuracy,
+                length,
             });
+            beside.push(wall.filter(|_| !setbacks));
             first = first.or(Some((e, own)));
         }
         if !fits {
             continue;
         }
-        let j = if flat {
-            judged(&bands)
+        let j = if ruled {
+            judged_beside(&bands, &beside)
         } else {
             judged_by_balls(&bands)
         };
@@ -344,6 +377,13 @@ pub(crate) fn taken_whole(
             Reach::At => {
                 taken |= j.point;
                 limit.extend(edges.iter().map(|&e| (e, j.best * own)));
+                if j.strip[0] > near.0 {
+                    lost.push(Lost {
+                        face: f,
+                        area: j.strip[0] * j.strip[1],
+                        bound: between(&bands, &beside, j.best, setbacks),
+                    });
+                }
             }
         }
         // open: less the pin's fit margin, in the ask's own size
@@ -352,14 +392,14 @@ pub(crate) fn taken_whole(
             least = Some((named, first));
         }
     }
-    if flat
+    if ruled
         && mitres
         && !limit.is_empty()
         && !past
         && let Some(own) = mitred(body, asks, &mut budget, cx.stop)?
     {
         if let Some(sizes) = sizes_at(asks, own, &limit) {
-            return Ok(Taken::AtLimit(sizes));
+            return Ok(Taken::AtLimit(sizes, lost));
         }
         // one ask of two rings that would take two sizes: neither is what was asked
         taken = true;
@@ -372,14 +412,145 @@ pub(crate) fn taken_whole(
         }))
 }
 
-/// Whether both faces of edge `e` are planes (a net put on its plane is one, `flat_corner::nets`).
-fn between_planes(body: &Brep, e: EdgeId) -> bool {
+/// Whether both faces of edge `e` are planes (a net put on its plane is one, `flat_corner::nets`)
+/// or cylinders, whose straight edges are rulings.
+fn between_ruled(body: &Brep, e: EdgeId) -> bool {
     body.edge(e).is_some_and(|x| {
         x.fins().all(|f| {
             body.face(f.face)
-                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
         })
     })
+}
+
+/// The cylinder beside a plane face along one of its straight edges, in the section square to the
+/// edge: a point there is how far in from the edge it lies on the face, and how far off the face on
+/// the ball's side.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    /// The axis.
+    axis: [f64; 2],
+    radius: f64,
+    /// `1` for a ball outside the cylinder, `-1` for one inside.
+    out: f64,
+}
+
+impl Beside {
+    /// The wall of `ball` across from its plane support `k`, seen from `at` on the edge, `inward`
+    /// the unit direction in on the face; `None` where it is no cylinder.
+    fn of(ball: &Ball<'_>, k: usize, at: Point3, inward: Vec3) -> Option<Self> {
+        let j = 1 - k.min(1);
+        let (Surface::Plane(face), Surface::Cylinder(wall)) =
+            (ball.surfaces.get(k)?, ball.surfaces.get(j)?)
+        else {
+            return None;
+        };
+        let up = Vec3::from(face.frame().z()) * ball.sides.get(k)?.sign();
+        let to = wall.frame().origin() - at;
+        Some(Self {
+            axis: [to.dot(inward), to.dot(up)],
+            radius: wall.radius().mm(),
+            out: ball.sides.get(j)?.sign() * wall.sense().sign(),
+        })
+    }
+
+    /// Where the ball of radius `size` that touches both stands on the face, in from the edge, and
+    /// how fast the radius grows with that. Its centre is `size` off the face and `radius` more or
+    /// less `size` from the axis, on the edge's side of the axis. `None` where no such ball is.
+    fn foot(&self, size: f64) -> Option<[f64; 2]> {
+        let [across, off] = self.axis;
+        let (reach, rise) = (self.radius + self.out * size, size - off);
+        let square = reach * reach - rise * rise;
+        if !(reach > 0.0) || !(square > 0.0) {
+            return None;
+        }
+        let root = square.sqrt();
+        let side = -across.signum();
+        let foot = across + side * root;
+        let slope = root / (side * (self.out * reach - rise));
+        (foot > 0.0 && slope > 0.0 && slope.is_finite()).then_some([foot, slope])
+    }
+}
+
+/// `bands` with the line of each beside a cylinder tangent to its foot at `size`; `None` where one
+/// has no foot there.
+fn tangent_at(bands: &[Band], beside: &[Option<Beside>], size: f64) -> Option<Vec<Band>> {
+    bands
+        .iter()
+        .zip(beside)
+        .map(|(b, wall)| {
+            let Some(wall) = wall else {
+                return Some(*b);
+            };
+            let [foot, slope] = wall.foot(size)?;
+            let [ax, ay, c, _] = b.line;
+            Some(Band {
+                line: [ax, ay, c + size / slope - foot, slope],
+                ..*b
+            })
+        })
+        .collect()
+}
+
+/// Newton's steps on the bound beside cylinders, at most: each doubles the digits, and 53 bits are
+/// there in seven from one.
+const TANGENTS: usize = 8;
+
+/// [`judged`] where some of the bands stand beside a cylinder (module docs). Where a ball of the
+/// size asked fits none of the walls, or the bound is not reached, the balls are compared as they
+/// are near the edges ([`judged_by_balls`]), which only names a size.
+fn judged_beside(bands: &[Band], beside: &[Option<Beside>]) -> Option<Judged> {
+    if beside.iter().all(Option::is_none) {
+        return judged(bands);
+    }
+    let near_edges = judged_by_balls(bands)?;
+    // at the size asked: whether some of the face is left is exact
+    let asked = bands.iter().map(|b| b.size).fold(f64::INFINITY, f64::min);
+    let first = tangent_at(bands, beside, asked).and_then(|b| judged(&b));
+    if let Some(j) = first
+        && j.reach == Reach::Short
+    {
+        return Some(j);
+    }
+    let named = Some(Judged {
+        reach: match near_edges.reach {
+            Reach::At => Reach::Past,
+            r => r,
+        },
+        ..near_edges
+    });
+    let mut best = first.map_or(near_edges.best, |j| j.best);
+    for _ in 0..TANGENTS {
+        let Some(j) = tangent_at(bands, beside, best).and_then(|b| judged(&b)) else {
+            return named;
+        };
+        if (j.best - best).abs() <= gamma(1024) * best {
+            return Some(j);
+        }
+        best = j.best;
+    }
+    named
+}
+
+/// An upper bound on the volume between the blends of `bands` at the sizes asked and at the bound
+/// `best`: over each edge's length, twice the change of what the section loses. A ball's arc
+/// moves with the walls it touches, so that change is `2 r (cot(w / 2) - (pi - w) / 2)` for one of
+/// the radius, `w` the angle between the walls at its feet (`tan(w / 2)` the band's slope), beside
+/// a cylinder too; a chamfer's is no more than its chord, `2 s`. Twice, for the change on the way.
+fn between(bands: &[Band], beside: &[Option<Beside>], best: f64, setbacks: bool) -> f64 {
+    let bands = tangent_at(bands, beside, best).unwrap_or_else(|| bands.to_vec());
+    bands
+        .iter()
+        .map(|b| {
+            let cot = 1.0 / b.line[3];
+            let share = if setbacks {
+                1.0
+            } else {
+                cot - fmath::atan2(cot, 1.0)
+            };
+            2.0 * b.length * (best - b.size).abs() * 2.0 * best * share
+        })
+        .sum()
 }
 
 /// Each ask's size where the edges of `limit` take their faces' bounds and any other keeps `own`:
@@ -779,6 +950,8 @@ struct Band {
     size: f64,
     /// How far the edge may stand off its curve.
     accuracy: f64,
+    /// The edge's length.
+    length: f64,
 }
 
 /// How far the bands round a face take it.
@@ -788,8 +961,7 @@ enum Reach {
     Short,
     /// Nothing of it but a point or a segment, to the edges' accuracy.
     At,
-    /// They pass its bound; or the bands that bound it meet to the accuracy, and another of the
-    /// ring would have to move by more than its own to meet them there.
+    /// They pass its bound.
     Past,
 }
 
@@ -803,6 +975,9 @@ struct Judged {
     /// The largest accuracy round the face.
     accuracy: f64,
     reach: Reach,
+    /// The width and length, at most, of what is left of the face at the sizes asked where
+    /// [`Reach::At`] takes it: 0 at or past the bound.
+    strip: [f64; 2],
 }
 
 /// [`judged`] where a support is no plane: the balls' radii compared as they are, to the first
@@ -825,6 +1000,7 @@ fn judged_by_balls(bands: &[Band]) -> Option<Judged> {
         } else {
             Reach::Short
         },
+        strip: [0.0; 2],
     })
 }
 
@@ -861,21 +1037,25 @@ fn judged(bands: &[Band]) -> Option<Judged> {
             .all(|[x, y, _]| t * (ax * x + ay * y + c) - best <= rounding + SLACK * (1.0 + best))
     };
     let reach = if bands.iter().filter(|b| bounds(b)).all(near) {
-        if bands.iter().all(near) {
-            Reach::At
-        } else {
-            Reach::Past
-        }
+        Reach::At
     } else if left < 0.0 {
         Reach::Past
     } else {
         Reach::Short
+    };
+    let widest = |of: &mut dyn Iterator<Item = &Band>| {
+        let t = of.map(|b| b.line[3]).fold(f64::INFINITY, f64::min);
+        2.0 * (left - rounding).max(0.0) / t
     };
     Some(Judged {
         best,
         point: spread(&deep) <= accuracy,
         accuracy,
         reach,
+        strip: [
+            widest(&mut bands.iter().filter(|b| bounds(b))),
+            spread(&deep) + widest(&mut bands.iter()),
+        ],
     })
 }
 
@@ -963,6 +1143,7 @@ mod tests {
             line,
             size,
             accuracy: 1e-5,
+            length: 1.0,
         })
     }
 
@@ -996,8 +1177,8 @@ mod tests {
     }
 
     /// The foot moves by the size's change over `t`: beside a sharp edge (`t` a quarter) four times
-    /// as far, so the strip is kept where a square wall's is not. An end band that would
-    /// have to move further than its edge's accuracy leaves nothing to build.
+    /// as far, so the strip is kept where a square wall's is not. An end band beside a sharp edge
+    /// does not count: it only ends the ridge.
     #[test]
     fn a_strip_is_measured_on_the_face_and_band_by_band() {
         for (off, reach) in [(-0.9e-5, Reach::Short), (-0.2e-5, Reach::At)] {
@@ -1006,7 +1187,8 @@ mod tests {
             assert_eq!(j.reach, reach, "off {off:e}");
         }
         let j = from_each_start(rectangle([120.0, 10.0], [1.0, 0.25], 5.0 - 0.9e-5));
-        assert_eq!(j.reach, Reach::Past);
+        assert_eq!(j.reach, Reach::At);
+        assert!((j.strip[0] - 1.8e-5).abs() < 1e-11, "{j:?}");
         // the bounding bands' own accuracy counts, not the ends'
         let mut bands = rectangle([30.0, 10.0], [1.0, 1.0], 5.0 - 0.9e-5);
         for b in bands.iter_mut().skip(1).step_by(2) {
@@ -1017,6 +1199,74 @@ mod tests {
             b.accuracy = 1e-6;
         }
         assert_eq!(from_each_start(bands).reach, Reach::Short);
+    }
+
+    /// Inside a wall of radius 24 square to the face a ball of `r` stands `24 - sqrt(576 - 48 r)`
+    /// in; outside one of radius `R`, `sqrt(R^2 + 2 R r) - R` past the ruling facing the face.
+    /// A top 30 x 20 with its long sides such walls closes at `10 - 100 / 48`, one with its ends
+    /// such at 10.
+    #[test]
+    fn a_top_beside_cylinders_closes_where_their_feet_meet() {
+        let inside = Beside {
+            axis: [24.0, 0.0],
+            radius: 24.0,
+            out: -1.0,
+        };
+        for r in [0.5, 7.0, 95.0 / 12.0, 10.0, 11.9] {
+            let [foot, slope] = inside.foot(r).unwrap();
+            let want = 24.0 - (576.0 - 48.0 * r).sqrt();
+            assert!((foot - want).abs() < 1e-13 * 24.0, "{r}: {foot}, {want}");
+            assert!((slope - (1.0 - want / 24.0)).abs() < 1e-12, "{r}: {slope}");
+        }
+        assert!(inside.foot(12.1).is_none());
+        let outside = Beside {
+            axis: [-5.0, 0.0],
+            radius: 5.0,
+            out: 1.0,
+        };
+        let [foot, slope] = outside.foot(2.0).unwrap();
+        assert!((foot - (45.0_f64.sqrt() - 5.0)).abs() < 1e-14, "{foot}");
+        // d (d + 10) = 10 r
+        assert!((slope - (2.0 * foot + 10.0) / 10.0).abs() < 1e-14);
+        let closes = 95.0 / 12.0;
+        for (long, bound, sizes) in [
+            (
+                true,
+                closes,
+                [
+                    (closes - 0.9e-5, Reach::Short),
+                    (closes - 0.5e-5, Reach::At),
+                    (closes, Reach::At),
+                    (7.0, Reach::Short),
+                    (closes + 0.9e-5, Reach::Past),
+                    (9.0, Reach::Past),
+                    (11.0, Reach::Past),
+                ],
+            ),
+            (
+                false,
+                10.0,
+                [
+                    (10.0 - 1.2e-5, Reach::Short),
+                    (10.0 - 0.9e-5, Reach::At),
+                    (10.0, Reach::At),
+                    (7.0, Reach::Short),
+                    (10.0 + 1.2e-5, Reach::Past),
+                    (11.0, Reach::Past),
+                    (11.9, Reach::Past),
+                ],
+            ),
+        ] {
+            let walls = [0, 1, 2, 3].map(|i| ((i % 2 == 0) == long).then_some(inside));
+            for (size, reach) in sizes {
+                let bands = rectangle([30.0, 20.0], [1.0, 1.0], size);
+                let j = judged_beside(&bands, &walls).unwrap();
+                assert_eq!(j.reach, reach, "long {long}, {size}: {j:?}");
+                if reach != Reach::Short {
+                    assert!((j.best - bound).abs() < 1e-11, "long {long}, {size}: {j:?}");
+                }
+            }
+        }
     }
 
     #[test]
