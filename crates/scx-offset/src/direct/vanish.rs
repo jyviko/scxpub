@@ -480,6 +480,12 @@ fn square_to(axis: Vec3, v: Vec3<Ivl>) -> Vec3<Ivl> {
     v - axis.map(|a| a * along)
 }
 
+/// From `c` to the point `off` from `p`.
+fn apart(c: Point3, p: Point3, off: Vec3) -> Vec3<Ivl> {
+    let at = |e| super::rim::height((c, e), p, off);
+    Vec3::new(at(Vec3::X), at(Vec3::Y), at(Vec3::Z))
+}
+
 /// From the axis through `o` square to it to the point `off` from `p`. Most of the way along
 /// the axis is taken off before anything is rounded, so a far section reads as a near one.
 fn radial((o, axis): (Point3, Vec3), p: Point3, off: Vec3) -> Vec3<Ivl> {
@@ -549,21 +555,24 @@ impl End {
     /// About how far along the unit `d` the line through `o` leaves the bevel, and on which
     /// side of the middle of a round cap: such a line meets it twice. The distance of lines
     /// along `d` from the axis is convex, so between the rails and the ridge none turns
-    /// tangent, and the corners tell which meeting is kept. Where they do not, both count.
-    fn stops(&self, o: Point3, d: Vec3) -> Option<[(f64, f64); 2]> {
+    /// tangent, and the corners tell which meeting is kept. They are read from the cap's own
+    /// centre along `dir`, which encloses the line's direction: from a centre moved beside a
+    /// far `o` the rounding could turn both signs. Where they do not surely agree, both count.
+    fn stops(&self, o: Point3, d: Vec3, dir: Vec3<Ivl>) -> Option<[(f64, f64); 2]> {
         let eps = 128. * f64::EPSILON;
-        let round = |c: Point3, w: Vec3, d: Vec3, r: f64| {
+        let clear = (dir.norm() * Ivl::from(eps)).hi;
+        let round = |corners: [Vec3<Ivl>; 2], w: Vec3, d: Vec3, r: f64| {
             let dd = d.dot(d);
             let mid = -w.dot(d) / dd;
             let near = w + d * mid;
             let half = ((r - near.length()) * (r + near.length()) / dd).sqrt();
-            let [a, b] = self.rim.map(|q| (q - c).dot(d));
-            let clear = eps * r;
+            let [a, b] = corners.map(|w| w.dot(dir));
+            let clear = clear * r;
             let at = |side: f64| (mid + side * half, side);
             (dd > eps && half.is_finite()).then(|| {
-                if a > clear && b > clear {
+                if a.lo > clear && b.lo > clear {
                     [at(1.); 2]
-                } else if a < -clear && b < -clear {
+                } else if a.hi < -clear && b.hi < -clear {
                     [at(-1.); 2]
                 } else {
                     [at(-1.), at(1.)]
@@ -578,11 +587,11 @@ impl End {
                 }
                 [(-over(o, (z, w)) / rate, 0.); 2]
             }
-            Cap::Ball(c, r) => round(c, o - c, d, r)?,
+            Cap::Ball(c, r) => round(self.rim.map(|q| apart(c, q, Vec3::ZERO)), o - c, d, r)?,
             Cap::Rod(c, axis, r) => {
                 let flat = |v: Vec3| v - axis * v.dot(axis);
-                let c = beside(c, axis, o);
-                round(c, flat(o - c), flat(d), r)?
+                let corners = self.rim.map(|q| radial((c, axis), q, Vec3::ZERO));
+                round(corners, flat(o - beside(c, axis, o)), flat(d), r)?
             }
         };
         at.iter().all(|(t, _)| t.is_finite()).then_some(at)
@@ -600,10 +609,6 @@ impl End {
         dir: Vec3<Ivl>,
     ) -> Option<Ivl> {
         let zero = Ivl::from(0.);
-        let from = |c: Point3| {
-            let at = |e| super::rim::height((c, e), p, off);
-            Vec3::new(at(Vec3::X), at(Vec3::Y), at(Vec3::Z)) + step
-        };
         let round = |w: Vec3<Ivl>, d: Vec3<Ivl>, r: f64| {
             let dd = d.norm_squared();
             let mid = zero - w.dot(d) / dd;
@@ -616,7 +621,7 @@ impl End {
                 let short = super::rim::height((z, w), p, off) + step.dot(stored(w));
                 (zero - short) / dir.dot(stored(w))
             }
-            Cap::Ball(c, r) => round(from(c), dir, r)?,
+            Cap::Ball(c, r) => round(apart(c, p, off) + step, dir, r)?,
             Cap::Rod(c, axis, r) => {
                 let w = radial((c, axis), p, off) + square_to(axis, step);
                 round(w, square_to(axis, dir), r)?
@@ -679,6 +684,16 @@ struct Meeting {
 }
 
 impl Meeting {
+    /// The way the line runs, any length. Between two flat supports it is their normals' own
+    /// cross product, which on a narrow wedge `along` holds only roughly. On a round support
+    /// both ends are flat, and take no side.
+    fn direction(&self) -> Vec3<Ivl> {
+        match self.supports {
+            [Support::Plane(_, u), Support::Plane(_, v)] => stored(u).cross(stored(v)),
+            _ => stored(self.along),
+        }
+    }
+
     /// The line in the section through the point `off`
     /// from `p`, a rounded point of it. The step from there onto the two stored supports is
     /// enclosed with it, so what rounding lost in finding the point is not lost here.
@@ -816,7 +831,7 @@ impl Meeting {
         let mut found = Vec::with_capacity(4);
         let (mut lo, mut hi, mut more) = (f64::INFINITY, f64::NEG_INFINITY, 0.);
         for end in &self.ends {
-            let Some(stops) = end.stops(p + self.on, self.along) else {
+            let Some(stops) = end.stops(p + self.on, self.along, self.direction()) else {
                 // The end cannot be placed. A plane that stands equally far off everywhere
                 // along the line needs no end.
                 let at = self.section(target, p, self.on, zone * 0.5, way)?;
@@ -2088,8 +2103,9 @@ mod tests {
 
     /// Ends at -2^32 and 2^88: from the far one the near one is rounded to 0, and a plane tilted
     /// by 2^-47 along the ridge looked reached there while 2^-15 short. On a wall with two flat
-    /// caps, and between two flat rails with a ball at the near end. A plane parallel to the
-    /// ridge does not see the rounding, and one 2^-14 further out clears it.
+    /// caps, and between two flat rails with a ball at the near end, or from 2^91 a leaning rod,
+    /// whose far side the corners seemed to be on. A plane parallel to the ridge does not see
+    /// the rounding, and one 2^-14 further out clears it.
     #[test]
     fn a_tilted_plane_is_held_to_an_end_that_a_far_start_rounds_away() {
         let near = 4_294_967_296.;
@@ -2107,30 +2123,38 @@ mod tests {
                 let got = closes_on_a_wall((Vec3::Z, Vec3::X, 10.), rail, caps, start, to);
                 assert_eq!(got, gone, "wall: {out:e} {lean:e} from {start}");
 
-                let n = Vec3::new(1., 1., 0.) / 2f64.sqrt();
-                let p = Point3::new(-1., 0., start);
-                let id = ends()[0].1;
-                let asked = asked(id, p, n, (Point3::ORIGIN + n * out, n - Vec3::Z * lean));
-                let ball = Cap::Ball(Point3::ORIGIN, near);
-                let flat = Cap::Plane(Point3::new(0., 0., far), Vec3::Z);
-                for along in [Vec3::Z, -Vec3::Z] {
-                    let (u, v) = if along.z > 0. {
-                        (Vec3::X, Vec3::Y)
-                    } else {
-                        (Vec3::Y, Vec3::X)
-                    };
-                    let meeting = Meeting {
-                        on: Vec3::X,
-                        along,
-                        supports: [u, v].map(|u| Support::Plane(Point3::ORIGIN, u)),
-                        across: along,
-                        ends: [(ball, -near), (flat, far)].map(|(cap, z)| End {
-                            cap: Some(cap),
-                            rim: [Point3::new(-1., 0., z), Point3::new(0., -1., z)],
-                        }),
-                    };
-                    let got = meeting.reached(&asked, p, n, 1., zone());
-                    assert_eq!(got, gone, "ball: {out:e} {lean:e} from {start} {along:?}");
+                let ball = (Cap::Ball(Point3::ORIGIN, near), far, [-near; 2]);
+                // The ridge leaves the rod at z = -13 r / 12.
+                let axis = Vec3::new(12. / 13., 0., 5. / 13.);
+                let low = |x: f64, y: f64| (5. * x - 13. * (near * near - y * y).sqrt()) / 12.;
+                let rod = Cap::Rod(Point3::ORIGIN, axis, near);
+                let rod = (rod, 8. * far, [low(-1., 0.), low(0., -1.)]);
+                for (cap, far, [a, b]) in [ball, rod] {
+                    let start = if start > 0. { far } else { a };
+                    let n = Vec3::new(1., 1., 0.) / 2f64.sqrt();
+                    let p = Point3::new(-1., 0., start);
+                    let id = ends()[0].1;
+                    let asked = asked(id, p, n, (Point3::ORIGIN + n * out, n - Vec3::Z * lean));
+                    let flat = Cap::Plane(Point3::new(0., 0., far), Vec3::Z);
+                    for along in [Vec3::Z, -Vec3::Z] {
+                        let (u, v) = if along.z > 0. {
+                            (Vec3::X, Vec3::Y)
+                        } else {
+                            (Vec3::Y, Vec3::X)
+                        };
+                        let meeting = Meeting {
+                            on: Vec3::X,
+                            along,
+                            supports: [u, v].map(|u| Support::Plane(Point3::ORIGIN, u)),
+                            across: along,
+                            ends: [(cap, a, b), (flat, far, far)].map(|(cap, a, b)| End {
+                                cap: Some(cap),
+                                rim: [Point3::new(-1., 0., a), Point3::new(0., -1., b)],
+                            }),
+                        };
+                        let got = meeting.reached(&asked, p, n, 1., zone());
+                        assert_eq!(got, gone, "{cap:?}: {out:e} {lean:e} {start} {along:?}");
+                    }
                 }
             }
         }
