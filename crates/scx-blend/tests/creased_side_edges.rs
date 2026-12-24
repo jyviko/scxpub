@@ -826,7 +826,7 @@ fn a_chain_of_short_walls_shares_the_bound_along_it() {
                         assert!(
                             found.undecided.iter().all(|u| matches!(
                                 u,
-                                scx_check::Undecided::SsiRefused {
+                                Undecided::SsiRefused {
                                     cause: scx_ssi::SsiError::Unresolved { .. },
                                     ..
                                 }
