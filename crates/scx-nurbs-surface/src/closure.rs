@@ -519,8 +519,23 @@ fn weights_apart(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64]) -> Option
     if w.len() != p.len() || v.len() != q.len() || p.len() != q.len() {
         return None;
     }
+    let f = share_moved(w, v)?;
+    let q0 = q.first()?;
+    let gap = most_apart(p, q);
+    let reach = q.iter().fold(0.0_f64, |m, b| m.max(apart(b, q0)));
+    let bound = Ivl::from(gap) + Ivl::from(f) * Ivl::from(reach);
+    bound.is_finite().then_some(bound.hi)
+}
+
+/// `2 e / (1 - e)` of [`weights_apart_within`], rounded up: how much of itself a pole's share of
+/// a curve moves by at most, between the weights `w` and `v`. Zero for equal weights; `None`
+/// where they are not all positive, or one is apart from its twin by its whole size.
+fn share_moved(w: &[f64], v: &[f64]) -> Option<f64> {
     if !w.iter().chain(v).all(|&x| x.is_finite() && x > 0.0) {
         return None;
+    }
+    if w == v {
+        return Some(0.0);
     }
     let mut e = 0.0_f64;
     for (&a, &b) in w.iter().zip(v) {
@@ -530,12 +545,49 @@ fn weights_apart(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64]) -> Option
     if e.is_nan() || e >= 1.0 {
         return None;
     }
-    let q0 = q.first()?;
-    let gap = most_apart(p, q);
-    let reach = q.iter().fold(0.0_f64, |m, b| m.max(apart(b, q0)));
     let f = Ivl::from(2.0) * Ivl::from(e) / (Ivl::from(1.0) - Ivl::from(e));
-    let bound = Ivl::from(gap) + f * Ivl::from(reach);
-    bound.is_finite().then_some(bound.hi)
+    f.is_finite().then_some(f.hi)
+}
+
+/// [`weights_apart`] of the curves as evaluation reads them, the poles the quotients `x_i / w_i`
+/// and `y_i / v_i` of the stored homogeneous points, each enclosed: a stored point is its
+/// quotient rounded, and two quotients may round to one point. Zero for equal rows.
+fn quotients_apart(x: &[[f64; 3]], w: &[f64], y: &[[f64; 3]], v: &[f64]) -> Option<f64> {
+    if w.len() != x.len() || v.len() != y.len() || x.len() != y.len() {
+        return None;
+    }
+    let f = share_moved(w, v)?;
+    let (y0, v0) = (y.first()?, *v.first()?);
+    let (mut gap, mut reach) = (0.0_f64, 0.0_f64);
+    for ((a, &wa), (b, &wb)) in x.iter().zip(w).zip(y.iter().zip(v)) {
+        gap = gap.max(quotient_apart(a, wa, b, wb));
+        reach = reach.max(quotient_apart(b, wb, y0, v0));
+    }
+    let bound = Ivl::from(gap) + Ivl::from(f) * Ivl::from(reach);
+    bound.is_finite().then_some(if gap == 0.0 && f == 0.0 {
+        0.0
+    } else {
+        bound.hi
+    })
+}
+
+/// The distance between the points `a / w` and `b / v`, rounded up: the numerators' difference
+/// over the weight where that is one, which loses nothing to the size of the coordinates.
+/// Nothing for two equal pairs.
+fn quotient_apart(a: &[f64; 3], w: f64, b: &[f64; 3], v: f64) -> f64 {
+    if w == v && a == b {
+        return 0.0;
+    }
+    let ([ax, ay, az], [bx, by, bz]) = (*a, *b);
+    let d = |s: f64, t: f64| {
+        if w == v {
+            (Ivl::from(s) - Ivl::from(t)) / Ivl::from(w)
+        } else {
+            Ivl::from(s) / Ivl::from(w) - Ivl::from(t) / Ivl::from(v)
+        }
+    };
+    let (x, y, z) = (d(ax, bx), d(ay, by), d(az, bz));
+    round_up((x * x + y * y + z * z).sqrt().hi)
 }
 
 /// The distance between two points, rounded up.
@@ -913,6 +965,10 @@ impl NurbsSurface<3> {
     /// [`NurbsSurface::with_stated_period`]) allows such a gap, which no partial counts. Nothing
     /// for end rows equal to the bit.
     ///
+    /// The larger of two readings of a rational net's end rows: its control points, and the
+    /// quotients of the homogeneous points it stores, which evaluation reads
+    /// ([`quotients_apart`]).
+    ///
     /// `None` where the knots are not clamped (the rows are not the ends then) or the weights
     /// are too far apart for a bound ([`ends_within`]'s, with the weights in it).
     #[must_use]
@@ -921,15 +977,17 @@ impl NurbsSurface<3> {
             return None;
         }
         let [p, q] = end_rows(self.points(), axis)?;
-        let gap = match self.weights() {
+        let gap = match self.weights().zip(self.weighted_points()) {
             None => most_apart(&p, &q),
-            Some(w) => {
+            Some((w, weighted)) => {
                 let [w, v] = end_rows(w, axis)?;
-                if w == v {
+                let [x, y] = end_rows(weighted, axis)?;
+                let of_points = if w == v {
                     most_apart(&p, &q)
                 } else {
                     weights_apart(&p, &w, &q, &v)?
-                }
+                };
+                of_points.max(quotients_apart(&x, &w, &y, &v)?)
             }
         };
         gap.is_finite().then_some(gap)
