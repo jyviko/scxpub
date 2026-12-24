@@ -11,8 +11,8 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_brep::{Edge, Face, FaceId, Use, UseGeom, UvSide};
-use scx_curve::{Circle, Curve, Curve2};
+use scx_brep::{Brep, Edge, Face, FaceId, Use, UseGeom, UvSide};
+use scx_curve::{Circle, Curve, Curve2, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -80,6 +80,31 @@ fn apart<'a>(edge: Edge<'a>, faces: Option<&'a [FaceId]>) -> impl Iterator<Item 
     })
 }
 
+/// How far a point of the edges of `faces` (of all of `body` for `None`) may stand off every one of those faces: the
+/// most, over the edges, of the least any of its uses there is proved to carry. Infinite where one has no proof.
+/// A search of the faces alone holds the edges no nearer than its own bound less this.
+// perf: a read of every use's record, once a search and body
+pub(super) fn stray(body: &Brep, faces: Option<&[FaceId]>) -> f64 {
+    let of = |edge: Edge<'_>| {
+        edge.uses()
+            .filter(|u| faces.is_none_or(|f| f.contains(&u.face().id())))
+            .map(|u| match u.geom() {
+                UseGeom::Pcurve { .. } => proved_gap(u).unwrap_or(f64::INFINITY),
+                UseGeom::Point(_) => 0.0,
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    match faces {
+        Some(list) => list
+            .iter()
+            .filter_map(|&id| body.face(id))
+            .flat_map(Face::uses)
+            .map(|u| of(u.edge()))
+            .fold(0.0, f64::max),
+        None => body.edges().map(of).fold(0.0, f64::max),
+    }
+}
+
 /// The part that stands for `edge` and its trims in `faces`: its piece alone where none stands off it.
 /// `None` where one of them has no box.
 pub(super) fn rim<'a>(edge: Edge<'a>, faces: Option<&'a [FaceId]>) -> Option<Part<'a>> {
@@ -126,6 +151,7 @@ impl<'a> Rim<'a> {
         &self,
         zone: Length,
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Option<f64>, BodyqError> {
         let (Some(edge), Some((curve, t0, t1))) = (self.edge(), self.edge.span) else {
             return Ok(None);
@@ -144,9 +170,9 @@ impl<'a> Rim<'a> {
                 let mut own = Budget::new(GAP_WORK.min(budget.remaining()));
                 let aim = scx_surface::Aim::Width(GAP_SHARE * zone.mm());
                 let s = u.face().surface();
-                let stop = Stop::new();
-                let got = scx_surface::pcurve_edge_gap(s, pc, curve, &over, aim, &mut own, &stop);
+                let got = scx_surface::pcurve_edge_gap(s, pc, curve, &over, aim, &mut own, stop);
                 budget.charge(own.used().max(1))?;
+                stop.check()?;
                 match got {
                     Ok(b) => b.upper(),
                     // (a search that ended short of the width holds the gap all the same)
@@ -456,18 +482,20 @@ fn charted_radii(
     let (Surface::Cylinder(own), Curve2::OnChart(c)) = (s, curve) else {
         return None;
     };
-    let Curve::Nurbs(n) = c.curve() else {
+    if !matches!(c.curve(), Curve::Nurbs(_)) {
         return None;
-    };
+    }
     if s.chart().as_ref() != Some(c.chart()) {
         return None;
     }
-    // the stretch at the curve's own parameter
-    let [from, .., to] = n.knots() else {
-        return None;
+    // the stretch at the curve's own parameter, past its last knots too where the stretch is: its end pieces run on
+    // there, and so do both ranges
+    let at = if c.shift() == ParamShift::NONE {
+        Ivl::new(t0, t1)
+    } else {
+        Ivl::new(t0, t1) * Ivl::from(c.shift().stretch()) - Ivl::from(c.shift().by())
     };
-    let at = Ivl::new(t0, t1) * Ivl::from(c.shift().stretch()) - Ivl::from(c.shift().by());
-    let (a, b) = (at.lo.max(*from), at.hi.min(*to));
+    let (a, b) = (at.lo, at.hi);
     let of = piece(
         Of::Probe(c.curve(), Extent1d::new(a, b)?),
         Some((c.curve(), a, b)),
@@ -510,6 +538,7 @@ mod tests {
     use std::sync::Arc;
 
     use scx_brep::Document;
+    use scx_curve::OnChart;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cylinder, pcurve_of_projection};
     use scx_testkit::bodies::{Kind, generate};
@@ -605,6 +634,33 @@ mod tests {
                 assert!(lo <= least + 1e-12 && most <= hi + 1e-12, "{what}");
                 assert!(least - lo <= 2.0 * off, "{what}");
             }
+        }
+    }
+
+    /// The image of a line that runs on past the end of its NURBS curve: `C(t) = (10, t, 0)` over `-0.001..0`, its
+    /// image on the cylinder of radius 10 taken to `t = 1e-6`. The end is 9.49e-7 nearer the parallel line through
+    /// `(0, 30, 0)` than the image at the last knot, and the range holds it.
+    #[test]
+    fn an_image_s_distance_from_an_axis_holds_its_tail_past_the_last_knot() {
+        let r = Length::from_mm(10.0);
+        let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap());
+        let knots = KnotVector::new(1, vec![-0.001, -0.001, 0.0, 0.0]).unwrap();
+        let net = vec![[10.0, -0.001, 0.0], [10.0, 0.0, 0.0]];
+        let line = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap()));
+        let over = Extent1d::new(-0.001, 1e-6).unwrap();
+        let ends = [-0.001, 1e-6].map(|t| s.chart().unwrap().inverse(Point3::new(10.0, t, 0.0)));
+        let pc = OnChart::new(line, s.chart().unwrap(), over, ends).unwrap();
+        let pc = Curve2::OnChart(Arc::new(pc));
+        let o = Point3::new(0.0, 30.0, 0.0);
+        let far = |t: f64| {
+            let p = s.point(pc.point(t));
+            scx_num::fmath::hypot(p.x, p.y - 30.0)
+        };
+        assert!(far(0.0) - far(1e-6) > 9e-7, "{} {}", far(0.0), far(1e-6));
+        for [a, b] in [[-0.001, 1e-6], [-1e-6, 1e-6], [0.0, 1e-6]] {
+            let (lo, hi) = charted_radii(&s, &pc, [a, b], o, Vec3::Z).unwrap();
+            assert!(lo <= far(b) + 1e-13, "{a} to {b}: {} under {lo}", far(b));
+            assert!(far(a) <= hi + 1e-13, "{a} to {b}: {} over {hi}", far(a));
         }
     }
 }

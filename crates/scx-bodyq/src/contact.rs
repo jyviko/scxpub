@@ -291,6 +291,7 @@ pub fn contact(
     let tops_a = tops(a, None)?;
     let tops_b = tops(b, None)?;
     let (rims_a, rims_b) = (|| rims(a, None), || rims(b, None));
+    let strays: [&dyn Fn() -> f64; 2] = [&|| trim::stray(a, None), &|| trim::stray(b, None)];
     let closest = search(
         Some(a),
         b,
@@ -298,6 +299,7 @@ pub fn contact(
         &tops_b,
         &rims_a,
         &rims_b,
+        strays,
         aim,
         budget,
         stop,
@@ -332,6 +334,9 @@ pub fn faces_contact(
     let tops_a = tops(a, Some(faces_a))?;
     let tops_b = tops(b, Some(faces_b))?;
     let (rims_a, rims_b) = (|| rims(a, Some(faces_a)), || rims(b, Some(faces_b)));
+    let strays: [&dyn Fn() -> f64; 2] = [&|| trim::stray(a, Some(faces_a)), &|| {
+        trim::stray(b, Some(faces_b))
+    }];
     search(
         Some(a),
         b,
@@ -339,6 +344,7 @@ pub fn faces_contact(
         &tops_b,
         &rims_a,
         &rims_b,
+        strays,
         aim,
         budget,
         stop,
@@ -515,7 +521,7 @@ pub(crate) fn faces_within(
         } else {
             (&pb, b, &mut sides_b)
         };
-        for kid in split(part, Some(body), budget, sides)?.unwrap_or_default() {
+        for kid in split(part, Some(body), budget, sides, stop)?.unwrap_or_default() {
             todo.push(if split_a { (kid, pb) } else { (pa, kid) });
         }
     }
@@ -930,6 +936,7 @@ impl<'a> Sides<'a> {
         r: &Rim<'a>,
         zone: Length,
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Option<Rim<'a>>, BodyqError> {
         let Some(edge) = r.edge().filter(|_| r.unmeasured()) else {
             return Ok(None);
@@ -937,7 +944,7 @@ impl<'a> Sides<'a> {
         let gap = if let Some(g) = self.2.get(&edge.id()) {
             *g
         } else {
-            let g = r.measure(zone, budget)?;
+            let g = r.measure(zone, budget, stop)?;
             self.2.insert(edge.id(), g);
             g
         };
@@ -2068,6 +2075,10 @@ fn keep_pair(from_a: bool, s: Spot, t: Spot, best: &mut Best) -> f64 {
 
 /// The best-first search from `tops_a` and `tops_b` until `aim` holds, with at most [`MOST_WAITING`]
 /// pairs held.
+///
+/// The parts hold the faces, and an edge may stand off its faces: `strays` says how far on each side
+/// ([`trim::stray`]). Until a side's edges ([`rims`]) are in the search themselves, every bracket it gives is lowered
+/// by that, and an answer that the lowering leaves open has them brought in.
 fn search<'a>(
     a: Option<&'a Brep>,
     b: &'a Brep,
@@ -2075,13 +2086,14 @@ fn search<'a>(
     tops_b: &[Part<'a>],
     rims_a: &dyn Fn() -> Option<Vec<Part<'a>>>,
     rims_b: &dyn Fn() -> Option<Vec<Part<'a>>>,
+    strays: [&dyn Fn() -> f64; 2],
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, ContactError<Found>> {
     let most = MOST_WAITING;
     search_within(
-        a, b, tops_a, tops_b, rims_a, rims_b, aim, budget, stop, most,
+        a, b, tops_a, tops_b, rims_a, rims_b, strays, aim, budget, stop, most,
     )
 }
 
@@ -2093,6 +2105,7 @@ fn search_within<'a>(
     tops_b: &[Part<'a>],
     rims_a: &dyn Fn() -> Option<Vec<Part<'a>>>,
     rims_b: &dyn Fn() -> Option<Vec<Part<'a>>>,
+    strays: [&dyn Fn() -> f64; 2],
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
@@ -2191,6 +2204,8 @@ fn search_within<'a>(
     // boundaries: each against the other body's tops and, once both sides are, the other
     // body's edges (each pair pushed once)
     let mut rimmed = [false, false];
+    // the sides whose edges are all in the search
+    let covered = [OnceCell::new(), OnceCell::new()];
     let mut add_rims = |heap: &mut Queue<'a>,
                         aside: &mut [bool; 2],
                         push: &mut PushFn<'a, '_>,
@@ -2229,6 +2244,9 @@ fn search_within<'a>(
                     }
                 }
             }
+            if let Some(c) = covered.get(usize::from(!first)) {
+                c.get_or_init(|| ());
+            }
         }
     };
     let size = |tops: &[Part<'a>]| tops.iter().map(|p| scale(&p.bx())).fold(0.0, f64::max);
@@ -2249,6 +2267,24 @@ fn search_within<'a>(
             witness: best.witness,
         })
     };
+    let kept = [OnceCell::new(), OnceCell::new()];
+    // how far an edge not in the search yet may stand off the faces that are, on each side
+    let astray = || -> [f64; 2] {
+        core::array::from_fn(|i| match (covered.get(i), kept.get(i), strays.get(i)) {
+            (Some(done), Some(kept), Some(of)) if done.get().is_none() => *kept.get_or_init(of),
+            _ => 0.0,
+        })
+    };
+    // what is proved of the edges too
+    let with_edges = |now: Found| -> Found {
+        let off: f64 = astray().iter().sum();
+        if off <= 0.0 {
+            return now;
+        }
+        let lower = ((now.gap.lower() - off) * (1.0 - ROUND)).max(0.0);
+        let gap = Bracket::new(lower, now.gap.upper()).unwrap_or(now.gap);
+        Found { gap, ..now }
+    };
     if let Err(e) = add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget) {
         // the rims not yet queued bound nothing: the queue's least is no bound of the whole, and
         // an empty queue is no missing boundary
@@ -2264,15 +2300,36 @@ fn search_within<'a>(
                 BodyqDefect::NoBoundary,
             )));
         };
-        if met(aim, &now.gap) {
-            return Ok(now);
-        }
         // the bounds are rounded by a few ulps of the coordinates each way: a bracket that
         // narrow is as narrow as this arithmetic makes it, and cutting finer only adds pairs
-        if now.gap.upper().is_finite() && now.gap.width() <= 4.0 * ROUND * (reach + now.gap.upper())
-        {
+        let finest = now.gap.upper().is_finite()
+            && now.gap.width() <= 4.0 * ROUND * (reach + now.gap.upper());
+        if met(aim, &now.gap) || finest || (heap.pairs.is_empty() && !heap.spilled.is_finite()) {
+            let proved = with_edges(now);
+            if met(aim, &proved.gap) {
+                return Ok(proved);
+            }
+            // perf: the edges that may stand off their faces, against all of the other side, where the faces alone
+            // do not settle the aim for them
+            let mut more = false;
+            for (i, off) in astray().into_iter().enumerate() {
+                let boxed = if i == 0 { rims_a() } else { rims_b() }.is_some();
+                if off > 0.0
+                    && boxed
+                    && let Some(f) = aside.get_mut(i)
+                {
+                    *f = true;
+                    more = true;
+                }
+            }
+            if more {
+                match add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget) {
+                    Ok(()) => continue,
+                    Err(e) => return Err(cut(e, with_edges(now))),
+                }
+            }
             return Err(ContactError::Short {
-                reached: now,
+                reached: proved,
                 why: Short::Precision,
             });
         }
@@ -2285,7 +2342,7 @@ fn search_within<'a>(
             if used >= compared.next {
                 if width > 0.75 * compared.width {
                     return Err(ContactError::Short {
-                        reached: now,
+                        reached: with_edges(now),
                         why: Short::Precision,
                     });
                 }
@@ -2295,13 +2352,13 @@ fn search_within<'a>(
         if heap.spilled.is_finite() {
             let limit = u64::try_from(most).unwrap_or(u64::MAX);
             return Err(ContactError::Short {
-                reached: now,
+                reached: with_edges(now),
                 why: Short::Exhausted(Exhausted { limit }),
             });
         }
         let Some(mut top) = heap.pairs.pop() else {
             return Err(ContactError::Short {
-                reached: now,
+                reached: with_edges(now),
                 why: Short::Precision,
             });
         };
@@ -2365,7 +2422,7 @@ fn search_within<'a>(
                 } else {
                     (&top.b, Some(b), &mut sides_b)
                 };
-                let Some(kids) = split(part, body, budget, sides)? else {
+                let Some(kids) = split(part, body, budget, sides, stop)? else {
                     continue;
                 };
                 let mut open = false;
@@ -2392,7 +2449,7 @@ fn search_within<'a>(
             .and_then(|()| add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget));
         if let Err(e) = step {
             let now = reached(&heap, &best, stuck.min(top.lower)).unwrap_or(now);
-            return Err(cut(e, now));
+            return Err(cut(e, with_edges(now)));
         }
     }
 }
@@ -2514,6 +2571,7 @@ fn split<'a>(
     body: Option<&'a Brep>,
     budget: &mut Budget,
     sides: &mut Sides<'a>,
+    stop: &Stop,
 ) -> Result<Option<Vec<Part<'a>>>, BodyqError> {
     match part {
         Part::Node(n) => {
@@ -2542,7 +2600,7 @@ fn split<'a>(
         // no bound on them together parts
         Part::Rim(r) => {
             if let Some(body) = body
-                && let Some(r) = sides.measured(r, body.resolution().zone(), budget)?
+                && let Some(r) = sides.measured(r, body.resolution().zone(), budget, stop)?
             {
                 return Ok(Some(vec![Part::Rim(r)]));
             }
@@ -3075,8 +3133,8 @@ mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
     use super::{
-        ContactError, Of, Part, Piece, Sides, arc_box, band_gap, face_reach, faces_contact, part_reach,
-        rim_box, rims, search, search_within, split, tops, whole_edge,
+        ContactError, Of, Part, Piece, Sides, arc_box, band_gap, face_reach, faces_contact,
+        part_reach, rim_box, rims, search, search_within, split, tops, whole_edge,
     };
     use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
     use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
@@ -3155,6 +3213,7 @@ mod tests {
                 &tb,
                 &|| rims(&a, None).filter(|_| has_a),
                 &|| rims(&b, None).filter(|_| has_b),
+                [&|| 0.0, &|| 0.0],
                 Aim::Width(1e-3),
                 &mut Budget::new(1_000_000),
                 &Stop::new(),
@@ -3180,7 +3239,14 @@ mod tests {
                 span: Some((&line, 0.0, end)),
                 bx: Extent3d::from_bounds(0.0, 0.0, 0.0, end, 0.0, 0.0).unwrap(),
             });
-            let kids = split(&whole, None, &mut Budget::new(10), &mut Sides::default()).unwrap();
+            let kids = split(
+                &whole,
+                None,
+                &mut Budget::new(10),
+                &mut Sides::default(),
+                &Stop::new(),
+            )
+            .unwrap();
             assert_eq!(kids.map(|k| k.len()), parts, "{end}");
         }
     }
@@ -3211,6 +3277,7 @@ mod tests {
                 &tb,
                 &|| rims(&a, Some(&fa)),
                 &|| rims(&b, Some(&fb)),
+                [&|| 0.0, &|| 0.0],
                 Aim::Width(1e-9),
                 &mut budget,
                 &Stop::new(),
@@ -3281,6 +3348,11 @@ mod tests {
 
     /// A post of radius 20 whose two discs are trimmed at 20 + 5.5e-7, their uses carrying `record`.
     fn trimmed_past_its_edge(record: Recorded) -> Brep {
+        trimmed_off_its_edge(record, OFF)
+    }
+
+    /// [`trimmed_past_its_edge`] with the discs trimmed at 20 + `off`.
+    fn trimmed_off_its_edge(record: Recorded, off: f64) -> Brep {
         let inner = post(20.0);
         let caps: Vec<_> = inner
             .faces()
@@ -3299,7 +3371,7 @@ mod tests {
                 else {
                     panic!("a cap's trim is a circle");
                 };
-                let r = Length::from_mm(k.radius().mm() + OFF);
+                let r = Length::from_mm(k.radius().mm() + off);
                 *k = Circle2::new(*k.frame(), r, k.sense()).unwrap();
             }
         }
@@ -3397,7 +3469,10 @@ mod tests {
             for part in rims(&disc, None).unwrap() {
                 let Part::Rim(r) = part else { continue };
                 seen += 1;
-                let gap = r.measure(zone, &mut Budget::new(10_000)).unwrap().unwrap();
+                let gap = r
+                    .measure(zone, &mut Budget::new(10_000), &Stop::new())
+                    .unwrap()
+                    .unwrap();
                 let most = OFF + zone.mm() / 64.0 + 1e-13;
                 assert!(OFF - 1e-13 <= gap && gap <= most, "{name}: {gap}");
                 assert!(!r.measured(gap).unmeasured());
@@ -3434,6 +3509,56 @@ mod tests {
                     match aim {
                         Aim::Against(most) => assert!(gap.upper() <= most, "{name}: {gap:?}"),
                         _ => assert!(gap.width() <= 1e-8, "{name}: {gap:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The other way about: the disc trimmed at radius 20 - 5.5e-7, short of the circle of radius 20 stored. The
+    /// face's edge is part of it, and is 2 from a plane face across its nearest point, which the disc's own cells
+    /// are not: no bracket is above 2, whatever the record says, whichever body is asked first and wherever the
+    /// budget ends, and an allowance between the two is not passed.
+    #[test]
+    fn a_disc_trimmed_short_is_as_near_as_its_edge() {
+        let doc = Document::default();
+        let at = Frame::new(Point3::new(22.0, -5.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+        let size = [1.0, 10.0, 10.0].map(Length::from_mm);
+        let beside = block(&at, size, &doc).unwrap().body;
+        let wall = beside
+            .faces()
+            .find(|f| f.uses().all(|u| (u.start().point().x - 22.0).abs() < 1e-12));
+        let wall = wall.unwrap().id();
+        for (name, record) in records() {
+            let inner = trimmed_off_its_edge(record, -OFF);
+            // (the disc at the foot, whose nearest point the wall is across)
+            let cap = inner.faces().find(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && f.uses().all(|u| u.start().point().z == 0.0)
+            });
+            let cap = cap.unwrap().id();
+            for (a, f, b, g) in [(&inner, cap, &beside, wall), (&beside, wall, &inner, cap)] {
+                for aim in [Aim::Width(1e-8), Aim::Against(2.0 + 0.5 * OFF)] {
+                    let ask = |work: u64| {
+                        let mut budget = Budget::new(work);
+                        faces_contact(a, &[f], b, &[g], aim, &mut budget, &Stop::new())
+                    };
+                    let gap = ask(1_000_000).unwrap().gap;
+                    assert!(
+                        gap.lower() <= 2.0 && 2.0 <= gap.upper() + 1e-13,
+                        "{name} {aim:?}: {gap:?}"
+                    );
+                    match aim {
+                        Aim::Against(most) => assert!(gap.upper() <= most, "{name}: {gap:?}"),
+                        _ => assert!(gap.width() <= 1e-8, "{name}: {gap:?}"),
+                    }
+                    for work in 0..64 {
+                        let gap = match ask(work) {
+                            Ok(found) => found.gap,
+                            Err(ContactError::Short { reached, .. }) => reached.gap,
+                            Err(e) => panic!("{name} {aim:?}: {e}"),
+                        };
+                        assert!(gap.lower() <= 2.0, "{name} {aim:?}, {work} units: {gap:?}");
                     }
                 }
             }

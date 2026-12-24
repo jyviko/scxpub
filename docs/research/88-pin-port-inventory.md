@@ -157434,7 +157434,13 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   axis is convex, so `g(P) >= g(C) + (r - rho) (n . e)` with `n` its slope at `C` (`Trim::radii`). Both ranges come from the edge's own Bernstein
   coefficients (PF6170's), and the move is the fit's error, so a cope's rims round a tube close in some hundreds of stretches. By ranges along one
   direction they took 41 000 and ran out of 200000 units; the straight cope now takes 43000, the leaning one 56000. Any other trim keeps the bounds above.
-- Tests: the gap proved whatever the record; the disc and the wall, both orders, with a mark, an estimate and a proof, to 1e-8 and against 2 - 2.75e-7; a trim's bounds over generated bodies; an image's distance from an axis, for a cubic on, outside and inside its cylinder.
+- The other way about, an edge may stand out past its faces' trims, and it counts as part of the face. The faces' own cells do not hold it, so until a
+  side's edges are in the search every bracket is lowered by how far they may stand off (`trim::stray`: over the edges, the least gap proved for a use on a
+  face asked for; no proof, no lower bound), on a stopped search too. Where that leaves the aim open, the edges are brought in and the search goes on.
+- The image of an edge that runs on past the last knot of its curve is read there too, by the end piece's own coefficients.
+- Tests: the gap proved whatever the record; the disc and the wall, both orders, with a mark, an estimate and a proof, to 1e-8 and against 2 - 2.75e-7; a trim's bounds over generated bodies; an image's distance from an axis, for a cubic on, outside and inside its cylinder, and for a line past its last knot; a disc
+  trimmed short of its stored edge beside a plane, both orders, every record, at every budget up to 64 units.
 - sampled: none. retries: none. slow-downs: up to three pieces for one along an edge whose uses carry a gap or no proof, near the least distance, and one
-  proof of the gap for each edge with a mark or an estimate that comes near it. A trim whose gap is wider than the answer asked for, and that is
+  proof of the gap for each edge with a mark or an estimate that comes near it. A read of every use's record once a search and body, and
+  all the edges of a side against the other where the faces alone do not settle the aim for them. A trim whose gap is wider than the answer asked for, and that is
   no circle, closes only as its stretches shrink: it can end `Short` where the stored edge did not, with a bracket that holds.
