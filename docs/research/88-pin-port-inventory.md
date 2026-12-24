@@ -156304,3 +156304,17 @@ the offset surface", `LoopOpen`). The lower rim's half circles end 1e-6 apart; w
   A dumbbell moved inward by 0.1 laps at its seam: clean with the waist's sides left 0.4 or 0.1 apart, named with them 2e-6 apart or through each other, the seam's own bound the same in all four. `health/procedural.rs`: a loop whose
   end steps back 5e-7 past its start, both tangents along it, is bounded by the step, not cleared.
 - sampled: none. retries: none, the seam is decided before the sheet is written. splits: none.
+## PF7944 as built (12-24): a round along a valley between nets, on split end faces
+
+- Case: a block whose top is flat to `y = 0` and rises from there by 0.5 or 1.5, with a round of 1 or 2 along the foot. Each end of the block is two faces parted along the edge below
+  the foot. The fill's section ends above the foot, so that edge has to run on up to it.
+- Between planes the edge is a line and `Insert::reend` lengthens it. Between nets it is a spline, which `reend` does not lengthen, and `Insert::extend_past` added a second edge from the
+  corner. Both end faces took it with their cuts, and then one of them was asked to take it again: `Loop`, in both modes, on all eight cases with nets. The eight with planes were built.
+- Now `Insert::run_on_between` lengthens the edge itself where the cuts of its two faces end at one new vertex past its end, as `reend` does a line. The corner's vertex goes. Its pcurves
+  are the closed form over the whole edge, or its own run on and proved within the tolerance.
+- The pin adds the cap edge along the shared edge and joins the two after. The result is the same: 11 faces, 25 edges, 16 vertices for the foot in one piece.
+- A chamfer ends the same way and was refused the same way.
+- Left: with the foot in two pieces, solidcore takes the split of each flat wall out before a round on nets as on planes (15 faces). scx does so on planes only and keeps 18 on nets.
+  The volume is the same.
+- sampled: none added. retries: none. slow-downs: one foot on a spline edge between two cut end faces; not measured.
+- Tests: scx-blend `tests/valley_end_faces.rs`.
