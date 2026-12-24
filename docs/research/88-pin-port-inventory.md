@@ -154088,7 +154088,10 @@ The case is a dish: four level squares at `z = rise (k/3)^3`, each corner 10 mm 
   that stands on the seam no longer moves it. Corners the sections share a rounding apart are one knot: the sections go through
   `unify_columns`, as the pin's do before its rails (`unified`). Their spans are apart when a break moves, so its curve keeps its shape
   and changes its parameter. Knots within a fixed share of the parameter were made one before, which moved a section with a first span of
-  16 roundings by 0.011 mm. A foot is taken to the seam only where the seam's point is within the resolution of it, and its distance from
-  the rail is measured there (`on_seam`).
+  16 roundings by 0.011 mm. A knot goes only while the section stays within one allowance of what was drawn, all its removals together
+  (`NurbsCurve::remove_knot_against`): 131072 roundings of its own size (3e-11 of it) and 64 of its largest coordinate, at most 1e-6 mm.
+  Before, it was 131072 roundings of the largest coordinate for each knot afresh, and a bend of 2^-14 mm in a section 2^23 mm out went.
+  How far a section was moved is added to the certificate's `through`. A foot is taken to the seam only where the
+  seam's point is within the resolution of it, and its distance from the rail is measured there (`on_seam`).
 - Volumes, mm3 off the three frustums, rises 0.5, 0.9, 5: scx +2.50, +1.01, +0.43; solidcore +2.19, +1.10, +0.23.
 - Left: `loft_rails_space` turns no loft round, so the dish given top first as one curve a section is refused `InsideOut`, as before.
