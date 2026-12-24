@@ -13,6 +13,7 @@ use scx_local::Motion;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
@@ -282,6 +283,28 @@ fn a_head_past_the_plates_side_is_refused() {
         ],
     );
     refused(&b, 20., 25.);
+}
+
+/// The same bodies turned off the axes, so that no normal is exact.
+#[test]
+fn a_turned_body_is_no_different() {
+    let doc = Document::default();
+    let turn = Affine::rotation(Point3::new(3., -7., 11.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let turned = |b: &Brep| {
+        let mut draft = b.edit();
+        draft.transform(&turn, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    };
+    let holed = less(&stock(), &[block([8., 8., 40.], [14., 14., 70.])]);
+    for (b, z, by, volume) in [
+        (&holed, 60., -20., 1200. * 40.),
+        (&holed, 60., -30., 1200. * 30.),
+        (&bossed(), 20., 20., 1600. * 40.),
+        (&bossed(), 20., 25., 1600. * 45.),
+    ] {
+        // Turning keeps the faces' ids.
+        builds(&turned(b), &[(top(b, z), by)], volume);
+    }
 }
 
 /// A round hole's floor is not taken along yet (row PF8500), and the move is refused past it. Short
