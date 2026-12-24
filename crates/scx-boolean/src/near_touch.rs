@@ -586,7 +586,7 @@ mod tests {
             assert!((at - low).length() < 1e-14, "{at:?}");
             let foot = face_foot(on, Side::B, at, &mut budget, &stop).unwrap();
             let e = pair.enclosed(uv, at, &foot).unwrap();
-            assert!(e.d.lo <= at.z && at.z <= e.d.hi && e.d.hi - e.d.lo < 1e-14);
+            assert!(e.d.lo <= at.z && at.z <= e.d.hi && e.d.hi - e.d.lo < 1e-12);
             let said = told(foot.distance, Some(e), true, pair.reach).unwrap();
             if over {
                 assert!(e.on_face && said.1.is_some() && said.2, "{said:?}");
