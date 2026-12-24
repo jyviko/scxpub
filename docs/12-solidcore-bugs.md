@@ -7495,7 +7495,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth (rays from the common centre, integrated outside both kernels): at L 4.5e-5 and `dr` 1e-7 the union is 565.508600978 and the common part 565.464792013; at L 1e-5 and `dr` 1e-9, 565.491545551 and 565.481810118. The full table is `TRUTH` in the test below.
 - solidcore (pin 6fc7c8262c, every fix on, about the origin and at x 2000, the same at both): at L 4.5e-5 refuses all three operations at `dr` 1e-7 and 1e-5 (`Status(1001)`, `NotSolid`); at L 1e-5 refuses all at every `dr` tried, 0 to 1e-3. At L 4.5e-4 and `dr` 1e-5 the union and the difference have the right volume and fail its own check 8 and 4 times ("Face has partially Coincident Edges"). From L 4.5e-4 up it is right everywhere else.
 - scx (PF7179): builds every one at the truth's volume: `crates/scx-boolean/tests/near_axes.rs`.
-- Row: none for the pin (scx right). Seen: pin 6fc7c8262c.
+- Equal rods (PF7794), L 1.2e-6 to 2.8e-6: solidcore (pin bce254529d, every fix on) refuses all but the union and the common part at 2.4e-6 about the origin, and builds that union 1.2e-4 mm3 off the truth's 565.487845901. scx builds them, the rods' end planes, which part by less than the resolution, as one: 6.6e-5 mm3 under it there. Below a lean of 1.25e-6 the walls are one within the resolution and the union is one rod.
+- Row: none for the pin (scx right). Seen: pin 6fc7c8262c; the equal rods at bce254529d.
 ### `wide-round-nicks-a-peg-on-the-step-side`
 
 **A round wider than a low step, rolled past its foot, leaves a peg on the step's side loose, and its cutting tool takes a nick out of the peg, which the round does not reach.**

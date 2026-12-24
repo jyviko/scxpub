@@ -4213,7 +4213,11 @@ fn on_face(
     // PF6253: a seam apart from the wall meets it nowhere: the walls' section answers there.
     // PF6645: a wall's rim meets a chamfer past the other wall's rim at the two rims' crossings,
     // which the edge against that wall gives.
-    if touched.apart().edge(side, e, [f]) || touched.apart().past_rim(side, e, f) {
+    // PF7793: a seam of a wall that leans to the face's meets it where its line crosses it.
+    let pierced = touched.apart().pierced(side, e, f);
+    if pierced.is_none()
+        && (touched.apart().edge(side, e, [f]) || touched.apart().past_rim(side, e, f))
+    {
         return Ok((contacts, spans, None));
     }
     let acc = recorded(ed.accuracy());
@@ -4313,7 +4317,23 @@ fn on_face(
             }
         })
     };
-    let (mut hits, ranged) = read(&over, budget)?;
+    let (mut hits, ranged) = match (pierced, fc.surface()) {
+        (Some(ts), Surface::Cylinder(k)) => (
+            ts.iter()
+                .map(|&t| {
+                    let point = curve.point(t);
+                    CurveSurfaceHit::Point {
+                        t,
+                        uv: k.invert(point, Some(&over)).foot().at,
+                        point,
+                        contact: HitContact::Crossing,
+                    }
+                })
+                .collect(),
+            false,
+        ),
+        _ => read(&over, budget)?,
+    };
     // PF6889: a seam of a ball crosses another ball where the two balls' one circle does, twice,
     // though it dips no deeper between than the reach (a lens exactly the resolution deep), where
     // the intersector gives the dip as one touch.

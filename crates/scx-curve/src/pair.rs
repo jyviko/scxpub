@@ -32,7 +32,7 @@
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -41,7 +41,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use crate::Curve;
-use crate::property::{PropertyError, charge, pieces, tolerance};
+use crate::property::{PropertyError, charge, charge_units, pieces, tolerance};
 
 mod diff;
 mod extremes;
@@ -810,9 +810,10 @@ fn zero_search(
             }
         }
     }
+    let near = joined(&near, budget, stop)?;
     if folds.is_none() {
         let mut out = proved;
-        out.extend(stretch::settle(pieces, joined(near), None));
+        out.extend(stretch::settle(pieces, near, None, budget, stop)?);
         return Ok(ordered(out));
     }
     // a crossing on the edge of two pairs is found from both
@@ -851,7 +852,7 @@ fn zero_search(
             ends.iter().any(|&e| c.point(e).distance(p) <= tol)
         })
     };
-    for mut z in stretch::settle(pieces, joined(near), Some(places)) {
+    for mut z in stretch::settle(pieces, near, Some(places), budget, stop)? {
         if let Some(to) = z.to {
             z.proved = z.proved && at_end(z.at) && at_end(to);
         }
@@ -1168,54 +1169,175 @@ fn extents(ranges: [[f64; 2]; 2]) -> Option<[Extent1d; 2]> {
     Some([Extent1d::spanning(a0, a1)?, Extent1d::spanning(b0, b1)?])
 }
 
-/// The small pairs of ranges joined where they touch, each group one unproved answer at the
-/// middle of its hull.
-fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<PairZero> {
-    let touch = |p: &[[f64; 2]; 2], q: &[[f64; 2]; 2]| {
-        (0..2).all(|i| match (p.get(i), q.get(i)) {
-            (Some([a0, a1]), Some([b0, b1])) => a0 <= b1 && b0 <= a1,
-            _ => false,
-        })
-    };
-    let mut out = Vec::new();
-    while let Some(first) = near.pop() {
-        let mut group = vec![first];
-        let mut grew = true;
-        while grew {
-            grew = false;
-            let mut k = 0;
-            while k < near.len() {
-                let hit = near
-                    .get(k)
-                    .is_some_and(|q| group.iter().any(|p| touch(p, q)));
-                if hit {
-                    group.push(near.swap_remove(k));
-                    grew = true;
-                } else {
-                    k += 1;
+/// Box comparisons that cost one unit of the budget: each is a few numbers read, against a
+/// unit of about 1 us ([`Budget`]).
+const COMPARED: usize = 64;
+
+/// Adds one box and its `n` comparisons to those `due`, and charges the whole units of them
+/// ([`COMPARED`] a unit), polling the stop. What is left under a unit stays due, so a few boxes
+/// cost nothing.
+fn compared(due: &mut usize, n: usize, budget: &mut Budget, stop: &Stop) -> Result<()> {
+    *due = due.saturating_add(n).saturating_add(1);
+    if *due < COMPARED {
+        return Ok(());
+    }
+    let units = u64::try_from(*due / COMPARED).unwrap_or(u64::MAX);
+    *due %= COMPARED;
+    charge_units(budget, stop, units)
+}
+
+/// The groups of `boxes` that `connected` chains together, for boxes that are connected only
+/// where they touch: for each box, the lowest box of its group.
+///
+/// A sweep in order of the first range, so a box is compared only with those whose first ranges
+/// reach it. Charged by the comparisons: a search leaves as many boxes as its budget has
+/// units, and comparing them all with each other, uncharged, ran for minutes past the
+/// budget and the stop (row PF7794).
+fn grouped(
+    boxes: &[[[f64; 2]; 2]],
+    connected: impl Fn(usize, usize) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<usize>> {
+    stop.check().map_err(|_| PropertyError::Stopped)?;
+    let mut order: Vec<(usize, [f64; 2])> = boxes.iter().map(|&[s, _]| s).enumerate().collect();
+    order.sort_by(|p, q| p.1[0].total_cmp(&q.1[0]));
+    let mut root: Vec<usize> = (0..boxes.len()).collect();
+    let mut active: Vec<(usize, f64)> = Vec::new();
+    let mut due = 0;
+    for (i, [lo, hi]) in order {
+        compared(&mut due, active.len(), budget, stop)?;
+        active.retain(|&(_, end)| end >= lo);
+        for &(j, _) in &active {
+            if connected(i, j) {
+                let (p, q) = (lowest(&mut root, i), lowest(&mut root, j));
+                if let Some(slot) = root.get_mut(p.max(q)) {
+                    *slot = p.min(q);
                 }
             }
         }
-        let hull = group.iter().fold(first, |h, r| {
-            [
-                [h[0][0].min(r[0][0]), h[0][1].max(r[0][1])],
-                [h[1][0].min(r[1][0]), h[1][1].max(r[1][1])],
-            ]
-        });
-        if let Some(within) = extents(hull) {
-            out.push(PairZero {
-                at: [within[0].mid(), within[1].mid()],
-                within,
-                proved: false,
-                to: None,
-                sure: [None; 2],
-            });
-        }
+        active.push((i, hi));
     }
-    out
+    Ok((0..boxes.len()).map(|i| lowest(&mut root, i)).collect())
+}
+
+/// The lowest box of the group of box `i` in `root`, each box naming a lower one of its group
+/// or itself; the way there is shortened.
+fn lowest(root: &mut [usize], mut i: usize) -> usize {
+    while let Some(&r) = root.get(i) {
+        if r == i {
+            break;
+        }
+        let up = root.get(r).copied().unwrap_or(r);
+        if let Some(slot) = root.get_mut(i) {
+            *slot = up;
+        }
+        i = r;
+    }
+    i
+}
+
+/// The small pairs of ranges joined where they touch, each group one unproved answer at the
+/// middle of its hull.
+fn joined(near: &[[[f64; 2]; 2]], budget: &mut Budget, stop: &Stop) -> Result<Vec<PairZero>> {
+    let touch = |i: usize, j: usize| match (near.get(i), near.get(j)) {
+        (Some(p), Some(q)) => p
+            .iter()
+            .zip(q)
+            .all(|([a0, a1], [b0, b1])| a0 <= b1 && b0 <= a1),
+        _ => false,
+    };
+    let roots = grouped(near, touch, budget, stop)?;
+    let mut hulls: BTreeMap<usize, [[f64; 2]; 2]> = BTreeMap::new();
+    for (r, root) in near.iter().zip(roots) {
+        hulls
+            .entry(root)
+            .and_modify(|h| {
+                for ([lo, hi], [a, b]) in h.iter_mut().zip(r) {
+                    (*lo, *hi) = (lo.min(*a), hi.max(*b));
+                }
+            })
+            .or_insert(*r);
+    }
+    Ok(hulls
+        .into_values()
+        .filter_map(extents)
+        .map(|within| PairZero {
+            at: [within[0].mid(), within[1].mid()],
+            within,
+            proved: false,
+            to: None,
+            sure: [None; 2],
+        })
+        .collect())
 }
 
 fn holds_zero(x: Ivl) -> bool {
     // a NaN end holds everything
     !(x.lo > 0.0 || x.hi < 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// `n` boxes `1.5 step` wide, one step on from the last along the diagonal, a gap after every
+    /// `run`th: chains of `run` boxes, in an order that is not the chains'.
+    fn chains(n: u32, run: u32) -> Vec<[[f64; 2]; 2]> {
+        (0..n)
+            .map(|i| u32::try_from(u64::from(i) * 7919 % u64::from(n)).unwrap())
+            .map(|i| {
+                let at = f64::from(i + i / run);
+                [[at, at + 1.5], [at, at + 1.5]]
+            })
+            .collect()
+    }
+
+    /// Each chain is one answer at the middle of its hull.
+    #[test]
+    fn touching_small_pairs_are_one_answer() {
+        let mut out = joined(&chains(1000, 100), &mut Budget::unlimited(), &Stop::new()).unwrap();
+        out.sort_by(|p, q| p.at[0].total_cmp(&q.at[0]));
+        assert_eq!(out.len(), 10);
+        for (k, z) in (0_u32..).zip(&out) {
+            let lo = f64::from(k * 101);
+            for e in z.within {
+                assert_eq!([e.min(), e.max()], [lo, lo + 100.5]);
+            }
+            assert_eq!(z.at, [lo + 50.25; 2]);
+            assert!(!z.proved && z.to.is_none());
+        }
+    }
+
+    /// The million small pairs two circles 1e-5 apart leave are joined in time in proportion,
+    /// and the joining ends where the budget or the caller does (PF7794: it did neither, for
+    /// longer than ten minutes).
+    #[test]
+    fn joining_small_pairs_is_charged_and_stops() {
+        let near = chains(1_000_003, 1_000_003);
+        let mut budget = Budget::new(1 << 22);
+        assert_eq!(joined(&near, &mut budget, &Stop::new()).unwrap().len(), 1);
+        assert!(budget.used() >= 1_000_003 / 64);
+
+        let short = joined(&near, &mut Budget::new(1000), &Stop::new());
+        assert!(matches!(short, Err(PropertyError::Exhausted(_))));
+
+        let stop = Stop::new();
+        stop.set();
+        let stopped = joined(&near, &mut Budget::unlimited(), &stop);
+        assert_eq!(stopped.unwrap_err(), PropertyError::Stopped);
+
+        // every box over every other's first range: the comparisons are what is charged
+        let piled: Vec<_> = (0..2000)
+            .map(|i| [[0.0, 1.0], [f64::from(2 * i); 2]])
+            .collect();
+        let mut budget = Budget::unlimited();
+        assert_eq!(
+            joined(&piled, &mut budget, &Stop::new()).unwrap().len(),
+            2000
+        );
+        assert!(budget.used() > 2000 * 2000 / 2 / 64);
+    }
 }
