@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape, EdgeUse, UseGeom};
 use scx_make::{Turn, revolve};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -135,6 +135,47 @@ fn is(body: &Brep, faces: usize, want: f64, what: &str) {
     assert_eq!(body.faces().count(), faces, "{what}: faces");
 }
 
+/// Every pole of a net face of `body` is written along the pole's line, by at most a turn the way
+/// its loop goes, from where the loop comes to it to where it leaves; and at each of the
+/// `tips` the faces' poles make one whole turn between them.
+fn poles_close(body: &Brep, tips: usize, what: &str) {
+    let place = |u: &EdgeUse, end: bool| match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            let last = end == (u.sense == Sense::Forward);
+            curve.point(if last { interval.max() } else { interval.min() })
+        }
+        UseGeom::Point(p) => *p,
+    };
+    let mut turns = std::collections::BTreeMap::new();
+    for f in body.faces() {
+        for l in &f.record().loops {
+            let n = l.uses.len();
+            for (i, u) in l.uses.iter().enumerate() {
+                let edge = body.edge(u.edge).unwrap();
+                if !matches!(edge.shape(), EdgeShape::Collapsed) {
+                    continue;
+                }
+                let (from, to) = (place(u, false), place(u, true));
+                let turn = (to.x - from.x).abs();
+                assert!(to.y == from.y && turn > 0.0 && turn <= 1.0, "{what}: {u:?}");
+                *turns.entry(edge.ends()[0]).or_insert(0.0) += turn;
+                for (p, q) in [
+                    (place(&l.uses[(i + n - 1) % n], true), from),
+                    (to, place(&l.uses[(i + 1) % n], false)),
+                ] {
+                    let du = p.x - q.x;
+                    let off = (du - du.round()).abs().max((p.y - q.y).abs());
+                    assert!(off < 1e-9, "{what}: {p:?} {q:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(turns.len(), tips, "{what}: {turns:?}");
+    for t in turns.values() {
+        assert!((t - 1.0).abs() < 1e-9, "{what}: {turns:?}");
+    }
+}
+
 /// The spindle's volume in closed form is the figure the case was reported with.
 #[test]
 fn the_closed_form_is_the_reported_volume() {
@@ -204,10 +245,18 @@ fn a_spindles_net_turned_about_its_own_axis_is_one_body() {
     let (union, common) = (BooleanOp::Union, BooleanOp::Intersect);
     // the case lab's seven spindles whose copies' seams stand elsewhere
     let cases = [
-        ("one, 45", one(0.0, 0.0), one(0.0, 45.0), union, 1, want),
-        ("one, 90", one(0.0, 0.0), one(0.0, 90.0), union, 1, want),
-        ("common", one(0.0, 0.0), one(0.0, 45.0), common, 1, want),
-        ("flipped", one(0.0, 0.0), one(180.0, 45.0), union, 1, want),
+        ("one, 45", one(0.0, 0.0), one(0.0, 45.0), union, 1, want, 2),
+        ("one, 90", one(0.0, 0.0), one(0.0, 90.0), union, 1, want, 2),
+        ("common", one(0.0, 0.0), one(0.0, 45.0), common, 1, want, 2),
+        (
+            "flipped",
+            one(0.0, 0.0),
+            one(180.0, 45.0),
+            union,
+            1,
+            want,
+            2,
+        ),
         (
             "crossed",
             cross.clone(),
@@ -215,6 +264,7 @@ fn a_spindles_net_turned_about_its_own_axis_is_one_body() {
             union,
             6,
             613.154_991_056,
+            6,
         ),
         (
             "two stars",
@@ -223,6 +273,7 @@ fn a_spindles_net_turned_about_its_own_axis_is_one_body() {
             union,
             14,
             958.578_016_785,
+            14,
         ),
         (
             "four stars",
@@ -231,16 +282,20 @@ fn a_spindles_net_turned_about_its_own_axis_is_one_body() {
             union,
             26,
             1_420.839_188_280,
+            26,
         ),
     ];
     let mut failed = Vec::new();
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for (what, a, b, which, faces, want) in &cases {
+        for (what, a, b, which, faces, want, tips) in &cases {
             let (a, b) = (net(a), net(b));
             for (order, p, q) in [("as given", &a, &b), ("exchanged", &b, &a)] {
                 let what = format!("{what}, {proofs:?}, {order}");
                 match tried(proofs, p, q, *which, doc) {
-                    Ok(body) => is(&body, *faces, *want, &what),
+                    Ok(body) => {
+                        is(&body, *faces, *want, &what);
+                        poles_close(&body, *tips, &what);
+                    }
                     Err(e) => failed.push(format!("{what}: {e}")),
                 }
             }

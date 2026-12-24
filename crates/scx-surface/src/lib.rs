@@ -258,14 +258,14 @@ pub use pcurve::{
 pub use pieces::FormPiece;
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Carry, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator, InVolume,
-    MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, MeridianError,
-    Motion, NetProof, NetRevolution, NetScrew, OFFSET_FIT_MOST_BODY_TOLERANCES,
+    BlendSurface, Carry, Climb, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator,
+    InVolume, MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS,
+    MeridianError, Motion, NetProof, NetRevolution, NetScrew, OFFSET_FIT_MOST_BODY_TOLERANCES,
     OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten, PathMotion, Place, Procedural,
     ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail, RailPiece, Revolution,
     RevolutionTwin, RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine,
     ScrewedError, ScrewedOffset, SectionFault, Separator, Smoothness, Sweep, Turning, WholeBox,
-    as_screw, collapses_everywhere, continued_along_meridian, continued_along_profile,
+    as_screw, climb, collapses_everywhere, continued_along_meridian, continued_along_profile,
     controls_in_meridian, fit_floor, meridian_rail, net_revolution, net_screw, offset_revolved,
     offset_screwed, revolution_axis, revolution_twin, same_revolution, screw_line, turning,
 };

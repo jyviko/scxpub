@@ -138,7 +138,7 @@ pub use screwed::{
     meridian_rail, net_screw, offset_screwed, screw_line,
 };
 pub use smoothness::Smoothness;
-pub use turned_twin::{RevolutionTwin, revolution_twin};
+pub use turned_twin::{Climb, RevolutionTwin, climb, revolution_twin};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
 /// `[0, 1]`.

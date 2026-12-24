@@ -72,8 +72,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
-    Definition, Generator, Motion, Procedural, Revolution, Surface, Turning, revolution_twin,
-    turning,
+    Definition, Generator, Motion, Procedural, Revolution, RevolutionTwin, Surface, Turning, climb,
+    revolution_twin, turning,
 };
 
 use super::overlap::{Map1, Span1, one_net, spans};
@@ -237,9 +237,17 @@ pub(super) fn one_line(
 /// it comes off the tolerance.
 /// `None` where they are not that pair, or the patches neither overlap nor touch along a side
 /// (the general method answers those).
+///
+/// **Generators of different ends.** The nets of two trimmed faces of one surface are cut at each
+/// face's own `v`. Where the two are not one over their whole ranges they are compared over the
+/// stretch of `v` both hold, and the map between them is used there only: each window is clipped
+/// to that stretch. The answer is of the whole windows, so what a window holds past the stretch
+/// is proved to add nothing ([`only_there`]); where that is not proved, `None`.
 // perf: a definition match per procedural pair; two dot products more for two revolutions, and
 // their control nets read once where their axes are one. One pass over each net of a pair of
-// surfaces that are records or nets of degree 2 one way.
+// surfaces that are records or nets of degree 2 one way; a second reading of two nets of
+// different ends over the stretch they share, and one pass over each generator where a window
+// reaches past it.
 pub(super) fn one_turned(
     x: &Surface,
     ae: &Extent2d,
@@ -254,19 +262,6 @@ pub(super) fn one_turned(
             .then(|| revolution_twin(&ra.revolution, &rb.revolution, tol))?
             .map(|t| (t, tol - t.gap))
     };
-    let (ra, rb) = (turning(x)?, turning(y)?);
-    let (ra, rb, (t, left)) = if let Some(t) = one(&ra, &rb) {
-        (ra, rb, t)
-    } else {
-        // The nets of two trimmed faces of one surface are cut at each face's own `v`: over
-        // the stretch both hold, they are one where they keep the surface's own parameter.
-        let (a, b) = (ra.revolution.range(), rb.revolution.range());
-        let both = Extent1d::new(a.min().max(b.min()), a.max().min(b.max()))
-            .filter(|v| a != b && v.length() > 0.0)?;
-        let (ra, rb) = (ra.over(both)?, rb.over(both)?);
-        let t = one(&ra, &rb)?;
-        (ra, rb, t)
-    };
     // each patch's window: the turning parameter's, the generator's
     let window = |r: &Turning<'_>, e: &Extent2d| {
         let (u, v) = ([e.min().x, e.max().x], [e.min().y, e.max().y]);
@@ -275,7 +270,27 @@ pub(super) fn one_turned(
             ParamAxis::V => (v, u),
         }
     };
+    let (ra, rb) = (turning(x)?, turning(y)?);
     let ((ua, va), (ub, vb)) = (window(&ra, ae), window(&rb, be));
+    let (ra, rb, (t, left), [va, vb]) = if let Some(t) = one(&ra, &rb) {
+        (ra, rb, t, [va, vb])
+    } else {
+        // over the stretch both hold, they are one where they keep the surface's own parameter
+        let (a, b) = (ra.revolution.range(), rb.revolution.range());
+        let both = Extent1d::new(a.min().max(b.min()), a.max().min(b.max()))
+            .filter(|v| a != b && v.length() > 0.0)?;
+        let cut = [ra.over(both)?, rb.over(both)?];
+        let (t, left) = one(&cut[0], &cut[1])?;
+        if !only_there([(&ra, va), (&rb, vb)], &cut, both, &t, left) {
+            return None;
+        }
+        let held = |v: [f64; 2]| {
+            let v = [v[0].max(both.min()), v[1].min(both.max())];
+            (v[0] <= v[1]).then_some(v)
+        };
+        let [ra, rb] = cut;
+        (ra, rb, (t, left), [held(va)?, held(vb)?])
+    };
     // the generator's stretch both patches hold, or the row where their ends meet
     let ends = vb.map(|v| t.v_on_a(v));
     let (w0, w1) = (
@@ -345,6 +360,50 @@ pub(super) fn one_turned(
         .iter()
         .all(|p| p.on_a.iter().zip(&p.on_b).all(one))
         .then_some(Intersection::Coincident(pieces))
+}
+
+/// Whether two revolutions, `t` one surface over the stretch `both` of their generators (`cut`,
+/// which leaves `left` of the tolerance), meet nowhere else within their windows of `v`, but for
+/// places within `left` of the end the stretch gives them both. `whole` is each one's reading
+/// before the cut, with its window.
+///
+/// Nothing past the stretch, nothing to prove. Else, at each end of the stretch one of the two at
+/// most runs on, and each generator, over its window and the stretch, climbs its axis all the way
+/// ([`climb`]). What runs on then stands past the stretch's end in height and all of the other
+/// before it, up to `slack`: how far the readings, the axes and the two ends may stand apart. A
+/// place on both is within `slack` in height of that end, so within `slack / least` of it.
+fn only_there(
+    whole: [(&Turning<'_>, [f64; 2]); 2],
+    cut: &[Turning<'_>; 2],
+    both: Extent1d,
+    t: &RevolutionTwin,
+    left: f64,
+) -> bool {
+    // over the generator's own range: a window may stand a rounding past it
+    let whole = whole.map(|(r, v)| {
+        let range = r.revolution.range();
+        (r, [v[0].max(range.min()), v[1].min(range.max())])
+    });
+    let [a, mut b] = whole.map(|(_, v)| [v[0] < both.min(), v[1] > both.max()]);
+    if a == [false; 2] && b == [false; 2] {
+        return true;
+    }
+    if t.v_on_a(both.min()) > t.v_on_a(both.max()) {
+        b.reverse();
+    }
+    if a.iter().zip(b).any(|(&a, b)| a && b) {
+        return false;
+    }
+    let [ka, kb] = whole.map(|(r, v)| {
+        let r = r.over(Extent1d::new(v[0].min(both.min()), v[1].max(both.max()))?)?;
+        Some((climb(&r.revolution)?, r.gap))
+    });
+    let (Some((ka, ga)), Some((kb, gb))) = (ka, kb) else {
+        return false;
+    };
+    let slack = ga + gb + cut[0].gap + cut[1].gap + t.gap + t.tilt * kb.far;
+    // (twice: the products' own rounding)
+    2.0 * slack <= left * ka.least.min(kb.least)
 }
 
 /// A sweep of a line by a screw: the screw, the generator's carrier `o + t d`.

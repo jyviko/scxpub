@@ -327,4 +327,29 @@ mod tests {
         }
         assert!(turning(&s).is_some_and(|r| r.gap == 0.0));
     }
+
+    /// A generator climbs its axis where every leg of its control polygon does, up or down, by
+    /// the least leg's share; one that turns back in height or runs level does not.
+    #[test]
+    fn a_generator_that_turns_back_or_runs_level_does_not_climb() {
+        let of = |points: &[(f64, f64)]| {
+            let n = scx_nurbs::NurbsCurve::new(
+                scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                points.iter().map(|&(r, h)| [r, 0.0, h]).collect(),
+                None,
+            )
+            .unwrap();
+            let whole = Extent1d::new(0.0, 1.0).unwrap();
+            let c = Curve::Nurbs(Arc::new(n));
+            let r = Revolution::new(&c, whole, Point3::ORIGIN, Vec3::Z).unwrap();
+            crate::climb(&r)
+        };
+        let up = of(&[(2.0, 0.0), (5.0, 4.0), (5.0, 9.0)]).expect("climbs");
+        assert!((up.least - 0.8).abs() < 1e-12, "{up:?}");
+        assert!((up.far - 106f64.sqrt()).abs() < 1e-12, "{up:?}");
+        let down = of(&[(5.0, 9.0), (5.0, 4.0), (2.0, 0.0)]).expect("climbs");
+        assert!((down.least - 0.8).abs() < 1e-12, "{down:?}");
+        assert!(of(&[(5.0, 2.0), (3.0, -0.5), (3.0, 0.0)]).is_none());
+        assert!(of(&[(2.0, 1.0), (4.0, 1.0), (5.0, 3.0)]).is_none());
+    }
 }
