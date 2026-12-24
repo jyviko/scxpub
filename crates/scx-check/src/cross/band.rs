@@ -390,7 +390,10 @@
 //! over, so the band is taken out there too, and its part asked with the rest of it
 //! ([`Strip::laps`]). Before, that end was asked with the joint still in it, along which the
 //! intersector refuses the pair. The proof is of the band's points, which are those of its copy:
-//! only the boxes the proof kept are moved, and a side whose move rounds is rounded into the box.
+//! only the boxes the proof kept are moved, by one period each way and no more (a multiple of the
+//! period rounds before it is added), and a side whose move rounds is rounded into the box
+//! ([`turned_inside`]). A window longer than two periods, or more than [`MOST_TURNED`] boxes, gets
+//! no copies: its asks run as they did, with the joint in them.
 //!
 //! **Narrow bands on a closed edge** (row `PF2986`). A band's reach (`APART` allowances over
 //! `sin theta`) does not shrink with the count: every piece of either side is that wide in
@@ -1034,15 +1037,22 @@ impl Strip {
 }
 
 impl Strip {
-    /// The band's copies whole periods over that lie in `asked`, the part asked of a face whose uv
+    /// The band's copies a period over that lie in `asked`, the part asked of a face whose uv
     /// box is `window` (module doc, "Windows longer than a period"), less the band itself. Empty
-    /// where the window is no longer than a period on either axis.
+    /// where the window is no longer than a period on either axis, or too long ([`laps`]).
     pub(super) fn laps(
         &self,
         window: Extent2d,
         asked: Extent2d,
         periods: [Option<f64>; 2],
     ) -> Vec<Extent2d> {
+        let count = match self {
+            Self::Side(..) => 1,
+            Self::Tube(t, _, _) => t.len(),
+        };
+        if turned_axes(count, window, periods) == [None; 2] {
+            return Vec::new();
+        }
         let own = self.within(window);
         laps(&own, window, asked, periods)
             .into_iter()
@@ -1051,33 +1061,52 @@ impl Strip {
     }
 }
 
-/// The copies of `boxes`, uv boxes of a face's surface, whole periods over (`periods`, `u` then
-/// `v`) along each axis on which the face's box `window` is longer than a period, cut to `asked`.
-/// The surface repeats over the period, so a copy's points are its box's. A side whose
-/// move rounds is taken inward, so a copy holds no point its box does not ([`moved_inside`]).
+/// The most boxes [`laps`] copies: [`joints`] compares each with each. A tube has a box a piece,
+/// [`MAX_PIECES`] of them, and more where they are cut to be disjoint.
+const MOST_TURNED: usize = 4 * MAX_PIECES;
+
+/// The periods of the axes along which [`laps`] copies `count` boxes of a face whose uv box is
+/// `window`: those on which the window is longer than one period and no longer than two, which one
+/// turn each way covers. None for more than [`MOST_TURNED`] boxes.
+fn turned_axes(count: usize, window: Extent2d, periods: [Option<f64>; 2]) -> [Option<f64>; 2] {
+    if count > MOST_TURNED {
+        return [None; 2];
+    }
+    let [u, v] = periods;
+    // The box of a face of one whole turn is longer by its rounding alone.
+    let long = |p: &f64, span: f64| span > p * (1.0 + 1e-9) && span <= 2.0 * p;
+    [
+        u.filter(|p| long(p, window.x_length())),
+        v.filter(|p| long(p, window.y_length())),
+    ]
+}
+
+/// The copies of `boxes`, uv boxes of a face's surface, one period over each way (`periods`, `u`
+/// then `v`) along each axis on which the face's box `window` is longer than a period, cut to
+/// `asked`. The surface repeats over the period, so a copy's points are its box's, and a copy holds
+/// no other ([`turned_inside`]). A copy left out only leaves its place to the ordinary asks: none
+/// is made on an axis longer than two periods, nor of too many boxes ([`turned_axes`], settled
+/// before anything is copied).
 pub(super) fn laps(
     boxes: &[Extent2d],
     window: Extent2d,
     asked: Extent2d,
     periods: [Option<f64>; 2],
 ) -> Vec<Extent2d> {
+    let axes = turned_axes(boxes.len(), window, periods);
+    if axes == [None; 2] {
+        return Vec::new();
+    }
     let mut all = boxes.to_vec();
-    let spans = [window.x_length(), window.y_length()];
-    for (k, (p, span)) in periods.into_iter().zip(spans).enumerate() {
-        // The box of a face of one whole turn is longer by its rounding alone.
-        let Some(p) = p.filter(|p| span > p * (1.0 + 1e-9)) else {
-            continue;
-        };
-        let turns = (span / p).ceil();
-        let own = all.len();
-        let mut n = 1.0;
-        while n <= turns {
-            for by in [-n * p, n * p] {
-                let from = all.get(..own).unwrap_or_default().to_vec();
-                all.extend(from.iter().filter_map(|b| moved_inside(*b, k, by)));
-                all.extend(joints(&from, k, by));
-            }
-            n += 1.0;
+    for (axis, period) in axes.into_iter().enumerate() {
+        let Some(period) = period else { continue };
+        let from = all.clone();
+        for turn in [Turn::Back, Turn::On] {
+            all.extend(
+                from.iter()
+                    .filter_map(|b| turned_inside(*b, axis, period, turn)),
+            );
+            all.extend(joints(&from, axis, period, turn));
         }
     }
     all.iter()
@@ -1087,9 +1116,26 @@ pub(super) fn laps(
         .collect()
 }
 
-/// `b` moved by `by` along axis `k` (0 for `u`), a side whose move rounds taken to the next
-/// number inside; `None` where nothing is left.
-fn moved_inside(b: Extent2d, k: usize, by: f64) -> Option<Extent2d> {
+/// Which way [`turned_inside`] moves a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// By the period added.
+    On,
+    /// By the period taken away.
+    Back,
+}
+
+/// `b` moved by one `period` along `axis` (0 for `u`), a side whose move rounds taken to the next
+/// number inside, so that every point of the answer is a point of `b` moved by exactly the period:
+/// what is proved of `b` on a surface of that period holds of it. `None` where nothing is left.
+///
+/// One period and no multiple of it: `n * period` rounds before it is added, which the sum's
+/// remainder does not see.
+pub(super) fn turned_inside(b: Extent2d, axis: usize, period: f64, turn: Turn) -> Option<Extent2d> {
+    let by = match turn {
+        Turn::On => period,
+        Turn::Back => -period,
+    };
     let low = |x: f64| {
         let (s, e) = eft::two_sum(x, by);
         if e > 0.0 { s.next_up() } else { s }
@@ -1099,18 +1145,18 @@ fn moved_inside(b: Extent2d, k: usize, by: f64) -> Option<Extent2d> {
         if e < 0.0 { s.next_down() } else { s }
     };
     let (x0, y0, x1, y1) = (b.x_min(), b.y_min(), b.x_max(), b.y_max());
-    if k == 0 {
+    if axis == 0 {
         Extent2d::from_bounds(low(x0), y0, high(x1), y1)
     } else {
         Extent2d::from_bounds(x0, low(y0), x1, high(y1))
     }
 }
 
-/// What [`moved_inside`] leaves open between two of `boxes` that share a side across axis `k`:
+/// What [`turned_inside`] leaves open between two of `boxes` that share a side across axis `k`:
 /// where that side's move rounds, the two copies stop a rounding short of each other, and the
 /// strip between them, as long as the boxes run beside each other, is in their two bands. Left
 /// out, it is an ask a rounding wide across the edge.
-fn joints(boxes: &[Extent2d], k: usize, by: f64) -> Vec<Extent2d> {
+fn joints(boxes: &[Extent2d], k: usize, period: f64, turn: Turn) -> Vec<Extent2d> {
     // (from, to) along `k`, then across it
     let sides = |b: &Extent2d| {
         let (x, y) = ((b.x_min(), b.x_max()), (b.y_min(), b.y_max()));
@@ -1124,7 +1170,7 @@ fn joints(boxes: &[Extent2d], k: usize, by: f64) -> Vec<Extent2d> {
             if end != start {
                 continue;
             }
-            let (Some(a), Some(b)) = (moved_inside(*l, k, by), moved_inside(*r, k, by)) else {
+            let [Some(a), Some(b)] = [l, r].map(|x| turned_inside(*x, k, period, turn)) else {
                 continue;
             };
             let ((_, from), (to, _)) = (sides(&a).0, sides(&b).0);
@@ -5273,6 +5319,70 @@ mod tests {
             );
         }
         assert!(rounded > 32, "{rounded}");
+    }
+
+    /// Row PF7435: one period is moved exactly or inward, and no multiple of it is moved at all.
+    /// For `p = 1 + e`, `e = 2^-52`, three periods are `3 + 3e`, which rounds to `3 + 4e`: a side
+    /// there lies at `e` three turns back, and the rounded product would put it at 0, a place the
+    /// box does not reach, with nothing left over in the sum to show it.
+    #[test]
+    fn a_band_is_taken_over_by_one_exact_period_only() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let e = f64::EPSILON;
+        let p = 1.0 + e;
+        let turn = [Some(p), None];
+        let side = 3.0 * p;
+        assert_eq!(
+            (side - 3.0, eft::two_sum(side, -side)),
+            (4.0 * e, (0.0, 0.0))
+        );
+        let far = b(side, 0.25, 3.25, 0.5);
+        let asked = b(0.0, 0.0, p, 1.0);
+        assert!(laps(&[far], b(0.0, 0.0, 3.5, 1.0), asked, turn).is_empty());
+        // one turn: 1 + e + 2^-54 is no double, so a lower side there goes up and an upper side down
+        let quarter = 0.25 * e;
+        assert_eq!(
+            turned_inside(b(quarter, 0.0, 0.5, 1.0), 0, p, Turn::On),
+            Some(b(1.0 + 2.0 * e, 0.0, 1.5 + e, 1.0))
+        );
+        assert_eq!(
+            turned_inside(b(-0.5, 0.0, quarter, 1.0), 0, p, Turn::On),
+            Some(b(0.5 + e, 0.0, p, 1.0))
+        );
+        assert_eq!(
+            turned_inside(b(0.0, side, 1.0, 3.25), 1, p, Turn::Back),
+            Some(b(0.0, 2.0 + 4.0 * e, 1.0, 2.25 - 2.0 * e))
+        );
+        // a side with nothing inside it
+        assert_eq!(
+            turned_inside(b(quarter, 0.0, quarter, 1.0), 0, p, Turn::On),
+            None
+        );
+    }
+
+    /// Row PF7435: a window longer than two periods gets no copies, however long it is, and too
+    /// many boxes get none; two periods and [`MOST_TURNED`] boxes still do.
+    #[test]
+    fn an_oversized_window_gets_no_copies() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let asked = b(0.0, 0.0, 1.0, 1.0);
+        let own = b(1.25, 0.25, 1.5, 0.5);
+        let turn = [Some(1.0), None];
+        let copies = |n: usize, length: f64| {
+            laps(&vec![own; n], b(0.0, 0.0, length, 1.0), asked, turn).len()
+        };
+        assert_eq!(copies(1, 2.0), 1);
+        for length in [2.0_f64.next_up(), 1e6, 2.0_f64.powi(54), 1e300] {
+            assert_eq!(copies(1, length), 0, "{length}");
+            let tube = Strip::Tube(vec![own], [0.0; 2], [None; 2]);
+            assert!(tube.laps(b(0.0, 0.0, length, 1.0), asked, turn).is_empty());
+        }
+        assert_eq!(copies(MOST_TURNED, 2.0), MOST_TURNED);
+        assert_eq!(copies(MOST_TURNED + 1, 2.0), 0);
     }
 
     /// A band cut to the edge's stretch (row PF1503): the band, the rest past its far side and
