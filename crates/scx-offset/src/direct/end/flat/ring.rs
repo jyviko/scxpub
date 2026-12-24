@@ -194,6 +194,10 @@ fn apart(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Length>, OffsetError> {
+    // A short reading ends before it looks at the stop.
+    if cx.stop.is_set() {
+        return Err(OffsetError::Stopped);
+    }
     let before = budget.used();
     let gap = curve_surface_gap(
         &Curve::Circle(seam.circle),

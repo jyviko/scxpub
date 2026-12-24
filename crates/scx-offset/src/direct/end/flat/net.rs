@@ -16,7 +16,7 @@ use scx_num::{
     vector3d::Point3,
 };
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Cylinder, StandIn};
+use scx_surface::{Cylinder, StandIn, normals_oppose};
 use std::sync::Arc;
 
 /// Two ruled patches bounded by the same analytic rim. The rim gives
@@ -95,9 +95,10 @@ fn scope(net: &NurbsSurface<3>, trims: Extent2d) -> Option<Extent2d> {
 }
 
 /// Prove distance and normal side over all that the face reads of the net.
-/// Where the coordinates are too large to tell the distance in place, it is
-/// proved beside the rim's origin, on the net's stored numerators moved there,
-/// and the side still on the net itself: a move may close a narrow row.
+/// The distance is proved beside the rim's origin, on the net's stored
+/// numerators moved there: in place, large coordinates hide it. The side is
+/// proved on the net itself as well, since a move may open or close a narrow
+/// row.
 fn agrees(
     s: &Surface,
     c: Cylinder,
@@ -112,35 +113,36 @@ fn agrees(
     let Some(over) = scope(net, trims) else {
         return Ok(false);
     };
-    let mut holds = |s: &Surface, c: Surface, within: f64| {
-        let Some(within) = Accuracy::new(Length::from_mm(within)) else {
-            return Ok(false);
-        };
-        let before = budget.used();
-        let proof = StandIn::proved(s, c, over, within, within, budget, cx.stop);
-        cx.scratch.note_charged(budget.used() - before);
-        match proof {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == ErrorKind::Exhausted => Err(OffsetError::Exhausted),
-            Err(e) if e.kind() == ErrorKind::Cancelled => Err(OffsetError::Stopped),
-            Err(_) => Ok(false),
-        }
-    };
-    let close = zone * CLOSE;
-    if holds(s, Surface::Cylinder(c), close)? {
-        return Ok(true);
-    }
+    let c0 = Surface::Cylinder(c);
     let o = c.frame().origin();
     let local = Affine::translation(Point3::ORIGIN - o);
-    let (Ok((patch, off)), Ok((claim, _))) = (
-        net.less([o.x, o.y, o.z]),
-        Surface::Cylinder(c).transformed(&local),
-    ) else {
+    let (Ok((patch, off)), Ok((claim, _))) = (net.less([o.x, o.y, o.z]), c0.transformed(&local))
+    else {
         return Ok(false);
     };
-    let left = (Ivl::from(close) - Ivl::from(off)).lo;
-    Ok(holds(&Surface::Nurbs(Arc::new(patch)), claim, left)?
-        && holds(s, Surface::Cylinder(c), zone)?)
+    let left = (Ivl::from(zone) * Ivl::from(CLOSE) - Ivl::from(off)).lo;
+    let Some(within) = Accuracy::new(Length::from_mm(left)) else {
+        return Ok(false);
+    };
+    let ended = |kind| match kind {
+        ErrorKind::Exhausted => Err(OffsetError::Exhausted),
+        ErrorKind::Cancelled => Err(OffsetError::Stopped),
+        _ => Ok(false),
+    };
+    let before = budget.used();
+    let patch = Surface::Nurbs(Arc::new(patch));
+    let near = StandIn::proved(&patch, claim, over, within, within, budget, cx.stop);
+    cx.scratch.note_charged(budget.used() - before);
+    if let Err(e) = near {
+        return ended(e.kind());
+    }
+    let before = budget.used();
+    let side = normals_oppose(&c0, s, &over, Length::ZERO, budget, cx.stop);
+    cx.scratch.note_charged(budget.used() - before);
+    match side {
+        Ok(side) => Ok(side.is_some_and(|n| !n.opposed && n.owed.is_empty() && n.short.is_none())),
+        Err(e) => ended(e.kind()),
+    }
 }
 
 pub(in super::super) fn stock(
@@ -277,10 +279,11 @@ fn ruled(rows: &[(f64, f64)], heights: Vec<f64>) -> NurbsSurface<3> {
 }
 
 #[cfg(test)]
-fn reads(net: NurbsSurface<3>, trims: [f64; 2]) -> bool {
+fn reads(net: NurbsSurface<3>, height: f64, trims: [f64; 2]) -> bool {
     use scx_brep::{Document, op::PlainCx};
-    use scx_num::frame::Frame;
-    let c = Cylinder::new(Frame::WORLD, Length::from_mm(1.), Sense::Forward).unwrap();
+    use scx_num::{frame::Frame, vector3d::Vec3};
+    let rim = Frame::new(Point3::new(0., 0., height), Vec3::Z, Vec3::X).unwrap();
+    let c = Cylinder::new(rim, Length::from_mm(1.), Sense::Forward).unwrap();
     let doc = Document::default();
     agrees(
         &Surface::Nurbs(Arc::new(net)),
@@ -304,10 +307,10 @@ fn a_trim_past_the_net_s_end_is_part_of_the_proof() {
             vec![0., 0., 1., 1. + h, 1. + h],
         )
     };
-    assert!(reads(net(4e-10), [0., 1. + h]));
-    assert!(!reads(net(4e-10), [0., 1. + 6. * h]));
+    assert!(reads(net(4e-10), 0., [0., 1. + h]));
+    assert!(!reads(net(4e-10), 0., [0., 1. + 6. * h]));
     // One that goes straight on is the cylinder there too.
-    assert!(reads(net(0.), [0., 1. + 6. * h]));
+    assert!(reads(net(0.), 0., [0., 1. + 6. * h]));
 }
 
 /// Two rows one stored step apart, whose weighted heights are one number: the net has no
@@ -319,10 +322,12 @@ fn a_row_closed_by_its_weights_is_no_flank() {
     assert!(low < high && (low * 0.75).to_bits() == (high * 0.75).to_bits());
     assert!(!reads(
         ruled(&[(low, 1.), (high, 1.)], vec![0., 0., 1., 1.]),
+        1e6,
         [0., 1.]
     ));
     assert!(reads(
         ruled(&[(1e6, 1.), (1e6 + 1., 1.)], vec![0., 0., 1., 1.]),
+        1e6,
         [0., 1.]
     ));
 }
