@@ -61,8 +61,10 @@
 //!   of all their edges), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
-//!   `keep_edges` on both, when not given); a round's options may also give it a radius law,
-//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
+//!   `keep_edges` on both, when not given) or `#{ wall_foot: "stop" | "cut_under" }` (what it does
+//!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
+//!   pin's rounds stop and its chamfers cut under, whatever is asked); a round's options may also
+//!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
 //!   each: bool }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
 //!   whole law on every edge by itself, from its own end nearest the start
@@ -94,8 +96,8 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position
 use scx_num::fmath;
 
 use crate::case::{
-    Bend, BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place,
-    Point, Range, SmoothNear, Sweep, Value,
+    Bend, BlendKind, Case, Edges, Expect, FaceName, Foot, NURBS, Node, Op, Overflow, Param, Pick,
+    Place, Point, Range, SmoothNear, Sweep, Value,
 };
 use crate::law::{Law, Piece, Rails};
 
@@ -536,13 +538,17 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 /// What a blend's options map asks for: the overflow law, if any, and a round's radius law
 /// (`law`, `smooth`, `start`, `along`, `each`; [`crate::law`]) from `size`, its radius at the start, and
 /// the setback of its corners.
-fn options_of(
-    name: &str,
-    kind: BlendKind,
-    m: &Map,
-    size: f64,
-) -> Fallible<(Option<Overflow>, Option<Law>, Option<f64>)> {
-    let (mut overflow, mut setback) = (None, None);
+#[derive(Default)]
+struct Options {
+    overflow: Option<Overflow>,
+    wall_foot: Option<Foot>,
+    law: Option<Law>,
+    setback: Option<f64>,
+}
+
+/// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
+fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
+    let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each) = (None, None);
     for (k, v) in m {
@@ -551,6 +557,12 @@ fn options_of(
                 let law = v.to_string();
                 overflow = Some(Overflow::named(&law).ok_or_else(|| {
                     format!("{name} overflow: {law} is not \"keep_edges\" or \"roll_past\"")
+                })?);
+            }
+            "wall_foot" => {
+                let foot = v.to_string();
+                wall_foot = Some(Foot::named(&foot).ok_or_else(|| {
+                    format!("{name} wall_foot: {foot} is not \"stop\" or \"cut_under\"")
                 })?);
             }
             "law" => stations = Some(stations_of(name, v)?),
@@ -614,7 +626,12 @@ fn options_of(
     if law.is_some() && setback.is_some() {
         return fail(format!("{name}: a setback does not go with a radius law"));
     }
-    Ok((overflow, law, setback))
+    Ok(Options {
+        overflow,
+        wall_foot,
+        law,
+        setback,
+    })
 }
 
 /// Declares a blend node: `round` or `chamfer` of `body` over the joints given, with the
@@ -630,9 +647,14 @@ fn blend(
 ) -> Fallible<Shape> {
     let joints = joints_of(name, joints)?;
     let size = finite(num(size, "blend size")?, "blend size")?;
-    let (overflow, law, setback) = match opts {
+    let Options {
+        overflow,
+        wall_foot,
+        law,
+        setback,
+    } = match opts {
         Some(m) => options_of(name, kind, m, size)?,
-        None => (None, None, None),
+        None => Options::default(),
     };
     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
     let body = st.known(body)?;
@@ -647,6 +669,7 @@ fn blend(
         kind,
         size,
         overflow,
+        wall_foot,
         law,
         setback,
     }))

@@ -39,7 +39,7 @@ mod smooth;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, SetBack, Size, blend_with,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, SetBack, Size, WallFoot, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Warning, WarningKind};
@@ -55,7 +55,7 @@ use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::case::{
-    Bend, BlendKind, Case, Edges, FaceName, Node, Op, Origin, Overflow, Pick, Place, Value,
+    Bend, BlendKind, Case, Edges, FaceName, Foot, Node, Op, Origin, Overflow, Pick, Place, Value,
 };
 use crate::json::Json;
 use crate::nurbs::{Conversion, Converted};
@@ -864,6 +864,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             kind,
             size,
             overflow,
+            wall_foot,
             law,
             setback,
         }) => {
@@ -874,6 +875,11 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                     None => EdgeOverflow::default(),
                     Some(Overflow::KeepEdges) => EdgeOverflow::KeepEdges,
                     Some(Overflow::RollPast) => EdgeOverflow::RollPast,
+                },
+                wall_foot: match wall_foot {
+                    None => WallFoot::default(),
+                    Some(Foot::Stop) => WallFoot::Stop,
+                    Some(Foot::CutUnder) => WallFoot::CutUnder,
                 },
                 setbacks: setback.map_or_else(Vec::new, |d| set_back(&m.body, &edges, d)),
                 ..BlendOptions::default()

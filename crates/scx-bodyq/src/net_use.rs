@@ -30,8 +30,8 @@
 //! section's curvature across the edge is then the pin's `across` ([`NetUse::bend`]).
 //!
 //! **Along a knot line.** A pcurve that holds a coordinate exactly (a line along an axis, a
-//! NURBS curve whose control points share it: a fillet's end, a face cut at a knot of its
-//! net) keeps it exactly, not a rounding either side, so its box lies on the line and in
+//! NURBS curve whose control points share it, a rational one's as stored with their weights: a
+//! fillet's end, a face cut at a knot of its net) keeps it exactly, not a rounding either side, so its box lies on the line and in
 //! the cell on the face's side of it: the face lies left of its loops in uv, and that side is
 //! read from the use's direction. Where the net is only continuous across that line (a
 //! blend's net run on past the face), the other side's polynomial is not the face's.
@@ -41,6 +41,7 @@
 //! ([`scx_nurbs::KnotVector::span`]).
 
 use scx_curve::Curve2;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -97,7 +98,7 @@ pub(crate) struct NetUse<'a> {
     /// span a knot picks ([`KnotVector::span`](scx_nurbs::KnotVector::span)).
     side: [Approach; 2],
     /// The coordinate the pcurve holds exactly, if it holds one (an iso-line: a line along
-    /// an axis, or a NURBS curve whose control points share it).
+    /// an axis, or a NURBS curve whose control points share it: [`iso`]).
     iso: [Option<f64>; 2],
 }
 
@@ -662,7 +663,10 @@ impl<'a> NetUse<'a> {
     }
 }
 
-/// The coordinates `pcurve` holds exactly, `[u, v]`.
+/// The coordinates `pcurve` holds exactly, `[u, v]`. A rational curve is read from its stored
+/// homogeneous points `q` and weights `w`, so it holds `k` only where every `q` is `k w` as real
+/// numbers: a `q` rounded off that moves the curve off `k` between its control points, by an ulp
+/// of `k`, which is no small part of a net's span far from zero.
 fn iso(pcurve: &Curve2) -> [Option<f64>; 2] {
     match pcurve {
         Curve2::Line(l) => {
@@ -672,10 +676,16 @@ fn iso(pcurve: &Curve2) -> [Option<f64>; 2] {
         Curve2::Nurbs(n) => {
             let held = |k: usize| {
                 let first = n.points().first()?.get(k).copied()?;
-                n.points()
-                    .iter()
-                    .all(|p| p.get(k) == Some(&first))
-                    .then_some(first)
+                let on = Expansion::of(first);
+                let all = match n.weighted_points().zip(n.weights()) {
+                    None => n.points().iter().all(|p| p.get(k) == Some(&first)),
+                    Some((q, w)) => q.iter().zip(w).all(|(q, w)| {
+                        q.get(k).is_some_and(|&q| {
+                            Expansion::of(q).sub(&on.mul(&Expansion::of(*w))).sign() == 0
+                        })
+                    }),
+                };
+                all.then_some(first)
             };
             [held(0), held(1)]
         }

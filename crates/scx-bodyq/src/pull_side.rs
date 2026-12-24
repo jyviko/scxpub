@@ -8,12 +8,25 @@
 //!
 //! - **Normals.** The proved range of the outward normals' angles to the pull
 //!   ([`face_normal_angle`]).
+//! - **How it lies.** A surface along the pull, square to it, or with its axis in the plane, in
+//!   closed form ([`Lie`]): a class of the face's surface, whatever its trim.
 //! - **One plane.** Faces whose planes lie within a tolerance of each other everywhere in the
 //!   body's box share the first face of their group, and each lies on that face's plane: never
 //!   a chain of near matches (the pin's `plane_groups`).
 //! - **Tangent faces.** A cylinder and a plane along its side, a torus and the coaxial cylinder
 //!   or the square plane its tube touches, in closed form at the pin's tolerances
-//!   ([`SQUARE`], [`TOUCH`]), on the surfaces: such faces need not meet.
+//!   ([`SQUARE`], [`TOUCH`]), on the surfaces: such faces need not meet. A spline net or a
+//!   blend has no such form (a round of an opened body is often stored as its net): it is
+//!   tangent to a plane, a cylinder, a torus or another net it shares an edge with where the
+//!   two are proved to meet within [`SMOOTH`] all along that edge ([`tangent_all_along`]). One
+//!   whole shared edge is enough for a pair; they may meet at an angle along another.
+//! - **What an unlisted face means.** Of two faces that share an edge, one of them a net, the
+//!   pair is listed as tangent, or each edge that could not be told is in
+//!   [`PullFacts::unresolved`], or they are proved to meet at an angle somewhere on every edge
+//!   they share. A net that touches a face without an edge between them is in neither list. Of
+//!   two faces with closed forms the list says only what those forms say: a cone, a sphere, two
+//!   pieces of one torus or a cylinder run into a bent tube are not read, and nothing marks it.
+//!   Two nets that are pieces of one round are listed.
 //! - **Catches** ([`Catch`]). A bore is told by the side its material lies on. A boss across
 //!   the pull faces straight back where the ruling whose normal is against the pull runs on
 //!   the trimmed face; the pin tests one station of it.
@@ -34,19 +47,21 @@
 //!   at neither within [`PAIRS`] is [`Catch::Undecided`].
 
 use core::f64::consts::{FRAC_PI_2, PI};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::eft::two_sum;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cylinder, NormalPast, Plane, Surface, SurfaceError, Trim};
+use scx_surface::{Cone, Cylinder, NormalPast, Plane, Surface, SurfaceError, Trim};
 
 use crate::comb::Running;
 use crate::error::{BodyqError, BodyqRefusal};
@@ -55,6 +70,7 @@ use crate::iso_line::iso_pieces;
 use crate::range_along::box_along;
 use crate::reach::{finite, finite_point, unit3};
 use crate::reads::face_normal_angle;
+use crate::tangent::{Tangency, tangent_all_along};
 
 /// The sine of the angle within which a surface is square to the pull or along it (the pin's
 /// `SQUARE`), and the least part along the pull of a floor's normal.
@@ -63,6 +79,17 @@ const SQUARE: f64 = 1e-6;
 /// How near two lengths are for surfaces to touch, relative to the length past 1 mm (the
 /// pin's `near`), and one plane's tolerance relative to the body's size past 1 mm.
 const TOUCH: f64 = 1e-7;
+
+/// The angle (radians) within which a net meets a face it is tangent to: `acos(1 - TOUCH)` to
+/// seven figures, that at which a plane along a cylinder of 1 mm radius or more cuts it
+/// [`TOUCH`] of its radius short of touching it. It is that one case's angle and not the closed
+/// forms' test, which also reads the axes' directions and places and is looser under 1 mm.
+const SMOOTH: f64 = 4.472_136e-4;
+
+/// The units the proof along one edge of a net may take; the one that would pass them ends it
+/// and is charged too, 1025 in all, and the edge is [`Unresolved::Ceiling`]. The rims of a rod's
+/// round, a torus as its net, take 43 and 67.
+const ALONG_EDGE: u64 = 1024;
 
 /// The most pairs of cells one face's overhang search reads for one possible floor; also the
 /// most cells the ruling test reads for one face, over all its turns, and the most turns.
@@ -86,6 +113,35 @@ pub struct Pull {
     pub direction: Vec3,
     /// How far (mm) from the plane still counts as on it.
     pub on_plane: f64,
+}
+
+/// How a face's surface lies against a pull (the pin's `lie`). It is a class of the whole
+/// surface and says nothing of the trimmed face: not that the face reaches the plane, nor that
+/// it pulls free ([`PullFacts::normals`] and [`PullFacts::catch`] are the face's own).
+///
+/// - **Angles.** A plane's normal or a round's axis, either way round, is along the pull or
+///   square to it where the sine of the angle it is off by is strictly below 1e-6.
+/// - **Places.** A round is in the plane where one point of it is within [`Pull::on_plane`] of
+///   the plane, the bound included: a cone's apex, wherever its frame is along its axis; a
+///   sphere's or a torus's centre; for a cylinder, which has no such point, its frame's origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Lie {
+    /// A plane along the pull, or a cylinder or cone about an axis along it.
+    Along,
+    /// A plane square to the pull.
+    Across,
+    /// A cylinder, cone or torus with its axis square to the pull, or a sphere, whose one point
+    /// above (apex, centre or frame's origin) is within [`Pull::on_plane`] of the plane the pull
+    /// starts from. That is said of the point alone: an axis a little off square leaves the
+    /// plane away from it.
+    CutThroughAxis,
+    /// A cylinder whose axis is square to the pull, off that plane.
+    RoundAcross,
+    /// Any other: a plane or a round at a slant, a cone or torus with its axis square to the
+    /// pull or a sphere, off that plane, a torus about an axis along the pull, a spline or a
+    /// procedural surface.
+    Other,
 }
 
 /// What keeps a face from pulling free.
@@ -133,19 +189,57 @@ pub struct TangentFace {
     pub shares_edge: bool,
 }
 
+/// Why it is not told whether a face is tangent to another along an edge they share.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Unresolved {
+    /// The proof ended with neither a bound on the angle nor a place over it: the angle is too
+    /// near the one asked, or a face has no normal there (a net's pole).
+    Undecided {
+        /// The edge curve's parameter where it could not be told.
+        at: f64,
+    },
+    /// The proof took all the work it is given for one edge. [`tangent_all_along`] with a larger
+    /// budget may still tell.
+    Ceiling,
+    /// The two are not read across that edge: the other is a cone, a sphere or another surface
+    /// with neither a closed form read here nor a net, the edge has more than two faces (then
+    /// every pair of them with a net in it), or it has no curve or no pcurve on the net.
+    NotRead,
+}
+
+/// An edge a face shares with another along which it is not told whether the two are tangent.
+/// It says neither that they are nor that they are not.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UnresolvedFace {
+    /// The other face.
+    pub face: FaceId,
+    /// The edge.
+    pub edge: EdgeId,
+    /// Why.
+    pub why: Unresolved,
+}
+
 /// The facts about one face against a pull.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PullFacts {
     /// The face.
     pub face: FaceId,
+    /// How its surface lies against the pull.
+    pub lie: Lie,
     /// The proved range `[lo, hi]` (radians, within `0..=PI`) of the angle between its outward
     /// normals and the pull; `None` where none is proved, or the face has no outward side.
     pub normals: Option<[f64; 2]>,
     /// What keeps it from pulling free.
     pub catch: Catch,
-    /// The faces it is tangent to, in the body's order (module docs).
+    /// The faces it is tangent to, in the body's order (module docs). A face that is not here is
+    /// not thereby proved to meet it at an angle: see `unresolved`.
     pub tangent: Vec<TangentFace>,
+    /// Where one of the two is a net or a blend: the edges it shares with a face not in
+    /// `tangent` along which that could not be told, by face and edge id. A decision that rests
+    /// on two faces not being tangent has to read this too.
+    pub unresolved: Vec<UnresolvedFace>,
     /// For a plane, the first face on the same plane, itself when none comes before it.
     pub plane: Option<FaceId>,
     /// A cylinder tangent to two parallel planes on opposite sides of it that it meets along
@@ -273,6 +367,66 @@ fn across(a: Vec3, p: Vec3) -> bool {
     a.dot(p).abs() < SQUARE
 }
 
+/// Whether the apex of `c` is within `pull.on_plane` of the plane, the bound included.
+///
+/// The radius is `r + k v` at the height `v` along the axis `a` from the frame's origin `o`, with
+/// `a` the frame's z turned by the cone's [`Sense`](scx_num::frame::Sense) and `k` the tangent of
+/// the signed half-angle (above zero where the cone opens along `a`), so the apex is
+/// `o - (r / k) a`. A small taper puts it far off, so it is not built: its height times
+/// `k`, `k height(o) - r (a . p)`, is compared with `|k| on_plane`. The two terms can be large
+/// and cancel, and `k` can be as small as a double goes, so both sides are exact
+/// ([`Expansion`]) on the numbers as stored.
+fn apex_in_plane(c: &Cone, pull: &Given) -> bool {
+    let (o, q, a, p) = (
+        c.frame().origin(),
+        pull.origin,
+        c.frame().z().as_vec() * c.sense().sign(),
+        pull.p,
+    );
+    let of = Expansion::of;
+    let dot_p = |[x, y, z]: [Expansion; 3]| {
+        let xy = x.mul(&of(p.x)).add(&y.mul(&of(p.y)));
+        xy.add(&z.mul(&of(p.z)))
+    };
+    let height = dot_p([
+        Expansion::difference(o.x, q.x),
+        Expansion::difference(o.y, q.y),
+        Expansion::difference(o.z, q.z),
+    ]);
+    let lean = dot_p([of(a.x), of(a.y), of(a.z)]);
+    let apex = of(c.slope())
+        .mul(&height)
+        .sub(&of(c.radius().mm()).mul(&lean));
+    let reach = of(c.slope().abs()).mul(&of(pull.on_plane));
+    reach.sub(&apex).sign() >= 0 && reach.add(&apex).sign() >= 0
+}
+
+/// How `s` lies against `pull` ([`Lie`]).
+fn lie(s: &Surface, pull: &Given) -> Lie {
+    let p = pull.p;
+    let cut = |f: &Frame| pull.height(f.origin()).abs() <= pull.on_plane;
+    let axis = |f: &Frame| f.z().as_vec();
+    match s {
+        Surface::Plane(s) if across(axis(s.frame()), p) => Lie::Along,
+        Surface::Plane(s) if along(axis(s.frame()), p) => Lie::Across,
+        Surface::Cylinder(c) if along(axis(c.frame()), p) => Lie::Along,
+        Surface::Cylinder(c) if across(axis(c.frame()), p) => {
+            if cut(c.frame()) {
+                Lie::CutThroughAxis
+            } else {
+                Lie::RoundAcross
+            }
+        }
+        Surface::Cone(c) if along(axis(c.frame()), p) => Lie::Along,
+        Surface::Cone(c) if across(axis(c.frame()), p) && apex_in_plane(c, pull) => {
+            Lie::CutThroughAxis
+        }
+        Surface::Torus(t) if across(axis(t.frame()), p) && cut(t.frame()) => Lie::CutThroughAxis,
+        Surface::Sphere(b) if cut(b.frame()) => Lie::CutThroughAxis,
+        _ => Lie::Other,
+    }
+}
+
 /// `1` where the surface's own normal points out of the face's material, `-1` where into it;
 /// `None` with material on both sides or neither.
 fn outward(f: Face<'_>) -> Option<f64> {
@@ -284,7 +438,8 @@ fn outward(f: Face<'_>) -> Option<f64> {
 /// The facts about each face of `body` against `pull`, in the body's face order (module docs).
 ///
 /// Work: what [`face_normal_angle`] charges for each face, a unit for each pair of cells an
-/// overhang search reads, and for each boss across the pull a
+/// overhang search reads, for each edge of a net what [`tangent_all_along`] charges, and for
+/// each boss across the pull a
 /// unit for each turn of its ruling within the face, the pieces there and the cells about it.
 ///
 /// # Errors
@@ -308,7 +463,8 @@ pub fn pull_side_facts(
         });
     }
     let planes = plane_groups(body, &faces);
-    let tangents = tangent_faces(&faces, stop)?;
+    let mut nets = Nets::of(body, &faces, budget, stop)?;
+    let tangents = tangent_faces(&faces, &nets.smooth, stop)?;
     let rounds = full_rounds(body, &faces, &tangents);
     let floors = Floors::of(body, &faces, &normals, &pull);
     let mut out = Vec::with_capacity(faces.len());
@@ -317,9 +473,11 @@ pub fn pull_side_facts(
         stop.check()?;
         out.push(PullFacts {
             face: f.id(),
+            lie: lie(f.surface(), &pull),
             normals,
             catch: catch(body, *f, &pull, &floors, budget, stop)?,
             tangent,
+            unresolved: nets.open.remove(&f.id()).unwrap_or_default(),
             plane,
             full_round,
         });
@@ -448,22 +606,155 @@ fn edges_of(f: Face<'_>) -> BTreeSet<EdgeId> {
     f.uses().map(|u| u.edge().id()).collect()
 }
 
-/// The faces each face is tangent to.
-fn tangent_faces(faces: &[Face<'_>], stop: &Stop) -> Result<Vec<Vec<TangentFace>>, BodyqError> {
-    let kind = |f: &&Face<'_>| {
-        matches!(
-            f.surface(),
-            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Torus(_)
-        )
-    };
+/// Whether `s` has no closed form that [`tangent`] could read.
+const fn is_net(s: &Surface) -> bool {
+    matches!(s, Surface::Nurbs(_) | Surface::Procedural(_))
+}
+
+/// What the edges between a net and another face tell, each pair both ways round.
+#[derive(Default)]
+struct Nets {
+    /// The faces proved to meet smoothly along an edge they share ([`SMOOTH`]).
+    smooth: BTreeMap<FaceId, BTreeSet<FaceId>>,
+    /// The edges that could not be told, of the pairs not in `smooth`, by face and edge.
+    open: BTreeMap<FaceId, Vec<UnresolvedFace>>,
+}
+
+impl Nets {
+    fn of(
+        body: &Brep,
+        faces: &[Face<'_>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, BodyqError> {
+        let mut out = Self::default();
+        let mut seen = BTreeSet::new();
+        for f in faces.iter().filter(|f| is_net(f.surface())) {
+            for id in edges_of(*f) {
+                stop.check()?;
+                let Some(edge) = body.edge(id).filter(|_| seen.insert(id)) else {
+                    continue;
+                };
+                let at: Vec<Face<'_>> = edge
+                    .fins()
+                    .map(|fin| fin.face)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .filter_map(|g| body.face(g))
+                    .collect();
+                let read = |g: &Face<'_>| has_form(g.surface()) || is_net(g.surface());
+                // the edge comes up once, so every pair on it does, those without `f` too
+                for (i, a) in at.iter().enumerate() {
+                    for b in at.iter().skip(i + 1) {
+                        let net = is_net(a.surface()) || is_net(b.surface());
+                        if !net || out.are_smooth(a.id(), b.id()) {
+                            continue;
+                        }
+                        let found = if at.len() == 2 && read(a) && read(b) {
+                            across_edge(body, id, budget, stop)?
+                        } else {
+                            Across::Open(Unresolved::NotRead)
+                        };
+                        out.record([a.id(), b.id()], id, found);
+                    }
+                }
+            }
+        }
+        let Self { smooth, open } = &mut out;
+        for (f, open) in open {
+            // another edge of the pair may have been proved since
+            if let Some(with) = smooth.get(f) {
+                open.retain(|o| !with.contains(&o.face));
+            }
+            open.sort_by_key(|o| (o.face, o.edge));
+        }
+        Ok(out)
+    }
+
+    /// Writes what `edge` tells of a pair at both its faces.
+    fn record(&mut self, [a, b]: [FaceId; 2], edge: EdgeId, found: Across) {
+        for (of, face) in [(a, b), (b, a)] {
+            match found {
+                Across::Smooth => {
+                    self.smooth.entry(of).or_default().insert(face);
+                }
+                Across::AtAnAngle => {}
+                Across::Open(why) => {
+                    let open = UnresolvedFace { face, edge, why };
+                    self.open.entry(of).or_default().push(open);
+                }
+            }
+        }
+    }
+
+    fn are_smooth(&self, f: FaceId, g: FaceId) -> bool {
+        self.smooth.get(&f).is_some_and(|with| with.contains(&g))
+    }
+}
+
+/// How the two faces of an edge meet along it.
+#[derive(Clone, Copy)]
+enum Across {
+    /// Proved within [`SMOOTH`] at every point.
+    Smooth,
+    /// Proved over [`SMOOTH`] at some point.
+    AtAnAngle,
+    Open(Unresolved),
+}
+
+fn across_edge(
+    body: &Brep,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Across, BodyqError> {
+    // perf: about 65 M instructions for a rim of a round, where a torus is read in closed form;
+    // the range of the net's normals costs five times that already
+    let mut own = Budget::new(ALONG_EDGE.min(budget.remaining()));
+    let found = tangent_all_along(body, edge, SMOOTH, &mut own, stop);
+    // runs out here where the caller's budget has, not where the edge's share has
+    budget.charge(own.used())?;
+    Ok(match found {
+        Ok(Tangency::Tangent { .. }) => Across::Smooth,
+        Ok(Tangency::NotTangent { .. }) => Across::AtAnAngle,
+        Ok(Tangency::Undecided { at, .. }) => Across::Open(Unresolved::Undecided { at }),
+        Err(BodyqError::Exhausted { .. }) => Across::Open(Unresolved::Ceiling),
+        Err(BodyqError::Refused(_) | BodyqError::Unsupported(_)) => {
+            Across::Open(Unresolved::NotRead)
+        }
+        Err(e) => return Err(e),
+    })
+}
+
+/// Whether `s` is a kind [`tangent`] reads.
+const fn has_form(s: &Surface) -> bool {
+    matches!(
+        s,
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Torus(_)
+    )
+}
+
+/// The faces each face is tangent to, `nets` the pairs with a net among them.
+fn tangent_faces(
+    faces: &[Face<'_>],
+    nets: &BTreeMap<FaceId, BTreeSet<FaceId>>,
+    stop: &Stop,
+) -> Result<Vec<Vec<TangentFace>>, BodyqError> {
+    let kind = |f: &&Face<'_>| has_form(f.surface()) || nets.contains_key(&f.id());
     let read: Vec<&Face<'_>> = faces.iter().filter(kind).collect();
     let mut out = Vec::with_capacity(faces.len());
     for f in faces {
         stop.check()?;
         let mut found = Vec::new();
         let mut mine = None;
+        let smooth = nets.get(&f.id());
         for g in &read {
-            if g.id() != f.id() && tangent(f.surface(), g.surface()) {
+            if smooth.is_some_and(|with| with.contains(&g.id())) {
+                found.push(TangentFace {
+                    face: g.id(),
+                    shares_edge: true,
+                });
+            } else if g.id() != f.id() && tangent(f.surface(), g.surface()) {
                 let mine = mine.get_or_insert_with(|| edges_of(*f));
                 found.push(TangentFace {
                     face: g.id(),

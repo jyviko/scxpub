@@ -429,8 +429,6 @@ point edges_both_nurbs
   param w 10.0
   pin {"area":1472.2939546944087,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148788819}
   expect truth 4734.264041871 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin scx PF6548 faces:19/18 right=undecided
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point edges_all
   note Every edge of the 10 mm square box rounded 3, the top edges in the same blend (was sphere_box_corner all). scx rolls the junction round the upright rounds. Truth derived in docs/12 pin-sphere-box-mixed-corner-not-rolled (the band and the opened box integrated); the pin's corner patch is 7.9 over.
@@ -471,8 +469,6 @@ point edges_all_nurbs
   param w 10.0
   pin {"area":1423.4180476258327,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941504187545}
   expect truth 4675.087043517724 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin scx PF6548 faces:27/26 right=undecided
-  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point edges_both_small
   note Junction and vertical edges, fillet 1 on a 6 mm square box (was sphere_box_corner both_small): scx rolls the junction round the upright rounds, the truth 4376.818077141; the pin's corner patch is 0.1155 over (docs/12 pin-sphere-box-mixed-corner-not-rolled).
@@ -512,7 +508,6 @@ point edges_both_small_nurbs
   param w 6.0
   pin {"area":1376.3840370382495,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933567905189}
   expect truth 4376.818077141 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin scx PF6548 faces:19/18 right=undecided
   twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways, and so does scx, the truth
 
@@ -1250,8 +1245,8 @@ point edges_all_seam_short_link
   expect ahead
 
 point edges_all_seam_short_link_nurbs
-  note NURBS twin of edges_all_seam_short_link (Brett's design a hair off 45, turn 45 - 1e-3 rad), promotion disabled: the corner rolls in two passes (PF6609) and scx refuses the second, a rib on the rational sphere (geom_rib_needs_general, PF6099); the pin builds its notched corner, 4302.304985 (28 faces; truth 4302.054064896564, bug:pin-sphere-box-mixed-corner-not-rolled).
-  row PF6099
+  note NURBS twin of edges_all_seam_short_link (Brett's design a hair off 45, turn 45 - 1e-3 rad). Truth 4302.054064896564, built by scx on the analytic input and, promotion disabled, on the NURBS images: the upright's round is cut either side of the sphere's own seam (PF6613). The pin builds its notched corner, 4302.304985. Allowance: the fit 1e-5 over about 100 mm2 of rolled faces.
+  row PF6613
   mode sample
   param angle 44.94270422048692
   param base sphere
@@ -1267,12 +1262,9 @@ point edges_all_seam_short_link_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":1321.823768442735,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984652603}
-  pin_wrong pin-sphere-box-mixed-corner-not-rolled truth 4302.054064896564
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rib_needs_general","node":3,"outcome":"geom_rib_needs_general","rank":0,"volume":null}
-  twin scx PF6099 verdict right=analytic
+  expect truth 4302.054064896564 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
   twin pin pin-sphere-box-mixed-corner-not-rolled verdict right=undecided
-  equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin refuses the analytic input (TooLarge) and builds its notched seam corner on the NURBS images (4302.304985); scx builds the truth on the analytic input and, promotion disabled, refuses the NURBS images (geom_rib_needs_general, PF6099)
+  equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways, built by scx both ways (PF6613); the pin refuses the analytic input (TooLarge) and builds its notched seam corner on the NURBS images (4302.304985)
 
 point edges_all_seam_in_setback_wd
   note Brett's report a5f7a74a (PF6331): 13 x 10 box turned 45, every edge rounded 3; the seam crosses a junction edge 1.5 from the corner, inside the upright round's setback. scx rolls it (PF6274): truth 4875.831431947879, the junction band's parametric integral (GL 24/48/64 agree to 1e-12); allowance 1e-9 of it. The pin refuses BlendFailed.
@@ -1295,8 +1287,8 @@ point edges_all_seam_in_setback_wd
   expect truth 4875.831431947879 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled
 
 point edges_all_seam_in_setback_wd_nurbs
-  note NURBS twin of edges_all_seam_in_setback_wd (PF6331: 13 x 10 box turned 45, every edge rounded 3), promotion disabled: scx refuses (blend_corner_solve, PF6099) and so does the pin (BlendFailed), as on the analytic input. Neither builds a body; the match is of two refusals, not of the truth 4875.831431947879 the analytic input builds.
-  row PF6099
+  note NURBS twin of edges_all_seam_in_setback_wd (PF6331: 13 x 10 box turned 45, every edge rounded 3). Truth 4875.831431947879, built by scx on the analytic input and, promotion disabled, on the NURBS images: the upright's round is cut either side of the sphere's own seam (PF6613). The pin refuses both (BlendFailed). Allowance: the fit 1e-5 over about 100 mm2 of rolled faces.
+  row PF6613
   mode sample
   param angle 45.0
   param base sphere
@@ -1312,9 +1304,9 @@ point edges_all_seam_in_setback_wd_nurbs
   param top_fillet 0.5
   param w 13.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6099 verdict right=analytic
-  equivalence required the solid is the same whatever the faces are made of: the truth (4875.831431947879) both ways; scx builds it on the analytic input and, promotion disabled, refuses the NURBS images (blend_corner_solve, PF6099); the pin refuses both (BlendFailed)
+  expect truth 4875.831431947879 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
+  twin scx PF7118 patches right=analytic
+  equivalence required the solid is the same whatever the faces are made of: the truth (4875.831431947879) both ways, built by scx both ways (PF6613), on the nets with one strip of a junction round beside the seam's corner still its own face (PF7118); the pin refuses both (BlendFailed)
 
 point slab_both
   note A 6 mm square box on a flat floor (PF6656), its junction and upright edges rounded 1: each corner the ball's ring torus. Truth 3166.215939276 in closed form.

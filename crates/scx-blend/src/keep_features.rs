@@ -149,7 +149,7 @@ use scx_surface::Surface;
 use crate::corner::BlendOptions;
 use crate::edge_reach::{Found, Framed, Piece};
 use crate::flat::line_of;
-use crate::insert::{blend_with, reported};
+use crate::insert::{blend_step, reported};
 use crate::plan::{Bend, Character};
 use crate::retried::Retried;
 use crate::{BlendAsk, Blended, InsertError, MadeFace, Size, TraceError};
@@ -212,8 +212,9 @@ pub enum KeepError {
         sides: Vec<FaceId>,
     },
     /// The trace's planes, square to the picked edge, no longer cut the band one to one at the
-    /// edge's tight ends (row PF7256): the shape goes on, the trace does not. It names no size:
-    /// the one a trace reads there is a station's, not the shape's.
+    /// edge's tight ends: the shape goes on, the trace does not. A rim that is one edge is traced on
+    /// its balls' centre ellipse there (row PF7256), so this is a rim still in several. It names no
+    /// size: the one a trace reads there is a station's, not the shape's.
     Planes {
         /// The first picked edge of the rim.
         edge: scx_brep::EdgeId,
@@ -258,7 +259,7 @@ impl core::fmt::Display for KeepError {
             Self::Planes { .. } => write!(
                 f,
                 "the band is traced on planes square to the edge, which do not cut it one to one \
-                 at the edge's tight ends (row PF7256)"
+                 at the edge's tight ends"
             ),
             Self::Unbounded { why: Some(e), .. } => {
                 write!(f, "what a kept feature reaches is not read: {e}")
@@ -911,7 +912,7 @@ enum Across {
 /// A law's band width along a straight edge between planes: the setback at the wedge is the
 /// law's value times `per` ([`crate::size::law_at_wedge`]: a radius over `tan(a / 2)`, a chord
 /// width over `2 sin(a / 2)`), and the edge parameter is `t0 + s dt` at `s` along the band.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct LawWidth {
     law: scx_surface::blend::Law,
     t0: f64,
@@ -2394,7 +2395,7 @@ fn swept_along(n: &scx_nurbs_surface::NurbsSurface<3>, along: impl Fn(Vec3) -> b
 ///
 /// # Errors
 ///
-/// [`InsertError::Kept`] where a step does not finish, and [`blend_with`]'s errors of the body
+/// [`InsertError::Kept`] where a step does not finish, and [`blend_step`]'s errors of the body
 /// without the features.
 pub(crate) fn blend_kept(
     body: &Brep,
@@ -2415,7 +2416,7 @@ pub(crate) fn blend_kept(
         done,
         mut made,
         mut fills,
-    } = blend_with(&deleted.body, asks, opts, cx)?;
+    } = blend_step(&deleted.body, asks, opts, cx)?;
     let mut work = done.report.work;
     let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
     let mut at = done.body;

@@ -38,7 +38,7 @@
 //! pin-shape: the pin marks the made faces with an attribute carried through the last cut;
 //! here they are followed through the composed [`Changes`].
 
-use scx_bodyq::{PointClass, classify_point, closest_to_point, face_contains, tight_box};
+use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
@@ -370,7 +370,8 @@ impl Meter {
     /// Where `p` lies in `body`, on the balance.
     fn class(&mut self, body: &Brep, p: Point3, cx: &mut Cx<'_>) -> Step<PointClass> {
         let before = self.budget.used();
-        let c = classify_point(body, p, &mut self.budget, cx.stop);
+        cx.rest_on_nets(body);
+        let c = classify_point_under(body, p, cx.settings.proofs, &mut self.budget, cx.stop);
         cx.scratch
             .note_charged(self.budget.used().saturating_sub(before));
         match c {
@@ -2494,7 +2495,8 @@ mod tests {
             size: Size::Radius(Length::from_mm(26.0)),
             section: Section::Circle,
         };
-        let made = crate::blend_with(body, &[ask], &BlendOptions::default(), &mut cx)
+        // the blend alone: the read after it for cut edges refuses nothing (row PF6853)
+        let made = crate::blend_step(body, &[ask], &BlendOptions::default(), &mut cx)
             .map(|b| (b.done.report.work, b.done.body));
         // the work reported is all the call charged
         if let Ok((work, _)) = &made {

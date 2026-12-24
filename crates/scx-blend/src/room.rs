@@ -71,6 +71,17 @@
 //! rails; the pin's `refuse_blends_breaking_through`, which notes the size its
 //! `creation_band_breaks_through` finds less `fit_margin`, row PF4725).
 //!
+//! **Walls a round grows** (row `PF7422`). A round run on past its edge's end into a bore grows
+//! the bore's wall into the strip it fills. What lies in that strip (a solid loose in the bore,
+//! or an arm of the part itself that reaches into it) crosses that wall and not the round. So
+//! the faces across a round's edges are asked too, against every face in their own boxes that
+//! shares no vertex with them ([`grown_pairs`]). The round's box does not say where they grew:
+//! what is filled reaches the sharp edge, which the round's face leaves, by `(sqrt 2 - 1) r`
+//! for a square corner seen along its bisector. A pair a plane parts ([`apart`]) crosses
+//! nowhere and is not asked. A crossing is the round's, named only where no new face crosses
+//! anything itself. A pair the test leaves undecided is not proved clear: the blend is built
+//! and owes [`Owed::CrossPairs`] on the wall.
+//!
 //! **Pairs across a partner round** (row `NP1`): a new face and a face it shares no vertex
 //! with, where a face of the same pass shares an edge with each (a turn's round, the other
 //! round of the turn, and that round's side face). They are built to meet within a round's
@@ -80,22 +91,22 @@
 //! do not cross. Every other far pair is asked as before, from the pass's whole budget.
 //!
 //! **Not decided here.** A pair the crossing test leaves undecided is not a refusal (the
-//! blend is built, as before the check). A cavity or a loose solid wholly inside the region a
+//! blend is built, as before the check; a grown wall's pair is owed). A cavity or a loose solid wholly inside the region a
 //! round takes crosses no face: its place is asked of the finished blend ([`crate::nested`],
 //! row PF7378).
 
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceRecord, FaceSide, LoopRecord, Region,
-    RegionId, UseGeom, UvSide, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, LoopRecord,
+    Region, RegionId, UseGeom, UvSide, VertexId,
 };
-use scx_check::{CheckError, Finding};
+use scx_check::{CheckError, Finding, Undecided};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::DecisionSite;
+use scx_num::cert::{DecisionSite, Owed};
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -541,7 +552,10 @@ fn vertices(face: Face<'_>) -> BTreeSet<VertexId> {
 
 /// Whether `face` has a loop outside the region its other loops bound, where `new` holds the
 /// faces a blend made across it (module docs, **Loops left outside**). A loop whose place the
-/// enclosures do not decide is taken to be inside.
+/// enclosures do not decide is taken to be inside. A seam's edges bound nothing: the seam wraps
+/// the wall, so no blend takes it whole, and where a rail crosses it the cut that follows
+/// ([`scx_brep::seam::cut_across_holes`]) leaves out its pieces in the strip, a torus's corner
+/// too (row `PF7087`). A slit is asked as any loop.
 fn swallowed(face: Face<'_>, new: &BTreeSet<FaceId>) -> bool {
     if face.loops().len() < 2 {
         return false;
@@ -558,8 +572,14 @@ fn swallowed(face: Face<'_>, new: &BTreeSet<FaceId>) -> bool {
         FaceRecord::new(rec.surface.clone(), rec.sides, loops)
     };
     let by_blend = bounded(blended.iter().map(|l| l.record().clone()).collect());
+    let rec = face.record();
+    let seam = |e: EdgeId| {
+        let uses = rec.loops.iter().flat_map(|l| &l.uses);
+        uses.filter(|u| u.edge == e).count() == 2
+            && !scx_brep::seam::is_slit(&rec.surface, &rec.loops, e)
+    };
     rest.iter().any(|l| {
-        let Some(u) = l.uses().next() else {
+        let Some(u) = l.uses().find(|u| !seam(u.edge().id())) else {
             return false;
         };
         let at = match &u.record().geom {
@@ -694,6 +714,8 @@ pub(crate) fn breaks(
             pairs.insert((id.min(o), id.max(o)));
         }
     }
+    let grown = grown_pairs(out, &new, &made_ids);
+    pairs.extend(grown.keys());
     if pairs.is_empty() {
         return Ok(());
     }
@@ -720,8 +742,8 @@ pub(crate) fn breaks(
     // pairs are asked with the general intersector's sampled march (the pin's span test, no
     // span proved), and whatever is decided from them is marked; the pin has no room check
     // at all, so its marcher is the nearest pin method. Prove and Defer ask them proved.
-    let mut found = if far.is_empty() && partners.is_empty() {
-        Vec::new()
+    let (mut found, open) = if far.is_empty() && partners.is_empty() {
+        (Vec::new(), Vec::new())
     } else {
         let asked = cx.fork_decision(
             DecisionSite::RoomCross,
@@ -731,6 +753,12 @@ pub(crate) fn breaks(
         )?;
         cx.settle(asked, None)
     };
+    // a wall a round grew is clear of what lies beside it only where that is proved
+    for pair in &open {
+        if let Some(&(wall, _)) = grown.get(pair) {
+            cx.defer_at(Owed::CrossPairs, Some(Entity::Face(wall)));
+        }
+    }
     if !near.is_empty() {
         // row BL28's pairs share at most `NEIGHBOUR_WORK` each (module docs)
         let cap = NEIGHBOUR_WORK
@@ -766,11 +794,19 @@ pub(crate) fn breaks(
         })
         .collect();
     let breaker = |id: FaceId| new.iter().find(|(f, _)| *f == id).map(|&(_, b)| b);
-    let Some((face, by, at, depth)) = crossed.iter().find_map(|&(a, b, at, depth)| {
+    // a new face's own crossing is named first: it says the size it opens at, a grown wall's
+    // does not
+    let own = crossed.iter().find_map(|&(a, b, at, depth)| {
         breaker(a)
             .map(|by| (a, by, at, depth))
             .or_else(|| breaker(b).map(|by| (b, by, at, depth)))
-    }) else {
+    });
+    let walls = || {
+        crossed
+            .iter()
+            .find_map(|&(a, b, at, depth)| grown.get(&(a, b)).map(|&(_, by)| (a, by, at, depth)))
+    };
+    let Some((face, by, at, depth)) = own.or_else(walls) else {
         return Ok(());
     };
     let across: Vec<FaceId> = crossed
@@ -869,10 +905,56 @@ pub(crate) fn swallows(
     refusal(out, new, at, 0.0, opens)
 }
 
+/// The pairs of a face across an edge of a round of `new` and a face the pass did not make that
+/// may cross it: in its box (every face, where it has none) and with no vertex of it, unless
+/// they are proved apart (module docs, **Walls a round grows**). Lower face first, each with the
+/// face the round grew and the round.
+fn grown_pairs(
+    out: &Brep,
+    new: &[(FaceId, Breaker)],
+    made: &BTreeSet<FaceId>,
+) -> BTreeMap<(FaceId, FaceId), (FaceId, Breaker)> {
+    let mut pairs = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    // perf: PF7422: once for each face beside a round, a box query over that face, and the
+    // crossing test for each face there that is apart from it and not parted by a plane
+    for &(id, by) in new {
+        let Some(face) = out.face(id).filter(|_| matches!(by, Breaker::Round { .. })) else {
+            continue;
+        };
+        for wall in across(face).into_iter().filter(|f| !made.contains(f)) {
+            let Some(beside) = out.face(wall).filter(|_| seen.insert(wall)) else {
+                continue;
+            };
+            let near = vertices(beside);
+            let mut ask = |other: Face<'_>| {
+                let b = other.id();
+                if wall != b
+                    && !made.contains(&b)
+                    && vertices(other).is_disjoint(&near)
+                    && !apart(out, beside, other)
+                {
+                    pairs
+                        .entry((wall.min(b), wall.max(b)))
+                        .or_insert((wall, by));
+                }
+            };
+            match beside.bounding_box() {
+                Some(bx) => out.faces_meeting(bx).for_each(&mut ask),
+                None => out.faces().for_each(&mut ask),
+            }
+        }
+    }
+    pairs
+}
+
+/// What [`far_crossings`] found, and the pairs it left undecided.
+type Crossings = (Vec<Finding>, Vec<(FaceId, FaceId)>);
+
 /// The crossings of the far pairs `far` (from the pass's whole budget) and the partner pairs
 /// `partners` (at most `NEIGHBOUR_WORK` each on average, module docs, row NP1) of `out`,
 /// asked with the general intersector's march `march`: the far pairs' findings, then the
-/// partner pairs'.
+/// partner pairs'; and the pairs of `far` left undecided.
 fn far_crossings(
     out: &Brep,
     far: &[(FaceId, FaceId)],
@@ -880,9 +962,19 @@ fn far_crossings(
     march: March,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Finding>, InsertError> {
-    let (mut found, _undecided) =
+) -> Result<Crossings, InsertError> {
+    let (mut found, undecided) =
         scx_check::faces_cross_pairs_marched(out, far, march, budget, stop).map_err(lift)?;
+    let open = undecided
+        .iter()
+        .filter_map(|u| match *u {
+            Undecided::FacesCross { a, b, .. }
+            | Undecided::ShellsTouch { a, b, .. }
+            | Undecided::SsiRefused { a, b, .. }
+            | Undecided::FacesTangent { a, b, .. } => Some((a, b)),
+            _ => None,
+        })
+        .collect();
     if !partners.is_empty() {
         let cap = NEIGHBOUR_WORK
             .saturating_mul(partners.len() as u64)
@@ -895,7 +987,7 @@ fn far_crossings(
         budget.record(share.used());
         found.extend(more);
     }
-    Ok(found)
+    Ok((found, open))
 }
 
 /// The crossing test's refusal as the room check's.
@@ -910,7 +1002,6 @@ pub(crate) fn lift(e: CheckError) -> InsertError {
 /// asks its pairs with the sampled march.
 mod sampled {
     use scx_brep::{Brep, FaceId};
-    use scx_check::Finding;
     use scx_num::budget::{Budget, Stop};
     use scx_num::cert::{Licence, Unproved};
     use scx_ssi::general::March;
@@ -926,7 +1017,7 @@ mod sampled {
         partners: &[(FaceId, FaceId)],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Unproved<Vec<Finding>>, InsertError> {
+    ) -> Result<Unproved<super::Crossings>, InsertError> {
         super::far_crossings(out, far, partners, March::sampled(lic), budget, stop)
             .map(|f| lic.unproved(f))
     }
@@ -1180,6 +1271,70 @@ mod tests {
         };
         assert!(matches!(t.by(), Breaker::Round { edge: g, ask: 0 } if g == edge));
         (t.at(), t.opens().map(Length::mm))
+    }
+
+    /// Row PF7422, review 1236A: a round run on into a bore grows the bore's wall, and that wall
+    /// is asked against what lies beside it wherever that is in the wall's own box. A shelf at
+    /// z = 12 meets a wall at x = 25; a bore of radius 3 cuts the foot at y = 17.62; an arm 0.01
+    /// thick stands in the bore along the foot, from y = 18.5, clear of the wall the round 1.5
+    /// grows and out of the round's box. The part is turned 45 degrees about y too.
+    #[test]
+    fn a_grown_wall_is_asked_against_an_arm_out_of_the_rounds_box() {
+        use scx_boolean::BooleanOp;
+        let doc = Document::default();
+        let step = minus(
+            &cuboid([0.0; 3], [60.0, 40.0, 30.0]),
+            &cuboid([25.0, -1.0, 12.0], [36.0, 42.0, 19.0]),
+        )
+        .0;
+        let (s, c) = (0.5, 0.75_f64.sqrt());
+        let x = 25.0 - (3.0 / c - 1.35) - 24.0 * s / c;
+        let axis = Frame::new(
+            Point3::new(x, 20.0, 36.0),
+            Vec3::new(s, 0.0, -c),
+            Vec3::new(-c, 0.0, -s),
+        )
+        .unwrap();
+        let (r, h) = (Length::from_mm(3.0), Length::from_mm(75.0));
+        let bore = made::cylinder(&axis, r, h, &doc).unwrap().body;
+        let arm = boolean(
+            &cuboid([25.0, 19.5, 12.0], [0.3, 1.0, 0.3]),
+            &cuboid([25.015, 18.5, 12.015], [0.01, 1.5, 0.01]),
+            BooleanOp::Union,
+        )
+        .0;
+        let flat = boolean(&minus(&step, &bore).0, &arm, BooleanOp::Union).0;
+        for turn in [0.0, 45.0_f64] {
+            let to = scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::Y, turn.to_radians())
+                .unwrap();
+            let mut d = flat.edit();
+            d.transform(&to, &doc).unwrap();
+            let part = d.finish(&doc).unwrap().0;
+            let foot = to.apply(Point3::new(25.0, 8.8, 12.0));
+            let ask = crate::BlendAsk {
+                edges: vec![edge_near(&part, [foot.x, foot.y, foot.z])],
+                size: crate::Size::Radius(Length::from_mm(1.5)),
+                section: Section::Circle,
+            };
+            let mut plain = scx_brep::op::PlainCx::new();
+            let opts = crate::BlendOptions::default();
+            let done = crate::blend_with(&part, &[ask], &opts, &mut plain.cx(&doc)).unwrap();
+            let out = &done.done.body;
+            let new = new_faces(&done.made, &done.fills);
+            let ids = new.iter().map(|&(id, _)| id).collect();
+            let pairs = grown_pairs(out, &new, &ids);
+            let end = flat_at(out, 1, 18.5).id();
+            let bored = |f: FaceId| {
+                out.face(f)
+                    .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            };
+            assert!(
+                pairs
+                    .iter()
+                    .any(|(&(a, b), &(wall, _))| (a == end || b == end) && bored(wall)),
+                "turn {turn}: {pairs:?}"
+            );
+        }
     }
 
     /// Row PF5554, review 1218zz33: a step after an earlier one. The block `40 x 30 x 15`;
