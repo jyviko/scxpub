@@ -162,6 +162,7 @@ mod revolved_cup_contact;
 mod rim_line_direction;
 mod rod_into_thread;
 mod round;
+mod rounds_cross_beside_edges;
 mod sc911_loft_edge_axis;
 mod sc_764_join_probe;
 mod sc_b10_make;
