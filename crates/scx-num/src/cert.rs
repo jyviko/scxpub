@@ -701,6 +701,24 @@ impl Recorded {
             (Some(_), Some(_)) | (None, None) => true,
         }
     }
+
+    /// Whether an edge's or a vertex's record says more than none there does, `zone` being the
+    /// body's resolution: a length past it, or a proof owed. None says "within the resolution"
+    /// (01 §2.1), so a fact inside it is no reason to take another route. It is still the
+    /// figure the mass integrals close the faces by, so it is kept (row PF8011).
+    #[must_use]
+    pub fn beyond(&self, zone: Length) -> bool {
+        self.acc.length() > zone || self.basis.owes().is_some()
+    }
+
+    /// Whether the record tells a reader how the edge it is on was made: any but a length inside
+    /// the resolution whose proof no longer holds ([`Basis::Unproven`]), as a turn leaves of a
+    /// certificate it does not follow. That is the figure the mass integrals need, and to any
+    /// other reader what none says (row PF8011).
+    #[must_use]
+    pub fn tells(&self, zone: Length) -> bool {
+        self.beyond(zone) || !matches!(self.basis, Basis::Unproven(_))
+    }
 }
 
 #[cfg(test)]
@@ -717,6 +735,33 @@ mod tests {
         assert_eq!(Reads::new(&[]), Some(Reads::NONE));
         assert!(Reads::NONE.keys().is_empty());
         assert_ne!(Reads::new(&[1, 2]), Reads::new(&[2, 1]));
+    }
+
+    /// Row PF8011: which records say more than none does, and which say how an edge was made.
+    #[test]
+    fn a_length_inside_the_resolution_says_what_none_does() {
+        let zone = Length::from_mm(1.0e-5);
+        let cert = |bound| Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        };
+        let owed = Owed::PointClass;
+        for (mm, beyond) in [(1.0e-6, false), (1.0e-5, false), (1.1e-5, true)] {
+            let bound = Length::from_mm(mm);
+            for (basis, owes, tells) in [
+                (Basis::Certified(cert(bound)), false, true),
+                (Basis::Unproven(cert(bound)), false, false),
+                (Basis::Measured, false, true),
+                (Basis::Sampled { owed }, true, true),
+            ] {
+                let acc = Accuracy::new(bound).unwrap_or(Accuracy::ZERO);
+                let rec = Recorded { acc, basis };
+                assert_eq!(rec.beyond(zone), beyond || owes, "{rec:?}");
+                assert_eq!(rec.tells(zone), beyond || tells, "{rec:?}");
+            }
+        }
     }
 
     #[test]

@@ -26125,7 +26125,10 @@ impl Insert<'_> {
             let met = self.met_at.iter().find(|m| m.edge == edge);
             let joined = self.joined.contains(&edge) || shared.is_some() || met.is_some();
             // a met edge's record is its own section's and says nothing of the second face's
-            if (e.accuracy().is_some() && met.is_none()) || !(spline || joined) {
+            // what the body's turn left of a proof (row PF8011) was read on the edge's old faces
+            // and says nothing of this one's: measured, as an edge that states none is
+            let states = e.accuracy().is_some_and(|r| r.tells(zone));
+            if (states && met.is_none()) || !(spline || joined) {
                 continue;
             }
             // the owner's use of a lune's common section is its own rib's iso over that rib's

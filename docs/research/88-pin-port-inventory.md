@@ -159689,3 +159689,41 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
   Sample the answers were the same with and without it: 418 at their volumes, 14 refused. That may hold only because PF5548 refuses some of these slits before the union is reached
   (PF8437): three of them were refused in the union on an older main and built there with the rule and PF7435 on top. The row stays open until PF8437 is cured and the grid has run both ways again.
 - sampled: none. retries: none. slow-downs: none, no kernel change.
+## PF8011 as built (12-24): an edge keeps its record when its body is turned, moved or scaled
+
+- Case: a rounded body whose blend's edge stands 1e-6 off its faces and says so. The volume closes the faces onto an edge only where a record says there is a gap
+  (`scx-mass` `closing`). `Bounds::map` made a certificate it could not follow onto a blend's definition `Unproven`, and dropped it when it was inside the resolution. With no
+  record there is no gap to close, so the volume moved with the point it is taken about: 2.3e-3 mm^3 for a point 1000 mm away, against 1.2e-6 stated.
+- Measured on eight lab bodies (`tapered_stadium` raised fillets on nets, `variable_fillets` smooth loops and corners), as made, moved, turned, halved, doubled, and turned and
+  halved. Under Prove 22 of the 32 moved, turned or halved poses leaked, and none of the others: doubling gives every edge a record. Under Sample none did: a debt was never
+  dropped. Now none of the 96 does, the worst shift 0.0006 of what is stated, and no check finds more.
+- Now an edge keeps its record at any size. A vertex, which no integral reads, still drops one inside the resolution.
+- `Recorded::beyond(zone)`: whether a record says more than none does, a length past the resolution or a proof owed. The readers that chose a route by whether there is a
+  record ask that instead: `flat::kept_lines`, `motion::ends`, `direct::slide`, `rim::local`.
+- `Recorded::tells(zone)`: any record but a length inside the resolution left of a proof that no longer holds (`Unproven`). `Insert::owe_between` measures such an edge's uses, and the
+  trace's `fit_open_end` starts at the edge's middle, both as for no record. `flat::record_allows` lets a net
+  with such a length on an edge go on its plane, cylinder or sphere, and `flat::stated_again` states the length again: the edge's distance from each face's surface, the old figure where it is
+  proved to hold for the new surface, else the approximation tolerance. What proves it, there and at the
+  approximation tolerance (`flat::stays_on`), is the certified gap (`curve_surface_gap`) with its rounding: the closed forms in plain floating point read zero for a line 2^-44 off a cylinder of radius 1024. A NURBS curve's
+  hull (`hull_on`) is asked along the plane's stored `z` too, which the certified gaps are read along: it differs by rounding from the frame's `x` and `y` crossed (`a_length_left_of_a_proof_is_read_along_the_planes_own_z`).
+- `Recorded::larger_covers` (PF8167) says no for a length inside the resolution beside a piece that records none. A turn used to drop the length and make it yes, so two pieces of one curve could join on a turned body and not on the
+  body as made; both now answer alike. Seen by reading and in `an_edge_keeps_the_length_of_a_proof_the_map_does_not_follow`, no part met. An unproven zero keeps the net, so a certified zero that a turn leaves unproven does too, where the body as made goes on
+  its plane (`a_certified_zero_a_turn_leaves_unproven_keeps_the_bottom_on_its_net`). Without `fit_open_end`'s, one chamfer built on a turned body today was refused.
+- What builds on a turned body: 39 bodies found to lose a proof in a turn under Prove, in 14 of 40 parts of the lab, none
+  of them searched to its end (time ran out, so there are more). On 34 of them, and part of the other five, their edges rounded and chamfered, faces offset
+  and moved, and a cut, 801 operations, with the records kept and with them taken off as main leaves them. 26 differed before `fit_open_end` asked `tells`, all blends of an edge
+  that kept its record. The 154 blends of such edges and cuts on 18 bodies, those 26 among them, are now the same in outcome, volume and findings.
+- Seen there and not changed, main has it too: a blend can build on a body as made and be refused once it is turned, or the other way round, for the trace starts elsewhere
+  where the proof is lost (`torus_groove_rim` flat_faces_chamfer edges 105 to 112, `cylinder_out_of_nowhere` ledge_9_99_nurbs edge 47, `two_cylinders` round_past_rod_end_rim).
+- slow-downs: the volume of a turned body now closes the gap. Instructions a volume, records kept against dropped: 640M and 622M (fillet1_raised_3e_4_nurbs), 1622M and 1491M
+  (loop_in_smooth), 251M and 235M (corner3_equal_convex_nurbs), no difference on torus_groove_rim flat_faces_round.
+- `scx-bodyq`'s tight box still reads any record on an edge: an edge's box is grown by its record and the resolution, a face's margin does not hold its edges' records, so even one
+  inside the resolution reaches past the face's box (`an_edges_record_inside_the_resolution_grows_the_box`).
+- A body scaled up and back now has the resolution on its edges, as its uses had before. It is edited as the body never scaled (`scaled_up_and_back`).
+- The pin drops a tolerance a scale takes inside its resolution (`transform_scales_each_tolerance_wr507`, ported as `recorded_bounds_ride_isometries_and_scale_with_similarities`); here
+  the edge's stays, and that test says so.
+- Not changed: `scx-local` `replace` and the boolean's `on_own_faces` still read any record on an edge; a turned body takes the route the unturned one takes there.
+- Tests: `mass_pose::a_turned_or_scaled_body_keeps_its_edges_records` (a pocket's four floor edges at a varying radius; fails before), `mended::an_edge_keeps_the_length_of_a_proof_the_map_does_not_follow`,
+  `scaled_up_and_back`, `an_edge_that_records_more_than_the_resolution_is_met_again`,
+  `a_length_left_of_a_proof_is_stated_again_for_the_new_surface`, `a_length_left_of_a_proof_is_not_kept_on_a_distance_that_cancels`, `a_line_off_a_far_surface_is_not_on_it`.
+- sampled: none. retries: none. splits: none.
