@@ -1,11 +1,12 @@
 # PF6880: pt/pt-cf2e34037f42d8b6#0
-# PF6882: bt/20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#10 bt/20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#13 every-chamfer-pocket-rim-5-5-past-the-floor#3
+# PF6882: bt/20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#10 bt/20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#13
 # PF6883: pt/pt-62d2bfdbe5ba0d1b#0 pt/pt-68829d71fe5d5c98#0 pt/pt-e2e8f591029a1450#0
 # PF6885: pt/pt-2af34bba22f79e4c#0 pt/pt-8aca77cefa96a4b6#0 pt/pt-da065d23e5b038c4#0
 # PF6897: pt/pt-3101f418dbf52297#0
 # PF7006: pt/pt-1cb7cda72d4af867#0 pt/pt-89577b2d9fea4f7f#0 pt/pt-98ed21e074eb3200#0
 # PF7313: pt/pt-12643e9c2fce47b2#0 (held until PF6562; faces 1 and 2 undecided, the body is right)
 # PF7781: pt/pt-2c58aabc3a03bb86#0 pt/pt-2d619fe3a9a5b5b1#0 pt/pt-4fb114c9a10ba060#0 pt/pt-5c23c79e0e38e0be#0 pt/pt-d3a6d89a7f2474f8#0 (built at a wrong area until 12-23)
+# PF7783: 4055-chamfer-bar-edge-over-joined-pin#3 (built at a wrong volume until 12-24)
 # differs PF6008: 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 cov-fillet-section-chamfer-pipe-on-plate-2#3 pt/pt-2a9feb56ac5daa17#0 pt/pt-4952074070b19a50#0 pt/pt-7185e676043b4b4c#0 pt/pt-ac68784778b51b6f#0 pt/pt-fb315feef96198d4#0
 # differs PF6876: 32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 32020-chamfer-ball-pocket-ends-meet-beside-seam#4
 # differs PF6877: pt/pt-a324a057b28c50aa#0
@@ -13,7 +14,6 @@
 # differs PF7576: 18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 18823-chamfer-slot-wall-edge-running-on-into-a-round#3
 # differs PF7720: pt/pt-0a4b738d70c42f4a#0 pt/pt-a0512a39dbdc302e#0 pt/pt-db652d229c288211#0 pt/pt-e6c65d5958312ddd#0
 # differs PF7782: 12342-round-wall-edge-r5-past-the-wall-refused#0 pt/pt-20c3ed08a5ab6016#0 pt/pt-3a2e79b72b2b67d1#0 pt/pt-8ea88a463935eb56#0 pt/pt-c963274792443a41#0 pt/pt-d3a1be8c33422976#0 pt/pt-efc53f20c289ac76#0
-# differs PF7783: 4055-chamfer-bar-edge-over-joined-pin#3
 # differs PF7785: chamfer-slot-back-wall-across-a-rounded-groove-0-4#25
 1008-fillet-tray-floor-and-three-of-four-corners#3 held
 1080-chamfer-beside-openings-fits#3 held
@@ -193,7 +193,7 @@
 3779-chamfer-all-spline-spans#3 held
 3779-fillet-all-spline-spans#3 held
 3868-chamfer-concave-edge-adds-material#3 held
-4055-chamfer-bar-edge-over-joined-pin#3 differs volume 35583.962403711346 vs 35581.8578948924 (differ 2.105e0, band 1.787e-1) faces 9->10 edges 21->22
+4055-chamfer-bar-edge-over-joined-pin#3 refuses blend_too_large
 4101-chamfer-tapered-plug-corners#3 held
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 held
 4143-fillet-notch-rim-on-bspline-ramp#3 invalid 1 findings, first SurfaceFlaw { face: FaceId(13), flaw: Folds, basis: Sampled { owed: SurfaceHealth } }
@@ -328,11 +328,11 @@ bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#10 held
 bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#13 held
 bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#16 held
 bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#19 held
-bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#22 refuses blend_into_material
-bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#25 refuses blend_into_material
-bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#28 refuses blend_into_material
-bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#31 refuses blend_into_material
-bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#7 refuses blend_into_material
+bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#22 held
+bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#25 held
+bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#28 held
+bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#31 held
+bt/20515-chamfer-bore-edge-under-a-square-pocket-d2#7 held
 bt/20515-chamfer-cube-top-edge-d2-then-two-edges-at-its-corner-d4#3 held
 bt/20515-chamfer-cube-top-edge-d2-then-two-edges-at-its-corner-d4#6 held
 bt/20515-chamfer-plate-end-four-edges-at-half-thickness-d5#12 held
@@ -363,7 +363,7 @@ bt/20515-chamfer-pocket-floor-edges-beside-a-slot-d1-5#7 refuses BL16: blend_unr
 bt/20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#3 held
 bt/20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#6 refuses trace_too_tight (the face curves tighter than the offset 2.9999999999999996 off it at the edge; no size shown to build is named: the geometry limits the radius to 1.9999999999999716 mm, and a ...
 bt/20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3#9 refuses trace_station (along the edge: the station at t = 0.7853981633974483 is not proved (no Newton root))
-bt/20515-fillet-bore-edge-under-a-square-pocket-r2#7 refuses blend_into_material
+bt/20515-fillet-bore-edge-under-a-square-pocket-r2#7 held
 bt/20515-fillet-wall-back-round-r4-5-then-front-round-r6#3 held
 bt/20516-chamfer-bar-edge-where-it-joins-a-ball-d1#5 held
 bt/20516-chamfer-key-top-edges-ending-on-a-shoulder-chamfer-d1-2#10 refuses blend_into_material
@@ -496,7 +496,7 @@ every-chamfer-box-edge-2#3 held
 every-chamfer-box-edge-two-distances-3-1#3 held
 every-chamfer-box-edge-two-distances-3-1-flipped#3 held
 every-chamfer-pocket-rim-4-9-fits#3 held
-every-chamfer-pocket-rim-5-5-past-the-floor#3 refuses blend_into_material
+every-chamfer-pocket-rim-5-5-past-the-floor#3 held
 every-chamfer-pocket-rim-5-full-depth#3 refuses BL16: blend_unrolled Partway
 every-chamfer-pocket-rim-two-distances-2-1#3 held
 every-fillet-after-fillet-front-r3-then-vertical-r2#3 held
@@ -630,7 +630,7 @@ pt/pt-14c7066313c679aa#0 held
 pt/pt-14fbd37e81025621#0 held
 pt/pt-1510f1766c15e496#0 held
 pt/pt-157531b852e6ad41#0 held
-pt/pt-159ab54d6a4163d4#0 refuses BL16: blend_unrolled Cap
+pt/pt-159ab54d6a4163d4#0 held
 pt/pt-15a8aa1e97e57943#0 refuses BL9: blend_corner Turn
 pt/pt-15af069652e70032#0 held
 pt/pt-15cfecd1fdcf3f27#0 held
@@ -719,7 +719,7 @@ pt/pt-2603b159dcfd0e57#0 held
 pt/pt-262d5bd6a7b61b1c#0 held
 pt/pt-266bd62e502bb922#0 held
 pt/pt-267cf50e40c53666#0 held
-pt/pt-26ee1622dc272422#0 refuses BL16: blend_unrolled Cap
+pt/pt-26ee1622dc272422#0 held
 pt/pt-26f68e43ac5ed316#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Untraced { at: Point3 { x: 0.9474657589944544, y: 0.22941093418237743, z: 0.017443016541872483 } } }
 pt/pt-273d782601099a86#0 held
 pt/pt-279bbc6fd03917da#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000116, y: -89.99999667261002, z: 9.999974729987247 }, size: Length(5.0540025506862...
@@ -1250,7 +1250,7 @@ pt/pt-79c0cfdfb72c3780#0 refuses blend_mitre
 pt/pt-79ebeddae8fe7f97#0 held
 pt/pt-7a7ecfddd19c3981#0 held
 pt/pt-7a9230e0d17e7155#0 held (base not Full-clean)
-pt/pt-7b089da3a8c02c23#0 refuses BL16: blend_unrolled Cap
+pt/pt-7b089da3a8c02c23#0 held
 pt/pt-7b340dfe67cba6a9#0 held
 pt/pt-7bcdcaa5d4eff859#0 held
 pt/pt-7beda254fd35d178#0 held
@@ -1271,7 +1271,7 @@ pt/pt-7ff65977fa58480f#0 differs volume 59643.8193155675 vs 59642.675290525236 (
 pt/pt-8017e134989c69e0#0 held
 pt/pt-801bcddb6871a063#0 refuses blend_loop
 pt/pt-8054e292a6e03be8#0 held
-pt/pt-8055f27421794b06#0 refuses BL16: blend_unrolled Cap
+pt/pt-8055f27421794b06#0 held
 pt/pt-8060d36b21a6e12e#0 held
 pt/pt-8066cdaffdb5be72#0 refuses NotPlanar
 pt/pt-807967c3b524fd30#0 held
@@ -1570,7 +1570,7 @@ pt/pt-afadb62df1a6422b#0 held
 pt/pt-afbaf4c9f66c7d11#0 held
 pt/pt-afc83a69b1cc450e#0 held
 pt/pt-b00793ac010e1828#0 refuses BL16: blend_unrolled NotPlane
-pt/pt-b04595d097071db4#0 refuses BL16: blend_unrolled Cap
+pt/pt-b04595d097071db4#0 held
 pt/pt-b051130b99b261ab#0 held
 pt/pt-b08c45581b2815f5#0 refuses blend_touching_faces
 pt/pt-b0950f4e0a8c4368#0 held

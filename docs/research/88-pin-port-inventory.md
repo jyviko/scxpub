@@ -152440,9 +152440,9 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   that is right again loses its name.
 - Both count files are written from a whole pass of 3789 calls on the landing tree. A recorded call that lands lower keeps its line, so
   the pass is red on it until its row is done: the 63 Booleans of PF7719, `pt-8d024e2f5657e09f#0` (PF7563), and the two of PF7781 (`pt-0306bd48717f6a96#0`, `pt-d88191b2839ef5f6#0`). Not recorded, so
-  red too: `20176-..-r1-998#8` (PF7567). Lines that landed higher are raised.
-- 74 calls are named: 59 fillets (PF6008, PF6876, PF6877, PF7566, PF7576, PF7720, PF7782, PF7783, PF7785) and 15 Booleans (PF4788, PF7786). The twins of
-  PF7379 are held and have no name. Five that built at a wrong area now refuse (PF7781) and are recorded so.
+  red too: `20176-..-r1-998#8` (PF7567). Lines that landed higher are raised, but for `pt-bdd8623b76c434cb#0`: it is held after 237 s of the 300 s limit, so it keeps `stopped`.
+- 73 calls are named: 58 fillets (PF6008, PF6876, PF6877, PF7566, PF7576, PF7720, PF7782, PF7785) and 15 Booleans (PF4788, PF7786). The twins of
+  PF7379 are held and have no name. Five that built at a wrong area now refuse (PF7781), and one at a wrong volume (PF7783); they are recorded so.
 - The pass compared only the calls that gave a line, so one whose input was gone or whose base run no longer built left without a
   word. Now every shard checks that each recorded key is an input of the pass, and answers for the recorded calls among the inputs
   it was given, before any is skipped. A call may give no line only when `form_twin_retired.txt` names it with its row and reason; it

@@ -834,7 +834,7 @@ pt/pin_tests/pt-66ed4096b232634b#0 held
 pt/pin_tests/pt-670b4cd96d030d79#0 held faces 4->7 edges 6->13
 pt/pin_tests/pt-674b500389e42ba8#0 held (base not Full-clean)
 pt/pin_tests/pt-676fe6d7a87175e7#0 invalid 1 undecided, first FacesCross { a: FaceId(1), b: FaceId(8), depth: Bracket { lower: 0.0, upper: 0.002449519449298974 }, allowed: Length(1.0000000008659795e-5), why: AtAllowance }
-pt/pin_tests/pt-67b6f1393cecd91c#0 refuses ssi_pair
+pt/pin_tests/pt-67b6f1393cecd91c#0 held
 pt/pin_tests/pt-67c5e008edf3b08a#0 held faces 16->17 edges 39->40
 pt/pin_tests/pt-67e37e088ae79012#0 held
 pt/pin_tests/pt-67e8a2e50c34708e#0 held
