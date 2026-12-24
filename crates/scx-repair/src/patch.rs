@@ -193,7 +193,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{SignPending, StitchError, StitchUnsupported, Want, open_edges, stitch};
 use scx_surface::{Aim, GapError, Short, pcurve_edge_gap};
 use scx_surface::{Plane, Surface};
