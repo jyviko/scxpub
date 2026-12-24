@@ -2539,10 +2539,13 @@ mod tests {
     }
 
     #[test]
-    fn an_edge_that_records_an_accuracy_is_met_again() {
+    fn an_edge_that_records_more_than_the_resolution_is_met_again() {
         for lift in [None, Some(0.0)] {
             assert!(kept(lift, None, [0.0; 2]).is_some());
-            assert!(kept(lift, Some(1e-5), [0.0; 2]).is_none());
+            // the resolution itself, and less, say no more than none does (row PF8011)
+            assert!(kept(lift, Some(1e-6), [0.0; 2]).is_some());
+            assert!(kept(lift, Some(1e-5), [0.0; 2]).is_some());
+            assert!(kept(lift, Some(1.1e-5), [0.0; 2]).is_none());
         }
     }
 

@@ -1225,8 +1225,9 @@ fn a_bare_edge_far_out_stays_within_the_resolution() {
 /// records of the edge and of the vertices at its ends, and is added before a vertex's that a
 /// scale took under the resolution is dropped. Halved, turned so that the edge runs along z and
 /// shifted there to an odd number of steps, it is moved a whole step of z's numbers, past the
-/// resolution, the vertices not at all. The other edges and the vertex that did not move keep no
-/// record, nor does any near the origin.
+/// resolution, the vertices not at all. The vertex that did not move
+/// keeps no record, nor does any near the origin; every edge keeps the one it had, and only the
+/// moved one gets one it had not.
 #[test]
 fn a_mended_ends_move_reaches_its_edge_and_its_vertices() {
     let zone = doc().resolution().zone().mm();
@@ -1250,7 +1251,7 @@ fn a_mended_ends_move_reaches_its_edge_and_its_vertices() {
             assert_eq!(edge_gap > zone, far, "{what}: {edge_gap:e}");
             assert_eq!(end_gap > zone, far, "{what}: {end_gap:e}");
             let e = m.edge(side).unwrap();
-            // the edge keeps the record it had, halved, near the origin too (row PF8011)
+            // an edge keeps the record it had, halved, near the origin too (row PF8011)
             let kept = rec.is_some();
             for (r, gap, has) in [
                 (e.accuracy(), edge_gap, far || kept),
@@ -1268,7 +1269,12 @@ fn a_mended_ends_move_reaches_its_edge_and_its_vertices() {
             let bare = [m.edges().filter(|e| e.accuracy().is_none()).count(), {
                 m.vertices().filter(|v| v.accuracy().is_none()).count()
             }];
-            let want = [3 - usize::from(far || kept), if far { 1 } else { 3 }];
+            let edges = match (kept, far) {
+                (true, _) => 0,
+                (false, true) => 2,
+                (false, false) => 3,
+            };
+            let want = [edges, if far { 1 } else { 3 }];
             assert_eq!(bare, want, "{what}");
         }
     }
