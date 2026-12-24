@@ -797,24 +797,31 @@ fn holds(host: &Surface, wall: (Point3, Vec3), made: &[MadeFace], s: f64, zone: 
 
 /// How far either foot's distance from the rim can be from `s`, anywhere along the whole rim of
 /// `wall` on a torus `host`, where the point the feet hang from keeps the offsets `on_wall` and
-/// `on_host` into the material. `None` for another host, a torus that meets itself, or where the
-/// rim or that point's path can reach a point at which the torus is square to its axis (the wall
-/// may be tangent there, and nothing bounds the setback).
+/// `on_host` into the material: the wall's foot straight along the wall, the torus's along the
+/// torus in the rim's own section, as the blend measures them. `None` for another host, a torus
+/// that meets itself, or where the rim or that point's path can reach a point at which the torus
+/// is square to its axis (the wall may be tangent there, and nothing bounds the setback).
 ///
 /// Every curve here is a graph over the ring's angle, set beside a circle. With the ring's centre
 /// for origin, its axis `A`, and the wall `n . x = d`, `n = a A + h`: a point of the wall at most
 /// `R + r` from the axis stands within `e = |h| (R + r) / |a|` of the height `d / a`, and a point
-/// `w` into the material within `e` of `(d + w) / a`. On a tube of radius `m` about the ring, a
-/// point at a height within `e` of `z` is `sqrt(m^2 - z^2)` from the tube's middle to within
-/// `e t / sqrt(m^2 - t^2)`, `t = |z| + e`, so it is within the hypotenuse of the two of the circle
-/// at the height `z`: the rim on the tube `r`, the path on the tube `r - on_host`. The foot on
-/// the torus is the path scaled from the tube's middle by `r / (r - on_host)`, and the foot on the
-/// wall is the path less `w n`, whose part off the axis is `w |h|`.
+/// `w` into the material within `e` of `(d + w) / a`. On a tube of radius `m` about the ring the
+/// height `z` is at the angle `asin(z / m)`, so a point within `e` of that height is within
+/// `e m / sqrt(m^2 - t^2)`, `t = |z| + e`, of the circle there, along the tube and so straight
+/// too: the rim on the tube `r`, the path on the tube `r - on_host`. The foot on the torus is the
+/// path scaled from the tube's middle by `r / (r - on_host)`, and the foot on the wall is the
+/// path less `w n`, whose part off the axis is `w |h|`.
 ///
-/// Between the circles the distance from a foot to the rim is one number. The distance from a
-/// point to a curve changes by no more than the point and the curve move, so the true distance is
-/// within the sum of the two moves of that number; and the rim's nearest point to a foot is the
-/// station whose section holds the foot, so it is the setback there.
+/// On the wall, the distance from the foot's circle to the rim's is one number, and the distance
+/// from a point to a curve changes by no more than the point and the curve move; the rim's nearest
+/// point to a foot is the station whose section holds it, so that is the setback there.
+///
+/// On the torus, the two circles are one arc of the tube apart, and the true rim and foot are
+/// apart by that arc to within their two moves. The section runs from one to the other nearly
+/// along the tube: it is square to the rim, which leaves the parallel by at most `|h| / (|a| c - |h|)`,
+/// `c` the least cosine of the rim's angle, and turns about the axis by no more than its length
+/// so far over `R - r`. With `k` the sine of the most it leaves the tube's own circle by, it is
+/// that arc over at most `sqrt(1 - k^2)`.
 fn setback_error(
     host: &Surface,
     (at, n): (Point3, Vec3),
@@ -833,27 +840,34 @@ fn setback_error(
     let (up, h) = (n.dot(axis), n.cross(axis).length());
     let d = (at - t.frame().origin()).dot(n);
     let lean = h * (major + minor) / up.abs();
-    // the circle on the tube `m` at height `z`: its distance out from the tube's middle, and how
-    // far the curve beside it can be
+    // the circle on the tube `m` at height `z`: its angle on the tube, the least cosine the curve
+    // beside it comes to, and how far that curve can be
     let ring = |m: f64, z: f64| {
-        let far = z.abs() + lean;
-        // (an infinite or undefined lean, a wall along the axis, is no less than `m`)
-        (far < m).then(|| {
-            let moved = lean * far / (m * m - far * far).sqrt();
-            ((m * m - z * z).sqrt(), fmath::hypot(lean, moved))
+        let far = (z.abs() + lean) / m;
+        // (an infinite or undefined lean, a wall along the axis, is no less than the tube)
+        (far < 1.0).then(|| {
+            let cos = (1.0 - far * far).sqrt();
+            (fmath::asin(z / m), cos, lean / cos)
         })
     };
     let (z_rim, z_path) = (d / up, (d + on_wall) / up);
-    let (rim, rim_moved) = ring(minor, z_rim)?;
-    let (mid, path_moved) = ring(path, z_path)?;
-    let grown = minor / path;
-    let feet = [
-        (mid, z_path - on_wall * up, path_moved + on_wall * h),
-        (mid * grown, z_path * grown, path_moved * grown),
-    ];
-    let off = feet
-        .map(|(out, z, moved)| (fmath::hypot(out - rim, z - z_rim) - s).abs() + rim_moved + moved);
-    Some(off[0].max(off[1]))
+    let (rim, cos, rim_moved) = ring(minor, z_rim)?;
+    let (foot, _, path_moved) = ring(path, z_path)?;
+    let out = path * fmath::cos(foot) - minor * fmath::cos(rim);
+    let along_wall = fmath::hypot(out, z_path - on_wall * up - z_rim);
+    let wall_off = (along_wall - s).abs() + rim_moved + path_moved + on_wall * h;
+
+    let arc = minor * (foot - rim).abs();
+    let moved = rim_moved + path_moved * minor / path;
+    let leaves = h / (up.abs() * cos - h);
+    // the section is no longer than 1.2 of its arc while `k` is at most a half
+    let turns = 1.2 * (arc + moved) / (major - minor);
+    let k = leaves / (1.0 - turns);
+    if !(leaves >= 0.0 && turns < 1.0 && k <= 0.5) {
+        return None;
+    }
+    let longer = (arc + moved) * (1.0 / (1.0 - k * k).sqrt() - 1.0);
+    Some(wall_off.max((arc - s).abs() + moved + longer))
 }
 
 /// Whether the plane through `at` square to `n` takes `host` onto itself to within `zone`, over
@@ -1260,12 +1274,12 @@ mod tests {
     }
 
     /// The bound on one offset's setbacks against the setbacks themselves: each foot's distance from
-    /// the nearest point of the rim, read on the curves at 90 stations, for walls at heights up to
+    /// the rim in its station's section, straight along the wall and along the torus, at 90 stations, for walls at heights up to
     /// where the tube turns over and leans up to 0.6 degrees. It is never passed; and a wall the
     /// rim or the feet's path can be tangent to gets no bound at all.
     #[test]
     fn the_setback_bound_holds_up_to_the_turn_over() {
-        use scx_num::fmath::{hypot, sin_cos};
+        use scx_num::fmath::{asin as sin_angle, hypot, sin_cos};
         let mm = Length::from_mm;
         let host = Torus::new(Frame::WORLD, mm(35.0), mm(10.0), Sense::Forward);
         let host = Surface::Torus(host.unwrap());
@@ -1289,7 +1303,8 @@ mod tests {
                     Point3::new(out * cp, out * sp, h)
                 };
                 let d = z * c;
-                let from_rim = |p: Point3, phi: f64| {
+                // the station of the rim whose section holds `p`: its nearest point
+                let station = |p: Point3, phi: f64| {
                     let far = |x: f64| (p - on(10.0, d, x)).length();
                     let (mut lo, mut hi) = (phi - 0.05, phi + 0.05);
                     for _ in 0..80 {
@@ -1300,16 +1315,41 @@ mod tests {
                             lo = a;
                         }
                     }
-                    far(0.5 * (lo + hi))
+                    0.5 * (lo + hi)
+                };
+                // the length of the torus's section square to the rim there, out to `p`
+                let along = |p: Point3, phi: f64| {
+                    let x = station(p, phi);
+                    let (from, step) = (on(10.0, d, x), 1e-6);
+                    let run = on(10.0, d, x + step) - on(10.0, d, x - step);
+                    let tube = |q: Point3| sin_angle(q.z / 10.0);
+                    let (v0, v1) = (tube(from), tube(p));
+                    let point = |v: f64| {
+                        let ((sv, cv), mut y) = (sin_cos(v), x);
+                        for _ in 0..8 {
+                            let ((sy, cy), out) = (sin_cos(y), 35.0 + 10.0 * cv);
+                            let q = Point3::new(out * cy, out * sy, 10.0 * sv);
+                            let turn = Vec3::new(-out * sy, out * cy, 0.0);
+                            y -= (q - from).dot(run) / turn.dot(run);
+                        }
+                        let ((sy, cy), out) = (sin_cos(y), 35.0 + 10.0 * cv);
+                        Point3::new(out * cy, out * sy, 10.0 * sv)
+                    };
+                    let at = |i: i32, of: i32| point(v0 + (v1 - v0) * f64::from(i) / f64::from(of));
+                    let chords = |of: i32| -> f64 {
+                        (0..of).map(|i| (at(i + 1, of) - at(i, of)).length()).sum()
+                    };
+                    (4.0 * chords(64) - chords(32)) / 3.0
                 };
                 let mut feet = Vec::new();
                 for i in 0..90 {
                     let phi = f64::from(i) * core::f64::consts::PI / 45.0;
                     let p = on(10.0 - o, d + w, phi);
-                    let middle = Point3::new(p.x, p.y, 0.0) - Point3::ORIGIN;
-                    let ring = Point3::ORIGIN + middle * (35.0 / hypot(p.x, p.y));
-                    feet.push(from_rim(p - n * w, phi));
-                    feet.push(from_rim(ring + (p - ring) * (10.0 / (10.0 - o)), phi));
+                    let ring = Point3::new(p.x, p.y, 0.0) - Point3::ORIGIN;
+                    let ring = Point3::ORIGIN + ring * (35.0 / hypot(p.x, p.y));
+                    let foot = p - n * w;
+                    feet.push((foot - on(10.0, d, station(foot, phi))).length());
+                    feet.push(along(ring + (p - ring) * (10.0 / (10.0 - o)), phi));
                 }
                 let bound = setback_error(&host, (at, n), [w, o], 1.0);
                 let off = feet.iter().map(|f| (f - 1.0).abs()).fold(0.0, f64::max);
