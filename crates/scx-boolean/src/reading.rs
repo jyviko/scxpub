@@ -1126,8 +1126,14 @@ fn read(
     };
     let found = match view.recognized_kinds(acc, RecognizeKinds::AllButCone, budget, stop) {
         // the surface takes the net's side ([`Reading`]): one whose side is
-        // missing on the face is not read
-        Ok(Some(r)) if r.deviation <= acc.length() && r.side_holds(own, || face.uv_enclosure()) => {
+        // missing on the face is not read. A ball's side is not taken (PF8328): two faces are one
+        // ball by their distance alone, proved up to the poles, and the senses are their own
+        // normals', so a pole row spread by its rounding hides no ball.
+        Ok(Some(r))
+            if r.deviation <= acc.length()
+                && (matches!(r.surface, Surface::Sphere(_))
+                    || r.side_holds(own, || face.uv_enclosure())) =>
+        {
             r
         }
         Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),

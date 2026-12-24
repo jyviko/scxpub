@@ -77,8 +77,17 @@ fn vol(b: &Brep) -> f64 {
 }
 
 #[test]
-fn look_pole_nets() {
-    for proofs in [Proofs::Sample, Proofs::Prove] {
+fn look_pole_nets_sample() {
+    look(Proofs::Sample);
+}
+
+#[test]
+fn look_pole_nets_prove() {
+    look(Proofs::Prove);
+}
+
+fn look(proofs: Proofs) {
+    {
         for (i, (turns, [p, q], degrees)) in TURNS.into_iter().enumerate() {
             let a = cut_ball(turns, p, proofs);
             let b = cut_ball([0.0; 3], q, proofs);
