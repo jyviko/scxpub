@@ -507,8 +507,8 @@ fn classify_pieces(
         }
     }
     // PF7411: a side the faces end on before they part there seeds only a component that no clear
-    // side does (two walls whose own seams are their touch), and is checked by a point below as
-    // any seed is.
+    // side does (two walls whose own seams are their touch). A classifiable edge midpoint can
+    // contradict it below, as it can any seed; where there is none, nothing does.
     let seeded: BTreeSet<FaceId> = unclear
         .iter()
         .map(|&(f, _)| set.root(f))
