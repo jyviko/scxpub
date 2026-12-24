@@ -719,23 +719,37 @@ fn closed_facing(
     cx.scratch.note_charged(work.budget.used());
     let made = match made {
         Ok(made) => made,
-        // The grown walls would run through the part: one face between two walls closes
-        // by its wedge instead (#23071, [`crate::wedge`]).
+        // The closure would run through the part: one face between two walls closes by its
+        // wedge instead (#23071, [`crate::wedge`]), and a hole's wall under its chamfer by the
+        // cone run on through the part (#36407, [`crate::plug`]).
         Err(
-            e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::PatchIntersectsFace {
+            e @ (LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::PatchIntersectsFace {
                 ..
-            })),
+            }))
+            | LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::MeetsOtherFaces {
+                ..
+            }))),
         ) => {
-            let mut one = gone.iter().copied();
             let extend = rebuild == Rebuild::Extend && loops.iter().all(|l| l.1 == Rebuild::Extend);
-            if let (Some(face), None, true, true) =
-                (one.next(), one.next(), reach.is_empty() || !strict, extend)
-                && let Some(done) =
-                    crate::wedge::heal_by_wedge(body, face, |f| out_reversed(body, f), tol, cx)?
-            {
-                return Ok((done, false));
+            if extend && (reach.is_empty() || !strict) {
+                let flipped = |f| out_reversed(body, f);
+                let mut one = gone.iter().copied();
+                if let (Some(face), None) = (one.next(), one.next())
+                    && matches!(e, LocalError::Refused(_))
+                    && let Some(done) = crate::wedge::heal_by_wedge(body, face, flipped, tol, cx)?
+                {
+                    return Ok((done, false));
+                }
+                if let Some(done) = crate::plug::heal_by_plug(body, &gone, flipped, tol, cx)? {
+                    return Ok((done, false));
+                }
             }
-            return Err(e);
+            return Err(match e {
+                e @ LocalError::Unsupported(_) => {
+                    incomplete_chain(body, &gone, work.budget, cx)?.map_or(e, Into::into)
+                }
+                e => e,
+            });
         }
         Err(e @ LocalError::Unsupported(_)) => {
             return Err(incomplete_chain(body, &gone, work.budget, cx)?.map_or(e, Into::into));

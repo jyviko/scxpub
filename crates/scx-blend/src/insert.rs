@@ -1325,9 +1325,10 @@ impl InsertError {
                 ..
             }
             // a rib that leaves its round's net between its ends: one lying on the net all along
-            // is not built yet (row `PF7054`)
+            // is not built yet (row `PF7054`); a chamfer sized wrong beside a curved net (row
+            // `PF6008`)
             | Self::CornerSolve {
-                cause: CornerError::RibOffRound { .. },
+                cause: CornerError::RibOffRound { .. } | CornerError::ChamferOnNet { .. },
                 ..
             }
             // the flat corner deleted, but its sides not meeting in one edge (row PF3962)
@@ -6676,6 +6677,7 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod rim;
+mod ring;
 mod seam_foot;
 
 /// The box proved to hold each of `traces` between its two parameters
@@ -15301,7 +15303,7 @@ fn once_routed(
                     });
                 }
                 let used = over.map_or_else(|| run.bound(), |o| run.bound_over(o));
-                bound = bound.max(used);
+                bound = bound.max(run.reaching(tol, used));
             }
         }
     }
@@ -15384,7 +15386,7 @@ fn once_routed(
                 if corner::plane_chamfers(&all, *v) {
                     corner::apex(body, &mut all, *v, reach, res).map_err(solve)?;
                 } else {
-                    crate::turn::curved_apex(body, &mut all, *v, reach, res, budget, cx.stop)
+                    crate::turn::curved_apex(body, plan, &mut all, *v, reach, res, budget, cx.stop)
                         .map_err(solve)?;
                 }
             }
@@ -15597,6 +15599,7 @@ fn once_routed(
         at_zone: Vec::new(),
         pieces: Vec::new(),
         collapsed: Vec::new(),
+        trims: Vec::new(),
         kept: Vec::new(),
         bared: Vec::new(),
         strips: Vec::new(),
@@ -15627,6 +15630,7 @@ fn once_routed(
         asked_runs: Vec::new(),
         stripped: Vec::new(),
         joined: Vec::new(),
+        met_at: Vec::new(),
         joined_ends: Vec::new(),
         valleys: Vec::new(),
         valley_owners: Vec::new(),
@@ -16747,6 +16751,10 @@ struct Insert<'a> {
     /// Each edge whose two ends re-ended at one point (row `BL33`): the face between a rail
     /// and the edge across is consumed.
     collapsed: Vec<EdgeId>,
+    /// What each collapsed edge runs over if it stands after all, trimmed at its new end: the
+    /// strip it crosses is wider than the resolution somewhere (row PF7192,
+    /// [`Insert::standing`]).
+    trims: Vec<(EdgeId, Extent1d)>,
     /// Each edge [`Insert::reend`] trimmed instead of collapsing because its far end, a
     /// corner of the plan, was to re-end it too (row PF3451), with that corner: settled at
     /// [`Insert::consume`] (row PF3533).
@@ -16849,6 +16857,8 @@ struct Insert<'a> {
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
     joined: Vec<EdgeId>,
+    /// The sections two crest ends share where they meet ([`Insert::owe_between`]).
+    met_at: Vec<MetSection>,
     /// The rail ends moved onto another link's Join section (row PF4403,
     /// [`Insert::joined_foot`]): each such vertex covers its edges' ends once they are in.
     joined_ends: Vec<VertexId>,
@@ -17205,29 +17215,239 @@ type FacingCrest = (VertexId, EdgeId, VertexId);
 /// `side_edge_pieces`): the two ends' walks take the same pieces ([`crate::Crest`]'s
 /// `pieces`), from one end's vertex to the other's. Each such end's vertex, `e_k`, and the
 /// other end's vertex.
-fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<FacingCrest> {
-    let ends: Vec<(usize, VertexId, &crate::Crest)> = all
+///
+/// Two chains' ends face each other so too where their edges lie on one line and they end on one
+/// section ([`one_round`], row `PF7422`): a bore across a straight edge splits it, both its
+/// spans are picked, and the two rounds, each run on to the bore's farthest point, meet there
+/// as one round's halves would.
+fn facing_crests(body: &Brep, all: &[Vec<BlendFace>]) -> Vec<FacingCrest> {
+    let ends: Vec<(usize, VertexId, &crate::Crest, CrestSection<'_>)> = all
         .iter()
         .enumerate()
         .flat_map(|(c, got)| {
             got.iter()
-                .flat_map(BlendFace::ends)
-                .map(move |end| (c, end))
+                .flat_map(|face| face.ends().iter().map(move |end| (face, end)))
+                .map(move |(face, end)| (c, face, end))
         })
-        .filter_map(|(c, end)| match end {
-            FaceEnd::Crest { vertex, crest, .. } => Some((c, *vertex, crest.as_ref())),
+        .filter_map(|(c, face, end)| match end {
+            FaceEnd::Crest {
+                vertex,
+                crest,
+                ribs,
+                ..
+            } => {
+                let [_, section] = ribs.as_ref();
+                Some((c, *vertex, crest.as_ref(), (face, section)))
+            }
             _ => None,
         })
         .collect();
     ends.iter()
-        .filter_map(|&(c, v, x)| {
+        .filter_map(|&(c, v, x, s)| {
             ends.iter()
-                .any(|&(d, w, y)| {
-                    d == c && w == x.far && y.far == v && w != v && met_key(y) == met_key(x)
+                .any(|&(d, w, y, r)| {
+                    w == x.far
+                        && y.far == v
+                        && w != v
+                        && met_key(y) == met_key(x)
+                        && (d == c || one_round(body, s, r, x.reach.max(y.reach)))
                 })
                 .then_some((v, x.edge, x.far))
         })
         .collect()
+}
+
+/// Refuses two chains' crest ends (row `NG4`) that take all of the side edge between them
+/// (row PF7105): the edge, walked across seams' vertices, runs from one end's vertex to the
+/// other's, and the end's `Q` on it is not short of the other's by more than their reach. Each
+/// cap closes its round on the stretch of the edge past its `Q`; with none left between the
+/// two, neither rail ends on the end face, and the one round over the gap is no End's. The
+/// ends in `facing` meet on one section instead ([`facing_crests`]: one chain's, or two chains'
+/// that are one round); the pin caps neither of two chains' and refuses the round as passing over
+/// the end face, which is what the refusal is named as where that is so
+/// ([`crate::geom::passes_over`]).
+///
+/// perf: a walk of the ends' side edges; two inversions a pair and piece, where two chains'
+/// ends crest on one edge only.
+///
+/// # Errors
+///
+/// [`GeomError::RunOut`] at the first such end; a spent budget or a stop.
+fn crossed_crests(
+    body: &Brep,
+    all: &[Vec<BlendFace>],
+    facing: &[FacingCrest],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let mut ends: Vec<CrestSeen> = Vec::new();
+    for (chain, got) in all.iter().enumerate() {
+        for f in got {
+            for end in f.ends() {
+                if let FaceEnd::Crest {
+                    vertex,
+                    face,
+                    crest,
+                    ..
+                } = end
+                    && let Some((pieces, far)) =
+                        crate::runout::side_pieces(body, crest.edge, *vertex)
+                {
+                    ends.push(CrestSeen {
+                        chain,
+                        edge: f.sole(),
+                        vertex: *vertex,
+                        face: *face,
+                        point: crest.point,
+                        reach: crest.reach,
+                        pieces,
+                        far,
+                    });
+                }
+            }
+        }
+    }
+    nothing_between(body, &ends, facing, budget, stop)
+}
+
+/// [`crossed_crests`] on the ends it found. Two ends whose places along the edge do not both
+/// read are not known to cross: they go on to the insert as they did without this test, which
+/// builds or refuses them itself.
+///
+/// # Errors
+///
+/// [`crossed_crests`]'s.
+fn nothing_between(
+    body: &Brep,
+    ends: &[CrestSeen],
+    facing: &[FacingCrest],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    for (i, x) in ends.iter().enumerate() {
+        for y in ends.iter().skip(i + 1) {
+            if x.chain == y.chain
+                || x.far != y.vertex
+                || y.far != x.vertex
+                || !x.pieces.iter().eq(y.pieces.iter().rev())
+                || facing.iter().any(|&(v, e, w)| {
+                    (v, w) == (x.vertex, y.vertex) && x.pieces.first() == Some(&e)
+                })
+            {
+                continue;
+            }
+            let reach = x.reach.max(y.reach);
+            if x.point.distance(y.point) > reach {
+                let mut at = |p| place_along(body, &x.pieces, x.vertex, p, reach, budget, stop);
+                match (at(x.point)?, at(y.point)?) {
+                    (Some(p), Some(q)) if q <= p => {}
+                    // some of the edge is left between them, or it is not known
+                    _ => continue,
+                }
+            }
+            return Err(InsertError::Geom {
+                chain: x.chain,
+                cause: GeomError::RunOut {
+                    edge: x.edge,
+                    face: x.face,
+                },
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A crest end as [`crossed_crests`] reads it.
+struct CrestSeen {
+    /// The end's chain.
+    chain: usize,
+    /// The blended edge.
+    edge: EdgeId,
+    /// The end's vertex.
+    vertex: VertexId,
+    /// The end face.
+    face: FaceId,
+    /// Its cap's `Q`, on the side edge.
+    point: Point3,
+    /// The reach the cap's points were told apart with.
+    reach: f64,
+    /// The side edge's pieces from `vertex`, across seams' vertices.
+    pieces: Vec<EdgeId>,
+    /// The vertex the last of them ends at.
+    far: VertexId,
+}
+
+/// Where `p` lies along `pieces`, edges end to end from vertex `from`: the piece nearest it
+/// and the parameter there, turned to grow away from `from`. `None`, not known, where a piece
+/// does not read or none comes within `reach` of `p`.
+fn place_along(
+    body: &Brep,
+    pieces: &[EdgeId],
+    from: VertexId,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, f64)>, InsertError> {
+    let mut best: Option<(f64, (usize, f64))> = None;
+    let mut at = from;
+    for (i, &e) in pieces.iter().enumerate() {
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let [a, b] = edge.ends();
+        let along = a == at;
+        at = if along { b } else { a };
+        let foot = match curve.invert_within(p, Some(interval), budget, stop) {
+            Ok(inv) => curve.foot_within(interval, p, inv),
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        if best.is_none_or(|(d, _)| foot.distance < d) {
+            let t = if along { foot.at } else { -foot.at };
+            best = Some((foot.distance, (i, t)));
+        }
+    }
+    Ok(best.filter(|(d, _)| *d <= reach).map(|(_, place)| place))
+}
+
+/// A section two crest ends share: the first one's.
+struct MetSection {
+    /// Its edge.
+    edge: EdgeId,
+    /// The corner tolerance the two ends met within, which the second's own section keeps to
+    /// all along the edge.
+    within: Length,
+    /// The first end's section, whose curve the edge is, and its face's surface: that face's use
+    /// is the section's own iso.
+    owner: (Rib, Surface),
+}
+
+/// A crest end's face, and the rib of the section it ends on.
+type CrestSection<'a> = (&'a BlendFace, &'a Rib);
+
+/// Whether two crest ends of different chains are ends of one round (or one flat): along two
+/// edges on one line, of one radius, their sections between the same two points, each within
+/// `reach`. Sections that meet across a turn of the edge are a corner's, not joined here.
+fn one_round(body: &Brep, (f, a): CrestSection<'_>, (g, b): CrestSection<'_>, reach: f64) -> bool {
+    let line = |x: &BlendFace| match body.edge(x.sole())?.shape() {
+        EdgeShape::Curve { curve, interval } => crate::flat::line_of(curve, *interval, reach),
+        EdgeShape::Collapsed => None,
+    };
+    let (Some((p, u)), Some((q, v))) = (line(f), line(g)) else {
+        return false;
+    };
+    let ends = |x: &Rib| [x.over.min(), x.over.max()].map(|t| x.curve.point(t));
+    let ([a0, a1], [b0, b1]) = (ends(a), ends(b));
+    let near = |p: Point3, q: Point3| (p - q).length() <= reach;
+    f.ball == g.ball
+        && (q - p).cross(u).length() <= reach
+        && u.cross(v).length() <= scx_num::consts::PARALLEL_ANGLE_RAD
+        && ((near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0)))
 }
 
 /// The side edge two facing crest ends share, named the same from both ends
@@ -17392,7 +17612,8 @@ impl Insert<'_> {
         let knots = self.touch_knots(all, budget)?;
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
-        let facing = facing_crests(all);
+        let facing = facing_crests(self.body, all);
+        crossed_crests(self.body, all, &facing, budget, self.stop)?;
         self.valley_owners = valley::owners(all);
         // rows PF7121, PF7144: the seams whose feet another edge's rail takes
         let feet = self.foot_cuts(all, &facing, budget)?;
@@ -17440,7 +17661,7 @@ impl Insert<'_> {
         let mut gaps_gone: Vec<(FaceId, EdgeId)> = Vec::new();
         let mut crests = Vec::new();
         // each met edge's shared section, made at the first of its two ends
-        let mut met_sections: Vec<(EdgeId, EdgeId)> = Vec::new();
+        let mut met_sections: Vec<(EdgeId, EdgeId, CrestSection<'_>)> = Vec::new();
         // the lenses past chains' ends (row PF997)
         let mut lenses: Vec<LensEnd> = Vec::new();
         // the supports a mitred corner's chamfers cut beside a sharp edge (row PF1297)
@@ -17712,9 +17933,9 @@ impl Insert<'_> {
                             // `D` (the pin's `blends_meet`), else the two are not one
                             let made = met_sections
                                 .iter()
-                                .find(|(e, _)| met.is_some() && Some(*e) == met_key(crest))
-                                .map(|&(_, sec)| sec);
-                            let sec = if let Some(sec) = made {
+                                .find(|(e, ..)| met.is_some() && Some(*e) == met_key(crest))
+                                .map(|&(_, sec, first)| (sec, first));
+                            let sec = if let Some((sec, (on, first))) = made {
                                 // the pin compares both points within the End's corner
                                 // tolerance (`approx_tol_3d`, [`crate::turn::corner_tol`])
                                 let tol = crate::turn::corner_tol(self.body, [f.sole(); 2]);
@@ -17734,6 +17955,11 @@ impl Insert<'_> {
                                         if (near(a, own[0]) && near(b, own[1]))
                                             || (near(a, own[1]) && near(b, own[0])) =>
                                     {
+                                        self.met_at.push(MetSection {
+                                            edge: sec,
+                                            within: Length::from_mm(tol),
+                                            owner: (first.clone(), on.surface().clone()),
+                                        });
                                         sec
                                     }
                                     _ => return Err(InsertError::Rib { vertex: *vertex }),
@@ -17742,7 +17968,7 @@ impl Insert<'_> {
                                 let sec = self.rib(*vertex, section.curve(), section.over())?;
                                 self.sampled(sec, section);
                                 if let (Some(_), Some(key)) = (met, met_key(crest)) {
-                                    met_sections.push((key, sec));
+                                    met_sections.push((key, sec, (f, section)));
                                 }
                                 sec
                             };
@@ -19455,9 +19681,10 @@ impl Insert<'_> {
                 } else if news.len() > 1 {
                     self.splits
                         .push((r.face(), slot.iter().map(|p| p.0).collect()));
-                } else if closed || matches!(r.curve(), Curve::Circle(_)) {
+                } else if closed || !matches!(r.curve(), Curve::Line(_)) {
                     // a circle rail may leave a ring of no width: whole, or (PF4803) in arcs
-                    // on the arcs of the face it rides ([`Insert::rings`])
+                    // on the arcs of the face it rides, or (PF7553) in arcs that are rows of
+                    // nets ([`Insert::rings`])
                     self.rings.push(r.face());
                 }
                 // row PF2489: a piece back on its link's own face, whose run lay on a smooth
@@ -20509,7 +20736,7 @@ impl Insert<'_> {
                 .and_then(crate::Planned::trace)
                 .and_then(|tr| tr.runs().iter().find(|run| f.edges().same(run.pieces())))
                 .and_then(|run| {
-                    let held = run.bound_held(t)?;
+                    let held = run.reaching(self.tol, run.bound_held(t)?);
                     let solved = run.bound_solved(j, t, r.curve().point(t));
                     Some(solved.map_or(held, |s| s.min(held)))
                 })
@@ -23878,6 +24105,12 @@ impl Insert<'_> {
     /// put the two balls' wall feet apart by the radius times the kink. A line or conic
     /// section is searched so too where its use on the second face shows a gap
     /// ([`stands_apart`]): unrecorded, its gap leaked the volume (row `PF2725`, fourth review).
+    /// Two crest ends that meet share the first one's section the same way, within the corner
+    /// tolerance their ends met in (row `PF7422`: two rounds either side of a bore, 5.3e-8
+    /// apart). Every use of it but the first face's own is searched, whatever the edge records or
+    /// its ends and middle show (a gap 2.4e-9 wide lay between them). Ends that agree do not make
+    /// two sections one: a gap proved past the corner tolerance is refused, and one not settled
+    /// must be seen within it ([`seen_within`]).
     fn owe_between(&mut self, new: &[EdgeId]) -> Result<(), InsertError> {
         let zone = self.res.zone();
         let mut owed = Vec::new();
@@ -23896,15 +24129,20 @@ impl Insert<'_> {
             // piece's use its own rib's iso, searched over the sections' width and the
             // tolerance (t2 1218zzDO)
             let shared = self.shared_section(edge, self.tol);
-            let joined = self.joined.contains(&edge) || shared.is_some();
-            if e.accuracy().is_some() || !(spline || joined) {
+            let met = self.met_at.iter().find(|m| m.edge == edge);
+            let joined = self.joined.contains(&edge) || shared.is_some() || met.is_some();
+            // a met edge's record is its own section's and says nothing of the second face's
+            if (e.accuracy().is_some() && met.is_none()) || !(spline || joined) {
                 continue;
             }
             // the owner's use of a lune's common section is its own rib's iso over that rib's
             // interval on its own face's surface, the edge that rib's curve: exact by
             // construction but for the rib's own record, which it carries (t2 1218zzDO); only
             // that identical iso is passed over
-            let owner = shared.and_then(|_| self.shared_owner(edge));
+            // a met section's owner likewise
+            let owner = shared
+                .and_then(|_| self.shared_owner(edge))
+                .or_else(|| met.map(|m| (&m.owner.0, &m.owner.1)));
             for u in e.uses().flatten() {
                 let (
                     None,
@@ -23926,13 +24164,15 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                if !unread(face.surface(), pc, *on, spline) {
+                // a met section's second pcurve was proved on its own section, not on this edge
+                if met.is_none() && !unread(face.surface(), pc, *on, spline) {
                     continue;
                 }
-                let reach = match shared {
-                    Some(aim) => Length::from_mm(aim),
-                    None if joined => self.res.xsect(),
-                    None => zone,
+                let reach = match (shared, met) {
+                    (Some(aim), _) => Length::from_mm(aim),
+                    (None, Some(m)) => m.within,
+                    (None, None) if joined => self.res.xsect(),
+                    (None, None) => zone,
                 };
                 // a Join's line or conic section, the first face's: on that face it is its
                 // own form, exact where made, but the second face ends on its own section,
@@ -23940,7 +24180,10 @@ impl Insert<'_> {
                 // (row PF2725: a round run on over a crease it does not resolve). Its gap is
                 // read where the ends or the middle show one past the fine width of an exact
                 // use (a thousandth of the zone)
-                if !spline && !stands_apart(face.surface(), pc, curve, *interval, zone) {
+                if !spline
+                    && met.is_none()
+                    && !stands_apart(face.surface(), pc, curve, *interval, zone)
+                {
                     continue;
                 }
                 let surface = face.surface();
@@ -23967,6 +24210,16 @@ impl Insert<'_> {
                         }
                         Between::NotHere => {}
                         Between::Off(_) => {
+                            let face = face.id();
+                            return Err(InsertError::Unbounded { edge, face });
+                        }
+                        // ends that meet do not make two sections one: with their gap not
+                        // settled, they must be seen within the tolerance their ends met in
+                        Between::Undecided
+                            if met.is_some_and(|m| {
+                                !seen_within(surface, (pc, curve, *interval), m.within)
+                            }) =>
+                        {
                             let face = face.id();
                             return Err(InsertError::Unbounded { edge, face });
                         }
@@ -24985,13 +25238,34 @@ impl Insert<'_> {
                 let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
                 *g.ends.get_mut(k).ok_or(trim)? = id;
                 self.collapsed.push(x);
+                self.trims.extend(new.map(|n| (x, n)));
+                // should the edge stand after all, its uses there are asked again
+                for f in on {
+                    if self.plan.turned(v, f, x) && !self.refitted.contains(&(x, f)) {
+                        self.refitted.push((x, f));
+                    }
+                }
                 return Ok(());
             }
         }
         let new = new.ok_or_else(|| trim.clone())?;
         let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
-        *g.ends.get_mut(k).ok_or(trim)? = id;
-        if let EdgeShape::Curve { interval, .. } = &mut g.shape {
+        *g.ends.get_mut(k).ok_or_else(|| trim.clone())? = id;
+        self.trimmed_to(x, new).ok_or(trim)?;
+        for f in on {
+            if self.plan.turned(v, f, x) || self.refitted.contains(&(x, f)) {
+                self.past_last_arc(x, f, budget)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts edge `x` and its uses over `new`. `None` where `x` is not in the draft.
+    fn trimmed_to(&mut self, x: EdgeId, new: Extent1d) -> Option<()> {
+        let mut on: Vec<FaceId> = self.draft.edge(x)?.fins().map(|f| f.face).collect();
+        on.sort_unstable();
+        on.dedup();
+        if let EdgeShape::Curve { interval, .. } = &mut self.draft.edge_mut(x)?.shape {
             *interval = new;
         }
         for f in on {
@@ -25004,11 +25278,8 @@ impl Insert<'_> {
                     }
                 }
             });
-            if self.plan.turned(v, f, x) || self.refitted.contains(&(x, f)) {
-                self.past_last_arc(x, f, budget)?;
-            }
         }
-        Ok(())
+        Some(())
     }
 
     /// Edge `x`'s pcurve on end face `face`, a NURBS surface, where it is an angle on the surface's
@@ -26714,20 +26985,60 @@ impl Insert<'_> {
 
     /// How far `curve` over `over` stands at most from procedural round `surface`'s net (row
     /// PF5241): the upper end of their certified gap ([`scx_surface::curve_surface_gap`]) to [`scx_surface::NEAR`] of
-    /// the approximation tolerance; 0 where the surface has no net (no pcurve is fitted
-    /// there, [`Insert::on_net_within`]). A search that ends short keeps the bracket it
-    /// reached.
+    /// the approximation tolerance; `None` where the surface has no net (no pcurve is fitted
+    /// there, [`Insert::on_net_within`]) and where the gap is not known. A search that ends short
+    /// keeps the bracket it reached.
     fn off_net(
         &self,
         curve: &Curve,
         over: Extent1d,
         surface: &Surface,
         budget: &mut Budget,
-    ) -> Result<f64, InsertError> {
+    ) -> Result<Option<f64>, InsertError> {
         match surface_net(surface) {
             Some(net) => self.off_surface(curve, over, &net, budget),
-            None => Ok(0.0),
+            None => Ok(None),
         }
+    }
+
+    /// Whether edge `x` put on the round `round` would be off it: farther than the resolution,
+    /// somewhere along it, from the round's exact net, or not shown to be nearer (row PF7192). A
+    /// round's net ends at its own rail. Any other surface runs on past the rail, a round's along the
+    /// strip and a chamfer's at its slope (row PF7388): the edge is off it where the upper bound of
+    /// its distance is past that; what is not known is left to the edge's pcurve there. With `lift`
+    /// the edge is off it too where the blend has no lift to store for it: a strip in pieces asks its
+    /// lifts itself ([`Insert::strip_pieces`]) and refuses by name.
+    // perf: a curve-to-surface gap per edge put on a round, taken again for its pcurve on a net
+    fn off_round(
+        &self,
+        round: FaceId,
+        x: EdgeId,
+        lift: bool,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let (Some(f), Some(e)) = (self.draft.face(round), self.draft.edge(x)) else {
+            return Ok(false);
+        };
+        let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+            return Ok(false);
+        };
+        let surface = &f.record().surface;
+        let held = round_holds(surface, curve, *interval, self.res, lift, budget, self.stop)?;
+        Ok(held == Some(false))
+    }
+
+    /// The pcurve `surface` stores for `curve` over `over`, an edge it holds without its lying on it,
+    /// and the proved bound of its lift ([`crate::strip::lift_on`]); `None` where none is within the
+    /// zone.
+    fn held_lift(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        surface: &Surface,
+        smooth: bool,
+        budget: &mut Budget,
+    ) -> Result<Option<(Curve2, f64)>, InsertError> {
+        held_lift((curve, over), surface, smooth, self.res, budget, self.stop)
     }
 
     /// [`Insert::off_net`] from `surface` itself.
@@ -26737,21 +27048,8 @@ impl Insert<'_> {
         over: Extent1d,
         surface: &Surface,
         budget: &mut Budget,
-    ) -> Result<f64, InsertError> {
-        let aim = Aim::Width(scx_surface::NEAR * self.res.approx().mm());
-        match scx_surface::curve_surface_gap(curve, &over, surface, aim, budget, self.stop) {
-            Ok(g) => Ok(g.upper()),
-            Err(GapError::Undecided {
-                why: Short::Exhausted(e),
-                ..
-            }) => Err(InsertError::Exhausted(e)),
-            Err(GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            }) => Err(InsertError::Stopped),
-            Err(GapError::Undecided { reached, .. }) => Ok(reached.upper()),
-            Err(_) => Ok(0.0),
-        }
+    ) -> Result<Option<f64>, InsertError> {
+        off_surface(curve, over, surface, self.res, budget, self.stop)
     }
 
     /// Puts `pieces` (edges with their pcurves on `face`) into `face`'s loop where one use
@@ -27550,6 +27848,20 @@ impl Insert<'_> {
         let mut collapsed = core::mem::take(&mut self.collapsed);
         collapsed.sort_unstable();
         collapsed.dedup();
+        for (x, over) in self.standing(&collapsed, new_edges, budget)? {
+            if self.trimmed_to(x, over).is_some() {
+                let again: Vec<FaceId> = self
+                    .refitted
+                    .iter()
+                    .filter(|r| r.0 == x)
+                    .map(|r| r.1)
+                    .collect();
+                for f in again {
+                    self.past_last_arc(x, f, budget)?;
+                }
+                collapsed.retain(|&c| c != x);
+            }
+        }
         // a support a cap's whole spoke bared is looked at as a collapse's face is
         let mut hit: Vec<FaceId> = core::mem::take(&mut self.bared);
         let mut turns: Vec<VertexId> = Vec::new();
@@ -27587,19 +27899,7 @@ impl Insert<'_> {
             self.draft.remove_edge(x);
             turns.push(a);
             if a != b {
-                // an old vertex outlives a new one, a new one a corner (removed at the end)
-                let rank = |v: VertexId| {
-                    if corners.contains(&v) {
-                        2
-                    } else {
-                        u8::from(self.verts.iter().any(|n| n.id == v))
-                    }
-                };
-                let (keep, gone) = if (rank(b), b) < (rank(a), a) {
-                    (b, a)
-                } else {
-                    (a, b)
-                };
+                let [keep, gone] = self.survivor([a, b], corners);
                 self.merge_vertex(gone, keep)?;
                 for v in turns.iter_mut().filter(|v| **v == gone) {
                     *v = keep;
@@ -27638,6 +27938,13 @@ impl Insert<'_> {
                 Some(p) if self.coincident(p, budget)?.ok_or_else(one)? => Some(p),
                 _ => None,
             };
+            // one left whole for this was asked before its edges were cut ([`Insert::strips`])
+            if let Some(p) = pair
+                && !self.strips.iter().any(|(f, _)| *f == face)
+                && self.strip_stands(face, p, new_edges, budget)?
+            {
+                continue;
+            }
             let Some(pair) = pair else {
                 // a face that kept its width: a refusal only where it is a strip with more
                 // loops in it
@@ -27732,15 +28039,16 @@ impl Insert<'_> {
     }
 
     /// Row `PF6353`: whether `face` (record `rec`) is a strip [`Insert::take_strip`] gives to the
-    /// round or chamfer, proved no wider than the zone ([`Insert::no_width`]): the rail it lies
+    /// round or chamfer, proved no wider than the zone ([`Insert::no_width`]) and with no piece off
+    /// the round's own net ([`Insert::off_round`], row `PF7192`): the rail it lies
     /// beside and the rest of its loop, each edge with the pcurve the blend will store for it and
     /// that lift's proved bound ([`crate::strip::lift_on`]), or the edge that has no such lift.
     /// `stood` is what the ask decided of its rail and its far edges.
     ///
     /// [`Insert::rest_on_edges`] asks it before it leaves such a face whole, and before it cuts
-    /// anything. The width of one it left is not asked again: a rail of the face across may have cut
-    /// the edge the others lie along since, and its pieces are no wider. The lifts are, of the
-    /// pieces as they are.
+    /// anything. The width of one it left, and whether its pieces are on the round, are not asked
+    /// again: a rail of the face across may have cut the edge the others lie along since, and its
+    /// pieces are no wider and no farther off. The lifts are, of the pieces as they are.
     fn strip_of(
         &self,
         face: FaceId,
@@ -27771,27 +28079,46 @@ impl Insert<'_> {
         if !across || chain.len() + 1 != uses.len() {
             return Ok(StripRead::Face);
         }
-        if !self.strips.contains(&(face, Strip::Round)) && !self.no_width(&uses, stood, budget)? {
-            return Ok(StripRead::Face);
+        if !self.strips.contains(&(face, Strip::Round)) {
+            if !self.no_width(&uses, stood, budget)? {
+                return Ok(StripRead::Face);
+            }
+            // row PF7192: nor may any piece be off the round's own net
+            for &q in &chain {
+                if self.off_round(blend, q, false, budget)? {
+                    return Ok(StripRead::Face);
+                }
+            }
         }
+        self.strip_pieces(face, rail, &chain, budget)
+    }
+
+    /// Each edge of `chain`, the far side of the strip `face` beside `rail`, with the pcurve the
+    /// blend will store for it and that lift's proved bound ([`crate::strip::lift_on`]), or the
+    /// first with no lift proved within the zone.
+    fn strip_pieces(
+        &self,
+        face: FaceId,
+        rail: StripRail,
+        chain: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<StripRead, InsertError> {
         let bad = || InsertError::Loop { face };
-        let surface = &self.draft.face(blend).ok_or_else(bad)?.record().surface;
+        let surface = &self
+            .draft
+            .face(rail.blend)
+            .ok_or_else(bad)?
+            .record()
+            .surface;
         let mut pieces = Vec::with_capacity(chain.len());
-        for q in chain {
+        for &q in chain {
             let Some(EdgeShape::Curve { curve, interval }) =
                 self.draft.edge(q).and_then(scx_brep::Edge::shape)
             else {
                 return Err(bad());
             };
-            let Some((pcurve, lift)) = crate::strip::lift_on(
-                (curve, *interval),
-                surface,
-                rail.smooth,
-                self.res,
-                |budget| self.off_surface(curve, *interval, surface, budget),
-                budget,
-                self.stop,
-            )?
+            let Some((pcurve, lift)) =
+                self.held_lift(curve, *interval, surface, rail.smooth, budget)?
             else {
                 return Ok(StripRead::Unlifted(q));
             };
@@ -27822,16 +28149,10 @@ impl Insert<'_> {
         {
             return Ok(false);
         }
-        'along: for &x in uses {
-            for &q in uses.iter().filter(|&&q| q != x) {
-                budget.charge(1)?;
-                if !self.unresolved([x, q], stood, budget)? {
-                    continue 'along;
-                }
-            }
-            return Ok(true);
-        }
-        Ok(false)
+        along_one(uses, |pair| {
+            budget.charge(1)?;
+            self.unresolved(pair, stood, budget)
+        })
     }
 
     /// The edges of `face` that [`Insert::consume`] takes out of its loops, each as short as a
@@ -27872,6 +28193,7 @@ impl Insert<'_> {
         face: FaceId,
         leaves: &[EdgeId],
         stood: &[AskedRun],
+        new_edges: &[EdgeId],
         budget: &mut Budget,
     ) -> Result<Option<Strip>, InsertError> {
         let Some(mut rec) = self.draft.face(face).map(|f| f.record().clone()) else {
@@ -27889,7 +28211,9 @@ impl Insert<'_> {
             // one it cannot decide is left to it
             let one = self.ends_will_meet(pair, leaves)
                 && !self.rail_apart(pair, budget)?
-                && self.on_one_curve(pair, budget)? == Some(true);
+                && self.on_one_curve(pair, budget)? == Some(true)
+                // row PF7192: one whose edge would be off the round stays
+                && !self.strip_stands(face, pair, new_edges, budget)?;
             return Ok(one.then_some(Strip::Pair(pair)));
         }
         match self.strip_of(face, &rec, stood, budget)? {
@@ -28543,7 +28867,7 @@ impl Insert<'_> {
             // however far its other edges run on past the rail
             let leaves = self.leaving(face);
             if !leaves.is_empty() {
-                if let Some(how) = self.strip_to_be(face, &leaves, &own.stood, budget)? {
+                if let Some(how) = self.strip_to_be(face, &leaves, &own.stood, new_edges, budget)? {
                     // decided here for good: a vertex joined below is not to change it
                     self.kept.retain(|(x, _)| !leaves.contains(x));
                     self.collapsed.extend(leaves);
@@ -28870,6 +29194,150 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// The edges of `collapsed` that stand, each with what it runs over: the short sides, longer
+    /// than the resolution, of a strip that stands ([`Insert::long_stand`]). A shorter one is a
+    /// point, and the strip a face pinched there.
+    fn standing(
+        &self,
+        collapsed: &[EdgeId],
+        new_edges: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<Vec<(EdgeId, Extent1d)>, InsertError> {
+        let zone = self.res.zone().mm();
+        let mut faces: Vec<FaceId> = collapsed
+            .iter()
+            .filter_map(|&x| self.draft.edge(x))
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .collect();
+        faces.sort_unstable();
+        faces.dedup();
+        let mut stand: Vec<(EdgeId, Extent1d)> = Vec::new();
+        for f in faces {
+            budget.charge(1)?;
+            // one left whole for [`Insert::consume`] goes
+            if self.strips.iter().any(|(g, _)| *g == f) {
+                continue;
+            }
+            let Some(rec) = self.draft.face(f).map(scx_brep::Face::record) else {
+                continue;
+            };
+            let [l] = rec.loops.as_slice() else {
+                continue;
+            };
+            let (short, long): (Vec<EdgeId>, Vec<EdgeId>) = l
+                .uses
+                .iter()
+                .map(|u| u.edge)
+                .partition(|e| collapsed.contains(e));
+            let longer = |t: &&(EdgeId, Extent1d)| {
+                short.contains(&t.0)
+                    && self.draft.edge(t.0).is_some_and(|e| {
+                        matches!(&e.geometry().shape, EdgeShape::Curve { curve, .. }
+                            if curve.point(t.1.min()).distance(curve.point(t.1.max())) > zone)
+                    })
+            };
+            let sides: Vec<_> = self.trims.iter().filter(longer).copied().collect();
+            if !sides.is_empty() && self.long_stand(f, &long, new_edges, budget)? {
+                stand.extend(sides);
+            }
+        }
+        Ok(stand)
+    }
+
+    /// Whether the strip between edges `p` and `q`, the long edges of `face`, stands, though the
+    /// two lie within the reach of each other: the edge that would outlive the other
+    /// ([`outlives`]) would be off the round the other bounds ([`Insert::off_round`], row PF7192).
+    /// The insert's reach is twice the resolution and more, and the edge would be off a round's
+    /// net by the strip's width. Between two planes the one edge is their ridge, on both
+    /// ([`Insert::ridge`]), and nothing is asked.
+    fn strip_stands(
+        &self,
+        face: FaceId,
+        pair: [EdgeId; 2],
+        new_edges: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let [keep, gone] = outlives(pair, new_edges);
+        let (Some(g), Some(k)) = (self.draft.edge(gone), self.draft.edge(keep)) else {
+            return Ok(false);
+        };
+        let flat = |f: FaceId| {
+            let f = self.draft.face(f);
+            f.is_some_and(|f| matches!(f.record().surface, Surface::Plane(_)))
+        };
+        let beside = g.fins().chain(k.fins()).map(|f| f.face);
+        if beside.filter(|&f| f != face).all(flat) {
+            return Ok(false);
+        }
+        for f in g.fins().map(|f| f.face).filter(|&f| f != face) {
+            if self.off_round(f, keep, true, budget)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// [`Insert::strip_stands`] of two edges of a fold or a bridge. A rail that runs the zone itself
+    /// from an old edge ([`Insert::at_zone`], row `PF6447`) is not asked: the ask puts it on that
+    /// edge, and [`Insert::record_at_zone`] proves and records how far the one edge stands off, or
+    /// refuses it.
+    fn pair_stands(
+        &self,
+        face: FaceId,
+        pair: [EdgeId; 2],
+        new_edges: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        Ok(!self.at_zone.iter().any(|r| r.is_of(pair))
+            && self.strip_stands(face, pair, new_edges, budget)?)
+    }
+
+    /// Whether the strip `face` whose long edges are `long` keeps its place: its far edge would be
+    /// off the round beside it. One far edge is asked as [`Insert::strip_stands`]; one in several
+    /// pieces as [`Insert::strip_of`] asks them, so that what it leaves keeps its short sides: the
+    /// strip within the resolution of one edge, and each piece on the round of the one rail with its
+    /// lift there proved ([`Insert::strip_pieces`]).
+    fn long_stand(
+        &self,
+        face: FaceId,
+        long: &[EdgeId],
+        new_edges: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        if let &[p, q] = long {
+            // a face its long edges keep their distance on is no strip
+            return Ok(p != q
+                && self.strip_stands(face, [p, q], new_edges, budget)?
+                && !self.rail_apart([p, q], budget)?
+                && self.on_one_curve([p, q], budget)? != Some(false));
+        }
+        let Some(rail) = rail_of(&self.strip_rails, face, long) else {
+            return Ok(false);
+        };
+        let far: Vec<EdgeId> = long.iter().copied().filter(|&q| q != rail.rail).collect();
+        for &q in &far {
+            if self.rail_apart([rail.rail, q], budget)? {
+                return Ok(false);
+            }
+        }
+        if !along_one(long, |pair| {
+            Ok(self.on_one_curve(pair, budget)? != Some(false))
+        })? {
+            return Ok(false);
+        }
+        if !self.no_width(long, &self.asked_runs, budget)? {
+            return Ok(true);
+        }
+        for &q in &far {
+            if self.off_round(rail.blend, q, false, budget)? {
+                return Ok(true);
+            }
+        }
+        // nor does one whose lift on the round or chamfer is not proved
+        let pieces = self.strip_pieces(face, rail, &far, budget)?;
+        Ok(!matches!(pieces, StripRead::Taken(..)))
+    }
+
     /// Whether edge `x` starts and ends at one vertex and its curve, over its interval, lies
     /// in a box whose diagonal is no longer than the reach: a collapsed side, not a whole
     /// circle.
@@ -28905,12 +29373,7 @@ impl Insert<'_> {
         new_edges: &mut Vec<EdgeId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let started = |e: EdgeId| new_edges.contains(&e);
-        let (keep, gone) = if (started(q), q) < (started(p), p) {
-            (q, p)
-        } else {
-            (p, q)
-        };
+        let [keep, gone] = outlives([p, q], new_edges);
         self.ridge(keep, gone, budget)?;
         let beside = self.join_edge(face, gone, keep, budget)?;
         touched.extend(beside);
@@ -28995,7 +29458,7 @@ impl Insert<'_> {
         new_edges: &mut Vec<EdgeId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        while let Some(fold) = self.fold(face, turns, budget)? {
+        while let Some(fold) = self.fold(face, turns, new_edges, budget)? {
             budget.charge(1)?;
             self.draft
                 .edit_face(face, |rec| {
@@ -29011,11 +29474,14 @@ impl Insert<'_> {
         Ok(())
     }
 
-    /// The first fold of `face` ([`Insert::unfold`]).
+    /// The first fold of `face` ([`Insert::unfold`]) whose one edge would be on the round it is put
+    /// on ([`Insert::pair_stands`], row `PF7192`). A strip left whole for [`Insert::consume`] was
+    /// asked before its edges were cut ([`Insert::strips`]).
     fn fold(
         &self,
         face: FaceId,
         turns: &[VertexId],
+        new_edges: &[EdgeId],
         budget: &mut Budget,
     ) -> Result<Option<Fold>, InsertError> {
         let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
@@ -29039,6 +29505,8 @@ impl Insert<'_> {
                     && u.edge != w.edge
                     && turns.contains(v)
                     && self.coincident_within([u.edge, w.edge], self.join, budget)? == Some(true)
+                    && (self.strips.iter().any(|(f, _)| *f == face)
+                        || !self.pair_stands(face, [u.edge, w.edge], new_edges, budget)?)
                 {
                     return Ok(Some(Fold {
                         in_loop: l,
@@ -29091,7 +29559,7 @@ impl Insert<'_> {
         parted: &mut Vec<FaceId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        while let Some(bridge) = self.bridge(face, budget)? {
+        while let Some(bridge) = self.bridge(face, new_edges, budget)? {
             budget.charge(1)?;
             let bad = InsertError::Loop { face };
             let rec = self
@@ -29148,8 +29616,14 @@ impl Insert<'_> {
         Ok(())
     }
 
-    /// The first bridge of `face`'s loops ([`Insert::part`]).
-    fn bridge(&self, face: FaceId, budget: &mut Budget) -> Result<Option<Bridge>, InsertError> {
+    /// The first bridge of `face`'s loops ([`Insert::part`]) whose one edge would be on the round
+    /// it is put on ([`Insert::pair_stands`], row `PF7192`).
+    fn bridge(
+        &self,
+        face: FaceId,
+        new_edges: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<Option<Bridge>, InsertError> {
         let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
             return Ok(None);
         };
@@ -29171,6 +29645,7 @@ impl Insert<'_> {
                         && u.edge != w.edge
                         && self.coincident_within([u.edge, w.edge], self.join, budget)?
                             == Some(true)
+                        && !self.pair_stands(face, [u.edge, w.edge], new_edges, budget)?
                     {
                         return Ok(Some(Bridge {
                             in_loop: l,
@@ -29251,6 +29726,7 @@ impl Insert<'_> {
             if !self
                 .on_one_curve(pair, budget)?
                 .ok_or(InsertError::OneCurve { face })?
+                || self.strip_stands(face, pair, new_edges, budget)?
             {
                 continue;
             }
@@ -29267,27 +29743,10 @@ impl Insert<'_> {
                 if !((pa - pb).length() <= self.reach) {
                     return Err(ring);
                 }
-                let rank = |v: VertexId| {
-                    if corners.contains(&v) {
-                        2
-                    } else {
-                        u8::from(self.verts.iter().any(|n| n.id == v))
-                    }
-                };
-                let (keep, gone) = if (rank(b), b) < (rank(a), a) {
-                    (b, a)
-                } else {
-                    (a, b)
-                };
+                let [keep, gone] = self.survivor([a, b], corners);
                 self.merge_vertex(gone, keep)?;
             }
-            let started = |e: EdgeId| new_edges.contains(&e);
-            let [p, q] = pair;
-            let (keep, gone) = if (started(q), q) < (started(p), p) {
-                (q, p)
-            } else {
-                (p, q)
-            };
+            let [keep, gone] = outlives(pair, new_edges);
             self.draft
                 .remove_face(face)
                 .ok_or(InsertError::Loop { face })?;
@@ -29300,17 +29759,18 @@ impl Insert<'_> {
     }
 
     /// Row PF4803 (the pin's #26082 rod end rounded by the rod's radius): `rings` where the
-    /// face is a ring of no width in arcs. Every edge of the face is an arc of one circle,
-    /// and the new ones (`new_edges`) and the old ones each go once round it. Such a ring
-    /// is removed:
-    /// - each new edge's ends merge with the old vertices within the reach (as [`Insert::rings`]
-    ///   ranks them);
-    /// - a new edge is cut at each old vertex left inside it;
-    /// - each new piece merges with the old arc on its ends ([`Insert::merge_edge`]), the old
-    ///   edge kept.
+    /// face is a ring of no width in arcs: its new edges (`new_edges`) and its old ones each go once
+    /// round one curve. It is read whole first ([`ring::RingReader::read`]): the face stays, nothing
+    /// changed, where it is no such ring, or where a piece of an old arc is not proved to be held by
+    /// each face it would be put on (row `PF7192`). Else, as read:
+    /// - each new edge's ends merge with the old vertices within the reach ([`Insert::survivor`]);
+    /// - a new edge is cut at each old vertex left inside it, and an old one at each new vertex;
+    /// - each new piece merges with the old one along it ([`Insert::merge_edge`]), the old edge kept.
     ///
-    /// Nothing changes where the face is not such a ring; [`InsertError::Ring`] where an
-    /// old vertex is on no new edge or a new piece has no old arc.
+    /// # Errors
+    ///
+    /// [`InsertError::Ring`] where the arcs of one circle do not match piece for piece, and
+    /// [`InsertError::OneCurve`] where other curves are not decided to be one.
     fn arc_ring(
         &mut self,
         face: FaceId,
@@ -29329,128 +29789,52 @@ impl Insert<'_> {
             .collect();
         edges.sort_unstable();
         edges.dedup();
-        let circle = |draft: &Draft, e: EdgeId| match draft.edge(e).map(|x| &x.geometry().shape) {
-            Some(EdgeShape::Curve {
-                curve: Curve::Circle(c),
-                interval,
-            }) => Some((*c, *interval)),
-            _ => None,
-        };
-        let Some(arcs) = edges
-            .iter()
-            .map(|&e| circle(self.draft, e))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(());
-        };
-        let Some((first, _)) = arcs.first() else {
-            return Ok(());
-        };
-        budget.charge(edges.len() as u64)?;
-        let reach = self.reach;
-        if arcs.iter().any(|(c, _)| !(same_circle(first, c) <= reach)) {
-            return Ok(());
-        }
         let (new, old): (Vec<EdgeId>, Vec<EdgeId>) =
             edges.iter().partition(|e| new_edges.contains(e));
-        let turn = |arcs: &[(Circle, Extent1d)]| arcs.iter().map(|(_, i)| i.length()).sum::<f64>();
-        let pick = |set: &[EdgeId]| {
-            set.iter()
-                .filter_map(|&e| circle(self.draft, e))
-                .collect::<Vec<_>>()
+        let reader = ring::RingReader {
+            draft: &*self.draft,
+            face,
+            survivor: &|pair| self.survivor(pair, corners),
+            apart: &|[p, q], budget| {
+                self.told_apart(
+                    [self.beside_over(p.0, p.1), self.beside_over(q.0, q.1)],
+                    budget,
+                )
+            },
+            reach: self.reach,
+            res: self.res,
+            stop: self.stop,
         };
-        let whole = |set: &[EdgeId]| {
-            let a = pick(set);
-            !set.is_empty()
-                && a.len() == set.len()
-                && (turn(&a) - TAU).abs() * first.radius().mm() <= reach
-        };
-        if !(whole(&new) && whole(&old)) {
+        let Some(taken) = reader.read(&new, &old, budget)? else {
             return Ok(());
-        }
-        let ring = InsertError::Ring { face };
-        let point = |draft: &Draft, v: VertexId| draft.vertex(v).map(scx_brep::Vertex::point);
-        let ends_of = |draft: &Draft, set: &[EdgeId]| {
-            let mut vs: Vec<VertexId> = set
-                .iter()
-                .filter_map(|&e| draft.edge(e))
-                .flat_map(scx_brep::Edge::ends)
-                .collect();
-            vs.sort_unstable();
-            vs.dedup();
-            vs
         };
-        // each new end onto the old vertex within the reach
-        let rank = |me: &Self, v: VertexId| {
-            if corners.contains(&v) {
-                2
-            } else {
-                u8::from(me.verts.iter().any(|n| n.id == v))
-            }
-        };
-        for v in ends_of(self.draft, &new) {
-            let olds = ends_of(self.draft, &old);
-            if olds.contains(&v) {
-                continue;
-            }
-            let pv = point(self.draft, v).ok_or_else(|| ring.clone())?;
-            let Some(&w) = olds
-                .iter()
-                .find(|&&w| point(self.draft, w).is_some_and(|pw| (pw - pv).length() <= reach))
-            else {
-                continue;
-            };
-            let (keep, gone) = if (rank(self, w), w) < (rank(self, v), v) {
-                (v, w)
-            } else {
-                (w, v)
-            };
+        for [keep, gone] in taken.merges {
             self.merge_vertex(gone, keep)?;
         }
-        // each old vertex left inside a new edge cuts it there
-        let mut new = new;
-        for w in ends_of(self.draft, &old) {
-            budget.charge(1)?;
-            if ends_of(self.draft, &new).contains(&w) {
-                continue;
-            }
-            let pw = point(self.draft, w).ok_or_else(|| ring.clone())?;
-            let mut cut = None;
-            for &e in &new {
-                let (c, i) = circle(self.draft, e).ok_or_else(|| ring.clone())?;
-                let curve = Curve::Circle(c);
-                if let Some(Inversion::Inside(foot)) = invert_on(&curve, &i, pw, budget, self.stop)?
-                    && (curve.point(foot.at) - pw).length() <= reach
-                    && foot.at > i.min()
-                    && foot.at < i.max()
-                {
-                    cut = Some((e, foot.at));
-                    break;
+        // from the far end, so an edge keeps the piece at its start
+        let mut pieces: Vec<(ring::Piece, EdgeId)> = Vec::new();
+        for ring::Cuts { edge, at } in taken.cuts {
+            for (nth, &(t, v)) in at.iter().enumerate().rev() {
+                let (mid, piece) = self
+                    .draft
+                    .split_edge(edge, t)
+                    .map_err(|_| InsertError::Ring { face })?;
+                self.merge_vertex(mid, v)?;
+                pieces.push((ring::Piece { edge, nth: nth + 1 }, piece));
+                if new.contains(&edge) {
+                    new_edges.push(piece);
+                } else {
+                    self.pieces.push((edge, piece));
                 }
             }
-            let (e, t) = cut.ok_or_else(|| ring.clone())?;
-            let (mid, piece) = self.draft.split_edge(e, t).map_err(|_| ring.clone())?;
-            new.push(piece);
-            new_edges.push(piece);
-            self.merge_vertex(mid, w)?;
         }
-        // the ring goes; each new piece merges into the old arc on its ends
-        let mut pairs = Vec::new();
-        for &e in &new {
-            let mut found = None;
-            for &o in &old {
-                if self.coincident([o, e], budget)? == Some(true) {
-                    found = Some(o);
-                    break;
-                }
-            }
-            pairs.push((e, found.ok_or_else(|| ring.clone())?));
-        }
+        let made = |p: ring::Piece| pieces.iter().find(|x| x.0 == p).map_or(p.edge, |x| x.1);
         self.draft
             .remove_face(face)
             .ok_or(InsertError::Loop { face })?;
         self.gone.push(face);
-        for (gone, keep) in pairs {
+        for [n, o] in taken.pairs {
+            let (gone, keep) = (made(n), made(o));
             let beside = self.merge_edge(face, gone, keep, budget)?;
             touched.extend(beside);
             new_edges.retain(|&e| e != gone);
@@ -29505,7 +29889,16 @@ impl Insert<'_> {
     // perf: one station and one point-to-curve gap per span of a rail left beside an edge with
     // its ends, up to the first that proves them apart (row PF6410)
     fn rail_apart(&self, pair: [EdgeId; 2], budget: &mut Budget) -> Result<bool, InsertError> {
-        let [Some(p), Some(q)] = pair.map(|e| self.beside(e)) else {
+        self.told_apart(pair.map(|e| self.beside(e)), budget)
+    }
+
+    /// [`Insert::rail_apart`] of two edges, or stretches of them, as they stand.
+    fn told_apart(
+        &self,
+        pair: [Option<Beside<'_>>; 2],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let [Some(p), Some(q)] = pair else {
             return Ok(false);
         };
         let reach = [self.tol, self.reach];
@@ -29523,19 +29916,27 @@ impl Insert<'_> {
 
     /// What is known of where edge `e` stands: a rail's trace, or the body's own edge.
     fn beside(&self, e: EdgeId) -> Option<Beside<'_>> {
-        let EdgeShape::Curve { curve, interval } = &self.draft.edge(e)?.geometry().shape else {
+        let EdgeShape::Curve { interval, .. } = &self.draft.edge(e)?.geometry().shape else {
+            return None;
+        };
+        self.beside_over(e, *interval)
+    }
+
+    /// [`Insert::beside`] of the stretch `over` of edge `e`.
+    fn beside_over(&self, e: EdgeId, over: Extent1d) -> Option<Beside<'_>> {
+        let EdgeShape::Curve { curve, .. } = &self.draft.edge(e)?.geometry().shape else {
             return None;
         };
         if let Some(&(_, chain, edge, rail)) = self.railed.iter().find(|x| x.0 == e) {
             let trace = self.plan.chains().get(chain)?.trace()?;
             let run = trace.runs().iter().find(|run| run.covers(edge))?;
-            return Some(Beside::rail(curve, *interval, run, rail));
+            return Some(Beside::rail(curve, over, run, rail));
         }
         let mut old = e;
         while let Some(&(from, _)) = self.pieces.iter().find(|x| x.1 == old) {
             old = from;
         }
-        Beside::kept(curve, *interval, self.body, self.body.edge(old)?)
+        Beside::kept(curve, over, self.body, self.body.edge(old)?)
     }
 
     /// [`Insert::coincident`] to `within` in place of the reach: two pieces of rails that
@@ -29596,19 +29997,7 @@ impl Insert<'_> {
         else {
             return Ok(Some(false));
         };
-        // a straddle within [`scx_surface::NEAR`] of the reach is `None` (PF1895)
-        match curve_curve_gap(cb, ib, ca, ia, Aim::near(within), budget, self.stop) {
-            Ok(g) => Ok(g.exceeds(within).map(|over| !over)),
-            Err(GapError::Undecided {
-                why: Short::Exhausted(e),
-                ..
-            }) => Err(InsertError::Exhausted(e)),
-            Err(GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            }) => Err(InsertError::Stopped),
-            Err(_) => Ok(None),
-        }
+        along_within((ca, ia), (cb, ib), within, budget, self.stop)
     }
 
     /// Row `BL59`: edge `keep`, about to take `gone`'s place where [`Insert::consume`] removed
@@ -29833,6 +30222,24 @@ impl Insert<'_> {
         Ok(true)
     }
 
+    /// Of two vertices about to be one, the one kept, then the one gone: an old vertex outlives a
+    /// new one, a new one a corner of `corners` (removed at the end), and of two alike the first
+    /// made. The one rule wherever two vertices are made one.
+    fn survivor(&self, [a, b]: [VertexId; 2], corners: &[VertexId]) -> [VertexId; 2] {
+        let rank = |v: VertexId| {
+            if corners.contains(&v) {
+                2
+            } else {
+                u8::from(self.verts.iter().any(|n| n.id == v))
+            }
+        };
+        if (rank(b), b) < (rank(a), a) {
+            [b, a]
+        } else {
+            [a, b]
+        }
+    }
+
     /// Merges vertex `gone` into `keep`: every edge ending at `gone` ends at `keep`.
     fn merge_vertex(&mut self, gone: VertexId, keep: VertexId) -> Result<(), InsertError> {
         let edges: Vec<EdgeId> = self
@@ -29931,9 +30338,22 @@ impl Insert<'_> {
             let pc = match pcurve_of(&curve, &surface, interval, self.res) {
                 Ok(pc) => pc,
                 Err(PcurveError::NoClosedForm { .. }) => {
+                    // not known: the fit is held to the approximation alone
                     let off = self.off_net(&curve, interval, &surface, budget)?;
+                    let off = off.unwrap_or(0.0);
                     let (pc, bound) = self
                         .on_net_within(&curve, &surface, interval, approx + off, budget)?
+                        .ok_or_else(|| lost.clone())?;
+                    stands = (bound > approx).then_some(bound);
+                    pc
+                }
+                // rows PF7387 and PF7388: an edge that slants off a cylinder's ruling by less than
+                // that form is told apart by, or stands off a chamfer by more than the
+                // approximation and no more than the resolution: the lift a strip in pieces has
+                Err(e @ (PcurveError::Inexact { .. } | PcurveError::NotOnSurface { .. })) => {
+                    let smooth = matches!(e, PcurveError::Inexact { .. });
+                    let (pc, bound) = self
+                        .held_lift(&curve, interval, &surface, smooth, budget)?
                         .ok_or_else(|| lost.clone())?;
                     stands = (bound > approx).then_some(bound);
                     pc
@@ -30070,6 +30490,27 @@ pub(crate) fn use_bound(bound: Option<f64>) -> Result<Option<Arc<Recorded>>, Unc
         return Ok(None);
     }
     certified(b).map(Some)
+}
+
+/// Whether every edge of `edges` is, by `same`, along one of them: `same([x, q])` for every other
+/// `q`.
+fn along_one(
+    edges: &[EdgeId],
+    mut same: impl FnMut([EdgeId; 2]) -> Result<bool, InsertError>,
+) -> Result<bool, InsertError> {
+    for &x in edges {
+        let mut all = true;
+        for &q in edges.iter().filter(|&&q| q != x) {
+            if !same([x, q])? {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Procedural round `surface`'s exact net as a NURBS surface (a Gⁿ round's, row `PT12`), whose
@@ -30372,6 +30813,20 @@ fn stands_apart(
     [over.min(), mid, over.max()]
         .iter()
         .any(|&t| !((surface.point(pc.point(t)) - curve.point(t)).length() <= fine))
+}
+
+/// Whether the image of pcurve `pc` on `surface` is seen within `within` of `curve` at the ends of
+/// `over` and the [`SLIP_SAMPLES`] steps between them. Two arcs of one radius may join the same two
+/// points; no proof that they are one, so the use still owes it.
+fn seen_within(
+    surface: &Surface,
+    (pc, curve, over): (&Curve2, &Curve, Extent1d),
+    within: Length,
+) -> bool {
+    (0..=SLIP_SAMPLES).all(|i| {
+        let t = over.min() + over.length() * (f64::from(i) / f64::from(SLIP_SAMPLES));
+        (surface.point(pc.point(t)) - curve.point(t)).length() <= within.mm()
+    })
 }
 
 /// A use's image and its recorded bound (`None` within the tolerance).
@@ -30828,6 +31283,131 @@ fn seam_of(draft: &Draft, face: FaceId) -> Option<EdgeId> {
             (lp.uses().filter(|x| x.record().edge == e).count() == 2).then_some(e)
         })
     })
+}
+
+/// Whether every point of curve `b` is within `within` of curve `a`, each over its interval;
+/// `None` where that is not decided.
+fn along_within(
+    (ca, ia): (&Curve, &Extent1d),
+    (cb, ib): (&Curve, &Extent1d),
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    // a straddle within [`scx_surface::NEAR`] of the reach is `None` (PF1895)
+    match curve_curve_gap(cb, ib, ca, ia, Aim::near(within), budget, stop) {
+        Ok(g) => Ok(g.exceeds(within).map(|over| !over)),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => Err(InsertError::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Where the foot of `p` is on `curve`, strictly inside `over`, if it is within `reach` of `p`.
+fn inside(
+    curve: &Curve,
+    over: Extent1d,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    Ok(match invert_on(curve, &over, p, budget, stop)? {
+        Some(Inversion::Inside(foot))
+            if (curve.point(foot.at) - p).length() <= reach
+                && foot.at > over.min()
+                && foot.at < over.max() =>
+        {
+            Some(foot.at)
+        }
+        _ => None,
+    })
+}
+
+/// How far `curve` over `over` stands at most from `surface`: the upper end of their certified gap,
+/// to [`scx_surface::NEAR`] of the approximation tolerance; `None` where it is not known.
+fn off_surface(
+    curve: &Curve,
+    over: Extent1d,
+    surface: &Surface,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    let aim = Aim::Width(scx_surface::NEAR * res.approx().mm());
+    match scx_surface::curve_surface_gap(curve, &over, surface, aim, budget, stop) {
+        Ok(g) => Ok(Some(g.upper())),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => Err(InsertError::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(InsertError::Stopped),
+        Err(GapError::Undecided { reached, .. }) => Ok(Some(reached.upper())),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The pcurve `surface` stores for `curve` over `over`, an edge it holds without its lying on it,
+/// and the proved bound of its lift ([`crate::strip::lift_on`]); `None` where none is within the
+/// zone.
+fn held_lift(
+    (curve, over): (&Curve, Extent1d),
+    surface: &Surface,
+    smooth: bool,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Curve2, f64)>, InsertError> {
+    crate::strip::lift_on(
+        (curve, over),
+        surface,
+        smooth,
+        res,
+        // not known: the fit is held to the approximation alone
+        |budget| Ok(off_surface(curve, over, surface, res, budget, stop)?.unwrap_or(0.0)),
+        budget,
+        stop,
+    )
+}
+
+/// Whether `surface`, a blend's, holds `curve` over `over` within the resolution: on its exact net,
+/// all along it, where it has one (a round's net ends at its own rail); on any other by its distance
+/// and, with `lift` and past the approximation, by the lift it will store. `None` where the distance
+/// from a surface with no net is not known ([`Insert::off_round`], row `PF7192`).
+fn round_holds(
+    surface: &Surface,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    lift: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
+    let zone = res.zone().mm();
+    if let Some(net) = surface_net(surface) {
+        let off = off_surface(curve, over, &net, res, budget, stop)?;
+        return Ok(Some(off.is_some_and(|off| off <= zone)));
+    }
+    let Some(off) = off_surface(curve, over, surface, res, budget, stop)? else {
+        return Ok(None);
+    };
+    // within the approximation the edge has its own pcurve there; past it, the lift
+    // [`Insert::merge_edge`] will store
+    Ok(Some(
+        off <= res.approx().mm()
+            || (off <= zone
+                && (!lift
+                    || held_lift((curve, over), surface, false, res, budget, stop)?.is_some())),
+    ))
 }
 
 /// The foot of `p` on `curve` within `interval`, a NURBS curve's by the budgeted search
@@ -31385,6 +31965,13 @@ fn loop_order(
     Ok(Some(order))
 }
 
+/// The edge of `pair` that outlives the other where the two become one, first: the input body's
+/// edge before a new one, else the first made.
+fn outlives([p, q]: [EdgeId; 2], new_edges: &[EdgeId]) -> [EdgeId; 2] {
+    let rank = |e: EdgeId| (new_edges.contains(&e), e);
+    if rank(q) < rank(p) { [q, p] } else { [p, q] }
+}
+
 /// Whether edge `x` of `draft` still ends at corner `o` with its other end, another vertex,
 /// within `reach` of it: a piece [`Insert::reend`] trimmed for `o` to re-end (row PF3451)
 /// that `o` never re-ended, as short as a collapse (row PF3533).
@@ -31722,6 +32309,182 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// `body` with `edge` stored the other way: its curve, its ends and its uses.
+    fn stored_the_other_way(body: &Brep, edge: scx_brep::EdgeId, doc: scx_brep::Document) -> Brep {
+        use scx_brep::{EdgeShape, FaceId, UseGeom};
+        use scx_num::extent1d::Extent1d;
+        let back = |i: &Extent1d| Extent1d::new(-i.max(), -i.min()).unwrap();
+        let mut draft = body.edit();
+        let g = draft.edge_mut(edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            panic!("no curve");
+        };
+        g.shape = EdgeShape::Curve {
+            curve: curve.reversed(),
+            interval: back(interval),
+        };
+        g.ends.reverse();
+        for fin in &mut draft.adjacency_mut(edge).unwrap().fins {
+            fin.sense = fin.sense.reversed();
+        }
+        let on: Vec<FaceId> = body.edge(edge).unwrap().fins().map(|f| f.face).collect();
+        for f in on {
+            let uses = draft.face_mut(f).unwrap().loops.iter_mut();
+            for u in uses.flat_map(|l| l.uses.iter_mut()) {
+                if u.edge != edge {
+                    continue;
+                }
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("no pcurve");
+                };
+                let turned = curve.reversed();
+                let interval = back(interval);
+                u.geom = UseGeom::Pcurve {
+                    curve: turned,
+                    interval,
+                };
+                u.sense = u.sense.reversed();
+            }
+        }
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// Row PF7105 (t2's review 1239M): the crest ends of two chains on the top edge of a hole of
+    /// radius 10, open where a notch 8 wide crosses its rim, which the hole's own seam parts in
+    /// two, at its middle. Ends that leave some of the edge between them are let through, over
+    /// the seam and on one side of it, and those past each other or at one point are refused,
+    /// whichever chain comes first and whichever piece is stored the other way. A point off the
+    /// edge has no place on it: nothing is known, and the two are let through.
+    #[test]
+    fn two_chains_crests_with_some_edge_between_them_are_let_through() {
+        use super::{CrestSeen, GeomError, InsertError, nothing_between};
+        use scx_brep::{Brep, Document, EdgeId, Vertex};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::fmath;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let disc = scx_make::cylinder(&Frame::WORLD, mm(50.0), mm(20.0), &mut cx).unwrap();
+        // the hole's seam is across from the notch, which leaves its wall a whole turn below
+        let low = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let hole = scx_make::cylinder(&low, mm(10.0), mm(22.0), &mut cx).unwrap();
+        let side = Frame::new(Point3::new(-60.0, -4.0, 15.0), Vec3::Z, Vec3::X).unwrap();
+        let notch = scx_make::block(&side, [mm(60.0), mm(8.0), mm(10.0)], &mut cx).unwrap();
+        let cut = scx_boolean::BooleanOp::Subtract;
+        let body = scx_boolean::boolean(&disc.body, &hole.body, cut, &mut cx).unwrap();
+        let body = scx_boolean::boolean(&body.body, &notch.body, cut, &mut cx).unwrap();
+        // a point of the hole's top edge, `deg` round from its middle
+        let at = |deg: f64| {
+            let (s, c) = fmath::sin_cos(deg.to_radians());
+            Point3::new(10.0 * c, 10.0 * s, 20.0)
+        };
+        let pieces = |b: &Brep| -> Vec<EdgeId> {
+            let on = |v: Vertex<'_>| {
+                let p = v.point();
+                (p.z - 20.0).abs() < 1e-9
+                    && (p.distance(Point3::new(0.0, 0.0, 20.0)) - 10.0).abs() < 1e-9
+            };
+            let mut got: Vec<_> = b.edges().filter(|e| on(e.start()) && on(e.end())).collect();
+            // the piece on the side of y < 0 first
+            got.sort_by(|a, b| {
+                let y = |e: &scx_brep::Edge<'_>| e.start().point().y + e.end().point().y;
+                y(a).total_cmp(&y(b))
+            });
+            got.into_iter().map(scx_brep::Edge::id).collect()
+        };
+        let whole = pieces(&body.body);
+        let [low, high] = *whole else {
+            panic!("the seam does not part the edge: {whole:?}");
+        };
+        let bodies = [
+            body.body.clone(),
+            stored_the_other_way(&body.body, low, doc),
+            stored_the_other_way(&body.body, high, doc),
+        ];
+        // the two pieces are stored one way in the first body, and against each other after
+        let forward = |b: &Brep, e: EdgeId| {
+            let e = b.edge(e).unwrap();
+            e.end().point().y > e.start().point().y
+        };
+        assert_eq!(
+            bodies
+                .each_ref()
+                .map(|b| forward(b, low) == forward(b, high)),
+            [true, false, false]
+        );
+        for (n, b) in bodies.iter().enumerate() {
+            let corner = |e: EdgeId, side: f64| {
+                let e = b.edge(e).unwrap();
+                let v = [e.start(), e.end()].into_iter();
+                v.max_by(|a, b| (side * a.point().y).total_cmp(&(side * b.point().y)))
+                    .unwrap()
+                    .id()
+            };
+            let end = |chain: usize, e: EdgeId, side: f64, point: Point3| {
+                let vertex = corner(e, side);
+                let (pieces, far) = crate::runout::side_pieces(b, e, vertex).unwrap();
+                assert_eq!(pieces.len(), 2, "the walk crosses the seam");
+                CrestSeen {
+                    chain,
+                    edge: e,
+                    vertex,
+                    face: b.edge(e).unwrap().fins().next().unwrap().face,
+                    point,
+                    reach: 1e-6,
+                    pieces,
+                    far,
+                }
+            };
+            // whether the ends at `p`, from the corner at y < 0, and at `q`, from the other, are
+            // let through, the chains in either order
+            let through = |p: Point3, q: Point3| {
+                [[0, 1], [1, 0]].map(|[i, j]| {
+                    let mut ends = [end(i, low, -1.0, p), end(j, high, 1.0, q)];
+                    ends.sort_by_key(|e| e.chain);
+                    let first = ends[0].edge;
+                    let met = [(ends[0].vertex, ends[0].pieces[0], ends[1].vertex)];
+                    let other = [(ends[0].vertex, ends[0].pieces[1], ends[1].vertex)];
+                    let ask = |facing: &[super::FacingCrest]| {
+                        nothing_between(b, &ends, facing, &mut Budget::unlimited(), &Stop::new())
+                    };
+                    // ends that meet on one section are no gap's (row PF7422), whatever is left
+                    assert!(ask(&met).is_ok());
+                    let got = ask(&[]);
+                    assert_eq!(got.is_ok(), ask(&other).is_ok());
+                    match got {
+                        Ok(()) => true,
+                        Err(InsertError::Geom {
+                            chain: 0,
+                            cause: GeomError::RunOut { edge, .. },
+                        }) if edge == first => false,
+                        Err(e) => panic!("{e:?}"),
+                    }
+                })
+            };
+            for (p, q, left) in [
+                (-30.0, 30.0, true),
+                (-30.0, 0.0, true),
+                (0.0, 30.0, true),
+                (-40.0, -20.0, true),
+                (20.0, 40.0, true),
+                (30.0, -30.0, false),
+                (-20.0, -40.0, false),
+                (40.0, 20.0, false),
+                (0.0, 0.0, false),
+                (25.0, 25.0, false),
+            ] {
+                assert_eq!(through(at(p), at(q)), [left; 2], "body {n}: {p} to {q}");
+            }
+            let off = at(30.0) + Vec3::new(0.0, 0.0, 1.0);
+            assert_eq!(through(off, at(-30.0)), [true; 2], "body {n}: no place");
+        }
+    }
 
     /// Row PF7096: a use off its edge past its recorded bound (the hole's rim at hx 11, d 8.1,
     /// 1.195e-5 against 1.120e-5) keeps its own refusal; a pcurve that jumps a
@@ -32061,6 +32824,88 @@ mod tests {
     /// the plane by `high` between two of the nine samples it was called exact by. It is written on
     /// the curve continued, which its pcurve is no projection of, whole or split at a crossing: each
     /// piece is read all the same, and the one with the excursion states it or is refused.
+    /// The section a met edge is made from, a quarter turn of radius 1.5 about the axis, against
+    /// another round's section between the same two points (row PF7422): held within the corner
+    /// tolerance all along, not at its ends alone, whether or not the search settles.
+    #[test]
+    fn sections_that_share_their_ends_are_one_only_within_the_corner_tolerance() {
+        use core::f64::consts::FRAC_PI_2;
+
+        use super::{Between, between_sections, seen_within, stands_apart};
+        use scx_curve::{Circle, Curve, Curve2};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::{Length, Resolution};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Cylinder, Surface, pcurve_of};
+
+        let res = Resolution::default();
+        let (zone, within) = (res.zone(), res.zone() * crate::insert::TOL_FACTOR);
+        let over = Extent1d::new(0.0, FRAC_PI_2).unwrap();
+        let about = |p: f64, z: Vec3, x: Vec3| Frame::new(Point3::new(p, p, 0.0), z, x).unwrap();
+        // the quarter turn from `x` about `z` of radius `r`, centred at (p, p)
+        let arc = |p: f64, r: f64, z: Vec3, x: Vec3| {
+            let r = Length::from_mm(r);
+            Curve::Circle(Circle::new(about(p, z, x), r, Sense::Forward).unwrap())
+        };
+        // a round of radius `r` along z there, and that arc on it
+        let section = |p: f64, r: f64, z: Vec3, x: Vec3| {
+            let round = about(p, Vec3::Z, Vec3::X);
+            let round = Cylinder::new(round, Length::from_mm(r), Sense::Forward).unwrap();
+            let round = Surface::Cylinder(round);
+            let on = pcurve_of(&arc(p, r, z, x), &round, over, res).unwrap();
+            (round, on)
+        };
+        let edge = arc(0.0, 1.5, Vec3::Z, Vec3::X);
+        let read = |(s, pc): &(Surface, Curve2)| {
+            (
+                between_sections(s, pc, &edge, over, zone, within),
+                seen_within(s, (pc, &edge, over), within),
+            )
+        };
+        // one radius and the same two ends, bent the other way
+        let other = section(1.5, 1.5, -Vec3::Z, -Vec3::Y);
+        for (t, end) in [(0.0, [1.5, 0.0]), (FRAC_PI_2, [0.0, 1.5])] {
+            let at = other.0.point(other.1.point(t)) - Point3::new(end[0], end[1], 0.0);
+            assert!(at.length() < 1e-15, "{at:?}");
+        }
+        assert!(
+            matches!(read(&other), (Between::Off(_), false)),
+            "{:?}",
+            read(&other)
+        );
+        // the same arc, wider by a part of the tolerance and by more than it
+        let near = section(0.0, 1.5 + 0.5 * within.mm(), Vec3::Z, Vec3::X);
+        let (Between::Within(gap), true) = read(&near) else {
+            panic!("{:?}", read(&near));
+        };
+        assert!(
+            (0.5 * within.mm()..=within.mm()).contains(&gap.mm()),
+            "{gap:?}"
+        );
+        let far = section(0.0, 1.5 + 1.5 * within.mm(), Vec3::Z, Vec3::X);
+        assert!(
+            matches!(read(&far), (Between::Off(_), false)),
+            "{:?}",
+            read(&far)
+        );
+        // a gap at the tolerance itself, which no search settles: seen within it, so it is owed
+        let at = section(0.0, 1.5 + within.mm() * (1.0 - 1e-9), Vec3::Z, Vec3::X);
+        assert!(
+            matches!(read(&at), (Between::Undecided, true)),
+            "{:?}",
+            read(&at)
+        );
+        // one narrower than an exact use's fine width shows at no sample a plain Join reads, and
+        // is stated all the same
+        let thin = section(0.0, 1.5 + zone.mm() / 4096.0, Vec3::Z, Vec3::X);
+        assert!(!stands_apart(&thin.0, &thin.1, &edge, over, zone));
+        let (Between::Exact(gap), true) = read(&thin) else {
+            panic!("{:?}", read(&thin));
+        };
+        assert!(gap.mm() >= zone.mm() / 4100.0, "{gap:?}");
+    }
+
     #[test]
     fn a_rail_run_past_its_knots_is_read_between_the_samples() {
         use std::sync::Arc;

@@ -2971,6 +2971,163 @@ fn end_within(ed: Edge<'_>, p: Point3, reach: f64) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
+/// The edge of `own`'s boundary that stands for a short cut on that face beside the edge's own end:
+/// the piece of `curve` over `t`, a piece of an edge of the other operand, between the merged
+/// points `ends` (row PF7587: a round's end 1.01e-5 past a crease, a plane's edge beside the
+/// round's own end edge). [`edge_foot`] leaves a point within coincidence of a curved NURBS edge's
+/// end to the edge's vertex, so to [`place`] the piece is inside the face, and [`judge`] keeps it as
+/// a cut.
+///
+/// All of it is shown of the one edge it returns, or the cut is kept (`None`):
+///
+/// - an open curved NURBS edge, once on the face's boundary (no seam), one of whose ends the piece's
+///   middle is within the edge's coincidence of, and which never turns a quarter from its chord,
+///   so it comes by once;
+/// - it holds the two points next to each other, with none of its own between them;
+/// - the whole piece and the edge's whole stretch between those points are within twice the edge's
+///   coincidence of the first point, and the two are proved within the coincidence of each other
+///   all along ([`one_strip`]: just that stretch, no samples, no wider try);
+/// - no other part of the face's boundary is in that ball ([`only_ends_at`]).
+///
+/// The edge's coincidence is of its own record and `acc`: the piece's edge's, and what bounds the
+/// face all over ([`crate::contact::Parts::off_vertices`]). A wider vertex or another edge of the
+/// face lends it nothing, wherever the piece is: it holds only near itself.
+///
+/// So the piece and the stretch bound a strip of the face with nothing in it, and the face cut
+/// along the one or bounded by the other is the same.
+// perf: per kept piece of an edge between two points the distance of its two points; the rest only
+// for one no longer than two coincidences
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn boundary_beside(
+    ops: Operands<'_>,
+    ix: &Index,
+    own: Of<'_>,
+    (curve, t): (&Curve, Extent1d),
+    [(i, a), (j, b)]: [(usize, &Point); 2],
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, BooleanError> {
+    let k = usize::from(own.side == Side::B);
+    let Some(rim) = ix.rims.get(k).and_then(|m| m.get(&own.face.id())) else {
+        return Ok(None);
+    };
+    let apart = a.at.distance(b.at);
+    if i == j || apart > 2.0 * ops.coincidence(rim.worst, acc) {
+        return Ok(None);
+    }
+    let mid = curve.point(t.mid());
+    for (e, reach) in rim.near(ops, mid, acc) {
+        let Some(ed) = ops.of(own.side).edge(e) else {
+            continue;
+        };
+        let EdgeShape::Curve {
+            curve: edge,
+            interval,
+        } = ed.shape()
+        else {
+            continue;
+        };
+        let [v, w] = ed.ends();
+        let ball = 2.0 * reach;
+        if !matches!(edge, Curve::Nurbs(n) if n.degree() > 1)
+            || v == w
+            || !once_on(ed, own.face.id())
+            || end_within(ed, mid, reach).is_none()
+            || edge.tangent_cone(interval.min(), interval.max()).is_none()
+        {
+            continue;
+        }
+        let Some([s0, s1]) = next_on(ix, own.side, ed, interval, [i, j]) else {
+            continue;
+        };
+        if only_ends_at(ops, ix, own, rim, (e, ball), [(i, a), (j, b)], acc)
+            && one_strip((curve, t), edge, [s0, s1], (a.at, reach), budget, stop)
+                .map_err(|err| curve_failed(err, e, own.side))?
+        {
+            return Ok(Some(e));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the whole piece of `curve` over `t` and the whole stretch of `edge` from `s0`, beside
+/// the piece's start, to `s1` are within twice `reach` of `p`, and proved within `reach` of each
+/// other all along.
+fn one_strip(
+    (curve, t): (&Curve, Extent1d),
+    edge: &Curve,
+    [s0, s1]: [f64; 2],
+    (p, reach): (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, scx_curve::CurveError> {
+    let ball = 2.0 * reach;
+    Ok(curve.stays_within(t.min(), t.max(), p, ball)
+        && edge.stays_within(s0, s1, p, ball)
+        && curve.proved_along(edge, [t.min(), s0], [t.max(), s1], reach, budget, stop)?)
+}
+
+/// Whether the edge `ed` is on the boundary of `face` once: not a seam of it.
+fn once_on(ed: Edge<'_>, face: FaceId) -> bool {
+    ed.fins().filter(|fin| fin.face == face).count() == 1
+}
+
+/// Where the edge `ed` of `side` holds the merged points `i` and `j`, with none of its own between
+/// them.
+fn next_on(
+    ix: &Index,
+    side: Side,
+    ed: Edge<'_>,
+    interval: &Extent1d,
+    [i, j]: [usize; 2],
+) -> Option<[f64; 2]> {
+    let mut cuts = ix.along(side, ed, interval);
+    cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    cuts.windows(2).find_map(|w| match *w {
+        [(s, p), (r, q)] if [p, q] == [i, j] => Some([s, r]),
+        [(s, p), (r, q)] if [p, q] == [j, i] => Some([r, s]),
+        _ => None,
+    })
+}
+
+/// Whether no part of `own`'s boundary other than the edge `e` is in the ball `ball` about the
+/// first of `ends`, but edges that come in to one of the two points: each once on the boundary,
+/// holding one of the two points and none other there, with an end of its own outside the ball. Such
+/// an edge does not run between the piece and `e`: it would cross the piece, which would be cut
+/// there. An edge is taken to be in the ball where its box is.
+fn only_ends_at(
+    ops: Operands<'_>,
+    ix: &Index,
+    own: Of<'_>,
+    rim: &Rim,
+    (e, ball): (EdgeId, f64),
+    [(i, a), (j, _)]: [(usize, &Point); 2],
+    acc: Option<Accuracy>,
+) -> bool {
+    rim.near_by(ops, a.at, acc, ball)
+        .into_iter()
+        .filter(|&(x, _)| x != e)
+        .all(|(x, _)| {
+            let Some(ed) = ops.of(own.side).edge(x) else {
+                return false;
+            };
+            let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                return false;
+            };
+            let far = |t: f64| curve.point(t).distance(a.at) > ball;
+            let here: Vec<usize> = ix
+                .along(own.side, ed, interval)
+                .into_iter()
+                .filter(|&(t, _)| !far(t))
+                .map(|(_, p)| p)
+                .collect();
+            once_on(ed, own.face.id())
+                && matches!(here[..], [p] if p == i || p == j)
+                && (far(interval.min()) || far(interval.max()))
+        })
+}
+
 /// Whether `p` is within coincidence of `side`'s edge `e` (as [`place`] reads a boundary).
 fn on_rim(
     ops: Operands<'_>,
@@ -7368,9 +7525,18 @@ fn pairs<'o>(
             // on the plane's far side meets it only along that rim, which stage 2's
             // edge-face tests answer (PF2714, `tangent_along::stands_clear`): nothing to
             // trace. A loft's wall leaving a cylinder's end rim is such a pair.
-            if crate::tangent_along::stands_clear(sa, &ua, sb, ub, reach).is_some()
-                || crate::tangent_along::stands_clear(sb, &ub, sa, ua, reach).is_some()
-            {
+            // A procedural face, a round's, is read through its net (PF7660).
+            let clear = |(own, uv): (&Surface, &Extent2d),
+                         read: &(Cow<'_, Surface>, f64),
+                         (other, other_uv): (&Surface, Extent2d)| {
+                let stated = rests_on_estimate(own, proofs);
+                crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated)
+                    .and_then(|net| {
+                        crate::tangent_along::stands_clear(&net, other, other_uv, reach)
+                    })
+                    .is_some()
+            };
+            if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
                 continue;
             }
             let answer = readings.intersect(
@@ -14185,7 +14351,19 @@ fn lying(
         )?;
         let along = match verdict {
             Verdict::Drop => continue,
-            Verdict::Keep => None,
+            // PF7587: a piece of the other operand's own edge, so it cuts that one nowhere; on
+            // this face a cut beside its own boundary, which stands for it.
+            Verdict::Keep => match (ends, at) {
+                ([Some(i), Some(j)], [Some(p), Some(q)]) => {
+                    let ends = [(i, p), (j, q)];
+                    // No vertex's or edge's wider record stands for the face here: each counts
+                    // where it is (PF4244), and `boundary_beside` adds its own edge's.
+                    let uses = parts.off_vertices;
+                    let here = if acc >= uses { acc } else { uses };
+                    boundary_beside(ops, ix, of[0], (curve, t), ends, here, budget, stop)?
+                }
+                _ => None,
+            },
             // `Turns` is a section's only (`read` is `None`)
             Verdict::Along(_, e) | Verdict::Turns(_, e, _) => Some(e),
             // Not given for a span's one face; read along, owed, as `judge` reads it there.
@@ -14504,6 +14682,74 @@ mod mixed_tests {
                 .iter()
                 .all(|c| matches!(c, SharedRegion::Polygon(_)))
         );
+    }
+}
+
+#[cfg(test)]
+mod one_strip_tests {
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::one_strip;
+
+    /// A cut from the start of a curved edge to the edge's point `LONG` on.
+    const LONG: f64 = 1.9e-5;
+
+    /// An edge along the cut that leaves it once by `high`, between a quarter and three eighths
+    /// of the way, where none of the eighths a piece is sampled at sees it, and goes on for 1.
+    fn edge(high: f64) -> Curve {
+        let at = |f: f64, y: f64| [f * LONG, y, 0.0];
+        let points = vec![
+            at(0.0, 0.0),
+            at(0.13, 0.0),
+            at(0.26, 0.0),
+            at(0.31, 2.0 * high),
+            at(0.36, 0.0),
+            at(0.68, 0.0),
+            at(1.0, 0.0),
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ];
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let knots = KnotVector::new(2, knots).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(
+            NurbsCurve::new(knots, points, None).unwrap(),
+        ))
+    }
+
+    fn held(edge: &Curve, stretch: [f64; 2], reach: f64) -> bool {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let cut = Curve::Line(Line::new(o, Vec3::new(LONG, 0.0, 0.0)).unwrap());
+        let t = Extent1d::new(0.0, 1.0).unwrap();
+        let mut budget = Budget::unlimited();
+        one_strip(
+            (&cut, t),
+            edge,
+            stretch,
+            (o, reach),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// Every sample of the cut is on the edge, and the edge still leaves it between two of them by
+    /// more than the coincidence: the edge does not stand for the cut. By less, it does.
+    #[test]
+    fn an_edge_that_leaves_a_short_cut_between_samples_does_not_stand_for_it() {
+        assert!(held(&edge(0.0), [0.0, 3.0], 1e-5));
+        assert!(held(&edge(0.5e-5), [0.0, 3.0], 1e-5));
+        assert!(!held(&edge(1.2e-5), [0.0, 3.0], 1e-5));
+    }
+
+    /// The stretch asked is the one between the cut's own two points, not the edge's nearest.
+    #[test]
+    fn a_stretch_past_the_cuts_far_point_does_not_stand_for_it() {
+        assert!(!held(&edge(0.0), [0.0, 3.5], 1e-5));
+        assert!(!held(&edge(0.0), [3.0, 0.0], 1e-5));
     }
 }
 
