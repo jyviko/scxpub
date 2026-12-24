@@ -1682,19 +1682,21 @@ impl OnRuling {
 fn clean_but_for(body: &Brep, ties: usize, tag: &str, doc: Document) {
     let found = full_check(body, doc);
     assert!(found.list.is_empty(), "{tag}: {found:?}");
-    let tie = |u: &scx_check::Undecided| {
-        matches!(
-            u,
-            scx_check::Undecided::RadialOrder {
-                why: scx_check::Why::Tangent,
-                ..
-            }
-        )
-    };
     assert!(
-        found.undecided.len() <= ties && found.undecided.iter().all(tie),
+        found.undecided.len() <= ties && found.undecided.iter().all(tangent_tie),
         "{tag}: {found:?}"
     );
+}
+
+/// A fin order undecided at a tangent tie.
+fn tangent_tie(u: &scx_check::Undecided) -> bool {
+    matches!(
+        u,
+        scx_check::Undecided::RadialOrder {
+            why: scx_check::Why::Tangent,
+            ..
+        }
+    )
 }
 
 #[test]
@@ -1903,6 +1905,55 @@ fn a_rod_past_both_ends_of_a_cone_turned_about_its_ruling_builds_every_operation
                 assert!((a + i - on.cone_volume()).abs() <= 1e-8, "{tag}: {a} {i}");
             }
         }
+    }
+}
+
+#[test]
+fn a_slender_cone_and_a_rod_of_its_own_bend_past_both_ends_build_every_operation() {
+    // PF6725: the rod's radius is the cone's bend across their ruling 0.01248 above the base. Over that
+    // height the rod stands inside the cone beside the ruling, by at most 1.56e-4, and past it the
+    // cone inside the rod; the crossing between the two is an ellipse through the ruling. The pair
+    // was refused (`SsiPair`) after minutes. The two slivers of cone outside the rod are the
+    // integral over the height of the area between the base circle and the rod's ellipse there
+    // (Simpson's rule, 800 heights by 400 angles).
+    //
+    // Turned and moved to coordinates about 100 the same two bodies are stored 1e-14 off that pair,
+    // whose crossing then runs 4e-5 off the ellipse: refused as before (scx-ssi's
+    // `a_rod_of_the_cones_bend_is_two_curves_only_where_its_section_is_on_them`).
+    //
+    // With the seams turned off the ruling the frames' axes round by more than that pair can bear:
+    // refused as before too.
+    //
+    // Full has no finding on any of them. It leaves one tangent tie, and the pairs of faces below: a
+    // sliver's wall of the cone and one of the rod that meet along their edge to the node, a piece
+    // of the pair the class does not answer (`SsiRefused`).
+    let doc = Document::default();
+    let sliver = 4.626_750_57e-7;
+    let on = OnRuling {
+        at: [-0.9, 9.9],
+        ..SLENDER
+    };
+    let (cone, rod) = (on.cone_volume(), on.rod_volume());
+    let want = [rod + sliver, sliver, cone - sliver, rod - cone + sliver];
+    let refused: [&[[usize; 2]]; 4] = [&[[0, 7]], &[[0, 9], [4, 8]], &[[3, 8]], &[]];
+    for (i, (body, want)) in far_results(on, doc).iter().zip(want).enumerate() {
+        let v = volume(body);
+        assert!((v - want).abs() <= 1e-11, "{i}: {v} against {want}");
+        let found = full_check(body, doc);
+        assert!(found.list.is_empty(), "{i}: {found:?}");
+        let (ties, mut pairs): (Vec<_>, Vec<_>) =
+            found.undecided.iter().partition(|u| tangent_tie(u));
+        assert!(ties.len() <= 1, "{i}: {found:?}");
+        for pair in refused[i] {
+            let named = pairs.iter().position(|u| {
+                matches!(u, scx_check::Undecided::SsiRefused { a, b, .. }
+                    if [a.index(), b.index()] == *pair)
+            });
+            if let Some(at) = named {
+                pairs.remove(at);
+            }
+        }
+        assert!(pairs.is_empty(), "{i}: {found:?}");
     }
 }
 

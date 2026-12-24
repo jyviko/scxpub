@@ -16,8 +16,13 @@
 //!   beside it ([`LoftRefusal::WallsCross`], [`super::reverse`]).
 //! - **Shrunk to a segment.** A whole slice across the loft is within the zone of a line, clear of
 //!   both ends and longer than a point. The closed curve runs along it there and back, so two parts
-//!   of the wall meet all along it ([`LoftRefusal::Pinched`], [`super::slices`]). A neck of one point
-//!   is a solid that touches itself there, and is built.
+//!   of the wall meet all along it ([`LoftRefusal::Pinched`], [`super::slices`]).
+//! - **Shrunk through the centre.** Where every slice is one shape scaled, the scale is followed
+//!   from section to section ([`super::scale`]). Where it goes through 0 and back, the whole wall
+//!   runs through its centre twice, for a lobe between that no section asks for
+//!   ([`LoftRefusal::WallsCross`]). A narrow neck is built. So is the point between two sections
+//!   turned half round to each other, still with no vertex, and a neck that is not told from a
+//!   point: both owe [`Owed::LoftNeck`] (PF7644). On the way to a point only the last is asked.
 //!
 //! The pin builds such bodies, and its own check calls most of them valid
 //! (`bug:loft-walls-cross-between-sections`).
@@ -30,6 +35,7 @@
 //! ([`Loft::with_folds`](super::Loft::with_folds)) is not read.
 
 use scx_num::budget::Stop;
+use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -41,6 +47,7 @@ use super::error::{Crossed, LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::{CapPlane, height};
 use super::reverse::{narrowed, reversed};
+use super::scale::{Scale, scale};
 use super::slab::inside;
 use super::slices::{Fault, faulty};
 use super::touches::{Meets, meets};
@@ -61,12 +68,13 @@ const NEARER: usize = 12;
 /// Refuses the solid loft `plan` whose skin is proved to cross an end face
 /// ([`LoftRefusal::BackThroughEnd`]), to shrink to a segment between them ([`LoftRefusal::Pinched`]),
 /// to turn inside out between level sections ([`LoftRefusal::TurnsOver`]),
-/// or to have neighbouring walls that cross at the rail they share
-/// ([`LoftRefusal::WallsCross`]); the [module](self) has the rules.
+/// or to have neighbouring walls that cross at the rail they share, or a wall that runs through its
+/// own centre ([`LoftRefusal::WallsCross`]); the [module](self) has the rules. Says whether the
+/// loft has a neck that is not decided or has no vertex, for the caller to owe [`Owed::LoftNeck`].
 // perf: the heights of the skin's inner control points over each end plane, and three curves
 // read at `RAIL_PARTS` places a span for each rail; more only for a skin that reaches an end
 // plane between the sections (PF6872), and there only its spans near the end face (PF7656).
-pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<(), LoftError> {
+pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Option<Owed>, LoftError> {
     let skin = &plan.plain.surface;
     let lost = || LoftError::Defect(LoftDefect::Matching);
     let ends = [
@@ -89,24 +97,49 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<(), LoftEr
     stop.check().map_err(LoftError::Stopped)?;
     // The first section's level; a skin whose rows are not level in it is not read for turning over.
     let level = plan.placed.first().map(|on| on.n);
-    match faulty(skin, level, zone) {
+    let us = plan.cuts(skin).us;
+    let copies = plan.apex.is_none().then(|| centred(skin, plan, &us, zone));
+    let copies = copies.transpose()?.flatten();
+    let neck = match faulty(skin, level, zone) {
         Some(Fault::Pinched(pinch)) if pinch.along => {
             return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
         }
         Some(Fault::TurnsOver(at)) => {
             return Err(LoftError::Refused(LoftRefusal::TurnsOver { at }));
         }
-        // A neck of one point is built, the wall facing out on both sides.
-        Some(Fault::Pinched(_)) | None => {}
-    }
-    let us = plan.cuts(skin).us;
+        neck => neck.is_some(),
+    };
     let on = rails(skin, &us);
-    match swapped(skin, &us, &on, zone).or_else(|| reversed(skin, &us, &on, zone)) {
-        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross {
+    let crossed = swapped(skin, &us, &on, zone).or_else(|| reversed(skin, &us, &on, zone));
+    if let Some(at) = crossed {
+        return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
             how: Crossed::Walls,
+        }));
+    }
+    let owed = match copies {
+        Some(Scale::Open) => false,
+        Some(_) => true,
+        None => neck,
+    };
+    Ok(owed.then_some(Owed::LoftNeck))
+}
+
+/// What the scale of the slices of `skin` does between the sections of `plan`, where they are
+/// copies of one shape; refused where the wall is proved to run through its centre and back.
+pub(super) fn centred(
+    skin: &NurbsSurface<3>,
+    plan: &Plan,
+    us: &[f64],
+    zone: f64,
+) -> Result<Option<Scale>, LoftError> {
+    let found = scale(skin, &plan.v, zone);
+    match found {
+        Some(Scale::Crosses(v)) => Err(LoftError::Refused(LoftRefusal::WallsCross {
+            at: [us.first().copied().unwrap_or(0.0), v],
+            how: Crossed::Centre,
         })),
-        None => Ok(()),
+        _ => Ok(found),
     }
 }
 

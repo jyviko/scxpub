@@ -66,6 +66,7 @@ mod motion;
 mod net_check;
 mod part;
 pub mod passes;
+mod plug;
 mod project_trim;
 mod reach;
 mod remove;
@@ -74,6 +75,7 @@ pub mod ring;
 mod roof;
 mod seams;
 mod subdivide;
+mod swept;
 mod turns;
 mod untrim;
 mod wedge;
@@ -127,6 +129,7 @@ pub use replace::{
     Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
     replace_faces_crossing, replace_faces_given, replace_faces_opened, touching_loops_hold,
 };
-pub use seams::poles::{cap_run_on, poles_off_rims};
+pub use seams::poles::{cap_run_on, poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
+pub use swept::moved_through;
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

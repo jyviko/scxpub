@@ -120,6 +120,8 @@
 //!   from the residuals and the Jacobian enclosed over the uv boxes widened by the test's
 //!   radius: when it closes, each `c(t)` has a unique intersection point on its plane
 //!   within the residual plus the Jacobian times the radius.
+//!   Where it does not close, a rational side's Jacobian is enclosed again about the box's
+//!   middle, which does not widen with a straight span's length, before the span is split.
 //!
 //! A span whose residual exceeds the coincidence, or whose distance exceeds four of them,
 //! is split at a vertex solved on the plane across its middle; below the resolution, one

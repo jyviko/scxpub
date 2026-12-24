@@ -306,7 +306,7 @@ point s_chord_nurbs
   equivalence required the NURBS images are the same plate and the same raised body, so the join is the same solid with the same faces on both
 
 point arch_curvature
-  note The flat top touches the curvature round with equal curvature along the contact line: the join is refused.
+  note The flat top touches the curvature round with equal curvature along the contact line, and meets it only there: 8 faces, as the sides drawn give (solidcore 9).
   row PF7660
   mode sample
   param nurbs off
@@ -316,12 +316,11 @@ point arch_curvature
   param size 2.0
   param tool joined
   pin {"area":4648.709783276257,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":20957.75903099694}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":3,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point arch_curvature_nurbs
-  note NURBS twin of arch_curvature: The flat top touches the curvature round with equal curvature along the contact line: the join is refused.
-  row PF7660
+  note NURBS twin of arch_curvature: The flat top touches the curvature round with equal curvature along the contact line, and meets it only there: 8 faces, as the sides drawn give (solidcore 9).
+  row PF7546
   mode sample
   param nurbs on
   param round curvature
@@ -331,7 +330,8 @@ point arch_curvature_nurbs
   param tool joined
   pin {"area":null,"kind":"pin","name":"Refused","node":3,"outcome":"Refused","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":3,"outcome":"ssi_pair","rank":0,"volume":null}
+  scx {"area":4648.709758925226,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":20957.75849147916}
+  twin scx PF7546 verdict,faces:8/11 right=analytic
   twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
 
@@ -346,8 +346,7 @@ point s_curvature
   param size 2.0
   param tool joined
   pin {"area":4271.667449265713,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":14762.695061718287}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":3,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point s_curvature_nurbs
   note NURBS twin of s_curvature: As arch_curvature on the s side.
@@ -362,5 +361,6 @@ point s_curvature_nurbs
   pin {"area":null,"kind":"pin","name":"Refused","node":3,"outcome":"Refused","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"nurbs","node":3,"outcome":"nurbs","rank":0,"volume":null}
+  twin scx PF7771 verdict right=analytic
   twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
