@@ -10090,6 +10090,44 @@ mod tests {
         assert_eq!(line_step([m, near], 0.0), Some(0.0));
     }
 
+    /// Row `PF7719`: every point of a plane within `off` of a sphere is as near the circle, or the
+    /// centre's foot, as [`ring`] says: read at the two radii such points end at, worked out as
+    /// `(R +- off - h)(R +- off + h)`, whose factors lose nothing where the plane is near the top.
+    #[test]
+    fn a_planes_points_near_a_sphere_are_within_the_ring() {
+        let r = 6.0_f64;
+        let ball = scx_surface::Sphere::new(
+            Frame::WORLD,
+            Length::from_mm(r),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap_or_else(|_| panic!("ball"));
+        for h in [0.0, 1.5, -4.0, r - 1e-3, r - 1e-9, r, r + 1e-9] {
+            let at = Point3::new(3.0, -2.0, h);
+            let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap_or_else(|| panic!("frame"));
+            for off in [0.0, 1e-13, 1e-7, 1e-4] {
+                let radius = |d: f64| {
+                    let up = f64::abs(h);
+                    ((r + d - up) * (r + d + up)).max(0.0).sqrt()
+                };
+                let (inner, rho, outer) = (radius(-off), radius(0.0), radius(off));
+                let slack = 1e-9 * off + 1e-13;
+                match ring(&scx_surface::Plane::new(frame), &ball, off) {
+                    Ring::Within(step) => {
+                        assert!(inner > 0.0, "{h} {off}: cut short of the sphere");
+                        let far = (outer - rho).max(rho - inner);
+                        assert!(step + slack >= far, "{h} {off}: {step} for {far}");
+                        assert!(step <= 1.01 * far + 1e-7, "{h} {off}: {step} for {far}");
+                    }
+                    Ring::About(about) => {
+                        assert!(inner < 1e-6, "{h} {off}: the plane cuts the sphere");
+                        assert!(about + slack >= outer, "{h} {off}: {about} for {outer}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Row PF6386: two flat faces are asked as their planes where twice the nets' distance off them,
     /// over the sine of their angle, is within the share: exact nets at a sine of 0.5 and 0.01, a net
     /// with a corner 1e-7 off (2.5e-8 to 1e-7 off any plane) at 0.5 and not at 0.01, where its points

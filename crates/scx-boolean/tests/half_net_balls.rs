@@ -85,6 +85,7 @@ fn a_net_ball_is_halved_through_its_poles() {
 }
 
 /// Through one pole, off the centre: the cut passes the pole across the net's lines.
+/// These checked clean before the row too, by a trace: a guard on the closed form's answer.
 #[test]
 fn a_net_ball_is_cut_through_one_pole() {
     for (h, turn) in [(0.3, 0.365), (-0.3, 0.365), (0.3, 2.0)] {
