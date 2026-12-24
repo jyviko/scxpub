@@ -198,3 +198,60 @@ fn a_cube_turned_by_the_resolution_and_a_ball_whose_poles_are_on_its_edge_check_
 fn a_cube_whose_corner_is_merged_with_the_balls_pole_combines_with_the_ball() {
     all_three_hold_and_check_clean(Poles::OnTheEdge, [0.6, 0.8], 6e-6);
 }
+
+/// The pair turned by the resolution with the ball's seam towards -y and -x, near the origin and 1e4 off
+/// it, under both proof modes and with either body first: the closed form's volume, and clean.
+#[test]
+fn the_turned_cube_combines_with_the_balls_seam_outside_it_and_far_from_the_origin() {
+    use scx_brep::op::Proofs;
+    let (kx, ky, a) = (-0.6, -0.8, 1e-5_f64);
+    let shared = PI / 3.0 + a * (kx - ky) * PI / 2.0;
+    let ball_volume = 4.0 * PI / 3.0;
+    for (seam, off, proofs) in [
+        (-Vec3::Y, 0.0, Proofs::Sample),
+        (-Vec3::X, 1e4, Proofs::Prove),
+    ] {
+        let doc = Document::default();
+        let at = |x, z| Point3::new(off + x, 0.0, z);
+        let (s, c) = a.sin_cos();
+        let z = Vec3::new(ky * s, -kx * s, c);
+        let x = Vec3::new(c + kx * kx * (1.0 - c), kx * ky * (1.0 - c), -ky * s);
+        let mm = Length::from_mm;
+        let low = Frame::new(at(0.0, 0.0), z, x).unwrap();
+        let cube = made::block(&low, [mm(2.0); 3], &doc).unwrap().body;
+        let middle = Frame::new(at(0.0, 1.0), Vec3::Z, seam).unwrap();
+        let ball = made::sphere(&middle, mm(1.0), &doc).unwrap().body;
+        for (first, second, op, want) in [
+            (&cube, &ball, BooleanOp::Union, 8.0 + ball_volume - shared),
+            (&ball, &cube, BooleanOp::Intersect, shared),
+            (&cube, &ball, BooleanOp::Subtract, 8.0 - shared),
+            (&ball, &cube, BooleanOp::Subtract, ball_volume - shared),
+        ] {
+            let mut settings = Settings::new();
+            settings.proofs = proofs;
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let case = format!("seam {seam:?}, {off} off, {op:?}");
+            let body = boolean(first, second, op, &mut cx)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .body;
+            let report = check(&body, &mut cx, Scope::Full).unwrap();
+            assert!(
+                report.is_clean() && report.undecided.is_empty(),
+                "{case}: {:?} {:?}",
+                report.list,
+                report.undecided
+            );
+            let got = scx_mass::volume(
+                &body,
+                RelAccuracy::new(1e-9).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap()
+            .value;
+            assert!((got - want).abs() < 1e-7, "{case}: {got} for {want}");
+        }
+    }
+}

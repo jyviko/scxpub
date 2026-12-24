@@ -1665,6 +1665,7 @@ fn a_swing_beside_a_pole_is_ranked_and_never_stated_as_a_distance() {
             priorities: None,
             proving: Proving::Every,
             deferred: false,
+            bend: None,
         };
         let budget = &mut Budget::unlimited();
         let out = gap
@@ -1974,4 +1975,70 @@ fn knots_that_cancel_on_the_face_are_no_joints() {
     )
     .unwrap();
     assert_eq!(fit.pcurve.points().len(), 4);
+}
+
+/// Row PF8299: a pcurve along a ball's equator with one bump of `5e-6`, within the aim but bent at
+/// a radius of about `0.1` where the circle's own is 1. The round is turned down for the bend, its
+/// spans stating only distances they reach and ranked apart from them; once the rounds that may
+/// be are used up, the same fit is proved on its distance alone.
+#[test]
+fn a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds() {
+    let sphere = Sphere::new(world(), mm(1.0), Sense::Forward).unwrap();
+    let ball = Surface::Sphere(sphere);
+    let equator = Curve::Circle(Circle::new(world(), mm(1.0), Sense::Forward).unwrap());
+    let (h, n, bump, within) = (1e-3, 16_u32, 5e-6, 1e-5);
+    let at = |i: u32| h * f64::from(i);
+    let over = span(0.0, at(n));
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=n).map(at));
+    knots.extend([at(n); 3]);
+    // The equator's own `u` at each Greville point, `v` at one of them lifted: `v` runs at
+    // `2 sqrt(2)` there, the start of a quarter arc over half the domain.
+    let lift = bump / (2.0 * 2.0_f64.sqrt());
+    let points: Vec<[f64; 2]> = knots
+        .windows(5)
+        .enumerate()
+        .map(|(k, w)| {
+            let &[_, a, b, c, _] = w else {
+                panic!("five knots")
+            };
+            let at = equator.point((a + b + c) / 3.0);
+            let foot = ball
+                .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .into_foot()
+                .at;
+            [foot.x, if k == 9 { 0.5 + lift } else { 0.5 }]
+        })
+        .collect();
+    let knots = KnotVector::new(3, knots).unwrap();
+    let fit = NurbsCurve::new(knots, points, None).unwrap();
+    let spans: Vec<Extent1d> = (0..n).map(|i| span(at(i), at(i + 1))).collect();
+    let stop = Stop::new();
+    let mut gap = EdgeGap {
+        surface: &ball,
+        curve: &equator,
+        width: straddle(Some(0.0), within),
+        over,
+        asked: false,
+        last: f64::INFINITY,
+        poles: Vec::new(),
+        priorities: None,
+        proving: Proving::Every,
+        deferred: false,
+        bend: Some(Bend {
+            radius: 0.15,
+            rounds: 1,
+        }),
+    };
+    let budget = &mut Budget::unlimited();
+    let bent = gap.certify(&fit, &spans, within, budget, &stop).unwrap();
+    for c in &bent {
+        assert!(c.bound == f64::INFINITY && c.lower <= bump, "{c:?}");
+    }
+    let ranks = gap.priorities().unwrap();
+    assert!(ranks.iter().any(|&x| x > within), "{ranks:?}");
+    let last = gap.certify(&fit, &spans, within, budget, &stop).unwrap();
+    assert!(last.iter().all(|c| c.bound <= within), "{last:?}");
+    assert_eq!(gap.priorities(), None);
 }
