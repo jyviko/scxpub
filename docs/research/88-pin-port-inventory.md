@@ -158063,16 +158063,22 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   it already at 2 or 3, so the long link's rail crosses it, which only a Turn read (PF5718). A plain join reads it too, where no rail
   of the seam's own join reaches it.
 - **The centre march** (`open_centre_spine`). It halves its step where the next centre is not found or the path turns more than 60 degrees: at
-  10.04 the centres' loop is 6.3 long and the edge 209. An end's plane can hold two centres whose balls
-  both touch both supports, the band's and its mirror image across the hole. The march starts from the one nearest the edge's own point; where
-  the link's middle feet and the end's own feet give the same one it starts, as before, from the middle's. A net's search from the middle gave
-  the far one, so every net of this body was refused, r 2 too.
+  10.04 the centres' loop is 6.3 long and the edge 209. An end's plane can hold several balls that
+  touch both supports: here the band's and its mirror image across the hole. A net's search from the link's middle feet gave the far one, so
+  every net of this body was refused, r 2 too.
+- **Which ball is an end's** (`trace/end_ball.rs`, at both ends; review 1237X). Not the nearest: between y = 0 and a graph y = 0.2 x that turns up as
+  y = -x - 0.12 past x = -0.1, the unit ball in the wedge stands 10.1 from the edge and one outside it 2.5. It is the ball the plane was given by
+  (a section two links share); or the one the middle's and the end's own feet both give, on the same feet and with `m0 x m1` the edge's way;
+  or the edge itself grown to the size, each ball from the one before, halving a step that jumps, turns past 60 degrees or changes the sign of
+  `(m0 x m1) . n` (a fold). None of these: the link refuses at that end (`Undecided`). The march keeps the sense of `m0 x m1` and must
+  come to the far end's own ball. The growth's steps are sampled.
 - **The size named.** `corner_leaves_face` sizes a corner of two rounds where their balls agree. Two links on the same two faces are one ball,
   which agrees everywhere, so the first boundary point read was named (0.1136, 0, 4.45). Such a pair is no corner and names nothing.
 - **Pin route** (#34223). `seam_inside_band` asks in closed form whether a cylinder's seam lies in the band and turns the seam away. Not ported:
   a seam is not turned away here, and the closed form reads no net and no other surface. The pin refuses 9.9, 10 and 10.04 (docs/12
   `round-refused-short-of-the-largest-ball`).
-- **Not built:** the sphere's seam at 45 degrees at 10.04, 0.01 under the largest ball: the foot of the vertex on the centres' path is gone,
+- **Not built:** the sphere's seam at 180 degrees at 10.03 (`LoopOpenInUv` on the sphere's face at finish; 10 and 10.04 build, and
+  the seam at 0 and 90 builds all three); the sphere's seam at 45 degrees at 10.04, 0.01 under the largest ball: the foot of the vertex on the centres' path is gone,
   and no plane is chosen. The NURBS twin with the sphere's seam at 90 degrees, 6 and 8;
   with promotion on, 8 and 9, as too large (the lab's point `r_8_nurbs`; main refuses every net of this body tried). The band-cut check is
   suspected there, not confirmed.
