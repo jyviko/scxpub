@@ -390,6 +390,45 @@ and for the crate split of 11-27.
 - Change if: a new coupling appears in a port. The shared piece then moves down a layer. Two
   families are never merged.
 
+### 1.6 Outside crates
+
+Added 12-24 (PF8565, asked for by Brett with decision D140). What the libraries ship uses the
+standard library alone today. A crate from outside the workspace comes in only by review, for the
+libraries that need it, and `cargo xtask layers` (part of `cargo xtask lint`) holds every use to
+what was reviewed:
+
+- **`[external]` in `layers.txt`** has one line for each reviewed use: the crate, its version
+  requirement, the dependency kind (normal, dev or build), its features, and the libraries that may
+  use it. Another library, kind, version, feature or source than crates.io is refused, also when it
+  is renamed, inherited from the workspace or for one platform only.
+- **`[external-locked]`** names every outside crate, at its version in `Cargo.lock`, that the
+  libraries' normal and build dependencies pull in, direct or indirect. An update of one is an edit
+  of this list, so it is reviewed too.
+- **A library that names no outside crate reaches none.** It may not depend on a library that
+  brings one. So `scx-step` stays free of what a format crate beside it uses.
+- **Nothing is listed ahead of its first use.** A line that nothing uses is an error. `[base]` crates
+  never use an outside crate, whatever the list says.
+
+The benchmark, difftest, tool and lab crates keep their own lists by role. They ship with nothing,
+so what those crates pull in is not listed.
+
+The change that adds a line answers these in its description, for the crate and for each crate it
+pulls in:
+
+1. **Need.** Which library needs it, for what, and what writing it ourselves would take.
+2. **Licence.** MIT, Apache-2.0 or compatible, nothing copyleft (06), and which notices we then owe.
+3. **Unsafe code.** Whether it has any, where, and what checks it (Miri, fuzzing, wide use). Our own
+   crates stay free of it.
+4. **Build script and macros.** Whether it runs code at build time, and what that code does. A C
+   compiler or a system library is a reason to refuse.
+5. **Network and files.** That it opens no connection, and reads no file or environment variable we
+   did not hand it.
+6. **wasm.** That it builds and gives the same results for wasm32.
+7. **Indirect crates.** What it pulls in with the features we choose, and the fewest features that do.
+8. **Advisories.** Open entries in the RustSec database, and the first version without them.
+9. **Maintenance.** Who maintains it, its last release, and what we do if that stops.
+10. **Hostile input.** For a reader: which limits on size, depth and expansion it has, and which we set.
+
 ---
 
 ## 2. Body model
@@ -1192,7 +1231,7 @@ points (JUDGED):
 - **no_std is not a goal.** Once `fmath` replaces libm, `scx-num` and `scx-algo` could become `no_std
   + alloc` at small cost.
   - Change if: an embedded or GPU-host user appears.
-- **Dependencies.** The core uses std only. `scx-record` has its own format, and a `serde` feature
+- **Dependencies.** The core uses std only; an outside crate comes in only as 1.6 says. `scx-record` has its own format, and a `serde` feature
   may come later as an optional dependency.
 - **Features** are few and additive, and none changes a result.
 - **Semver.**
