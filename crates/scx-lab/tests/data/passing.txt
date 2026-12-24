@@ -298,7 +298,9 @@ scx hole_tangent_wall corner_gaps_chamfer_1
 scx hole_tangent_wall corner_side_gap1_chamfer_3
 scx hole_tangent_wall gap1_chamfer_3
 scx hole_tangent_wall round_2
+scx hole_tangent_wall three_walls_chamfer_2
 scx hole_tangent_wall three_walls_gaps_round
+scx hole_tangent_wall three_walls_round_2
 scx post_cross_cut_seam bore_seam_split_nurbs
 scx post_cross_cut_seam ring_seam_100
 scx post_cross_cut_seam ring_seam_101

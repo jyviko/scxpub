@@ -157414,3 +157414,24 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+
+
+
+## PF5983 as built (2026-12-24): a rim touching the feet of three walls
+
+- Case lab `hole_tangent_wall`, walls back+sides, gaps 0. The touches part the rim into three arcs, all picked, and the plate's top into
+  three faces. The refusal is not at a vertex: `FaceClosesToPoint` is the blend's own, which stands because `round_into_wall` built nothing.
+- Cause: the route gives up where another pick's cut may lie in a wall's box below the face (`all_into_walls`, "given back uncut"). A
+  curved pick's cut was taken as its arc's world box grown by 3 sizes every way (`band_of`, `cut_reach`). A back arc shares no face with the
+  opposite side wall's front foot, so that wall does not protect it, and its band (3 sizes) met that wall's box (4 sizes) wherever the
+  radius was under 7 sizes: 7.0002 measured at radius 2, 3, 5, 6.5 and 8. With two walls every arc touches a foot of every column's walls.
+- Cure: `rim_cut`: a picked arc between a flat face and a cylinder square to it, whose ends run on along the same circle to picks of the
+  same size and section (or round to itself), cuts its own share of one ring: between the half planes through its ends, within its setback
+  of the circle, and nowhere above its flat face. An arc between them not picked (one the hole's seam parts off) is the pick's too. The share
+  tells only whether a cut meets a column at all: where it does, the box of the whole share is subtracted and tested against the
+  protected cuts, as before. That share, as convex parts, is what is told apart from columns and other cuts (`Cut`). Which
+  walls stop a pick (`stops_on`) is unchanged. Any other curved pick keeps the band: a cone's or a NURBS wall's rim, a law, a free end.
+- Counts: the case's face count was wrong, the bodies right: a ring cut across at n places has n pieces, so the blend has one per foot
+  touched and the top one per foot (or plate edge) reached. That also settles gap 0.001 or 0.1 with side_gap 0 (16 faces, not 15).
+- sampled: none new. retries: none new (the PF5313 PinRetry route). The pin refuses every size.
