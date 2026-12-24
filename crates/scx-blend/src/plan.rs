@@ -4480,6 +4480,7 @@ fn plan_body(
                     if ls.iter().any(Leave::smooth) {
                         ends_owed = ends_read(proofs);
                     }
+                    through_corners(body, run, &mut ls);
                     let mut on_end_faces: Vec<Leave> = Vec::new();
                     for l in ls.iter().filter(|l| l.smooth()) {
                         if back.iter().any(|(j, m, _)| *j == k && m == l) {
@@ -7111,6 +7112,50 @@ fn depth_under(first: f64, second: f64, span: f64) -> f64 {
         -first * x - second * x * x
     } else {
         -first * span
+    }
+}
+
+/// Where a rail of `run` crosses a smooth seam onto a face F and the other leaves at the same
+/// end through a vertex that F holds beside the rail's own face, that leave is read onto F
+/// (row `PF7913`). [`crate::leave::through_vertex`] takes the face that does not hold the run's
+/// end first, an overflow; but the end face both rails reach cuts the round here
+/// ([`cut_at_seam`]), from the seam to that corner of its boundary: an end wall's top edge
+/// rounded as wide as the side round it runs into, whose end arc comes down to the wall's foot.
+fn through_corners(body: &Brep, run: &Run, ls: &mut [Leave]) {
+    let seams: Vec<Leave> = ls.iter().filter(|l| l.smooth()).copied().collect();
+    for seam in &seams {
+        for m in ls.iter_mut() {
+            let (Some(v), Some(&own)) = (m.vertex(), run.faces().get(m.rail())) else {
+                continue;
+            };
+            if m.end() != seam.end()
+                || m.rail() == seam.rail()
+                || m.smooth()
+                || m.onto() == seam.onto()
+            {
+                continue;
+            }
+            let Some(vertex) = body.vertex(v) else {
+                continue;
+            };
+            let beside = vertex.edges().find(|x| {
+                !run.covers(x.id())
+                    && [own, seam.onto()]
+                        .iter()
+                        .all(|f| x.fins().any(|fin| fin.face == *f))
+            });
+            let Some(x) = beside else {
+                continue;
+            };
+            let Ok((_, [a, b])) = curve_of(body, x.id()) else {
+                continue;
+            };
+            m.edge = x.id();
+            m.at = if x.start().id() == v { a } else { b };
+            m.on_edge = vertex.point();
+            m.gap = (vertex.point() - m.point).length().next_up();
+            m.onto = seam.onto();
+        }
     }
 }
 
