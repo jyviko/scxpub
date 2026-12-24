@@ -154326,3 +154326,14 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
 - Tests: scx-nurbs-surface `a_closure_is_proved_on_the_homogeneous_points` (both orders, both sides of the origin, both axes; the same
   numerators closed exactly), `ends_a_rounding_apart_take_the_period_and_are_not_closed_exactly`,
   `ends_apart_by_a_hair_more_than_the_scale_take_no_period`, `the_copies_bounds_hold_where_the_ends_are_apart` (weights apart).
+## PF7650, PF7397 as built (2026-12-24): a rolling ball asked beside nets, and a stepped mitre on a freeform wall
+
+- **RollingBall asked at a suitcase or a ball corner on a NURBS twin (PF7650).** The style was judged on the nets before anything else, so the suitcase was
+  refused `UnequalRadii`, with promotion on too. A ball corner of rounds along lines beside nets is now handed on (`corner::rolling_ball_route`): the twin is
+  the planes' torus (63304.770747 for 3, 3, 8 on a 40 cube) with promotion on, and with it off by PF7566's two passes. One that gets as far as the
+  fill with neither done is refused `NotPlanar`, not for its radii; that is conditional on getting that far, and no test reaches it. Radii with no ball
+  (3, 4, 8) are refused `UnequalRadii` as before.
+- **A stepped mitre on a freeform wall (PF7397).** The suspected fault is not there: a slot's mouth on a wall bowed as a cubic is 2496.472102534 by slices and
+  2496.4721025 as built (Prove), 2496.472093 sampled, its corner on the wall. A test only.
+- Tests: `line_turn_twins::a_rolling_ball_asked_on_a_twin_is_the_planes`, `bowed_wall_mouth`. Pin not asked for either.
+- sampled: none added. retries: none. slow-downs: none known, cost not measured. splits: none.

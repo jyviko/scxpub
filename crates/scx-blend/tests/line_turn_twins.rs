@@ -16,8 +16,10 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
+use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
-    BlendAsk, BlendOptions, CornerChoice, InsertError, SetBack, Size, TurnChoice, blend_with,
+    BlendAsk, BlendOptions, CornerChoice, FillError, InsertError, SetBack, Size, TurnChoice,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -64,12 +66,23 @@ fn rounded(
         turn,
         ..BlendOptions::default()
     };
+    asked(body, &asks, &opts, proofs, promote)
+}
+
+/// `asks` on `body` with `opts`.
+fn asked(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    proofs: Proofs,
+    promote: bool,
+) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let mut settings = Settings::new().with_geometry_promotion_disabled(!promote);
     settings.proofs = proofs;
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    blend_with(body, &asks, &opts, &mut cx).map(|d| d.done.body)
+    blend_with(body, asks, opts, &mut cx).map(|d| d.done.body)
 }
 
 /// `body`'s twin, every face a net.
@@ -536,4 +549,58 @@ fn a_short_round_about_an_inside_corner_mitres_or_is_refused_by_name() {
         matches!(refused, Err(InsertError::Mitre { .. })),
         "{refused:?}"
     );
+}
+
+/// The rolling ball asked at a cube's corner is Auto's there, on the twin as on planes, promotion
+/// or not, for three equal rounds and for the suitcase (row `PF7650`). Before, the twin's style was
+/// judged on its nets and refused for its radii. Where the radii themselves have no ball it is
+/// still refused for them.
+#[test]
+fn a_rolling_ball_asked_on_a_twin_is_the_planes() {
+    let body = cube();
+    let net = twin(&body);
+    let corner = [TOP[0], TOP[1], [0.0, 0.0, 20.0]];
+    let run = |on: &Brep, radii: [f64; 3], corner_style, proofs, promote| {
+        let asks: Vec<_> = corner
+            .iter()
+            .zip(radii)
+            .map(|(p, r)| BlendAsk {
+                edges: vec![edge_at(on, *p)],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            })
+            .collect();
+        let opts = BlendOptions {
+            corner: corner_style,
+            ..BlendOptions::default()
+        };
+        asked(on, &asks, &opts, proofs, promote)
+    };
+    let ball = CornerChoice::RollingBall;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for radii in [[4.0; 3], [3.0, 3.0, 8.0]] {
+            let want = run(&body, radii, CornerChoice::Auto, proofs, true).unwrap();
+            for (on, promote) in [(&body, true), (&net, true), (&net, false)] {
+                let got = run(on, radii, ball, proofs, promote)
+                    .unwrap_or_else(|e| panic!("{radii:?} {proofs:?} {promote}: {e}"));
+                held("rolled", &got, want.faces().count(), vol(&want));
+            }
+        }
+        for promote in [true, false] {
+            let unlike = run(&net, [3.0, 4.0, 8.0], ball, proofs, promote);
+            assert!(
+                matches!(
+                    unlike,
+                    Err(InsertError::Fill {
+                        cause: FillError::RollingBall {
+                            why: RollingBallWhy::UnequalRadii,
+                            ..
+                        },
+                        ..
+                    })
+                ),
+                "{proofs:?} {promote}: {unlike:?}"
+            );
+        }
+    }
 }

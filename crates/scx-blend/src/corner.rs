@@ -1126,6 +1126,11 @@ fn styled(
 ///   and bridges (no corner of rounds meeting); a refusal the table gives stands;
 /// - a mitre the table gives where no turn is (a cliff crossed by its sharp edges): refused
 ///   [`RollingBallWhy::SharpEdge`];
+/// - the ball's corner of rounds along lines beside NURBS faces, set back for want of planes
+///   alone: kept as it is, to be read again on the faces' planes or rolled in two passes along
+///   the nets. Where it gets as far as the fill with neither done it is refused
+///   [`SetbackWhy::NotPlanar`] ([`fill_of_another_corner`]); it may be refused for another
+///   cause before that;
 /// - any other route (the setback fill): no rolling ball builds it, refused
 ///   [`RollingBallWhy::Shape`].
 ///
@@ -1155,6 +1160,21 @@ fn rolling_ball_route(
             return refused(RollingBallWhy::SharpEdge);
         }
         _ => {}
+    }
+    // beside NURBS faces the ball's corner of straight equal rounds, or their suitcase, waits
+    // for the faces' planes or for the larger round to go first (row `PF7650`): the style is read
+    // again there, and a corner that gets past both undone is refused for its nets, not for its
+    // radii or shape
+    if matches!(
+        &route,
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::NotPlanar,
+            ..
+        }
+    ) && line_rounds_on_nets(body, plan, asks, corner)
+    {
+        return route;
     }
     // laws ending on one common ball are that ball's sphere (row `PF1244`), whatever their
     // sizes along the edges (t2 1218zz); laws ending on different balls are not
