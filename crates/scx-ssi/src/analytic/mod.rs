@@ -1133,6 +1133,8 @@ mod exact_net_tests;
 #[cfg(test)]
 mod sampled_tests;
 #[cfg(test)]
+mod screw_touch_tests;
+#[cfg(test)]
 mod screw_cone_tests;
 #[cfg(test)]
 mod screw_corner_tests;

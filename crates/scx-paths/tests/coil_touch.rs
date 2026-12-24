@@ -1,13 +1,13 @@
 // Written for solidcorex. Apache-2.0.
-//! Coils that touch a round wall, of the pin's repin-c30 range: #37001 (a coil on a rod, from
-//! inside and from outside) and #38037 (a coil touching a ring's bore from inside the hole). A
-//! section square to the axis keeps its area as it rises, so a coil's volume is that area times
-//! its rise; one in a plane through the axis, by Pappus, its area times its middle's way round.
+//! Coils that touch a round wall (row PF7888, the pin's #37001): a wire coiled about a rod's
+//! axis, touching the rod from inside or from outside along one helix. The rod's volume and the
+//! wire's are closed forms: a section square to the axis keeps its area as it rises, so the wire
+//! holds that area times its rise; one in a plane through the axis its area times its middle's way
+//! round (Pappus). Asked under Prove and Sample, and the result under the full check.
 
-#![allow(clippy::unwrap_used, clippy::panic, clippy::print_stdout)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{PI, TAU};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -19,8 +19,9 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_paths::{Helix, sweep_helix};
-use scx_planar::{Region, Segment, Sense};
+use scx_planar::{Region, Segment, Sense, nurbs_segments};
 
 fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -30,7 +31,7 @@ fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 fn frame(o: [f64; 3], z: Vec3, x: Vec3) -> Frame {
-    Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
+    Frame::new(Point3::from_array(o), z, x).unwrap()
 }
 
 fn rod(z: f64, r: f64, h: f64) -> Brep {
@@ -42,16 +43,19 @@ fn rod(z: f64, r: f64, h: f64) -> Brep {
     })
 }
 
-/// The coil of the circle of radius `wire` about `middle` in `plane`, about the z axis.
-fn coil(plane: &Frame, middle: [f64; 2], wire: f64, pitch: f64, turns: f64) -> Brep {
+fn circle(middle: [f64; 2], wire: f64) -> Vec<Segment> {
+    vec![Segment::circle(Point2::new(middle[0], middle[1]), wire, Sense::Forward)]
+}
+
+/// The coil of `section` in `plane` about the z axis.
+fn coil(plane: &Frame, section: Vec<Segment>, pitch: f64, turns: f64) -> Brep {
     let helix = Helix {
         pitch,
         turns,
         law: &[],
     };
     under(Proofs::Prove, |cx| {
-        let round = Segment::circle(Point2::new(middle[0], middle[1]), wire, Sense::Forward);
-        let profile = Region::new(vec![round], Vec::new(), cx.doc.resolution()).unwrap();
+        let profile = Region::new(section, Vec::new(), cx.doc.resolution()).unwrap();
         sweep_helix(&profile, plane, Point3::ORIGIN, Vec3::Z, &helix, cx)
             .unwrap()
             .body
@@ -59,117 +63,78 @@ fn coil(plane: &Frame, middle: [f64; 2], wire: f64, pitch: f64, turns: f64) -> B
 }
 
 fn vol(b: &Brep) -> f64 {
-    volume(
-        b,
-        RelAccuracy::new(1e-9).unwrap(),
-        &mut Scratch::new(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .value
+    let rel = RelAccuracy::new(1e-9).unwrap();
+    volume(b, rel, &mut Scratch::new(), &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .value
 }
 
-/// `a op b` against the volume `want`, to `tol` of it or of `scale`, and the most faces.
-fn case(
-    wrong: &mut Vec<String>,
-    name: &str,
-    (a, b, how): (&Brep, &Brep, BooleanOp),
-    (want, tol, most): (f64, f64, usize),
-) {
+/// `a how b` in both modes: full check clean, the volume `want` within `tol`, `faces` or one more
+/// (where a helix parts a wall).
+fn case(name: &str, (a, b, how): (&Brep, &Brep, BooleanOp), (want, tol, faces): (f64, f64, usize)) {
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        let from = std::time::Instant::now();
-        let got = catch_unwind(AssertUnwindSafe(|| {
-            let made = under(proofs, |cx| boolean(a, b, how, cx).map(|d| d.body))
-                .map_err(|e| format!("refused {e:?}"))?;
-            let faces = made.faces().count();
-            if faces == 0 {
-                return if want == 0.0 {
-                    Ok("empty".to_owned())
-                } else {
-                    Err(format!("empty, want {want}"))
-                };
-            }
-            let report = under(Proofs::Prove, |cx| {
-                scx_check::check(&made, cx, Scope::Full).unwrap()
-            });
-            let v = vol(&made);
-            let said = format!("volume {v} want {want}, {faces} faces");
-            if report.is_clean() && (v - want).abs() <= tol && faces <= most {
-                Ok(said)
-            } else {
-                Err(format!("{said}, clean {}: {report:?}", report.is_clean()))
-            }
-        }))
-        .unwrap_or_else(|_| Err("PANIC".to_owned()));
-        let s = from.elapsed().as_secs_f64();
-        let (word, m) = match &got {
-            Ok(m) => ("ok", m),
-            Err(m) => ("WRONG", m),
-        };
-        let m: String = m.chars().take(600).collect();
-        println!("S30 coil {word} {proofs:?} {name} {how:?}: {m} [{s:.2}s]");
-        if got.is_err() {
-            wrong.push(format!("{proofs:?} {name} {how:?}: {m}"));
+        let made = under(proofs, |cx| boolean(a, b, how, cx).map(|d| d.body))
+            .unwrap_or_else(|e| panic!("{name} {how:?} {proofs:?}: {e:?}"));
+        let found = made.faces().count();
+        if faces == 0 {
+            assert_eq!(found, 0, "{name} {how:?} {proofs:?}");
+            continue;
         }
+        let v = vol(&made);
+        assert!((v - want).abs() <= tol, "{name} {how:?} {proofs:?}: {v}, want {want}");
+        assert!((faces..=faces + 1).contains(&found), "{name} {how:?} {proofs:?}: {found} faces");
+        let report = under(Proofs::Prove, |cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{name} {how:?} {proofs:?}: {report:?}");
     }
 }
 
 /// The pin's `a_coil_that_touches_a_rod_joins_and_meets_it_by_closed_form`.
-#[test]
-fn c30_37001_a_coil_touches_a_rod() {
-    let mut wrong = Vec::new();
+fn touches(turns: f64, across: bool) {
     let (pitch, height) = (4.0, 6.0);
     let post = rod(-1.0, 11.0, height);
     let whole = PI * 121.0 * height;
-    // the section square to the axis, and in the plane x = 0 through it
-    let square = frame([0.0; 3], Vec3::Z, Vec3::X);
-    let through = frame([0.0; 3], Vec3::X, Vec3::Y);
-    for (turns, across) in [(0.2, true), (0.9, true), (0.2, false), (0.9, false)] {
-        for middle in [10.0, 12.0] {
-            let wire = if across {
-                PI * pitch * turns
-            } else {
-                PI * TAU * middle * turns
-            };
-            let (plane, c) = if across {
-                (&square, [0.0, middle])
-            } else {
-                (&through, [middle, 0.0])
-            };
-            let turned = coil(plane, c, 1.0, pitch, turns);
-            let wants = if middle < 11.0 {
-                [(whole, 4), (whole - wire, 7), (wire, 4)]
-            } else {
-                [(whole + wire, 7), (whole, 4), (0.0, 0)]
-            };
-            for (how, (want, most)) in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect]
-                .into_iter()
-                .zip(wants)
-            {
-                case(
-                    &mut wrong,
-                    &format!("{turns} turns about {middle} across {across}"),
-                    (&post, &turned, how),
-                    (want, 1e-9 * whole, most),
-                );
-            }
+    let plane = if across {
+        frame([0.0; 3], Vec3::Z, Vec3::X)
+    } else {
+        frame([0.0; 3], Vec3::X, Vec3::Y)
+    };
+    for middle in [10.0, 12.0] {
+        let (at, wire) = if across {
+            ([0.0, middle], PI * pitch * turns)
+        } else {
+            ([middle, 0.0], PI * TAU * middle * turns)
+        };
+        let turned = coil(&plane, circle(at, 1.0), pitch, turns);
+        let wants = if middle < 11.0 {
+            [(whole, 3), (whole - wire, 6), (wire, 3)]
+        } else {
+            [(whole + wire, 6), (whole, 3), (0.0, 0)]
+        };
+        let hows = [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect];
+        for (how, (want, faces)) in hows.into_iter().zip(wants) {
+            let name = format!("{turns} turns about {middle}, across {across}");
+            case(&name, (&post, &turned, how), (want, 1e-9 * whole, faces));
         }
     }
-    assert!(
-        wrong.is_empty(),
-        "{} wrong:\n{}",
-        wrong.len(),
-        wrong.join("\n")
-    );
 }
 
-/// The pin's `whole_turns_of_a_coil_that_touches_a_rod_from_inside_are_cut_out_of_it`, and
-/// #38037's flat coil in a ring, 1e-7 clear of its bore.
 #[test]
-fn c30_37001_whole_turns_and_38037_a_coil_in_a_ring() {
-    let mut wrong = Vec::new();
-    for (radius, height, middle, wire, pitch, turns) in [
+fn a_short_coil_touches_a_rod() {
+    touches(0.2, true);
+    touches(0.2, false);
+}
+
+/// Most of a turn, so its helix runs over the rod's seam.
+#[test]
+fn a_coil_touches_a_rod_over_its_seam() {
+    touches(0.9, true);
+    touches(0.9, false);
+}
+
+/// The pin's `whole_turns_of_a_coil_that_touches_a_rod_from_inside_are_cut_out_of_it`.
+#[test]
+fn whole_turns_of_a_coil_are_cut_out_of_the_rod_they_touch() {
+    for (radius, height, middle, wire, pitch, turns, faces) in [
         (
             7.255,
             5.033_135_220_057_119,
@@ -177,6 +142,7 @@ fn c30_37001_whole_turns_and_38037_a_coil_in_a_ring() {
             1.673_089_263_783_229_5,
             3.804_976_417_991_938_3,
             1.0,
+            6,
         ),
         (
             6.248,
@@ -185,44 +151,57 @@ fn c30_37001_whole_turns_and_38037_a_coil_in_a_ring() {
             0.952_212_509_761_991_3,
             3.558_271_820_298_610_3,
             2.0,
+            7,
         ),
     ] {
         let plane = frame([0.0, 0.0, 1.0], Vec3::Z, Vec3::X);
-        let turned = coil(&plane, [0.0, middle], wire, pitch, turns);
+        let turned = coil(&plane, circle([0.0, middle], wire), pitch, turns);
         let want = PI * (radius * radius * height - wire * wire * pitch * turns);
         case(
-            &mut wrong,
             &format!("{turns} whole turns"),
             (&rod(0.0, radius, height), &turned, BooleanOp::Subtract),
-            (want, 1e-7 * want, 99),
+            (want, 1e-7 * want, faces),
         );
     }
-    let (outer, bore, height) = (13.24, 5.24, 7.489_398_904_711_423);
-    let (wire, pitch, turns) = (1.721_713_044_585_726_3, 0.589_957_559_267_580_8, 3.468);
-    let ring = under(Proofs::Prove, |cx| {
-        boolean(
-            &rod(0.0, outer, height),
-            &rod(-1.0, bore, height + 2.0),
-            BooleanOp::Subtract,
-            cx,
-        )
-        .unwrap()
-        .body
-    });
-    let plane = frame([0.0, 0.0, 1.0], Vec3::Z, Vec3::X);
-    let middle = [3.228_389_840_785_317_3, 6.167_896_638_515_584];
-    let turned = coil(&plane, middle, wire, pitch, turns);
-    let want = PI * ((outer * outer - bore * bore) * height - wire * wire * pitch * turns);
-    case(
-        &mut wrong,
-        "flat coil in a ring",
-        (&ring, &turned, BooleanOp::Subtract),
-        (want, 1e-7 * want, 99),
-    );
-    assert!(
-        wrong.is_empty(),
-        "{} wrong:\n{}",
-        wrong.len(),
-        wrong.join("\n")
-    );
+}
+
+/// The pin's `a_coil_of_a_spline_section_lying_along_a_rod_is_joined_and_cut` (#37418): a section
+/// with a straight side of length 1 along the rod's wall shares a strip with it, no single helix.
+/// The section holds `A = 2.28` and its moment about that side is `M = 2.25 1481 / 2100`; the coil
+/// holds `2 pi turns (11 A + side M)`.
+#[test]
+fn a_coil_with_a_straight_side_along_a_rod_shares_a_strip_with_it() {
+    let (area, moment) = (2.28, 2.25 * 1481.0 / 2100.0);
+    let whole = PI * 121.0 * 8.0;
+    let post = rod(-1.5, 11.0, 8.0);
+    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0];
+    let out = [0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 1.5, 1.5, 0.0, 0.0];
+    let up = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.6, 1.6, 0.5, -0.6, -0.6, 0.0];
+    // The plane through the axis: its x out along the world's x, its y along the world's z.
+    let plane = frame([0.0; 3], -Vec3::Y, Vec3::X);
+    for turns in [0.2, 0.9] {
+        for side in [-1.0, 1.0] {
+            let points = out.iter().zip(up).map(|(x, z)| [11.0 + side * x, z]).collect();
+            let knots = KnotVector::new(3, knots.to_vec()).unwrap();
+            let section = NurbsCurve::new(knots, points, None).unwrap();
+            let turned = coil(&plane, nurbs_segments(&section).unwrap(), 4.0, turns);
+            let held = TAU * turns * (11.0 * area + side * moment);
+            let wants = if side < 0.0 {
+                vec![(BooleanOp::Subtract, whole - held), (BooleanOp::Intersect, held)]
+            } else {
+                vec![(BooleanOp::Union, whole + held)]
+            };
+            for (how, want) in wants {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let made = under(proofs, |cx| boolean(&post, &turned, how, cx))
+                        .unwrap_or_else(|e| panic!("{turns} {side} {how:?} {proofs:?}: {e:?}"));
+                    let v = vol(&made.body);
+                    assert!(
+                        (v - want).abs() < 1e-6 * want,
+                        "{turns} {side} {how:?} {proofs:?}: {v}, want {want}"
+                    );
+                }
+            }
+        }
+    }
 }

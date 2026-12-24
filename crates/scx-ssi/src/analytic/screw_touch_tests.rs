@@ -1,0 +1,125 @@
+// Written for solidcorex. Apache-2.0.
+//! A screw wall whose profile comes to a coaxial cylinder and leaves it again (row PF7888):
+//! `x = 5 + side (gap + 4 (v - 1/2)^2)`, `z = v`, screwed about `z` at pitch 2 through two turns,
+//! against the cylinder of radius 5. By how far it stops short of the radius, or passes it, the
+//! two miss, touch along one helix, or cross along two.
+
+use core::f64::consts::TAU;
+
+use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath::hypot;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Closed, Cylinder, Procedural, Screw, Surface, Sweep};
+
+use super::{Contact, Intersection, intersect};
+
+const RADIUS: f64 = 5.0;
+const RES: f64 = 1e-5;
+
+/// The wall of the profile with these control points and degree, against the cylinder.
+fn meets(degree: usize, points: Vec<[f64; 3]>) -> Closed<Intersection> {
+    let res = Resolution::new(Length::from_mm(RES)).unwrap();
+    let turn = Extent1d::new(0.0, 2.0 * TAU).unwrap();
+    let m = Screw::new(Point3::ORIGIN, Vec3::Z, 2.0, turn, None, res).unwrap();
+    let pieces = (points.len() - 1) / degree;
+    let mut knots = vec![0.0];
+    for k in 0..=pieces {
+        knots.extend(vec![k as f64 / pieces as f64; degree]);
+    }
+    knots.push(1.0);
+    let profile = NurbsCurve::new(KnotVector::new(degree, knots).unwrap(), points, None).unwrap();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let sweep = Sweep::new(&Curve::Nurbs(profile.into()), range, m).unwrap();
+    let wall = Surface::Procedural(std::sync::Arc::new(Procedural::new(sweep).unwrap()));
+    let f = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let rod = Cylinder::new(f, Length::from_mm(RADIUS), Sense::Forward).unwrap();
+    intersect(
+        &wall,
+        &Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap(),
+        &Surface::Cylinder(rod),
+        &Extent2d::from_bounds(0.0, 0.0, TAU * RADIUS, 10.0).unwrap(),
+        [Accuracy::ZERO; 2],
+        res,
+    )
+}
+
+/// Each helix found, on the cylinder to `within` and both turns high, by its contact.
+fn helices(met: Closed<Intersection>, within: f64) -> Vec<Contact> {
+    let Closed::Solved(met) = met else {
+        panic!("{met:?}");
+    };
+    let Intersection::Pieces { curves, .. } = met else {
+        assert!(matches!(met, Intersection::Empty), "{met:?}");
+        return Vec::new();
+    };
+    for c in &curves {
+        let at = |s: f64| c.curve.point(c.span.evaluate(s));
+        for i in 0..=64 {
+            let p = at(f64::from(i) / 64.0);
+            assert!((hypot(p.x, p.y) - RADIUS).abs() <= within + 1e-12, "{p:?}");
+        }
+        assert!(((at(1.0).z - at(0.0).z).abs() - 4.0).abs() < 1e-9);
+    }
+    curves.iter().map(|c| c.contact).collect()
+}
+
+#[test]
+fn a_profile_within_the_resolution_of_the_radius_touches_it_and_past_it_crosses() {
+    for side in [1.0, -1.0] {
+        for (gap, want) in [
+            (0.0, vec![Contact::Tangent]),
+            (0.5 * RES, vec![Contact::Tangent]),
+            (-0.5 * RES, vec![Contact::Tangent]),
+            (3.0 * RES, vec![]),
+            (-3.0 * RES, vec![Contact::Transversal; 2]),
+        ] {
+            let x = |off: f64| RADIUS + side * (gap + off);
+            let points = vec![[x(1.0), 0.0, 0.0], [x(-1.0), 0.0, 0.5], [x(1.0), 0.0, 1.0]];
+            let found = helices(meets(2, points), gap.abs());
+            assert_eq!(found, want, "side {side} gap {gap:e}");
+        }
+    }
+}
+
+#[test]
+fn a_profile_that_starts_at_its_touch_touches_there() {
+    for side in [1.0, -1.0] {
+        let x = |off: f64| RADIUS + side * off;
+        let points = vec![[x(0.0), 0.0, 0.0], [x(0.0), 0.0, 0.5], [x(1.0), 0.0, 1.0]];
+        assert_eq!(helices(meets(2, points), 0.0), [Contact::Tangent]);
+    }
+}
+
+/// A profile that leaves the radius, or comes to it, at an angle at its own end does not touch it.
+#[test]
+fn a_profile_that_ends_on_the_radius_at_an_angle_is_no_touch() {
+    let points = vec![[5.0, 0.0, 0.0], [5.5, 0.0, 0.5], [6.0, 0.0, 1.0]];
+    assert_eq!(helices(meets(2, points), 0.0), [Contact::Transversal]);
+}
+
+/// The pin's `a_coil_with_a_straight_side_along_the_rod_is_no_single_touch`: a profile with a
+/// straight piece along the radius shares a strip with the cylinder, not a line.
+#[test]
+fn a_profile_straight_along_the_radius_is_no_touch() {
+    let points = [
+        [6.0, 0.0],
+        [5.5, 0.1],
+        [5.0, 0.2],
+        [5.0, 0.35],
+        [5.0, 0.5],
+        [5.0, 0.6],
+        [5.0, 0.7],
+        [5.0, 0.8],
+        [5.5, 0.9],
+        [6.0, 1.0],
+    ];
+    let met = meets(3, points.map(|[x, z]| [x, 0.0, z]).to_vec());
+    if let Closed::Solved(Intersection::Pieces { curves, .. }) = &met {
+        assert!(curves.iter().all(|c| c.contact != Contact::Tangent), "{met:?}");
+    }
+}
