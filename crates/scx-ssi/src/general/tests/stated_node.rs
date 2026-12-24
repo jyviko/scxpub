@@ -13,17 +13,17 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
 use crate::error::SsiError;
-use crate::general::{RimCrossing, Traced, intersect_crossing_under};
+use crate::general::{Branch, RimCrossing, Traced, intersect_crossing_under};
 
 use super::super::by_arms;
 use super::super::loops::{Judged, Seed, Side, Site};
 use super::super::march::{Rule, march};
-use super::super::touch_end::{Strip, TouchEnd, stated_node, touch_end};
+use super::super::touch_end::{AtRim, Strip, TouchEnd, stated_node, touch_end};
 
 const RES: f64 = 1e-6;
 
@@ -345,17 +345,27 @@ fn met_moved(
     };
     let (a, b) = (moved(&a), moved(b));
     let be = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| panic!("extent"));
-    let res = Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution"));
+    let at = Point3::new(3.0, 2.0, 0.0) + along;
+    met_pair([&a, &b], [&ae, &be], at, 2.0 * RES, proofs)
+}
+
+/// Where two surfaces meet at the resolution `res`, a touch of theirs stated as a node at `at`.
+fn met_pair(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    at: Point3,
+    res: f64,
+    proofs: Proofs,
+) -> Result<Traced, SsiError> {
+    let res = Resolution::new(Length::from_mm(res)).unwrap_or_else(|| panic!("resolution"));
     intersect_crossing_under(
-        &a,
-        &ae,
-        &b,
-        &be,
+        a,
+        ae,
+        b,
+        be,
         [Accuracy::ZERO; 2],
         [Length::ZERO; 2],
-        &[RimCrossing::Node {
-            at: Point3::new(3.0, 2.0, 0.0) + along,
-        }],
+        &[RimCrossing::Node { at }],
         res,
         res.approx(),
         false,
@@ -736,4 +746,210 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
         let refused = marched(&[one], true);
         assert_eq!(refused, Err(SsiError::NodeArms { at: t.point }));
     }
+}
+
+/// The plane `z = 1` as the net `(u, v + q(u), 1)` over `-1..1` each way, `q` a bump of `dip` over
+/// `u` from 1e-4 to 5e-4, `dip * 64 t^3 (1 - t)^3`, twice continuous with the 0 it is elsewhere: of its
+/// middle piece's control points of degree 6 the middle one alone is off 0, by `3.2 dip`.
+fn dipped(dip: f64) -> Surface {
+    let ends = [-1.0, 1e-4, 5e-4, 1.0];
+    let mut knots = vec![ends[0]; 7];
+    knots.extend([ends[1]; 6]);
+    knots.extend([ends[2]; 6]);
+    knots.extend([ends[3]; 7]);
+    let mut points = Vec::new();
+    for i in 0..19_u32 {
+        let k = (i / 6).min(2);
+        let (lo, hi) = (ends[k as usize], ends[k as usize + 1]);
+        let u = lo + (hi - lo) * (f64::from(i - 6 * k) / 6.0);
+        let y = if i == 9 { 3.2 * dip } else { 0.0 };
+        points.extend([-1.0, 1.0].map(|v| [u, v + y, 1.0]));
+    }
+    let ku = KnotVector::new(6, knots).unwrap_or_else(|e| panic!("{e:?}"));
+    let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e:?}"));
+    let net = Net::new(19, 2, points).unwrap_or_else(|e| panic!("{e:?}"));
+    let net = NurbsSurface::new(ku, kv, net, None).unwrap_or_else(|e| panic!("{e:?}"));
+    Surface::Nurbs(Arc::new(net))
+}
+
+/// A net over `z = 1` from `v = low` up, and the saddle `gap` over it, touching but for that at
+/// `(0, 0, 1)`: their curves are `y = sqrt(gap + x^2)` and its mirror image.
+fn over_a_side(dip: f64, low: f64, gap: f64) -> ([Surface; 2], [Extent2d; 2]) {
+    let up = Extent2d::from_bounds(-1.0, low, 1.0, 1.0).unwrap_or_else(|| panic!("extent"));
+    let all = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap_or_else(|| panic!("extent"));
+    ([dipped(dip), round_saddle(gap)], [up, all])
+}
+
+const TOUCH: Point3 = Point3::new(0.0, 0.0, 1.0);
+
+fn node_over_a_side(dip: f64, low: f64, gap: f64) -> TouchEnd {
+    let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    stated_node([&a, &b], [&ae, &be], TOUCH, 1e-5, &mut budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|| panic!("no node"))
+}
+
+/// The two shapes of a side that cut a piece of the lower curve out inside the disc, with both its ends
+/// on the side, where the upper curve alone crosses the rim: one that dips past the lower curve
+/// beside the touch and comes back, and a straight one 3.5e-5 under the touch, the lower curve's top
+/// 3.2e-5 under it.
+const CUT_OUT: [(f64, f64, f64); 2] = [(-1.4e-3, 0.0, 1e-6), (0.0, -3.5e-5, 3.2e-5 * 3.2e-5)];
+/// The same without: the side straight through the touch, and one over the lower curve's top.
+const CLEAR: [(f64, f64, f64); 2] = [(0.0, 0.0, 1e-6), (0.0, -2.5e-5, 3.2e-5 * 3.2e-5)];
+
+/// A stated end counts the ends that the curves have on the sides inside its disc.
+#[test]
+fn an_end_counts_the_curves_ends_on_the_sides_in_its_disc() {
+    for (dip, low, gap) in CUT_OUT {
+        let t = node_over_a_side(dip, low, gap);
+        assert!(t.chart.is_some() && t.crossed == 2, "{dip} {low}: {t:?}");
+    }
+    for (dip, low, gap) in CLEAR {
+        let t = node_over_a_side(dip, low, gap);
+        assert!(t.chart.is_some() && t.crossed == 0, "{dip} {low}: {t:?}");
+    }
+    // a side the lower curve's top is on: whether it crosses it is not decided
+    let gap = 1e-6;
+    let t = node_over_a_side(0.0, -1e-3, gap);
+    assert!(t.held > 1e-3 && t.chart.is_none(), "{t:?}");
+}
+
+/// The upper curve crosses the rim by each arm that leads into the extents in every one of these.
+/// Where the survey left squares to the end, it is not taken for all there is where a side cuts out a
+/// piece of the lower one; where none does, it is.
+#[test]
+fn a_piece_between_two_ends_on_a_side_is_not_passed_over() {
+    let marched = |(dip, low, gap): (f64, f64, f64)| {
+        let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
+        let end = [TouchEnd {
+            owes: true,
+            ..node_over_a_side(dip, low, gap)
+        }];
+        let y = 1.0;
+        let x = (y * y - gap).sqrt();
+        let seed = |x: f64| {
+            let uv = [Point2::new(x, y), Point2::new(x, y)];
+            let site = Site::Edge {
+                surface: 1,
+                side: Side::VHigh,
+            };
+            Seed::found(Point3::new(x, y, 1.0), uv, site)
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let aim = Some(Length::from_mm(1e-5));
+        march(
+            [&a, &b],
+            [&ae, &be],
+            &[seed(x), seed(-x)],
+            &[],
+            &[],
+            &end,
+            1e-5,
+            1e-5,
+            aim,
+            None,
+            false,
+            Rule::CERTIFIED,
+            &mut budget,
+            &stop,
+        )
+        .map(|m| m.branches.len())
+    };
+    for case in CUT_OUT {
+        let refused = marched(case);
+        assert!(
+            matches!(refused, Err(SsiError::NodeArms { .. })),
+            "{case:?}: {refused:?}"
+        );
+    }
+    assert_eq!(marched(CLEAR[0]), Ok(1));
+}
+
+/// The pair itself: an answer holds the piece between the side's two crossings, or the pair is refused.
+/// Read in place of the refusal, the answer without that piece is not taken.
+#[test]
+fn an_answer_holds_the_piece_a_side_cuts_out_in_the_disc() {
+    let res = Resolution::new(Length::from_mm(2e-5)).unwrap_or_else(|| panic!("resolution"));
+    let short = |b: &Branch| {
+        let ps = b.curve.points();
+        ps.iter()
+            .all(|&[x, y, z]| (Point3::new(x, y, z) - TOUCH).length() < 2e-3)
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (dip, low, gap) in CUT_OUT {
+            let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
+            let found = met_pair([&a, &b], [&ae, &be], TOUCH, 2e-5, proofs);
+            eprintln!(
+                "{proofs:?} {dip} {low}: {:?}",
+                found.as_ref().map(|t| t.branches.len())
+            );
+            let Ok(t) = found else { continue };
+            let (piece, rest): (Vec<Branch>, Vec<Branch>) =
+                t.branches.iter().cloned().partition(short);
+            assert_eq!(piece.len(), 1, "{proofs:?} {dip} {low}: {t:?}");
+            let read = |t: &Traced| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let node = [RimCrossing::Node { at: TOUCH }];
+                let (s, e) = ([&a, &b], [&ae, &be]);
+                by_arms(t, TOUCH, &node, s, e, res, &mut budget, &stop)
+            };
+            assert_eq!(read(&t), Ok(()), "{proofs:?} {dip} {low}");
+            let without = Traced {
+                branches: rest,
+                ..t.clone()
+            };
+            assert!(read(&without).is_err(), "{proofs:?} {dip} {low}");
+        }
+        let (dip, low, gap) = CLEAR[0];
+        let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
+        let t = met_pair([&a, &b], [&ae, &be], TOUCH, 2e-5, proofs)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
+        assert_eq!(t.branches.len(), 1, "{proofs:?}: {t:?}");
+    }
+}
+
+/// A crossing of the rim is an arm's where all of what it was found within is nearer that arm than any
+/// other: beside the line halfway between two it is neither's.
+#[test]
+fn a_crossing_beside_the_line_between_two_arms_is_neither_s() {
+    let dirs = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y];
+    let at = |x: f64, y: f64, half: f64| {
+        let (p, d) = (Vec3::new(x, y, 0.0), Vec3::new(half, -half, 0.0));
+        AtRim::between(p - d, p + d).arm(&dirs)
+    };
+    assert_eq!(at(0.72, 0.69, 1e-3), Some(Vec3::X));
+    assert_eq!(at(0.69, 0.72, 1e-3), Some(Vec3::Y));
+    assert_eq!(at(0.72, 0.69, 1.6e-2), None);
+    assert_eq!(at(0.7, 0.7, 1e-6), None);
+}
+
+/// A curve that enters the disc and leaves it again between a knot and the middle of its piece is
+/// seen to: its points there are all outside.
+#[test]
+fn a_curve_that_enters_and_leaves_between_two_of_its_points_crosses_twice() {
+    let whole = met(30.0, -5.0, -2e-7, Proofs::Sample).unwrap_or_else(|e| panic!("{e}"));
+    let [first, ..] = whole.branches.as_slice() else {
+        panic!("{whole:?}")
+    };
+    // y = 16 (x - 1/4)^2 + 0.05 over 0..1: 1.05 at the ends' first, 1.05 at the middle
+    let y = |a: f64, b: f64| 16.0 * (a * b - 0.25 * (a + b) + 0.0625) + 0.05;
+    let points = vec![
+        [0.0, y(0.0, 0.0), 0.0],
+        [0.5, y(0.0, 1.0), 0.0],
+        [1.0, y(1.0, 1.0), 0.0],
+    ];
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let knots = knots.unwrap_or_else(|e| panic!("{e:?}"));
+    let curve = NurbsCurve::new(knots, points, None).unwrap_or_else(|e| panic!("{e:?}"));
+    let b = Branch {
+        curve: Arc::new(curve),
+        ..first.clone()
+    };
+    let at = Point3::new(0.25, 0.0, 0.0);
+    let crossed = |r: f64| b.crosses(at, r).map(|c| c.len());
+    assert_eq!(crossed(0.1), Some(2));
+    assert_eq!(crossed(0.04), Some(0));
+    // on the sphere itself neither is proved
+    assert_eq!(crossed(0.05), None);
 }

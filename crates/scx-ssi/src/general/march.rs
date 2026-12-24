@@ -538,7 +538,7 @@ impl<'a> Side<'a> {
 }
 
 /// Whether the extent's two edges across `axis` are one curve of points within `tol`.
-fn seam(s: &Surface, e: &Extent2d, axis: usize, tol: f64) -> bool {
+pub(super) fn seam(s: &Surface, e: &Extent2d, axis: usize, tol: f64) -> bool {
     (0..=4).all(|i| {
         let f = f64::from(i) / 4.0;
         let (lo, hi) = if axis == 0 {
@@ -3556,7 +3556,9 @@ impl March<'_, '_> {
     /// touch's form says how many arms leave the end into the extents, and along which directions:
     /// each tied crossing is the end of one arc, each arc runs out of the disc by an arm of its
     /// own, and no arm is left over. An end the survey left squares to ([`TouchEnd::owes`]) is held
-    /// to the same with no crossing beside it: a curve whose every seed was there is not passed over. The arms are the form's at the end, the arc's side the arm
+    /// to the same with no crossing beside it: a curve whose every seed was there is not passed over.
+    /// It has as many arcs ending at the sides as the curves are proved to have ends there
+    /// ([`TouchEnd::crossed`]), so a piece with both of its ends on them is not either. The arms are the form's at the end, the arc's side the arm
     /// nearest where it first stands outside the disc.
     ///
     /// # Errors
@@ -3596,6 +3598,9 @@ impl March<'_, '_> {
             }
             if ends.is_empty() && !t.owes {
                 continue;
+            }
+            if t.owes && ends.len() != t.crossed {
+                return Err(refuse);
             }
             let mut left = self.arms_inside(t).ok_or(refuse)?;
             let rim = self.rim_of_disc(t, runs)?.ok_or(refuse)?;

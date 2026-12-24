@@ -106,7 +106,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::{Surface, SurfaceError};
 
@@ -117,7 +117,7 @@ use march::Rule;
 pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};
 use tacnode::Tacnode;
-use touch_end::{TouchEnd, touch_end};
+use touch_end::{AtRim, TouchEnd, touch_end};
 pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
 pub use tube::{TouchingLoop, touching_loop};
 
@@ -1033,8 +1033,10 @@ fn moved(
 
 /// Whether `t`, read after the march refused the arms of the stated node at `at`, may be answered:
 /// only where its curves cross the rim of the node's proved disc once by each arm that leads into
-/// the extents ([`march::by_each_arm`]). One that misses an arm, or has two curves by one, does not
-/// account for the crossings refused.
+/// the extents ([`march::by_each_arm`]), and have as many ends inside the disc as the surfaces' own are
+/// proved to have there ([`all_ends`]). One that misses an arm, has two curves by one, or leaves out a
+/// piece between two sides, does not account for the crossings refused; nor is one taken where
+/// that count is not proved.
 // perf: the node's proof and its arms again, only after such a refusal.
 ///
 /// # Errors
@@ -1057,14 +1059,58 @@ fn by_arms(
             && let Some(end) = touch_end::stated_node(s, e, stated, zone, budget, stop)?
             && (end.point - at).length() <= zone
         {
-            let crosses = |b: &Branch| b.crosses(end.point, end.held);
-            let rim: Vec<Vec3> = t.branches.iter().flat_map(crosses).collect();
-            if march::by_each_arm(s, e, &end, &rim, zone, budget, stop) {
+            let rims: Option<Vec<Vec<AtRim>>> = (t.branches.iter())
+                .map(|b| b.crosses(end.point, end.held))
+                .collect();
+            let Some(rims) = rims else { break };
+            if all_ends(t, &end, &rims, zone)
+                && march::by_each_arm(s, e, &end, &rims.concat(), zone, budget, stop)
+            {
                 return Ok(());
             }
         }
     }
     Err(SsiError::NodeArms { at })
+}
+
+/// Whether the curves of `t`, whose crossings of the rim of the stated end `end`'s disc are `rims`,
+/// have all the ends inside the disc that the surfaces' own have, and no others
+/// ([`TouchEnd::crossed`]). An end there is on a side, no two of them at one place, or at the node,
+/// carried on to it, which only a curve from outside the disc is. Where the surfaces' curves have none
+/// on a side, only the node is left.
+fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool {
+    if end.chart.is_none() {
+        return false;
+    }
+    let near = march::NEAR * zone;
+    let (mut on_sides, mut at_node) = (Vec::new(), 0);
+    for (b, rim) in t.branches.iter().zip(rims) {
+        let Ends::Open { start, end: last } = b.ends else {
+            continue;
+        };
+        let ps = b.curve.points();
+        let (Some(&[x, y, z]), Some(&[p, q, r])) = (ps.first(), ps.last()) else {
+            return false;
+        };
+        for (to, p) in [(start, Point3::new(x, y, z)), (last, Point3::new(p, q, r))] {
+            let far = (p - end.point).length();
+            if far > end.held {
+                continue;
+            }
+            match to {
+                End::Node(_) if far <= near && !rim.is_empty() => at_node += 1,
+                End::Rim(_) if on_sides.iter().all(|o: &Point3| (*o - p).length() > near) => {
+                    on_sides.push(p);
+                }
+                End::Node(_) | End::Rim(_) => return false,
+            }
+        }
+    }
+    if end.crossed == 0 {
+        on_sides.is_empty()
+    } else {
+        on_sides.len() + at_node == end.crossed
+    }
 }
 
 /// [`intersect`] in the frame the surfaces are given in; `stored` is the rounding of the

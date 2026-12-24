@@ -66,6 +66,7 @@ use super::loops::Judged;
 use super::sampled::{Turn, turn};
 
 mod corner;
+mod sides;
 mod strip;
 
 pub(crate) use corner::{Arm, Clear, Corner, Hairpin};
@@ -95,9 +96,11 @@ pub(crate) struct TouchEnd {
     /// times, once by each arm ([`four_ways`]). Only at a stated node, 0 elsewhere.
     pub(crate) held: f64,
     /// The uv boxes that hold every point over that disc ([`chart_box`]), where no side of the
-    /// extents crosses it but those the end stands on: a square of the survey over them may be
-    /// left to the end ([`Self::takes`]).
+    /// extents crosses it but those the end stands on, and every end the curves have on these is
+    /// counted: a square of the survey over them may be left to the end ([`Self::takes`]).
     pub(crate) chart: Option<[Extent2d; 2]>,
+    /// That count ([`sides::ends`]), 0 where there is no chart.
+    pub(crate) crossed: usize,
     /// Whether a square was: the march then finds each of the end's arms, or refuses
     /// ([`SsiError::NodeArms`]).
     pub(crate) owes: bool,
@@ -123,9 +126,9 @@ impl TouchEnd {
     ///
     /// A curve over the disc is no loop, since the relative form keeps a direction of either sign
     /// there ([`passes`]): both its ends are on the disc's rim or on the sides the end stands on. The
-    /// rim's four are the arms', and the march answers for each that leads into the extents
-    /// ([`Self::owes`]). None has both on those sides where an arm leads in: the sides leave the end
-    /// itself, and the curves lie in the two opposite sectors between the arms.
+    /// rim's four are the arms'; those on the sides are counted ([`Self::crossed`]), as a side may cut a
+    /// piece out of a curve with both its ends there. The march answers for each arm that leads into
+    /// the extents and for each of that count ([`Self::owes`]), so for every curve over the disc.
     pub(crate) fn takes(
         &self,
         [a, b]: [&Surface; 2],
@@ -322,16 +325,24 @@ pub(crate) fn stated_node(
         }
         TouchEnd { point: at, uv, ..t }
     };
-    Ok(passes(s, &t, end.point, res).map(|(by, held, chart)| {
+    Ok(passes(s, &t, end.point, res).map(|over| {
         let end = TouchEnd {
-            by: end.err.max(by),
-            held,
+            by: end.err.max(over.by),
+            held: over.held,
             ..end
         };
-        let ([a, b], [ae, be], [ca, cb]) = (s, e, &chart);
-        let alone = held > 0.0 && sides_at_end(a, ae, ca, &end) && sides_at_end(b, be, cb, &end);
+        let ([a, b], [ae, be], [ca, cb]) = (s, e, &over.charts);
+        let alone = end.held > 0.0
+            && sides_at_end(a, ae, &ca.holds, &end)
+            && sides_at_end(b, be, &cb.holds, &end);
+        let crossed = if alone {
+            sides::ends(&over.disc, s, e, &over.charts, &end, res)
+        } else {
+            None
+        };
         TouchEnd {
-            chart: alone.then_some(chart),
+            chart: crossed.map(|_| over.charts.map(|c| c.holds)),
+            crossed: crossed.unwrap_or(0),
             ..end
         }
     }))
@@ -351,9 +362,21 @@ fn sides_at_end(s: &Surface, e: &Extent2d, chart: &Extent2d, t: &TouchEnd) -> bo
     u && v
 }
 
+/// What is proved of the surfaces about a stated end ([`passes`]).
+struct Over {
+    /// How far from the end the surfaces' curve passes at most.
+    by: f64,
+    /// How far about it the surfaces are proved within the resolution of each other.
+    held: f64,
+    /// The parameters of both over that disc.
+    charts: [Chart; 2],
+    /// The difference of their heights over it.
+    disc: sides::Disc,
+}
+
 /// How far from `at` the surfaces' curve passes at most, by the crossing tangency `t` beside it,
-/// how far about `at` the surfaces are proved within `res` of each other, and the uv boxes that
-/// hold all of both over that disc; `None` where they are not proved within `res` of each other
+/// how far about `at` the surfaces are proved within `res` of each other, the uv boxes that
+/// hold all of both over that disc, and the surfaces' difference there; `None` where they are not proved within `res` of each other
 /// over the whole of that distance about `t`, or a term is not enclosed.
 ///
 /// Over the common tangent plane at `t` the heights differ by `f`: `f = g` there, `g` at most the
@@ -372,12 +395,7 @@ fn sides_at_end(s: &Surface, e: &Extent2d, chart: &Extent2d, t: &TouchEnd) -> bo
 /// Each form is enclosed over the disc in pieces ([`pieces`]) and hulled: over the whole of it at
 /// once the partials' turn alone, 0.055 either way on a round of radius 0.25, widens a curvature
 /// of 4 by 0.7, where the two surfaces' differ by 0.54 and the form itself moves by 1e-3.
-fn passes(
-    [a, b]: [&Surface; 2],
-    t: &TouchEnd,
-    at: Point3,
-    res: f64,
-) -> Option<(f64, f64, [Extent2d; 2])> {
+fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<Over> {
     let (ta, tb) = (turn(a, t.uv[0])?, turn(b, t.uv[1])?);
     let e1 = Vec3::from(ta.su.normalized()?);
     let frame = [e1, ta.n.cross(e1), ta.n];
@@ -450,7 +468,16 @@ fn passes(
     } else {
         0.0
     };
-    (part.hi <= res).then_some((far.hi, held, over.map(|c| c.holds)))
+    if part.hi > res || part.hi.is_nan() {
+        return None;
+    }
+    let disc = sides::Disc::new([a, b], t.uv, (ta.p, frame, d), [own, other], h)?;
+    Some(Over {
+        by: far.hi,
+        held,
+        charts: over,
+        disc,
+    })
 }
 
 /// The form `h` read along the principal directions of its middle, a turn of the plane's axes: any two
@@ -628,6 +655,7 @@ fn contact_at(
         by: reach,
         held: 0.0,
         chart: None,
+        crossed: 0,
         owes: false,
     };
     Some((end, contact([a, b], [ua, ub])))
@@ -658,6 +686,7 @@ fn corner_at(
         by: reach,
         held: 0.0,
         chart: None,
+        crossed: 0,
         owes: false,
     };
     Some((end, k.contact(reach)))

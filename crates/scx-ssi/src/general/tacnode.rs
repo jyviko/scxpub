@@ -322,6 +322,7 @@ impl Tacnode {
             by: self.reach,
             held: 0.0,
             chart: None,
+            crossed: 0,
             owes: false,
         }))
     }
