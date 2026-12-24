@@ -458,7 +458,8 @@ pub(crate) mod tests {
     ///
     /// The section taken is over the arc of the ball that touches the top and goes through the
     /// far edge, `c = sqrt(r^2 - (r - 2)^2)` in from the wall: `r c - (c (r - 2) + r^2 asin(c /
-    /// r)) / 2`. The one finding is the net's own, on the block already: its crease behind the block.
+    /// r)) / 2`. The one finding is the top net's own, the block's before it: its crease at the same knot,
+    /// which lies past the face's end.
     #[test]
     fn a_kept_edge_along_a_closed_nets_parameter_is_built() {
         use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -482,16 +483,47 @@ pub(crate) mod tests {
         for axis in [ParamAxis::U, ParamAxis::V] {
             for past in [0.0, 1.0 / 128.0] {
                 let what = format!("{axis:?} past {past}");
-                bodies.push((what, axis, passing(size, axis, 0.0, past, 0.0).0));
+                bodies.push((what, axis, passing(size, axis, 0.0, past, 0.0)));
             }
             // the cut through the middle of the strip, its corners on both sides
             for turns in [-1.0, 0.0] {
                 let what = format!("{axis:?} across the cut, {turns} turns on");
-                bodies.push((what, axis, closed(size, axis, turns, None).0));
+                bodies.push((what, axis, closed(size, axis, turns, None)));
             }
         }
         let mut wrong = Vec::new();
-        for (of, axis, body) in &bodies {
+        for (of, axis, (body, top)) in &bodies {
+            let creases = |b: &Brep, cx: &mut Cx<'_>| {
+                let check = scx_check::check(b, cx, Scope::Full).unwrap();
+                assert!(check.undecided.is_empty(), "{of}: {check:?}");
+                match check.list.as_slice() {
+                    &[
+                        Finding::SurfaceFlaw {
+                            face,
+                            flaw: Flaw::Crease { axis, knot },
+                            ..
+                        },
+                    ] => (face, axis, knot),
+                    other => panic!("{of}: {other:?}"),
+                }
+            };
+            let net = body.face(*top).unwrap().surface();
+            let crease = {
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let cx = &mut Cx::new(&doc, &settings[0].1, &mut scratch, &stop, &NoTrace);
+                creases(body, cx)
+            };
+            assert_eq!((crease.0, crease.1), (*top, *axis), "{of}");
+            // the crease's line crosses no part of the face: past its end along the closed way
+            let past = net.point(match axis {
+                ParamAxis::U => Point2::new(crease.2, 0.5),
+                ParamAxis::V => Point2::new(0.5, crease.2),
+            });
+            let past = match axis {
+                ParamAxis::U => past.x,
+                ParamAxis::V => past.y,
+            };
+            assert!(!(-0.1..=8.1).contains(&past), "{of}: {crease:?} at {past}");
             let along = match axis {
                 ParamAxis::U => Point3::new(4.0, 0.0, h),
                 ParamAxis::V => Point3::new(0.0, 4.0, h),
@@ -533,20 +565,12 @@ pub(crate) mod tests {
                     )
                     .unwrap()
                     .value;
-                    let check = scx_check::check(&built, cx, Scope::Full).unwrap();
-                    if (v - want).abs() > 1e-9 * want
-                        || built.faces().count() != 6
-                        || !matches!(
-                            check.list.as_slice(),
-                            [Finding::SurfaceFlaw {
-                                flaw: Flaw::Crease { .. },
-                                ..
-                            }]
-                        )
-                        || !check.undecided.is_empty()
-                    {
+                    let (at, way, knot) = creases(&built, cx);
+                    let same = built.face(at).unwrap().surface() == net
+                        && (way, knot) == (crease.1, crease.2);
+                    if (v - want).abs() > 1e-9 * want || built.faces().count() != 6 || !same {
                         wrong.push(format!(
-                            "{what}: {v} for {want}, {} faces, {check:?}",
+                            "{what}: {v} for {want}, {} faces, a crease at {way:?} {knot} of {at:?}",
                             built.faces().count()
                         ));
                     }

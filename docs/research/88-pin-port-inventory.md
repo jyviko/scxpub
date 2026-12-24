@@ -160208,5 +160208,7 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
   of the net that runs round behind the block: the sides read opposite, and the strip was kept with an edge of one face.
 - Cure: where the polygon is made. Each foot is taken on the copy of the net's uv nearest the face's own trims (`in_cover`, from
   `Face::uv_cover`), so a region that crosses the cut runs on across it. A net that closes without a recorded period has its two ends only:
-  the other end is taken where it is nearer the trims and is the same point. No reader of the polygon changed.
+  a foot nearer the trims round the cut is taken to the end on their side. The uv as written, both parameters, is held to the point the
+  foot was accepted for within the one reach (`on_both`): a period added rounds, and over a knot span of 2^-40 that is 1.2e-4 mm. Where it
+  is not a place of that point the overlap is not read here and the pair is the general intersector's. No reader of the polygon changed.
 - sampled: none. retries: none. splits: none.
