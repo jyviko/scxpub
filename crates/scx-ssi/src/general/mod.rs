@@ -460,8 +460,9 @@ pub fn in_closed_form(
     within: Length,
 ) -> bool {
     let bar = within.mm().min(res.approx().mm());
-    tube::tangent(a, ae, b, be, (res.approx().mm(), tube::stored(a, b)), bar).is_some()
-        || ring_pair::tangent(a, b)
+    let stored = tube::stored(a, b);
+    tube::tangent(a, ae, b, be, (res.approx().mm(), stored), bar).is_some()
+        || ring_pair::tangent(a, b, stored, bar)
 }
 
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
@@ -1221,8 +1222,8 @@ fn intersect_here(
     let bar = within.mm().min(res.approx().mm());
     // Two ring tori of one size on parallel axes, centres level (PF2205): the closed form,
     // its four tangent nodes refuse the general method.
-    if ring_pair::tangent(a, b)
-        && let Some(t) = ring_pair::closed(a, ae, b, be, bar)?
+    if ring_pair::tangent(a, b, stored, bar)
+        && let Some(t) = ring_pair::closed(a, ae, b, be, stored, bar)?
     {
         return Ok(t);
     }
