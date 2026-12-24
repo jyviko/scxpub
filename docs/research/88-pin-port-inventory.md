@@ -152933,7 +152933,7 @@ pin-shape: none.
   coincidence reach, and the flat faces' tilt against the end over both bodies). Not covered: a film at a face that is not flat or leans more
   than 1e-3, or along the space's sides. PF7541 bounds these in the Boolean and takes the function away.
 - **Flat nets.** The sweep reads heights over planes, and passed over a moved face that is a flat net: the same wrong body, without an error. Where
-  a moved face is a net the planes are read as a Boolean writes them (`scx_boolean::with_analytics`, the pin's `CopyAndAddAnalytics`) and the
+  a moved face or one beside it is a net (between net walls the space did not close, and a plane floor ended in a defect) the planes are read as a Boolean writes them (`scx_boolean::with_analytics`, the pin's `CopyAndAddAnalytics`) and the
   spaces made of those (`motion.rs` `swept`). The given body goes into the Booleans, so the result's nets are as any Boolean leaves them.
   With geometry promotion off the move is refused by name, `PassesAsNet`. A flat net without a plane's structure (more than two rows, not a
   rectangle) is not read, and `scx-offset`'s join reads stored planes only (row PF7893).

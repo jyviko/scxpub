@@ -482,6 +482,9 @@ fn a_net_floor_past_the_underside_is_refused_with_promotion_off() {
     let faces: Vec<FaceId> = flat.faces().map(|f| f.id()).collect();
     let net = nurbs_twin_of(&flat, &faces).unwrap().body;
     let floor = level(&flat, FLOOR);
+    // A plane floor between net walls.
+    let rest: Vec<FaceId> = faces.iter().copied().filter(|&f| f != floor).collect();
+    let walls = nurbs_twin_of(&flat, &rest).unwrap().body;
     let d = doc();
     let settings = scx_brep::op::Settings::new().with_geometry_promotion_disabled(true);
     let ask = |b: &Brep, by: f64| {
@@ -490,8 +493,11 @@ fn a_net_floor_past_the_underside_is_refused_with_promotion_off() {
         let mut cx = scx_brep::op::Cx::new(&d, &settings, &mut scratch, &stop, &trace);
         move_faces(b, &[floor], down(-by), &mut cx)
     };
-    for by in [5.0, 5.49, 5.5, 5.51] {
-        let e = ask(&net, by).unwrap_err();
+    for (b, by) in [&net, &walls]
+        .into_iter()
+        .flat_map(|b| [5.0, 5.49, 5.5, 5.51].map(|by| (b, by)))
+    {
+        let e = ask(b, by).unwrap_err();
         let named = matches!(
             &e,
             LocalError::Refused(scx_local::LocalRefusal::Move(

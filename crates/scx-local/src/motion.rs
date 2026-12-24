@@ -197,8 +197,8 @@ pub enum MoveRefusal {
         /// The faces moved.
         faces: Vec<FaceId>,
     },
-    /// A moved face is a net and passes through or lands on other faces, and geometry promotion is
-    /// off ([`Cx::promotes`]): the space it sweeps is made only of a plane, and the plain move would
+    /// A moved face, or one beside it, is a net, the move passes other faces, and geometry promotion is
+    /// off ([`Cx::promotes`]): the space it sweeps is made only of analytic faces, and the plain move would
     /// leave a wrong body.
     PassesAsNet {
         /// The faces moved.
@@ -392,16 +392,17 @@ fn pass_error(e: PassError) -> LocalError {
 
 /// [`crate::swept::moved_through`] of a move, its flat nets read as the planes they are: the sweep
 /// reads heights over planes, and a flat net moved past another face is no less wrong for being
-/// one. The planes are read as a Boolean writes them ([`with_analytics`], the pin's
+/// one, or for standing between walls that are nets. The planes are read as a Boolean writes them ([`with_analytics`], the pin's
 /// `CopyAndAddAnalytics`: only a net proved to be the surface over its whole domain, every id
 /// kept), and only the spaces are made of them: `body` itself goes into the Booleans, so no
 /// net of the result is written otherwise than a Boolean writes it. A net that is flat but has
 /// no plane's structure is left to the replacement, as before (row PF7893).
 ///
-/// With promotion off ([`Cx::promotes`]) no body is made of that reading: it only says that the move
-/// passes other faces, which is refused ([`MoveRefusal::PassesAsNet`]).
+/// With promotion off ([`Cx::promotes`]) the body is swept as it stands where its space can be made
+/// so. Else no body is made of the reading: it only says that the move passes other faces, which
+/// is refused ([`MoveRefusal::PassesAsNet`]).
 ///
-/// perf: that reading, only where a moved face is a net; with promotion off the sweep too, for its answer
+/// perf: that reading, only where a moved face or one beside it is a net; with promotion off the sweep too, for its answer
 /// alone.
 fn swept(
     body: &Brep,
@@ -410,12 +411,23 @@ fn swept(
     map: Option<&Affine>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
+    // A side of the space is put on the face beside it, and closes only on a surface with no end.
     let net = |f: &FaceId| {
         body.face(*f)
             .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
     };
-    if !with.iter().any(|(f, _)| net(f)) {
+    let beside = with
+        .iter()
+        .filter_map(|(f, _)| body.face(*f))
+        .flat_map(|x| x.uses().collect::<Vec<_>>())
+        .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>());
+    if !with.iter().map(|w| w.0).chain(beside).any(|f| net(&f)) {
         return crate::swept::moved_through(body, with, cx);
+    }
+    if !cx.promotes()
+        && let Some(done) = crate::swept::moved_through(body, with, cx)?
+    {
+        return Ok(Some(done));
     }
     let mut budget = cx.budget();
     let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
@@ -425,7 +437,12 @@ fn swept(
     })?;
     cx.scratch.note_unreported(budget.used());
     let Some(read) = read else {
-        return Ok(None);
+        // No net of it is another surface: it is swept as it stands, or not at all.
+        return if cx.promotes() {
+            crate::swept::moved_through(body, with, cx)
+        } else {
+            Ok(None)
+        };
     };
     let mut onto = Vec::with_capacity(with.len());
     for (f, _) in with {
