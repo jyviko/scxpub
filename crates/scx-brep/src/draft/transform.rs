@@ -1732,7 +1732,9 @@ pub(super) fn use_image(
 /// traced NURBS curve on a cylinder, `NoClosedForm`). It reads the curve through the chart
 /// as a made pcurve does, so it is carried as [`Carried::Remade`]. `None` (made again by
 /// `pcurve_of`) where the map shifts the 3-D curve's parameter, the image surface has no
-/// chart, or `uv` has a shear or an offset (a plane under a map that is not a similarity).
+/// chart, `uv` has a shear or an offset (a plane under a map that is not a similarity), or a
+/// plane's pcurve is held in another frame than the face's, as a placement before this one that
+/// kept the pcurve leaves it (row PF7850).
 fn on_chart_image(
     on: &OnChart,
     surface: &Surface,

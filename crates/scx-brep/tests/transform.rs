@@ -1711,3 +1711,37 @@ fn a_shear_can_scale_the_placed_sheet_equally_but_not_its_original_chart() {
         );
     }
 }
+
+/// A box stood on its side by a quarter turn, then stretched by 2 along x and z and not along y.
+/// The faces that lay along z = 0 now lie along x and z, so both their directions double, though
+/// their pcurves are held in a frame along x and y, where one of the two would. Each edge's lift
+/// is on it, and each corner of the 8 x 6 x 4 box where the maps take it: (x, y, z) to
+/// (2 x, -z, 2 y).
+#[test]
+fn a_box_turned_and_then_stretched_keeps_its_lifts_on_its_edges() {
+    let size = [8.0, 6.0, 4.0].map(Length::from_mm);
+    let b = scx_testkit::bodies::made::block(&Frame::WORLD, size, &doc())
+        .unwrap()
+        .body;
+    let b = chart_lines(&b);
+    let quarter = Affine::from_axes(Vec3::X, Vec3::Z, -Vec3::Y, Point3::ORIGIN);
+    let wide = Affine::from_axes(Vec3::X * 2.0, Vec3::Y, Vec3::Z * 2.0, Point3::ORIGIN);
+    let m = moved(&moved(&b, &quarter).0, &wide).0;
+    for (v, w) in b.vertices().zip(m.vertices()) {
+        let p = v.point();
+        assert_eq!(w.point(), Point3::new(2.0 * p.x, -p.z, 2.0 * p.y));
+    }
+    for f in m.faces() {
+        for u in f.uses() {
+            let (UseGeom::Pcurve { curve, interval }, EdgeShape::Curve { curve: c, .. }) =
+                (u.geom(), u.edge().shape())
+            else {
+                panic!("a box's use without a pcurve");
+            };
+            for t in [interval.min(), interval.mid(), interval.max()] {
+                let off = (f.surface().point(curve.point(t)) - c.point(t)).length();
+                assert!(off <= 1e-13, "{:?}: {off}", f.id());
+            }
+        }
+    }
+}
