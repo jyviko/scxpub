@@ -18,7 +18,7 @@ use scx_num::fmath::acos;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces, shell};
 use scx_surface::Surface;
 
 fn mm(x: f64) -> Length {
@@ -376,4 +376,63 @@ fn a_step_raised_past_its_riser_stands_the_other_way_about() {
     // What stands out of the bar past the side at x = 40, 5 long.
     let past = PI * 4. * 5.;
     builds(&b, &[level(&b, 20.)], 25., 68000. + past);
+}
+
+/// The cylinder with a leaning blind hole r 2.4 from (-10, 0, 40), and a closed ball of 3 beside it.
+fn leaning() -> Brep {
+    let along = at([-10., 0., 40.], Vec3::new(0.28, 0., 0.96), Vec3::Y);
+    let hole = made(|cx| scx_make::cylinder(&along, mm(2.4), mm(30.), cx))
+        .unwrap()
+        .body;
+    less(&whole(), &[hole, ball([10., 0., 50.], 3.)])
+}
+
+/// No space is made beside a leaning hole's wall, and the join left the void the top went past
+/// standing outside, its 113.0973 off twice (row PF8428's fault): 56341.3226 for 56454.4200.
+#[test]
+fn a_leaning_holes_top_offset_past_a_void_is_refused() {
+    let b = leaning();
+    let top = [level(&b, 60.)];
+    builds(&b, &top, -5., PI * (400. * 55. - 36. - 5.76 * 15. / 0.96));
+    for by in [-15., -20.] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = run(proofs, |cx| {
+                offset_faces(&b, &[(top[0], mm(by))], Join::Extend, cx).map(|m| m.body)
+            });
+            assert!(
+                matches!(
+                    got,
+                    Err(OffsetError::Unsupported(
+                        OffsetUnsupported::TopologyChanges { .. }
+                    ))
+                ),
+                "{by}: {:?}",
+                got.err()
+            );
+        }
+    }
+}
+
+/// The plain move of the same top (row PF8477): right, or refused. At -20 the top lies through the
+/// middle of the hole's leaning floor, and half of the floor's wedge is left of the hole.
+#[test]
+fn a_leaning_holes_top_moved_past_a_void_is_right_or_refused() {
+    let b = leaning();
+    let top = [level(&b, 60.)];
+    let wedge = 2. / 3. * 2.4 * 2.4 * 2.4 * 0.28 / 0.96;
+    for (by, volume) in [
+        (-15., PI * (400. * 45. - 5.76 * 5. / 0.96)),
+        (-20., PI * 400. * 40. - wedge),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = run(proofs, |cx| {
+                move_faces(&b, &top, Motion::Translate(Vec3::Z * by), cx)
+                    .map(|m| clean_volume(&m.body, cx))
+            });
+            println!("PF8477 {by} {proofs:?}: {got:?} for {volume}");
+            if let Ok(got) = got {
+                assert!((got - volume).abs() < 1e-5, "{by}: {got} for {volume}");
+            }
+        }
+    }
 }

@@ -3,7 +3,7 @@
 //! image checked against the closed form of the curve and of the surface.
 
 use super::*;
-use crate::{Cylinder, Plane, Sphere, Torus};
+use crate::{Cylinder, ImageBound, Plane, Sphere, Torus, certify_image};
 use core::f64::consts::{FRAC_PI_2, TAU};
 use scx_curve::{Circle, Line};
 use scx_num::extent2d::Extent2d;
@@ -615,6 +615,64 @@ fn a_circle_through_a_sphere_pole_fits_each_side() {
         let turn = (u - want).rem_euclid(1.0);
         let chord = 3.0 * 1e-6 / fmath::sin(beta) / TAU;
         assert!(turn.min(1.0 - turn) < chord, "{u} against {want}");
+    }
+}
+
+/// A circle of the unit ball that starts on one pole and ends beside the other, or runs on past
+/// it: fitted within the aim, and its image's radius proved by [`certify_image`] no less than the
+/// body's check asks of it (the circle's own is 1). Two things can stand in the way. Beside the
+/// far pole the aim is a large part of the distance left, so a fit within it can turn on the
+/// spot, at a radius of tens of micrometres. And a piece held on the near pole's meridian can meet
+/// the rest at a corner, where no radius can be proved.
+///
+/// The offsets are the plane's distance from the far pole, the ends how far short of the point
+/// nearest that pole the circle stops (past it where negative).
+#[test]
+fn a_circle_from_one_pole_to_beside_the_other_is_fitted_without_a_sharp_turn() {
+    let ball = Surface::Sphere(Sphere::new(world(), mm(1.0), Sense::Forward).unwrap());
+    let within = 5e-6;
+    for (offset, short) in [
+        (1.6e-5, 1.2e-5),
+        (1.2e-5, 1.6e-5),
+        (3e-5, 1e-5),
+        (2e-5, -3e-5),
+        (1e-4, 0.0),
+        (1e-2, 0.0),
+    ] {
+        // The plane through the lower pole and (offset, 0, 1), its normal `n`; the circle runs
+        // from the lower pole up the side of +y.
+        let w = fmath::hypot(2.0, offset);
+        let n = Vec3::new(2.0 / w, 0.0, -offset / w);
+        let centre = Point3::ORIGIN + n * (offset / w);
+        let down = Point3::new(0.0, 0.0, -1.0) - centre;
+        let r = down.length();
+        let frame = Frame::new(centre, n, down).unwrap();
+        let circle = Curve::Circle(Circle::new(frame, mm(r), Sense::Forward).unwrap());
+        let over = span(0.0, core::f64::consts::PI - fmath::asin(short / r));
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+            let fit = spline_pcurve(
+                &circle,
+                &ball,
+                over,
+                PcurveAim::within(within).with_proofs(proofs),
+                res(5e-7),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{offset:e} {short:e} {proofs:?}: {e}"));
+            let point = |t| circle.point(t);
+            let (gap, _) = sampled(&ball, &fit.curve(), &circle, point, over, 4000);
+            assert!(gap <= within, "{offset:e} {short:e} {proofs:?}: gap {gap}");
+            // The check's tolerance is under 1.2e-4 for these (its box is at most 3.6 wide).
+            let clears = certify_image(
+                &fit.pcurve,
+                &ball,
+                over.min(),
+                over.max(),
+                ImageBound::Radius(1.2e-4),
+            );
+            assert_eq!(clears, Ok(()), "{offset:e} {short:e} {proofs:?}");
+        }
     }
 }
 
@@ -1607,6 +1665,7 @@ fn a_swing_beside_a_pole_is_ranked_and_never_stated_as_a_distance() {
             priorities: None,
             proving: Proving::Every,
             deferred: false,
+            bend: None,
         };
         let budget = &mut Budget::unlimited();
         let out = gap
@@ -1916,4 +1975,153 @@ fn knots_that_cancel_on_the_face_are_no_joints() {
     )
     .unwrap();
     assert_eq!(fit.pcurve.points().len(), 4);
+}
+
+/// Row PF8299: a pcurve along a ball's equator with one bump of `5e-6`, within the aim but bent at
+/// a radius of about `0.1` where the circle's own is 1. The round is turned down for the bend, its
+/// spans stating only distances they reach and ranked apart from them; once the rounds that may
+/// be are used up, the same fit is proved on its distance alone.
+#[test]
+fn a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds() {
+    let sphere = Sphere::new(world(), mm(1.0), Sense::Forward).unwrap();
+    let ball = Surface::Sphere(sphere);
+    let equator = Curve::Circle(Circle::new(world(), mm(1.0), Sense::Forward).unwrap());
+    let (h, n, bump, within) = (1e-3, 16_u32, 5e-6, 1e-5);
+    let at = |i: u32| h * f64::from(i);
+    let over = span(0.0, at(n));
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=n).map(at));
+    knots.extend([at(n); 3]);
+    // The equator's own `u` at each Greville point, `v` at one of them lifted: `v` runs at
+    // `2 sqrt(2)` there, the start of a quarter arc over half the domain.
+    let lift = bump / (2.0 * 2.0_f64.sqrt());
+    let points: Vec<[f64; 2]> = knots
+        .windows(5)
+        .enumerate()
+        .map(|(k, w)| {
+            let &[_, a, b, c, _] = w else {
+                panic!("five knots")
+            };
+            let at = equator.point((a + b + c) / 3.0);
+            let foot = ball
+                .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .into_foot()
+                .at;
+            [foot.x, if k == 9 { 0.5 + lift } else { 0.5 }]
+        })
+        .collect();
+    let knots = KnotVector::new(3, knots).unwrap();
+    let fit = NurbsCurve::new(knots, points, None).unwrap();
+    let spans: Vec<Extent1d> = (0..n).map(|i| span(at(i), at(i + 1))).collect();
+    let stop = Stop::new();
+    let mut gap = EdgeGap {
+        surface: &ball,
+        curve: &equator,
+        width: straddle(Some(0.0), within),
+        over,
+        asked: false,
+        last: f64::INFINITY,
+        poles: Vec::new(),
+        priorities: None,
+        proving: Proving::Every,
+        deferred: false,
+        bend: Some(Bend {
+            radius: 0.15,
+            rounds: 1,
+        }),
+    };
+    let budget = &mut Budget::unlimited();
+    let bent = gap.certify(&fit, &spans, within, budget, &stop).unwrap();
+    for c in &bent {
+        assert!(c.bound == f64::INFINITY && c.lower <= bump, "{c:?}");
+    }
+    let ranks = gap.priorities().unwrap();
+    assert!(ranks.iter().any(|&x| x > within), "{ranks:?}");
+    let last = gap.certify(&fit, &spans, within, budget, &stop).unwrap();
+    assert!(last.iter().all(|c| c.bound <= within), "{last:?}");
+    assert_eq!(gap.priorities(), None);
+}
+
+/// The flat face `(x(u), y(v))` over `[-1, 1]^2`, each coordinate straight either side of zero, at
+/// the speeds `x` and `y` (before, after).
+fn creased_plane(x: [f64; 2], y: [f64; 2]) -> NurbsSurface<3> {
+    let knots = || KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let at = |s: [f64; 2]| [-s[0], 0.0, s[1]];
+    let points = at(x)
+        .iter()
+        .flat_map(|&x| at(y).map(|y| [x, y, 0.0]))
+        .collect();
+    NurbsSurface::new(knots(), knots(), Net::new(3, 3, points).unwrap(), None).unwrap()
+}
+
+/// The direction [`InverseSource::along`] holds a trim of `curve` on `net` to at `t`.
+fn held_direction(
+    curve: &Curve,
+    net: &NurbsSurface<3>,
+    over: Extent1d,
+    t: f64,
+) -> Option<[f64; 2]> {
+    let face = Surface::Nurbs(Arc::new(net.clone()));
+    let stop = Stop::new();
+    let source = InverseSource::new(
+        curve,
+        &face,
+        net,
+        over,
+        (1e-9, 1e-9),
+        &Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    source.along(t).unwrap()
+}
+
+/// An edge that crosses both creases of a flat face at once, `u` up while `v` goes down, is read in
+/// the two quadrants it runs through: held where its uv is straight there, and not where only the
+/// quadrants it does not enter would make it so.
+#[test]
+fn a_reversed_crossing_is_read_in_the_quadrants_the_edge_runs_through() {
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, -1.0, 0.0)).unwrap());
+    let over = span(-0.5, 0.5);
+    // Before the crossing (u below, v above) both speeds are 1, after it both are 2.
+    let straight = held_direction(&line, &creased_plane([1.0, 2.0], [2.0, 1.0]), over, 0.0);
+    let [u, v] = straight.expect("the uv runs straight on");
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    assert!((u - h).abs() < 1e-12 && (v + h).abs() < 1e-12, "{u} {v}");
+    // Speeds 1 and 2 before it, 2 and 1 after it: the uv turns by 0.64.
+    let turned = held_direction(&line, &creased_plane([1.0, 2.0], [1.0, 2.0]), over, 0.0);
+    assert_eq!(turned, None);
+}
+
+/// The edge `(99.5, 0)`, `(100, 0)` and on from there turned by `turn`, its middle knot at 0.5 and
+/// one more `leg` on.
+fn turned_at_a_knot(turn: f64, leg: f64) -> Curve {
+    let to = |r: f64| [100.0 + r * fmath::cos(turn), r * fmath::sin(turn), 0.0];
+    let points = vec![[99.5, 0.0, 0.0], [100.0, 0.0, 0.0], to(leg), to(0.5)];
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 0.5 + leg, 1.0, 1.0]).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// A real corner of an edge beside a knot `1e-12` on, a hundred from the origin: that leg's own
+/// direction is had to 1.4 rad only, which would let the corner of 1 rad pass for a straight run. It
+/// is no direction to hold, asked at the corner or at a line of the face crossed `1e-12` beside it.
+/// An edge that runs straight on over the same knots is held to its direction in all three.
+#[test]
+fn a_corner_beside_a_close_knot_is_not_held_to_one_direction() {
+    let plane = Plane::new(world())
+        .to_nurbs(&Extent2d::from_bounds(-200.0, -200.0, 200.0, 200.0).unwrap())
+        .unwrap();
+    for leg in [1e-12, 0.25] {
+        for t in [0.5 - 1e-12, 0.5, 0.5 + 2e-12] {
+            let held = |turn: f64| {
+                let edge = turned_at_a_knot(turn, leg);
+                held_direction(&edge, &plane, span(0.0, 1.0), t)
+            };
+            assert_eq!(held(1.0), None, "leg {leg} at {t}");
+            let [u, v] = held(0.0).unwrap_or_else(|| panic!("straight on, leg {leg} at {t}"));
+            assert!((u - 1.0).abs() < 1e-12 && v.abs() < 1e-12, "{u} {v}");
+        }
+    }
 }

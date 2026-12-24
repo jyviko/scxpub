@@ -20,7 +20,7 @@ use scx_brep::{Brep, Document, Origin};
 use scx_check::{Contacts, Findings, Scope, Undecided, Why};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Claim, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1646,4 +1646,66 @@ fn a_chamfer_s_seam_on_the_other_wall_s_seam_changes_nothing() {
         }
     }
     assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Where the chamfer's lens is thinner than the resolution its face is taken out, and the chamfer's
+/// crossing with the plain rod bounds the chamfered rod's wall instead, which it leaves by up to half
+/// the lens's depth. What the edge and its uses state holds on both walls: no certified length is
+/// under the distance from the curve's points to the face, read from the rod's axis and radius.
+#[test]
+fn an_edge_given_another_wall_states_how_far_it_stands_off_it() {
+    let doc = Document::default();
+    let (mut bad, mut off) = (Vec::new(), 0);
+    let mut judge = |what: String, d: f64, r: Option<&Recorded>| {
+        let Some((r, Basis::Certified(c))) = r.map(|r| (r, r.basis)) else {
+            return;
+        };
+        // the length stated and the certificate's own bound
+        for (of, stated) in [("length", r.acc.length().mm()), ("proof", c.bound.mm())] {
+            if d > stated + 1e-13 {
+                bad.push(format!(
+                    "{what}: {d:e} off, {of} {stated:e} ({:?})",
+                    c.claim
+                ));
+            }
+        }
+        // two walls this far apart at the edge cross somewhere else
+        if d > 1e-6 && c.claim == Claim::CurveToIntersection {
+            bad.push(format!("{what}: {d:e} off a wall, claimed on the crossing"));
+        }
+    };
+    for depth in [1e-5, 1.2e-5] {
+        for z in [-30.0, -10.0] {
+            let (p, q) = rods(depth, [5.0; 2], [1e-3, -5e-4], [-30.0, z], [60.0, 50.0 - z]);
+            let (a, _) = topped(p, 4.0, 1.0);
+            let b = q.body(doc);
+            for (order, x, y) in [("ab", &a, &b), ("ba", &b, &a)] {
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = boolean(x, y, BooleanOp::Intersect, &mut cx).unwrap().body;
+                for (f, u) in got.faces().flat_map(|f| f.uses().map(move |u| (f, u))) {
+                    let (Surface::Cylinder(c), shape) = (f.surface(), u.edge().shape()) else {
+                        continue;
+                    };
+                    let scx_brep::EdgeShape::Curve { curve, interval } = shape else {
+                        continue;
+                    };
+                    let (o, axis) = (c.frame().origin(), c.frame().z().as_vec());
+                    let far = (0..=16).fold(0.0_f64, |far, i| {
+                        let t = interval.min()
+                            + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+                        let v = curve.point(t) - o;
+                        let radial = (v - axis * v.dot(axis)).length();
+                        far.max((radial - c.radius().mm()).abs())
+                    });
+                    off += usize::from(far > 1e-6);
+                    let what = format!("{depth:e} {z} {order} {:?} on {:?}", u.edge().id(), f.id());
+                    judge(format!("{what}, the use"), far, u.bound());
+                    judge(format!("{what}, the edge"), far, u.edge().accuracy());
+                }
+            }
+        }
+    }
+    assert!(off > 0, "no edge was given another wall");
+    assert!(bad.is_empty(), "{} short:\n{}", bad.len(), bad.join("\n"));
 }

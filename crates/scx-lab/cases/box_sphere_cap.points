@@ -423,6 +423,70 @@ point caps_cross_round_nurbs
   twin scx PF6508 verdict right=analytic
   equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
 
+point caps_just_cross_round
+  note Brett's report 20261224T202143Z-72f38e6f, R 13.75, round 1: neighbouring rounds cross from 0.9467 on, by little here, and meet in a short sharp line: 20 faces, 7568.444172 (by integration); the pin refuses.
+  mode sample
+  param R 13.75
+  param blend round
+  param edges all
+  param nurbs off
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point caps_just_cross_round_nurbs
+  note NURBS twin of caps_just_cross_round: Brett's report 20261224T202143Z-72f38e6f, R 13.75, round 1: neighbouring rounds cross from 0.9467 on, by little here, and meet in a short sharp line: 20 faces, 7568.444172 (by integration); the pin refuses.
+  row PF6508
+  mode sample
+  param R 13.75
+  param blend round
+  param edges all
+  param nurbs on
+  param s 1.0
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+  twin scx PF6508 verdict right=analytic
+  equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
+
+point caps_just_cross_round_1_01
+  note The other refused size of the same report, round 1.01: 20 faces, 7568.289654 (by integration); the pin refuses.
+  mode sample
+  param R 13.75
+  param blend round
+  param edges all
+  param nurbs off
+  param s 1.01
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point caps_just_cross_round_1_01_nurbs
+  note NURBS twin of caps_just_cross_round_1_01: The other refused size of the same report, round 1.01: 20 faces, 7568.289654 (by integration); the pin refuses.
+  row PF6508
+  mode sample
+  param R 13.75
+  param blend round
+  param edges all
+  param nurbs on
+  param s 1.01
+  param x 0.0
+  param y 0.0
+  param z 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":3,"outcome":"blend_too_large","rank":0,"volume":null}
+  twin scx PF6508 verdict right=analytic
+  equivalence required the images are the same faces, so the blend is one solid: scx builds it from the analytic faces and does not read the images' arcs and sphere as circles and a ball; the pin refuses both ways
+
 point caps_cross_ball_gone
   note R 14.1, chamfer 2.5: past 2.438 nothing is left of the ball and three chamfers meet at each corner: 7125.115510 (by integration); the pin refuses.
   row PF7129

@@ -516,6 +516,6 @@ pub(super) fn move_end(
         .unwrap_or(travel);
     let mut made = advance(b, (id, &own_faces(b, end)), rise, cx, &mut budget)?;
     made.report.closed = passed(b, &[(id, rise)], &made);
-    cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
     Ok(Some(made))
 }

@@ -24,7 +24,7 @@
 //!   upright edge between two drafted walls of a pocket): its cylinder meets `A` in an arc of
 //!   an ellipse, still tangent to both pair edges, and the second pass rolls `r` round that
 //!   foot as along any other edge, in place of the torus. A leaning odd edge with `R < r`
-//!   stays the setback. Three distinct radii stay the setback; three equal ones the ball, except
+//!   goes second ([`super::leaning_rim`]). Three distinct radii stay the setback; three equal ones the ball, except
 //!   (row `PF5591`, the pin's #34256 `overflowing_equal_odd_slot`) a convex corner whose one
 //!   edge square to the other two is no longer than the radius and ends on a cliff (its far
 //!   vertex meets other edges, none concave): that edge goes first and the second pass rolls
@@ -79,7 +79,7 @@ use crate::{BlendAsk, CornerKind, InsertError};
 
 /// How near square (a cosine) to both pair edges the odd edge stands square to `A` (the pin's
 /// `1e-6`): the first pass's cylinder then meets `A` on an exact circle square to the odd edge.
-const SQUARE: f64 = 1e-6;
+pub(super) const SQUARE: f64 = 1e-6;
 
 /// The least sine and cosine of the half wedge taken (the pin's `1e-4`).
 const HALF_WEDGE: f64 = 1e-4;
@@ -1323,7 +1323,7 @@ pub(crate) fn larger_first(
 }
 
 /// Whether an edge of length `len` runs on past `need` by the room a pass leaves ([`ROOM`]).
-fn roomy(need: f64, len: f64, tol: f64) -> bool {
+pub(super) fn roomy(need: f64, len: f64, tol: f64) -> bool {
     need + ROOM * tol < len
 }
 
@@ -1341,7 +1341,7 @@ fn roomy(need: f64, len: f64, tol: f64) -> bool {
 /// out 3.6 per cent short (the pin's reading, bug:pin-saddle-room-from-cosines). Each reach is
 /// given at the most its rounding leaves it, so a pair edge whose room that rounding does not
 /// settle has none.
-fn leaning_setbacks(big_r: f64, d_odd: Vec3, pair: [Vec3; 2]) -> Option<[f64; 2]> {
+pub(super) fn leaning_setbacks(big_r: f64, d_odd: Vec3, pair: [Vec3; 2]) -> Option<[f64; 2]> {
     let [cross_a, cross_b] = pair.map(|d| d_odd.cross(d));
     let [sin_a, sin_b] = [cross_a.length(), cross_b.length()];
     if !(sin_a > HALF_WEDGE && sin_b > HALF_WEDGE) {
@@ -1367,7 +1367,7 @@ fn leaning_setbacks(big_r: f64, d_odd: Vec3, pair: [Vec3; 2]) -> Option<[f64; 2]
 
 /// The face two edges' face pairs share, and each one's other face; `None` where they share
 /// none or both.
-fn shared_face(f1: [FaceId; 2], f2: [FaceId; 2]) -> Option<(FaceId, FaceId, FaceId)> {
+pub(super) fn shared_face(f1: [FaceId; 2], f2: [FaceId; 2]) -> Option<(FaceId, FaceId, FaceId)> {
     let [a0, a1] = f1;
     let [b0, b1] = f2;
     if a0 == b0 && a1 != b1 {

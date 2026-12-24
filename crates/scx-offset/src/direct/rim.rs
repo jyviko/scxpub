@@ -86,6 +86,11 @@ impl Target {
         over
     }
 
+    /// The outward normal, as it is stored.
+    pub(super) fn normal(&self) -> Vec3 {
+        self.out
+    }
+
     /// The outward normal.
     pub(super) fn out(&self) -> Vec3<Ivl> {
         self.out.map(Ivl::from)
@@ -331,7 +336,7 @@ pub(super) fn heal(
             return Err(super::topology(faces));
         }
     }
-    cx.metered(budget, |cx| crate::join::gate(&healed.body, cx))?;
+    cx.metered(budget, |cx| crate::join::gate_moved(&healed.body, cx))?;
     let zone = body.resolution().zone().mm();
     healed.report.closed = Closure::events(body, gone.into_values().collect(), zone);
     Ok(Some(healed.kind()))
