@@ -153403,8 +153403,10 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   for a touch where the tool crosses it past that box: 23 tests of split faces and turned blends caught it.
   The piece must also come back to the rim, each end a merged point on that edge or past it through the rim's own wall: a groove's round lying a hair off a wedge's face
   touches it all along too, and the sliver beside it is real (`t_booleans`, the grooved target's wedges).
-- `leaves_over` counts an open end as past the wall only where the curve is proved on opposite sides of the wall at its two ends: each
-  end's height over the wall, enclosed from the wall's own origin (`guard::height_over_wall`: a plane, cylinder or ball, how far out of round its
+- `leaves_over` counts an open end as past the wall only where the curve is proved on opposite sides of the wall there and at a place on
+  the piece: the merged point's foot where the piece holds it (in the piece's own turn), else the piece's end nearer it. Both open ends are
+  read against that one place, so each has its own crossing. The foot on the whole curve told a crossing off the piece (review 1239L). Each
+  place's height over the wall, enclosed from the wall's own origin (`guard::height_over_wall`: a plane, cylinder or ball, how far out of round its
   stored axes leave it counted in), is past the wall's accuracy. An end whose height is not told is on neither side, and the piece is kept; so is one
   at any other wall. A foot's rounding is not read: at a radius of 1e6 it gave a line that stays outside all along two sides (review 1235Q).
 - Check (`cross/necked.rs`): the two rods left whole overlap by `d`, and the cap's pair with the other wall was scored by its
@@ -153423,7 +153425,7 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 - Open: with the plain rod's own seam on the line the rods touch along, a cap of 45 degrees or more still fails under the resolution in
   some arrangements (one solid for two, `Defect(Build)`, `Unsupported(Nesting)`). A second sweep that put the seam there
   found them, the same cases before and after the check's rule was narrowed. The pin's volume is right in 55 of those 74.
-- Tests: `scx-boolean/tests/slanted_cap_lens.rs` (3), `cross::necked` (4), `faceface::leaves_over_tests` (2). Sampled: none.
+- Tests: `scx-boolean/tests/slanted_cap_lens.rs` (3), `cross::necked` (4), `faceface::leaves_over_tests` (4). Sampled: none.
   Retries: none.
 - Work added: per kept piece with a tangent merged point on an edge, one certified gap and one closed form; in the check, only for a
   pair found to cross.
