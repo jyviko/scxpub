@@ -155382,3 +155382,13 @@ well, were still refused as a thin wall.
   `vivianis_solid_on_two_nets_is_right_or_refused_by_name` (scx-boolean, the nine);
   `a_pole_contact_taken_out_leaves_the_places_of_the_others` (scx-ssi, nine layouts);
   `pole_fans` (scx-boolean) and `pole_turns` (scx-brep), the two causes by themselves, and a whole loop on a ball that keeps the step when its turn is taken out. The cuts themselves are built only with `PF7503`'s node.
+
+
+## PF7889 as built, first landing (2026-12-24): a pole a face passes twice is one pole
+
+- The case (the pin's #37341, solidcraft#37179): a ball whose pole lies on a side of the wedge cut from it keeps a face that passes the pole twice, its seam between, with
+  a collapsed edge for each pass. A second Boolean that cut the face refused `HornPole`, which is meant for a horn torus: two lines of the chart at one vertex.
+- `Build::face` (imprint) asks which line of the chart each collapsed edge at the vertex runs along. On one line they are passes of one pole, and `pole_use` gives each
+  cycle its own as it passes. On two lines the refusal stands.
+- Not built yet: the turn 90, 90, 40 with wedges at 60 and 160 joined first by second, `LoopOrientation` when the draft is finished; the other order builds.
+- sampled: none. retries: none. splits: none. No pin function was ported.

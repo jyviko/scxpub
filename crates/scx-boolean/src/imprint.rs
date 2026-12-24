@@ -2669,11 +2669,27 @@ impl Build<'_> {
             vec![(lr, true)]
         } else {
             let mut poles = BTreeMap::new();
+            let mut lines: BTreeMap<VertexId, Option<(bool, f64)>> = BTreeMap::new();
             for l in &loops {
-                for (p, s, _) in l {
-                    // Two collapsed edges at one vertex (a horn torus's pole): the loop's
-                    // use of the vertex is not named by the vertex alone.
-                    if p.t.is_none() && poles.insert(p.ends[0], (p.edge, *s)).is_some() {
+                for (p, s, u) in l {
+                    if p.t.is_some() {
+                        continue;
+                    }
+                    let line = pole_line(u);
+                    let Some(&first) = lines.get(&p.ends[0]) else {
+                        lines.insert(p.ends[0], line);
+                        poles.insert(p.ends[0], (p.edge, *s));
+                        continue;
+                    };
+                    // Collapsed edges on two lines of the chart at one vertex (a horn torus's
+                    // pole): the loop's use of the vertex is not named by the vertex alone. On
+                    // one line they are passes of one pole (a ball cut through its pole, its
+                    // seam between the two: PF7889), and each cycle's passes are its own
+                    // ([`pole_use`]).
+                    let one = first.zip(line).is_some_and(|((a, x), (b, y))| {
+                        a == b && (x - y).abs() <= 1e-9 * (1.0 + x.abs())
+                    });
+                    if !one {
                         return Err(BooleanError::Unsupported(BooleanUnsupported::HornPole {
                             operand,
                             face: f,
@@ -3616,6 +3632,22 @@ impl Build<'_> {
                 role,
             },
         })
+    }
+}
+
+/// The iso line of the chart the use `u` of a collapsed edge runs along: whether `u` is the
+/// constant parameter, and its value. `None` for a use that is a point or runs across both.
+fn pole_line(u: &EdgeUse) -> Option<(bool, f64)> {
+    let UseGeom::Pcurve { curve, interval } = &u.geom else {
+        return None;
+    };
+    let d = curve.point(interval.max()) - curve.point(interval.min());
+    let mid = curve.point(interval.mid());
+    let flat = |across: f64, along: f64| across.abs() <= 1e-9 * along.abs();
+    if flat(d.y, d.x) {
+        Some((false, mid.y))
+    } else {
+        flat(d.x, d.y).then_some((true, mid.x))
     }
 }
 
