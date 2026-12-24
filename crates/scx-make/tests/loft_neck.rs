@@ -579,7 +579,7 @@ fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
             let waist = |r: f64| {
                 [
                     of(0.0, 20.0, nurbs),
-                    of(2.0, r, nurbs),
+                    of(8.0, r, nurbs),
                     of(40.0, 18.0, nurbs),
                 ]
             };
@@ -591,7 +591,7 @@ fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
             assert!(crosses_its_centre(sheet), "{round} {nurbs}");
             let holed: Vec<Vec<_>> = through
                 .into_iter()
-                .zip([0.0, 2.0, 40.0])
+                .zip([0.0, 8.0, 40.0])
                 .map(|(hole, z)| vec![ring(z, 50.0, nurbs), hole])
                 .collect();
             let holed = loft_capped_loops(&holed, 3, &mut PlainCx::new().cx(&doc));
@@ -599,7 +599,7 @@ fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
 
             let open = loft_capped(&waist(12.0), 3, &mut PlainCx::new().cx(&doc)).unwrap();
             if round {
-                let same = [circle(0.0, 20.0), circle(2.0, 12.0), circle(40.0, 18.0)];
+                let same = [circle(0.0, 20.0), circle(8.0, 12.0), circle(40.0, 18.0)];
                 let (got, want) = (volume_of(&open.body), volume_of(&made(&same).unwrap()));
                 assert!((got - want).abs() < 1e-9 * want, "{nurbs} {got} {want}");
             }

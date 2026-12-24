@@ -146,7 +146,8 @@ pub(super) fn skinned(
     }
     // Free ends whose chord-length net goes behind an end plane leave toward their neighbours
     // instead (the pin's #29644): the ends behind whose planes some interior control row lies.
-    if let Some(leave) = chord_ends {
+    // A point is no section to leave by a chord.
+    if let Some(leave) = chord_ends.filter(|_| !to_point) {
         let behind = slab.behind(&chords.surface);
         if behind != [false, false] {
             let left = leave(&v, behind)?;
