@@ -155514,3 +155514,10 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+## PF7906 as built (2026-12-24): curve-by-curve lofts ask whether their walls cross
+
+- `loft_capped`, `loft_capped_loops` and `loft_sheet` (with its round, cornered and ended forms, the open lofts and `sweep_stations`, all written by `written` in `loft/sheet.rs`) now ask what the plain loft asks. `crossing` takes the walls (`Walls`: the skin, its rails, the sections' parameters, which ends are points) instead of a `Plan`.
+- Capped: all of `crossing`, on every loop. An end face is asked of only where the end has one loop: inside one of several a place may be in a hole. A sheet: `crossing_alone`, what `loft_uncapped` asked already, less the straight walls that turn round for an open sheet, whose first and last wall are no neighbours. A flat open sheet keeps the refusal it has, by its width.
+- One neck: the skin is cut into lobes that share a vertex (`lobes`, PF7206), with `Pinched` in `LoftSheet::warnings` or `LoftCapped::warnings`. Refused as `LoftRefusal::Pinched` where the sheet closes across its sections, a side of it is one point, or its sections meet.
+- `scale` takes a point at the first section as well as the last. The certificate of a sheet in lobes counts how far drawing it together moved it, as the plain loft's does.
+- The pin asks none of this of its skin primitive or its sheets (docs/12 `loft-walls-cross-between-sections`).
