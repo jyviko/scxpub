@@ -295,6 +295,27 @@ fn turned_wall(pieces: usize, joint: impl Fn(&Curve2) -> Curve2) -> (Brep, EdgeI
     (body, rows[1].2)
 }
 
+/// How far each use's pcurve of `arc` lies from it at equal parameters, in mm: the greatest of
+/// 8193 even stations, the ends, middles and eighths of 1024 even chords.
+fn joint_gaps(sheet: &Brep, arc: EdgeId) -> Vec<f64> {
+    use scx_brep::{EdgeShape, UseGeom};
+    let edge = sheet.edge(arc).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!("the joint is an arc");
+    };
+    let gap = |u: scx_brep::Use<'_>| {
+        let UseGeom::Pcurve { curve: on, .. } = u.geom() else {
+            panic!("the joint has a pcurve on each piece");
+        };
+        let off = (0..=8192).map(|k| {
+            let t = interval.min() + interval.length() * f64::from(k) / 8192.0;
+            (u.face().surface().point(on.point(t)) - curve.point(t)).length()
+        });
+        off.fold(0.0, f64::max)
+    };
+    edge.uses().map(gap).collect()
+}
+
 /// Row PF7527: pieces of a procedural revolution joined along an arc are refused by name: the
 /// arc's image is the circle in closed form, which says nothing of the pcurves the layer keeps.
 /// One that hurries 8e-7 radians ahead and falls back between 1/2 and 5/8 of the way traces the
@@ -314,11 +335,11 @@ fn a_turned_walls_pieces_joined_along_an_arc_are_refused() {
     sound("one piece", &solid);
     // one radian of the ring from 10 to 20, 5 high
     near("one piece", vol(&solid), 750.0, 1e-9);
-    // the pcurve through 257 points of the exact one, each read `bump` radians ahead at most:
-    // its chords stay within 1e-6 mm of the arc
+    // the pcurve through 1025 points of the exact one, each read `bump` radians ahead at most:
+    // `u` is no angle, so a chord strays from the arc's own pace, here by up to 4.5e-7 mm
     let polyline = |bump: f64| {
         move |exact: &Curve2| {
-            let shares = (0..=256).map(|k| f64::from(k) / 256.0);
+            let shares = (0..=1024).map(|k| f64::from(k) / 1024.0);
             let points = shares.clone().map(|s| {
                 let ahead = (1.0 - (s - 0.5625).abs() * 16.0).max(0.0);
                 let p = exact.point(0.5 + s + bump * ahead);
@@ -332,12 +353,19 @@ fn a_turned_walls_pieces_joined_along_an_arc_are_refused() {
             Curve2::Nurbs(Arc::new(c))
         }
     };
+    // the sheet, and the least and the most its joint's pcurves may lie off the arc in mm at
+    // equal parameters: all within the zone of 1e-5
     let sheets = [
-        ("bumped", turned_wall(2, polyline(8e-7))),
-        ("plain", turned_wall(2, polyline(0.0))),
-        ("exact", turned_wall(2, Curve2::clone)),
+        ("bumped", turned_wall(2, polyline(8e-7)), [7.9e-6, 8.2e-6]),
+        ("plain", turned_wall(2, polyline(0.0)), [0.0, 5e-7]),
+        ("exact", turned_wall(2, Curve2::clone), [0.0, 1e-12]),
     ];
-    for (case, (sheet, arc)) in sheets {
+    for (case, (sheet, arc), [least, most]) in sheets {
+        let gaps = joint_gaps(&sheet, arc);
+        assert_eq!(gaps.len(), 2, "{case}");
+        for gap in gaps {
+            assert!((least..=most).contains(&gap), "{case}: {gap} off the arc");
+        }
         let made = thicker(&sheet);
         let refused = matches!(
             made,
