@@ -6030,9 +6030,9 @@ fn run<R: Reach>(
         // or the ball at the seam's own joint stands off it (row PF8037), told before the trace
         .or_else(|| crossings.and_then(|c| c.across_of(e, reading.faces)))
         .or_else(|| seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()));
-    let seam_face = match seam_face {
+    let seam_near = match seam_face {
         None => seam_beside(body, e, reading.faces, d_hi, stop)?,
-        found => found,
+        Some(_) => None,
     };
     // the edge's ends its run goes on past (row PF1602)
     let open_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
@@ -6140,6 +6140,8 @@ fn run<R: Reach>(
             // not the surface (row PF1602, pt-72731fcb); unrolled, the end is a knot line the
             // march crosses. A net the plan reads as a quadric keeps its stand-in.
             && (seam_face == Some(*face_id)
+                // unrolled as one with a period is: the run is of its chain's kind
+                || seam_near == Some(*face_id)
                 || (n.period(axis).is_some()
                     && rims.analytic(*face_id).is_none()
                     && (on.iter().any(Option::is_some)
@@ -12120,13 +12122,7 @@ fn seam_beside(
                     continue;
                 };
                 let apart = curve
-                    .proved_apart(
-                        *interval,
-                        cut,
-                        *run,
-                        scx_num::units::Length::from_mm(far),
-                        stop,
-                    )
+                    .proved_apart(*interval, cut, *run, Length::from_mm(far), stop)
                     .map_err(|_| TraceError::Stopped)?;
                 if !apart {
                     return Ok(Some(f));

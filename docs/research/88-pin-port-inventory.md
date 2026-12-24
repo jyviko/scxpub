@@ -157189,7 +157189,7 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   `|c x s| / |s| R / (R + r)`, `c` the ball's centre at the mitre and `s` the box's point on the seam: 9.0003e-6, 9.0351e-6 and 9.0002e-6 mm. In two of these tests the rail's end was owed, and is not any more.
 - Tests: `split_slant_rim.rs` (a rail traced at samples owes no rail end at the seam), `sphere_box_seam_exit.rs` (every band of angles, the mirror image, 2000 mm out, Prove), `seam_stays.rs`.
 - sampled: none new. A rail whose own gap alone is in doubt, one traced at samples among them, is measured by proof (`gap_of`); a read still undecided owes `RailEnd`. retries: none. splits: none. slow-downs: one gap search for a closed-form rail on a net read against a seam, one for a crossing beside a mitre.
-- Not on NURBS images: refused at 15, 20, 25, 60, 285 and 290 degrees, as on main (5b4f230ebd), built at 0, 5, 14 and 45 (rows PF7311, PF7559).
+- Not on NURBS images: refused at 15, 20, 25, 60, 285 and 290 degrees, as on main (5b4f230ebd), built at 0, 5, 14 and 45 (rows PF7311, PF7559). Built since: "PF7311, PF7559 as built".
 - A rail that touches the seam nearer its foot than the exit is passed over, as that stretch goes; one that touches what is kept refuses. No such body was built: the decision alone is tested (`seam_exit::tests`).
 - With another cut of the same seam: beside a hole PF7087 cuts (`sphere_box_seam_exit.rs`), and with its other end taken by PF7121's foot (`split_seam.rs`, a body main 1044a3ad73 refuses).
 - Named debt, row PF8108 (T): under Prove with the picks reversed and the seam 1.2e-5 to 5e-5 from a mitre, the Full check leaves the two rounds beside it undecided, on main too. At 1.2e-5 and 1.5e-5 past the mitre the build is new here (`a_seam_just_past_the_mitre_leaves_at_most_the_two_rounds_there_undecided`).
@@ -161400,3 +161400,19 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF7311, PF7559 as built (2026-12-24): a closed net that records no period has a seam
+
+- Case (case lab `sphere_box`): the box of PF7073 and PF7074 on the ball's NURBS image, geometry promotion disabled. At 15 and 285 degrees it was refused `blend_trim`, at 20 and 290 `blend_loop`; both have the same two causes, one behind the other.
+  No choice reads a net as a sphere or a plane, and no seam is turned.
+- The ball's image over its face's box closes and records no period. `seam/read.rs` `is_slit` told a seam from a slit by the recorded period, so it took the seam for a slit, and PF7074's reading of the seam's exit left it out. `is_slit` and `SeamPiece::new` read the wall
+  with each period its net is proved to close with (`closed_wall`: `NurbsSurface::closes`, the proof `seam/spline.rs` reads by since PF6209).
+- Then no rail crossed the seam: the corner's rail stopped at it. A net is marched across its closing only where it is unrolled, and that was asked only for a seam ending at an end of the link's own edge (`seam_at_joint`, `seam_at_turn`). `trace.rs` `seam_beside`: also for a seam of the same loop that
+  ends elsewhere and is not proved farther from the edge than the rail's setback (`Curve::proved_apart`). Such a net is unrolled as one with a period is, so the run is traced as its chain is. Traced sampled for
+  the seam (`TraceAtSeam`), as at a seam that ends on the link, the 13 x 10 box at 45 degrees (`edges_all_seam_in_setback_wd_nurbs`), built before, was refused `trace_undecided`.
+- Result, Sample: built at 0, 14, 20, 25, 45, 60, 285, 290 and every odd degree from 1 to 89, volume 4675.087021 to 4675.087034 (derived 4675.087044), nothing found or undecided by the Full check. The 13 x 10 box at the same odd degrees: 4875.831408 to 4875.831420 (derived 4875.831432),
+  8 of the 45 refused with the first change alone; no count moved at the other 37. Prove: 15, 20, 25 and 285 built, the same check (more edges in pieces, 71 at 20 degrees; at 25 the round in two faces).
+- 25 and 60 (`geom_rib_needs_general` on main 5b4f230ebd) build before this change on 7bff1998b4; which change cured them was not traced.
+- Tests: `sphere_box_seam_exit.rs` `the_seam_of_the_nurbs_twin_leaves_across_the_rail_it_crosses`, `the_seam_of_the_nurbs_twin_under_a_corner`; `seam/read.rs` `a_curve_on_a_wall_s_other_lip_misses_the_seam`, with and without the period. Lab: the twins of `edges_all_seam_15`, `edges_all_seam_20` and `edges_all_285`.
+- sampled: no new site. retries: none. splits: none. slow-downs: one search that two curves stay apart, on a closed net with no period whose loop has a seam elsewhere. The example with its check, on nets, Sample, release, one core, G instructions, without the second change then with it: 0 degrees 71.404, 71.397; 45 degrees 73.027, 73.014. Built now: 15 degrees 75.788, 20 degrees 76.587. Not measured: the op alone, Prove.
+- Open, on main alike: on the nets a rail may stay in two to four edges (up to 59 edges and 34 vertices for the analytic body's 55 and 30), and at 23, 29 to 37, 41 and 43 degrees the round across the seam is two faces (27 for 26). The volume is the same.
