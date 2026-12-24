@@ -4,6 +4,8 @@ use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface
 use crate::thin::outward_plane;
 use scx_brep::{EdgeShape, FaceSide};
 use scx_curve::Curve;
+use scx_num::tol::rounding_of_copies;
+use scx_num::vector3d::Point3;
 
 // A circular rim on an adjacent wall is entirely below the old
 // plane, but straddles the new one. Keeping the old loops would
@@ -70,15 +72,20 @@ pub(super) fn pair(
     };
     let (d, h) = (left.mm(), right.mm());
     let zone = body.resolution().zone().mm();
-    // The sum of the two inward clearances is affine. If positive
-    // throughout the stock box, the removed regions cannot touch.
+    // The sum of the two inward clearances is affine, so it is least at
+    // a corner of a box that holds the whole body. Positive there, the
+    // removed regions cannot touch. Each plane given may stand two zones
+    // off its level (`parallel_target`: one along it, one by its tilt),
+    // and each clearance is read at the planes' and the box's coordinates.
     let separated = d < -zone
         && h < -zone
         && body.bounding_box().is_some_and(|bounds| {
-            bounds
-                .corners()
-                .into_iter()
-                .all(|x| (p - x).dot(n) + d + (q - x).dot(m) + h > 2. * zone)
+            let far = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
+            bounds.corners().into_iter().all(|x| {
+                let size = far(x) + far(p) + far(q) + d.abs() + h.abs();
+                let slack = 4. * zone + 2. * rounding_of_copies(size).mm();
+                (p - x).dot(n) + d + (q - x).dot(m) + h > slack
+            })
         });
     if !separated {
         return Ok(None);
@@ -107,20 +114,9 @@ pub(super) fn pair(
     else {
         return Ok(None);
     };
-    // A cut may give several islands. Keep their common chart and
-    // follow the other pick through the section's own history.
+    // A cut may give several islands, each already in the plane given.
+    // Follow the other pick through the section's own history.
     let cut = super::own(cut);
-    let cut = if selected.is_some_and(|(_, s)| {
-        cut.changes
-            .faces
-            .kept(id)
-            .iter()
-            .any(|&f| cut.body.face(f).is_none_or(|g| g.surface() != s))
-    }) {
-        super::support_chart(cut, id, ask, cx, &mut budget)?
-    } else {
-        cut
-    };
     let kept = cut.changes.faces.kept(other);
     let [next] = kept.as_slice() else {
         return Err(super::topology(faces));
