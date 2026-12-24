@@ -37,8 +37,9 @@
 //! meet, one either side, meet there alone whatever `h''` is. A pair with neither is halved. What
 //! is left undecided at [`MIN_SPLIT`] or after [`HALVINGS`] falls through to the general
 //! method: profiles that run together, or cross within the tangent angle and are not proved to
-//! bend apart, and one that touches the other at its own corner. So do walls of more than [`MAX_PIECES`] spans or [`MAX_PAIRS`]
-//! pairs of them, and a window its own parameters cannot be halved in.
+//! bend apart, and one that touches the other at its own corner. So do walls of more than
+//! [`MAX_PIECES`] spans or [`MAX_PAIRS`] pairs of them, and a window its own parameters cannot
+//! be halved in.
 //!
 //! # One meeting found twice
 //!
@@ -46,9 +47,12 @@
 //! where both profiles run from the one to the other beside it, in space, and the heights both
 //! walls have there end alike, within the tolerance. A profile need not lie square to the
 //! sweep, so two of its branches, or one that leaves in height and comes back, may pass one
-//! point seen along it: those are two meetings where their stretches of the sweep are apart, and
-//! else the pair falls through; neither is cut to the other or joined with it. Only what is left after the cut to the heights both walls have there is compared,
-//! and one counted in another must cross or touch the same way.
+//! point seen along it: those are two meetings where their stretches of the sweep are apart,
+//! and else the pair falls through; neither is cut to the other or joined with it. Within the
+//! tangent angle, where a touch may be long, the profiles must also be proved to stay within
+//! the tolerance of one another all the way: where they part past it between, the two are two,
+//! and undecided the pair falls through. Only what is left after the cut to the heights both
+//! walls have there is compared, and one counted in another must cross or touch the same way.
 
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
@@ -302,6 +306,28 @@ impl Wall {
         Some(out)
     }
 
+    /// The second derivative of the profile's height along `n` over `d`, over the range `[r0, r1]` of one
+    /// span; `None` where it is not proved a graph over `d` there.
+    fn bend(&self, [r0, r1]: [f64; 2], [d, n]: [Vec3; 2]) -> Option<Ivl> {
+        let profile = &self.sw.profile;
+        // The range's own span, the one above its start and below its end: a point between
+        // them may round to either and name a neighbour.
+        let knots = profile.knot_vector();
+        let span = knots.span(r0, Approach::Above).ok()?;
+        if knots.span(r1, Approach::Below).ok()? != span {
+            return None;
+        }
+        let (_, [v, k]) = profile.jet_on_piece::<Ivl, 2>(span, Ivl::new(r0, r1))?;
+        let on = |v: [Ivl; 3], w: Vec3| {
+            let [x, y, z] = v;
+            x * Ivl::from(w.x) + y * Ivl::from(w.y) + z * Ivl::from(w.z)
+        };
+        let (xd, yd) = (on(v, d), on(v, n));
+        let over = xd * xd * xd;
+        let turns = xd * on(k, n) - yd * on(k, d);
+        (over.lo > 0.0 || over.hi < 0.0).then(|| turns / over)
+    }
+
     fn scale(&self) -> f64 {
         let points = self.sw.profile.points().iter().flatten();
         let reach = self.heights[0].abs().max(self.heights[1].abs());
@@ -506,7 +532,20 @@ impl View {
                 let beside = self
                     .beside(a, 0, &m, k, reach)
                     .zip(self.beside(b, 1, &m, k, reach));
-                if alike && beside.is_some_and(|(x, y)| x.max(y) <= self.tol) {
+                // a touch's long reach holds along the one stretch that is within the tolerance
+                let shallow = [m.meet.contact, k.meet.contact].contains(&Contact::Tangent);
+                if let Some(((_, x), (_, y))) = &beside
+                    && shallow
+                    && (p - q).length() > 2.0 * self.tol
+                    && !self.joined(a, b, k, [x.as_slice(), y.as_slice()])?
+                {
+                    continue;
+                }
+                if alike
+                    && beside
+                        .as_ref()
+                        .is_some_and(|((x, _), (y, _))| x.max(*y) <= self.tol)
+                {
                     k.sines.extend(m.sines);
                     if !k.holds() {
                         return None;
@@ -524,9 +563,16 @@ impl View {
     }
 
     /// How far along the sweep the profile of `c`, operand `i`, leaves `k` on its way there from
-    /// `m`, straight or over its seam where it is closed; `None` where it does not stay beside
-    /// `k` seen along the sweep.
-    fn beside(&self, c: &Wall, i: usize, m: &Found, k: &Found, reach: f64) -> Option<f64> {
+    /// `m`, and that way, straight or over its seam where it is closed; `None` where it does not
+    /// stay beside `k` seen along the sweep.
+    fn beside(
+        &self,
+        c: &Wall,
+        i: usize,
+        m: &Found,
+        k: &Found,
+        reach: f64,
+    ) -> Option<(f64, Vec<[f64; 2]>)> {
         let get = |f: &Found| Some((*f.meet.at.get(i)?, *f.points.get(i)?));
         let ((p, _), (q, o)) = (get(m)?, get(k)?);
         let far = 2.0 * (reach + self.tol);
@@ -543,7 +589,7 @@ impl View {
         };
         let (lo, hi) = (p.min(q), p.max(q));
         if let Some(most) = near(lo, hi) {
-            return Some(most);
+            return Some((most, vec![[lo, hi]]));
         }
         let domain = c.sw.profile.knot_vector().ends();
         let (s0, s1) = if c.period.is_some() {
@@ -556,7 +602,8 @@ impl View {
         if !closed {
             return None;
         }
-        Some(near(s0, lo)?.max(near(hi, s1)?))
+        let most = near(s0, lo)?.max(near(hi, s1)?);
+        Some((most, vec![[s0, lo], [hi, s1]]))
     }
 
     fn size(&self, x: &Piece) -> f64 {
@@ -682,29 +729,7 @@ impl View {
         let [o, along] = a.at(x, x.mid())?;
         let (o, d) = (self.flat(o), Vec3::from(self.flat(along).normalized()?));
         let n = self.e.cross(d);
-        // the second derivative of each piece's height over `d`, over which it is a graph
-        let bend = |c: &Wall, r: &Piece| -> Option<Ivl> {
-            let profile = &c.sw.profile;
-            // The piece's own span, the one above its start and below its end: a point between
-            // them may round to either and name a neighbour.
-            let [r0, r1] = r.range;
-            let knots = profile.knot_vector();
-            let span = knots.span(r0, Approach::Above).ok()?;
-            if knots.span(r1, Approach::Below).ok()? != span {
-                return None;
-            }
-            let u = Ivl::new(r0, r1);
-            let (_, [v, k]) = profile.jet_on_piece::<Ivl, 2>(span, u)?;
-            let on = |v: [Ivl; 3], w: Vec3| {
-                let [x, y, z] = v;
-                x * Ivl::from(w.x) + y * Ivl::from(w.y) + z * Ivl::from(w.z)
-            };
-            let (xd, yd) = (on(v, d), on(v, n));
-            let over = xd * xd * xd;
-            let turns = xd * on(k, n) - yd * on(k, d);
-            (over.lo > 0.0 || over.hi < 0.0).then(|| turns / over)
-        };
-        let (bend_a, bend_b) = (bend(a, x)?, bend(b, y)?);
+        let (bend_a, bend_b) = (a.bend(x.range, [d, n])?, b.bend(y.range, [d, n])?);
         // both over the heights' common stretch
         let across = |c: &Wall, r: &Piece, p: f64| Some((self.flat(c.at(r, p)?[0]) - o).dot(d));
         let (a0, a1) = (across(a, x, x.range[0])?, across(a, x, x.range[1])?);
@@ -785,6 +810,83 @@ impl View {
             (near, Place::End)
         };
         (at.0.abs() <= self.tol && at.1.abs() <= TANGENT_SINE).then(|| flat(at, place))
+    }
+
+    /// Whether the profiles stay within the tolerance of one another all the way along `ways`,
+    /// from another meeting to `k`, their heights read over the direction of the first at `k`:
+    /// not where they part past it at a point between, and `None` where neither is proved. A
+    /// height is no further from its chord than its greatest second derivative times an eighth
+    /// of the chord's length squared.
+    fn joined(&self, a: &Wall, b: &Wall, k: &Found, ways: [&[[f64; 2]]; 2]) -> Option<bool> {
+        let [first, _] = k.slopes;
+        let (o, d) = (
+            self.flat(k.points[0]),
+            Vec3::from(self.flat(first).normalized()?),
+        );
+        let n = self.e.cross(d);
+        // each way's stretches within one span, and what they cover along `d`
+        let runs = |c: &Wall, way: &[[f64; 2]]| -> Option<Vec<(Piece, [f64; 2])>> {
+            let mut out: Vec<(Piece, [f64; 2])> = Vec::new();
+            let mut rising = None;
+            for &[lo, hi] in way {
+                let mut at = lo;
+                let knots = c.sw.profile.knots().iter().copied();
+                for p in knots.filter(|&p| p > lo && p < hi).chain([hi]) {
+                    if p <= at {
+                        continue;
+                    }
+                    let x = Piece {
+                        range: [at, p],
+                        ends: [false; 2],
+                        hull: Vec::new(),
+                    };
+                    let on = |p: f64| Some((self.flat(c.at(&x, p)?[0]) - o).dot(d));
+                    let (s, t) = (on(at)?, on(p)?);
+                    if *rising.get_or_insert(t > s) != (t > s) {
+                        return None;
+                    }
+                    out.push((x, [s.min(t), s.max(t)]));
+                    at = p;
+                }
+            }
+            Some(out)
+        };
+        let [way_a, way_b] = ways;
+        let (xs, ys) = (runs(a, way_a)?, runs(b, way_b)?);
+        let mut todo = Vec::new();
+        for (x, [s0, s1]) in &xs {
+            for (y, [t0, t1]) in &ys {
+                let (lo, hi) = (s0.max(*t0), s1.min(*t1));
+                if lo < hi {
+                    todo.push((x, y, lo, hi));
+                }
+            }
+        }
+        let most = self.tol + self.w;
+        let mut halvings = 0;
+        while let Some((x, y, lo, hi)) = todo.pop() {
+            let read = |t: f64| -> Option<(f64, [f64; 2])> {
+                let (p, q) = (self.foot(a, x, o, d, t)?, self.foot(b, y, o, d, t)?);
+                Some(((a.at(x, p)?[0] - b.at(y, q)?[0]).dot(n).abs(), [p, q]))
+            };
+            let ((h0, [p0, q0]), (h1, [p1, q1])) = (read(lo)?, read(hi)?);
+            if h0.max(h1) > most {
+                return Some(false);
+            }
+            let part = |c: &Wall, p: f64, q: f64| c.bend([p.min(q), p.max(q)], [d, n]);
+            let bends = part(a, p0, p1).zip(part(b, q0, q1));
+            let bow = bends.map(|(x, y)| 0.125 * (x - y).mag() * (hi - lo) * (hi - lo));
+            if hi - lo <= self.w || bow.is_some_and(|bow| h0.max(h1) + bow <= most) {
+                continue;
+            }
+            halvings += 1;
+            let mid = 0.5 * (lo + hi);
+            if halvings > HALVINGS || mid <= lo || mid >= hi {
+                return None;
+            }
+            todo.extend([(x, y, lo, mid), (x, y, mid, hi)]);
+        }
+        Some(true)
     }
 
     /// The parameter in `r`, over which `c` is a graph over `d`, whose point stands at `t` along

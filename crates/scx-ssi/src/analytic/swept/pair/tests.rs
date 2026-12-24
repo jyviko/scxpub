@@ -11,7 +11,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::super::{Contact, Intersection};
-use super::pair;
+use super::{Swept, View, Wall, pair};
 
 const TOL: f64 = 1e-5;
 
@@ -423,6 +423,87 @@ fn a_shallow_dip_has_two_crossings() {
                 }
             }
         }
+    }
+}
+
+/// Three quadratic spans joined C1 over a flat: `5e-6` off it at `x = 0`, level there but for
+/// `1e-8`, `3.5e-5` off it at 0.015, and through it at 0.0262 at a slope of 0.004. The touch at the
+/// first is no part of the crossing, and the crossing no part of the touch, though every hull is
+/// near: two rulings. So where the first span starts before 0 and holds its least height.
+#[test]
+fn a_touch_does_not_take_a_crossing_past_a_gap() {
+    let flat = polyline(&[[-0.01, 0.0, 0.0], [0.04, 0.0, 0.0]], [0.0, 0.0, 8.0]);
+    let spans = [
+        [5e-6, 0.0, 0.2],
+        [25e-6, 0.004, -0.4],
+        [25e-6, -0.004, -0.005],
+    ];
+    let root = {
+        // 25e-6 + 2e-10 - (0.004 - 1e-8) u - 0.005 u^2 = 0
+        let (c, b): (f64, f64) = (25e-6 + 2e-10, 0.004 - 1e-8);
+        0.02 + 2.0 * c / (b + (b * b + 0.02 * c).sqrt())
+    };
+    for start in [0.0, -0.001] {
+        let mut p: Vec<[f64; 3]> = Vec::new();
+        for (i, [c0, c1, c2]) in spans.into_iter().enumerate() {
+            let from = 0.01 * i as f64;
+            let (u0, u1) = (if i == 0 { start } else { 0.0 }, 0.01);
+            // the blossom of the span's quadratic
+            let at = |u: f64, v: f64| {
+                let (m, x) = (0.5 * (u + v), from + 0.5 * (u + v));
+                [x, c0 + c1 * m + c2 * u * v + 1e-8 * x, 0.0]
+            };
+            if i == 0 {
+                p.push(at(u0, u0));
+            }
+            p.extend([at(u0, u1), at(u1, u1)]);
+        }
+        let knots = [
+            start, start, start, 0.01, 0.01, 0.02, 0.02, 0.03, 0.03, 0.03,
+        ];
+        let wave = swept(2, &knots, &p, [0.0, 0.0, 8.0]);
+        for (a, b) in [(&flat, &wave), (&wave, &flat)] {
+            let walls = |n: &NurbsSurface<3>| {
+                let e = scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0);
+                Wall::of(
+                    (Swept::along(n, ParamAxis::V, TOL).unwrap(), None),
+                    &over(n),
+                    e,
+                )
+            };
+            let (x, y) = (walls(a).unwrap(), walls(b).unwrap());
+            let view = View {
+                e: x.up,
+                w: 1e-11,
+                tol: TOL,
+            };
+            let mut met = view.meets(&x, &y).unwrap();
+            met.reverse();
+            let mut xs: Vec<f64> = view
+                .once(&x, &y, met)
+                .unwrap()
+                .iter()
+                .map(|(m, _)| m.points[0].x)
+                .collect();
+            xs.sort_by(f64::total_cmp);
+            let mut ys: Vec<f64> = met_at(a, b);
+            ys.sort_by(f64::total_cmp);
+            for got in [xs, ys] {
+                assert_eq!(got.len(), 2, "{start}: {got:?}");
+                assert!(got[0].abs() < 1e-5, "{start}: {got:?}");
+                assert!((got[1] - root).abs() < 1e-7, "{start}: {got:?} for {root}");
+            }
+        }
+    }
+}
+
+fn met_at(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Vec<f64> {
+    match pair(a, &over(a), b, &over(b), TOL, TOL) {
+        Some(Intersection::Pieces { curves, points }) if points.is_empty() => curves
+            .iter()
+            .map(|c| c.curve.point(c.span.min()).x)
+            .collect(),
+        other => panic!("{other:?}"),
     }
 }
 
