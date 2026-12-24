@@ -1880,9 +1880,10 @@ fn feature(
         let Some((normal, frame, Some(segs))) = planar else {
             return Ok(None);
         };
+        let faces = to_other_mouths(body, support, (&walls, &rims), asked, budget)?;
         let inside = cut_inside(
             body,
-            &walls,
+            &faces,
             (&walls, &rims),
             (normal, &frame),
             footbox,
@@ -1890,7 +1891,7 @@ fn feature(
         );
         return Ok(Some(Feature {
             support,
-            faces: walls.into_iter().collect(),
+            faces: faces.into_iter().collect(),
             column: None,
             through: Some(Through {
                 frame,
@@ -2043,6 +2044,54 @@ fn feature(
         }),
         through: None,
     }))
+}
+
+/// The faces of a cut through the body, from its `walls` at the mouth `rims` on `support` as far
+/// as its other mouths: the holes it leaves in a plane face (row `PF7986`: a counterbore's floor and
+/// the bore under it go with its wall; the wall gone alone, its floor stood over nothing). Where
+/// it reaches the support or an asked edge another way, a mouth it shares with the outline of a
+/// face, its walls alone.
+fn to_other_mouths(
+    body: &Brep,
+    support: FaceId,
+    (walls, rims): (&BTreeSet<FaceId>, &BTreeSet<scx_brep::EdgeId>),
+    asked: &BTreeSet<scx_brep::EdgeId>,
+    budget: &mut scx_num::budget::Budget,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let mouth = |g: FaceId, e: scx_brep::EdgeId| {
+        body.face(g).is_some_and(|face| {
+            matches!(face.surface(), Surface::Plane(_))
+                && face
+                    .loops()
+                    .zip(&face.record().loops)
+                    .find(|(l, _)| l.uses().any(|u| u.edge().id() == e))
+                    .is_some_and(|(_, l)| l.is_outer(face.surface()) == Some(false))
+        })
+    };
+    let mut faces = walls.clone();
+    let mut front: Vec<FaceId> = walls.iter().copied().collect();
+    while let Some(f) = front.pop() {
+        budget.charge(1)?;
+        let Some(face) = body.face(f) else {
+            continue;
+        };
+        for e in face.uses().map(|u| u.edge()) {
+            if rims.contains(&e.id()) {
+                continue;
+            }
+            for g in e.fins().map(|fin| fin.face) {
+                if faces.contains(&g) || (g != support && mouth(g, e.id())) {
+                    continue;
+                }
+                if g == support || asked.contains(&e.id()) {
+                    return Ok(walls.clone());
+                }
+                faces.insert(g);
+                front.push(g);
+            }
+        }
+    }
+    Ok(faces)
 }
 
 /// Whether the `faces` of a cut keep inside its footprint's prism to within the zone, all the way

@@ -34,7 +34,7 @@ fn over(late: bool) -> f64 {
     if late { 5.0 } else { 1.0 }
 }
 
-const FEATURES: [Feature; 6] = [
+const FEATURES: [Feature; 8] = [
     ("round pin", BooleanOp::Union, |x, y, _| {
         rod(x, y, 10.0, 0.4, 8.0)
     }),
@@ -56,6 +56,22 @@ const FEATURES: [Feature; 6] = [
     ("through hole", BooleanOp::Subtract, |x, y, late| {
         rod(x, y, -1.0, 0.4, TOP + 1.0 + over(late))
     }),
+    ("counterbore through", BooleanOp::Subtract, |x, y, late| {
+        union(
+            &rod(x, y, -1.0, 0.2, TOP),
+            &rod(x, y, 9.0, 0.4, TOP - 9.0 + over(late)),
+        )
+    }),
+    (
+        "square over a round hole",
+        BooleanOp::Subtract,
+        |x, y, late| {
+            union(
+                &rod(x, y, -1.0, 0.2, TOP),
+                &square(x, y, 9.0, TOP - 9.0 + over(late)),
+            )
+        },
+    ),
 ];
 
 fn with(b: &Brep, (_, how, make): &Feature, [x, y]: [f64; 2], late: bool) -> Brep {

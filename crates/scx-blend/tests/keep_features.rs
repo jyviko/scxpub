@@ -1018,6 +1018,61 @@ fn a_hole_through_the_body_in_a_concave_round_s_band_runs_through_the_fill() {
     assert_near_closed_form(v, want);
 }
 
+/// A hole of several parts through the body runs through the fill as a plain one does (PF7986): a
+/// counterbore, one wider at its foot, a countersink, and a counterbore whose bore another hole
+/// crosses from side to side. The pin's Offset Face keeps the counterbore, its fillet refuses it.
+#[test]
+fn a_stepped_hole_through_the_body_runs_through_the_fill() {
+    let hole = |z: f64, r: f64, h: f64| cylinder([20.0, 12.0, z], UP, r, h);
+    let bore = |r: f64| hole(-1.0, r, 20.0);
+    let join = |a: &Brep, b: &Brep| op(a, b, BooleanOp::Union);
+    let (big, small) = (PI * 0.25, PI * 0.04);
+    let counterbore = join(&bore(0.2), &hole(17.0, 0.5, 4.0));
+    let crossing = cylinder([-1.0, 12.0, 8.0], [1.0, 0.0, 0.0], 0.1, 42.0);
+    // two cylinders r 0.2 and 0.1 whose axes cross square: twice the chord of the larger over
+    // the smaller's disc
+    let shared = simpson(
+        |t| {
+            4.0 * 0.01
+                * fmath::cos(t)
+                * fmath::cos(t)
+                * (0.04 - 0.01 * fmath::sin(t).powi(2)).sqrt()
+        },
+        -PI / 2.0,
+        PI / 2.0,
+        400,
+    );
+    for (name, cut, void) in [
+        ("counterbore", counterbore.clone(), 3.0 * big + 17.0 * small),
+        (
+            "wider at its foot",
+            join(&hole(-1.0, 0.8, 5.0), &hole(3.0, 0.5, 18.0)),
+            4.0 * PI * 0.64 + 16.0 * big,
+        ),
+        (
+            "countersink",
+            join(
+                &bore(0.2),
+                &join(
+                    &cone([20.0, 12.0, 19.0], 0.2, 0.5, 1.0),
+                    &hole(20.0, 0.5, 1.0),
+                ),
+            ),
+            19.0 * small + frustum(0.2, 0.5, 1.0),
+        ),
+        (
+            "crossed counterbore",
+            join(&counterbore, &crossing),
+            3.0 * big + 17.0 * small + 40.0 * PI * 0.01 - shared,
+        ),
+    ] {
+        let (v, faces) = step_rounded_with(&cut, BooleanOp::Subtract)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        println!("concave through hole, {name}: volume {v:.17}, faces {faces}");
+        assert_near_closed_form(v, 28000.0 + 40.0 * spandrel(3.0) - fill_over_disc() - void);
+    }
+}
+
 /// A hole through the body that leans or tapers goes straight up from its mouth through the fill,
 /// as a blind one does (PF7800, and as solidcore's Offset Face carries one): the fill over the mouth
 /// is open, whatever the walls do below it. A lean along the edge or off it by `asin 0.28`, and a cone
