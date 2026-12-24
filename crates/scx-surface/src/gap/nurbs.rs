@@ -96,27 +96,43 @@ fn parts(kv: &KnotVector, t: Ivl, o: Ivl) -> Option<(Vec<Part>, bool)> {
         .iter()
         .zip(ends.iter().skip(1))
         .map(|(&a, &b)| {
-            let span = kv.span(a + (b - a) / 2.0, Approach::Above).ok()?;
-            Some((o, Ivl::new(a, b), span))
+            // The span that runs up from the low end. The middle of ends an ulp apart is one of
+            // them, and at the high one the span after this part's.
+            let span = kv.span(a, Approach::Above).ok()?;
+            let (lo, hi) = (*kv.knots().get(span)?, *kv.knots().get(span + 1)?);
+            let holds = (lo <= a || lo <= dlo) && (b <= hi || dhi <= hi);
+            holds.then_some((o, Ivl::new(a, b), span))
         })
         .collect::<Option<Vec<_>>>()?;
     Some((out, c1))
 }
 
 /// A part of a box: the whole periods taken off, the part's box, and its span.
-type Part = (Ivl, Ivl, usize);
+pub(super) type Part = (Ivl, Ivl, usize);
 
 /// One direction of a uv box taken into the surface's domain by whole periods: for each
 /// shift `o` (an enclosure of `k` periods) whose box `t - o` meets the domain, `o` with
 /// [`parts`] of that box kept within the domain, and whether every line crossed keeps the
 /// surface C1 (the cut is taken as not, where the box crosses it). A direction without a
 /// period, or a box in the domain, has the one shift zero and [`parts`] of `t` itself (an
-/// end span continued past the domain). `None` where `t` is not finite, or a period wide
-/// or wider.
-fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, bool)> {
+/// end span continued past the domain): at the domain's high end that is the limit from
+/// inside, where the surface is evaluated at the low end ([`wraps`]). `None` where `t` is not
+/// finite, or a period wide or wider.
+pub(super) fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, bool)> {
+    homed_by(n, axis, t, n.period(axis))
+}
+
+/// [`homed`] with `period` in place of the direction's own: the domain's length, where a
+/// bounded direction is walked round as if it closed.
+pub(super) fn homed_by(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    t: Ivl,
+    period: Option<f64>,
+) -> Option<(Vec<Part>, bool)> {
     let kv = n.knot_vector(axis);
     let (a, b) = kv.ends();
-    let Some(p) = n.period(axis).filter(|_| !(a <= t.lo && t.hi <= b)) else {
+    let Some(p) = period.filter(|_| !(a <= t.lo && t.hi <= b)) else {
         return parts(kv, t, Ivl::from(0.0));
     };
     if !(t.lo.is_finite() && t.hi.is_finite() && t.hi - t.lo < p) {
@@ -137,6 +153,26 @@ fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, boo
         out.extend(parts);
     }
     (shifts > 0).then_some((out, c1 && shifts == 1))
+}
+
+/// `t` along `axis` as the surface is evaluated there ([`Approach::Above`]): the domain's start where
+/// [`NurbsSurface::home`] takes it there, as it does the high end of a period; else `t` itself.
+pub(super) fn read_at(n: &NurbsSurface<3>, axis: ParamAxis, t: f64) -> f64 {
+    let a = n.knot_vector(axis).ends().0;
+    if n.home(axis, t, Approach::Above).0 == a {
+        a
+    } else {
+        t
+    }
+}
+
+/// Whether the surface at the high end of `t` is read at the domain's start ([`read_at`]), so that
+/// the row there is not the limit of the box's own points: the two end rows of a net whose period
+/// is stated may stand apart ([`NurbsSurface::with_stated_period`]). [`homed`] of such a box may
+/// hold that limit alone.
+pub(super) fn wraps(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> bool {
+    let a = n.knot_vector(axis).ends().0;
+    t.hi != a && read_at(n, axis, t.hi) == a
 }
 
 /// The partials of `n` to order `N` over the box `uv`, hulled over its pieces, and whether
@@ -176,7 +212,7 @@ pub(super) fn point_over(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Ivl; 3]> 
 }
 
 /// `j` with `o` taken off its value (exactly when `o` is zero).
-fn shifted(j: Jet2, o: Ivl) -> Jet2 {
+pub(super) fn shifted(j: Jet2, o: Ivl) -> Jet2 {
     if o.lo == 0.0 && o.hi == 0.0 {
         return j;
     }

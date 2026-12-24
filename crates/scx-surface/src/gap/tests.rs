@@ -5589,3 +5589,31 @@ fn a_held_search_whose_pieces_stay_unbounded_when_too_narrow_to_cut_ends_undecid
     // the search used to end), then cuts until the work has doubled
     assert_eq!(budget.used(), 108, "{} units", budget.used());
 }
+
+/// Row `PF7584`: a part takes the span that runs up from its low end. A middle span one ulp wide
+/// has no middle: `a + (b - a) / 2` rounds to `b`, whose span above is the one after. Past the
+/// domain the end spans are continued.
+#[test]
+fn a_part_an_ulp_wide_takes_its_own_span() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let a = 0.5_f64.next_up();
+    let b = a.next_up();
+    assert_eq!(a + (b - a) / 2.0, b);
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, a, a, b, b, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = (0..14).map(|k| [f64::from(k / 2), f64::from(k % 2), 0.0]);
+    let net = Net::new(7, 2, points.collect()).unwrap();
+    let n = NurbsSurface::new(u, v, net, None).unwrap();
+    let spans = |lo: f64, hi: f64| {
+        let (parts, _) = nurbs::homed(&n, ParamAxis::U, Ivl::new(lo, hi)).unwrap();
+        let of = |(_, t, s): nurbs::Part| (t.lo, t.hi, s);
+        parts.into_iter().map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(spans(a, b), [(a, b, 4)]);
+    assert_eq!(spans(0.0, 1.0), [(0.0, a, 2), (a, b, 4), (b, 1.0, 6)]);
+    assert_eq!(spans(-0.5, a), [(-0.5, a, 2)]);
+    assert_eq!(spans(b, 1.5), [(b, 1.5, 6)]);
+    assert_eq!(spans(-0.5, -0.25), [(-0.5, -0.25, 2)]);
+    assert_eq!(spans(1.25, 1.5), [(1.25, 1.5, 6)]);
+}
