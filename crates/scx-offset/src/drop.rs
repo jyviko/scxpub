@@ -230,7 +230,8 @@ fn tangent_supports(body: &Brep, f: FaceId, tol: f64, cx: &mut Cx<'_>) -> Option
 
 /// The decision site `RoundSupports` (row PF7689): the supports of a round `f` whose stored net
 /// has no bound but is held to `tol` at its samples ([`sampled_supports`]), taken by its
-/// definition under Sample; otherwise `None`, and its edges are proved tangent one by one.
+/// definition under Sample; otherwise, and for a round moved or scaled since it was made, `None`,
+/// and its edges are proved tangent one by one.
 fn sampled_round(body: &Brep, f: FaceId, tol: f64, cx: &mut Cx<'_>) -> Option<BTreeSet<FaceId>> {
     let read = cx
         .fork_decision_when(
@@ -643,21 +644,32 @@ mod tests {
 
     use scx_blend::{BlendAsk, Chamfer, Size, blend};
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
     use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_local::blend::stored_supports;
     use scx_make::Span;
     use scx_num::budget::Stop;
+    use scx_num::cert::Owed;
     use scx_num::frame::Frame;
+    use scx_num::math::Affine;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_planar::{Region, Segment};
+    use scx_surface::Surface;
     use scx_surface::blend::Section;
 
     fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// [`with_cx`] under Sample.
+    fn with_sample<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
         f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
     }
 
@@ -801,5 +813,88 @@ mod tests {
         let read = |f| with_cx(|cx| super::tangent_supports(&b, f, tol, cx));
         assert_eq!(read(chamfer), None);
         assert_eq!(read(round), stored_supports(&b, round));
+    }
+
+    /// The tower of the acid test 9, a square twisted by 45 degrees up its height, cut to a ball
+    /// and its edges on the ball rounded by 1, all under Sample.
+    fn rounded_tower() -> Brep {
+        let mm = Length::from_mm;
+        let square = |turn: f64, z: f64| {
+            let p = |k: i32| {
+                let a = (45.0 + turn + 90.0 * f64::from(k)).to_radians();
+                let h = 800f64.sqrt();
+                Point2::new(h * scx_num::fmath::cos(a), h * scx_num::fmath::sin(a))
+            };
+            scx_make::loft::Section::new(
+                at([0.0, 0.0, z]),
+                (0..4).map(|k| Segment::line(p(k), p(k + 1))).collect(),
+            )
+        };
+        let sections = [square(0.0, 0.0), square(45.0, 100.0)];
+        let how = scx_make::loft::Loft::new();
+        let b = with_sample(|cx| scx_make::loft::loft(&sections, &how, cx).unwrap().body);
+        let ball = with_sample(|cx| scx_make::sphere(&at([0.0, 0.0, 50.0]), mm(55.0), cx))
+            .unwrap()
+            .body;
+        let b = with_sample(|cx| boolean(&b, &ball, BooleanOp::Intersect, cx))
+            .unwrap()
+            .body;
+        let round = |s: &Surface| matches!(s, Surface::Sphere(_));
+        let wall = |s: &Surface| !matches!(s, Surface::Sphere(_) | Surface::Plane(_));
+        let edges = b
+            .edges()
+            .filter(|e| {
+                let on = |k: &dyn Fn(&Surface) -> bool| {
+                    e.fins().any(|n| k(b.face(n.face).unwrap().surface()))
+                };
+                on(&round) && on(&wall)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        with_sample(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+    }
+
+    /// A round's sampled net goes by its definition only where it was made (1270O on row PF7689):
+    /// scaled by 4, the fit's miss is four times what it states, and its radius of 4 is not used
+    /// up by an offset of 1.5. Neither there nor past its radius is it taken by the sampled arm.
+    #[test]
+    fn a_scaled_rounds_sampled_net_is_not_read_by_its_definition() {
+        let doc = Document::default();
+        let b = rounded_tower();
+        let mut d = b.clone().into_draft();
+        let by = Affine::uniform_scaling(Point3::ORIGIN, 4.0).unwrap();
+        d.transform(&by, &doc).unwrap();
+        let scaled = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let dropped = |b: &Brep, inward: f64| {
+            let asks: Vec<_> = b
+                .faces()
+                .map(|f| (f.id(), Length::from_mm(-inward)))
+                .collect();
+            with_sample(|cx| {
+                let mark = cx.scratch.owed_mark();
+                let set = super::collapsing(b, &asks, cx).unwrap();
+                let owed = cx.scratch.take_owed(mark);
+                (set, owed.iter().any(|o| o.owed == Owed::RoundSupports))
+            })
+        };
+        let rounds: BTreeSet<FaceId> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert!(rounds.len() >= 16, "{}", rounds.len());
+        assert_eq!(dropped(&b, 1.5), (rounds, true));
+        for inward in [1.5, 5.0] {
+            assert_eq!(
+                dropped(&scaled, inward),
+                (BTreeSet::new(), false),
+                "{inward}"
+            );
+        }
     }
 }

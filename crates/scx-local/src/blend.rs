@@ -1052,6 +1052,9 @@ pub fn stored_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
 /// Sample stores it). Whatever is decided by them rests on that fit: for the sampled arm of a
 /// decision site only (`RoundSupports`, row `PF7689`).
 ///
+/// `None` for a round moved or scaled since it was made: the fit's miss is in the lengths it was
+/// made in, not the body's.
+///
 /// [`BlendNet::sampled`]: scx_surface::blend::BlendNet::sampled
 #[must_use]
 pub fn sampled_supports(body: &Brep, f: FaceId, tol: f64) -> Option<BTreeSet<FaceId>> {
@@ -1061,6 +1064,9 @@ pub fn sampled_supports(body: &Brep, f: FaceId, tol: f64) -> Option<BTreeSet<Fac
     let Definition::Blend(b) = p.definition() else {
         return None;
     };
+    if *b.place() != Affine::IDENTITY {
+        return None;
+    }
     b.base().sampled().filter(|most| *most <= tol)?;
     match by_definition(body, f, b) {
         Local::Round(r) => Some(r.supports),
