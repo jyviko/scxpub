@@ -680,3 +680,60 @@ fn a_rim_dipping_past_the_resolution_builds_wherever_its_seam_stands() {
     }
     assert!(bad.is_empty(), "{} bad:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// A cube wholly inside a block or a cylinder, its one corner on the other's skin from within
+/// (PF7363, review 1241P): the difference keeps the skin and the cavity's walls both, meeting
+/// at that point, one vertex they share, on a flat face and on a curved one. Before, neither
+/// held the other's point and the Full check found the two touching (`ShellsTouch`). The other
+/// operations keep one of the two boundaries and hold no touch.
+#[test]
+fn a_cavitys_corner_on_the_skin_from_within_is_one_vertex_of_both() {
+    let at = [10.0, 10.0, 10.0];
+    let cube = corner_down(at);
+    let wide = made_block(
+        &frame([0.0, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [20.0, 20.0, 20.0],
+    );
+    let round = cylinder(
+        &frame([-10.0, 10.0, 20.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(10.0),
+        Length::from_mm(40.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    for (name, outer, whole) in [("block", &wide, 8000.0), ("cylinder", &round, 4000.0 * PI)] {
+        for (op, a, b, want, faces) in [
+            (BooleanOp::Subtract, outer, &cube, whole - 125.0, 4),
+            (BooleanOp::Intersect, outer, &cube, 125.0, 3),
+            (BooleanOp::Union, outer, &cube, whole, 0),
+        ] {
+            let what = format!("{name} {op:?}");
+            let done = boolean(a, b, op, &mut PlainCx::new().cx(&Document::default()))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let v = volume(&done.body);
+            assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} {want}");
+            assert!(done.body.removed().is_empty(), "{what}");
+            let check = scx_check::check(
+                &done.body,
+                &mut PlainCx::new().cx(&Document::default()),
+                Scope::Full,
+            )
+            .unwrap();
+            assert!(check.is_clean(), "{what}: {check:?}");
+            let there: Vec<_> = done
+                .body
+                .vertices()
+                .filter(|v| v.point().distance(Point3::new(at[0], at[1], at[2])) < 1e-9)
+                .collect();
+            assert_eq!(there.len(), usize::from(faces > 0), "{what}");
+            for v in there {
+                let round: std::collections::BTreeSet<_> = v
+                    .edges()
+                    .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+                    .collect();
+                assert_eq!(round.len(), faces, "{what}");
+            }
+        }
+    }
+}

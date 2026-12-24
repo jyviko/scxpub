@@ -408,6 +408,16 @@ pub enum BooleanUnsupported {
         /// The faces.
         faces: [FaceId; 2],
     },
+    /// The operands touch at a point where the result keeps both, and the point is not proved
+    /// one both boundaries can share (PF7363): what touches does not surely leave the other's
+    /// face there, or the face's kept pieces do not surely hold it inside one of them. Built
+    /// as they are, two parts of the result would meet at a point neither holds.
+    TouchUnshared {
+        /// `a`'s entity at the touch, then `b`'s.
+        on: [Entity; 2],
+        /// The point.
+        at: Point3,
+    },
     /// A trim's or a sheet split's tool stays near the target beside a line they share, and
     /// neither that it goes past the target by more than their coincidence nor that it does
     /// not is proved, so the line is neither a cut nor a touch for sure (PF6582). The
@@ -732,6 +742,9 @@ impl BooleanError {
                 BooleanUnsupported::PoleBetweenFaces { operand, vertex } => {
                     vec![(*operand, (*vertex).into())]
                 }
+                BooleanUnsupported::TouchUnshared { on: [x, y], .. } => {
+                    vec![(Operand::from_raw(0), *x), (Operand::from_raw(1), *y)]
+                }
                 BooleanUnsupported::TouchSpread { faces }
                 | BooleanUnsupported::TouchDepth { faces, .. }
                 | BooleanUnsupported::SectionBesidePole { faces }
@@ -836,6 +849,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Nesting) => "nesting",
             Self::Unsupported(BooleanUnsupported::TouchSpread { .. }) => "touch_spread",
             Self::Unsupported(BooleanUnsupported::TouchDepth { .. }) => "touch_depth",
+            Self::Unsupported(BooleanUnsupported::TouchUnshared { .. }) => "touch_unshared",
             Self::Unsupported(BooleanUnsupported::SectionBesidePole { .. }) => {
                 "section_beside_pole"
             }
@@ -1235,6 +1249,11 @@ impl fmt::Display for BooleanError {
                 "operand 0 {a} and operand 1 {b}: how far the tool dips past the target at ({}, {}, {}) is not proved",
                 at.x, at.y, at.z
             ),
+            Self::Unsupported(BooleanUnsupported::TouchUnshared { on: [a, b], at }) => write!(
+                f,
+                "operand 0 {a} and operand 1 {b} touch at ({}, {}, {}), and the result cannot share the point",
+                at.x, at.y, at.z
+            ),
             Self::Unsupported(BooleanUnsupported::TouchSpread { faces: [a, b] }) => write!(
                 f,
                 "operand 0 {a} and operand 1 {b}: a touch spread over more than the coincidence is not built yet"
@@ -1413,6 +1432,7 @@ impl scx_brep::Located for BooleanUnsupported {
             Self::Cut(c0) => c0.loci(),
             Self::Split(c0) => c0.loci(),
             Self::Interference(c0) => c0.loci(),
+            Self::TouchUnshared { on, .. } => on.iter().flat_map(|e| e.loci()).collect(),
             Self::TouchSpread { faces }
             | Self::TouchDepth { faces, .. }
             | Self::SectionBesidePole { faces }

@@ -40,7 +40,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{About, NurbsSurface};
 use scx_surface::Surface;
 
@@ -292,6 +292,13 @@ fn trace_with<const RIM: bool>(
         };
         match trace_cell(&cell, None, budget, stop) {
             Ok(out) => {
+                // No floor is traced here, so none joins a group left at an inner edge.
+                if let Some(j) = out.joins.first() {
+                    return Ok(Err(Stall {
+                        why: StallWhy::Unresolved,
+                        at: j.uv.mid(),
+                    }));
+                }
                 arcs.extend(out.arcs);
                 ports.extend(out.ports);
                 spans.extend(out.rims.iter().filter_map(|r| zero_rim(&uv, r, j)));
@@ -1526,6 +1533,25 @@ pub(super) struct Cell<'a, R> {
     pub(super) rules: &'a R,
 }
 
+/// A node group on a cell's inner edge left to the floor join ([`CellOut::joins`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Join {
+    /// The group's squares, in the surface's uv.
+    pub(super) uv: Extent2d,
+    /// The box of the group and of the graph squares beside it that take an edge of its with
+    /// it ([`Cell::beside`]), and the largest size of those with no box: every point the zero
+    /// set may have lost there is within `more` of the box (PF7363).
+    pub(super) bbox: Extent3d,
+    pub(super) more: f64,
+}
+
+impl Join {
+    /// How far from `p` a point of the zero set lost at the group may lie.
+    pub(super) fn reach(&self, p: Point3) -> f64 {
+        up(self.bbox.max_distance_to_point(p) + self.more)
+    }
+}
+
 /// What one cell gives: arcs (with their ports) and coincident regions.
 pub(super) struct CellOut {
     pub(super) arcs: Vec<ArcOut>,
@@ -1541,8 +1567,9 @@ pub(super) struct CellOut {
     pub(super) abouts: Vec<Extent2d>,
     /// The node groups on the cell's inner edges whose own edges read no crossing and are not
     /// proved clear of the zeros, in the surface's uv (row PF2528): each must lie in one of
-    /// the `abouts` squares that a floor's end is joined at, else the trace is refused.
-    pub(super) joins: Vec<Extent2d>,
+    /// the `abouts` squares that a floor's end is joined at, with all it may have lost within
+    /// the tolerance of the node's vertex there ([`Join::reach`]), else the trace is refused.
+    pub(super) joins: Vec<Join>,
     /// The most any square read on a remade field says of the exact surfaces ([`Band`]).
     pub(super) banded: Band,
 }
@@ -2239,8 +2266,9 @@ struct Memo {
     /// - a group on the rim that reads no crossing is dropped only where the box is within the
     ///   tolerance.
     ///
-    /// A group on a cell's inner edge left to the floor join ([`CellOut::joins`]) states no
-    /// bound of its own: it is refused where no floor joins it.
+    /// A group on a cell's inner edge left to the floor join ([`CellOut::joins`]) carries the
+    /// box there: it is refused where no floor joins it, and where the box is not within the
+    /// tolerance of the vertex it is joined at ([`Join::reach`]).
     node_edges: BTreeMap<(bool, u64), Vec<[u64; 2]>>,
     /// The corners, as grid points, of the squares whose zero set is a span of the rim
     /// ([`Class::Rim`], [`Class::Corner`]): a traced chain continues the rim run there.
@@ -2472,16 +2500,37 @@ impl<R: Rules> Cell<'_, R> {
             0.125
         };
         let roots = bernstein_roots(&e, 0.0, 1.0, RootLimits::DEFAULT);
+        // A piece of the segment whose roots are not decided is one unit: where it reaches into
+        // an end's window the window holds the whole of it, never its one end alone (review
+        // 1241P). Such a piece is read as one place, so one wider than the window splits the
+        // square, as one inside the segment does.
+        let mut held = [0.0_f64, 1.0];
+        for &[p, q] in &roots.undecided {
+            if p < w || p <= held[0] {
+                held[0] = q;
+            }
+        }
+        for &[p, q] in roots.undecided.iter().rev() {
+            if q > 1.0 - w || q >= held[1] {
+                held[1] = p;
+            }
+        }
+        if held[0] > 2.0 * w || held[1] < 1.0 - 2.0 * w {
+            return None;
+        }
+        let in_window = |k: usize, x: f64| {
+            if k == 0 {
+                x < w || x <= held[0]
+            } else {
+                x > 1.0 - w || x >= held[1]
+            }
+        };
         let mut near_end = [false; 2];
         // The roots within the window of each end, counted, and the last one seen.
         let mut near = [(0_usize, 0.0_f64); 2];
         let mut inner = Vec::new();
         for &x in &roots.places {
-            let k = if x < w {
-                0
-            } else if x > 1.0 - w {
-                1
-            } else {
+            let Some(k) = (0..2).find(|&k| in_window(k, x)) else {
                 inner.push(x);
                 continue;
             };
@@ -2588,14 +2637,15 @@ impl<R: Rules> Cell<'_, R> {
         // coincidence, else every crossing of the window is kept where it lies.
         let mut proved = true;
         for (k, &grid) in ends.iter().enumerate() {
-            let in_window = |x: f64| if k == 0 { x < w } else { x > 1.0 - w };
+            let in_window = |x: f64| in_window(k, x);
             let mut places: Vec<f64> = roots.places.clone();
             if k == 1 {
                 places.reverse();
             }
             let count = places.iter().take_while(|x| in_window(**x)).count();
             let end = if k == 0 { 0.0 } else { 1.0 };
-            // One root there is a crossing, where it lies or taken at the end.
+            // One root there is a crossing, where it lies or taken at the end. An undecided
+            // piece gives two places, both of the window.
             if count < 2 {
                 continue;
             }
@@ -2959,7 +3009,7 @@ fn turned(e: &[f64], positive: bool, a: f64, b: f64, w: f64, err: f64) -> bool {
 enum Assembled {
     /// The arcs, their ports, and the node groups on the cell's inner edges left to the
     /// floor join ([`CellOut::joins`]).
-    Arcs(Vec<ArcOut>, BTreeMap<PortKey, Port>, Vec<Extent2d>),
+    Arcs(Vec<ArcOut>, BTreeMap<PortKey, Port>, Vec<Join>),
     Failed(Vec<usize>, Vec<usize>),
     Refused(Extent3d),
 }
@@ -2975,7 +3025,7 @@ struct NodeRead {
     /// The node squares to split.
     failed: Vec<usize>,
     /// The groups on the cell's inner edges left to the floor join ([`CellOut::joins`]).
-    joins: Vec<Extent2d>,
+    joins: Vec<Join>,
 }
 
 /// The `line` of a node's port key: no grid line has it.
@@ -3277,11 +3327,16 @@ impl<R: Rules> Cell<'_, R> {
             // node and the group's crossings lie in the box of both, so every point of a piece
             // lost there is within its diagonal of each of them.
             let beside = self.beside(&members, nodes, read, memo);
+            let footprint = |b: Extent3d| {
+                beside.map_or((b, 0.0), |(x, more)| (x.map_or(b, |x| b.union(x)), more))
+            };
             let with_beside = |b: Extent3d| {
-                beside.map_or_else(
-                    || diagonal(&b),
-                    |(x, more)| up(diagonal(&x.map_or(b, |x| b.union(x))) + more),
-                )
+                let (b, more) = footprint(b);
+                if more > 0.0 {
+                    up(diagonal(&b) + more)
+                } else {
+                    diagonal(&b)
+                }
             };
             let mut ring_uv = None;
             let mut reached = bbox;
@@ -3350,7 +3405,8 @@ impl<R: Rules> Cell<'_, R> {
                     let Some(uv) = uv else {
                         return Ok(Err(bbox));
                     };
-                    joins.push(uv);
+                    let (bbox, more) = footprint(bbox);
+                    joins.push(Join { uv, bbox, more });
                     continue;
                 }
                 let rimmed = sides.contains(&true);

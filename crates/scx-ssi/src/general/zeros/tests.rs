@@ -1546,7 +1546,8 @@ fn square_of(level: u32, i: u64, j: u64, g: Bounded) -> Square {
 
 /// What [`Cell::node_arcs`] makes of the node squares `nodes` beside the graph squares
 /// `graph` in a cell of field `g` over `uv`, its sides on the rim where `rim`: each
-/// chord vertex and the bound it states, or `None` where the group is refused.
+/// chord vertex and the bound it states, or `None` where the group is refused. No group is
+/// left to a floor join.
 fn node_verts(
     g: Bounded,
     uv: Extent2d,
@@ -1554,6 +1555,19 @@ fn node_verts(
     nodes: &[Square],
     graph: &[Square],
 ) -> Option<Vec<(Point2, f64)>> {
+    let (verts, joins) = node_answer(g, uv, rim, nodes, graph)?;
+    assert!(joins.is_empty());
+    Some(verts)
+}
+
+/// [`node_verts`], with the groups left to a floor join.
+fn node_answer(
+    g: Bounded,
+    uv: Extent2d,
+    rim: bool,
+    nodes: &[Square],
+    graph: &[Square],
+) -> Option<(Vec<(Point2, f64)>, Vec<Join>)> {
     let surface = flat_square();
     let (net, j, d2) = cell_bounds(&surface, &uv).unwrap();
     let plain = Plain::<false> {
@@ -1605,8 +1619,9 @@ fn node_verts(
         .unwrap();
     match got {
         Ok(found) => {
-            assert!(found.split.is_empty() && found.failed.is_empty() && found.joins.is_empty());
-            Some(arcs.iter().flat_map(|a| a.verts.clone()).collect())
+            assert!(found.split.is_empty() && found.failed.is_empty());
+            let verts = arcs.iter().flat_map(|a| a.verts.clone()).collect();
+            Some((verts, found.joins))
         }
         Err(_) => None,
     }
@@ -1709,5 +1724,203 @@ fn two_roots_at_each_end_of_an_edge_keep_both_curves() {
             }
             assert_eq!(low, 1, "C {c:e} {name}");
         }
+    }
+}
+
+/// A blind group on a cell's inner edge, left to a floor's join (row PF7363, review 1241P): the
+/// ellipse through both ends of the edge two squares share, the lower half in the node square,
+/// the upper in the graph square above, neither reading a crossing. The join carries all of
+/// it, and is taken only at a vertex within the tolerance of all of it: not where the graph
+/// square reaches past that, though the group's own box does not, nor where no chain ends at a
+/// node there. The square the join is made in is a thousand tolerances wide.
+#[test]
+fn a_blind_group_is_joined_only_where_all_it_may_hide_is_within_the_tolerance() {
+    // `4 u (u - 1) + ((v - 1/2) / b)^2` over the unit square, `b` 0.45.
+    let b = 0.45_f64;
+    let k = 0.25 / (b * b);
+    let over = |along: [f64; 3]| {
+        let c = [0.0, -2.0, 0.0].map(|x| along.map(|y| x + y));
+        let f = Bernstein2::new(2, 2, c.concat()).unwrap();
+        Bounded { f, err: 0.15 }
+    };
+    let tol = 1e-5;
+    let abouts = [Extent2d::from_bounds(-5e-3, -5e-3, 5e-3, 5e-3).unwrap()];
+    for (high, taken) in [(4e-6, true), (8e-6, false)] {
+        let (wide, tall) = (1e-6, 2.0 * high);
+        let uv = Extent2d::from_bounds(0.0, 0.0, wide, tall).unwrap();
+        // The cell runs two squares along `u`; the second is no matter here.
+        let cell = Extent2d::from_bounds(0.0, 0.0, 2.0 * wide, tall).unwrap();
+        let node = square_of(1, 0, 0, over([k, 0.0, 0.0]));
+        let above = square_of(1, 0, 1, over([0.0, 0.0, k]));
+        let whole = over([k, -k, k]);
+        let (verts, joins) = node_answer(whole, cell, false, &[node], &[above]).unwrap();
+        assert!(verts.is_empty());
+        let [join] = joins.as_slice() else {
+            panic!("{joins:?}");
+        };
+        // The knot's vertex, in the node square.
+        let vertex = Point2::new(0.5 * wide, 0.1 * high);
+        let point = |p: Point2| flat_square().point(p);
+        let reach = join.reach(point(vertex));
+        let mut far = 0.0_f64;
+        for i in 0..64 {
+            let (s, c) = scx_num::fmath::sin_cos(f64::from(i) * core::f64::consts::TAU / 64.0);
+            let lost = Point2::new(wide * (0.5 + 0.5 * c), tall * (0.5 + b * s));
+            assert!(uv.contains(lost));
+            far = far.max(lost.distance(vertex));
+        }
+        assert!(far <= reach, "{far} past {reach}");
+        // The group's own box is within the tolerance either way.
+        assert!(wide.hypot(high) < tol);
+        assert_eq!(far <= tol, taken);
+        let chain = |end| Chain {
+            verts: vec![(Point2::new(1.0, 0.0), 0.0), (vertex, 0.0)],
+            ends: Some([Open::Rim, end]),
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        };
+        let joined =
+            |end| crate::general::field::joined_at(join, &[chain(end)], (&abouts, 7), tol, point);
+        assert_eq!(joined(Open::Node(7)), taken, "{high}");
+        assert!(!joined(Open::Rim) && !joined(Open::Loose) && !joined(Open::Node(3)));
+    }
+}
+
+/// The crossings [`Cell::crossings`] reads on the segment `[a, b]` (in the cell's unit) of the
+/// line `t = 0` of a field `along` it, rising by `off` across it; the cell is the unit square
+/// at 1e-5, so a root is taken at the segment's end within 2.5e-6.
+fn read_line(
+    along: &[f64],
+    off: f64,
+    [a, b]: [f64; 2],
+    ends: [bool; 2],
+) -> Option<(Vec<f64>, bool)> {
+    let surface = flat_square();
+    let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (net, j, d2) = cell_bounds(&surface, &uv).unwrap();
+    let plain = Plain::<false> {
+        floor: 1e-9,
+        surface: &surface,
+    };
+    let c: Vec<f64> = along.iter().flat_map(|&x| [x, x + off]).collect();
+    let g = Bounded {
+        f: Bernstein2::new(along.len() - 1, 1, c).unwrap(),
+        err: 0.0,
+    };
+    let cell = Cell {
+        id: 0,
+        uv,
+        tol: 1e-5,
+        bar: 1e-5,
+        g: g.clone(),
+        j,
+        d2,
+        net,
+        rim: [false; 4],
+        rules: &plain,
+    };
+    let grid = [a, b].map(|x| (x * SCALE) as u64);
+    cell.crossings(
+        &g,
+        true,
+        [0.0, a, b],
+        [0, grid[0], grid[1]],
+        ends,
+        [false; 2],
+    )
+}
+
+/// `(u - r)^n` in Bernstein coefficients over `[0, 1]`.
+fn power_at(r: f64, n: i32) -> Vec<f64> {
+    (0..=n)
+        .map(|i| (-r).powi(n - i) * (1.0 - r).powi(i))
+        .collect()
+}
+
+/// Roots left undecided across the end of the window a root is taken at the segment's end in
+/// (row PF7363, review 1241P) are one place: `(u - r)^4 + c v`, `r` at the window's end. It
+/// touches the edge there and never crosses it. That no curve is lost is proved where the
+/// field rises across the edge, never where it is level across it.
+#[test]
+fn an_undecided_piece_across_a_windows_end_is_one_place() {
+    let w = 2.5e-6;
+    let mut across = 0;
+    for r in [0.5 * w, w, 1.5 * w] {
+        for far in [false, true] {
+            let mut along = power_at(r, 4);
+            if far {
+                along.reverse();
+            }
+            let roots = bernstein_roots(&along, 0.0, 1.0, RootLimits::DEFAULT);
+            let end = if far { 1.0 - w } else { w };
+            let (lo, hi) = (roots.undecided.first(), roots.undecided.last());
+            if let (Some(lo), Some(hi)) = (lo, hi) {
+                across += usize::from(lo[0] < end && end < hi[1]);
+            }
+            for (off, proved) in [(1.0, true), (0.0, false)] {
+                let got = read_line(&along, off, [0.0, 1.0], [true; 2]);
+                assert_eq!(got, Some((Vec::new(), proved)), "{r:e} far {far} off {off}");
+            }
+        }
+    }
+    assert!(across >= 2, "no undecided piece lies across a window's end");
+}
+
+/// A crossing beside a corner two segments of a line share inside the cell, whichever sign the
+/// corner is given (row PF7363, review 1241P): one crossing on the two segments together,
+/// within a quarter of the tolerance of the root, for a simple root and for one of order five,
+/// whose neighbourhood is left undecided.
+#[test]
+fn a_crossing_beside_a_shared_corner_is_read_once_for_either_sign_of_it() {
+    let w = 2.5e-6;
+    for order in [1, 5] {
+        for by in [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5] {
+            let root = 0.5 + by * w;
+            let along = power_at(root, order);
+            for corner in [false, true] {
+                let what = format!("order {order} by {by} corner {corner}");
+                let read = [
+                    read_line(&along, 1.0, [0.0, 0.5], [false, corner]),
+                    read_line(&along, 1.0, [0.5, 1.0], [corner, true]),
+                ];
+                let mut all = Vec::new();
+                for part in read {
+                    all.extend(part.unwrap_or_else(|| panic!("{what}: unread")).0);
+                }
+                let [x] = all.as_slice() else {
+                    panic!("{what}: {all:?}");
+                };
+                assert!((x - root).abs() <= 1.01 * w, "{what}: {x}");
+            }
+        }
+    }
+}
+
+/// A blind group where the rim meets the edge between two cells is left to a floor's join,
+/// which this trace has none of (row PF7363, review 1241P): it stalls there, and does not
+/// answer that nothing crosses.
+#[test]
+fn a_blind_group_where_the_rim_meets_a_cells_edge_stalls_the_rim_trace() {
+    let rows = [0.0, -0.1, 0.0].map(|x| [x, x + 0.5, x + 0.5]);
+    let g = Bounded {
+        f: Bernstein2::new(2, 2, rows.concat()).unwrap(),
+        err: 0.02,
+    };
+    let side = 0.9e-5 / 2.0_f64.sqrt();
+    let part = |k: f64| Extent2d::from_bounds(k * side, 0.0, (k + 1.0) * side, side).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 2.0 * side, side).unwrap();
+    let got = trace_zeros_on_rim(
+        &flat_square(),
+        &over,
+        [(part(0.0), g.clone()), (part(1.0), g)],
+        Length::from_mm(1e-5),
+        &mut Budget::new(200_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    match got {
+        Err(at) => assert_eq!(at.why, StallWhy::Unresolved, "{at:?}"),
+        Ok(t) => panic!("{} chains, {} rims", t.chains.len(), t.rims.len()),
     }
 }

@@ -14,6 +14,12 @@
 //! What the loft holds before the plane is the double integral of `(-10 - y) dx` over
 //! `s > d / (3 + d)`, a cubic in `s` integrated exactly, by Simpson's rule in `t`; the whole
 //! loft is the frustum of squares, 10640, less the same integral of `(1 - s) d dx`.
+//!
+//! **The narrow loft** has half-size 8 at the top: its wall `y = -10 + (1 - s) d(t) + 2 s` meets
+//! the plane at the two corners `(+-10, -10, 0)` alone. The block past the plane less the loft
+//! keeps the plane and the cavity's walls both, meeting at those two points: each is one
+//! vertex the two share. Before, neither held the other's point, and the Full check found the
+//! cavity and the skin touching at both (`ShellsTouch`, review 1241P).
 
 #![allow(
     clippy::unwrap_used,
@@ -22,8 +28,11 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::BTreeSet;
+
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_make::block;
@@ -45,7 +54,7 @@ fn frame(o: [f64; 3]) -> Frame {
     .unwrap()
 }
 
-fn dipped(dip: f64) -> Brep {
+fn dipped(dip: f64, wide: f64) -> Brep {
     let square = |h: f64| [[-h, -h], [h, -h], [h, h], [-h, h]].map(|[x, y]| Point2::new(x, y));
     let sides = |p: [Point2; 4]| {
         (0..4)
@@ -65,7 +74,7 @@ fn dipped(dip: f64) -> Brep {
     loft(
         &[
             Section::new(frame([0.0; 3]), base),
-            Section::new(frame([0.0, 0.0, 20.0]), sides(square(13.0))),
+            Section::new(frame([0.0, 0.0, 20.0]), sides(square(wide))),
         ],
         &Loft::new(),
         &mut PlainCx::new().cx(&doc),
@@ -75,7 +84,8 @@ fn dipped(dip: f64) -> Brep {
 }
 
 /// The volumes of the whole loft and of its part before `y = -10` (module docs).
-fn truth(dip: f64) -> [f64; 2] {
+fn truth(dip: f64, wide: f64) -> [f64; 2] {
+    let out = wide - 10.0;
     let r = (100.0 + dip * dip) / (2.0 * dip);
     let half = fmath::asin(10.0 / r);
     let (w, rise) = (fmath::cos(half), 10.0 * fmath::tan(half));
@@ -102,10 +112,14 @@ fn truth(dip: f64) -> [f64; 2] {
             _ if k % 2 == 1 => 4.0,
             _ => 2.0,
         } / (3.0 * f64::from(n));
-        sums[0] += weight * quad(0.0, [d, -d, dx, 26.0 - dx]);
-        sums[1] += weight * quad(d / (3.0 + d), [-d, 3.0 + d, dx, 26.0 - dx]);
+        sums[0] += weight * quad(0.0, [d, -d, dx, 2.0 * wide - dx]);
+        // a loft narrower at the top is nowhere before the plane
+        if out > 0.0 {
+            sums[1] += weight * quad(d / (out + d), [-d, out + d, dx, 2.0 * wide - dx]);
+        }
     }
-    [10640.0 - 20.0 * sums[0], 20.0 * sums[1]]
+    let frustum = 80.0 / 3.0 * (100.0 + 10.0 * wide + wide * wide);
+    [frustum - 20.0 * sums[0], 20.0 * sums[1]]
 }
 
 fn volume(body: &Brep) -> f64 {
@@ -123,8 +137,8 @@ fn volume(body: &Brep) -> f64 {
 #[test]
 fn a_block_on_the_line_of_a_dipping_rims_corners_cuts_the_loft_along_the_wall() {
     for dip in [0.01, 0.2, 2.0] {
-        let [whole, before] = truth(dip);
-        let body = dipped(dip);
+        let [whole, before] = truth(dip, 13.0);
+        let body = dipped(dip, 13.0);
         let doc = Document::default();
         for (y, deep, holds) in [(-10.0, 40.0, whole - before), (-40.0, 30.0, before)] {
             let block = block(
@@ -163,6 +177,119 @@ fn a_block_on_the_line_of_a_dipping_rims_corners_cuts_the_loft_along_the_wall() 
                 assert!((got - want).abs() <= 1e-8 * want, "{what}: {got} {want}");
                 scx_check::contract(&out, &mut PlainCx::new().cx(&doc), Contacts::Refused)
                     .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+            }
+        }
+    }
+}
+
+/// The narrow loft against the block past the plane (the loft lies inside it, touching its
+/// skin from within) and the one before it (touching from without), every operation, under
+/// both kinds of proof: the volumes, the Full check with nothing found, and, where the result
+/// keeps both the plane and the loft's walls, one vertex at each corner that both pass through.
+#[test]
+fn a_loft_touching_a_blocks_face_at_two_corners_shares_both_points_with_it() {
+    let wide = 8.0;
+    for dip in [0.01, 0.2, 2.0] {
+        let [whole, _] = truth(dip, wide);
+        let body = dipped(dip, wide);
+        let doc = Document::default();
+        for (y, deep, holds) in [(-10.0, 40.0, whole), (-40.0, 30.0, 0.0)] {
+            let block = block(
+                &frame([-40.0, y, -5.0]),
+                [80.0, deep, 40.0].map(Length::from_mm),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body;
+            let full = 80.0 * deep * 40.0;
+            let (inside, apart) = (holds > 0.0, holds == 0.0);
+            // the operands, the operation, the volume, and whether both boundaries stay
+            for (what, a, b, op, want, both) in [
+                (
+                    "cut",
+                    &body,
+                    &block,
+                    BooleanOp::Subtract,
+                    whole - holds,
+                    false,
+                ),
+                (
+                    "wedge",
+                    &block,
+                    &body,
+                    BooleanOp::Subtract,
+                    full - holds,
+                    inside,
+                ),
+                ("common", &body, &block, BooleanOp::Intersect, holds, false),
+                (
+                    "common ba",
+                    &block,
+                    &body,
+                    BooleanOp::Intersect,
+                    holds,
+                    false,
+                ),
+                (
+                    "union",
+                    &body,
+                    &block,
+                    BooleanOp::Union,
+                    full + whole - holds,
+                    apart,
+                ),
+                (
+                    "union ba",
+                    &block,
+                    &body,
+                    BooleanOp::Union,
+                    full + whole - holds,
+                    apart,
+                ),
+            ] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("dip {dip} y {y} {what} {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let mut scratch = Scratch::new();
+                    let stop = Stop::new();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let out = boolean(a, b, op, &mut cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .body;
+                    if want == 0.0 {
+                        assert_eq!(out.faces().count(), 0, "{what}");
+                        continue;
+                    }
+                    let got = volume(&out);
+                    assert!((got - want).abs() <= 1e-8 * want, "{what}: {got} {want}");
+                    let full = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(
+                        full.list.is_empty() && full.undecided.is_empty(),
+                        "{what}: {:?} {:?}",
+                        full.list,
+                        full.undecided
+                    );
+                    for x in [-10.0, 10.0] {
+                        let at = Point3::new(x, -10.0, 0.0);
+                        let there: Vec<_> = out
+                            .vertices()
+                            .filter(|v| v.point().distance(at) < 1e-6)
+                            .collect();
+                        if both {
+                            let [v] = there.as_slice() else {
+                                panic!("{what}: {} vertices at {at:?}", there.len());
+                            };
+                            // on the plane alone (a point loop), and on the loft's walls
+                            let faces: BTreeSet<_> = v
+                                .edges()
+                                .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+                                .collect();
+                            assert_eq!(faces.len(), 4, "{what}: {faces:?}");
+                        } else {
+                            assert!(there.len() <= 1, "{what}: {}", there.len());
+                        }
+                    }
+                }
             }
         }
     }
