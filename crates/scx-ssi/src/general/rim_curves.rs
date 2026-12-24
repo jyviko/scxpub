@@ -57,8 +57,8 @@ use super::pieces::PiecePair;
 use super::region::{Region, may_share};
 use super::rim_point::{Class, classify};
 use super::rims::{
-    ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, normal,
-    on_stretch, ordered, rims, rims_on, sides_touch,
+    ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, in_contact,
+    normal, on_stretch, ordered, rims, rims_on, sides_touch,
 };
 use super::shared::{line_on, slope};
 use super::touch_end::height_hessian;
@@ -69,9 +69,26 @@ use super::traced::{
 use super::{Known, key, settled};
 use crate::error::SsiError;
 
+/// What the sides leave where they give no answer: every point found on them where a curve
+/// of the intersection starts ([`Class::Start`]) and which is no part of a stretch's contact
+/// ([`in_contact`]), in the order found (row PF7324). The patches meet at each, so no later
+/// search of the pair may answer without it.
+pub(super) type Left = Vec<Point3>;
+
+/// Whether the answer `t` has lost one of the starts `left`: it holds no curve and no region,
+/// and no touch within `tol` of that start. A touch answers for the start it is at alone.
+pub(super) fn loses(t: &Traced, left: &[Point3], tol: f64) -> bool {
+    t.branches.is_empty()
+        && t.coincident.is_empty()
+        && left
+            .iter()
+            .any(|&at| !t.touches.iter().any(|x| (x.point - at).length() <= tol))
+}
+
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
-/// `None` where this gives no answer, unless the patches are known to share a region: then
-/// they are refused at a point of it. Either order of the operands gives the same bits.
+/// `Err` where this gives no answer, with what the sides leave ([`Left`]), unless the patches
+/// are known to share a region: then they are refused at a point of it. Either order of the
+/// operands gives the same bits.
 ///
 /// `kept` is what [`rim_stretch`] read of the same pair, so the sides are not searched twice
 /// (row PF3007); `None` reads them here.
@@ -88,36 +105,43 @@ pub(super) fn trace(
     kept: Option<Sides>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Traced, Owed)>, SsiError> {
+) -> Result<Result<(Traced, Owed), Left>, SsiError> {
     let tol = coincident(res, acc[0], acc[1]).mm();
     let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
     let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
     let (found, apart) = match found {
         Found::Apart(found) => (Some(found), true),
+        Found::Unsettled(found) => return pair.left(&found, budget, stop).map(Err),
         Found::Read(found) => (found, false),
         Found::Unread => (pair.rims(budget, stop)?, false),
     };
     let Some(found) = found else {
-        return Ok(None);
+        return Ok(Err(Left::new()));
     };
+    if !found.undecided.is_empty() {
+        return pair.left(&found, budget, stop).map(Err);
+    }
     let region = if apart {
         None
     } else {
         match pair.region(&found, budget, stop) {
             Ok(region) => region,
-            Err(Cut::Undecided) => return Ok(None),
+            Err(Cut::Undecided) => return pair.left(&found, budget, stop).map(Err),
             Err(Cut::End(e)) => return Err(e),
         }
     };
     let shared = region.as_ref().map(Region::witness);
-    match (pair.answer_beside(found, region, budget, stop), shared) {
-        (Ok((t, owed)), _) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
+    match (
+        pair.answer_beside(found.clone(), region, budget, stop),
+        shared,
+    ) {
+        (Ok((t, owed)), _) => Ok(Ok((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
         // Known to share a region: no later search of the pair answers it.
         (Err(Cut::Undecided), Some(at)) => Err(SsiError::Unresolved {
             at,
             size: res.zone(),
         }),
-        (Err(Cut::Undecided), None) => Ok(None),
+        (Err(Cut::Undecided), None) => pair.left(&found, budget, stop).map(Err),
         (Err(Cut::End(e)), _) => Err(e),
     }
 }
@@ -169,11 +193,13 @@ pub(super) struct Sides {
     found: Found,
 }
 
-/// Whether the sides were searched ([`rims`]), and what that found (`None`: not both NURBS,
-/// or a side undecided).
+/// Whether the sides were searched ([`rims`]), and what that found (`None`: not both NURBS).
 enum Found {
     Unread,
     Read(Option<Rims>),
+    /// Searched, and whether they bound a region the patches share left undecided
+    /// ([`Region::of`]): the sides give no answer.
+    Unsettled(Rims),
     /// Searched, and decided to bound no region the patches share ([`Region::of`]).
     Apart(Rims),
 }
@@ -264,16 +290,19 @@ pub(super) fn rim_stretch(
     // again; one with no region (a side touching along the other to second order) pays them
     // before a survey that might have answered without.
     if pair.own && may_share(pair.s, pair.e, tol) {
-        let Some(found) = pair.rims(budget, stop)? else {
-            sides.found = Found::Read(None);
-            return Ok(Err(sides));
+        let found = match pair.rims(budget, stop)? {
+            Some(found) if found.undecided.is_empty() => found,
+            found => {
+                sides.found = Found::Read(found);
+                return Ok(Err(sides));
+            }
         };
         let region = match pair.region(&found, budget, stop) {
             Ok(region) => region,
             Err(Cut::Undecided) => {
                 // The sides give no answer: known here, so not asked again after the survey.
                 let at = pair.touching(&found);
-                sides.found = Found::Read(None);
+                sides.found = Found::Unsettled(found);
                 return Ok(match at {
                     Some(at) => Ok(Err(at)),
                     None => Err(sides),
@@ -304,7 +333,10 @@ pub(super) fn rim_stretch(
     // join's, such pairs pay the search and then the survey as on main; a G2 round's rim on
     // its face about 2x main in pf1793, the slanted rods about 1.3x).
     let some = pair.rims_on(on, budget, stop)?;
-    if some.as_ref().and_then(|f| pair.touching(f)).is_none() {
+    if decided(some.as_ref())
+        .and_then(|f| pair.touching(f))
+        .is_none()
+    {
         if on == ALL_SIDES {
             sides.found = Found::Read(some);
         }
@@ -315,7 +347,7 @@ pub(super) fn rim_stretch(
     } else {
         pair.rims(budget, stop)?
     };
-    let Some(at) = found.as_ref().and_then(|f| pair.touching(f)) else {
+    let Some(at) = decided(found.as_ref()).and_then(|f| pair.touching(f)) else {
         sides.found = Found::Read(found);
         return Ok(Err(sides));
     };
@@ -398,6 +430,11 @@ pub(super) fn edge_crossings_last(starts: &mut [RimPoint]) {
 /// its fixed fractions).
 const TOUCH_AT: u16 = 64;
 
+/// `found`, where every side could be decided on.
+fn decided(found: Option<&Rims>) -> Option<&Rims> {
+    found.filter(|r| r.undecided.is_empty())
+}
+
 /// The two patches in the one order they are worked in; `swap` when it is not the caller's.
 struct Pair<'s> {
     s: [&'s Surface; 2],
@@ -453,9 +490,10 @@ impl Pair<'_> {
         self.rule.proofs()
     }
 
-    /// The sides' search ([`rims`]); `None` where it gives nothing or left a side undecided.
+    /// The sides' search ([`rims`]); `None` where the pair is not both NURBS. Sides may be
+    /// left undecided ([`decided`]).
     fn rims(&self, budget: &mut Budget, stop: &Stop) -> Result<Option<Rims>, SsiError> {
-        Ok(rims(
+        rims(
             self.s,
             self.e,
             self.res,
@@ -463,8 +501,7 @@ impl Pair<'_> {
             self.proofs(),
             budget,
             stop,
-        )?
-        .filter(|r| r.undecided.is_empty()))
+        )
     }
 
     /// [`Pair::rims`] on the sides `on` only ([`rims_on`]).
@@ -474,7 +511,7 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Rims>, SsiError> {
-        Ok(rims_on(
+        rims_on(
             self.s,
             self.e,
             on,
@@ -483,8 +520,31 @@ impl Pair<'_> {
             self.proofs(),
             budget,
             stop,
-        )?
-        .filter(|r| r.undecided.is_empty()))
+        )
+    }
+
+    /// What the sides `found` leave where they give no answer ([`Left`]). A point whose kind
+    /// cannot be decided is none: nothing says a curve starts there. One whose contact cannot
+    /// be decided is left.
+    // perf: each point of a pair the sides could not answer is classified again.
+    fn left(&self, found: &Rims, budget: &mut Budget, stop: &Stop) -> Result<Left, SsiError> {
+        let ends: Vec<StretchEnd> = found.stretches.iter().flat_map(|s| s.ends).collect();
+        let mut left = Left::new();
+        for p in &found.points {
+            match classify(self.s, self.e, p, self.tol, budget, stop) {
+                Ok(Class::Start) => {
+                    let (at, tol) = ((self.s, self.e), Length::from_mm(self.tol));
+                    match in_contact(at, p, &ends, self.res, tol, budget, stop) {
+                        Ok(true) => {}
+                        Ok(false) | Err(Cut::Undecided) => left.push(p.point),
+                        Err(Cut::End(e)) => return Err(e),
+                    }
+                }
+                Ok(Class::Touch | Class::Beside) | Err(Cut::Undecided) => {}
+                Err(Cut::End(e)) => return Err(e),
+            }
+        }
+        Ok(left)
     }
 
     /// `pair`, given in this order, in the caller's, or the other way about.
