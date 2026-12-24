@@ -1051,8 +1051,8 @@ const EVEN_SHARE: f64 = 0.1;
 /// A trace's own knots are where its proof's spans ended: about eighty to a side of a rim cut
 /// under Prove, some a thousandth of a side apart. Carried into the patch each is a span of it,
 /// and the fill folds or its equations cannot be solved, by where the rim's vertex happens to
-/// stand (row PF7479). A rim cut under Sample has a quarter as many and stays as it is, as the
-/// pin's do; so does a side no such fit reaches (a kink inside it) and a rational one.
+/// stand (row PF7479). The rule is the same whichever mode the rim was cut in; one cut under
+/// Sample has a quarter as many and stays as it is, as the pin's do; so does a side no such fit reaches (a kink inside it) and a rational one.
 fn evened(side: Side, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Side, PatchError> {
     let c = &side.work;
     let knots = interior_knots(c.knot_vector()).len();

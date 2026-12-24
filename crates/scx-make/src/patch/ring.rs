@@ -51,30 +51,49 @@ impl RingEdge<'_> {
         }
     }
 
-    /// The fractions of the run at the knots inside the edge: a NURBS curve's own, and the
-    /// joints of a circle's held form.
-    fn knots(&self) -> Vec<f64> {
+    /// The knots inside the edge, in the run's order: the fraction of the run at each, and the
+    /// knot itself where the curve has it (a NURBS curve's own; the joints of a circle's held
+    /// form are no parameters of the circle). Knots a rounding apart stay apart.
+    fn knots(&self) -> Vec<(f64, Option<f64>)> {
         let (a, b) = (self.interval.min(), self.interval.max());
         let run = |x: f64| match self.sense {
             Sense::Forward => x,
             Sense::Reversed => 1.0 - x,
         };
-        let inside: Vec<f64> = match self.curve {
-            Curve::Nurbs(n) => n.knots().iter().map(|k| (k - a) / (b - a)).collect(),
-            Curve::Circle(c) => {
-                circle_form(c, self.interval).map_or(Vec::new(), |f| f.knots().to_vec())
-            }
+        let inside: Vec<(f64, Option<f64>)> = match self.curve {
+            Curve::Nurbs(n) => n
+                .knots()
+                .iter()
+                .filter(|k| a < **k && **k < b)
+                .map(|k| ((k - a) / (b - a), Some(*k)))
+                .collect(),
+            Curve::Circle(c) => circle_form(c, self.interval).map_or(Vec::new(), |f| {
+                f.knots().iter().map(|x| (*x, None)).collect()
+            }),
             _ => Vec::new(),
         };
-        let mut out: Vec<f64> = inside
+        let mut out: Vec<(f64, Option<f64>)> = inside
             .into_iter()
-            .filter(|x| *x > 0.0 && *x < 1.0)
-            .map(run)
+            .map(|(x, knot)| (run(x), knot))
+            .filter(|(x, _)| *x > 0.0 && *x < 1.0)
             .collect();
-        out.sort_by(f64::total_cmp);
+        out.sort_by(|p, q| p.0.total_cmp(&q.0));
         out.dedup();
         out
     }
+}
+
+/// Where a side of the ring starts on the loop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RingBreak {
+    /// The edge it lies on.
+    pub edge: usize,
+    /// The fraction of the edge's run (0: the edge's start).
+    pub at: f64,
+    /// The curve's own knot there, where the break was put on one: the parameter to cut at.
+    /// The fraction gives it back only to a few roundings, and an end a rounding off a knot
+    /// leaves a span of that rounding.
+    pub knot: Option<f64>,
 }
 
 /// The samples of the loop: per edge, the fraction of its run and the length along the loop to
@@ -82,11 +101,11 @@ impl RingEdge<'_> {
 type Tables = Vec<Vec<(f64, f64)>>;
 
 /// The breaks of the ring's four sides on the loop `edges` (each ending where the next starts),
-/// in order from the first: each an edge and the fraction of its run (0: the edge's start).
+/// in order from the first.
 /// `corner[k]` says whether the loop turns where edge `k` starts. `None` for a loop of three or
 /// more corners, of no length, or whose breaks are not four distinct points in order.
 #[must_use]
-pub fn ring_breaks(edges: &[RingEdge<'_>], corner: &[bool]) -> Option<[(usize, f64); 4]> {
+pub fn ring_breaks(edges: &[RingEdge<'_>], corner: &[bool]) -> Option<[RingBreak; 4]> {
     let n = edges.len();
     let tables = lengths(edges);
     let total = tables.last()?.last()?.1;
@@ -127,7 +146,12 @@ pub fn ring_breaks(edges: &[RingEdge<'_>], corner: &[bool]) -> Option<[(usize, f
         _ => return None,
     };
     let near = SNAP_SHARE * total / 4.0;
-    let mut out = [(0usize, 0.0f64); 4];
+    let vertex_break = |edge: usize| RingBreak {
+        edge,
+        at: 0.0,
+        knot: None,
+    };
+    let mut out = [vertex_break(0); 4];
     for (slot, (along, is_corner)) in out.iter_mut().zip(breaks) {
         let (vertex, gap) = (0..n)
             .map(|k| {
@@ -136,7 +160,7 @@ pub fn ring_breaks(edges: &[RingEdge<'_>], corner: &[bool]) -> Option<[(usize, f
             })
             .min_by(|x, y| x.1.total_cmp(&y.1))?;
         if is_corner || gap <= near {
-            *slot = (vertex, 0.0);
+            *slot = vertex_break(vertex);
             continue;
         }
         let k = (0..n).rev().find(|k| start(*k) <= along)?;
@@ -147,16 +171,17 @@ pub fn ring_breaks(edges: &[RingEdge<'_>], corner: &[bool]) -> Option<[(usize, f
             .get(k)?
             .knots()
             .into_iter()
-            .map(|x| (x, (between(table, |t| t.0, |t| t.1, x) - along).abs()))
+            .map(|x| (x, (between(table, |t| t.0, |t| t.1, x.0) - along).abs()))
             .min_by(|p, q| p.1.total_cmp(&q.1))
             .filter(|(_, d)| *d <= near);
-        *slot = (k, knot.map_or(f, |(x, _)| x));
+        let (at, knot) = knot.map_or((f, None), |(x, _)| x);
+        *slot = RingBreak { edge: k, at, knot };
     }
     // Four distinct breaks in order round the loop: at most one step back over the start.
     let back = out
         .iter()
         .zip(out.iter().cycle().skip(1))
-        .filter(|((k0, f0), (k1, f1))| (k1, f1.to_bits()) <= (k0, f0.to_bits()))
+        .filter(|(p, q)| (q.edge, q.at.to_bits()) <= (p.edge, p.at.to_bits()))
         .count();
     (back == 1).then_some(out)
 }
@@ -208,6 +233,7 @@ mod tests {
     use scx_curve::Circle;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
 
@@ -224,13 +250,69 @@ mod tests {
         }
     }
 
+    fn place(b: RingBreak) -> (usize, f64) {
+        (b.edge, b.at)
+    }
+
+    /// A break beside a knot carries the knot itself, on a chart far from zero whose fractions
+    /// do not give it back, and two knots one step of that chart (2^-18) apart stay two: the
+    /// outline of a unit square from a corner, a knot at each of the others, the first of them
+    /// doubled one step on.
+    #[test]
+    fn a_break_on_a_knot_carries_the_knot() {
+        // 2^34, its step 2^-18, and a third to that step.
+        let (a, step) = (17_179_869_184.0, 1.0 / 262_144.0);
+        let third = a + 87_381.0 * step;
+        for base in [0.0, a] {
+            let inner = [
+                base + (third - a),
+                base + (third - a) + step,
+                base + 0.5,
+                base + 0.75,
+            ];
+            let mut knots = vec![base, base];
+            knots.extend(inner);
+            knots.extend([base + 1.0, base + 1.0]);
+            let points = vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1e-6, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ];
+            let net = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+            let c = Curve::Nurbs(net.into());
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let e = RingEdge {
+                    curve: &c,
+                    interval: Extent1d::new(base, base + 1.0).unwrap(),
+                    sense,
+                };
+                let own: Vec<f64> = e.knots().iter().filter_map(|k| k.1).collect();
+                let mut want = inner.to_vec();
+                if sense == Sense::Reversed {
+                    want.reverse();
+                }
+                assert_eq!(own, want, "{sense:?}");
+                let got = ring_breaks(&[e], &[false]).unwrap();
+                assert_eq!((got[0].at, got[0].knot), (0.0, None));
+                for b in &got[1..] {
+                    let knot = b.knot.unwrap();
+                    assert!(inner.contains(&knot), "{b:?}");
+                }
+            }
+        }
+    }
+
     /// A whole circle in one edge: its breaks are its start and the joints of its
     /// held form, a quarter of it each (the pin's `a_circle_in_one_edge_breaks_at_its_quarter_knots`).
     #[test]
     fn a_circle_in_one_edge_breaks_at_its_quarter_joints() {
         let c = circle();
         let got = ring_breaks(&[edge(&c, 0.3, 0.3 + TAU)], &[false]).unwrap();
-        assert_eq!(got, [(0, 0.0), (0, 0.25), (0, 0.5), (0, 0.75)]);
+        assert_eq!(got.map(place), [(0, 0.0), (0, 0.25), (0, 0.5), (0, 0.75)]);
+        assert!(got.iter().all(|b| b.knot.is_none()), "{got:?}");
     }
 
     /// Three thirds of a circle meeting smoothly: a quarter turn each from the start, three
@@ -242,7 +324,7 @@ mod tests {
             .map(|k| edge(&c, third * f64::from(k), third * f64::from(k + 1)))
             .collect();
         let got = ring_breaks(&edges, &[false; 3]).unwrap();
-        for (i, (k, f)) in got.into_iter().enumerate() {
+        for (i, (k, f)) in got.map(place).into_iter().enumerate() {
             let angle = third * (k as f64 + f);
             assert!((angle - 0.25 * TAU * i as f64).abs() < 1e-9, "{got:?}");
         }
@@ -254,7 +336,7 @@ mod tests {
     fn two_corners_are_both_breaks() {
         let (c, third) = (circle(), TAU / 3.0);
         let edges = [edge(&c, 0.0, third), edge(&c, third, TAU)];
-        let got = ring_breaks(&edges, &[true, true]).unwrap();
+        let got = ring_breaks(&edges, &[true, true]).unwrap().map(place);
         assert_eq!((got[0], got[1]), ((0, 0.0), (1, 0.0)));
         assert!(
             got[2].0 == 1 && (got[2].1 - 1.0 / 3.0).abs() < 1e-9,
