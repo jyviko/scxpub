@@ -115,10 +115,10 @@ mod tests {
 
     use std::collections::BTreeSet;
 
-    use scx_boolean::{BooleanOp, boolean};
+    use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
     use scx_brep::record::{EdgeGeom, EdgeShape, VertexRecord};
-    use scx_brep::{Brep, Document, FaceId, FaceSide, Located, Locus};
+    use scx_brep::{Brep, Document, FaceId, FaceSide, Located, Locus, VertexId};
     use scx_curve::{Curve, Line};
     use scx_local::{LocalDefect, LocalError};
     use scx_num::budget::Stop;
@@ -126,7 +126,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::Surface;
+    use scx_surface::{Plane, Surface};
 
     use crate::error::OffsetError;
     use crate::join::Join;
@@ -165,13 +165,19 @@ mod tests {
 
     /// `body` with a wire standing 1 off the flat `flat`, out from a vertex of its rim.
     fn with_wire(body: &Brep, flat: FaceId) -> Brep {
-        let face = body.face(flat).unwrap();
+        let foot = body.face(flat).unwrap().uses().next().unwrap();
+        with_wire_at(body, flat, foot.edge().start().id())
+    }
+
+    /// `body` with a wire 1 long out from the vertex `foot` of its face `on`, along z.
+    fn with_wire_at(body: &Brep, on: FaceId, foot: VertexId) -> Brep {
+        let face = body.face(on).unwrap();
         let side = [FaceSide::Front, FaceSide::Back]
             .into_iter()
             .find(|&s| !face.shell(s).region().is_solid())
             .unwrap();
         let shell = face.shell(side).id();
-        let foot = face.uses().next().unwrap().edge().start();
+        let foot = body.vertex(foot).unwrap();
         let (from, at) = (foot.id(), foot.point());
         let out = if at.z > 0.0 { Vec3::Z } else { -Vec3::Z };
         let mut draft = body.edit();
@@ -221,5 +227,54 @@ mod tests {
         let wall = Length::from_mm(-1.0);
         let e = with_cx(|cx| crate::shell(&held, &asked, wall, Join::Extend, cx)).unwrap_err();
         assert!(names(&e), "{e:?}");
+    }
+
+    /// A dome in quarters is taken to be joined whole (`crate::shell::one_opening`). A wire from the
+    /// corner where the four meet holds it on the joined face, and the body does not finish: that is
+    /// the shell's error, and the pieces are not shelled apart after it.
+    #[test]
+    fn a_split_dome_that_cannot_be_joined_after_all_is_an_error() {
+        let mm = Length::from_mm;
+        let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let mut body = with_cx(|cx| {
+            let rod = scx_make::cylinder(&at(0.0), mm(5.0), mm(10.0), cx).unwrap();
+            let ball = scx_make::sphere(&at(10.0), mm(5.0), cx).unwrap();
+            boolean(&rod.body, &ball.body, BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        });
+        let domes = |b: &Brep| -> Vec<FaceId> {
+            b.faces()
+                .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+                .map(scx_brep::Face::id)
+                .collect()
+        };
+        for (p, n) in [
+            (Point3::new(0.3, 0.0, 0.0), Vec3::X),
+            (Point3::new(0.0, 0.2, 0.0), Vec3::Y),
+        ] {
+            let plane = Plane::new(Frame::new(p, n, Vec3::Z).unwrap());
+            let tool = [Tool::Surface(&Surface::Plane(plane))];
+            body = with_cx(|cx| split_faces(&body, &domes(&body), &tool, cx))
+                .unwrap()
+                .body;
+        }
+        let open = domes(&body);
+        let shelled = |b: &Brep| with_cx(|cx| crate::shell(b, &open, mm(-1.0), Join::Extend, cx));
+        assert!(shelled(&body).is_ok());
+
+        let corner = (body.vertices())
+            .find(|v| (v.point().x - 0.3).abs() < 1e-9 && (v.point().y - 0.2).abs() < 1e-9)
+            .unwrap();
+        let on = corner.edges().flat_map(|e| e.fins()).next().unwrap().face;
+        let held = with_wire_at(&body, on, corner.id());
+        let e = shelled(&held).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                OffsetError::Local(LocalError::Defect(LocalDefect::Finish(_)))
+            ),
+            "{e:?}"
+        );
     }
 }

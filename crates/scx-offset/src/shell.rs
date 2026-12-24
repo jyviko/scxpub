@@ -932,8 +932,7 @@ fn one_opening(
             }
         }
         if pieces.len() > 1 {
-            whole |=
-                scx_local::ball_in_one(&mut draft, &pieces, cx).map_err(OffsetError::Local)?;
+            whole |= scx_local::ball_in_one(&mut draft, &pieces, cx).map_err(OffsetError::Local)?;
         }
         seen.extend(pieces);
     }

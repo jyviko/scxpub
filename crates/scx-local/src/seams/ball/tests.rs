@@ -130,7 +130,10 @@ fn pieces_that_are_not_one_part_of_one_ball_are_left() {
     let b = parted(&ball(0.0), [0.0, 0.0, 2.0], [0.0, 0.0, 1.0]);
     let b = parted(&b, [0.0, 0.0, -2.0], [0.0, 0.0, 1.0]);
     let caps: BTreeSet<FaceId> = (b.faces())
-        .filter(|f| f.uses().any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed)))
+        .filter(|f| {
+            f.uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        })
         .map(Face::id)
         .collect();
     assert_eq!((caps.len(), b.faces().count()), (2, 3));
@@ -161,7 +164,9 @@ fn a_moved_wall_leaves_a_free_rim_of_the_ball() {
         let side = frame([0.0; 3], [0.0, 1.0, 0.7], [1.0, 0.0, 0.0]);
         (
             scx_make::cylinder(&up, mm(5.0), mm(10.0), cx).unwrap().body,
-            scx_make::cylinder(&side, mm(1.0), mm(20.0), cx).unwrap().body,
+            scx_make::cylinder(&side, mm(1.0), mm(20.0), cx)
+                .unwrap()
+                .body,
         )
     });
     let whole = with_cx(|cx| boolean(&rod, &ball(0.4), BooleanOp::Union, cx))
@@ -169,7 +174,9 @@ fn a_moved_wall_leaves_a_free_rim_of_the_ball() {
         .body;
     let strip = opened(&cut(&whole, 4.0));
     let holed = with_cx(|cx| {
-        let holed = boolean(&whole, &drill, BooleanOp::Subtract, cx).unwrap().body;
+        let holed = boolean(&whole, &drill, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
         let inside: Vec<FaceId> = (holed.faces())
             .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 2.0))
             .map(Face::id)

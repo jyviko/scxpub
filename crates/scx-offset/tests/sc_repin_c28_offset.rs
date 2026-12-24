@@ -297,6 +297,32 @@ fn a_split_dome_with_a_pole_beside_its_rim_opens_as_one_does() {
     table.done();
 }
 
+// ---- #37405: a dome split through its axis, its pieces picked in any order --------------
+
+/// The pin's `a_dome_split_through_its_axis_shells_the_same_in_any_pick_order`: a cylinder of
+/// radius 4 and height 10 under a half ball, split upright through the axis at 30 and 45 degrees
+/// (also along the ball's own seam and square to it), shelled 2 inward and open at the dome. The
+/// inner side of the wall meets the ball `sqrt 12` over the edge: `pi (128 + 16 sqrt 3)`.
+#[test]
+fn a_dome_split_through_its_axis_opens_the_same_in_any_pick_order() {
+    let want = PI * (128.0 + 16.0 * 3.0_f64.sqrt());
+    let mut table = Table::default();
+    for degrees in [0.0, 30.0, 45.0, 90.0] {
+        let (s, c) = (sin(degrees * DEG), cos(degrees * DEG));
+        let ball = sphere(&about([0.0, 0.0, 10.0], 0.0), 4.0);
+        let b = op(&cylinder([0.0; 3], 4.0, 10.0, 0.0), &ball, BooleanOp::Union);
+        let b = split(&b, &domes(&b), [0.0; 3], [-s, c, 0.0]);
+        let mut open = domes(&b);
+        assert!(open.len() >= 2, "{degrees}");
+        for first in 0..open.len() {
+            let what = format!("{degrees} degrees, piece {first} first");
+            table.case(&what, &shelled(&b, &open, 2.0), want, None);
+            open.rotate_left(1);
+        }
+    }
+    table.done();
+}
+
 // ---- #35912: a thin cavity in a cylinder -------------------------------------------------
 
 /// The pin's `a_closed_cylinder_shell_keeps_a_cavity_two_tolerances_high`: r 30, 25 high,
