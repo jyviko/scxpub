@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! SolidCraft's kernel-geometry tests of repin-c30 on bent sheet metal (row
-//! PF7810), restated as the Booleans they call. The sheet rules
-//! themselves (which bend a cut belongs to, reliefs, unfolding) are SolidCraft's own code.
+//! PF7810), restated as the Booleans they call. The sheet rules themselves (which bend a cut
+//! belongs to, reliefs, unfolding) are SolidCraft's own code.
 //! Every expected value is a closed form or a polygon's area worked out here.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -11,7 +11,6 @@ use scx_boolean::BooleanOp;
 use scx_brep::Brep;
 use scx_num::fmath::hypot;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
 use scx_planar::Segment;
 
 use crate::sc::{clean, cuboid, frame, near, p, polygon, prism, run, volume};
