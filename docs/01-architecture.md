@@ -471,6 +471,9 @@ writer that needs one returns `Unsupported`.
     `scx-bodyq`'s distance between coaxial profiles (`face_reach`), which can be off by the
     resolution. Both hold once PF818 lands.
   - On an edge or a vertex, `None` means "within the resolution stamped on the body".
+    A record inside the resolution on an edge says no more than that to a reader choosing a route
+    (`Recorded::beyond`), but it is the length the volume integral closes the edge's faces by, so an
+    edit that carries the edge keeps it at any size (PF8011).
   - A record inside the resolution never tightens a check: a reach is the larger of the two.
 - Mate uses are found by scanning the other face's loops. These hold 4 to 20 uses on typical faces
   and about 130 on the largest measured (review K4).
