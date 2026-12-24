@@ -155514,3 +155514,10 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF8107 as built (12-24): what a run on to a pole or round a tube adds is boxed in the check's frame
+
+- Wrong body and false refusal: when faces are deleted from a part turned in space, the check that the heal clears the part's other faces reads every box in one frame that lies along the deleted faces. The boxes of a run on to a cone's apex or a ball's pole (`pole_run`, for a neighbour run on and for a hole's own cap) and of the runs round a torus's tube (`own_band`, `own_band_run`) were taken along the world's axes and read in that frame, so they stood in the wrong place, and a part whose heal is clear was refused (`MeetsOtherFaces`). A part along the axes is held in the world's frame and was right. A box in the wrong place also missed a face the heal meets, a wrong body: a pin of radius 10 chamfered to a top of radius 2 at z 15, under the part's own roof at 16, its top deleted, was refused as built and in 5,625 of 6,000 random places, and in the other 375 gained its whole tip, `8 pi / 3`, half its height in the roof.
+- They are now held in that frame ([`Held::face`]), as every other closure's.
+- Tests, each as built and turned twice, with one case that must be refused and one that must build: scx-local `tests/delete.rs` a chamfered pin's top under a roof and beside a slab, a ball's flat under a roof (both refused turned before, though clear); the wide pin above in five of the places that built it; `tests/defeature.rs` a groove closed by its own tube at either rim or both, and a hole closed by its own ball, beside a post with an arm over them.
+- sampled: none. retries: none. slow-downs: none. splits: none.
