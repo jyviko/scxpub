@@ -309,3 +309,36 @@ fn a_common_line_in_a_sliver_whose_edges_changed_sides_is_within_the_bound_state
         }
     }
 }
+
+/// A plane rising `g` for 1 along y, read along directions `half` degrees either side of the x
+/// axis, where another falling as steeply meets it: no point of it over the disc read there is
+/// past the room, and the disc is as wide as the steepest of those directions lets it be. Read
+/// in every direction, as where two faces come near parallel and their line is not determined,
+/// it is no wider than the whole slope allows.
+#[test]
+fn a_disc_along_a_steep_faces_common_line_narrows_as_the_line_is_less_determined() {
+    let room = 1e-5;
+    for g in [0.5, 20.0, 2000.0] {
+        let mut last = f64::INFINITY;
+        for half in [0.1_f64, 1.0, 5.0, 30.0, 90.0] {
+            let half = half.to_radians();
+            let mut cone = Dirs::none();
+            cone.arc(-half, 2.0 * half);
+            cone.arc(core::f64::consts::PI - half, 2.0 * half);
+            let r = disc_along((Ivl::from(0.0), Ivl::from(g)), room, &cone);
+            let away = |turn: f64| r * fmath::hypot(1.0, g * fmath::sin(turn));
+            assert!(away(half) <= room && r <= last, "{g} {half}: {r:e}");
+            // A bin is a quarter of a degree, and a cone is read to the bins past its ends.
+            assert!(
+                away(half + 0.6_f64.to_radians()) >= 0.999 * room,
+                "{g} {half}: {r:e}"
+            );
+            last = r;
+        }
+        let whole = room / fmath::hypot(1.0, g);
+        assert!(
+            (last / whole - 1.0).abs() < 1e-3,
+            "{g}: {last:e}, {whole:e}"
+        );
+    }
+}
