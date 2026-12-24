@@ -213,6 +213,35 @@ fn coaxial_cones_are_one_by_their_radii_gap() {
     }
 }
 
+/// PF8381: two coaxial cones of one slope whose radii part by more than the tolerance never
+/// meet, however little their walls stand apart square to them: apart in closed form at once,
+/// never handed to the general intersector.
+#[test]
+fn coaxial_cones_of_one_slope_past_the_radii_gap_are_apart_in_closed_form() {
+    let t = Accuracy::new(mm(1e-9)).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let e = ext([0.0, 1.0], [0.0, 3.0]);
+    // slope (tan of the half angle), then the gap square to the walls, in resolutions
+    for (k, square) in [
+        (1.0_f64, [0.72, 0.9, 1.0]),
+        (0.2, [0.99, 1.0, 1.01]),
+        (3.0, [0.5, 0.9, 1.0]),
+    ] {
+        for g in square {
+            let w = g * 1e-5 * (1.0 + k * k).sqrt();
+            let outer = frustum(0.0, 5.0, 5.0 + 3.0 * k, 3.0);
+            let inner = frustum(0.0, 5.0 - w, 5.0 - w + 3.0 * k, 3.0);
+            for (a, b) in [(&outer, &inner), (&inner, &outer)] {
+                let got = intersect(a, &e, b, &e, [t, t], res);
+                assert!(
+                    matches!(got, Closed::Solved(Intersection::Empty)),
+                    "slope {k} gap {g}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
 /// PF3112: a line a hair into a circle, under a 1e-5 tolerance. A ball's circle (`contact`
 /// false, the pin's `Sphere::intersect_with_cone`) is crossed twice where the crossings lie
 /// more than the tolerance apart (3e-6 deep into radius 5: 1.1e-2 apart), and touched once

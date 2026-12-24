@@ -277,8 +277,12 @@ fn lines(
         return Some(Meet::Coincident);
     }
     let Some(x) = x else {
-        // Parallel and apart: by the distance across them.
-        return (cross(p2 - p1, u1).abs() > slack).then(|| Meet::Points(Vec::new()));
+        // Parallel and apart, by the radii gap that says whether they are one: read square to
+        // them, a pair past the tolerance in radii and within it square to the walls was
+        // neither one nor apart, and the general intersector searched two cones that never
+        // meet for their crossing (PF8381: minutes a union).
+        let apart = gap(lo.min(hi)).min(gap(lo.max(hi)));
+        return (apart > slack).then(|| Meet::Points(Vec::new()));
     };
     if x.x >= -tol {
         return Some(Meet::Points(vec![(x, Transversal)]));
