@@ -153344,3 +153344,15 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   `a_planes_points_near_a_sphere_are_within_the_ring`; scx-boolean `half_net_balls` (the halved ball is undecided on main's check; the one-pole cut is a guard).
 - Not cured here: 17 net balls centred on a cylinder's wall, two balls touching a cylinder all along a circle, and one sampled `TrimShape` (`Sharp`).
 - sampled: none new. retries: none.
+## PF7134 as built, third landing (12-23): a section's feet taken from the last where proved
+
+- `net_shift` on a side with no pcurve takes each sample's foot by Newton from the last (`Surface::invert_along`), only where it is proved the whole surface's nearest
+  point; else it searches as before. Of a box about the foot three things are proved: half the squared distance is strictly convex over it; the point Newton stopped at is
+  its minimum to 1e-9 along the surface and in the normal's turn (`Convex::settled`: the partials left there over the least curvature, each parameter on its own scale);
+  and all the surface outside is farther, the foot's rounding counted.
+- Newton ends where its step is small beside the longer parameter, so beside a `v` of 2^50 it stopped 4.96e-4 off the foot. That rule is shared with the fits and the hits
+  and stays; such a foot is not proved, and the whole surface is searched.
+- The search's halving labels a piece's middle by the midpoint rounded and halves its net at exactly 1/2, and a piece with no floating point value inside becomes its two edges. On a knot span
+  three values long that dropped a point of the surface, and a foot 1/16 off was proved the nearest. The proof keeps intervals that hold where each piece's net ends (`Ends`) and
+  gives up at a piece that would become its edges (`Piece::collapses`). The other searches that halve so are as they were: PF7831.
+- sampled: none new. retries: none; the whole search where the proof fails. splits: none. No pin function was ported.
