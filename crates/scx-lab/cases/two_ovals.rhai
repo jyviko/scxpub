@@ -28,8 +28,7 @@
 // Expected of each oval alone: every seam between two pieces of its wall lies inside one smooth
 // surface (one drawn curve, one lean), so it is proved G2, and both rims are creases (`seams`).
 //
-// Open: tapered, A as high as B or higher, the join is refused (PF7882); on every tapered oval
-// the Full check leaves the order of the faces round some edges undecided (PF7883).
+// Open: tapered, A as high as B or higher, the join is refused (PF7882).
 //
 // The volume: the integral over the height z of the area of the two outlines' union, each
 // outline moved in by z tan(draft): 2 int max(wA, wB) dy over y, wA and wB the moved ovals'

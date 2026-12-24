@@ -153968,3 +153968,12 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   | the hinged loft test, 18 lofts and their checks (test build) | 312.58 | 312.57 (545.39 in the first form) | 1.00 |
 - Tried and not taken: going round only past the end the shared edge leaves at, and only to the net's next knot or half way to it. Same answers, 1% cheaper at best (65.70 and 34.97 on the first two bodies).
 - sampled: none. retries: none. slow-downs: the two bodies above that were undecided, 1.10 and 1.16 times (`// perf:` in `cross.rs`).
+
+## PF7883 as built (2026-12-24, area-lab-radial-order-1): the normal of a drafted conic wall, enclosed
+
+- **Before:** the Full check left the order of the faces undecided, `RadialOrder` with `Why::Enclosure`, at every seam and rim beside a wall drafted from a conic: 7 of the 18 edges of the tapered oval alone, more on the join. Volumes right.
+  `Surface::normal_over` read a drafted wall's partials from its definition for a line's or a spline's wall and had none for a conic's, so no piece of such an edge had a normal, however short.
+- **Now:** `DraftWall::closed_column_over` reads a conic (or line) generator over the piece, within one quarter arc, in a series of the second order over intervals, which encloses `G`, `G'` and `G''`; the wall's line is then `column_over`'s, as for a spline.
+  `Surface::normal_over`, `Surface::normal_direction_over` and the partials of `Surface::along` answer for these walls as for the others. A drafted section of a meridian still has none.
+- **Not one cause with PF7645**, which has the same word: there both faces have their normals and are tangent (`Why::Tangent`).
+- sampled: none. retries: none. splits: none.
