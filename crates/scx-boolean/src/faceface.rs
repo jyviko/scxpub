@@ -2943,12 +2943,10 @@ fn turns_under(
         let speed = d1.length();
         Some(d1.cross(d2).length() / (speed * speed * speed))
     };
-    let own = |t: f64| {
-        let acc = acc?;
-        // the tightest of the check's own samples of the span (`scx_check`'s `least_radius`): a finer
-        // reading can agree with the walls where the check's does not
-        let over = span(t, t.next_up())?;
-        let (at, read) = (0..9)
+    // The tightest of the check's own samples of the span `over` that holds `t` (`scx_check`'s
+    // `least_radius`): a finer reading can agree with the walls where the check's does not.
+    let tightest = |over: Extent1d, t: f64| {
+        (0..9)
             .map(|i| {
                 (
                     over.min() + over.length() * (f64::from(i) / 9.0),
@@ -2957,7 +2955,10 @@ fn turns_under(
             })
             .chain([(over.max(), Approach::Below), (t, Approach::Above)])
             .filter_map(|(t, side)| Some((t, curvature(t, side)?)))
-            .max_by(|p, q| p.1.total_cmp(&q.1))?;
+            .max_by(|p, q| p.1.total_cmp(&q.1))
+    };
+    let own = |(at, read): (f64, f64)| {
+        let acc = acc?;
         let [fa, fb] = s.faces;
         let (fa, fb) = (ops.a.face(fa)?, ops.b.face(fb)?);
         let p = s.curve.point(at);
@@ -2970,9 +2971,37 @@ fn turns_under(
             scx_surface::meet_curvature(fa.surface(), ua, fb.surface(), ub, [Approach::Below; 2])?;
         Some(8.0 * acc * k < 1.0 && (read - k).abs() <= 8.0 * acc * k * k)
     };
-    Ok(failed
-        .iter()
-        .any(|&(test, t)| test == scx_curve::ShapeTest::Radius && own(t) != Some(true)))
+    if failed.iter().any(|&(test, t)| match test {
+        scx_curve::ShapeTest::Radius => {
+            span(t, t.next_up())
+                .and_then(|over| tightest(over, t))
+                .and_then(own)
+                != Some(true)
+        }
+        scx_curve::ShapeTest::InnerPoles => true,
+        _ => false,
+    }) {
+        return Ok(true);
+    }
+    // The check asks a tight turn at one place of a run, and which one is its own choice: a knee can
+    // read as the walls' own on one side and not on the other (PF8612). So every span that turns under
+    // its tolerance is asked.
+    let points = check.curve.points();
+    let sides = [0, 1, 2].map(|i| {
+        let x = points.iter().filter_map(|p| p.get(i).copied());
+        let (lo, hi) = x.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+            (lo.min(x), hi.max(x))
+        });
+        hi - lo
+    });
+    let size = Vec3::new(sides[0], sides[1], sides[2]).length();
+    let tol = scx_curve::bounded_radius_tol(size, check.curve.domain().length());
+    Ok(check.curve.knots().windows(2).any(|w| {
+        let [lo, hi] = *w else { return false };
+        // the ends as they are: a long curve's knots are not searched again for each span
+        let most = Extent1d::new(lo, hi).and_then(|over| tightest(over, lo + (hi - lo) * 0.5));
+        lo < hi && most.is_some_and(|m| m.1 * tol > 1.0 && own(m) != Some(true))
+    }))
 }
 
 /// Whether the merge holds `q` on `side`'s edge `e`: inside it, or at a vertex it ends at.
@@ -8655,7 +8684,12 @@ fn pairs<'o>(
     // the result.
     for (n, s) in out.sections.iter().enumerate() {
         let [fa, fb] = s.faces;
-        if !ix.crossings.leant(fa, fb) {
+        let (Some(wa), Some(wb)) = (ops.a.face(fa), ops.b.face(fb)) else {
+            continue;
+        };
+        if !ix.crossings.leant(fa, fb)
+            && !crate::own_crossing::on_nearly_one_axis(wa.surface(), wb.surface())
+        {
             continue;
         }
         let same = |o: &&Section| o.faces == s.faces && o.curve == s.curve;
@@ -10132,6 +10166,9 @@ fn sections(
             }
         } else if !welded
             && !opened
+            // PF8411: such a crossing is solved for its own place; the walls' other branch passes
+            // near it, at as shallow an angle.
+            && !ix.crossings.at_a_seam(&p.on, faces)
             && let Some(t) = oblique_cut(of, &on_curve, p.at, d, budget, stop)?
             && c.curve.point(t).distance(p.at) <= d.max(ix.capture(ops))
         {
@@ -12703,20 +12740,6 @@ pub(crate) fn proved_cylinder_crossings(
     let inside =
         lo.hi < at && at < hi.lo && ts.iter().all(|&t| interval.min() < t && t < interval.max());
     (apart && inside).then_some(ts)
-}
-
-/// The parameters inside `interval` at which the line `l` crosses the cylinder `k`: the middles of
-/// the closed-form roots' enclosures ([`line_cylinder_roots`]); `None` where it gives none (a line
-/// that misses `k`, or is too near tangent to tell).
-pub(crate) fn line_on_cylinder(
-    l: &scx_curve::Line,
-    interval: Extent1d,
-    k: &scx_surface::Cylinder,
-) -> Option<Vec<f64>> {
-    let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
-    let roots = line_cylinder_roots(l.origin(), l.direction(), c, z, r)?;
-    let inside = |t: &f64| interval.min() < *t && *t < interval.max();
-    Some(roots.map(Ivl::mid).into_iter().filter(inside).collect())
 }
 
 /// The two roots of a line `o + t d` crossing the sphere of centre `c` and radius `r`, each
