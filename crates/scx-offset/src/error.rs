@@ -6,6 +6,7 @@ use core::fmt;
 
 use scx_blend::InsertError;
 use scx_boolean::BooleanError;
+use scx_brep::op::Done;
 use scx_brep::{
     EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
     VertexId,
@@ -997,6 +998,15 @@ impl OffsetError {
             e => Self::Local(e),
         }
     }
+}
+
+/// `made`, or [`OffsetError::NoSolid`] where it has no face left: what an operation of this crate
+/// hands out is never a body of nothing.
+pub(crate) fn something_left<K>(made: Done<K>) -> Result<Done<K>, OffsetError> {
+    if made.body.faces().next().is_none() {
+        return Err(OffsetError::NoSolid);
+    }
+    Ok(made)
 }
 
 impl fmt::Display for OffsetError {

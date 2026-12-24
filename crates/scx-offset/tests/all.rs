@@ -42,6 +42,7 @@ mod error_kinds;
 mod flat_through;
 mod folding_form_wall;
 mod form_box_shell;
+mod gone_whole;
 mod half_ball_poles;
 mod holed_block_reblend;
 mod holed_plate;

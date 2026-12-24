@@ -362,8 +362,25 @@ enum Sweep {
 }
 
 /// The move with its swept space as `sweep` says: `None` only for [`Sweep::Known`].
-/// The faces used up on the way are stated in the report and not yet said.
+/// The faces used up on the way are stated in the report and not yet said. Every public move
+/// comes back through here, so a move that leaves nothing is refused here, read off the body it
+/// made whatever route made it (row `PF8394`).
 fn moved(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    sweep: Sweep,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    let done = moved_by_route(body, faces, by, sweep, cx)?;
+    if let Some(done) = &done {
+        something_left(&done.body, faces)?;
+    }
+    Ok(done)
+}
+
+/// [`moved`] by the route its motion and faces choose.
+fn moved_by_route(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
@@ -424,10 +441,7 @@ fn moved(
     if let Some(asks) = level_asks(body, faces, by)? {
         match crate::passes::squeezed::<Moved>(body, &asks, cx).map_err(pass_error)? {
             Some(_) if sweep == Sweep::Known => return Ok(None),
-            Some(Squeezed::Landed(done)) => {
-                something_left(&done.body, faces)?;
-                return Ok(Some(done));
-            }
+            Some(Squeezed::Landed(done)) => return Ok(Some(done)),
             Some(Squeezed::Closed(pre)) => {
                 // The planes that landed are gone; the rest move on, on the body the passes
                 // leave.
@@ -437,7 +451,6 @@ fn moved(
                     .filter(|&f| pre.body.face(f).is_some())
                     .collect();
                 if rest.is_empty() {
-                    something_left(&pre.body, faces)?;
                     return Ok(Some(pre));
                 }
                 let done = moved_as_given(&pre.body, &rest, (by, map), sweep, cx)?;
