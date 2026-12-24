@@ -1867,12 +1867,12 @@ fn a_crossing_beside_a_shared_corner_is_read_once_for_either_sign_of_it() {
         for negated in [false, true] {
             let along = [-root, 1.0 - root].map(|x| if negated { -x } else { x });
             for corner in [false, true] {
-                // Within the window the corner's value is under four errors.
+                // Within the window the corner's value is under the field's error.
                 if by.abs() > 1.0 && corner != ((by < 0.0) != negated) {
                     continue;
                 }
                 let what = format!("by {by} negated {negated} corner {corner}");
-                let how = (1.0, 0.25 * w, 4.0 * w);
+                let how = (1.0, w, 4.0 * w);
                 let mut all = Vec::new();
                 for (over, ends) in [
                     ([0.0, 0.5], [negated, corner]),
@@ -1891,13 +1891,13 @@ fn a_crossing_beside_a_shared_corner_is_read_once_for_either_sign_of_it() {
 }
 
 /// A zero leaving the rim where it meets the edge between two cells (row PF7363, review 1241P):
-/// `v (u - 1 + v / 2)`, the rim `v = 0` and a line from the corner the cells share into the first.
+/// `v (s - 1 + v / 2)`, `s = 2 u`, the rim `v = 0` and a line from the corner the cells share into the first.
 /// The second cell's node square there reads no crossing, and what it may hide is left to a
 /// floor's join, which this trace has none of: it stalls at the corner.
 #[test]
 fn a_blind_group_where_the_rim_meets_a_cells_edge_stalls_the_rim_trace() {
-    let part = |k: f64| Extent2d::from_bounds(k, 0.0, k + 1.0, 1.0).unwrap();
-    let over = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+    let part = |k: f64| Extent2d::from_bounds(0.5 * k, 0.0, 0.5 * k + 0.5, 1.0).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
     let of = |u: f64| {
         let row = |u: f64| vec![0.0, 0.5 * u, u + 0.5];
         let f = Bernstein2::new(1, 2, [row(u), row(u + 1.0)].concat()).unwrap();
@@ -1915,7 +1915,7 @@ fn a_blind_group_where_the_rim_meets_a_cells_edge_stalls_the_rim_trace() {
     match got {
         Err(at) => {
             assert_eq!(at.why, StallWhy::Unresolved, "{at:?}");
-            assert!(at.at.distance(Point2::new(1.0, 0.0)) <= 1e-5, "{at:?}");
+            assert!(at.at.distance(Point2::new(0.5, 0.0)) <= 1e-5, "{at:?}");
         }
         Ok(t) => panic!("{:?} {:?}", t.chains, t.rims),
     }
