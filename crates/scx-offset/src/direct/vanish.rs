@@ -41,6 +41,18 @@ fn over(p: Point3, (q, m): (Point3, Vec3)) -> f64 {
         .quotient(&Expansion::of(1.))
 }
 
+/// `a . (b x c)`, exact until it is read. Over a long ridge the rounding
+/// of a plain product is itself a tilt that counts.
+fn triple(a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    let x = Expansion::of;
+    let minor = |p: f64, q: f64, r: f64, s: f64| x(p).mul(&x(s)).sub(&x(q).mul(&x(r)));
+    x(a.x)
+        .mul(&minor(b.y, b.z, c.y, c.z))
+        .add(&x(a.y).mul(&minor(b.z, b.x, c.z, c.x)))
+        .add(&x(a.z).mul(&minor(b.x, b.y, c.x, c.y)))
+        .quotient(&x(1.))
+}
+
 /// [`outward_plane`] with its origin moved to the foot of one of the
 /// face's own corners, so that plain arithmetic on it rounds no more
 /// than the coordinates of the body do.
@@ -180,7 +192,7 @@ fn closes(
     // A circular end can run arbitrarily fast near a tangency.
     // Allow only rounding in the contact calculation, capped at
     // a millionth of the zone, not a zone of normal travel.
-    if let Some(RailMeeting { at, ends, whole }) = rail_meeting(b, id, ids, p, n) {
+    if let Some(RailMeeting { at, ends, open }) = rail_meeting(b, id, ids, p, n) {
         // After translation the coordinates of the two supports
         // have already been rounded. Count only the components
         // seen along the motion normal. A long cylinder by itself
@@ -188,23 +200,23 @@ fn closes(
         let projected = |q: Point3| q.to_vec().map(f64::abs).dot(n.map(f64::abs));
         let scale = ends
             .iter()
-            .map(|&q| projected(q))
+            .map(|&(q, _)| projected(q))
             .fold(projected(p), f64::max);
         let rounding = (f64::EPSILON * (128. * at.abs() + 2. * scale)).min(zone * 1e-6);
-        // The source normal tests travel at a single station. Along a
-        // long generator, a tilted target can still miss either cap.
-        if let Some(target) = target {
-            let m = target.frame().z().as_vec();
-            // Without both ends of the restored ridge, only a target
-            // that stands equally far off everywhere will do.
-            if !whole && m != n && m != -n {
+        // Without both ends of the restored ridge, the plane must stand
+        // equally far off everywhere along it.
+        let m = target.map_or(n, |t| t.frame().z().as_vec());
+        if open.is_some_and(|[u, v]| triple(m, u, v) != 0.) {
+            return Some(false);
+        }
+        // The travel is known at a single station. Along a long ridge the
+        // bevel itself, or its target, can still miss either end.
+        for (end, travel) in ends {
+            let gap = target.map_or(travel - d, |t| {
+                over(end, (t.frame().origin(), m)) / m.dot(n)
+            });
+            if !gap.is_finite() || gap * at.signum() > rounding {
                 return Some(false);
-            }
-            for end in ends {
-                let gap = over(end, (target.frame().origin(), m)) / m.dot(n);
-                if !gap.is_finite() || gap * at.signum() > rounding {
-                    return Some(false);
-                }
             }
         }
         return Some(
@@ -463,19 +475,21 @@ pub(super) fn all<'a>(
 
 struct RailMeeting {
     at: f64,
-    /// Points of the restored ridge where a target must be met.
-    ends: Vec<Point3>,
-    /// Whether the finite ridge lies between them.
-    whole: bool,
+    /// Points of the restored ridge that the bevel must reach, and how
+    /// far each lies from the bevel's own plane.
+    ends: Vec<(Point3, f64)>,
+    /// The normals of the two rails, where the ridge may run on past
+    /// those points.
+    open: Option<[Vec3; 2]>,
 }
 
-/// Where the ridge through `c` along the unit `e` leaves the face at one
+/// How far along the unit `e` the ridge through `c` leaves the face at one
 /// end of the bevel, whose edge with the bevel has the corners `rim`.
 /// A line along `e` meets a round face twice. The distance of such lines
 /// from the axis is convex, so between the rails and the ridge none turns
 /// tangent, and the corners tell which meeting is kept. Where they do
 /// not, both count.
-fn leaves(face: scx_brep::Face<'_>, c: Point3, e: Vec3, rim: [Point3; 2]) -> Option<[Point3; 2]> {
+fn leaves(face: scx_brep::Face<'_>, c: Point3, e: Vec3, rim: [Point3; 2]) -> Option<[f64; 2]> {
     let eps = 128. * f64::EPSILON;
     // The offset of `c` from the centre `o` and the ridge's direction,
     // both across the axis.
@@ -517,9 +531,7 @@ fn leaves(face: scx_brep::Face<'_>, c: Point3, e: Vec3, rim: [Point3; 2]) -> Opt
         }
         _ => return None,
     };
-    at.iter()
-        .all(|t| t.is_finite())
-        .then(|| at.map(|t| c + e * t))
+    at.iter().all(|t| t.is_finite()).then_some(at)
 }
 
 /// A cylindrical or spherical end can give the bevel a curved boundary and curved
@@ -583,19 +595,21 @@ fn rail_meeting(
     let at = planar_meeting(p, n, (x, u), (y, v))?;
     // The ridge beside the bevel, and where it meets the two end faces.
     let along = u.cross(v);
-    let ridge = from
-        - (v.cross(along) * over(from, (x, u)) + along.cross(u) * over(from, (y, v)))
-            / along.dot(along);
+    let onto = |q: Point3| {
+        q - (v.cross(along) * over(q, (x, u)) + along.cross(u) * over(q, (y, v))) / along.dot(along)
+    };
+    let ridge = onto(from);
     let e = along / along.length();
-    let mut ends = vec![ridge];
-    let mut whole = true;
+    let tilt = triple(n, u, v) / along.length();
+    let mut ends = vec![(ridge, at)];
+    let mut open = None;
     for (side, rim) in sides.into_iter().skip(first).step_by(2) {
         match leaves(side, ridge, e, rim) {
-            Some(points) => ends.extend(points),
-            None => whole = false,
+            Some(stops) => ends.extend(stops.map(|t| (onto(ridge + e * t), at + tilt * t))),
+            None => open = Some([u, v]),
         }
     }
-    Some(RailMeeting { at, ends, whole })
+    Some(RailMeeting { at, ends, open })
 }
 
 fn planar_meeting(
@@ -845,11 +859,22 @@ fn axial_meeting(
         return None;
     }
     let foot = origin + to;
-    let ends = ends.map(|(p, w)| foot - axis * (over(foot, (p, w)) / axis.dot(w)));
+    let rail = at;
+    let at = (to - from).dot(n);
+    let tilt = over(Point3::ORIGIN + n, (Point3::ORIGIN, axis));
+    let across = t * (rail / to.dot(t));
+    let ends = ends.map(|(p, w)| {
+        let t = -over(foot, (p, w)) / axis.dot(w);
+        // The flat rail may lean from the axis by a few rounding units.
+        // Follow it round the cylinder.
+        let end = foot + axis * t;
+        let lean = (across - u) * over(end, (x, u));
+        (end + lean, at + tilt * t + lean.dot(n))
+    });
     Some(RailMeeting {
-        at: (to - from).dot(n),
+        at,
         ends: ends.to_vec(),
-        whole: true,
+        open: None,
     })
 }
 

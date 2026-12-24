@@ -266,6 +266,77 @@ fn a_bevel_ending_on_a_cylinder_is_measured_at_its_ridge() {
     }
 }
 
+/// A bevel 2e9 long from a round post to a flat end. Its own plane is turned by 1.3e-14, inside
+/// what counts as parallel to the ridge: moved out by a little over sqrt 2 it passes the ridge at
+/// the post and is 2.3e-5 short of it at the far end. An offset and the same plane as a
+/// replacement must both see that, whichever corner the bevel's loop starts at.
+#[test]
+fn a_long_bevel_offset_is_measured_at_both_ends_of_its_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let l = 2e9;
+    let drop = 2f64.sqrt() * 1.3e-14 * l;
+    let points = [
+        (0., 0., 0.),
+        (0., -10., 0.),
+        (0., -10., 8.),
+        (0., -8., 10.),
+        (0., 0., 10.),
+        (l, 0., 0.),
+        (l, -10., 0.),
+        (l, -10., 8. - drop),
+        (l, -8. + drop, 10.),
+        (l, 0., 10.),
+    ]
+    .map(|(x, y, z)| Point3::new(x, y, z));
+    let mut loops = vec![vec![0, 1, 2, 3, 4], vec![9, 8, 7, 6, 5]];
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        loops.push(vec![i, i + 5, j + 5, j]);
+    }
+    let bar = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let post = scx_make::cylinder(&frame(0., -3., -5.), mm(12.), mm(20.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&bar, &post, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body
+        .compact()
+        .0;
+    let id = b.faces().find(sloped).unwrap().id();
+    assert_eq!(b.face(id).unwrap().uses().count(), 4);
+    let n = scx_bodyq::outward_plane(&b, id).unwrap().outward;
+    assert!(n.x > 1.2e-14 && n.x < 1.4e-14, "{n:?}");
+    for turn in 0..4 {
+        let mut draft = b.edit();
+        draft
+            .edit_face(id, |r| r.loops[0].uses.rotate_left(turn))
+            .unwrap();
+        let b = draft.finish(&doc).unwrap().0;
+        let reach = 2f64.sqrt() + 1.3e-14 * l;
+        for (d, gone) in [(2f64.sqrt() + 3e-6, false), (reach + 1e-6, true)] {
+            let by = Vec3::new(n.x, n.y, n.z) * d;
+            let plane = b.face(id).unwrap().surface();
+            let target = plane.transformed(&Affine::translation(by)).unwrap().0;
+            let made = [
+                direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx),
+                direct::move_faces(&b, &[id], Motion::Translate(by), cx),
+                direct::replace_faces(&b, &[(id, target)], cx),
+            ];
+            for (route, made) in made.into_iter().enumerate() {
+                if gone {
+                    let made = made.unwrap_or_else(|e| panic!("{turn} {route}: {e:?}"));
+                    assert!(!made.body.faces().any(|f| sloped(&f)), "{turn} {route}");
+                    assert_eq!(made.body.faces().len(), b.faces().len() - 1);
+                } else if let Ok(made) = made {
+                    assert!(made.body.faces().any(|f| sloped(&f)), "{turn} {route}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn polygonal_caps_converge_without_a_diagonal() {
     let d = Document::default();
