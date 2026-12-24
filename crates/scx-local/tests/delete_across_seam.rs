@@ -14,7 +14,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::delete_faces;
+use scx_local::{LocalError, delete_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -527,6 +527,39 @@ fn one_of_two_crossing_flats_round_a_nurbs_ball_s_pole_is_refused_by_name() {
                 why.contains("NeighbourCount"),
                 "{d1} by {by} {proofs:?}: {why}"
             );
+        }
+    }
+}
+
+/// PF8531: the seam of the NURBS ball ends on the rim of the flat that stays, inside the gap: the
+/// ball stands twice round it, and the edge between the ball and that flat was asked where it
+/// meets the ball it lies on. That is no point, and the gap is refused by name, where it ended in
+/// an internal error (`Undecided`).
+#[test]
+fn one_of_two_crossing_flats_whose_rim_ends_a_nurbs_ball_s_seam_is_refused_by_name() {
+    let a = fmath::acos(9.5 / R);
+    for (by, over) in [(1e-3, 0.0), (0.1, 1e-9), (0.5, 0.0)] {
+        let (sn, cs) = fmath::sin_cos(a + over);
+        let (st, ct) = fmath::sin_cos(2.0 * a - by);
+        let (sr, cr) = fmath::sin_cos(1.2);
+        for up in [0.0, 0.6] {
+            let (su, cu) = fmath::sin_cos(up);
+            let keep = Vec3::new(cs * cu, sn, cs * su);
+            let y = Vec3::new(-sn * cu, cs, -sn * su);
+            let go = keep * ct + (y * -cr + keep.cross(y) * sr) * st;
+            let two = flat(&flat(&nurbs_ball(), go, 9.5), keep, 9.5);
+            for gone in [go, keep] {
+                let gone = flat_at(&two, Point3::ORIGIN, gone, 9.5);
+                for proofs in BOTH {
+                    let of = format!("by {by} over {over} up {up} {proofs:?}");
+                    let made = under(proofs, false, |cx| delete_faces(&two, &[gone], cx));
+                    let why = made.map(|r| vol(&r.body)).unwrap_err();
+                    assert!(
+                        matches!(why, LocalError::Unsupported(_) | LocalError::Refused(_)),
+                        "{of}: {why:?}"
+                    );
+                }
+            }
         }
     }
 }

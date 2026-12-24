@@ -48,6 +48,7 @@ mod beyond;
 pub mod blend;
 mod crevice;
 mod crossing;
+mod cut_open;
 mod cvs;
 mod defeature;
 mod delete;
@@ -87,6 +88,7 @@ pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,
     resolve_plane_loops_crossing_themselves,
 };
+pub use cut_open::without_cut_open;
 pub use cvs::{
     EDIT_MAX_SAMPLES, EdgeEdited, EdgeKind, EditLimits, EditReport, Edited, FaceEdited, FaceNet,
     FacePoint, FaceRebuild, NetMoved, NetRefusal, NetShape, NetUnsupported, REBUILD_MAX_SAMPLES,

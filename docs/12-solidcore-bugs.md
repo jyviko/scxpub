@@ -8075,3 +8075,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, read; its rule was copied and run on nets of this kind, solidcore itself was not run): with the end rows equal, or the gap along the section, folded; with the gap across it, sound. Its `seam_turns_back` wants a reversal between the two steps beside the seam and one read through the gap as well, so that passing over the gap refuses nothing more than before.
 - scx (PF8404): folded each time. The closing gap gives no direction, and the last and the first step beside it are compared as they are.
 - Row: none (scx right). Evidence: crates/scx-surface/src/health/tests.rs `a_closed_net_that_doubles_back_at_its_seam_is_flagged`.
+
+### `bevel-moved-out-cuts-the-foot-over-its-edge`
+
+**A bevel moved out from under a post whose foot stands over its top edge cuts a slot through the foot.**
+- Input: a block 20 x 18 x 16, its top edge over x = 0 bevelled by 2.4, united with a foot 1 x 3 x 4.5 at (1.25, 7.5, 15.5); the bevel offset outward to setbacks 2.2, 1.875 and 1.6.
+- Truth: the block with its smaller bevel and the whole foot, by hand 5729.49, 5740.921875 and 5749.14375 mm3. Moving a face out takes no material away.
+- solidcore (pin d917cbe37f, the application's fixes on, run): 5729.48625, 5740.7109375 and 5748.96. It lacks the triangle under the bevel's plane past its edge, inside the foot.
+  To 2.3, where the foot's far wall is still short of the edge, it is right.
+- scx did the same until PF8548; now right at all of them.
+- Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.

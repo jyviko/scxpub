@@ -219,7 +219,8 @@ pub enum MoveRefusal {
     },
     /// A moved face would go past the floor of a hole in it, the top of a boss on it or, moved into
     /// the material, the end of a wall at its outline, and past other faces: what stood under the
-    /// floor would be left as a step over the moved face, or a pit over the boss.
+    /// floor would be left as a step over the moved face, or a pit over the boss. So too where faces
+    /// move to different sides and a boss on one comes out past its edge ([`crate::without_cut_open`]).
     PassesEnd {
         /// The faces moved.
         faces: Vec<FaceId>,
@@ -707,6 +708,7 @@ fn moved_as_given(
             Swept::Unread if sweep == Sweep::Known => return Ok(None),
             Swept::Unread => false,
         };
+    let faces: Vec<FaceId> = changed.iter().copied().collect();
     // What the reading cost is the plain move's to report.
     let read = cx.scratch.take_unreported(since);
     // perf: a turn of all parallel ends can carry each shared wall once.
@@ -719,7 +721,7 @@ fn moved_as_given(
         if let Some(plan) = plan {
             let mut done = plan.apply(body, cx)?;
             done.report.work += read;
-            return settled(body, done, sweep, clear, cx).map(Some);
+            return settled(body, &faces, done, sweep, clear, cx).map(Some);
         }
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
@@ -734,20 +736,22 @@ fn moved_as_given(
     } else {
         Done::new(done.body, done.changes, Report::empty(done.report.work))
     };
-    settled(body, done, sweep, clear, cx).map(Some)
+    settled(body, &faces, done, sweep, clear, cx).map(Some)
 }
 
-/// The plain move `done` of `body` put right: the hollows and lumps the faces passed or cut go
-/// with the space they swept (PF7269), and a crossing is asked for where the way is not `clear`.
+/// The plain move `done` of `body` put right: a boss it cut open is whole again (PF8548), the
+/// hollows and lumps the faces passed or cut go with the space they swept (PF7269), and a crossing is asked for where the way is not `clear`.
 /// A face moved alone is left as it is: its caller cuts what it reaches, and a hollow put right
 /// here too would be opened twice.
 fn settled(
     body: &Brep,
+    faces: &[FaceId],
     done: Done<Moved>,
     sweep: Sweep,
     clear: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
+    let done = crate::cut_open::without_cut_open(body, faces, done, cx)?;
     if sweep == Sweep::Alone {
         return Ok(done);
     }

@@ -8963,6 +8963,12 @@ fn kept_corner(
         .ok_or(LocalDefect::Boundary)?
         .point();
     let sa = work.surface_of(ra.face)?.clone();
+    // Two runs on one surface, the kept junction a seam's end between them: the spoke lies on it
+    // and meets it nowhere. A net is asked first, as the intersector leaves such a spoke
+    // undecided on one (PF8531: a flat on a net ball whose seam ends on its rim).
+    if matches!(sa, Surface::Nurbs(_)) && work.carries(&spoke.1, &sa, jn, corners)? {
+        return Ok(None);
+    }
     let Some(t) = work.hit(&spoke.1, &sa, jn, corners)? else {
         return Ok(None);
     };
