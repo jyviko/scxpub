@@ -213,4 +213,5 @@ owed_kinds! {
     NetOwnPlane = 31, "net_own_plane", "solidcore::blend::fillet_outline::decide", decision;
     NetPlaneUntold = 34, "net_plane_untold", "solidcore::blend::fillet_outline::decide", pending;
     NetOverTolerance = 93, "net_over_tolerance", "solidcore::blend::fillet_section::section::GnSectionFsg::certify", pending;
+    BlendFaceFold = 43, "blend_face_fold", "none", pending;
 }

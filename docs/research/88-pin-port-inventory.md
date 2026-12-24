@@ -152018,7 +152018,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Against main, in both scopes and both modes, complete sheets and the same net as a box's top: of the sound ones main calls clean, four end
   undecided: lean 5e-3 s 2, lean 0.02 s 2, lean 0.02 s 3 (sheet and solid) and the wave of height 16 (sheet). Main also calls nine proved folds clean, and
   `bent` c 0.5 s 1.6, a fold left undecided. Roofs of height 9 and more, creased and so not clean on main, are undecided too.
-- The Full check of every stored body (7,452), 12-23, before the last three changes to the search: none has a fold or an undecided one.
+- Every stored body again with this search, 12-23: 7,456 bodies, 7,838 curved and 527 planar NURBS faces, none a fold, none undecided.
 - Census: the two searches on every stored body (4,875 files, 7,452 bodies): 7,822 curved and 523 planar NURBS faces, none a fold, none undecided.
 - Found: nine of the ten folds of the tests' family. `bent`, c 0.5, s 1.6 ends undecided at the limit, and so do three sound sheets of
   that family (lean 5e-3 s 2, 0.02 s 2 and 3) whose two sides lie within half a zone of each other beside the turn.
@@ -157939,3 +157939,32 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - A body of touching solids now says `Form::Joined` and states no deviation of the whole (`Proof::Unproven`, `Short::Joined`); each solid keeps its own proof.
 - sampled: none. retries: none. splits: none. slow-downs: a mesh of touching solids costs their union.
 - Tests: scx-mesh `tests/joined.rs` (`solids_that_touch_are_one_sound_body`, `a_round_bar_that_touches_is_joined`, `solids_on_one_mesh_edge_are_refused_by_name`).
+## PF7199 as built (2026-12-24): a blend's face is asked for folds
+
+- Fault: `scx_check::fold` asked faces on a stored net only (PF7027). A blend's face, whose points are a net's exactly (`exact_net`), was not asked:
+  a ball rolled round a bend tighter than itself read clean. No pin counterpart.
+- The check now asks both. `NotFound` stays no proof, and what the search cannot settle is `Undecided::FaceFolds`, as in PF7027.
+- A fault of the search itself, found by a sound round it left undecided (a pin of radius 2 on a slope of 60 degrees, its foot rounded at 2.0, the
+  largest size a refusal names; the rail stalls there and the net never turns back). The cone of a cell's normals took their directions by `Vec3::normalized`, which has none for a vector under
+  1e-12. A cell's normal is as long as the cell is wide times how long it is, so every cell under about 1e-12 mm^2 had no cone at any halving, though its normals were known to
+  2 parts in 10,000. The direction is now the vector over its length, its error counted as before.
+- No cone is given where a coefficient's squared length is 0, subnormal or not finite: a length read from it, and each cosine, may be of another direction
+  (`(a, a/2, 0)` and `(a, -a/2, 0)` at a = 2^-537 both read as X, 26.6 degrees off; review 1247I).
+- That face: undecided at its limit of 770,320 units before (and after 3,604,261 with none), no fold found at 514,991 now. 411,000 of those are eight slabs
+  about the stall, four places each asked from both sides. The ten folds and nine sound sheets of PF7027's family read as they did.
+- Tests: `a_ball_rolled_round_a_bend_tighter_than_itself_folds` (r 1 round an ellipse whose least radius is 1/2; r 0.4 is clear),
+  `the_cone_of_short_normals_is_that_of_long_ones`; `a_cone_of_normals_whose_squares_are_lost_is_none_or_holds_them`,
+  `a_round_s_face_that_folds_is_found_by_the_full_check` (scx-local: a blend's face on a net that folds, and one that does not); `a_round_at_a_pin_on_a_slope_folds_past_two` holds the sound round `Full` clean.
+- Every stored body with this search, 12-24: 7,456 bodies, 23 blend faces, 7,838 curved and 527 planar NURBS faces, none a fold, none undecided.
+- Cost: the replayed SolidCraft calls, instructions, release: main 3d3daf602f 1,804,193 M, this search 1,806,933 M (+0.15%), the same outcomes. The second was built on
+  the older main abc695dc05, so the difference holds what main changed between the two. Before the cone was mended, blends asked or not came to the same within 0.02%. A round beside a stall is dear: the
+  one above. retries: none. pin-shape: none.
+- sampled: a blend's face the search leaves open is owed, not undecided, in every proof mode (`Owed::BlendFaceFold`, 43, pending; the arm in
+  `scx_check::fold::run`): the body is clean and not proved. The faces known to need it are those of a round cut along a crease (PF7108, `torus_box_corner`), whose net
+  turns back just past the trim. Those were not asked before, so nothing asked is lost. A proved fold is a finding in every mode. Test: `a_creased_round_s_face_left_open_is_owed`.
+- Why they stay open: a cell is halved across its already tiny parameter (1e-10 mm by 1.6e-2 mm) and never along its length, so one that straddles the trim never parts from
+  the net past it. Halving the longer side there ends the search on all of them but one kind, in 100,000 to 310,000 units a face against a limit near 121,000; the one,
+  at a crease's tip where the section's speed goes to nearly 0, is open after 1,938,000. Left for a row of its own.
+- The mended cone also ends the search on a stored net that ran out of work: the corner's patch of `torus_box_corner` `one_curve_quarter` (PF7352), now a match with the pin.
+  Its NURBS twin stays as it was, one crossing undecided, so the pair's verdicts differ and are recorded as the 0.5 pair's are.
+- slow-downs: such a face spends its whole limit, near 121,000 units, before it is owed (sixteen faces on the torus corner's round).

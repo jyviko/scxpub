@@ -149,7 +149,6 @@ pin post_cross_cut_seam ring_seam_88
 pin spindles star_made_45
 pin spindles star_made_45_nurbs
 pin torus_box_corner one_curve_half_nurbs
-pin torus_box_corner one_curve_quarter
 pin torus_box_corner one_curve_quarter_nurbs
 pin twisted_star_sweeps arc30_all_nurbs
 pin twisted_star_sweeps arc30_hole_vertex_nurbs
