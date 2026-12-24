@@ -42,7 +42,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, VertexId};
+use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, UseGeom, VertexId};
 use scx_check::{Contacts, Scope};
 use scx_mass::{MassSpec, RelAccuracy};
 use scx_num::budget::{Budget, Stop};
@@ -1016,14 +1016,21 @@ pub fn turn_at(b: &Brep, at: Point3, to: Point3, near: f64) -> Option<f64> {
         let (s, t) = (e.start().point(), e.end().point());
         (is(s, at) && is(t, to)) || (is(s, to) && is(t, at))
     })?;
+    // the end of the edge itself, and of its use in each face: the place asked may be off by `near`,
+    // past the joint on the next span of a net both faces share
+    let first = is(edge.start().point(), at);
     let mut normals = edge.fins().map(|fin| {
         let face = b.face(fin.face)?;
         let surface = face.surface();
-        let foot = surface
-            .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
-            .ok()?
-            .foot()
-            .at;
+        let own = face.uses().find(|u| u.edge().id() == edge.id())?;
+        let foot = match own.geom() {
+            UseGeom::Pcurve { curve, interval } => curve.point(if first {
+                interval.min()
+            } else {
+                interval.max()
+            }),
+            UseGeom::Point(p) => *p,
+        };
         let foot = face
             .uv_box()
             .map_or(foot, |d| foot + (d.mid() - foot) * INSIDE);

@@ -622,10 +622,11 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
             worst = [worst[0].max(m[0]), worst[1].max(m[1])];
         }
     }
-    // two rails a face of the 6 the blend makes, the merged faces' rails joined across the
+    // two rails a face of the 9 the blend makes: the 6 of a chamfer smooth at every joint, and one
+    // more at each of the three joints it turns at (row PF7141); the merged faces' rails joined across the
     // removed Joins (on one curve with the faces' pcurves running on, where the loops are
     // not written again; the plane face's rails are one line each)
-    assert_eq!(rails, 12, "rails");
+    assert_eq!(rails, 2 * (6 + 3), "rails");
     // the rails are fitted to their stations within the resolution (4.6e-6 and 4.0e-6 off);
     // the volume above is held to 1e-5
     let zone = out.resolution().zone().mm();

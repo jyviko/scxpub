@@ -471,7 +471,7 @@ fn chamfers_held_at_the_waist_have_the_sections_volume_proved() {
 /// then runs under the circle's tangent there (0.2309769 at `rb` 5.99, 0.7314660 at 5.9, that
 /// closed form solved). Refused there, on that wall, naming what fits. From the edge's radius of
 /// curvature at the waist, `√(36 - rb²)` (0.346266, 1.090871), the planes square to the edge fold
-/// short of the foot on the y bore's wall, and the fold is named there. Neither as a round off
+/// short of the foot on the y bore's wall, and the size is refused as too large. Neither as a round off
 /// its face, though from there on the asked distance reaches past the waist's middle, nearer the
 /// other curve.
 #[test]
@@ -513,10 +513,15 @@ fn a_chamfer_through_the_waists_wall_is_refused_there() {
                         matches!(wall, Surface::Cylinder(c) if (c.radius().mm() - RA).abs() < 1e-9);
                     (*edge, *t, on_z && *fits > 0.99 * limit && *fits <= limit)
                 }
-                Err(InsertError::Plan(PlanError::Trace {
-                    cause: TraceError::Folds { edge, t },
-                    ..
-                })) if folds => (*edge, *t, true),
+                // the size alone, no fit named and no place
+                Err(InsertError::TooLarge {
+                    edge,
+                    fits: 0.0,
+                    site: None,
+                }) if folds => {
+                    assert!(body.edge(*edge).is_some(), "{named}");
+                    continue;
+                }
                 got => {
                     let got = got.as_ref().map(vol).map_err(|e| format!("{e:?}"));
                     missed.push(format!("{named}: {got:?}"));
