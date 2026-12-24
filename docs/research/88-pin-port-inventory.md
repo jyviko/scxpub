@@ -161584,6 +161584,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   that makes a curve one of the sphere's. The use then takes the sphere's own section, its middle at the edge's
   (`insert::section_along`), where every sample is within the intersection tolerance, and the gap is recorded with it as any
   joint's is. One route in both modes; under Prove the two sections are one.
+- **The chain with every face stored as a net**, at 2 (`trace_station`). The still ball was read between a net and an exact face only.
+  Between two nets it stands where one of them is as wide as the ball (`still::between_nets`): the wall is taken as its
+  tangent plane under the centre, again at each step until the ball touches the net itself.
 - **The top edge at 2.** Its other rail leaves through the end arc's foot, a corner of the side's wall and of its round.
   `leave::through_vertex` takes the wall. Where the first rail crosses a smooth seam onto a face that holds the corner too, that face
   is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius. Where it shares more
@@ -161592,8 +161595,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Volumes against integrals made apart from any kernel (the tests' docs): within 5e-6 at 2 for the chain, at 1, 1.9 and 2 for the top
   edge. For the outline of the row the integrals give solidcore's figures to 1e-6: 9357.0173491, 9358.4437931 and 9360.0871973.
 - Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall, at every
-  radius, as before.
-- sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: none.
+  radius, as before. With nets it leaves one `FaceFolds` undecided, at every radius, as before.
+- Left: within 0.01 of the side's radius Prove takes 18 to 47 s (0.2 s at 1.9 and at 2), as the rail on the wall is then 0.016 mm long;
+  beside a fitted side the check calls that edge's poles too close (`InnerPoles`) at 1.99. Both were refused before.
+- sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: a pair of nets reads one face's bending
+  at the edge's middle.
 - Tests: scx-blend `strip_beside_round.rs`, the `a_bare_end` tests; `closed.rs` `a_rail_leaves_its_join_s_edge_once` (an edge that
   comes back, the least lean), `a_second_trim_near_a_join_is_read_over_the_whole_rail`, `a_join_is_its_own_edge_s`; `still/net_reach.rs`;
   `plan.rs` `an_edge_between_two_faces_is_taken_only_where_there_is_one`; the lab case `spline_plate`, its option `end`.

@@ -786,6 +786,7 @@ fn read(
         }
         (true, false) if quadric(s1) => 0,
         (false, true) if quadric(s0) => 1,
+        (true, true) => return between_nets(ask, held, contacts, budget, stop),
         _ => return Ok(None),
     };
     // the pole's face must carry the chain on at both ends, or the round is not built; a face
@@ -834,6 +835,30 @@ fn read(
         .still(Length::from_mm(SHARE * ask.tol))
         .filter(|s| s.collapsed() == k)
         .map(|s| Reading::of(s, deviation + s.gap(), ask)))
+}
+
+/// [`read`] between two NURBS faces (row `PF7913`: a side's round and an end wall both stored as
+/// nets): the still ball where one of them is as wide as the ball all along the edge. A face as
+/// wide along part of it only is the trace's to judge, as before.
+///
+/// perf: one reading of each face's bending at the edge's middle, for every such pair.
+fn between_nets(
+    ask: &Ask<'_, '_>,
+    held: bool,
+    contacts: &[Option<[Point2; 2]>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Reading>, TraceError> {
+    for k in 0..2 {
+        if (held && !held_on(ask, 1 - k)) || !focal::wide_at_middle(ask, k, budget, stop)? {
+            continue;
+        }
+        let read = by_curvature(ask, k, contacts, budget, stop)?;
+        if let Some(Reading::Still { .. }) = read {
+            return Ok(read);
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the asked blend's ball stands still ([`read`]), the chain's links beside it not

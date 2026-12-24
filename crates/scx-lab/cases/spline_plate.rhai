@@ -46,8 +46,6 @@
 //   top    10931.104571    10920.267388    10918.619372
 //   chain                  10919.541919    10917.831527
 //
-// Known: the `chain` is refused at 1.7 and 1.9, a little narrower than the side's round, at 2
-// under Sample, and with `nurbs` at all three.
 // Known: PF7546 (the NURBS form's join keeps faces the plain one does not). At size 3 on `s`
 // solidcore gives the straight end of the contact line a face of its own, 9 faces for 8. The join
 // on a curvature round, whose flat top touches the round with equal curvature, builds since PF7660.
