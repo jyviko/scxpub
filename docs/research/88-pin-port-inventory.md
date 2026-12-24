@@ -156672,3 +156672,20 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - sampled: none. retries: none. splits: none. slow-downs: the shells are found once more for each mesh, a sort of the sides and one pass over the triangles, and the pairs of
   triangles whose boxes meet per cavity; `speaker` and `Shells::lies` cost the shell's points times the other's triangles where no point is clear, or where a crossing is shallow. Not measured on this tip.
 - Tests: scx-mesh `tests/faceted.rs` (`a_cavity_*`, `a_pocket_*`), `nesting::tests`, `joined::tests`.
+
+## PF8084, PF8110 as built (12-24): solids of one mesh that overlap
+
+- Case: a file holds two parts run into each other, each a closed shell. `reconstruct` and `faceted` kept both shells, so the shared material counted twice (a hollow block with a bar 7064, 6564
+  and 7080 mm^3 for 7041, 6546 and 7060), and `mesh_boolean` with such a tool took it twice (two crossing bars left 63360 mm^3 of a block for 63408) or stopped on a `Seeds` defect.
+- Not a port. The pin joins such solids only in its shoulder parts, which it accepts by a volume within 4 x tolerance x size^2 of the mesh's: 7041 at a tolerance of 0.05, 7064 at 0.002, and never two
+  cubes half in each other (`docs/12`, `overlapping-mesh-solids-count-twice`).
+- Now `joined::apart` finds, from the mesh alone and before any body is made, whether two solids share material: the surface of one crosses the other's, or one lies whole in the other and not in a cavity
+  of it, or they lie on each other (one solid twice). Each solid is then made on its own and the union joins them. Solids that only touch, or stand in a cavity, keep the path
+  they had, in a mesh with no other reason to be taken apart; else the union joins them like the rest. Every pair whose boxes meet is asked, so a solid that has no side (`ShellsMeet`) refuses the mesh in
+  every order, whatever other solids overlap in it.
+- A joined body states no deviation of the whole (`Form::Joined`, `Proof::Unproven`, `Short::Joined`); each solid has its own proof. A union that refuses refuses the mesh.
+- A solid inside a solid, both facing out, was refused by `faceted` as `InsideOut`; it is the outer solid.
+- sampled: none. retries: none. splits: none. slow-downs: for solids whose boxes meet, the pairs of triangles whose boxes meet, and a distance pass for each that has none; then one form search and proof per solid.
+  Not measured for solids that overlap. For a cavity that touches nothing (with PF8001; `faceted` on a ball of 10 with a hollow ball, middle of 5 runs on a busy machine, before and now): 12480 triangles 0.51 and 0.54 s, and
+  0.70 and 0.78 s with the hollow at 9.99; 50560 triangles 2.80 and 3.26 s, and 3.65 and 3.90 s.
+- Tests: scx-mesh `tests/joined.rs`, volumes by hand, in every order of the solids.

@@ -2331,6 +2331,19 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Evidence: crates/scx-mesh/tests/faceted.rs `a_pocket_flush_with_a_face_is_open_and_one_past_it_crosses`.
 - Row: none (scx right).
 
+### `overlapping-mesh-solids-count-twice`
+
+**A mesh file with two parts run into each other converts to a solid that counts what they share twice, or once, depending on the tolerance.**
+
+- Input: closed boxes in one mesh, tolerance 0.05 and 0.002. (a) The cube 0..20 with the cavity 5..15 and a bar -10..6 x 4..6 x 14..16; (b) the same with the cavity 0..15 x 5..15 x 5..15; (c) the first cavity and a bar 10..30 x 9..11 x 9..11; (d) the cube and one from (10, 0, 0) to (30, 20, 20); (e) the cube and 10..30 in all three; (f) the cube and 5..15 in all three.
+- Truth, by hand: 7041, 6546, 7060, 12000, 15000 and 8000 mm3.
+- solidcore (c72e97cac7, the application's fixes on, run), in every order of the shells: at 0.05, 7041, 6546, 7060, 16000, 16000 and 9000; at 0.002, 7064, 6564, 7080, 16000, 16000 and 9000.
+- Why: only its shoulder parts join solids, and they are accepted by a volume within 4 x tolerance x size squared of the mesh's own, which counts the overlap twice. Else the facets keep every shell.
+- What a user sees: a part whose mass is too large, with walls inside it.
+- scx (PF8084, PF8110): each solid is made on its own and the union joins them, the six right at both tolerances.
+- Evidence: crates/scx-mesh/tests/joined.rs `overlapping_solids_count_what_they_share_once_in_every_order`.
+- Row: none (scx right).
+
 ### `mesh-fold-keeps-overlapping-faces`
 
 **A mesh folded back in one plane converts to a body with two faces lying on each other.**

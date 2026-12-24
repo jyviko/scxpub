@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Which side of a solid a cavity with no point clear of it is on (row `PF8001`).
+//! Which side of a shell another with no point clear of it is on (rows `PF8001`, `PF8084`).
 
 use super::*;
 
@@ -26,28 +26,33 @@ fn cuboid(lo: [f64; 3], hi: [f64; 3], out: bool) -> Vec<[Point3; 3]> {
         .collect()
 }
 
-/// What `apart` makes of the cube of 10 and `cavity`, started at each of the cavity's triangles.
-fn sides(cavity: &[[Point3; 3]]) -> Vec<Result<Option<usize>, MeshError>> {
+/// What `apart` makes of the triangles: how many solids and cavities to take out of them.
+fn parts(soup: &[[Point3; 3]]) -> Result<Option<[usize; 2]>, MeshError> {
+    let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+    for t in soup {
+        triangles.push(t.map(|p| {
+            let known = positions.iter().position(|&q| q == p);
+            let at = known.unwrap_or_else(|| {
+                positions.push(p);
+                positions.len() - 1
+            });
+            VertexId(u32::try_from(at).unwrap())
+        }));
+    }
+    let mesh = TriMesh::checked(positions, triangles, Length::from_mm(0.0)).unwrap();
+    let solids = apart(&mesh, &[], 1e-5, &mut Budget::unlimited(), &Stop::new())?;
+    Ok(solids.map(|all| [all.len(), all.iter().map(|s| s.cavities.len()).sum()]))
+}
+
+/// The cube of 10 and `cavity`, started at each of the cavity's triangles.
+fn sides(cavity: &[[Point3; 3]]) -> Vec<Result<Option<[usize; 2]>, MeshError>> {
     (0..cavity.len())
         .map(|start| {
             let mut soup = cuboid([0.0; 3], [10.0; 3], true);
             let mut cavity = cavity.to_vec();
             cavity.rotate_left(start);
             soup.extend(cavity);
-            let (mut positions, mut triangles) = (Vec::new(), Vec::new());
-            for t in soup {
-                triangles.push(t.map(|p| {
-                    let known = positions.iter().position(|&q| q == p);
-                    let at = known.unwrap_or_else(|| {
-                        positions.push(p);
-                        positions.len() - 1
-                    });
-                    VertexId(u32::try_from(at).unwrap())
-                }));
-            }
-            let mesh = TriMesh::checked(positions, triangles, Length::from_mm(0.0)).unwrap();
-            let solids = apart(&mesh, &[], 1e-5, &mut Budget::unlimited(), &Stop::new())?;
-            Ok(solids.map(|all| all.iter().map(|s| s.cavities.len()).sum()))
+            parts(&soup)
         })
         .collect()
 }
@@ -68,5 +73,35 @@ fn a_cavity_thinner_than_the_slack_across_a_wall_has_no_side() {
 #[test]
 fn a_cavity_that_lies_on_the_whole_of_its_solid_is_in_it() {
     let got = sides(&cuboid([4e-6; 3], [10.0 - 4e-6; 3], false));
-    assert!(got.iter().all(|r| matches!(r, Ok(Some(1)))), "{got:?}");
+    assert!(got.iter().all(|r| matches!(r, Ok(Some([1, 1])))), "{got:?}");
+}
+
+/// A plate with no side to be on refuses the mesh wherever it stands in it: before or after two
+/// cubes that overlap, or a block with a pocket flush with its face, which alone take a mesh
+/// apart.
+#[test]
+fn a_solid_with_no_side_is_refused_beside_shells_that_are_told() {
+    let mut plate = cuboid([0.0; 3], [20.0; 3], true);
+    plate.extend(cuboid(
+        [20.0 - 9e-6, 5.0, 8.0],
+        [20.0 + 9e-6, 6.0, 9.0],
+        true,
+    ));
+    let mut cubes = cuboid([40.0; 3], [60.0; 3], true);
+    cubes.extend(cuboid([45.0; 3], [65.0; 3], true));
+    let mut pocket = cuboid([80.0; 3], [100.0; 3], true);
+    pocket.extend(cuboid([85.0, 85.0, 90.0], [95.0, 95.0, 100.0], false));
+    for (other, alone) in [(cubes, [2, 0]), (pocket, [1, 1])] {
+        assert_eq!(parts(&other).unwrap(), Some(alone));
+        for soup in [
+            [plate.clone(), other.clone()],
+            [other.clone(), plate.clone()],
+        ] {
+            let got = parts(&soup.concat());
+            assert!(
+                matches!(got, Err(MeshError::Refused(MeshRefusal::ShellsMeet { .. }))),
+                "{alone:?}: {got:?}"
+            );
+        }
+    }
 }
