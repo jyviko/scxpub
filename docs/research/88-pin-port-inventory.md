@@ -156235,3 +156235,34 @@ where a space's box comes on another face; such a move and a curved face's pay t
 - They are now held in that frame ([`Held::face`]), as every other closure's.
 - Tests, each as built and turned twice, with one case that must be refused and one that must build: scx-local `tests/delete.rs` a chamfered pin's top under a roof and beside a slab, a ball's flat under a roof (both refused turned before, though clear); the wide pin above in five of the places that built it; `tests/defeature.rs` a groove closed by its own tube at either rim or both, and a hole closed by its own ball, beside a post with an arm over them.
 - sampled: none. retries: none. slow-downs: none. splits: none.
+
+
+## PF7422, slice 2 as built (12-24): a strip or a short edge the blends beside it swallow
+
+- Refused before, built by the pin: both edges of a 0.2 strip rounded 1 where notches split it or stand in it (`chain 1 changes the same faces`),
+  and a top's chain of rounds of 1.5 over a cut corner of 0.2 where a bore cuts one of its edges (`the corner at the vertex is no turn of two
+  rounds or end face`).
+- Ported from `run_out::plan_past_swallowed_edges` into `swallowed.rs`: whether a pick's band is crossed whole by its neighbours' (`swallows`),
+  or two parallel picks' bands overlap on the flat between them (`strips`), read from the lines alone. `carry_on` then cuts every pick's prism
+  out of the body as it was (`cut_together`).
+- A strip's two picks are one prism on the corner of the faces past it. It ends with its picks where either pick's own line, or the corner's,
+  goes on unpicked (`limit_to_strip`; `protected`, `extent` and `preserves` read up to three lines).
+- The open point of the plan, which blend names that one face: the pin names none, it marks the faces the prism made and returns their numbers.
+  scx records the blend that was built: between the two faces past the strip, along the line their planes meet on (`RunOut::blend`).
+- Route: every swallowed chain goes this way, the ones the corners built on main too, so there is one route for all of them. Both give the
+  same closed form (six cases, 10 faces, 22 edges, 14 vertices).
+- A whole flat of four edges stays `flat_corner::find`'s, whose deletion leaves an edge to blend; a flat split by notches has none. The two part on
+  the flat's outline. The answer is one: one round of the larger radius, one chamfer across (docs/12 `strip-chamfers-each-stand-alone`).
+- Built now where a whole flat's deletion cannot close the corner: a spike's 0.7 flat 0.3 under an arm (was `TooLarge`), and a flat under a dome
+  whose pole stands over the corner. Held to closed form, and to the body cut by a rounded column (`corner_flat.rs`). The pin was not run on these.
+- Refused still, as the pin: picks on opposite spans of a split strip, and a notch askew whose picks end 0.2 apart beside a corner that starts
+  between them.
+- Refused still, where the pin's plan lets each pick stand alone (read in its code, not run): a split strip whose picks run on into others at a vertex, or
+  three spans or more on its line with some not picked.
+- The record of a strip taken whole (`swallowed::area_within`): the rectangle along and across the strip that holds its whole boundary, curved trims in
+  certified boxes, rounded up. The vertices' range alone was too small under a dome, whose top edge is highest between them.
+- Tests: `swallowed.rs`, the pin's from `blend.rs` and `blend_room.rs`; the report, nets, unlike rounds and chamfers beside.
+
+sampled: none. retries: a swallowed run-out planned and not built leaves the blend to answer, owing PinRetry, as the pin (RD110).
+slow-downs: two wall-clock runs on CI, before and after: the swallowed chain of rounds 29.2 to 8.5 ms, of chamfers 5.7 to 6.9 ms; blends of two or
+three picks the route does not take 0.91-0.98 to 1.03-1.14 ms, the read in front or the runner, not told apart. The pin's times not measured.

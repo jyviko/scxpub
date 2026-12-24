@@ -188,6 +188,7 @@ mod stand_in;
 mod still_line;
 mod strip;
 mod strip_end;
+mod swallowed;
 mod swath;
 mod taken_whole;
 mod tangent_roll;
