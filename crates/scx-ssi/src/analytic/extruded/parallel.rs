@@ -164,6 +164,8 @@ pub(super) fn parallel(
     let mut roots: Vec<Found> = Vec::new();
     // The stretches that pass near the plane, or through it, with no whole span in it.
     let mut slopes: Vec<Extent1d> = Vec::new();
+    // The stretches within the tolerance about the ranges: nothing meets the plane there but these.
+    let mut held: Vec<[f64; 2]> = Vec::new();
     for z in zeros {
         match z {
             Zero::At(t) => roots.push(Found::at(t)),
@@ -201,6 +203,7 @@ pub(super) fn parallel(
                     }
                 }
                 ranges.extend(runs);
+                held.push([e.min(), e.max()]);
             }
         }
     }
@@ -229,8 +232,8 @@ pub(super) fn parallel(
     let mut sols = match told {
         Ok(sols) => sols,
         // The heights' rounding hides what no one ruling stands for: they are read more closely, on
-        // what is left of the same budget.
-        Err(Left::Sign) if ranges.is_empty() => at.closer(range, normal, &mut budget).ok()?,
+        // what is left of the same budget. The stretches about the ranges are told already.
+        Err(Left::Sign) => at.closer([u0, u1], &held, normal, &mut budget).ok()?,
         Err(_) => return None,
     };
     sols.sort_by(|x, y| x.t.total_cmp(&y.t));
@@ -663,8 +666,8 @@ impl Heights<'_> {
         Ok(self.merged(sols, touches))
     }
 
-    /// Every line where the generator meets the plane over its range `e` or comes nearest it within
-    /// the tolerance, from its heights read to twice the precision ([`Fine`]): between two turns
+    /// Every line where the generator meets the plane over its range `[u0, u1]`, but for the stretches
+    /// `held` about the ranges in the plane, or comes nearest it within the tolerance, from its heights read to twice the precision ([`Fine`]): between two turns
     /// next to each other there is one crossing or none, whatever the search made of it. A dip
     /// proved past the plane is its two crossings, one that is not is a contact known to some 1e-12
     /// of its span. An error where that leaves more open than one ruling stands for still.
@@ -672,16 +675,41 @@ impl Heights<'_> {
     /// Asked only where the heights in doubles do not tell a side ([`Left::Sign`]): a touch they do
     /// not tell from a dip of a few roundings is one contact where one ruling stands for either.
     /// `budget` is the one the whole answer is given.
-    fn closer(&self, e: Extent1d, normal: UnitVec3, budget: &mut Budget) -> Result<Vec<Met>, Left> {
+    fn closer(
+        &self,
+        [u0, u1]: [f64; 2],
+        held: &[[f64; 2]],
+        normal: UnitVec3,
+        budget: &mut Budget,
+    ) -> Result<Vec<Met>, Left> {
         let f = self.plane.frame();
         let fine = Fine::new(self.sweep.generator, f.origin(), *f.z()).ok_or(Left::Unread)?;
         let at = Self {
             fine: Some(fine),
             ..*self
         };
-        let turns = at.turns(e, normal, budget)?;
-        let (crossings, mut contacts) = at.met(&turns)?;
-        contacts.extend(at.least_ends(&turns)?);
+        let mut held = held.to_vec();
+        held.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        let mut open: Vec<[f64; 2]> = Vec::new();
+        let mut from = u0;
+        for [a, b] in held {
+            open.push([from, a]);
+            from = from.max(b);
+        }
+        open.push([from, u1]);
+        let (mut crossings, mut contacts) = (Vec::new(), Vec::new());
+        for [a, b] in open {
+            if a >= b {
+                continue;
+            }
+            let turns = at.turns(Extent1d::new(a, b).ok_or(Left::Unread)?, normal, budget)?;
+            let (found, met) = at.met(&turns)?;
+            crossings.extend(found);
+            contacts.extend(met);
+            // Where a stretch ends at one held, the height goes on falling to the range there: no
+            // place nearest the plane.
+            contacts.extend(at.least_ends(&turns, [a == u0, b == u1])?);
+        }
         let sols = crossings
             .into_iter()
             .map(|Found { t, over }| {
@@ -1076,7 +1104,7 @@ impl Heights<'_> {
     /// its height, over all of its range from one of `turns` to the next, is least beside or at an end.
     fn least(&self, turns: &[Place]) -> Result<Vec<Met>, Left> {
         let mut contacts = self.least_inside(turns)?;
-        contacts.extend(self.least_ends(turns)?);
+        contacts.extend(self.least_ends(turns, [true; 2])?);
         Ok(contacts)
     }
 
@@ -1097,13 +1125,14 @@ impl Heights<'_> {
         Ok(contacts)
     }
 
-    /// [`Self::least`]'s contacts at the ends of the range.
-    fn least_ends(&self, turns: &[Place]) -> Result<Vec<Met>, Left> {
+    /// [`Self::least`]'s contacts at the ends of the range, at those of the two `asked`.
+    fn least_ends(&self, turns: &[Place], asked: [bool; 2]) -> Result<Vec<Met>, Left> {
         let mut contacts = Vec::new();
-        for (end, beside) in [
+        let ends = [
             (turns.first(), turns.get(1)),
             (turns.last(), turns.iter().nth_back(1)),
-        ] {
+        ];
+        for ((end, beside), _) in ends.into_iter().zip(asked).filter(|(_, a)| *a) {
             let (Some(end), Some(beside)) = (end, beside) else {
                 return Err(Left::Unread);
             };

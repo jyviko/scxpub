@@ -581,6 +581,73 @@ fn a_tangential_departure_from_a_span_beside_the_plane_keeps_its_crossing() {
     }
 }
 
+/// SolidCraft #36862: a side of degree 5 that starts on the plane, rises 9.8e-6 off it as the cube of the way, dips
+/// through it at `t = 0.2008` and lies in it from the knot at 5 on. Both of the first are inside the tolerance, and
+/// turned in space the start is at the plane to the rounding of its coordinates for longer than that: its height is read
+/// more closely there, beside the strip as on a side without one. Upright and turned: the start's ruling, the
+/// crossing's and the strip's end.
+#[test]
+fn a_rise_and_a_dip_beside_a_strip_keep_their_lines_when_turned() {
+    let turned = Frame::new(
+        Point3::new(
+            -14.739_209_906_460_555,
+            13.310_551_970_676_826,
+            -16.787_552_928_783_71,
+        ),
+        Vec3::new(0.0, 0.885_555_617_277_934_9, 0.464_533_366_624_504_2).cross(Vec3::new(
+            -0.840_803_754_411_6,
+            0.251_470_514_556_500_77,
+            -0.479_386_719_544_927_06,
+        )),
+        Vec3::new(0.0, 0.885_555_617_277_934_9, 0.464_533_366_624_504_2),
+    )
+    .unwrap();
+    for (what, f) in [("upright", Frame::WORLD), ("turned", turned)] {
+        let at = |x: f64, y: f64, z: f64| f.origin() + *f.x() * x + *f.y() * y + *f.z() * z;
+        let points = (0..12)
+            .map(|i| {
+                let y = match i {
+                    3 => 0.007_432_072_195_712_461_5,
+                    4 => -0.261_707_758_106_173_86,
+                    _ => 0.0,
+                };
+                let p = at(0.2 * f64::from(i), y, 0.0);
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let mut knots = vec![0.0; 5];
+        knots.extend((0..=7).map(f64::from));
+        knots.extend([7.0; 5]);
+        let c = NurbsCurve::new(KnotVector::new(5, knots).unwrap(), points, None).unwrap();
+        let start = c.point(0.200_8, scx_nurbs::Approach::Above).unwrap();
+        let crossing = Point3::new(start[0], start[1], start[2]);
+        let (s, se) = swept(c, *f.z(), [0.0, 0.4]);
+        let top = plane(at(0.0, 0.0, 0.0), *f.y(), *f.x());
+        let over = rect(-5.0, -5.0, 5.0, 5.0);
+        let tol = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let got = intersect(
+            &s,
+            &se,
+            &top,
+            &over,
+            [Accuracy::new(Length::from_mm(1e-5)).unwrap(); 2],
+            tol,
+        );
+        let Closed::Solved(Intersection::Mixed { curves, .. }) = got else {
+            panic!("{what}: {got:?}");
+        };
+        let along = |p: Point3| (p - f.origin()).dot(*f.x());
+        let mut xs: Vec<f64> = curves.iter().map(|c| along(ends(c)[0])).collect();
+        xs.sort_by(f64::total_cmp);
+        let [a, b, c] = xs[..] else {
+            panic!("{what}: {xs:?}");
+        };
+        assert!(a.abs() < 1e-5, "{what}: {xs:?}");
+        assert!((b - along(crossing)).abs() < 1e-4, "{what}: {xs:?}");
+        assert!(c > 1.0 && c < 2.2, "{what}: {xs:?}");
+    }
+}
+
 /// scx's own extrude of the partly coincident polyline (a ruled net of two rows `10 y`
 /// apart over `v` in `[2, 3]`, the pin's `IsNurbSurfaceSurfOfExtrusion`): the same strip and
 /// crossing as the procedural extrusion (and its crease directrix `x = 1`), the net's own
@@ -1476,7 +1543,7 @@ fn a_spent_search_is_not_asked_again() {
         Some(super::Left::Unread)
     );
     assert_eq!(
-        at.closer(over, normal, &mut spent).err(),
+        at.closer([0.0, 1.0], &[], normal, &mut spent).err(),
         Some(super::Left::Unread)
     );
     let mut budget = Budget::new(super::PIECE_BUDGET);
@@ -1484,7 +1551,12 @@ fn a_spent_search_is_not_asked_again() {
     let used = budget.used();
     // the touch at 10 from the origin is under a double's rounding for longer than 1e-9
     assert_eq!(at.met(&turns).err(), Some(super::Left::Sign));
-    assert_eq!(at.closer(over, normal, &mut budget).unwrap().len(), 1);
+    assert_eq!(
+        at.closer([0.0, 1.0], &[], normal, &mut budget)
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(used > 0 && budget.used() > used);
 }
 
