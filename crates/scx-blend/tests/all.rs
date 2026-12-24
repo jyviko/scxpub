@@ -456,6 +456,7 @@ mod short_end;
 mod shoulder_onto_torus;
 mod side_edge_turn;
 mod side_edges;
+mod side_flat;
 mod six_edge_vertex;
 mod size;
 mod slant_rim;
