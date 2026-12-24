@@ -116,7 +116,8 @@ fn fault_off(body: &Brep, r: f64, off: f64) -> Option<String> {
     )
     .unwrap()
     .value;
-    if (volume - want).abs() > 1e-8 {
+    // Off the wall the cut's ends are had to `off` alone, a sliver that long beside each pole.
+    if (volume - want).abs() > 1e-8 + off.abs() * r {
         return Some(format!("volume {volume}, want {want}"));
     }
     let (doc, settings, mut scratch, stop) = (

@@ -628,6 +628,20 @@
 //! the sphere runs on through). The net keeps what it owes: nothing here says which side of it
 //! is out.
 //!
+//! **A ball's net on a wall** (row `PF7719`). The same net against a cylinder's wall, itself a
+//! cylinder or a net proved one, where its poles are on the wall or a hair off it: the two nets
+//! meet in a corner at the pole, and the general method cannot tell there whether the curve is in
+//! the box. The points are a sphere's and a cylinder's, each within a proved distance, so the pair
+//! is asked as those two (`ball_on_wall`), charted afresh: the sphere's axis along the line from the
+//! cylinder's to its centre, the cylinder's cut on the side away from it. Where they are proved to
+//! cross at more than 30 degrees all along, and to keep clear of the new poles, their curve is
+//! traced once, whole, on those regular charts, carries what the nets may be off (that distance
+//! over the sine), and is judged against both faces' trims as the ball's circle on a plane is, past
+//! either net's rim too. Any other such pair is asked as before; both are decided before the trace,
+//! and a refusal of the trace is the pair's answer. Where the ball reaches past the wall by some
+//! `1e-12` at most (one radius on one axis, touching all along a circle) they touch, which is no
+//! crossing, as the closed form answers the exact pair.
+//!
 //! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
 //! point loop's vertex, a vertex of two regions (BO25). A pair of faces with no shell in common
