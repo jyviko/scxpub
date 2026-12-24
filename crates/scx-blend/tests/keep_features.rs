@@ -1019,8 +1019,9 @@ fn a_hole_through_the_body_in_a_concave_round_s_band_runs_through_the_fill() {
 }
 
 /// A hole of several parts through the body runs through the fill as a plain one does (PF7986): a
-/// counterbore, one wider at its foot, a countersink, and a counterbore whose bore another hole
-/// crosses from side to side. The pin's Offset Face keeps the counterbore, its fillet refuses it.
+/// counterbore, one wider at its foot, a countersink, a counterbore whose bore another hole
+/// crosses from side to side, and one that ends in the wall of a tunnel, which is no part of it.
+/// The pin's Offset Face keeps the counterbore, its fillet refuses it.
 #[test]
 fn a_stepped_hole_through_the_body_runs_through_the_fill() {
     let hole = |z: f64, r: f64, h: f64| cylinder([20.0, 12.0, z], UP, r, h);
@@ -1037,6 +1038,16 @@ fn a_stepped_hole_through_the_body_runs_through_the_fill() {
                 * fmath::cos(t)
                 * fmath::cos(t)
                 * (0.04 - 0.01 * fmath::powi(fmath::sin(t), 2)).sqrt()
+        },
+        -PI / 2.0,
+        PI / 2.0,
+        400,
+    );
+    // the bore r 0.2 from the axis of a tunnel r 2 up to its wall
+    let in_tunnel = simpson(
+        |t| {
+            let (c, y) = (0.2 * fmath::cos(t), 0.2 * fmath::sin(t));
+            2.0 * c * c * (4.0 - y * y).sqrt()
         },
         -PI / 2.0,
         PI / 2.0,
@@ -1064,6 +1075,14 @@ fn a_stepped_hole_through_the_body_runs_through_the_fill() {
             "crossed counterbore",
             join(&counterbore, &crossing),
             3.0 * big + 17.0 * small + 40.0 * PI * 0.01 - shared,
+        ),
+        (
+            "counterbore into a tunnel",
+            join(
+                &join(&hole(8.0, 0.2, 13.0), &hole(17.0, 0.5, 4.0)),
+                &cylinder([-1.0, 12.0, 8.0], [1.0, 0.0, 0.0], 2.0, 42.0),
+            ),
+            3.0 * big + 9.0 * small - in_tunnel + 160.0 * PI,
         ),
     ] {
         let (v, faces) = step_rounded_with(&cut, BooleanOp::Subtract)

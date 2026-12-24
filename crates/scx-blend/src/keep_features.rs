@@ -2047,10 +2047,11 @@ fn feature(
 }
 
 /// The faces of a cut through the body, from its `walls` at the mouth `rims` on `support` as far
-/// as its other mouths: the holes it leaves in a plane face (row `PF7986`: a counterbore's floor and
-/// the bore under it go with its wall; the wall gone alone, its floor stood over nothing). Where
-/// it reaches the support or an asked edge another way, a mouth it shares with the outline of a
-/// face, its walls alone.
+/// as its other mouths: the holes it leaves in other faces, whose surfaces heal over them (row
+/// `PF7986`: a counterbore's floor and the bore under it go with its wall; the wall gone alone, its
+/// floor stood over nothing). A bore that leaves through a window's ceiling ends there: the window
+/// is no part of it. Where it reaches the support or an asked edge another way, a mouth it shares
+/// with the outline of a face, or where that is not told, its walls alone.
 fn to_other_mouths(
     body: &Brep,
     support: FaceId,
@@ -2058,15 +2059,18 @@ fn to_other_mouths(
     asked: &BTreeSet<scx_brep::EdgeId>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<BTreeSet<FaceId>, InsertError> {
-    let mouth = |g: FaceId, e: scx_brep::EdgeId| {
-        body.face(g).is_some_and(|face| {
-            matches!(face.surface(), Surface::Plane(_))
-                && face
-                    .loops()
-                    .zip(&face.record().loops)
-                    .find(|(l, _)| l.uses().any(|u| u.edge().id() == e))
-                    .is_some_and(|(_, l)| l.is_outer(face.surface()) == Some(false))
-        })
+    // whether `e` bounds a hole in `g`; `None` where the loop does not tell, as one that runs round
+    // a ball's poles
+    let hole = |g: FaceId, e: scx_brep::EdgeId| {
+        let face = body.face(g)?;
+        let (_, l) = face
+            .loops()
+            .zip(&face.record().loops)
+            .find(|(l, _)| l.uses().any(|u| u.edge().id() == e))?;
+        match (l.is_outer(face.surface()), face.surface()) {
+            (None, Surface::Sphere(_)) => None,
+            (outer, _) => Some(outer == Some(false)),
+        }
     };
     let mut faces = walls.clone();
     let mut front: Vec<FaceId> = walls.iter().copied().collect();
@@ -2081,11 +2085,13 @@ fn to_other_mouths(
                 continue;
             }
             for g in e.fins().map(|fin| fin.face) {
-                if faces.contains(&g) || (g != support && mouth(g, e.id())) {
+                if faces.contains(&g) {
                     continue;
                 }
-                if g == support || asked.contains(&e.id()) {
-                    return Ok(walls.clone());
+                match (g != support).then(|| hole(g, e.id())) {
+                    Some(Some(true)) => continue,
+                    Some(Some(false)) if !asked.contains(&e.id()) => {}
+                    _ => return Ok(walls.clone()),
                 }
                 faces.insert(g);
                 front.push(g);
