@@ -15,9 +15,11 @@
 
 use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, Tool, boolean, split};
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Tool, boolean, split,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, RegionId, VertexId};
+use scx_brep::{Brep, Document, FaceId, RegionId, VertexId};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs, Recorded};
@@ -26,6 +28,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
@@ -150,7 +153,7 @@ impl Shape {
     fn body(&self) -> Brep {
         let body = prism(lines(&self.outer), &self.hole, [0.0, H]);
         self.moved
-            .map_or_else(|| body.clone(), |to| loosened(&body, to))
+            .map_or_else(|| body.clone(), |to| loosened(&body, LOOSE, to))
     }
 }
 
@@ -173,13 +176,13 @@ fn prism(outer: Vec<Segment>, hole: &[Xy], span: Xy) -> Brep {
     extrude(&region, &Frame::WORLD, span, &doc).unwrap().body
 }
 
-/// `body` with its two vertices on [`LOOSE`] put at `to`, held to [`HELD`].
-fn loosened(body: &Brep, to: Xy) -> Brep {
+/// `body` with its two vertices on `from` put at `to`, held to [`HELD`].
+fn loosened(body: &Brep, from: Xy, to: Xy) -> Brep {
     let mut d = body.edit();
     let at: Vec<(VertexId, Point3)> = body.vertices().map(|v| (v.id(), v.point())).collect();
     let mut moved = 0;
     for (id, p) in at {
-        if (p.x - LOOSE[0]).abs() < 1e-9 && (p.y - LOOSE[1]).abs() < 1e-9 {
+        if (p.x - from[0]).abs() < 1e-9 && (p.y - from[1]).abs() < 1e-9 {
             let v = d.vertex_mut(id).unwrap();
             v.point = Point3::new(to[0], to[1], p.z);
             v.accuracy = Some(Arc::new(Recorded {
@@ -231,31 +234,84 @@ fn region_volume(b: &Brep, r: RegionId) -> f64 {
     shells.map(|s| e(s.id())).map(|e| 0.5 * (e.lo + e.hi)).sum()
 }
 
-/// What is wrong with `body` against the volume `want`. The corner's ball of radius [`HELD`]
-/// is all that is not settled ([`held`]).
+/// Whether the face `f` lies on the plane over the line from `a` to `b`: read at the middle of
+/// its uv box, on a plane or on a net of one.
+fn on_the_line(body: &Brep, f: FaceId, [a, b]: [Xy; 2]) -> bool {
+    let f = body.face(f).unwrap();
+    let mid = f.uv_box().unwrap().mid();
+    let p = f.surface().point(mid);
+    let n = f.surface().normal(mid, [Approach::Above; 2]).unwrap();
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let long = dx.hypot(dy);
+    let off = ((p.x - a[0]) * dy - (p.y - a[1]) * dx) / long;
+    let turn = (n.x * dx + n.y * dy) / long;
+    off.abs() < 1e-9 && turn.abs() < 1e-9 && n.z.abs() < 1e-9
+}
+
+/// What is wrong with `body` against the volume `want`, the cut in the plane y = `level`. The
+/// corner's ball of radius [`HELD`] is all that is not settled ([`held`]).
 ///
-/// One finding is let by, the check's reading and not the body's: two faces nowhere farther apart
-/// than the pair's coincidence are read as one surface, and the coincidence takes in the loose
-/// vertex's [`HELD`], more than the 0.009 the floor and the cut stand apart (`FacesCross`, where
-/// both are kept: a join over the notch, a cut that leaves the sliver).
-fn wrong(body: &Brep, want: f64, cx: &mut Cx<'_>) -> Option<String> {
+/// One finding is let by, the check's reading and not the body's: the floor from (0, 0) to
+/// [`LOOSE`] and the cut, nowhere farther apart than the pair's coincidence, are read as one
+/// surface, since the coincidence takes in the loose vertex's [`HELD`], more than the 0.009 they
+/// stand apart (`FacesCross`, where both are kept: a join over the notch, a cut that leaves
+/// the sliver). Of what the check leaves open, only an edge at the loose corner whose gap from
+/// its face is the allowed one (`EdgeOffFace`, `AtAllowance`).
+fn wrong(body: &Brep, want: f64, level: f64, cx: &mut Cx<'_>) -> Option<String> {
     let r = scx_check::check(body, cx, scx_check::Scope::Full).unwrap();
     let v = volume(body);
+    let floor = |f| on_the_line(body, f, [[0.0, 0.0], LOOSE]);
+    let cut = |f| on_the_line(body, f, [[0.0, level], [1.0, level]]);
     let defects: Vec<String> = r
         .list
         .iter()
         .filter(|f| {
-            !matches!(f, scx_check::Finding::FacesCross { allowed, .. } if allowed.mm() >= HELD)
+            !matches!(**f, scx_check::Finding::FacesCross { a, b, .. }
+                if floor(a) && cut(b) || floor(b) && cut(a))
         })
         .map(|f| format!("{f:?}"))
         .collect();
-    (!defects.is_empty() || (v - want).abs() > held())
-        .then(|| format!("volume {v} against {want}, {defects:?}, {:?}", r.undecided))
+    let open: Vec<String> = r
+        .undecided
+        .iter()
+        .filter(|u| {
+            !matches!(
+                u,
+                scx_check::Undecided::EdgeOffFace {
+                    why: scx_check::Why::AtAllowance,
+                    ..
+                }
+            )
+        })
+        .map(|u| format!("{u:?}"))
+        .collect();
+    (!defects.is_empty() || !open.is_empty() || (v - want).abs() > held())
+        .then(|| format!("volume {v} against {want}, {defects:?}, open {open:?}"))
+}
+
+/// What failed of an operation: its name, and the refusal or what is wrong with the body.
+struct Failed {
+    what: String,
+    why: Result<String, BooleanError>,
+}
+
+impl core::fmt::Display for Failed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match &self.why {
+            Ok(w) => write!(f, "{}: {w}", self.what),
+            Err(e) => write!(f, "{}: {e:?}", self.what),
+        }
+    }
+}
+
+fn none(bad: &[Failed]) {
+    let lines: Vec<String> = bad.iter().map(ToString::to_string).collect();
+    assert!(bad.is_empty(), "{}", lines.join("\n"));
 }
 
 /// `body` split by y = 0 and cut by a box from y = 0 up, each op both ways round, under both
 /// proof modes; what failed.
-fn cuts(name: &str, body: &Brep, [up, down]: [f64; 2]) -> Vec<String> {
+fn cuts(name: &str, body: &Brep, [up, down]: [f64; 2]) -> Vec<Failed> {
     let mut bad = Vec::new();
     // over the shape's half y > 0 and past it everywhere else
     let (block, tall) = ([-6.0, 0.0, 9.0, 6.0], [-1.0, 2.0]);
@@ -283,20 +339,23 @@ fn cuts(name: &str, body: &Brep, [up, down]: [f64; 2]) -> Vec<String> {
         let settings = Settings::new().with_proofs(proofs);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let mut take = |what: &str, w: Option<String>| {
-            bad.extend(w.map(|w| format!("{name} {proofs:?} {what}: {w}")));
+        let mut take = |what: &str, w: Option<Result<String, BooleanError>>| {
+            bad.extend(w.map(|why| Failed {
+                what: format!("{name} {proofs:?} {what}"),
+                why,
+            }));
         };
         let got = match split(body, &Tool::Surface(&plane), &mut cx) {
-            Ok(s) if s.front.is_empty() || s.back.is_empty() => Some("one side empty".into()),
+            Ok(s) if s.front.is_empty() || s.back.is_empty() => Some(Ok("one side empty".into())),
             // the two sides share the cut as walls, so the body is no one solid: each side's
             // volume, by its regions
             Ok(s) => [(&s.front, up), (&s.back, down)]
                 .into_iter()
                 .find_map(|(side, want)| {
                     let v: f64 = side.iter().map(|&r| region_volume(&s.done.body, r)).sum();
-                    ((v - want).abs() > held()).then(|| format!("side {v} against {want}"))
+                    ((v - want).abs() > held()).then(|| Ok(format!("side {v} against {want}")))
                 }),
-            Err(e) => Some(format!("{e:?}")),
+            Err(e) => Some(Err(e)),
         };
         take("split", got);
         for (op, x, y, want) in [
@@ -308,8 +367,8 @@ fn cuts(name: &str, body: &Brep, [up, down]: [f64; 2]) -> Vec<String> {
             (BooleanOp::Union, &tool, body, whole + down),
         ] {
             let got = match boolean(x, y, op, &mut cx) {
-                Ok(d) => wrong(&d.body, want, &mut cx),
-                Err(e) => Some(format!("{e:?}")),
+                Ok(d) => wrong(&d.body, want, 0.0, &mut cx).map(Ok),
+                Err(e) => Some(Err(e)),
             };
             let first = if core::ptr::eq(x, body) {
                 "body"
@@ -323,7 +382,7 @@ fn cuts(name: &str, body: &Brep, [up, down]: [f64; 2]) -> Vec<String> {
 }
 
 /// What fails of every cut of `shapes`, on planes, or `nets`.
-fn failed(shapes: &[Shape], nets: bool) -> Vec<String> {
+fn failed(shapes: &[Shape], nets: bool) -> Vec<Failed> {
     shapes
         .iter()
         .flat_map(|s| {
@@ -338,37 +397,49 @@ fn failed(shapes: &[Shape], nets: bool) -> Vec<String> {
 #[test]
 fn a_cut_beside_an_edge_is_dropped_off_the_faces_side() {
     let bad = failed(&off_the_face(), false);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    none(&bad);
 }
 
-/// A box joined over a short notch or hole is refused `NonManifold` on nets, before PF7494 and
-/// after it: no piece of its sections is judged by the rule. A refusal by name is let by there,
-/// never a wrong body.
+/// A box joined over the short notch or the short hole is refused `NonManifold` on nets, either
+/// one first, before PF7494 and after it: no piece of its sections is judged by the rule. Those
+/// four are let by, refused so, and nothing else.
 #[test]
 fn a_cut_beside_an_edge_is_dropped_off_the_faces_side_on_nets() {
+    let four = ["short notch", "short hole over"].map(|name| {
+        ["body", "box"].map(|first| {
+            [Proofs::Prove, Proofs::Sample]
+                .map(|proofs| format!("{name} {proofs:?} Union {first} first"))
+        })
+    });
     let mut bad = failed(&off_the_face(), true);
     bad.retain(|b| {
-        !(b.starts_with("short ") && b.contains(" Union ") && b.contains("NonManifold"))
+        !(four.as_flattened().as_flattened().contains(&b.what)
+            && matches!(
+                b.why,
+                Err(BooleanError::Unsupported(
+                    BooleanUnsupported::NonManifold { .. }
+                ))
+            ))
     });
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    none(&bad);
 }
 
 #[test]
 fn a_cut_beside_an_edge_is_kept_on_the_faces_side() {
     let bad = failed(&on_the_face(), false);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    none(&bad);
 }
 
 #[test]
 fn a_cut_beside_an_edge_is_kept_on_the_faces_side_on_nets() {
     let bad = failed(&on_the_face(), true);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    none(&bad);
 }
 
 #[test]
 fn a_cut_over_an_edge_to_a_loose_corner_builds() {
     let bad = failed(&on_the_face_loose(), false);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    none(&bad);
 }
 
 /// The notch with a round floor, bowed 0.02 under its chord: the cut stands off the floor by
@@ -396,10 +467,10 @@ fn a_cut_over_a_curved_edge_beside_a_loose_corner_stops_at_it() {
             }
         })
         .collect();
-    let body = loosened(&prism(outer, &[], [0.0, H]), HALF_UP);
+    let body = loosened(&prism(outer, &[], [0.0, H]), LOOSE, HALF_UP);
     let want = [H * area(&NOTCH, true), H * (area(&NOTCH, false) - segment)];
     let bad = cuts("round floor", &body, want);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    none(&bad);
 }
 
 /// `p` where its coordinate `k` is at least `from`.
@@ -415,6 +486,57 @@ fn past(p: &[Xy], k: usize, from: f64) -> Vec<Xy> {
         }
     }
     kept
+}
+
+/// Each operation on `body`, the material `part`, and the tool over the polygon `block` that
+/// shares `common` with it, from z = -1 to 2, both ways round, under both proof modes; what
+/// failed. The cut is the tool's side in the plane y = `level`.
+fn on_block(
+    name: &str,
+    body: &Brep,
+    block: &[Xy],
+    [part, common]: [f64; 2],
+    level: f64,
+) -> Vec<Failed> {
+    let mut bad = Vec::new();
+    let tool = prism(lines(block), &[], [-1.0, 2.0]);
+    let whole = 3.0 * twice(block) / 2.0;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for (what, op, x, y, want) in [
+            ("met", BooleanOp::Intersect, body, &tool, common),
+            ("tool met", BooleanOp::Intersect, &tool, body, common),
+            ("cut", BooleanOp::Subtract, body, &tool, part - common),
+            ("tool cut", BooleanOp::Subtract, &tool, body, whole - common),
+            (
+                "joined",
+                BooleanOp::Union,
+                body,
+                &tool,
+                part + whole - common,
+            ),
+            (
+                "tool joined",
+                BooleanOp::Union,
+                &tool,
+                body,
+                part + whole - common,
+            ),
+        ] {
+            let why = match boolean(x, y, op, &mut cx) {
+                Ok(d) => wrong(&d.body, want, level, &mut cx).map(Ok),
+                Err(e) => Some(Err(e)),
+            };
+            bad.extend(why.map(|why| Failed {
+                what: format!("{name} {proofs:?} {what}"),
+                why,
+            }));
+        }
+    }
+    bad
 }
 
 /// The notch's loose corner put up to 0.0045 off its edges' ends, and a box with its own corner
@@ -434,44 +556,103 @@ fn a_box_with_its_corner_on_a_loose_corner_cuts_meets_and_joins() {
         [0.0, 0.0045],
     ] {
         let at = [LOOSE[0] + off[0], LOOSE[1] + off[1]];
-        let body = loosened(&prism(lines(&NOTCH), &[], [0.0, H]), at);
+        let body = loosened(&prism(lines(&NOTCH), &[], [0.0, H]), LOOSE, at);
         let block = [at, [9.0, at[1]], [9.0, 7.0], [at[0], 7.0]];
-        let tool = prism(lines(&block), &[], [-1.0, 2.0]);
         let part = H * twice(&NOTCH) / 2.0;
-        let boxed = 3.0 * twice(&block) / 2.0;
         let common = H * twice(&past(&past(&NOTCH, 0, at[0]), 1, at[1])) / 2.0;
+        bad.extend(on_block(
+            &format!("{off:?}"),
+            &body,
+            &block,
+            [part, common],
+            at[1],
+        ));
+    }
+    none(&bad);
+}
+
+/// The same box cut to a blade `wide` past the corner. 0.3 wide it goes on under the notch's
+/// side and meets the part in one body. 0.002 wide it ends before it is over the floor's plane
+/// by more than the corner's 0.0097 leaves open: that its common part goes on is not proved,
+/// and it stays refused as a lump too thin.
+#[test]
+fn a_blade_that_ends_beside_a_loose_corner_stays_refused() {
+    let at = [LOOSE[0], LOOSE[1] - 0.0045];
+    let body = loosened(&prism(lines(&NOTCH), &[], [0.0, H]), LOOSE, at);
+    let part = H * twice(&NOTCH) / 2.0;
+    let on = |wide: f64| {
+        let block = [at, [at[0] + wide, at[1]], [at[0] + wide, 7.0], [at[0], 7.0]];
+        let over = past(&NOTCH, 1, at[1]);
+        let right = |x: f64| H * twice(&past(&over, 0, x)) / 2.0;
+        let common = right(at[0]) - right(at[0] + wide);
+        on_block(&format!("{wide}"), &body, &block, [part, common], at[1])
+    };
+    none(&on(0.3));
+    let bad = on(0.002);
+    for what in ["met", "tool met"] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            let doc = Document::default();
-            let settings = Settings::new().with_proofs(proofs);
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            for (what, op, x, y, want) in [
-                ("met", BooleanOp::Intersect, &body, &tool, common),
-                ("box met", BooleanOp::Intersect, &tool, &body, common),
-                ("cut", BooleanOp::Subtract, &body, &tool, part - common),
-                ("box cut", BooleanOp::Subtract, &tool, &body, boxed - common),
-                (
-                    "joined",
-                    BooleanOp::Union,
-                    &body,
-                    &tool,
-                    part + boxed - common,
+            let name = format!("0.002 {proofs:?} {what}");
+            let why = bad.iter().find(|b| b.what == name).map(|b| &b.why);
+            assert!(
+                matches!(
+                    why,
+                    Some(Err(BooleanError::Refused(
+                        BooleanRefusal::ThinnerThanResolution { .. }
+                    )))
                 ),
-                (
-                    "box joined",
-                    BooleanOp::Union,
-                    &tool,
-                    &body,
-                    part + boxed - common,
-                ),
-            ] {
-                let got = match boolean(x, y, op, &mut cx) {
-                    Ok(d) => wrong(&d.body, want, &mut cx),
-                    Err(e) => Some(format!("{e:?}")),
-                };
-                bad.extend(got.map(|w| format!("{off:?} {proofs:?} {what}: {w}")));
-            }
+                "{name}: {why:?}"
+            );
         }
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A wedge of slopes 1 in 2 whose corner dips through a flat floor, the floor one face or split
+/// in two along the corner. What the two share is the shallow triangle under the floor, and
+/// nothing stands over the floor on either side, so the split changes nothing: under the
+/// resolution the triangle is gone from the common part either way, and 0.0045 deep, under a
+/// split recorded to 0.0097, it is refused. The wedge passes the split on both sides, so either
+/// half is the face it runs along.
+#[test]
+fn a_wedge_that_dips_through_a_split_floor_meets_it_as_one_face() {
+    let whole = [[-4.0, -5.0], [6.0, -5.0], [6.0, 0.0], [-4.0, 0.0]];
+    let halves = [
+        [-4.0, -5.0],
+        [6.0, -5.0],
+        [6.0, 0.0],
+        [0.0, 0.0],
+        [-4.0, 0.0],
+    ];
+    let floor = |p: &[Xy]| prism(lines(p), &[], [0.0, H]);
+    let met = |body: &Brep, deep: f64, proofs: Proofs| {
+        let wedge = [[0.0, -deep], [4.0, 2.0 - deep], [-4.0, 2.0 - deep]];
+        let tool = prism(lines(&wedge), &[], [-1.0, 2.0]);
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        [(body, &tool), (&tool, body)].map(|(x, y)| {
+            boolean(x, y, BooleanOp::Intersect, &mut cx).map(|d| d.body.faces().count())
+        })
+    };
+    let (one, two) = (floor(&whole), floor(&halves));
+    assert_eq!(two.faces().count(), one.faces().count() + 1);
+    let loose = loosened(&two, [0.0, 0.0], [0.0, 0.0]);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (name, body) in [("one", &one), ("two", &two), ("loose", &loose)] {
+            for got in met(body, 5e-6, proofs) {
+                assert!(matches!(got, Ok(0)), "{name} {proofs:?}: {got:?}");
+            }
+        }
+        for got in met(&loose, 0.0045, proofs) {
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(
+                        BooleanRefusal::ThinnerThanResolution { .. }
+                    ))
+                ),
+                "loose {proofs:?}: {got:?}"
+            );
+        }
+    }
 }

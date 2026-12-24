@@ -39,14 +39,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_bodyq::{BodyqError, PointClass};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UvSide};
 use scx_curve::CurveError;
 use scx_mass::{MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::{EPS_REL, PARALLEL_ANGLE_RAD};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
@@ -1440,8 +1441,9 @@ fn thinner(faces: [FaceId; 2]) -> BooleanError {
 /// An edge beside a face that is the face's coincident partner, on the face within
 /// rounding, not convex, with a face beside it falling away from the face (its material
 /// reaching deeper than the edge), or with a face that is not a plane is not asked here. Nor
-/// is one along the face's boundary edge where the two operands' material runs on past that
-/// edge ([`runs_on_past`], PF7494): it is no lump.
+/// is one along the face's boundary edge where the material of both operands is proved to go
+/// on from the edge past that boundary edge and over the face's plane ([`runs_on_past`],
+/// PF7494): it is no lump.
 ///
 /// Its work is nothing where the selection keeps the lump's cell or one beside it either
 /// way the face could stand; else a foot on the face, and where the edge dips past rounding,
@@ -1565,8 +1567,8 @@ fn dipped_corner(
     if aways.iter().any(|w| w.dot(up) < -NORMAL_ROUNDING) {
         return Ok(None);
     }
-    if l.along
-        .is_some_and(|e| runs_on_past(other, (l.face, e), at, (up, depth), aways))
+    if let Some(e) = l.along
+        && runs_on_past(ops, l, e, at, (up, depth), aways, budget, stop)?
     {
         return Ok(None);
     }
@@ -1598,62 +1600,163 @@ fn dipped_corner(
     Ok(Some((pair(f0), deepest)))
 }
 
-/// Whether the wedge under the plane of `body`'s face `f` that a corner of the other operand
-/// makes at `at`, `depth` under the plane against `up`, its two faces leaving the corner along
-/// `aways`, runs on past `f`'s straight boundary edge `e` into material of `body` that rises
-/// over the plane there (PF7494): the face beyond `e` leaves it level with the plane or over
-/// it, and at the plane's height the wedge reaches past `e` on the side `f` does not lie on.
-/// Both materials then stand just past `e` at the plane's height, so what is between the corner
-/// and the face is one piece with them and no lump. A box whose corner is put 0.0045 under a
-/// notch's floor at the floor's end, where the notch's side rises: the floor stops at the
-/// corner and the box and the part go on under the side.
+/// Whether the lump under the plane of the other side's face `l.face` that the lying edge's
+/// corner makes at `at`, `depth` under the plane against `up`, its two faces leaving the corner
+/// along `aways`, is part of a body of the common material that goes on past the face's
+/// straight boundary edge `e` and over the plane (PF7494). A box whose corner is put 0.0045
+/// under a notch's floor at the floor's end, where the notch's side rises: the floor stops at
+/// the corner and the box and the part go on under the side.
 ///
-/// `false` for an edge that is not straight or not between two planar faces.
-// perf: a few products, only for a corner that dips through a face along the face's edge.
+/// Proved by a straight run from `at` to a point over the plane that lies inside both operands
+/// and that no face of either cuts ([`clear_of`]): all of it is then in both materials, so the
+/// lump and that point are one piece. The run is taken in the section square to `e`, midway
+/// between the directions that bound it: the wedge's two sides, the plane, the way to `e` (it
+/// must pass `e` on the side the face does not lie on) and the face beyond `e`, which has to
+/// rise from `e` past rounding (one level with the plane, a face split along `e`, leaves
+/// nothing over it). It ends over the plane by twice what the operands' records of the two
+/// edges leave open and the resolution, so the point stands clear of what they cannot tell
+/// apart, and it crosses the plane farther than the resolution past `e`.
+///
+/// `false` wherever that is not proved: `e` not straight or not between two planar faces, no
+/// such direction, a face cut or not decided, an end not proved inside. The lump is then
+/// judged as any other.
+// perf: only for a corner that dips through a face along the face's edge with a lump the
+// selection would lose: a sign or a box for each face of both operands, and where none cuts
+// the run, one point classified against each.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the lump as its caller has read it"
+)]
 fn runs_on_past(
-    body: &Brep,
-    (f, e): (FaceId, EdgeId),
+    ops: Operands<'_>,
+    l: &Lying,
+    e: EdgeId,
     at: Point3,
     (up, depth): (Vec3, f64),
     aways: [Vec3; 2],
-) -> bool {
-    let Some(edge) = body.edge(e) else {
-        return false;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (own, body) = (ops.of(l.side), ops.of(l.side.other()));
+    let (Some(edge), Some(lying)) = (body.edge(e), own.edge(l.edge)) else {
+        return Ok(false);
     };
     let EdgeShape::Curve { curve, .. } = edge.shape() else {
-        return false;
+        return Ok(false);
     };
     let line = curve.as_line();
     let Some((o, d)) = line.and_then(|l| Some((l.origin(), l.direction().normalized()?.as_vec())))
     else {
-        return false;
+        return Ok(false);
     };
     // The way each face beside the edge leaves it, square to it ([`Beside`]).
-    let (mut own, mut beyond) = (None, None);
+    let (mut within, mut beyond) = (None, None);
     for fin in edge.fins() {
         let Some(Surface::Plane(p)) = body.face(fin.face).map(scx_brep::Face::surface) else {
-            return false;
+            return Ok(false);
         };
         let leaves = p.frame().z().as_vec().cross(d) * fin.sense.sign();
-        let way = if fin.face == f { &mut own } else { &mut beyond };
+        let way = if fin.face == l.face {
+            &mut within
+        } else {
+            &mut beyond
+        };
         if way.replace(leaves).is_some() {
-            return false;
+            return Ok(false);
         }
     }
-    let (Some(own), Some(beyond)) = (own, beyond) else {
-        return false;
+    let (Some(within), Some(beyond)) = (within, beyond) else {
+        return Ok(false);
     };
-    let on = o + d * (at - o).dot(d);
-    // Where the wedge's sides stand at the plane's height, from the edge into the face.
-    let past = aways.iter().any(|w| {
-        let rise = w.dot(up);
-        if rise > NORMAL_ROUNDING {
-            (at + *w * (depth / rise) - on).dot(own) < -depth
-        } else {
-            w.dot(own) < 0.0
+    if beyond.dot(up) <= NORMAL_ROUNDING {
+        return Ok(false);
+    }
+    // The section square to `e`: away from the face, then up.
+    let out = -within;
+    let flat = |v: Vec3| Vec2::new(v.dot(out), v.dot(up));
+    let to_edge = flat(o + d * (at - o).dot(d) - at);
+    // Every direction here is level or rises, so they are in order by their cross products.
+    let [w0, w1] = aways.map(flat);
+    let (first, last) = if w0.cross(w1) > 0.0 {
+        (w0, w1)
+    } else {
+        (w1, w0)
+    };
+    let level = Vec2::new(1.0, 0.0);
+    let low = if level.cross(first) > 0.0 {
+        first
+    } else {
+        level
+    };
+    let high = [last, flat(beyond)]
+        .into_iter()
+        .fold(to_edge, |h, w| if h.cross(w) < 0.0 { w } else { h });
+    let (Some(low), Some(high)) = (low.normalized(), high.normalized()) else {
+        return Ok(false);
+    };
+    let (low, high) = (low.as_vec(), high.as_vec());
+    if low.cross(high) <= NORMAL_ROUNDING {
+        return Ok(false);
+    }
+    let run = low + high;
+    // `low` is level or rises and `high` rises, so the run does.
+    let zone = ops.a.resolution().zone().mm();
+    if run.x / run.y * depth - to_edge.x <= zone {
+        return Ok(false);
+    }
+    let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
+    let held = |b: &Brep, e: scx_brep::Edge<'_>| {
+        e.ends()
+            .into_iter()
+            .filter_map(|v| b.vertex(v))
+            .map(|v| mm(crate::geom::recorded(v.accuracy())))
+            .fold(mm(crate::geom::recorded(e.accuracy())), f64::max)
+    };
+    let over = 2.0 * (held(body, edge) + held(own, lying) + zone);
+    let end = at + (out * run.x + up * run.y) * ((depth + over) / run.y);
+    let beside: Vec<FaceId> = lying.fins().map(|f| f.face).collect();
+    // The two faces beside the corner bound the wedge the run starts into.
+    for (b, but) in [(body, &[][..]), (own, &beside[..])] {
+        for f in b.faces().filter(|f| !but.contains(&f.id())) {
+            stop.check()?;
+            if !clear_of(f, at, end) {
+                return Ok(false);
+            }
         }
-    });
-    past && beyond.dot(up) >= -NORMAL_ROUNDING
+    }
+    for b in [body, own] {
+        match scx_bodyq::classify_point(b, end, budget, stop) {
+            Ok(PointClass::In(r)) if b.region(r).is_some_and(scx_brep::Region::is_solid) => {}
+            Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
+            Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
+            // on the boundary, outside, or not decided: not proved inside
+            Ok(_) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the straight run from `a` to `b` is proved not to meet the face `f`: both ends on
+/// one side of a planar face's plane past rounding, or on its two sides with the crossing
+/// outside its loops; else, and for any other face, where the boxes stand apart.
+fn clear_of(f: scx_brep::Face<'_>, a: Point3, b: Point3) -> bool {
+    if let Surface::Plane(p) = f.surface() {
+        let frame = p.frame();
+        let height = |q: Point3| (q - frame.origin()).dot(frame.z().as_vec());
+        let (ha, hb) = (height(a), height(b));
+        if ha.abs() > feet_rounding([f, f], a) && hb.abs() > feet_rounding([f, f], b) {
+            if (ha > 0.0) == (hb > 0.0) {
+                return true;
+            }
+            let q = frame.to_local(a + (b - a) * (ha / (ha - hb)));
+            if f.contains_uv(Point2::new(q.x, q.y)) == Some(UvSide::Outside) {
+                return true;
+            }
+        }
+    }
+    let run = scx_num::extent3d::Extent3d::spanning(a, b);
+    run.zip(f.bounding_box())
+        .is_some_and(|(r, f)| r.are_disjoint(&f, 0.0))
 }
 
 /// How far the planar face `f` stands from the plane `of` at most, with rounding, where that

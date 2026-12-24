@@ -1996,18 +1996,37 @@ fn turned_inside(
 }
 
 /// Whether the net `n` lies within `within` of the plane through its first control point
-/// square to the unit `m`: every control point does and no weight is negative or zero, so the
-/// surface, in their hull, does.
+/// square to `m`: every control point does and every weight is positive, so the surface, in
+/// their hull, does. A rational net is held both as its control points and as their stored
+/// numerators over the weights, which differ by the rounding of the quotient, so each is asked:
+/// a numerator `a` with the weight `w` stands `(a - w o) . m / w` off the plane. The distances
+/// are enclosed (`m` is a unit vector only to rounding, so its length is too).
 fn flat_within(n: &scx_nurbs_surface::NurbsSurface<3>, m: Vec3, within: f64) -> bool {
-    let net = n.points().points();
-    let Some(&o) = net.first() else {
+    let Some(&o) = n.points().points().first() else {
         return false;
     };
-    let o = Point3::from(o);
-    net.iter()
-        .all(|&p| (Point3::from(p) - o).dot(m).abs() <= within)
-        && n.weights()
-            .is_none_or(|w| w.points().iter().all(|&w| w > 0.0))
+    let over = |[x, y, z]: [f64; 3], [a, b, c]: [Ivl; 3]| {
+        Ivl::from(x) * a + Ivl::from(y) * b + Ivl::from(z) * c
+    };
+    let m = [m.x, m.y, m.z].map(Ivl::from);
+    let base = over(o, m);
+    let [a, b, c] = m;
+    let length = (a * a + b * b + c * c).sqrt();
+    let near = |height: Ivl, w: f64| {
+        let room = Ivl::from(within) * length * Ivl::from(w);
+        height.mag() <= room.lo
+    };
+    let points = n.points().points().iter();
+    points.clone().all(|&p| near(over(p, m) - base, 1.0))
+        && match (n.weights(), n.weighted_points()) {
+            (None, _) => true,
+            (Some(w), Some(a)) => a
+                .points()
+                .iter()
+                .zip(w.points())
+                .all(|(&a, &w)| w > 0.0 && near(over(a, m) - base * Ivl::from(w), w)),
+            (Some(_), None) => false,
+        }
 }
 
 /// What a piece judged along an edge is a stretch of, where it is a row of a screw wall
@@ -16203,6 +16222,51 @@ mod leaves_over_tests {
                 assert!(!asked(0.0015, 0.002, open), "{turn} {open:?}");
                 assert!(!asked(-0.002, -0.0015, open), "{turn} {open:?}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod flat_tests {
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::flat_within;
+
+    /// A bilinear net flat but for one corner `off` over the others' plane, held as stored
+    /// numerators over the weights.
+    fn net(off: f64, weights: [f64; 4]) -> NurbsSurface<3> {
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [
+            [0.0, 0.0, 0.1],
+            [0.0, 1.0, 0.1],
+            [1.0, 0.0, 0.1],
+            [1.0, 1.0, 0.1 + off],
+        ];
+        let stored = core::array::from_fn::<_, 4, _>(|i| points[i].map(|x| x * weights[i]));
+        NurbsSurface::from_homogeneous(
+            knots(),
+            knots(),
+            Net::new(2, 2, stored.to_vec()).unwrap(),
+            Net::new(2, 2, weights.to_vec()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_net_is_flat_within_its_farthest_control_point() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for weights in [[1.0; 4], [1.0, 3.0, 0.7, 5.0]] {
+            for off in [9e-6, -9e-6] {
+                assert!(flat_within(&net(off, weights), up, 1e-5));
+            }
+            for off in [1.1e-5, -1.1e-5] {
+                assert!(!flat_within(&net(off, weights), up, 1e-5));
+            }
+            // the direction's length does not count
+            assert!(!flat_within(&net(1.1e-5, weights), up * 0.5, 1e-5));
+            assert!(flat_within(&net(9e-6, weights), up * 2.0, 1e-5));
         }
     }
 }
