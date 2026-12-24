@@ -5414,19 +5414,25 @@ impl Work<'_, '_> {
     /// How far `p` lies past face `f`'s own domain on its new surface, in mm: its foot's
     /// overrun of the face's uv box along each parameter, times the surface's speed there.
     fn past_own(&mut self, f: FaceId, p: Point3) -> Result<f64, LocalError> {
+        let sides = self.past_sides(f, p)?;
+        Ok(sides.map_or(0.0, |s| s.iter().map(|d| d.length()).sum()))
+    }
+
+    /// [`past_own`](Self::past_own) along `u` and along `v`, each with its direction.
+    fn past_sides(&mut self, f: FaceId, p: Point3) -> Result<Option<[Vec3; 2]>, LocalError> {
         let Some(bx) = self.body.face(f).and_then(Face::uv_box) else {
-            return Ok(0.0);
+            return Ok(None);
         };
         let s = self.surface_of(f)?.clone();
         let (uv, _) = self.foot(&s, p)?;
         let j = s.jet::<1>(uv, SIDES);
         let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
-            return Ok(0.0);
+            return Ok(None);
         };
         let d = s.domain();
         let du = overrun(uv.x, (bx.x_min(), bx.x_max()), d.u.period());
         let dv = overrun(uv.y, (bx.y_min(), bx.y_max()), d.v.period());
-        Ok(du * su.length() + dv * sv.length())
+        Ok(Some([su * du, sv * dv]))
     }
 
     /// Every point where `c` crosses `s` over the work box, nearest `old` first (overlaps

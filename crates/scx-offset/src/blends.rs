@@ -80,7 +80,7 @@ use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
 };
 use crate::faces::{offset_surfaces, offsets_by};
-use crate::join::{Offset, extend_resolved, gate};
+use crate::join::{Offset, extend_resolved, gate_as};
 use crate::law_wall::{self, Piece, Stretch};
 
 /// A blend face the offset carries, and how.
@@ -1599,7 +1599,7 @@ fn carried_offset(
     }
     // perf: a second delete and a second reblend, only where the move would cross the round
     let mut declined = false;
-    let done = follow(body, &last, cx, |removed, cx| {
+    let done = follow(body, &last, offsetting, cx, |removed, cx| {
         let again = found(
             removed,
             asks,
@@ -1662,7 +1662,7 @@ fn carried_through(
         return step(body, cx);
     }
     let mut declined = false;
-    let done = follow(body, &carried, cx, |removed, cx| {
+    let done = follow(body, &carried, offsetting, cx, |removed, cx| {
         if rest.is_empty() {
             return Ok(None);
         }
@@ -1699,7 +1699,7 @@ pub(crate) fn turned_with_blends<K>(
     if carried.is_empty() {
         return Ok(None);
     }
-    follow(body, &carried, cx, |removed, cx| {
+    follow(body, &carried, Offsetting::Faces, cx, |removed, cx| {
         turn(removed, cx).map(Some)
     })
     .map(Some)
@@ -1758,17 +1758,18 @@ pub(crate) fn turned_rounds(
 }
 
 /// The blends `carried` taken off `body`, the rest moved by `step` (`None`: nothing else
-/// moves) and the blends made again on their supports' new edges; gated.
+/// moves) and the blends made again on their supports' new edges; gated as `offsetting` says.
 fn follow<K>(
     body: &Brep,
     carried: &[Carried],
+    offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let gone: Vec<_> = carried.iter().map(|c| c.face).collect();
     let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
-    let mut done = rebuild(body, carried, removed.kind(), &[], cx, step)?;
+    let mut done = rebuild(body, carried, removed.kind(), (&[], offsetting), cx, step)?;
     done.settle(cx.scratch, mark);
     Ok(done)
 }
@@ -1829,7 +1830,7 @@ fn rebuild<K>(
     body: &Brep,
     carried: &[Carried],
     removed: Done<K>,
-    bridges: &[FaceId],
+    (bridges, offsetting): (&[FaceId], Offsetting<'_>),
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
@@ -2032,7 +2033,7 @@ fn rebuild<K>(
         });
     }
     let mut out = if blend_asks.is_empty() {
-        cx.metered(&mut budget, |cx| gate(&moved, cx))?;
+        cx.metered(&mut budget, |cx| gate_as(&moved, offsetting, cx))?;
         Done::new(moved, changes, report)
     } else {
         // the reblend rolls past a face's far edge, as the pin's session nobody asks to keep
@@ -2060,7 +2061,7 @@ fn rebuild<K>(
             }
         }
         let done = made.done;
-        cx.metered(&mut budget, |cx| gate(&done.body, cx))?;
+        cx.metered(&mut budget, |cx| gate_as(&done.body, offsetting, cx))?;
         // Trimming a round at an oblique stop can replace a support
         // as well. Its new face still carries the old support, so only
         // exclude the blend patches themselves when restoring rails.
