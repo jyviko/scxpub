@@ -21,7 +21,7 @@ impl Work<'_, '_> {
     /// For each ruling at the vertex `v` between a cylinder or cone that keeps its surface and a
     /// plane tangent to it there, moved parallel to itself: the direction into the round's
     /// face, square to the ruling.
-    pub(super) fn into_rounds(&self, v: VertexId) -> Vec<Vec3> {
+    pub(super) fn round_sides(&self, v: VertexId) -> Vec<Vec3> {
         let Some(vx) = self.body.vertex(v) else {
             return Vec::new();
         };
@@ -40,13 +40,13 @@ impl Work<'_, '_> {
                 })?;
                 [(a, b), (b, a)]
                     .into_iter()
-                    .find_map(|(round, wall)| self.into_round(round, wall, (e.id(), run)))
+                    .find_map(|(round, wall)| self.round_side(round, wall, (e.id(), run)))
             })
             .collect()
     }
 
-    /// [`Self::into_rounds`] for one ruling, `run` from end to end.
-    fn into_round(
+    /// [`Self::round_sides`] for one ruling, `run` from end to end.
+    fn round_side(
         &self,
         round: FaceId,
         wall: FaceId,

@@ -4806,7 +4806,7 @@ impl Work<'_, '_> {
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
-        let into = self.into_rounds(v);
+        let into = self.round_sides(v);
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
@@ -5161,7 +5161,7 @@ impl Work<'_, '_> {
     /// With `touching`, two moved faces tangent at the vertex ([`Self::touching_at`]), a hit
     /// whose lead in nearness is less than how much farther it lies past those faces' own
     /// domains gives way first (row PF2571). Beside the ruling of a round that stays, `into` the
-    /// way into its face there ([`Self::into_rounds`]), a hit on the other side of it gives way
+    /// way into its face there ([`Self::round_sides`]), a hit on the other side of it gives way
     /// to one on the face's.
     fn hit_contact(
         &mut self,
