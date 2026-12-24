@@ -156238,6 +156238,8 @@ where a space's box comes on another face; such a move and a curved face's pay t
 - A rail that sizes both ways sizes only the part of a leaning profile square to the path, so its sections are stretched: circles are then held in halves, one closed wall (`skin::stretched`).
 - Along a line of 10, sized 1 to 2 by a straight rail, leaning `a`: `A cos a L (1 + k + k^2) / 3`, or `A cos a L (1 + k) / 2` sized across only. A disc, a square, and a square with a hole at 5, 30 and 60 degrees
   have the closed form's volume and the pin's faces. The pin builds the same (disc of radius 1, both ways: 73.0249, 63.4830, 36.6519).
-- Sized faster than `1 / h` for a leading edge `h` ahead along the line, the sections pass one another and the wall from that edge starts behind the start cap's plane. The boundary is still simple (the
-  walls flare outside the smaller cap), the Full check is clean and the volume is the closed form's, so nothing is refused for it (`a_leaning_profile_sized_past_its_own_way_is_a_simple_body`).
-- sampled: no new site (PathSkin 37). retries: none. slow-downs: none; a square profile takes one comparison of its first section's axes a station.
+- Sized as fast as it goes, a leaning section passes the one before it. Then two walls that are no neighbours can cross, or one round wall itself, and neither the loft nor, for the one wall, the Full
+  check says so. `sweep/sized.rs` asks it of each loop at the stations: its sections stack, or it is sized evenly about a straight path that it goes round once. A square or a disc round the path is sized as
+  fast as asked; a loop shown by neither is refused `LawFault::SizedPast`, though it may be sound: a free-form outline round the path, or one beside it that only just passes itself.
+- The curvature reach of an arc or a helix is not read for rails (`clear_of_axes`), leaning or not, as before. Nor does the free-form route of `scx_paths` ask the rule above.
+- sampled: no new site (PathSkin 37). retries: none. slow-downs: none known, not measured; a profile square to the path takes one comparison of its axes a station.

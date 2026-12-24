@@ -74,6 +74,7 @@ pub(crate) use cornered::stitched_face;
 mod gap;
 mod in_plane;
 mod placed;
+mod sized;
 mod started;
 mod touch;
 pub use placed::{
@@ -278,6 +279,12 @@ pub enum LawFault {
         /// Where.
         stop: Stop,
     },
+    /// Rails size a leaning profile so fast that a section passes the one before it, and the walls
+    /// it sweeps are not shown to keep clear of each other (PF7963).
+    SizedPast {
+        /// Where the section passed first is.
+        stop: Stop,
+    },
     /// The path bends too tightly for a profile not square to it: carried round the bend the
     /// profile's far side turns back, and the walls it sweeps cross there or are not shown to
     /// keep clear of each other (PF6369; walls shown clear build). A profile reaching
@@ -333,6 +340,7 @@ impl LawFault {
             Self::LeastCrossing(_) => "least_crossing",
             Self::LeastSine(_) => "least_sine",
             Self::Crossing { .. } => "crossing",
+            Self::SizedPast { .. } => "sized_past",
             Self::Folds { .. } => "folds",
             Self::AlongDirection { .. } => "along_direction",
             Self::Rail { .. } => "rail",
@@ -357,6 +365,10 @@ impl fmt::Display for LawFault {
             Self::Crossing { stop } => write!(
                 f,
                 "the path crosses the parallel profile's plane by no more than the least angle at {stop}"
+            ),
+            Self::SizedPast { stop } => write!(
+                f,
+                "the rails size the leaning profile so fast that its section at {stop} is passed by the next, and the walls it sweeps may cross each other"
             ),
             Self::Folds {
                 stop,
@@ -1382,6 +1394,15 @@ fn skin_route(
     if offset > zone || !(tilt <= crate::frames::G1_TANGENTS || leans) {
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
+    if tilt > crate::frames::G1_TANGENTS {
+        sized::clear(
+            profile,
+            plane,
+            (first.at, first.tangent),
+            (at, placed),
+            zone,
+        )?;
+    }
     // a piece shorter than the resolution is refused by name, as on the exact route
     let (x, y) = (*plane.x(), *plane.y());
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
@@ -1857,7 +1878,8 @@ fn screwed(
 ///   [`MakeError::Full`].
 /// - Rails or a helix piece along a smooth open path: those of [`placements`] at every
 ///   station, [`Refusal::Placement`] (by rails, only off the path's start or for a plane that
-///   holds its tangent), a shape's [`Refusal::Law`] between the stations,
+///   holds its tangent; [`LawFault::SizedPast`] for a leaning profile sized so fast that its
+///   sections pass one another, its walls not shown clear), a shape's [`Refusal::Law`] between the stations,
 ///   [`Refusal::TightArc`] (an arc's axis or a helix's centre of curvature within the
 ///   profile's reach, for a profile square to the path), [`Refusal::ArcTurn`], and the
 ///   skin's ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).

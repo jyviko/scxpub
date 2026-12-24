@@ -33,17 +33,17 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_make::{
-    MakeError, Path, PathFrame, Piece, Rail, RailFit, Rails, Refusal, Shape, Unsupported, Wall,
-    sweep,
+    LawFault, MakeError, Path, PathFrame, Piece, Rail, RailFit, Rails, Refusal, Shape, Stop as At,
+    Unsupported, Wall, sweep, sweep_open,
 };
-use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
+use scx_mass::{Mass, MassSpec, RelAccuracy, area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Polycurve, Region, Segment};
 use scx_testkit::bodies::check::{Tolerance, violations};
 
 const L: f64 = 10.0;
@@ -209,12 +209,24 @@ fn leaning(deg: f64) -> Frame {
     Frame::new(p(0.0, 0.0, 0.0), Vec3::new(0.0, -s, c), Vec3::X).unwrap()
 }
 
+/// [`leaning`] about y, so that the leaning direction is the one a rail along x sizes.
+fn leaning_across(deg: f64) -> Frame {
+    let (s, c) = fmath::sin_cos(deg.to_radians());
+    Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(-s, 0.0, c),
+        Vec3::new(c, 0.0, s),
+    )
+    .unwrap()
+}
+
 /// A profile leaning by `a` along a line, sized from 1 to 2 by a straight rail (PF7963; refused
 /// `Placement` before). A point `w` of it goes to `s t + (w . t) t + m(s) w'`, `w'` its part square
 /// to the line, sized both ways or only across: the volume element is the size's (`k^2` or `k`)
 /// times `cos a`, and a term linear in `w` that is nothing over a profile centred on the path. So
 /// the volume is `A cos a L (1 + k + k^2) / 3`, or `A cos a L (1 + k) / 2`. The sections go
-/// linearly along the line, which the skin reproduces. The pin builds the same.
+/// linearly along the line, which the skin reproduces. The pin builds the same leaning about x; it
+/// was not run leaning about y, where the rail sizes the leaning direction itself.
 #[test]
 fn a_leaning_profile_is_sized_by_a_rail_along_a_line() {
     let circle = |r: f64| vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
@@ -236,16 +248,18 @@ fn a_leaning_profile_is_sized_by_a_rail_along_a_line() {
     for deg in [5.0_f64, 30.0, 60.0] {
         for (name, profile, area, faces) in &shapes {
             for (fit, grown) in fits {
-                let what = format!("{name} at {deg} degrees, {fit:?}");
-                let frame = railed(p(3.0, 0.0, 0.0), p(6.0, 0.0, L), fit);
-                let cx = &mut PlainCx::new();
-                let made = sweep(profile, &leaning(deg), &up(L), &frame, &mut cx.cx(&doc()))
-                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                assert_closed(&made.body);
-                let want = area * fmath::cos(deg.to_radians()) * L * grown;
-                assert_rel(measure(&made.body).volume, want, 1e-9, &what);
-                assert_eq!(made.faces.basis, SKIN, "{what}");
-                assert_eq!(made.body.faces().count(), *faces, "{what}");
+                for (about, plane) in [("x", leaning(deg)), ("y", leaning_across(deg))] {
+                    let what = format!("{name} at {deg} degrees about {about}, {fit:?}");
+                    let frame = railed(p(3.0, 0.0, 0.0), p(6.0, 0.0, L), fit);
+                    let cx = &mut PlainCx::new();
+                    let made = sweep(profile, &plane, &up(L), &frame, &mut cx.cx(&doc()))
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_closed(&made.body);
+                    let want = area * fmath::cos(deg.to_radians()) * L * grown;
+                    assert_rel(measure(&made.body).volume, want, 1e-9, &what);
+                    assert_eq!(made.faces.basis, SKIN, "{what}");
+                    assert_eq!(made.body.faces().count(), *faces, "{what}");
+                }
             }
         }
     }
@@ -289,6 +303,157 @@ fn a_leaning_disc_along_an_arc_keeps_its_size_beside_a_rail() {
     let want = PI * fmath::cos(PI / 6.0) * r * angle;
     assert_rel(measure(&made.body).volume, want, 1e-7, "leaning elbow");
     assert_eq!(made.body.faces().count(), 3);
+}
+
+/// A disc leaning 30 degrees along a helix, a rail up the helix's own axis: the rail stays at one
+/// distance and its line to the path turns with it, so the disc is carried by the screw. Every
+/// point goes at a velocity linear in its place, so the volume is the disc's area times its
+/// centre's way across its plane, `pi r^2 cos 30` times the helix's length.
+#[test]
+fn a_leaning_disc_along_a_helix_is_carried_by_the_screw() {
+    let (a, b, angle) = (10.0, 5.0 / TAU, 1.5 * TAU);
+    let (h, square) = helix(a, b, angle);
+    let (s, c) = fmath::sin_cos(PI / 6.0);
+    let (t, x) = (square.z().as_vec(), Vec3::X);
+    let plane = Frame::new(p(a, 0.0, 0.0), t * c + t.cross(x) * s, x).unwrap();
+    let frame = railed(
+        p(0.0, 0.0, -5.0),
+        p(0.0, 0.0, b * angle + 5.0),
+        RailFit::Scale,
+    );
+    let disc = region(
+        vec![Segment::circle(Point2::new(0.0, 0.0), 1.0, Sense::Forward)],
+        Vec::new(),
+    );
+    let made = sweep(&disc, &plane, &h, &frame, &mut PlainCx::new().cx(&doc())).unwrap();
+    assert_closed(&made.body);
+    let want = PI * c * angle * fmath::hypot(a, b);
+    assert_rel(
+        measure(&made.body).volume,
+        want,
+        1e-7,
+        "leaning helical tube",
+    );
+    assert_eq!(made.body.faces().count(), 3);
+}
+
+/// The chain `at` leaning 30 degrees, swept up z by a rail from `(1, 0, 0)` that sizes it both ways
+/// from 1 to `k`.
+fn chain_sized(at: &[Point2], k: f64) -> Result<Brep, MakeError> {
+    let lines = at.windows(2).map(|w| Segment::line(w[0], w[1])).collect();
+    let chain = Polycurve::new(lines, doc().resolution()).unwrap();
+    let frame = railed(p(1.0, 0.0, 0.0), p(k, 0.0, L), RailFit::Scale);
+    let cx = &mut PlainCx::new();
+    sweep_open(&chain, &leaning(30.0), &up(L), &frame, &mut cx.cx(&doc())).map(|m| m.body)
+}
+
+/// A sheet of a wall for each line of `at`, no finding on it, of the law's own area: the point `f`
+/// along a line at a height `z` of the path goes to `(m x, m y cos 30, z + y / 2)`, `m = 1 + (k - 1)
+/// z / L`, and the area is the integral of the cross of its two partials (Simpson's rule).
+fn assert_walls_of(b: &Brep, at: &[Point2], k: f64) {
+    let (s, c) = fmath::sin_cos(PI / 6.0);
+    let g = (k - 1.0) / L;
+    let n = 200;
+    let rule = |i: i32| match i {
+        0 => 1.0,
+        i if i == n => 1.0,
+        i if i % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    let mut want = 0.0;
+    for w in at.windows(2) {
+        let d = w[1] - w[0];
+        for i in 0..=n {
+            for j in 0..=n {
+                let (f, z) = (f64::from(i) / f64::from(n), L * f64::from(j) / f64::from(n));
+                let (q, m) = (w[0] + d * f, 1.0 + g * z);
+                let along = Vec3::new(m * d.x, m * c * d.y, s * d.y);
+                let up = Vec3::new(g * q.x, g * c * q.y, 1.0);
+                want += rule(i) * rule(j) * along.cross(up).length();
+            }
+        }
+    }
+    want *= L / (9.0 * f64::from(n) * f64::from(n));
+    let got = area(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_rel(got.value, want, 1e-8, "walls");
+    assert_eq!(b.faces().count(), at.len() - 1);
+    let report =
+        scx_check::check(b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{:?} {:?}",
+        report.list,
+        report.undecided
+    );
+}
+
+/// An open chain beside the path is a sheet while its sections stack, and refused where they pass
+/// one another (review 1248L): sized by `1 + 4 s`, its first line at `s = 3/4` and its last at
+/// `s = 1/4` both hold `(X, 4 cos 30, 1.25)`, two walls that are no neighbours crossing.
+#[test]
+fn a_leaning_chain_beside_the_path_is_refused_where_its_walls_may_cross() {
+    let at = [(-1.0, 1.0), (1.0, 1.0), (1.0, 2.0), (-1.0, 2.0)].map(|(x, y)| Point2::new(x, y));
+    assert_walls_of(&chain_sized(&at, 2.0).unwrap(), &at, 2.0);
+    let e = chain_sized(&at, 41.0).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MakeError::Refused(Refusal::Law(LawFault::SizedPast { stop: At::At(0.0) }))
+        ),
+        "{e:?}"
+    );
+}
+
+/// A solid beside the path is refused so too, its one round wall crossing itself. Leaning 30
+/// degrees, sized by `1 + 4 s`, the point `(x, y)` goes to `((1 + 4 s) x, (1 + 4 s) y cos 30, s + y /
+/// 2)`: the disc's nearest point `(0, 1)` at `s = 3/4` and its farthest `(0, 2)` at `s = 1/4` are one
+/// place. Round the path the disc builds at that rate.
+#[test]
+fn a_leaning_disc_beside_the_path_is_refused_where_its_wall_may_cross_itself() {
+    let sized = |centre: Point2, k: f64| {
+        let disc = region(
+            vec![Segment::circle(centre, 0.5, Sense::Forward)],
+            Vec::new(),
+        );
+        let frame = railed(p(1.0, 0.0, 0.0), p(k, 0.0, L), RailFit::Scale);
+        let cx = &mut PlainCx::new();
+        sweep(&disc, &leaning(30.0), &up(L), &frame, &mut cx.cx(&doc()))
+    };
+    let (beside, round) = (Point2::new(0.0, 1.5), Point2::new(0.0, 0.0));
+    assert_closed(&sized(beside, 2.0).unwrap().body);
+    let e = sized(beside, 41.0).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            MakeError::Refused(Refusal::Law(LawFault::SizedPast { .. }))
+        ),
+        "{e:?}"
+    );
+    let made = sized(round, 41.0).unwrap();
+    assert_closed(&made.body);
+    let want = 0.25 * PI * fmath::cos(PI / 6.0) * L * (1.0 + 41.0 + 41.0 * 41.0) / 3.0;
+    assert_rel(
+        measure(&made.body).volume,
+        want,
+        1e-9,
+        "disc round the path",
+    );
+}
+
+/// An open chain that goes round the path is a sheet however fast it is sized.
+#[test]
+fn a_leaning_chain_round_the_path_is_sized_as_fast_as_asked() {
+    let at = [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].map(|(x, y)| Point2::new(x, y));
+    for k in [2.0, 41.0] {
+        assert_walls_of(&chain_sized(&at, k).unwrap(), &at, k);
+    }
 }
 
 /// A leaning profile sized so fast that its sections pass one another is still a body with a
