@@ -2939,7 +2939,7 @@ impl Work<'_, '_, '_> {
         // what the tracing owes, a node's arm that was read among it: which branches there are, which
         // the edge's own certificate does not say (row PF8202)
         for owed in traced.debts() {
-            self.cx.scratch.rest_on(owed);
+            self.draft.note(Basis::Sampled { owed });
         }
         let place = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
         let (Some(p), Some(q)) = (place(ends[0]), place(ends[1])) else {

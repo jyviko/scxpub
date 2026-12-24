@@ -1531,6 +1531,7 @@ fn break_through(
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
+        traced: Vec::new(),
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),

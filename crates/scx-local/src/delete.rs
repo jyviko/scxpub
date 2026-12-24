@@ -765,7 +765,9 @@ fn closed_facing(
     let calls = work.calls;
     let (made, changes, raised, turned) = made?;
     // what the plan's continuations owe (a band's blend side, [`continue_blend`])
-    for o in std::mem::take(&mut work.owed) {
+    // and its traces
+    let traced = std::mem::take(&mut work.traced);
+    for o in std::mem::take(&mut work.owed).into_iter().chain(traced) {
         cx.scratch.owe(o, None);
     }
     Ok((
@@ -801,6 +803,7 @@ fn planning<'a, 'b>(
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
+        traced: Vec::new(),
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),

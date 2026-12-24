@@ -1444,6 +1444,7 @@ fn replace_core(
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
+        traced: Vec::new(),
         feet: Feet::default(),
         sampled: Some(Sampled::under(cx.settings.proofs)),
         fits: std::mem::take(&mut known.fits),
@@ -1490,6 +1491,7 @@ fn replace_core(
         }))) if !work.wide.is_empty() => {
             work.wide.clear();
             work.owed.clear();
+            work.traced.clear();
             work.no_wide = true;
             work.sampled = Some(Sampled::under(cx.settings.proofs));
             work.plan()
@@ -1530,6 +1532,7 @@ fn replace_core(
         cx.scratch.owe(owed, None);
     }
     let mut draft = body.edit();
+    work.note_traces(&mut draft);
     for (face, surface) in new.iter().chain(&wide) {
         let rec = draft
             .face_mut(*face)
@@ -2354,9 +2357,11 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) wide: BTreeMap<FaceId, Surface>,
     /// Set on the second plan: no surface is continued.
     pub(crate) no_wide: bool,
-    /// What the continuations in [`Work::wide`] ([`Work::widen`]) and the traces owe, for the operation to
+    /// What the continuations in [`Work::wide`] owe ([`Work::widen`]), for the operation to
     /// note.
     pub(crate) owed: Vec<Owed>,
+    /// What the traces owe ([`general::Traced::debts`]): the body's, on no one edge.
+    pub(crate) traced: Vec<Owed>,
     /// The feet found on NURBS curves so far ([`Feet`]).
     pub(crate) feet: Feet,
     /// Where a loose traced branch may be taken by the pin's sampled span test (the face
@@ -4275,6 +4280,15 @@ impl Work<'_, '_> {
         }
     }
 
+    /// Notes on `draft`, the result, what the traces so far owe ([`Work::traced`], row PF8202). Which
+    /// branches there are is no one edge's: it is kept at body level, where it takes no edge's place
+    /// for a record and changes no later route on one.
+    pub(crate) fn note_traces(&mut self, draft: &mut scx_brep::Draft) {
+        for owed in std::mem::take(&mut self.traced) {
+            draft.note(Basis::Sampled { owed });
+        }
+    }
+
     /// The general method's section of `sa` and `sb` over their extents, asked for
     /// [`TRACE_ASK`] of the approximation tolerance, every branch held to the whole of it (the
     /// boolean's bar): a looser branch is [`SsiError::Uncertified`], unless this work takes
@@ -4329,7 +4343,7 @@ impl Work<'_, '_> {
         .map_err(|r| r.error)?
         .settle_with(|m| mark = Some(m));
         // What the tracing owes, a node's arm that was read among it (row PF8202).
-        self.owed.extend(t.debts());
+        self.traced.extend(t.debts());
         let decided = mark.map(|m| m.site().basis());
         if let (Some(m), Some(sampled)) = (mark, self.sampled.as_mut())
             && t.branches.is_empty()
@@ -7405,6 +7419,7 @@ mod reach_extent_tests {
             wide: BTreeMap::new(),
             no_wide: false,
             owed: Vec::new(),
+            traced: Vec::new(),
             feet: Feet::default(),
             sampled: None,
             fits: BTreeMap::new(),
@@ -7760,6 +7775,7 @@ mod reach_extent_tests {
             wide: BTreeMap::new(),
             no_wide: false,
             owed: Vec::new(),
+            traced: Vec::new(),
             feet: Feet::default(),
             sampled: None,
             fits: BTreeMap::new(),

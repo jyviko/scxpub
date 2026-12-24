@@ -152311,10 +152311,14 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   14 at 0.6 under Sample is 2.3 times the pin: 56% of it is the survey of the windows' edges (`Survey::edges`), the first and second
   jets of the tori over boxes; the march from the node does not show at 4%. Ordinary booleans were not compared with main.
 
-- **Who carries the debt** (PF8202). `Traced::debts` names the answer's one debt and a read arm's beside it. The Boolean, scx-local's
-  `replace`, the groove and crease rings note them on the body; a wafer's edge (scx-boolean `build/wafer.rs`) and a thickened body's
-  crease (scx-offset `thicken.rs`) owe them in their own record, beside a refit's own; a projected run carries them (`OnFace::owes`).
-  Before, all but the Boolean dropped them. scx-blend's `turn.rs`, `geom.rs` and `corner.rs` keep one debt, the answer's own.
+- **Who carries the debt** (PF8202). `Traced::debts` names the answer's one debt and a read arm's beside it. The Boolean takes it for the
+  pair. scx-local's operations that cut by traced sections (replace, extend, delete, a crossing healed) and the groove and crease rings
+  note it on the body: which branches there are is no one edge's. Replace, the healed crossing and the groove note it at body level
+  alone (`Draft::note`), as a whole body's note recorded on the next free edge moved the marks of a shell's seam. A wafer's edge
+  (scx-boolean `build/wafer.rs`) and a thickened body's crease (scx-offset `thicken.rs`) owe it in their own record, beside a refit's
+  own; a projected run carries it (`OnFace::owes`). Before, all but the Boolean dropped it. scx-local's draft reads a trace only to
+  refuse a wall that breaks through, and builds nothing from it. scx-blend's `turn.rs`, `geom.rs` and `corner.rs` keep one debt, the
+  answer's own.
 - Tests: `march.rs` `node_tests`, `held::tests`, `scx-ssi` `ring_corner` and the unit tests of `loops.rs`; `scx-blend` `ring_regions` and
   `arcs_used_up`; `scx-make` `rounds_cross_beside_edges` (a knife-edged cutter whose round crosses the hole's 5e-7 to 5e-5 under the top, volumes by quadrature). On the first form of the code (af382052a1) the dip within a first step, the skew root, the corner and the failed
   coordinate fail; the section crossed twice the same way was refused there too.
