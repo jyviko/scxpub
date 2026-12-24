@@ -43,6 +43,14 @@ impl Net {
     /// end, each a convex combination of two roundings), and a rational point moves by at
     /// most the homogeneous change over the least weight plus the weight's change times the
     /// point's size, over the least weight.
+    ///
+    /// A restriction rounds at the size of the numbers it is made from, not of those it leaves
+    /// (row PF7345). So a NURBS surface's bounds are no less than how far its coefficients lie from
+    /// the surface's own, enclosed from the stored numbers ([`cut_error`]). Where those are not
+    /// read, `max|H|` and `max W` are taken over the stored coefficients of the spans `uv` meets
+    /// too ([`stored_size`]), and `None` is given where that rounding is not under half the least
+    /// weight: the net's weights then say nothing of the surface's.
+    /// perf: one reading of the spans `uv` meets for each net cut from a NURBS surface.
     pub(crate) fn of(s: &Surface, uv: &Extent2d) -> Option<Self> {
         let n = s.to_nurbs(uv).ok()?;
         if n.domain() != *uv {
@@ -85,10 +93,35 @@ impl Net {
             .iter()
             .flatten()
             .fold(0.0_f64, |m, x| m.max(x.abs()));
-        let size = up(3.0_f64.sqrt() * h_max * (1.0 + gamma(2)) + reach * w_max);
-        let unit = gamma(32 + 8 * (p + q));
-        let delta = up(unit * size / w_min);
-        let err = [up(unit * h_max), up(unit * w_max)];
+        let rounds = gamma(32 + 8 * (p + q));
+        let root = 3.0_f64.sqrt() * (1.0 + gamma(4));
+        // The bounds at the size of the numbers given, the least weight allowing for its own.
+        let sized = |h_max: f64, w_max: f64| -> Option<(f64, [f64; 2])> {
+            let (eh, ew) = (up(rounds * h_max), up(rounds * w_max));
+            let least = w_min - ew;
+            let size = up(root * h_max + reach * w_max);
+            (least >= 0.5 * w_min).then(|| (up(rounds * size / least), [eh, ew]))
+        };
+        let here = sized(h_max, w_max)?;
+        let (delta, err) = match s {
+            Surface::Nurbs(own) => {
+                let (h_own, w_own) = stored_size(own, uv);
+                let most = sized(h_max.max(h_own), w_max.max(w_own));
+                let read = cut_error(own, uv, (p, q), &hs, &ws).map(|([eh, ew], least)| {
+                    let off = up(root * (eh + reach * ew));
+                    (up(off / least), [eh, ew])
+                });
+                let (d, [eh, ew]) = match (read, most) {
+                    (Some((d, [eh, ew])), Some((sd, [sh, sw]))) => {
+                        (d.min(sd), [eh.min(sh), ew.min(sw)])
+                    }
+                    (read, most) => read.or(most)?,
+                };
+                let (hd, [hh, hw]) = here;
+                (hd.max(d), [hh.max(eh), hw.max(ew)])
+            }
+            _ => here,
+        };
         delta.is_finite().then_some(Self { h, w, delta, err })
     }
 
@@ -101,6 +134,72 @@ impl Net {
         }
         Some(out)
     }
+}
+
+/// How far the coefficients `hs` and `ws` of a net cut from `n` to `uv` lie from the surface's own,
+/// at most, and the least either's weight can be. `None` where `uv` is not one patch of `n`, of the
+/// degrees given, inside its domain, or the patch cannot be read ([`Held::of`]).
+fn cut_error(
+    n: &NurbsSurface<3>,
+    uv: &Extent2d,
+    degrees: (usize, usize),
+    hs: &[[f64; 3]],
+    ws: &[f64],
+) -> Option<([f64; 2], f64)> {
+    let patches = patches_within(n, uv)?;
+    let [patch] = patches.as_slice() else {
+        return None;
+    };
+    let own = Held::of(patch, n.weights().is_some())?;
+    if own.degrees != degrees || own.net.len() != hs.len() || hs.len() != ws.len() {
+        return None;
+    }
+    let (mut eh, mut ew, mut least) = (0.0_f64, 0.0_f64, f64::INFINITY);
+    for ((h, w), (ch, cw)) in own.net.iter().zip(hs.iter().zip(ws)) {
+        for (h, c) in h.iter().zip(ch) {
+            eh = cmax(eh, (*h - Ivl::from(*c)).mag());
+        }
+        ew = cmax(ew, (*w - Ivl::from(*cw)).mag());
+        least = least.min(w.lo).min(*cw);
+    }
+    (eh.is_finite() && ew.is_finite() && least > 0.0).then_some(([eh, ew], least))
+}
+
+/// The largest stored `|w P|` and `w` of `n` over the spans `uv` meets, over all of it where `uv`
+/// lies past the domain (another copy of a closed net): what a restriction to `uv` is made from.
+fn stored_size(n: &NurbsSurface<3>, uv: &Extent2d) -> (f64, f64) {
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    let met = |axis: ParamAxis, count: usize, lo: f64, hi: f64| {
+        let (t, p) = (n.knots(axis), n.degree(axis));
+        // control `i` acts over `t[i] .. t[i + p + 1]`
+        let first = (0..count).find(|i| t.get(i + p + 1).is_some_and(|x| *x > lo));
+        let last = (0..count).rfind(|i| t.get(*i).is_some_and(|x| *x < hi));
+        match (first, last) {
+            (Some(a), Some(b)) if a <= b => a..b + 1,
+            _ => 0..count,
+        }
+    };
+    let (us, vs) = if uv.is_contained_by(&n.domain(), 0.0) {
+        (
+            met(ParamAxis::U, rows, uv.x_min(), uv.x_max()),
+            met(ParamAxis::V, cols, uv.y_min(), uv.y_max()),
+        )
+    } else {
+        (0..rows, 0..cols)
+    };
+    let points = n.weighted_points().unwrap_or_else(|| n.points());
+    let (mut h, mut w) = (0.0_f64, if n.weights().is_some() { 0.0 } else { 1.0_f64 });
+    for i in us {
+        for j in vs.clone() {
+            for x in points.get(i, j).into_iter().flatten() {
+                h = h.max(x.abs());
+            }
+            if let Some(x) = n.weights().and_then(|w| w.get(i, j)) {
+                w = w.max(*x);
+            }
+        }
+    }
+    (h, w)
 }
 
 /// One Bezier patch of a net's own polynomials, each homogeneous coefficient enclosed: read from
