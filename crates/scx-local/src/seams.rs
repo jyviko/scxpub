@@ -39,6 +39,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Cone, CurveSurfaceHit, Plane, Surface, intersect_curve};
 
+pub(crate) mod ball;
 pub(crate) mod poles;
 mod rim;
 
@@ -261,7 +262,13 @@ pub(crate) fn clear(
 ) -> Result<Option<Cleared>, LocalError> {
     let mut draft = None;
     let mut turned = Vec::new();
+    let zone = cx.doc.resolution().zone().mm();
     for g in neighbours(body, replaced) {
+        // A ball whose seam is laid again needs no room for the old one.
+        let to = |f| with.iter().find(|(g, _)| *g == f).map(|(_, s)| s);
+        if (body.face(g)).is_some_and(|face| ball::lifted(body, face, to, zone).is_some()) {
+            continue;
+        }
         let Some(room) = room(body, g, with, replaced, cx)? else {
             continue;
         };

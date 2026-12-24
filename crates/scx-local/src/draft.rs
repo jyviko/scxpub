@@ -1524,6 +1524,7 @@ fn break_through(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
+        balls: BTreeMap::new(),
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
