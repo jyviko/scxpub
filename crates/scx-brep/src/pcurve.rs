@@ -3901,8 +3901,9 @@ fn open_pole(
     })
 }
 
-/// `gap` moved by whole `period`s to the sign of `sign`, in `(0, period]` in size: the
-/// length of a pole segment.
+/// `gap` moved by whole `period`s to the sign of `sign`: the length of a pole segment. Its size is
+/// in `(0, period)` where the ends do not meet, and within `max(tol, 1e-12 period)` of `period`,
+/// under it or over, where they do.
 ///
 /// Where the ends meet ([`meets`]) a segment of zero is the whole turn, and it ends on the
 /// target all the same: past the parameter's own rounding, the step between the ends is part of
@@ -5272,7 +5273,20 @@ impl crate::Located for PcurveWriteError {
 
 #[cfg(test)]
 mod pole_turns {
-    use super::{past_whole, toward};
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_curve::{Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector2d::Point2;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::{Sphere, Surface};
+
+    use super::{Item, Kind, past_whole, place_items, toward, use_ends};
+    use crate::draft::Draft;
+    use crate::id::EdgeId;
+    use crate::record::{EdgeUse, UseGeom};
 
     /// Ends that meet within the rounding of their places make the whole turn, and the turn
     /// still ends on its target: a step past the parameter's own rounding is part of it.
@@ -5302,5 +5316,73 @@ mod pole_turns {
         assert!((toward(1e-14, 1.0, 0.0, 1.0) - 1.0).abs() < 1e-15);
         assert!((toward(0.25, 1.0, 0.0, 1.0) - 0.25).abs() < 1e-15);
         assert!((toward(0.25, 1.0, 0.0, -1.0) + 0.75).abs() < 1e-15);
+    }
+
+    /// The loop on the unit ball (a turn is `u` over `[0, 1]`, the pole `v = 1`) of a sector
+    /// `wide` round from `u = 0`, from the equator to the pole: along the equator, up to `short`
+    /// off the pole and `step` round from the way down, a pass of the pole, and down at `u = 0`.
+    /// Three edges, so the pass is weighed. The ends of the uses as placed, the pass third.
+    fn sector(wide: f64, step: f64, short: f64) -> Vec<[Point2; 2]> {
+        let ball = Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let top = 1.0 - short;
+        let up = if wide > 0.9 { wide + step } else { step };
+        let item = |edge: u32, kind: Kind| Item {
+            edge: EdgeId::from_raw(edge),
+            sense: Sense::Forward,
+            kind,
+            start_budget: 1e-5,
+            end_budget: 1e-5,
+        };
+        let line = |edge: u32, a: Point2, b: Point2| {
+            let kind = Kind::Curve {
+                pc: Curve2::Line(Line2::new(a, b - a).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+                projected: false,
+                bound: None,
+                proof: None,
+            };
+            item(edge, kind)
+        };
+        let at = Point2::new;
+        let pole = Kind::Collapsed {
+            pole: Some(ParamAxis::U),
+        };
+        let items = [
+            line(0, at(0.0, 0.5), at(wide, 0.5)),
+            line(1, at(wide, 0.5), at(up, top)),
+            item(2, pole),
+            line(3, at(0.0, top), at(0.0, 0.5)),
+        ];
+        let surface = Surface::Sphere(ball);
+        let res = Resolution::DEFAULT;
+        let placed = place_items(&Draft::new(), &surface, 0, &items, res).unwrap();
+        let ends = |u: &EdgeUse| match &u.geom {
+            UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
+            UseGeom::Point(p) => [*p, *p],
+        };
+        placed.record().uses.iter().map(ends).collect()
+    }
+
+    /// A pass of a pole between two curves tangent there, whose ends `1e-13` off the pole stand a
+    /// step apart round it (row PF4788). The sector's loop closes only with the whole turn taken
+    /// out, and the step stays as a short pole edge; round the whole ball the turn stays, the step
+    /// on it, so it is longer than a turn or shorter by the step. Either way each use starts where
+    /// the one before it ends.
+    #[test]
+    fn a_loop_keeps_the_step_at_a_pole_when_its_whole_turn_is_taken_out() {
+        for step in [3.3e-4, -3.3e-4, 0.0] {
+            for (wide, kept) in [(0.25, 0.0), (1.0, 1.0)] {
+                let ends = sector(wide, step, 1e-13);
+                assert_eq!(ends.len(), 4);
+                for (k, [_, end]) in ends.iter().enumerate() {
+                    let [next, _] = ends[(k + 1) % 4];
+                    let gap = (*end - next).length();
+                    assert!(gap < 1e-14, "wide {wide}, step {step}, use {k}: {gap}");
+                }
+                let [start, end] = ends[2];
+                let run = start.x - end.x;
+                assert!((run - (kept + step)).abs() < 1e-14, "{wide} {step}: {run}");
+            }
+        }
     }
 }
