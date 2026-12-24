@@ -153,7 +153,7 @@ const KNOWN: [(&str, &str); 1] = [(
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 56] = [
+const DIFFERS: [(&str, &str); 58] = [
     (
         "15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3",
         "bug:equal-chamfer-distance-held-at-one-station",
@@ -239,11 +239,28 @@ const DIFFERS: [(&str, &str); 56] = [
     ),
     (
         "14283-chamfer-tangent-bore-edges#3",
-        "bug:chamfer-wedge-at-link-middle",
+        "bug:equal-chamfer-distance-held-at-one-station",
     ),
-    ("pt-6a66dd49329cd077#0", "bug:chamfer-wedge-at-link-middle"),
-    ("pt-86bf41bb3c2578d7#0", "bug:chamfer-wedge-at-link-middle"),
-    ("pt-f83c36b60ad650e8#0", "bug:chamfer-wedge-at-link-middle"),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-4#25",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-6a66dd49329cd077#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-86bf41bb3c2578d7#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-f83c36b60ad650e8#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
     (
         "4055-chamfer-bar-edge-over-joined-pin#3",
         "bug:chamfer-cuts-under-a-wall-foot-by-default",
@@ -435,17 +452,10 @@ const DIFFERS: [(&str, &str); 56] = [
 /// `(4/3)(4 - pi)` to its rounding).
 ///
 /// `14283-chamfer-tangent-bore-edges#3` and the crossing pipes `pt-6a66dd49329cd077`,
-/// `pt-86bf41bb3c2578d7`, `pt-f83c36b60ad650e8` (row `PF5162`, one reading per split run): a
-/// chamfer's sizes are fixed offsets at the wedge read at its run's middle, whatever seam splits
-/// the run (docs/12 `chamfer-wedge-at-link-middle`). The bore's two edges are one run of
-/// `x = -z^2 / 200` on the bore, tangent end to tangent end, read at (-25, 0, 50 sqrt 2), wedge
-/// `acos(1/3)`, so the offset is `tan(acos(1/3) / 2) = 1 / sqrt 2`: the chamfer takes
-/// 17.465697046 (flux of the closed tube bore strip, ruled chamfer, cut strip, Gauss-Legendre)
-/// from the case's 741105.5166023. The case's 740832.7227191 reads the pieces' middles (offset
-/// 2.8687, the same quadrature gives its 272.79387). The pipes (r 10, 40 long, crossing) are
-/// `8000 pi - 16000 / 3`; read at the half ellipse's middle (wedge 90 degrees, offset `d`) the
-/// chamfer adds `(2/3) r d^2 = (20/3) d^2` at 0.5, 1 and 2, the pin's own answer with the pipes'
-/// seams turned off the run (the pin reads the pieces: `20 d^2`).
+/// `pt-86bf41bb3c2578d7`, `pt-f83c36b60ad650e8` (row `PF1992`): held at the distance along each
+/// face at every station. The bore's chamfer takes 47.42434 from the case's 741105.5166023. The
+/// pipes (r 10, 40 long, crossing) are `8000 pi - 16000 / 3`, and the chamfer adds the integral of
+/// its section along the half ellipses at 0.5, 1 and 2. The pin reads one wedge for each piece.
 ///
 /// `3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9` and `...-three-convex-...#9` (row
 /// `PF5177`, Brett D61 12-17: where three rounds meet at a vertex with a sharp edge between
@@ -579,12 +589,24 @@ const DIFFERS: [(&str, &str); 56] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 126] = [
+const TRUTHS: [(&str, usize, f64, f64); 128] = [
     (
         "2893-chamfer-two-distances-elliptical-rim",
         3,
         1_726.176_501_500,
         2e-8,
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits",
+        25,
+        7_931.918_989_840,
+        ACCURACY,
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-4",
+        25,
+        7_931.837_122_072,
+        ACCURACY,
     ),
     (
         "15505-chamfer-end-cap-between-two-faces-of-one-cylinder",
@@ -769,12 +791,12 @@ const TRUTHS: [(&str, usize, f64, f64); 126] = [
     (
         "14283-chamfer-tangent-bore-edges",
         3,
-        741088.050905254,
+        741_058.092_27,
         ACCURACY,
     ),
-    ("pt-6a66dd49329cd077", 0, 19801.074562052, ACCURACY),
-    ("pt-86bf41bb3c2578d7", 0, 19806.074562052, ACCURACY),
-    ("pt-f83c36b60ad650e8", 0, 19826.074562052, ACCURACY),
+    ("pt-6a66dd49329cd077", 0, 19_802.721_206_994, ACCURACY),
+    ("pt-86bf41bb3c2578d7", 0, 19_812.582_963_299, ACCURACY),
+    ("pt-f83c36b60ad650e8", 0, 19_851.506_021_428, ACCURACY),
     (
         "3295-fillet-three-concave-edges-of-a-tripod-corner-r2",
         9,
