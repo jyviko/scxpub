@@ -375,6 +375,21 @@ fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_proved() {
     a_turned_slit(Proofs::Prove, Proofs::Prove);
 }
 
+/// Row `PF1992`: the same bodies whichever mode the slit was cut under. At tilt 15 each chamfer's
+/// net runs one and a half times round its rim's closed section (96 of its 64), so every point of
+/// the mitre at a tip has a second place on the net, one turn away. On the slit cut under Prove
+/// one mitre's rib was read there while its rails were trimmed here: the chamfer's loop turned
+/// over and the body was refused (`SidesDisagree`), at 1.40 and 1.41, under either chamfer mode.
+#[test]
+fn a_turned_slit_cut_under_prove_is_chamfered_under_sample() {
+    a_turned_slit(Proofs::Prove, Proofs::Sample);
+}
+
+#[test]
+fn a_turned_slit_cut_under_sample_is_chamfered_under_prove() {
+    a_turned_slit(Proofs::Sample, Proofs::Prove);
+}
+
 /// Row `PF7288`: the slit torus is one body wherever it stands and under either mode: the host,
 /// two walls and one bevel a wall. Under Prove each wall's rim ends 1.3e-8 or 8e-9 beside a knot of
 /// its section, at the groove's tip. At x 2000 one wall's net had a span between the two (the Full
