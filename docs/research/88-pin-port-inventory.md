@@ -156666,7 +156666,7 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   - `on_surface`, the bound of a branch that claims `ToSurfaces`, the walls' spans and what the pin's test read grow by `off` (the
     larger side's where the bound is of both): they compare points at one uv;
   - `definitions` are proved with `off` in the caller's gaps;
-  - `ToIntersection` and `away` grow by a proved bound on how far the crossing moved: the march's Krawczyk test on the finished
+  - `ToIntersection` and `away` are at least a bound proved again from the curve to the stored net's crossing: the march's Krawczyk test on the finished
     curve, its residual widened by both `off` and its Jacobian by the displacement's own partials, so it holds for the net as stored.
     Where a span does not close (a tangent node, a pole, a graze) the crossing is not claimed: the branch claims `ToSurfaces` and
     keeps its contact (`walls` present and empty, as PF3776 writes a branch through a crossing strip).

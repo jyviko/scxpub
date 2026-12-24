@@ -671,16 +671,16 @@ impl NurbsSurface<3> {
     /// no pole there. Such a side is moved as its point is. The second value bounds from above how
     /// far a point of the moved surface lies from its exact place, as [`Self::less`]'s does: a
     /// point is a mean of the control points, so the most any of them is off, each rounded up.
-    /// `None` where no side is so written, and the surface is [`Self::less`]'s.
+    /// The third is whether a side was so moved; where none is, the rest is [`Self::less`]'s.
     ///
     /// # Errors
     ///
     /// The surface's own cause where a moved point is not finite.
-    pub fn less_with_poles(&self, c: [f64; 3]) -> Result<(Self, Option<f64>)> {
+    pub fn less_with_poles(&self, c: [f64; 3]) -> Result<(Self, f64, bool)> {
         let (moved, mut off) = self.less(c)?;
         let (Some(w), Some(h)) = (self.weights(), self.weighted_points()) else {
             // moved alike, points that are one stay one
-            return Ok((moved, None));
+            return Ok((moved, off, false));
         };
         let net = self.points();
         let (rows, cols) = (net.nrows(), net.ncols());
@@ -693,7 +693,7 @@ impl NurbsSurface<3> {
         let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
         let sides = [row(0), row(last_row), col(0), col(last_col)];
         if sides == [false; 4] {
-            return Ok((moved, None));
+            return Ok((moved, off, false));
         }
         let mut weighted = Vec::with_capacity(rows * cols);
         for i in 0..rows {
@@ -704,7 +704,7 @@ impl NurbsSurface<3> {
                     w.get(i, j),
                     moved.weighted_points().and_then(|m| m.get(i, j)),
                 ) else {
-                    return Ok((moved, None));
+                    return Ok((moved, off, false));
                 };
                 let on = [i == 0, i == last_row, j == 0, j == last_col];
                 if !on.iter().zip(sides).any(|(on, one)| *on && one) {
@@ -726,7 +726,7 @@ impl NurbsSurface<3> {
         let knots = |axis| self.knot_vector(axis).clone();
         let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
         let moved = Self::from_homogeneous(u, v, weighted, w.clone())?;
-        Ok((moved.with_periods_of(self.periods()), Some(off)))
+        Ok((moved.with_periods_of(self.periods()), off, true))
     }
 }
 
@@ -1693,9 +1693,9 @@ mod tests {
         let (by_numerators, _) = s.less(c).unwrap();
         let apart = spread(&by_numerators);
         assert!(apart > 1e-12, "{apart}");
-        let (kept, off) = s.less_with_poles(c).unwrap();
+        let (kept, off, one) = s.less_with_poles(c).unwrap();
+        assert!(one);
         assert!(spread(&kept) <= 64.0 * f64::EPSILON, "{}", spread(&kept));
-        let off = off.unwrap();
         assert!(off >= 0.5 * apart && off < 1e-10, "{off} of {apart}");
         for j in 0..3 {
             // the other side as it is stored
@@ -1706,7 +1706,7 @@ mod tests {
         let long = pole.map(|x| x + 1e-10);
         assert_ne!(long, pole);
         let s = net_of([pole, pole, long]);
-        let (kept, off) = s.less_with_poles(c).unwrap();
-        assert_eq!((kept, off), (s.less(c).unwrap().0, None));
+        let (by_numerators, off) = s.less(c).unwrap();
+        assert_eq!(s.less_with_poles(c).unwrap(), (by_numerators, off, false));
     }
 }

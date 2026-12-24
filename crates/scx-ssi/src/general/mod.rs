@@ -60,6 +60,7 @@ mod patch;
 mod pieces;
 mod plane;
 mod region;
+mod restated;
 mod rim_curves;
 mod rim_point;
 mod rims;
@@ -95,7 +96,6 @@ pub use zeros::{
 };
 
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -778,30 +778,52 @@ fn moved(
     };
     // Each surface's move into the frame is kept with the store for the pair's other asks
     // and later pairs in the same frame (row PF3625).
-    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<(Arc<Surface>, f64)> {
+    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<local::Asked> {
         match store.as_deref_mut() {
             Some(st) => st
                 .moved
                 .entry(id(s, l.bits()))
-                .or_insert_with(|| l.asked(s).map(|(s, off)| (Arc::new(s), off)))
+                .or_insert_with(|| l.asked(s))
                 .clone(),
-            None => l.asked(s).map(|(s, off)| (Arc::new(s), off)),
+            None => l.asked(s),
         }
     };
-    let local =
-        local::Local::of(a, ae, b, be).and_then(|l| Some((l, moved_in(&l, a)?, moved_in(&l, b)?)));
-    let frame = local.as_ref().map_or([0; 3], |(l, _, _)| l.bits());
-    // A side kept one point stands off the face's own by that much: the face's accuracy has it.
-    let acc = match &local {
-        Some((_, (_, oa), (_, ob))) => [(acc[0], *oa), (acc[1], *ob)].map(|(acc, off)| {
-            if off > 0.0 {
-                // no accuracy only where the sum overflows
-                Accuracy::new(Length::from_mm(round_up(acc.length().mm() + off))).unwrap_or(acc)
-            } else {
-                acc
+    // Where a side kept a point stands off its stored place, both surfaces' displacements are in
+    // what is asked and answered (row PF7605): in the accuracies, in the gaps the definitions are
+    // proved with, and in every bound of the answer (`restated`). An accuracy that cannot hold
+    // its own declines the move: the pair is asked where it lies.
+    let local = local::Local::of(a, ae, b, be).and_then(|l| {
+        let (la, lb) = (moved_in(&l, a)?, moved_in(&l, b)?);
+        let off = if la.pole || lb.pole {
+            [la.off, lb.off]
+        } else {
+            [0.0; 2]
+        };
+        // Both in each: the coincidence is the larger accuracy, and a pair of pieces is dropped
+        // as apart by more than it.
+        let both = round_up(off[0] + off[1]);
+        let mut wide = acc;
+        if both > 0.0 {
+            for acc in &mut wide {
+                *acc = Accuracy::new(Length::from_mm(round_up(acc.length().mm() + both)))?;
             }
-        }),
-        None => acc,
+        }
+        Some((l, [la.surface, lb.surface], off, wide))
+    });
+    let frame = local.as_ref().map_or([0; 3], |(l, ..)| l.bits());
+    let (acc, gaps) = match &local {
+        Some((_, _, off, wide)) => {
+            let [oa, ob] = *off;
+            let with = |[ga, gb]: [f64; 2]| {
+                if *off == [0.0; 2] {
+                    [ga, gb]
+                } else {
+                    [round_up(ga + oa), round_up(gb + ob)]
+                }
+            };
+            (*wide, gaps.map(with))
+        }
+        None => (acc, gaps),
     };
     let mut keep: Keep<'_> = store.map(|st| (st, [id(a, frame), id(b, frame)]));
     let mut here = |a: &Surface, b: &Surface| {
@@ -957,9 +979,12 @@ fn moved(
             t
         }
     };
-    if let Some((l, (la, _), (lb, _))) = local {
+    if let Some((l, [la, lb], off, _)) = local {
+        let s = [&*la, &*lb];
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
-        Ok((l.traced(compacted(t, [&*la, &*lb], budget))?, owed))
+        let t = compacted(t, s, budget);
+        let t = restated::restated(t, s, off, budget, stop)?;
+        Ok((l.traced(t)?, owed))
     } else {
         let (t, owed) = here(a, b)?;
         Ok((compacted(t, [a, b], budget), owed))
