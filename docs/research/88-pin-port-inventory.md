@@ -153172,16 +153172,12 @@ A round's corner can take the foot of a seam that the round's own edges never me
   ends the wall at the tangent circle up to a cut at 13.1 and runs it on at 13.5. Brett, D126: it runs up to the outside of the body at every height
   (docs/12 `capsule-cut-flat-wall-stops-short`), as under a whole dome, a flat open alone and a cone band.
 - `scx-offset` `capped.rs`: for an open plane whose every edge is on one open ball, the material on the ball's side, the cavity's source is the body with
-  the dome written whole from its other rim (`scx_local::cap_run_on`), so the cavity is that of the dome run on over the flat. Chosen from the faces before
+  the dome run on from its other rim (`scx_local::ball_run_on`, PF7666), so the cavity is that of the dome run on over the flat. Chosen from the faces before
   anything is built, one route at every height. Deleting the flat instead left the old rim's vertex on the dome's seam, and the wall's new rim could not pass it.
 - Tests, `capsule_wall.rs`, against the closed form: walls 1 and 2, cuts 10.5 to 14.5 with one where the wall's inside meets the ball, two placings of the
   ball's seam, a leaning cut, and the cut dome in two faces, square and leaning.
-- **Not built:** a ball whose poles are not on the axis of the circle where the wall meets it. The cavity's dome would have another axis than the body's. `scx-ssi`
-  has no closed form for one sphere under two axes (`analytic/overlap.rs`), and where the two faces on it lie apart, as under a low cut, the Boolean does not end
-  (PF7727); where they overlap it ends, and is right.
-  Such a ball takes the older route, as before this row, and no cut of it is built: axes 0.05 to 1.57 rad off, walls 1 and 2, cuts 10.5 to 14.5 end in
-  `EndsPassed`, `TopologyChanges`, `Collapsed` or the defect `Pcurves(LoopOpen)` (PF7666). The pin builds them all at 1.2 rad, by its rule for the ball about the axis.
-- A dome taken whose cap cannot then be written is an error that names it (`LocalDefect::Cap`), not the older route: `capped.rs`
+- A ball whose poles are not on the wall's axis: PF7666, next section.
+- A dome taken whose ball cannot then be written whole is an error that names it (`LocalDefect::Cap`), not the older route: `capped.rs`
   `a_second_dome_that_cannot_be_run_on_is_named` holds the later of two domes by a wire at its flat's rim. Two cut domes on one wall: `capsule_wall.rs`.
 - A design saved with the pin's 106 pi changes.
 
@@ -156758,3 +156754,52 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - The volume moves as much as before (1.37e-5 mm3 turned by 1) and is recorded. The pin's volume is off by the same, unsaid, and its own check says nothing.
 - Tests: `sphere-3e-6` and `sphere+3e-6` in the tests of `revolve_end_on_axis.rs`, at every end asked, revolved both ways and swept.
 - sampled: none. retries: none. splits: none. slow-downs: none.
+
+## PF7666 as built, a ball with its poles off the wall's axis (2026-12-23)
+
+- The capsule of PF7214 with its ball leaning. main built it uncut at every tilt, and cut only where the ball's seam and the wall's end at different places of the rim.
+- **Cause** (traced). In `scx-local`'s face replacement the two seams share one vertex of the rim. The wall moved in, they meet its new rim at two places: at 0.4 rad
+  the vertex went to the ball's, 1.3 mm from the wall's seam, and the wall's loop stayed open (`Pcurves(LoopOpen)`). At 1.2 rad the rim has passed over the ball's pole and
+  the ball's seam does not meet it at all. With the poles on the rim (a quarter turn) it was refused, `Collapsed`.
+- **Built.** `seams/ball.rs`: a kept ball whose moved rim runs round another axis than its own has its seam and pole edges taken out before the vertices are placed
+  (`lifted`) and laid again from where the rims lie (`read`, which changes nothing, then `write`), on the ball's own meridian. The surface is not turned. Two rims round the axis are joined by a seam, one is joined to its
+  pole, and a face with neither has no seam; holes on the way part it. All closed forms: a pole's side is told by its angle from the rim's axis, the meridian meets a circle at
+  `atan2(n.x, n.z) +- acos(h / (r |n|))`. A new rim goes to the side of the old one that the ball's face is on, read from the way the rim runs: with both poles on the rim
+  the ball's corners do not tell.
+- `ball_run_on` replaces `cap_run_on` in `scx-offset`'s `capped.rs` with the same writer, so one route takes every ball and the two domes always share an axis.
+  It is `None` only where `read` finds no seam to lay; a failure after that is `LocalDefect::Cap`.
+- The pin places the ball about the rim's axis (`shell_seams::poles_clear_of_rims`).
+- A rim through one pole: a pole edge parts its arcs, and their pcurves are fitted (`write_pcurves_fitting`), as such a circle has none in closed form.
+- **A pole beside a rim** (review 1243M). It is on the rim where `write` can put a vertex at it: within half a zone of a vertex or a point of the rim's own arcs (`place_at`, asked by both).
+  The first form took its height over the rim's plane, within a zone: 8e-6 there is 1e-5 from a rim of 4 on a ball of 5, where nothing can be cut, and off a rim of 0.01 a pole 0.001 away
+  is 2e-6 over the plane. Off the rim the pole is in the face or not by its angle from the rim's axis against the rim's, and must be so by more than a zone (within one `finish` takes the rim as through the pole, `PoleNotVertex`) and the arc's recorded accuracy, the same for every arc, with no
+  vertex of the rim within two zones of the pole (`least_pole_reach`: there `finish` takes a use's end as at the pole); else it is refused by name (`Collapsed`), before the ball is written. So a pole from
+  5e-6 to 1e-5 off the new rim, a tilt within 2e-6 rad of the one that puts it there, is **not built** by a direct move or by the shell of a cut capsule, nor one up to 2e-5 off where the ball's own seam
+  leaves the pole straight for the rim. The shell of a whole capsule still is, by the older retry that turns the ball. A first form refused up to two zones whatever the vertices, and lost bodies main builds.
+  From 1e-7 to 5e-6 the volume is right, and the Full check finds the fitted pcurve sharp beside the pole (`TrimFault::Sharp`). At 1e-9 and at contact it is clean.
+- **Free rims** (review 1243M). An edge goes only as a pair: a seam or split used once in each sense and by nothing else (`goes`), or a pole edge that no other face uses. An edge used once is a rim,
+  a sheet's open boundary too. `poles.rs`, `Cap::rims`, has the same rule now.
+- Refused by name (`Collapsed`): a pole on a rim where the face holds the other pole or another rim runs round the axis. Rims that are not circles keep the older route.
+- Tests, `capsule_wall.rs`: fourteen balls (tilts 0, 0.05, 0.4, 0.8, `acos(3 / 5)`, which puts a pole on the new rim, 1.2 and a quarter turn, several seams), walls 1 and 2, nine cuts and none, and leaning cuts, against the closed form; and the
+  wall alone moved in by 0.1, 1 and 2 under each ball, whole and cut at 14.5.
+- A ball of 5 on a rod of 3, cut at 15 or 17: the rod's ring alone is left, 52.5106 pi at every tilt; main refused it with the pole 1e-4 rad inside the rim (`a_rod_under_a_wider_cut_ball_keeps_its_ring_under_it`). With
+  a pole on that rod's rim the cut itself is refused by the Boolean (`HornPole`), so no such body was made to be shelled.
+- With the ball or the wall held as a NURBS surface the capsule is refused by name (`Section`, `Seam`), as on main: neither is a ball or a round wall to this route.
+
+sampled: none new; the fitted pcurves of a rim through a pole are the writer's own. retries: none added. slow-downs, instructions of the shell alone (Sample, main then
+branch): a ball at 0.4 rad with its seam apart from the wall's, cut at 14: 114.2M, 163.2M; at 1.2 rad, uncut: 37.9M, 57.4M (main took the retry that turns the ball);
+upright, cut at 14: 19.2M, 18.8M, and uncut 9.8M both. Prove is within 3%. The pin: 7.6G upright, 17G at 0.4 rad, cut at 14; 49G at 1.2 rad, cut at 12.
+
+## PF7876 as built, a split dome joined whole (2026-12-24)
+
+- The capsule of #34154 with its dome cut in halves and then across: refused, `EndsPassed`; the pin builds 124 pi. `one_opening` merged the pieces over one edge at a time. A closed
+  ball's face has to keep one line of edges for its seam, and what was left was a zigzag of the split's own edges, which ended on the rim where the wall's new rim could not pass.
+- Now the open pieces of one stored sphere go as one, `scx_local::ball_in_one`: the edges between them out, and the ball's own seam laid from the rims (`seams/ball.rs`, PF7666). Chosen from
+  the rims before anything is changed; pieces with a rim that is no circle are merged as before, and so are a cylinder's. `ball_in_one` takes only one connected part of one stored sphere, the same shells on its sides.
+  Once taken, a failed join, heal or finish is the shell's error, not the body with its pieces apart.
+- The pin at c72e97cac7 (#37405): its `open_splits::join` tries the join on the surface of each piece, and keeps the one where fewest walls lack their crossing, because the piece's own seam decides
+  the result there. Here the seam is laid from the rims, so the order of the picks does not reach it and nothing is tried. Its test is ported at 0, 30, 45 and 90 degrees, every piece first: pi (128 + 16 sqrt 3), the pin the same.
+  The pin at that sha builds the four splits below at walls 1 and 2 with every piece first, 124 pi and 220.666667 pi, the closed forms.
+- Tests: `sc_repin_c28_offset.rs`, four more splits of the pin's; `capsule_wall.rs`, five splits of the dome cut off flat at 12 and 13.5, the ball at four tilts, all the closed form.
+
+sampled: none new. retries: none. slow-downs: not measured.
