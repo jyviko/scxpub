@@ -161400,3 +161400,24 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF7888 as built (2026-12-24, area-lab-ssi-c30-7): a coil that touches a rod
+
+- The case (pin #37001): a round wire coiled about a rod's axis, its section's outermost or innermost point on the rod's surface. The wall and the rod touch along one
+  helix. scx had no closed form for it: the general method answered the wall and the rod or refused them, the wall between them was measured as thinner than the
+  resolution, or the result's faces about the helix had no order.
+- The pin: `surface/procedural_sweep/cylinder_section.rs` (`touch` and its readers). Ported as `analytic::screw_touch`, on the profile alone: `w^2 (d^2 - R^2)` in
+  Bernstein form (`NurbsCurve::radial_gap`), halved until each stretch is clear of the radius on one side or within the tolerance of it. One band that bends away on both
+  sides is a touch and gives its exact helix. A straight side along the radius is a strip and is left to the routes it had. A profile that comes through the radius is a
+  crossing and goes on as before.
+- One reading, not two. The pin joins on the exact helix, runs its check, and where that refuses reads the pair a second time without it. scx decides from the profile
+  before anything is built and has no second try. The two differ where the pin's check refuses the helix; there scx gives what the pin's second reading gives, the same
+  solid, with the helix as its edge.
+- Four places read the helix after it is found:
+  - `guard::helix_spread`: the screw's own motion carries the wall, the rod and the helix onto themselves, so the wall between the two is as high all along it.
+  - `build::slit`: a helix that runs over the rod's seam ends on it, where the boundary passes twice. The slit is joined at the pass on its own side.
+  - `scx-check` `radial::coil`: the order of the four faces about the helix is told by the side of the radius the profile bends to, in intervals.
+  - `scx-brep` `check::geometry::unslit`: a slit, one edge run both ways by one wire, bounds no part of a face, so whether two loops of a face cover one place twice is asked
+    without it.
+- Truths: volumes in closed form (a section square to the axis keeps its area as it rises, one through the axis by Pappus), `scx-paths/tests/coil_touch.rs`; the readings
+  by a parabola a stated gap from the radius, `analytic/screw_touch_tests.rs`.

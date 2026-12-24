@@ -19,10 +19,10 @@
 //! - at its far end it is past the band,
 //!
 //! the band being the contact tolerance less how far the two axes stand apart over the edge. The
-//! wall is read from its definition, not its net, so the net's bound is no part of it. The faces then meet only within the contact tolerance beside
-//! the edge, and part to `sigma` past it, as [`super::sides`] asks of a plane's two sides. The
-//! stretch is the longest of `v0`'s knot span, halved toward `v0`, that shows it. Closed form,
-//! nothing sampled.
+//! wall is read from its definition, not its net, so the net's bound is no part of it. The faces
+//! then meet only within the contact tolerance beside the edge, and part to `sigma` past it, as
+//! [`super::sides`] asks of a plane's two sides. The stretch is the longest of `v0`'s knot span,
+//! halved toward `v0`, that shows it. Closed form, nothing sampled.
 
 use scx_num::interval::Ivl;
 use scx_num::units::Length;

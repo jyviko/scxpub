@@ -284,4 +284,27 @@ mod tests {
         assert!(r.hi.sqrt() >= off, "{off} outside {r:?}");
         assert!(r.hi.sqrt() < 1e-7, "{r:?}");
     }
+
+    /// The line `x = 3` over `y` in `[-4, 4]` stands `y^2` past the square of the radius 3, whose
+    /// Bernstein coefficients are `16, -16, 16`; with the weight 2 at both ends, four times that.
+    #[test]
+    fn the_gap_from_a_radius_is_its_bernstein_form() {
+        let knots =
+            crate::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e}"));
+        let c = NurbsCurve::<3>::from_homogeneous(
+            knots,
+            vec![[6.0, -8.0, 2.0], [6.0, 8.0, -4.0]],
+            vec![2.0, 2.0],
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let (gap, weight) = c
+            .radial_gap(0.0, 1.0, Point3::ORIGIN, Vec3::X, Vec3::Y, 3.0)
+            .unwrap_or_else(|| panic!("a gap"));
+        let near = |x: Ivl, want: f64| x.lo <= want && want <= x.hi && x.hi - x.lo < 1e-12;
+        assert_eq!((gap.len(), weight.len()), (3, 2));
+        for (g, want) in gap.iter().zip([64.0, -64.0, 64.0]) {
+            assert!(near(*g, want), "{gap:?}");
+        }
+        assert!(weight.iter().all(|w| near(*w, 2.0)), "{weight:?}");
+    }
 }

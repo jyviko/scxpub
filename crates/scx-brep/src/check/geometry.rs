@@ -649,11 +649,10 @@ impl<'a> Piece<'a> {
     }
 }
 
-/// `uses` without the slits among them: an edge run out and straight back along one pcurve. The two
-/// runs, and the steps between them and the rest of the loop, are each other's reverse, so they
-/// change the count of no place. Followed as pieces they would be read apart: a slit that slants
-/// little across the rows (a coil's helix on the rod it touches, row PF7888) is many zones wide in a
-/// row for the least it is moved across it.
+/// `uses` without the slits among them: an edge run one way and then straight back along the same
+/// pcurve. The two runs undo each other, so without them every place is covered as often as before.
+/// Followed as pieces they would be read apart: where a slit slants little across the rows (a coil's
+/// helix on the rod it touches, row PF7888), moving it by a zone moves it many zones along a row.
 fn unslit(uses: &[EdgeUse]) -> Vec<&EdgeUse> {
     let mut kept: Vec<&EdgeUse> = Vec::with_capacity(uses.len());
     for u in uses {

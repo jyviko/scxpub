@@ -44,7 +44,11 @@ fn rod(z: f64, r: f64, h: f64) -> Brep {
 }
 
 fn circle(middle: [f64; 2], wire: f64) -> Vec<Segment> {
-    vec![Segment::circle(Point2::new(middle[0], middle[1]), wire, Sense::Forward)]
+    vec![Segment::circle(
+        Point2::new(middle[0], middle[1]),
+        wire,
+        Sense::Forward,
+    )]
 }
 
 /// The coil of `section` in `plane` about the z axis.
@@ -64,9 +68,15 @@ fn coil(plane: &Frame, section: Vec<Segment>, pitch: f64, turns: f64) -> Brep {
 
 fn vol(b: &Brep) -> f64 {
     let rel = RelAccuracy::new(1e-9).unwrap();
-    volume(b, rel, &mut Scratch::new(), &mut Budget::unlimited(), &Stop::new())
-        .unwrap()
-        .value
+    volume(
+        b,
+        rel,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
 }
 
 /// `a how b` in both modes: full check clean, the volume `want` within `tol`, `faces` or one more
@@ -81,9 +91,17 @@ fn case(name: &str, (a, b, how): (&Brep, &Brep, BooleanOp), (want, tol, faces): 
             continue;
         }
         let v = vol(&made);
-        assert!((v - want).abs() <= tol, "{name} {how:?} {proofs:?}: {v}, want {want}");
-        assert!((faces..=faces + 1).contains(&found), "{name} {how:?} {proofs:?}: {found} faces");
-        let report = under(Proofs::Prove, |cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+        assert!(
+            (v - want).abs() <= tol,
+            "{name} {how:?} {proofs:?}: {v}, want {want}"
+        );
+        assert!(
+            (faces..=faces + 1).contains(&found),
+            "{name} {how:?} {proofs:?}: {found} faces"
+        );
+        let report = under(Proofs::Prove, |cx| {
+            scx_check::check(&made, cx, Scope::Full).unwrap()
+        });
         // Sample records twice the gap it sees between the helix and the wall, two thirds of the
         // zone here, and the check then leaves the wall undecided beside the coil's caps.
         let held = match proofs {
@@ -180,20 +198,40 @@ fn a_coil_with_a_straight_side_along_a_rod_shares_a_strip_with_it() {
     let (area, moment) = (2.28, 2.25 * 1481.0 / 2100.0);
     let whole = PI * 121.0 * 8.0;
     let post = rod(-1.5, 11.0, 8.0);
-    let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0];
+    let knots = [
+        0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0,
+    ];
     let out = [0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 1.5, 1.5, 0.0, 0.0];
-    let up = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.6, 1.6, 0.5, -0.6, -0.6, 0.0];
+    let up = [
+        0.0,
+        1.0 / 3.0,
+        2.0 / 3.0,
+        1.0,
+        1.6,
+        1.6,
+        0.5,
+        -0.6,
+        -0.6,
+        0.0,
+    ];
     // The plane through the axis: its x out along the world's x, its y along the world's z.
     let plane = frame([0.0; 3], -Vec3::Y, Vec3::X);
     for turns in [0.2, 0.9] {
         for side in [-1.0, 1.0] {
-            let points = out.iter().zip(up).map(|(x, z)| [11.0 + side * x, z]).collect();
+            let points = out
+                .iter()
+                .zip(up)
+                .map(|(x, z)| [11.0 + side * x, z])
+                .collect();
             let knots = KnotVector::new(3, knots.to_vec()).unwrap();
             let section = NurbsCurve::new(knots, points, None).unwrap();
             let turned = coil(&plane, nurbs_segments(&section).unwrap(), 4.0, turns);
             let held = TAU * turns * (11.0 * area + side * moment);
             let wants = if side < 0.0 {
-                vec![(BooleanOp::Subtract, whole - held), (BooleanOp::Intersect, held)]
+                vec![
+                    (BooleanOp::Subtract, whole - held),
+                    (BooleanOp::Intersect, held),
+                ]
             } else {
                 vec![(BooleanOp::Union, whole + held)]
             };

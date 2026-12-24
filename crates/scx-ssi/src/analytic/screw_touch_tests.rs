@@ -120,6 +120,9 @@ fn a_profile_straight_along_the_radius_is_no_touch() {
     ];
     let met = meets(3, points.map(|[x, z]| [x, 0.0, z]).to_vec());
     if let Closed::Solved(Intersection::Pieces { curves, .. }) = &met {
-        assert!(curves.iter().all(|c| c.contact != Contact::Tangent), "{met:?}");
+        assert!(
+            curves.iter().all(|c| c.contact != Contact::Tangent),
+            "{met:?}"
+        );
     }
 }
