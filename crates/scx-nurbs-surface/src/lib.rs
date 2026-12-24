@@ -128,6 +128,7 @@ pub mod skin;
 #[cfg(test)]
 mod skin_tests;
 mod slice_gap;
+mod slice_scale;
 mod step;
 mod surface;
 pub mod sweeps;
@@ -163,6 +164,7 @@ pub use jets::Jets;
 pub use net::Net;
 pub use pole_factor::{CornerTerms, PlaneReading, PoleFactor};
 pub use removal::SurfaceRemoval;
+pub use slice_scale::{ScaleCell, SliceScale};
 pub use surface::{Boundary, KnotLine, NurbsSurface, ParamAxis};
 pub use toward::{BesidePole, PoleParam};
 

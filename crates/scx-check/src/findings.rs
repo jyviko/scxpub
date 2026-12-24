@@ -105,6 +105,11 @@
 //!   blend's face [`Owed::BlendFaceFold`] in [`Findings::unchecked`]. A curved face
 //!   with neither is one whose search ended with none found, no proof that it does not fold.
 //!
+//! by the walls drawn to a point between their ends ([`crate::pinched_walls`], `PF7679`, not in the pin):
+//!
+//! - [`Finding::FacePinched`]: a slice right round the wall is one point, with wall on both sides
+//!   and no vertex there. Asked of walls whose slices are one shape scaled.
+//!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
 //! ([`crate::slits`], `PF3668`, not in the pin):
 //!
@@ -153,6 +158,7 @@ use crate::gaps::{self, Found};
 use crate::health;
 use crate::loops;
 use crate::nest_loops;
+use crate::pinched_walls;
 use crate::radial;
 use crate::slits;
 use crate::structure::{Class, classify, odd_surfaces, pinched};
@@ -185,7 +191,8 @@ pub enum Scope {
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
     /// NURBS curves ([`Finding::CurveShape`], `PF1882`), a NURBS face folding over
-    /// itself ([`Finding::FaceFolds`], `PF3003`), and an edge a face uses twice that is a
+    /// itself ([`Finding::FaceFolds`], `PF3003`) or drawn to a point ([`Finding::FacePinched`],
+    /// `PF7679`), and an edge a face uses twice that is a
     /// slit, not a seam ([`Finding::Slit`], `PF3668`).
     Full,
     /// A result checked after each feature (PF2573, ruled 12-09 `PF2570 CHECK SCOPE`): every
@@ -475,6 +482,16 @@ pub enum Finding {
         /// fall on the fold line or on a boundary, so nothing is to be concluded from the
         /// surface there.
         at: [Point2; 2],
+    },
+    /// Under [`Scope::Full`] and [`Scope::Feature`]: the NURBS face is drawn to one point between
+    /// its ends and comes out the other side, and so are the faces beside it, right round (row
+    /// `PF7679`, [`crate::pinched_walls`]): the wall is two cones on one tip there, not one sheet. One
+    /// finding for each such face and place.
+    FacePinched {
+        /// The face.
+        face: FaceId,
+        /// The point.
+        at: Point3,
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice, no other face
     /// uses it (four fins or more are a contact, the radial pass's), and the two
@@ -2340,6 +2357,7 @@ fn checked(
             list.extend(folds.list);
             undecided.extend(folds.undecided);
             unchecked.extend(folds.unchecked);
+            list.extend(pinched_walls::run(body, budget, cx.stop)?);
             list.extend(slits::run(body, budget, cx.stop)?);
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
@@ -2422,6 +2440,7 @@ impl scx_brep::Located for Finding {
             Self::OddEuler { face, .. }
             | Self::LoopNotNested { face, .. }
             | Self::FaceFolds { face, .. }
+            | Self::FacePinched { face, .. }
             | Self::SurfaceFlaw { face, .. } => face.loci(),
             Self::TubeNotClear {
                 entity, reaches, ..

@@ -12,7 +12,7 @@
 use core::f64::consts::{PI, SQRT_2};
 
 use scx_brep::op::{Outcome as _, PlainCx, Scratch, WarningKind};
-use scx_brep::{Brep, Document, Entity};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Finding, Scope, Undecided, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
@@ -746,4 +746,42 @@ fn a_neck_out_of_proportion_curve_by_curve_is_owed() {
     assert!(bound > 1e-10 && bound < 1e-6 && owes, "{bound} {owes}");
     let (bound, owes) = of(0.05);
     assert!(bound < 1e-11 && !owes, "{bound} {owes}");
+}
+
+/// A wall through its own axis, built where a loft is asked for with its folds: the full check
+/// finds each of its faces drawn to a point at both places, whether the wall is one face across
+/// its seam, four quarters or four sides (PF7679). One that stays open is clean.
+#[test]
+fn a_wall_through_its_axis_is_found_by_the_check() {
+    let quartered = |z: f64, r: f64| {
+        let p = [(r, 0.0), (0.0, r), (-r, 0.0), (0.0, -r)].map(|(x, y)| Point2::new(x, y));
+        let arc = |k: usize| Segment::arc(Point2::ORIGIN, p[k], p[(k + 1) % 4], Sense::Forward);
+        Section::new(level(z), (0..4).map(arc).collect())
+    };
+    let sided = |z: f64, wide: f64| square(z, wide, 0.3);
+    type Of<'a> = &'a dyn Fn(f64, f64) -> Section;
+    for (of, walls) in [(&circle as Of<'_>, 1), (&quartered, 4), (&sided, 4)] {
+        for (r, places) in [(4.0, 2), (12.5, 0)] {
+            let sections = [of(0.0, 20.0), of(2.0, r), of(40.0, 18.0)];
+            let doc = Document::default();
+            let how = Loft::new().with_folds(vec![1..3, 2..3, 3..3]);
+            let m = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+            let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            let pinched: Vec<(FaceId, Point3)> = found
+                .list
+                .iter()
+                .filter_map(|f| match *f {
+                    Finding::FacePinched { face, at } => Some((face, at)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pinched.len(), places * walls, "{walls} {r} {found:?}");
+            assert_eq!(found.is_clean(), places == 0, "{walls} {r} {found:?}");
+            for (face, at) in pinched {
+                assert!(m.faces.walls.contains(&face), "{face:?}");
+                let off = fmath::hypot(at.x, at.y);
+                assert!(off < 1e-9 && at.z > 2.0 && at.z < 40.0, "{at:?}");
+            }
+        }
+    }
 }
