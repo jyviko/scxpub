@@ -753,7 +753,7 @@ fn a_rail_runs_on_past_a_nearly_straight_vertex_to_the_other_chamfer() {
 /// whole: the turns are built apart and intersected, as where a band across a side covers it.
 #[test]
 fn an_edge_covered_by_the_next_chamfer_of_the_run_is_still_built() {
-    for (n, d) in [(12, 6.8), (20, 2.5524), (50, 0.45)] {
+    for (n, d) in [(12, 6.8), (20, 2.5524), (30, 1.147_486)] {
         let c = regular(n);
         let picks: Vec<(usize, f64)> = (0..n - 1).map(|i| (i, d)).collect();
         tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
