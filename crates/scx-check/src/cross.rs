@@ -639,6 +639,14 @@
 //! the sphere runs on through). The net keeps what it owes: nothing here says which side of it
 //! is out.
 //!
+//! **Two nets of one ball** (row `PF8328`). Two balls of one size on one centre, their poles apart, are
+//! joined with a face of each beside the other: where one is a net, or both are, the general method is
+//! asked where a surface meets itself and refuses. A net proved within `d` of its sphere, up to the
+//! poles, is that sphere for where it lies, so the pair is one surface as two spheres on two frames are,
+//! where the centres, the radii and the nets' distances differ by no more than the allowance together
+//! (`one_ball`); the coincident rule above then scores each face's boundary on the other face's own
+//! surface. No side is read, as beside a plane.
+//!
 //! **A ball's net on a wall** (row `PF7719`). The same net against a cylinder's wall, itself a
 //! cylinder or a net proved one, where its poles are on the wall or a hair off it: the two nets
 //! meet in a corner at the pole, and the general method cannot tell there whether the curve is in
@@ -1576,10 +1584,68 @@ fn on_one_sphere(a: &Surface, b: &Surface, reach: f64) -> Option<(Surface, Exten
     if (zb - za * dir).length() * rb <= reach {
         return None;
     }
-    let frame = Frame::new(fb.origin(), za, fa.x().as_vec())?;
-    let on = scx_surface::Sphere::new(frame, sb.radius(), sb.sense()).ok()?;
+    charted_as(sa, sb)
+}
+
+/// The sphere `b` on `a`'s axes at its own centre, with its own radius and sense: the same points;
+/// and its whole domain.
+fn charted_as(a: &scx_surface::Sphere, b: &scx_surface::Sphere) -> Option<(Surface, Extent2d)> {
+    let axes = a.frame();
+    let frame = Frame::new(b.frame().origin(), axes.z().as_vec(), axes.x().as_vec())?;
+    let on = scx_surface::Sphere::new(frame, b.radius(), b.sense()).ok()?;
     let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?;
     Some((Surface::Sphere(on), whole))
+}
+
+/// Two faces on one ball, at least one of them a net proved to be it ([`as_proved`]): the closed
+/// form's answer that the two are one surface, asked of the two spheres on one frame over the whole
+/// ball, with the two and the larger of the nets' distances from them (module doc, "Two nets of one
+/// ball"; row `PF8328`). Every point of a face is within `d` of its sphere, so of the other's by
+/// `d_a + d_b` and what the centres and radii differ by, together: that is no more than `allowed`, or
+/// the pair is asked as before. `None` for any other pair: a net beside a sphere, and two nets of which
+/// one is drawn to a point, are read.
+// perf: PF8328: one recognition (kinds up to the cylinder) a net beside a sphere, and up to two a
+// pair of nets one of which is drawn to a point, in place of the pair's trace where both are one ball.
+fn one_ball(
+    [a, b]: [Face<'_>; 2],
+    allowed: f64,
+    res: Resolution,
+    stop: &Stop,
+    budget: &mut Budget,
+) -> Option<(Intersection, [Surface; 2], f64)> {
+    // The face read first: the one whose reading refutes the pair sooner.
+    let first = match (a.surface(), b.surface()) {
+        (Surface::Nurbs(_), Surface::Sphere(_)) => true,
+        (Surface::Sphere(_), Surface::Nurbs(_)) => false,
+        (Surface::Nurbs(_), Surface::Nurbs(_)) if drawn_to_a_point(a) => true,
+        (Surface::Nurbs(_), Surface::Nurbs(_)) if drawn_to_a_point(b) => false,
+        _ => return None,
+    };
+    let mut ball =
+        |f: Face<'_>| match as_proved(f, RecognizeKinds::UpToCylinder, allowed, stop, budget)? {
+            (Surface::Sphere(s), off) => Some((s, off)),
+            _ => None,
+        };
+    let (one, other) = if first { (a, b) } else { (b, a) };
+    let (one, other) = (ball(one)?, ball(other)?);
+    let ((sa, da), (sb, db)) = if first { (one, other) } else { (other, one) };
+    let centres = (sb.frame().origin() - sa.frame().origin()).length();
+    let radii = (sa.radius().mm() - sb.radius().mm()).abs();
+    let apart = (Ivl::from(centres) + Ivl::from(radii) + Ivl::from(da) + Ivl::from(db)).hi;
+    // a sum that is no number is no proof
+    let within = apart <= allowed;
+    if !within {
+        return None;
+    }
+    let (on, whole) = charted_as(&sa, &sb)?;
+    let (sa, reach) = (
+        Surface::Sphere(sa),
+        Accuracy::new(Length::from_mm(allowed))?,
+    );
+    match analytic::intersect(&sa, &whole, &on, &whole, [reach; 2], res) {
+        Closed::Solved(x @ Intersection::Coincident(_)) => Some((x, [sa, on], da.max(db))),
+        _ => None,
+    }
 }
 
 /// The closed form of two faces each read as one plane or one cylinder ([`read_as`], of the
@@ -2813,6 +2879,12 @@ fn pair<'n, 'b: 'n>(
                 return Ok(());
             }
         }
+    } else {
+        ball
+    };
+    // And two faces of one ball, a net among them ("Two nets of one ball", row PF8328).
+    let ball = if ball.is_none() && proved_one.is_none() {
+        one_ball([a, b], allowed, res, stop, budget)
     } else {
         ball
     };
