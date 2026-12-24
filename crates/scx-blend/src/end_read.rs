@@ -36,6 +36,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::closure::{Tol, closes, ends_within};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
@@ -457,6 +458,50 @@ fn sides(
     }
 }
 
+/// The place on the edge's own side of a net's seam of a point whose `foot` was found on the other
+/// (row PF8248): the ends the net closes on across `axis` are one line in space, a period stated or
+/// not, and a foot on one of them is on the other as well. `None`, and the foot stands, unless
+///
+/// - the net is proved to close there to `tol` along the whole side, and is no strip as narrow,
+/// - the foot is on the one end to the range's rounding, and the pcurve's station `on` nearer the
+///   other, and
+/// - from `on` to that place, along both parameters, the net moves by no more than `tol`.
+///
+/// The place is on the seam itself, so how far `on` is from it stays the reading's doubt ([`sides`]).
+fn seam_foot(net: &NurbsSurface<3>, foot: Point2, on: Point2, tol: f64) -> Option<Point2> {
+    let across = |foot: f64, on: f64, axis: ParamAxis| {
+        let d = net.knot_vector(axis).domain();
+        let (lo, hi) = (d.min(), d.max());
+        let rounding = gamma(8) * lo.abs().max(hi.abs());
+        let to = if foot - lo <= rounding && hi - on < on - lo {
+            hi
+        } else if hi - foot <= rounding && on - lo < hi - on {
+            lo
+        } else {
+            return None;
+        };
+        let shut = ends_within(net, axis, tol) && closes(net, axis, Tol::Within(tol));
+        (net.period(axis).is_none() && shut).then_some(to)
+    };
+    let (u, v) = (
+        across(foot.x, on.x, ParamAxis::U),
+        across(foot.y, on.y, ParamAxis::V),
+    );
+    if u.is_none() && v.is_none() {
+        return None;
+    }
+    let place = Point2::new(u.unwrap_or(foot.x), v.unwrap_or(foot.y));
+    let way = |a: f64, b: f64| Ivl::new(a.min(b), a.max(b));
+    let step = |a: f64, b: f64| {
+        let d = Ivl::from(b) - Ivl::from(a);
+        Ivl::new(d.lo.min(0.0), d.hi.max(0.0))
+    };
+    let (us, vs) = (way(on.x, place.x), way(on.y, place.y));
+    let near = within(net, ParamAxis::U, on.x, [step(on.x, place.x), vs], tol)
+        && within(net, ParamAxis::V, on.y, [step(on.y, place.y), us], tol);
+    near.then_some(place)
+}
+
 /// [`normal`] on a net: at the foot `own`, or where the net's side there is one point to `tol`, at
 /// the pcurve's own station on that side, straight into the net. Where more than one limit may be
 /// the edge's ([`sides`]) they are one to the sine `within`, and the bound covers them all.
@@ -470,14 +515,17 @@ fn net_normal(
     let on = net.domain().clamp_point(Point2::new(on[0], on[1]));
     let collapse = net.collapse(on.to_array(), tol).ok()?;
     let (along_u, along_v) = (collapse.along(ParamAxis::U), collapse.along(ParamAxis::V));
-    // the foot is the point's own; a pcurve is within a fit of it
-    let foot = match own {
-        Some(foot) if !(along_u || along_v) => net.domain().clamp_point(foot),
-        _ => on,
-    };
     let off = |a: f64, b: f64, axis: ParamAxis| {
         let d = (a - b).abs();
         net.period(axis).map_or(d, |p| d.min((p - d).abs()))
+    };
+    // the foot is the point's own; a pcurve is within a fit of it
+    let foot = match own {
+        Some(foot) if !(along_u || along_v) => {
+            let foot = net.domain().clamp_point(foot);
+            seam_foot(net, foot, on, tol).unwrap_or(foot)
+        }
+        _ => on,
     };
     let us = sides(
         (net, ParamAxis::U),
