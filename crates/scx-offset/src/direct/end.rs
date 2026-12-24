@@ -148,7 +148,7 @@ pub(super) fn trim(
                     .map_err(OffsetError::Local)
             } else {
                 scx_local::move_faces_unread(b, &[id], Motion::Translate(lift), cx)
-                    .map_err(OffsetError::Local)
+                    .map_err(OffsetError::of_move)
             }
         },
         |d| Some(&d.report),

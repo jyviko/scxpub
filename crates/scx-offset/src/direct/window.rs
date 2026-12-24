@@ -556,7 +556,7 @@ fn supports(
                     .and_then(|d| scx_local::without_engulfed(body, d, cx))
                     .map(Done::kind),
             }
-            .map_err(OffsetError::Local)
+            .map_err(OffsetError::of_move)
         },
         |out| Some(&out.report),
     )

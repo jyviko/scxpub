@@ -187,6 +187,12 @@ pub enum MoveRefusal {
         /// The faces moved.
         faces: Vec<FaceId>,
     },
+    /// The move leaves nothing at all: a block's face pushed right through the block. Where
+    /// another lump is left the move is made, and that lump is the body.
+    NoSolid {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
     /// The move would leave the body meeting itself along a line or at a point: a wall of no
     /// thickness between the moved face and another.
     Touches {
@@ -355,7 +361,10 @@ fn moved(
     // the same distance make the same body. Chosen from the motion and the faces, up front.
     if let Some(asks) = level_asks(body, faces, by)? {
         match crate::passes::squeezed::<Moved>(body, &asks, cx).map_err(pass_error)? {
-            Some(Squeezed::Landed(done)) => return Ok(done),
+            Some(Squeezed::Landed(done)) => {
+                something_left(&done.body, faces)?;
+                return Ok(done);
+            }
             Some(Squeezed::Closed(pre)) => {
                 // The planes that landed are gone; the rest move on, on the body the passes
                 // leave.
@@ -365,6 +374,7 @@ fn moved(
                     .filter(|&f| pre.body.face(f).is_some())
                     .collect();
                 if rest.is_empty() {
+                    something_left(&pre.body, faces)?;
                     return Ok(pre);
                 }
                 let done = moved_as_given(&pre.body, &rest, (by, map), ask, cx)?;
@@ -374,6 +384,17 @@ fn moved(
         }
     }
     moved_as_given(body, faces, (by, map), ask, cx)
+}
+
+/// [`MoveRefusal::NoSolid`] naming `faces` where `made` has no face left.
+pub(crate) fn something_left(made: &Brep, faces: &[FaceId]) -> Result<(), MoveRefusal> {
+    if made.faces().next().is_some() {
+        return Ok(());
+    }
+    let faces: BTreeSet<FaceId> = faces.iter().copied().collect();
+    Err(MoveRefusal::NoSolid {
+        faces: faces.into_iter().collect(),
+    })
 }
 
 /// The asks the passes read for a move ([`crate::passes::squeezed`]): an offset moves every
@@ -978,6 +999,7 @@ impl scx_brep::Located for MoveRefusal {
             | Self::OffsetOverflow { face } => face.loci(),
             Self::TouchesBlend { faces }
             | Self::Separates { faces }
+            | Self::NoSolid { faces }
             | Self::Touches { faces }
             | Self::SweepsOverlap { faces }
             | Self::PassesAsNet { faces } => faces.loci(),

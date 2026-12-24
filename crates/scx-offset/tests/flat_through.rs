@@ -233,3 +233,43 @@ fn a_floor_and_the_wall_beside_it_are_edited_past_other_faces() {
         }
     }
 }
+
+/// Row PF8079: the top of a lone block, plain or drilled through, edited onto the bottom or past
+/// it, leaves nothing: refused by name. It came back as a body with no face.
+#[test]
+fn a_lone_blocks_top_edited_past_its_bottom_is_no_solid() {
+    let plain = block([0.0; 3], [20.0; 3]);
+    let drilled = less(&plain, &block([5.0, 5.0, -1.0], [9.0, 9.0, 21.0]));
+    for (name, b) in [("plain", plain), ("drilled", drilled)] {
+        let top = b
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().z > 19.9));
+        let top = top.unwrap().id();
+        for by in [-20.0, -21.0, -30.0] {
+            let d = Document::default();
+            for motion in [
+                scx_local::Motion::Translate(Vec3::new(0.0, 0.0, by)),
+                scx_local::Motion::Offset(mm(by)),
+            ] {
+                let e =
+                    scx_offset::direct::move_faces(&b, &[top], motion, &mut PlainCx::new().cx(&d));
+                assert!(
+                    matches!(e, Err(OffsetError::NoSolid)),
+                    "{name} {by}: {:?}",
+                    e.map(|x| x.body.faces().len())
+                );
+            }
+            let e = offset_faces(
+                &b,
+                &[(top, mm(by))],
+                Join::Extend,
+                &mut PlainCx::new().cx(&d),
+            );
+            assert!(
+                matches!(e, Err(OffsetError::NoSolid | OffsetError::Collapses { .. })),
+                "{name} {by}: {:?}",
+                e.map(|x| x.body.faces().len())
+            );
+        }
+    }
+}

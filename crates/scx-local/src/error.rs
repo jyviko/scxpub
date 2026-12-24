@@ -658,6 +658,7 @@ impl fmt::Display for MoveRefusal {
             Self::Separates { .. } => {
                 f.write_str("the move would cut the body into separate pieces")
             }
+            Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
             Self::PassesAsNet { .. } => f.write_str(
                 "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and reading \

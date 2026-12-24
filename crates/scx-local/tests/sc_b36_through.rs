@@ -1259,6 +1259,45 @@ fn a_gap_of_the_zone_is_closed_and_named_and_none_is_no_web() {
     }
 }
 
+/// Row PF8079: a lone block's face pushed onto the far one or past it leaves nothing, and is
+/// refused by name; the body came back with no face. With a box standing apart in the way the box
+/// is the body. In planes, and in their exact NURBS image.
+#[test]
+fn a_block_pushed_right_through_itself_is_no_solid() {
+    let lone = block([-10.0; 3], [10.0; 3]);
+    let apart = union(&lone, &block([-2.0, -2.0, -16.0], [2.0, 2.0, -12.0]));
+    for by in [20.0, 21.0, 24.0, 30.0] {
+        for net in [false, true] {
+            let made = |b: &Brep| {
+                let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+                let b = if net {
+                    nurbs_twin_of(b, &all).unwrap().body
+                } else {
+                    b.clone()
+                };
+                let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 9.9);
+                let top = b.faces().find(top).unwrap().id();
+                (top, with_cx(|cx| move_faces(&b, &[top], down(-by), cx)))
+            };
+            let (top, gone) = made(&lone);
+            match gone {
+                Err(LocalError::Refused(scx_local::LocalRefusal::Move(
+                    scx_local::MoveRefusal::NoSolid { faces },
+                ))) => assert_eq!(faces, [top], "{by} {net}"),
+                other => panic!("{by} {net}: {:?}", other.map(|d| d.body.faces().len())),
+            }
+            let (top, left) = made(&apart);
+            let left = left.unwrap_or_else(|e| panic!("{by} {net}: {e:?}"));
+            holds(&left.body, 64.0, 6);
+            assert!(left.changes.faces.kept(top).is_empty(), "{by} {net}");
+        }
+    }
+    // Short of the far face a slab stands.
+    let top = level(&lone, [0.0, 0.0, 10.0]);
+    let slab = with_cx(|cx| move_faces(&lone, &[top], down(-19.0), cx)).unwrap();
+    holds(&slab.body, 400.0, 6);
+}
+
 /// A block with a boss out of its bottom and a box standing apart over it. The boss's end pushed
 /// up by 35 takes the boss off and a hole through the block, and goes on into the box, which shares
 /// nothing with the face that moved: it stays whole. In planes, and in their exact NURBS image.

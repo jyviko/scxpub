@@ -793,7 +793,7 @@ fn swept(
                 ReplaceRefusal::LoopsCross { .. } | ReplaceRefusal::LoopCrossesItself { .. },
             ),
         )) => Ok(None),
-        Err(e) => Err(OffsetError::Local(e)),
+        Err(e) => Err(OffsetError::of_move(e)),
     }
 }
 

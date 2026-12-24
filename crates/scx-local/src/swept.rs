@@ -365,6 +365,7 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 /// # Errors
 ///
 /// [`MoveRefusal::Separates`] where the move would cut the body into more pieces than it has,
+/// [`MoveRefusal::NoSolid`] where it leaves nothing,
 /// [`MoveRefusal::Touches`] (or a face's loops touching, as [`replace_faces`]) where it would
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
@@ -828,6 +829,8 @@ fn sound<K>(
         }
         .into());
     }
+    let moved: Vec<FaceId> = with.iter().map(|w| w.0).collect();
+    crate::motion::something_left(&made.body, &moved)?;
     // A wall of no thickness left between the space and a face it only reaches is no solid.
     loops_hold(&made.body, &changed(&made))?;
     if touches_itself(&made.body, body) {
