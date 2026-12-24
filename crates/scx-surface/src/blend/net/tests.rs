@@ -4611,14 +4611,14 @@ fn rod_end(big: f64, r: f64, a: f64) -> Blend {
 }
 
 /// Row `PF8010`: a ball nearly as wide as the round it rolls inside has a proved net: at 1.85 and
-/// 1.9 inside 2 none of its spans was before, and at 1.98 and 1.99 it takes hundreds
+/// 1.9 inside 2 none of its spans was before, and from 1.97 to 1.99 it takes hundreds
 /// of spans, not thousands (row `PF8113`; 109 at 1.0, 351 at 1.99). Every point of it is the ball's radius from the curve
 /// its centre runs on, known in closed form. The end leans less than `(big - r) / r`: past that the
 /// ball leaves the section's plane, and there is no round.
 #[test]
 fn a_ball_nearly_as_wide_as_its_round_has_a_proved_net() {
     let (big, a) = (2.0, 0.004);
-    for r in [1.0, 1.85, 1.9, 1.95, 1.98, 1.99] {
+    for r in [1.0, 1.85, 1.9, 1.95, 1.97, 1.98, 1.99] {
         let b = rod_end(big, r, a);
         let n = net(&b, run(0.2, 1.4), 1e-6);
         assert!(

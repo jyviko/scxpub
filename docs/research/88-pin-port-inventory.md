@@ -158736,3 +158736,15 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
   read as one line over a stretch, so no corner is made. With the net of before and the corner placed right to 1e-9 the cut still refused (`AfterFoot(Build)`); why is not found.
 - Refused before and after, by the chamfer's trace (`Rail`, `NoBox`): the same circle drawn as arcs meeting at 0.4 and 3.6 radians, or as three to five uneven arcs.
 - solidcore builds the outline from 0.01 and 3.15 and the one from 0.4 and 3.6, valid, each band 0.04457 (asked at d917cbe37f).
+
+## PF8113 as built (2026-12-24): a net's span joins the ball's centre on the cylinder's axes
+
+- **Cause.** The ball's centre was enclosed as foot + `r` * normal. Inside a round of `R` that is a difference of `R` and `r`, whose enclosures lose `R - r` over a span: in the station's
+  Jacobian and in every coefficient of the net's series.
+- **Fix** (`offset_series` in `net.rs`, `station_columns` over a span in `station.rs`): the two are joined first, on the cylinder's axes. In nets only: with it in rails too, 1.97 to 1.99 were
+  refused (`trace_station`) and four pin-test calls came to owe `TraceContraction`. No tolerance changed.
+- Spans of the still ball's band before and after, none unproved after: 1.85 2,590 / 114; 1.9 4,075 / 121; 1.95 8,370 / 132; 1.97 13,871 / 149; 1.98 17,782 / 155.
+- **Seven test bars moved.** The fit takes fewer spans, inside the same proved bound of 5e-6, so a point of the net is no longer the closed form to rounding: feet up to 1.5e-8 off (were
+  under 1e-9), volumes up to 2.0e-8 (were under 5e-9). `end_rail_rollover.rs` holds the feet, and the balls' centres computed from them, to 1e-7; `roll_on.rs` holds the volume to 1e-7 of itself.
+- The solids at 1.97, 1.98 and 1.99 need PF7374 as well (their rail's trace is refused here); the net's own test holds those sizes.
+- sampled: none new. retries: none. splits: none.
