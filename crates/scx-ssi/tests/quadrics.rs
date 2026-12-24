@@ -513,11 +513,9 @@ fn against_surfaces(
                     .abs(),
             )
     };
-    // A fitted curve states how far it may stand from the section; an exact one nothing.
-    let near = NEAR + curves.iter().map(|c| c.near.mm()).fold(0.0, f64::max);
     for c in &curves {
         for q in samples(c, 64) {
-            assert!(off(q) <= near, "{name}: {q:?} off by {}", off(q));
+            assert!(off(q) <= NEAR, "{name}: {q:?} off by {}", off(q));
             assert!(inside(a, q, 1e-7) && inside(b, q, 1e-7), "{name}: outside");
         }
         if c.contact == Contact::Transversal {
@@ -542,7 +540,7 @@ fn against_surfaces(
         // Near a branch point a generator's two roots are rounding-close and inexact.
         let near_branch = points.iter().any(|x| x.point.distance(q) <= 1e-4);
         assert!(
-            d <= near || near_branch,
+            d <= NEAR || near_branch,
             "{name}: generator point {q:?} {d} from the answer"
         );
     }
@@ -615,14 +613,11 @@ fn equal_cylinders_at_any_angle() {
     }
 }
 
-/// Equal, the pair crosses in two nodes. A radius apart or an axis off by 0.4 or 2 tolerances,
-/// the branches pass each other several micrometres apart (`2 sqrt(2 dr / s)`, 6e-3 at a `dr` of
-/// 4e-6): two curves and no node.
+/// A radius apart or an axis off by half the tolerance is the same pair (its nodes); by
+/// twice the tolerance it is `General`.
 #[test]
-fn equal_cylinders_pass_each_other_by_what_they_are_apart() {
-    // The curves are read against both walls too.
-    let nodes = |a: &Side, b: &Side| against_surfaces("equal cylinders", a, b).1.len();
-    for k in [0.0, 0.4, 2.0] {
+fn equal_cylinders_across_the_tolerance() {
+    for (k, solved) in [(0.0, true), (0.4, true), (2.0, false)] {
         let (a, _) = equal_cylinders(1.0, 1.1, p(0.0, 0.0, 0.0), 4.0);
         let b = cylinder(
             frame(
@@ -635,7 +630,12 @@ fn equal_cylinders_pass_each_other_by_what_they_are_apart() {
             TURN,
             [-4.0, 4.0],
         );
-        assert_eq!(nodes(&a, &b), if k == 0.0 { 2 } else { 0 }, "radius {k}");
+        let ans = solve(&a, &b);
+        assert_eq!(
+            matches!(ans, Closed::Solved(_)),
+            solved,
+            "radius {k}: {ans:?}"
+        );
         // The axis moved along their common perpendicular, y.
         let b = cylinder(
             frame(
@@ -648,7 +648,15 @@ fn equal_cylinders_pass_each_other_by_what_they_are_apart() {
             TURN,
             [-4.0, 4.0],
         );
-        assert_eq!(nodes(&a, &b), if k == 0.0 { 2 } else { 0 }, "offset {k}");
+        let ans = solve(&a, &b);
+        assert_eq!(
+            matches!(ans, Closed::Solved(_)),
+            solved,
+            "offset {k}: {ans:?}"
+        );
+        if let Closed::Solved(Intersection::Pieces { points, .. }) = ans {
+            assert_eq!(points.len(), 2, "offset {k}");
+        }
     }
 }
 

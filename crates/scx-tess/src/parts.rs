@@ -56,6 +56,7 @@ struct At {
     splits: usize,
     stations: usize,
     unresolved: usize,
+    awaiting: usize,
 }
 
 impl At {
@@ -72,6 +73,7 @@ impl At {
             splits: points.splits.len(),
             stations: points.stations.len(),
             unresolved: points.unresolved.len(),
+            awaiting: points.awaiting.len(),
         }
     }
 }
@@ -360,6 +362,10 @@ impl Parts {
         for m in made {
             let slot = m.face.index();
             if touched.get(slot) != Some(&false) {
+                continue;
+            }
+            // A face left unfinished for a cut is never put back, its cut made or not.
+            if m.end.awaiting != m.at.awaiting {
                 continue;
             }
             let Some(mut part) = Part::of(m, mesh, points) else {
