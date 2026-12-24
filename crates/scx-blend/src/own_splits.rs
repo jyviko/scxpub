@@ -596,7 +596,7 @@ fn joined(
         // join as the pin joins copied curves, within the edges' accuracy
         // ([`Draft::join_curves_at`])
         if let Ok(j) = draft
-            .join_edges_at(v, &none)
+            .join_edges_at(v, &none, cx.doc)
             .or_else(|_| draft.join_curves_at(v, cx.doc))
         {
             gone.insert(j.absorbed);
