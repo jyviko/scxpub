@@ -24,8 +24,8 @@
 //! is within the aim ([`Ended::Within`]), when even the next knots of the largest rank alone
 //! would pass the cap ([`Ended::Cap`]: [`MAX_CONTROL_POINTS`], or for a source with joints
 //! [`MAX_SPANS`] spans each way, whichever allows more), when no certificate can come
-//! within the aim ([`Ended::Floor`]), or when a middle, or the Greville points of the knots with
-//! it, have no floating-point room ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it.
+//! within the aim ([`Ended::Floor`]), or when a middle has no floating-point room
+//! ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it.
 //!
 //! Otherwise it halves spans, per direction. Every cell has a *rank*, a bound of its distance
 //! that does not depend on the aim, and a *lead*, the size of its error the knots follow (at
@@ -458,8 +458,7 @@ pub enum Ended {
     /// No fit can be proved within the aim: the aim is under the rounding of the source's own
     /// enclosures.
     Floor,
-    /// A middle had no floating-point room inside its span, or the Greville points of the knots
-    /// with it were not apart (row `PF1992`: the halving ran in on a place no knot answers).
+    /// A middle had no floating-point room inside its span.
     NoRoom,
 }
 
@@ -515,6 +514,10 @@ pub enum ApproximateError {
         /// The `v`.
         v: f64,
     },
+    /// The halving ran in on a place of the source no knot answers (a step, or a pole its
+    /// partials have no limit at) until the breaks there were a few roundings apart: the
+    /// averages of so close knots, the points to interpolate at, fall together. `Refused`.
+    RunsIn,
     /// The knots could not be built. A context frame over the cause.
     Knots(NurbsError),
     /// The interpolation failed. A context frame over the cause.
@@ -540,6 +543,7 @@ impl ApproximateError {
             Self::Aim { .. }
             | Self::Degree { .. }
             | Self::Domain
+            | Self::RunsIn
             | Self::SourceNotFinite { .. } => ErrorKind::Refused,
             Self::Knots(e) => e.kind(),
             Self::Fit(e) => e.kind(),
@@ -558,6 +562,7 @@ impl ApproximateError {
             Self::Degree { .. } => "approximate_degree",
             Self::Domain => "approximate_domain",
             Self::SourceNotFinite { .. } => "approximate_source_not_finite",
+            Self::RunsIn => "approximate_runs_in",
             Self::Knots(_) => "approximate_knots",
             Self::Fit(_) => "approximate_fit",
             Self::Surface(_) => "approximate_surface",
@@ -577,6 +582,9 @@ impl fmt::Display for ApproximateError {
             Self::SourceNotFinite { u, v } => {
                 write!(f, "the source is not finite at ({u}, {v})")
             }
+            Self::RunsIn => f.write_str(
+                "the source steps or turns at one place faster than any knots can follow",
+            ),
             Self::Knots(_) => f.write_str("the knots of the approximation could not be built"),
             Self::Fit(_) => f.write_str("the interpolation of the approximation failed"),
             Self::Surface(_) => f.write_str("the approximation could not be enclosed"),
@@ -1478,9 +1486,7 @@ fn search_budgeted<const D: usize>(
         let ku = KnotVector::new(p, knots_of(&bu, p, &ju, &xu))?;
         let kv = KnotVector::new(q, knots_of(&bv, q, &jv, &xv))?;
         let (Some(gu), Some(gv)) = (greville(&ku), greville(&kv)) else {
-            return Err(ApproximateError::Defect {
-                why: "the Greville points of simple interior knots increase",
-            });
+            return Err(ApproximateError::RunsIn);
         };
         budget.charge((gu.len() * gv.len()) as u64)?;
         let mut grid = Vec::with_capacity(gu.len() * gv.len());
@@ -1634,16 +1640,6 @@ fn search_budgeted<const D: usize>(
             return Err(ApproximateError::Defect {
                 why: "a cell past the aim has a positive rank, so a span is halved",
             });
-        }
-        // the averages of `p` knots a few roundings apart fall together before the last span
-        // between two of them has no middle
-        let apart = |b: &[f64], p, joints: &[f64], kinks: &[f64]| {
-            Ok::<_, ApproximateError>(
-                greville(&KnotVector::new(p, knots_of(b, p, joints, kinks))?).is_some(),
-            )
-        };
-        if !(apart(&nbu, p, &ju, &xu)? && apart(&nbv, q, &jv, &xv)?) {
-            return done(Ended::NoRoom, &mut measured, budget).map(Some);
         }
         bu = nbu;
         bv = nbv;

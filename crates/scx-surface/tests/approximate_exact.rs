@@ -20,7 +20,9 @@ use scx_num::extent2d::Extent2d;
 use scx_num::trig::Trig;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Ended, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate, approximate_sampled};
+use scx_surface::{
+    ApproximateError, Ended, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate, approximate_sampled,
+};
 
 /// `(u, v, z(u, v))` over `[0, 1]^2` with `z` a polynomial of degree at most 3 in each.
 struct Poly(fn(f64, f64) -> f64, fn(f64, f64) -> [f64; 4]);
@@ -114,16 +116,18 @@ impl SurfaceFnF64<3> for Step {
 }
 
 /// Row `PF1992`: no fit follows a step, so the halving runs in on it until its breaks are a few
-/// roundings apart. The search ends there with its last fit and what it is off by, not as a defect.
+/// roundings apart. The search refuses there by name, not as a defect.
 #[test]
-fn a_search_that_runs_in_on_a_step_ends_with_no_room() {
+fn a_search_that_runs_in_on_a_step_is_refused_by_name() {
     for degree in [2, 3, 5] {
         let aim = SurfaceAim {
             within: 1e-6,
             degrees: (degree, degree),
         };
-        let a = approximate_sampled(&Step, &aim, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        assert_eq!(a.ended, Ended::NoRoom, "degree {degree}");
-        assert!(a.bound.value() > 0.1, "degree {degree}: {:?}", a.bound);
+        let e = approximate_sampled(&Step, &aim, &mut Budget::unlimited(), &Stop::new());
+        assert!(
+            matches!(e, Err(ApproximateError::RunsIn)),
+            "degree {degree}: {e:?}"
+        );
     }
 }
