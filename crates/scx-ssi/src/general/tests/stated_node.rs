@@ -226,8 +226,8 @@ fn squeezed(from: f64, dir: f64, bump: f64) -> Surface {
     Surface::Nurbs(Arc::new(net))
 }
 
-/// `z = 1 + 1e-6 + x^2 - y^2`, `x` and `y` over `-1..1`, exact.
-fn round_saddle() -> Surface {
+/// `z = 1 + gap + x^2 - y^2`, `x` and `y` over `-1..1`, exact.
+fn round_saddle(gap: f64) -> Surface {
     let k = || {
         KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
             .unwrap_or_else(|e| panic!("{e:?}"))
@@ -237,7 +237,7 @@ fn round_saddle() -> Surface {
     let points = (0..9)
         .map(|k| {
             let (i, j) = (k / 3, k % 3);
-            [ends[i], ends[j], 1.0 + 1e-6 + square[i] - square[j]]
+            [ends[i], ends[j], 1.0 + gap + square[i] - square[j]]
         })
         .collect();
     let net = Net::new(3, 3, points).unwrap_or_else(|e| panic!("{e:?}"));
@@ -261,7 +261,7 @@ fn stated_on(a: &Surface, b: &Surface) -> Option<TouchEnd> {
 /// disc is proved. Flat all the way, it has the disc.
 #[test]
 fn a_disc_is_proved_over_all_the_parameters_it_takes() {
-    let b = round_saddle();
+    let b = round_saddle(1e-6);
     let ridge = squeezed(0.0, 1.0, 2e-5).point(Point2::new(4e-3, 0.0));
     assert!(
         (ridge - Point3::new(5.8e-4, 0.0, 1.0 + 2e-5)).length() < 1e-12,
@@ -278,20 +278,25 @@ fn a_disc_is_proved_over_all_the_parameters_it_takes() {
     assert_eq!(stated_on(&squeezed(0.0, 1.0, 2e-5), &b), None);
 }
 
-/// The same of the way into the disc, from the curve's point `(1.6e-3, 1.6e-3)` along `x = y`: the
-/// ridge, over `x` from 0.92e-3 to 1.12e-3, lies across it outside the disc.
+/// The same of the way into the disc proved for that saddle, along the curve of one 1e-9 over the
+/// net, which runs nearly straight at the touch along `x = y`: from 1.6e-3 up it, the ridge, over
+/// `x` from 0.92e-3 to 1.12e-3, lies across it outside the disc.
 #[test]
 fn a_strip_is_proved_over_all_the_parameters_it_takes() {
-    let b = round_saddle();
-    let t = stated_on(&squeezed(0.0, 1.0, 0.0), &b).unwrap_or_else(|| panic!("no node"));
-    // the curve is 1e-6 / 2 y off `x = y`
-    let y = 1.6e-3;
-    let x = (y * y - 1e-6_f64).sqrt();
-    let inside = Point3::new(1e-4, (1e-8 + 1e-6_f64).sqrt(), 1.0);
+    const GAP: f64 = 1e-9;
+    let t = stated_on(&squeezed(0.0, 1.0, 0.0), &round_saddle(1e-6))
+        .unwrap_or_else(|| panic!("no node"));
+    let b = round_saddle(GAP);
+    let on = |y: f64| Point3::new((y * y - GAP).sqrt(), y, 1.0);
+    let from = on(1.6e-3);
+    assert!((on(1.12e-3) - t.point).length() > t.held, "{t:?}");
     let strip = |bump: f64| {
-        let a = squeezed(x, -1.0, bump);
-        let uv = [Point2::new(0.0, (x - y) * 1.0), Point2::new(x, y)];
-        Strip::into_disc([&a, &b], &t, uv, inside)
+        let a = squeezed(from.x, -1.0, bump);
+        let uv = [
+            Point2::new(0.0, from.x - from.y),
+            Point2::new(from.x, from.y),
+        ];
+        Strip::into_disc([&a, &b], &t, uv, on(0.8e-3))
     };
     assert!(strip(0.0).is_some(), "{t:?}");
     assert!(strip(2e-5).is_none());
@@ -677,12 +682,12 @@ fn an_answer_that_misses_an_arm_does_not_take_the_place_of_the_refusal() {
     }
 }
 
-/// The saddle on the ground itself: both curves run straight into the touch, and no crossing of a side
-/// is beside it. Where the survey left squares to the end, a march seeded on one of them only is
+/// The saddle 1e-9 over the ground: its curve turns 4.5e-5 from the touch inside the ground, and both
+/// its arms are joined to the touch, with no crossing of a side beside it. Where the survey left squares to the end, a march seeded on one of them only is
 /// refused; seeded on both, it has both.
 #[test]
 fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
-    let ([a, b], [ae, be], t) = half_ground(0.0);
+    let ([a, b], [ae, be], t) = half_ground(1e-9);
     assert!(t.held > 0.0 && t.chart.is_some(), "{t:?}");
     let (sin, cos) = scx_num::fmath::sin_cos(30_f64.to_radians());
     let seed = |x: f64, y: f64| {
