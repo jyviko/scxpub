@@ -640,7 +640,7 @@ fn in_turn<K>(
             Err(_) => return Ok(Swept::Unread),
         }
     }
-    if passed.is_empty() && !mouth {
+    if !mouth && passed.is_empty() {
         return Ok(Swept::Unread);
     }
     off_loose_lumps(body, &moved, &mut spaces, cx)?;
@@ -653,7 +653,7 @@ fn in_turn<K>(
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed) && !(mouth && stands.any()) {
+    if !touches(&made.changes.faces, &passed) && (!mouth || stands.none()) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Unread);
     }
@@ -875,7 +875,7 @@ fn through<K>(
             passed.extend([f.0, g.0]);
         }
     }
-    if passed.is_empty() && !mouth {
+    if !mouth && passed.is_empty() {
         return Ok(Swept::Clear);
     }
     off_loose_lumps(body, &moved, &mut spaces, cx)?;
@@ -899,7 +899,7 @@ fn through<K>(
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed) && !(mouth && stands.any()) {
+    if !touches(&made.changes.faces, &passed) && (!mouth || stands.none()) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }
@@ -965,8 +965,8 @@ impl Stands {
         !self.gaps.is_empty()
     }
 
-    fn any(&self) -> bool {
-        self.past() || !self.fills.is_empty()
+    fn none(&self) -> bool {
+        self.gaps.is_empty() && self.fills.is_empty()
     }
 }
 
