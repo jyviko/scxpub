@@ -390,7 +390,7 @@
 //! over, so the band is taken out there too, and its part asked with the rest of it
 //! ([`Strip::laps`]). Before, that end was asked with the joint still in it, along which the
 //! intersector refuses the pair. The proof is of the band's points, which are those of its copy:
-//! only the boxes the proof kept are moved, and only by moves that do not round.
+//! only the boxes the proof kept are moved, and a side whose move rounds is rounded into the box.
 //!
 //! **Narrow bands on a closed edge** (row `PF2986`). A band's reach (`APART` allowances over
 //! `sin theta`) does not shrink with the count: every piece of either side is that wide in
@@ -1053,8 +1053,8 @@ impl Strip {
 
 /// The copies of `boxes`, uv boxes of a face's surface, whole periods over (`periods`, `u` then
 /// `v`) along each axis on which the face's box `window` is longer than a period, cut to `asked`.
-/// The surface repeats over the period, so a copy's points are its box's. A copy whose sides
-/// are not moved exactly is left out: rounded, it would hold points its box does not.
+/// The surface repeats over the period, so a copy's points are its box's. A side whose
+/// move rounds is taken inward, so a copy holds no point its box does not ([`moved_inside`]).
 pub(super) fn laps(
     boxes: &[Extent2d],
     window: Extent2d,
@@ -1074,7 +1074,7 @@ pub(super) fn laps(
         while n <= turns {
             for by in [-n * p, n * p] {
                 for i in 0..own {
-                    all.extend(all.get(i).and_then(|b| moved_exactly(*b, k, by)));
+                    all.extend(all.get(i).and_then(|b| moved_inside(*b, k, by)));
                 }
             }
             n += 1.0;
@@ -1087,16 +1087,22 @@ pub(super) fn laps(
         .collect()
 }
 
-/// `b` moved by `by` along axis `k` (0 for `u`); `None` where a side's move rounds.
-fn moved_exactly(b: Extent2d, k: usize, by: f64) -> Option<Extent2d> {
-    let at = |x: f64| {
+/// `b` moved by `by` along axis `k` (0 for `u`), a side whose move rounds taken to the next
+/// number inside; `None` where nothing is left.
+fn moved_inside(b: Extent2d, k: usize, by: f64) -> Option<Extent2d> {
+    let low = |x: f64| {
         let (s, e) = eft::two_sum(x, by);
-        (e == 0.0).then_some(s)
+        if e > 0.0 { s.next_up() } else { s }
     };
+    let high = |x: f64| {
+        let (s, e) = eft::two_sum(x, by);
+        if e < 0.0 { s.next_down() } else { s }
+    };
+    let (x0, y0, x1, y1) = (b.x_min(), b.y_min(), b.x_max(), b.y_max());
     if k == 0 {
-        Extent2d::from_bounds(at(b.x_min())?, b.y_min(), at(b.x_max())?, b.y_max())
+        Extent2d::from_bounds(low(x0), y0, high(x1), y1)
     } else {
-        Extent2d::from_bounds(b.x_min(), at(b.y_min())?, b.x_max(), at(b.y_max())?)
+        Extent2d::from_bounds(x0, low(y0), x1, high(y1))
     }
 }
 
@@ -5184,7 +5190,8 @@ mod tests {
 
     /// Row PF7435: on a window of 1.25 turns asked over its first turn, a band past that turn's end
     /// comes back a turn over, and one within it does not; nor does any on a window of one turn.
-    /// A band whose copy would round is left out.
+    /// A side whose move rounds is taken inside. On a window from -0.51 turns about half of the
+    /// sides do.
     #[test]
     fn a_band_past_the_turn_asked_is_taken_a_turn_over() {
         let b = |x0, y0, x1, y1| {
@@ -5199,12 +5206,26 @@ mod tests {
         assert!(past.laps(asked, asked, turn).is_empty());
         let within = tube(b(0.875, 0.25, 1.125, 0.5));
         assert!(within.laps(window, asked, turn).is_empty());
-        // 1.1 - 1 is exact; 0.1 + 1 is not
-        let low = tube(b(0.1, 0.0, 0.15, 1.0));
-        assert!(
-            low.laps(b(0.05, 0.0, 1.2, 1.0), b(0.2, 0.0, 1.2, 1.0), turn)
-                .is_empty()
-        );
+        // no copy holds a point its box does not, though many of these sides round
+        let (window, asked) = (b(-0.51, 0.0, 0.51, 1.0), b(-0.51, 0.0, 0.49, 1.0));
+        let mut rounded = 0;
+        for i in 0..64 {
+            let x = 0.4901 + 1e-4 * f64::from(i);
+            let own = b(x, 0.25, x + 1e-3, 0.5);
+            let got = tube(own).laps(window, asked, turn);
+            let [copy] = got.as_slice() else {
+                panic!("{got:?}")
+            };
+            let (low, off_low) = eft::two_sum(own.x_min(), -1.0);
+            let (high, off_high) = eft::two_sum(own.x_max(), -1.0);
+            rounded += usize::from(off_low != 0.0) + usize::from(off_high != 0.0);
+            // (each side against the exact sum: its double and what that leaves out)
+            assert!(copy.x_min() - low >= off_low && copy.x_max() - high <= off_high);
+            assert!(copy.x_min() - low <= 2.0 * f64::EPSILON);
+            assert!(high - copy.x_max() <= 2.0 * f64::EPSILON);
+            assert_eq!((copy.y_min(), copy.y_max()), (0.25, 0.5));
+        }
+        assert!(rounded > 32, "{rounded}");
     }
 
     /// A band cut to the edge's stretch (row PF1503): the band, the rest past its far side and

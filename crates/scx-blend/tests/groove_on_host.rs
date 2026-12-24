@@ -517,7 +517,9 @@ fn a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found() {
         })
         .max_by(|(p, _), (q, _)| p.x.total_cmp(&q.x))
         .unwrap();
-    let (torus, rail_at) = (torus.id(), turn(rail));
+    // (the window may start at any turn)
+    let into = |t: f64| strip.0 + (t - strip.0).rem_euclid(1.0);
+    let (torus, rail_at) = (torus.id(), into(turn(rail)));
     assert!(
         strip.0 < rail_at && rail_at < strip.1,
         "{rail_at} {strip:?}"
@@ -587,7 +589,7 @@ fn a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found() {
             _ => None,
         });
         let hit = hit.unwrap_or_else(|| panic!("{proofs:?}: {found:?}"));
-        let on = turn(hit);
+        let on = into(turn(hit));
         assert!(strip.0 < on && on < strip.1, "{proofs:?}: {hit:?} at {on}");
         assert!((hit - rail).length() > 0.1, "{proofs:?}: {hit:?}");
     }

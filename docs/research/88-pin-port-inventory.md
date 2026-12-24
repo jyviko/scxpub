@@ -157423,8 +157423,9 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   asked over one turn from the box's low end (`cross::inner`). Every rail had its band, but a band was taken out only where the rail's pcurve lies. The
   rail past the turn's end lies again in the strip at its start (`u` 0.4866 to 0.5066 at 15 degrees), with no band, and the ask there ran along it.
 - `band::Strip::laps`: the boxes the band's proof kept, whole periods over, are taken out of the asks too, and asked with the rest of the band against
-  the other face less its band. The corner holes are moved so as well. A periodic surface has the same points a period over, so no new claim is made; a box whose
-  move rounds is left out, and that ask is as it was. Nothing moves unless the face's box is longer than a period.
+  the other face less its band. The corner holes are moved so as well. A periodic surface has the same points a period over, so no new claim is made; a side whose
+  move rounds is taken to the next number inside its box, so a copy holds no point the box does not. (Left out, as first built, half the copies were missing once the
+  union kept the torus's own seams and the face's box went from 0.4866 to -0.5136: numbers under a half do not move by a turn exactly.) Nothing moves unless the face's box is longer than a period.
 - Decided with nothing refused, under Prove: 15 degrees, 2531 asks; 20 degrees, 3669. The pin's check asks no pair of faces.
 - Control: a fold of one bevel put up through the torus face 0.7 mm from its rail, in the strip a turn over from the band, is still found, in both
   modes (`groove_on_host::a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found`).
