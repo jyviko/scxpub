@@ -2258,6 +2258,7 @@ fn band_crossings(
                 within: [s.t, *gi],
                 proved: true,
                 to: None,
+                sure: [None; 2],
             })
             .collect()
     };

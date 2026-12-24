@@ -160888,10 +160888,14 @@ it is and the net is not read as a sphere.
   `LooseSpan`. The ends of a run together are asked as points are.
 - **Every place two curves are within a distance** (`together::together`), proved whole or no answer: `Curve::meetings`, then its runs, two
   neighbours one where the piece between them is proved within the distance; the contact at an end of either curve, as far as proved; and
-  what is left of the first curve searched again. A stretch paired with one part of the second curve excludes no other part of it unless
-  that curve is proved never to come back near itself (`together::single`: no two contacts either side of a bend, so no corner sharper
-  than 0.8 rad); the curve that does not is the one read against, and where
-  both do there is no answer. A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
+  what is left of the first curve searched again. A stretch paired with one part of the second curve excludes another part of it only
+  where every point of the stretch is proved to have its places on that curve, those within the distance, in one unbroken run
+  (`together` module docs give the proof). Asked of the second curve (`together::corners`): pieces that do not follow each other 4
+  distances apart, and too little bend anywhere to leave the distance and come back. Asked of the stretch (`Pair::clear`): no point of
+  it is off a corner, farther than the distance, with the curve near on either side. The bounds are at the distance itself; no angle is
+  chosen. A closed curve's joint is a corner; its ends have to be the same control point. Where that fails the first curve is read
+  against instead, and where both fail there is no answer. A leftover shorter than the distance beside a stretch is proved to run on
+  with it, or searched like any other. A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
 - sampled: `Owed::SphereEdgeMeetings` (46), pending: `band_crossings` where that search is not proved whole. It makes no contact there, builds, and
   the result owes the proof. Reached by `edge_contact::a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere` and
   `repin_shells::a_split_sphere_notched_across_its_seam_shells_closed` (a contact at an end the second search does not prove alone).
