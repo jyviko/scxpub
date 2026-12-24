@@ -156608,7 +156608,7 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   that has a space to fill, but for two faces one solid came with, is asked of `scx_check::faces_cross_pairs`, the full check's test, which takes
   out the edges and vertices two faces share. Proved crossing: `SolidFault::Crossing`; not settled: `NestingPending::Touching`. Either leaves every
   space unfilled, under Prove and Sample alike. The pin builds both (3500 for a cube with two hoods that cross, union 3400).
-  Faces that touch without crossing do not count. Not looked for: crossings between closed sheets where no solid is among them (PF7837).
+  Two faces that lie on each other over an area cross, as in that check; faces that meet there in a line or a point do not. Not looked for: crossings between closed sheets where no solid is among them (PF7837).
 - `Want::Solid` gives no face with material on neither side: a sheet that closes on its own beside the solid is refused (`SolidFault::Sheet`), whether or not another
   space fills; it was `SolidOperand` naming the solid.
 - Differs from the pin: a body in the closed space is refused (`NestingPending::Buried`); a sheet in a solid's material or cavity is

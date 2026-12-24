@@ -28,7 +28,7 @@ impl Build<'_> {
     /// are not proved not to. `sets` are the faces of the connected sets with a space to fill,
     /// `gone` the faces the filling removes. A pair is asked where one of the two is of `sets`,
     /// but for two faces one solid came with, which the stitch did not bring together. Faces
-    /// that only touch do not cross.
+    /// that lie on each other over an area cross; in a line or a point they only touch.
     pub(super) fn crossed(
         &self,
         body: &Brep,

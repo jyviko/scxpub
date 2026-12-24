@@ -1107,56 +1107,55 @@ fn polygon(at: &At, c: &[[f64; 3]]) -> Brep {
         .body
 }
 
-/// Two hoods on the cube, sheets: one on its top, `[0, 15] x [0, 10] x [10, 12]` past a slanted
-/// wall from the top's edge at `x = 10`; one from its bottom, 5 down, round past `x = 20` and up to
-/// `z = 14`, back over the first to `x = reach` with its lower side at `z = over`.
-///
-/// The first holds `10 * (10 * 2 + 5 * 2 / 2) = 250`. The second's profile is
-/// `(0, 0) (0, -5) (20, -5) (20, 14) (reach, 14) (reach, over) (17, over) (17, 0) (10, 0)`.
-fn two_hoods(at: &At, reach: f64, over: f64) -> (Vec<Brep>, f64) {
-    let top = [[0.0, 10.0], [10.0, 10.0], [15.0, 12.0], [0.0, 12.0]];
+/// Two hoods on the cube, sheets, and the volume they hold: one on its top, 2 high, up to
+/// `[2, 12] x [2, 8]`, of `(10 * 10 + 10 * 6) / 2 * 2 = 160` (its width in `x` is 10 throughout);
+/// one from its bottom, 5 down, round past `x = 17` and up to `z = 14`, back over the first to
+/// `x = 5` with its lower side at `z = over`. No edge of one lies on the other's.
+fn two_hoods(at: &At, over: f64) -> (Vec<Brep>, f64) {
+    let foot = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let top = [[2.0, 2.0], [12.0, 2.0], [12.0, 8.0], [2.0, 8.0]];
+    let up = |p: [f64; 2], z: f64| [p[0], p[1], z];
+    let mut out: Vec<Brep> = (0..4)
+        .map(|i| {
+            let k = (i + 1) % 4;
+            let wall = [
+                up(foot[i], 10.0),
+                up(foot[k], 10.0),
+                up(top[k], 12.0),
+                up(top[i], 12.0),
+            ];
+            polygon(at, &wall)
+        })
+        .collect();
+    out.push(polygon(at, &top.map(|p| up(p, 12.0))));
+    // the second's profile in x and z, its last side on the cube's bottom
     let round = [
-        [10.0, 0.0],
         [0.0, 0.0],
         [0.0, -5.0],
         [20.0, -5.0],
         [20.0, 14.0],
-        [reach, 14.0],
-        [reach, over],
+        [5.0, 14.0],
+        [5.0, over],
         [17.0, over],
         [17.0, 0.0],
+        [10.0, 0.0],
     ];
-    let mut out = Vec::new();
-    let mut held = 0.0;
-    for profile in [&top[..], &round[..]] {
-        for y in [0.0, 10.0] {
-            let c: Vec<_> = profile.iter().map(|p| [p[0], y, p[1]]).collect();
-            out.push(polygon(at, &c));
-        }
-        let n = profile.len();
-        // the side of each profile that lies on the cube is the cube's own face
-        let on_cube = |a: [f64; 2], b: [f64; 2]| {
-            (a[1] - b[1]).abs() < 1e-12 && a[0].max(b[0]) <= 10.0 && (a[1] == 0.0 || a[1] == 10.0)
-        };
-        let mut twice = 0.0;
-        for i in 0..n {
-            let (a, b) = (profile[i], profile[(i + 1) % n]);
-            twice += a[0] * b[1] - a[1] * b[0];
-            if !on_cube(a, b) {
-                out.push(polygon(
-                    at,
-                    &[
-                        [a[0], 0.0, a[1]],
-                        [b[0], 0.0, b[1]],
-                        [b[0], 10.0, b[1]],
-                        [a[0], 10.0, a[1]],
-                    ],
-                ));
-            }
-        }
-        held += 10.0 * (twice / 2.0).abs();
+    for y in [0.0, 10.0] {
+        out.push(polygon(at, &round.map(|p| [p[0], y, p[1]])));
     }
-    (out, held)
+    for w in round.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let side = [
+            [a[0], 0.0, a[1]],
+            [b[0], 0.0, b[1]],
+            [b[0], 10.0, b[1]],
+            [a[0], 10.0, a[1]],
+        ];
+        out.push(polygon(at, &side));
+    }
+    // under the cube and out to x = 20, up beside it, and back over
+    let second = 10.0 * (20.0 * 5.0 + 3.0 * 14.0 + 12.0 * (14.0 - over));
+    (out, 160.0 + second)
 }
 
 fn sewn_under(sheets: &[&Brep], want: Want, proofs: Proofs) -> Result<Stitched, StitchError> {
@@ -1184,20 +1183,21 @@ fn refused_crossing(got: &Result<Stitched, StitchError>) {
     );
 }
 
-/// Two hoods of one cube are one connected set of faces with it. Clear of each other, or one lying
-/// on the other, both fill; the second through the first would give one solid that counts the
-/// overlap twice, so it is refused, and left unfilled where a solid is not asked for.
+/// Two hoods of one cube are one connected set of faces with it. Clear of each other, both fill; the
+/// second through the first would give one solid that counts the overlap twice, and lying on it one
+/// with no room between two of its faces: refused, and left unfilled where a solid is not asked for.
 #[test]
 fn two_hoods_of_one_solid_fill_only_where_they_do_not_cross() {
     for at in At::all() {
         let cube = at.cube();
-        for (name, reach, over, crosses) in [
-            ("clear", 5.0, 13.0, false),
-            ("on it", 5.0, 12.0, false),
-            ("through it", 5.0, 11.0, true),
-            ("just through it", 5.0, 11.99, true),
+        for (name, over, crosses) in [
+            ("clear", 13.0, false),
+            ("just clear", 12.01, false),
+            ("on it", 12.0, true),
+            ("just through it", 11.99, true),
+            ("through it", 11.0, true),
         ] {
-            let (hoods, held) = two_hoods(&at, reach, over);
+            let (hoods, held) = two_hoods(&at, over);
             let first = refs(&cube, &hoods);
             let mut last = first.clone();
             last.reverse();
@@ -1214,7 +1214,7 @@ fn two_hoods_of_one_solid_fill_only_where_they_do_not_cross() {
                     }
                     for s in [solid.unwrap(), closed] {
                         let b = &s.done.body;
-                        // the cube's four sides, and the hoods: 2 + 3 and 2 + 8 faces
+                        // the cube's four sides, and the hoods' 5 and 2 + 8 faces
                         is_solid(b, 1000.0 + held, [19, 43, 26]);
                         assert_eq!(solids(b), 1, "{name}");
                         assert_eq!(s.report.inside.len(), 2, "{name}");
