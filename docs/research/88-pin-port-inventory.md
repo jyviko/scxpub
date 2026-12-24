@@ -157458,7 +157458,8 @@ edge, the ball's rail off the side face from about r 11 on. Refused `blend_unrol
   through each net's own corners, under its rules for ledges and for a narrow wall; a net proved off that plane is not kept, and
   a round that then rolls past says so (`EdgeRolledPast`). Both readings take all of a face past a closed net's cut (`flat::cover`). This row counts what the nets stand off
   those planes: the round's two faces' together (`departs`), and of the ends the one that moves the round's end the more. An
-  edge made that states a figure states that sum with it (`carried_end::restated`); on a prism with square ends none does, and
+  edge made that states a figure states that sum with it (`carried_end::restated`); on a plain prism with square ends none does, the rim of a turned square hole in the round's
+  strip states 3.094e-6 under a top bowed by 3e-6 and 3.6e-13 under a flat one, and
   an edge without a figure is within the zone. A decided ball whose nets are together past the zone is refused
   naming the edge (`RollWhy::FarEdge`): a top and a side 3.7e-6 off with an end 4e-6 off. A constant round 12 is one body on
   planes and on nets: 7255.909685 kept, 7246.417158 rolled past.

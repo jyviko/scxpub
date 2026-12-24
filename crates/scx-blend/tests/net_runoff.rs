@@ -871,6 +871,93 @@ fn a_top_over_half_the_resolution_off_its_plane_rolls_past_with_a_warning() {
     }
 }
 
+/// [`prism_bowed`] of 96 degrees with its top bowed by `bow`, every face a net, and a square
+/// hole through it from the top to the floor about (20, 5), `HOLE` to each side and turned by 30
+/// degrees, inside the strip a round of 12 takes. (A round hole's edge on the top is no line, and the
+/// far edge is not kept beside one, on planes either.)
+fn prism_holed(bow: f64) -> Prism {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let whole = prism_solid(96.0, [0.0, LONG], [bow, 0.0], cx);
+    let up = Frame::new(Point3::new(0.5 * LONG, 5.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+    let corners = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]].map(|[a, b]| turned(a, b));
+    let next = corners.iter().cycle().skip(1);
+    let segs = corners
+        .iter()
+        .zip(next)
+        .map(|(a, b)| Segment::line(*a, *b))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(20.0));
+    let drill = extrude(&region, &up, span, cx).unwrap().body;
+    let body = boolean(&whole, &drill, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    named(doc, body, Point3::new(0.5 * LONG, 0.0, HIGH), 0.0, true)
+}
+
+const HOLE: f64 = 1.5;
+
+/// The point `(a, b)` of the square hole, each from -1 to 1, off its middle.
+fn turned(a: f64, b: f64) -> Point2 {
+    let (sin, cos) = (30.0_f64.to_radians().sin(), 30.0_f64.to_radians().cos());
+    Point2::new(HOLE * (a * cos - b * sin), HOLE * (a * sin + b * cos))
+}
+
+/// A hole the kept round crosses: its rim on the round is marched, and states a figure. With the top
+/// bowed by 3e-6 it states what the round's plane is off the top as well.
+#[test]
+fn a_hole_s_rim_on_a_kept_round_states_what_the_top_is_off_its_plane() {
+    let foot = HIGH / 96.0_f64.to_radians().tan() + (144.0_f64 - 4.0).sqrt();
+    // the hole's column under the round, by midpoint sums across it
+    let n = 400;
+    let at = |k: i32| 2.0 * (f64::from(k) + 0.5) / f64::from(n) - 1.0;
+    let column: f64 = (0..n * n)
+        .map(|k| {
+            let y = 5.0 + turned(at(k % n), at(k / n)).y;
+            let under = HIGH - 12.0 + (144.0 - (y - foot).powi(2)).sqrt();
+            under * (2.0 * HOLE / f64::from(n)).powi(2)
+        })
+        .sum();
+    let truth = far_edge_kept(96.0, 12.0) - column;
+    for proofs in PROOFS {
+        let states = |bow: f64| {
+            let p = prism_holed(bow);
+            let size = Size::Radius(Length::from_mm(12.0));
+            let (body, v) = p
+                .made(vec![(p.edge, size)], proofs, EdgeOverflow::KeepEdges)
+                .unwrap_or_else(|e| panic!("bow {bow} {proofs:?}: {e:?}"));
+            assert!((v - truth).abs() < 4e-3, "bow {bow}: {v} against {truth}");
+            let on_rim = |m: Point3| {
+                let out = (m.x - 0.5 * LONG).hypot(m.y - 5.0);
+                out < 1.5 * HOLE && m.z > 5.0 && m.z < 9.99
+            };
+            // (not the hole's own upright edges)
+            let level = |c: &Curve, over: &scx_num::extent1d::Extent1d| {
+                let (p, q) = (c.point(over.min()), c.point(over.max()));
+                (p.x - q.x).hypot(p.y - q.y) > 1.0
+            };
+            let mut least = f64::MAX;
+            for e in body.edges() {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                let ends = [interval.min(), interval.mid(), interval.max()];
+                if ends.iter().all(|&t| on_rim(curve.point(t))) && level(curve, interval) {
+                    let s = e.accuracy().and_then(Recorded::stated);
+                    least = least.min(s.map_or(f64::INFINITY, |s| s.length().mm()));
+                }
+            }
+            least
+        };
+        let (flat, bowed) = (states(0.0), states(3e-6));
+        println!("{proofs:?}: flat {flat}, bowed {bowed}, volume {truth}");
+        assert!(flat.is_finite() && bowed.is_finite(), "{flat} {bowed}");
+        assert!(bowed >= flat + 2.9e-6, "{flat} {bowed}");
+    }
+}
+
 /// The top and the side bowed by 3.7e-6 each, the end 4e-6 off the plane through its corners. Two
 /// faces alone, or the end alone, are built on those planes; the three together are farther from them
 /// than the body's resolution, and the far edge the ball is decided to touch is named, not rolled past.
