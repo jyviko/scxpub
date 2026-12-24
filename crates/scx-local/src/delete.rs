@@ -1678,6 +1678,7 @@ fn plan(
                 plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
             } else if net_apart(work, f, &reached, touch)?
                 || flat_apart(body, f, &added.pieces, &faces, zone, work.tol)
+                || apart_on_ball(body, &faces, f, work.tol).is_some()
                 || rim_apart(body, f, held, &hull, zone, work.tol).unwrap_or(false)
                 || outside_trim(work, f, held, &hull)?
             {
@@ -2493,6 +2494,131 @@ fn toward_origin(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
         0.0
     };
     (a.0 + t * dx, a.1 + t * dy)
+}
+
+/// Restoring a single circular flat on the outside of a ball adds
+/// only the spherical cap beyond the flat. In coordinates about the
+/// ball centre, a point of that cap on a second plane would satisfy
+/// x.(n+m) >= h+k, with n directed out of the solid and m towards
+/// the second plane. Even overlapping boxes are safe to separate
+/// when this exceeds the support of the whole ball. Leave a band on
+/// both planes and the radius, and compare squared lengths exactly.
+/// The band also holds what either face or its rim states: the cap
+/// starts at the flat's rim, which stands that far off its plane.
+fn apart_on_ball(body: &Brep, gone: &[FaceId], other: FaceId, tol: f64) -> Option<()> {
+    let [id] = gone else { return None };
+    let flat = body.face(*id)?;
+    let Surface::Plane(p) = flat.surface() else {
+        return None;
+    };
+    let other = body.face(other)?;
+    let Surface::Plane(q) = other.surface() else {
+        return None;
+    };
+    let mut uses = flat.uses();
+    let rim = uses.next()?.edge();
+    if uses.next().is_some()
+        || rim.start().id() != rim.end().id()
+        || !matches!(
+            rim.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let wall = body.face(rim.fins().find(|f| f.face != *id)?.face)?;
+    let Surface::Sphere(s) = wall.surface() else {
+        return None;
+    };
+    let front = |f: scx_brep::Face<'_>| f.shell(FaceSide::Front).region().is_solid();
+    let back = |f: scx_brep::Face<'_>| f.shell(FaceSide::Back).region().is_solid();
+    if front(wall) == (s.sense().sign() > 0.)
+        || front(wall) == back(wall)
+        || front(flat) == back(flat)
+    {
+        return None;
+    }
+    let band = [flat, other]
+        .into_iter()
+        .filter_map(scx_brep::Face::rim_accuracy)
+        .fold(tol, |b, a| b.max(a.length().mm()));
+    cap_misses_plane(
+        s.frame(),
+        s.radius().mm(),
+        p.frame(),
+        front(flat),
+        q.frame(),
+        band,
+    )
+}
+
+/// Separate the cap of the given ball by a strict supporting plane.
+/// A false negative only sends the pair on to the other checks.
+fn cap_misses_plane(
+    ball: &Frame,
+    radius: f64,
+    p: &Frame,
+    reverse: bool,
+    q: &Frame,
+    tol: f64,
+) -> Option<()> {
+    let band = Expansion::of(tol);
+    let square = |x: &Expansion| x.mul(x);
+    let norm2 = |[x, y, z]: &[Expansion; 3]| square(x).add(&square(y)).add(&square(z));
+    let support = |f: &Frame, flip: Option<bool>| {
+        // A recorded frame can preserve a few ulps of skew. The
+        // plane is spanned by X and Y, so use their exact cross
+        // product, not the stored Z, even for very distant origins.
+        let (x, y) = (*f.x(), *f.y());
+        let det = |a, b, c, d| {
+            Expansion::of(a)
+                .mul(&Expansion::of(b))
+                .sub(&Expansion::of(c).mul(&Expansion::of(d)))
+        };
+        let n = [
+            det(x.y, y.z, x.z, y.y),
+            det(x.z, y.x, x.x, y.z),
+            det(x.x, y.y, x.y, y.x),
+        ];
+        let (o, c) = (f.origin(), ball.origin());
+        let [a, b, d] = &n;
+        let h = a
+            .mul(&Expansion::difference(o.x, c.x))
+            .add(&b.mul(&Expansion::difference(o.y, c.y)))
+            .add(&d.mul(&Expansion::difference(o.z, c.z)));
+        // For an unnormalised normal, (1 + |n|²)/2 bounds |n|.
+        let pad = norm2(&n)
+            .add(&Expansion::of(1.))
+            .mul(&Expansion::of(0.5))
+            .mul(&band);
+        if flip.unwrap_or_else(|| h.sign() < 0) {
+            (n.map(|v| v.neg()), h.neg().sub(&pad))
+        } else {
+            (n, h.sub(&pad))
+        }
+    };
+    let ([a, b, c], h) = support(p, Some(reverse));
+    let ([i, j, k], height) = support(q, None);
+    if h.sign() <= 0 || height.sign() <= 0 {
+        return None;
+    }
+    let dir = [a.add(&i), b.add(&j), c.add(&k)];
+    // Bound both the round ball and its stored frame's image.
+    let [x, y, z] = &dir;
+    let projected = [ball.x(), ball.y(), ball.z()].map(|v| {
+        x.mul(&Expansion::of(v.x))
+            .add(&y.mul(&Expansion::of(v.y)))
+            .add(&z.mul(&Expansion::of(v.z)))
+    });
+    let reach = square(&h.add(&height));
+    let r2 = square(&Expansion::of(radius).add(&band));
+    [dir, projected]
+        .iter()
+        .all(|d| reach.sub(&norm2(d).mul(&r2)).sign() > 0)
+        .then_some(())
 }
 
 /// Whether plane face `f` keeps apart from the heal where the closure built its patch as faces
@@ -5771,6 +5897,9 @@ fn collapse_runs(
         }
     } else if one_kept {
         let junctions = (&spokes[..], &spoke_at[..]);
+        if let Some(patch) = fuse_tip(work, faces, &runs, kept_at, junctions, given.0, plan)? {
+            return Ok(Reach::whole(patch));
+        }
         if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &prior)? {
             found.push(cand);
         }
@@ -7409,6 +7538,148 @@ fn run_mid(body: &Brep, r: &Run) -> Result<Point3, LocalError> {
         return Err(LocalDefect::Boundary.into());
     };
     Ok(curve.point(0.5 * (interval.min() + interval.max())))
+}
+
+/// When a flat just touches the smaller end of a taper, the two
+/// adjacent patches of the wall meet at a point, not along an edge.
+/// Fuse as for a four-run flat, with only one rim arc to restore.
+/// Keep the tip in place. The ordinary heal can then join its two
+/// incident rim arcs if they form a continuous non-seam edge.
+fn fuse_tip(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    runs: &[Run],
+    kept: usize,
+    (spokes, at): (&[(EdgeId, Curve)], &[usize]),
+    reach: &BTreeMap<FaceId, Length>,
+    plan: &mut Plan,
+) -> Result<Option<Extent3d>, LocalError> {
+    let body = work.body;
+    let i = (kept + 1) % 3;
+    let (a, b, c) = (nth(runs, i)?, nth(runs, (i + 1) % 3)?, nth(runs, kept)?);
+    let Surface::Cone(wall) = work.surface_of(a.face)? else {
+        return Ok(None);
+    };
+    let Surface::Plane(end) = work.surface_of(b.face)? else {
+        return Ok(None);
+    };
+    if a.face == c.face
+        || work.surface_of(a.face)? != work.surface_of(c.face)?
+        || wall
+            .frame()
+            .z()
+            .as_vec()
+            .cross(end.frame().z().as_vec())
+            .length()
+            > 64. * f64::EPSILON
+    {
+        return Ok(None);
+    }
+    let [flat] = faces else { return Ok(None) };
+    if !matches!(work.surface_of(*flat)?, Surface::Plane(_)) {
+        return Ok(None);
+    }
+    // At the fixed point the other two arcs must bound the same
+    // opposite cap. Do not open a protected or shared junction.
+    let tip = body
+        .vertex(c.junction)
+        .ok_or_else(|| absent(c.junction.into()))?;
+    let mut rim = Vec::new();
+    let mut cap = None;
+    for edge in tip.edges() {
+        if edge.fins().any(|f| f.face == *flat) {
+            continue;
+        }
+        if !matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        ) || !shared_ok(body, plan, edge.id(), c.junction)?
+        {
+            return Ok(None);
+        }
+        let Some(other) = edge.fins().find(|f| f.face != a.face && f.face != c.face) else {
+            return Ok(None);
+        };
+        if cap.replace(other.face).is_some_and(|old| old != other.face) {
+            return Ok(None);
+        }
+        rim.push(edge.id());
+    }
+    let Some(top) = cap else { return Ok(None) };
+    let Surface::Plane(upper) = work.surface_of(top)? else {
+        return Ok(None);
+    };
+    if top == b.face
+        || rim.len() != 2
+        || upper
+            .frame()
+            .z()
+            .as_vec()
+            .cross(end.frame().z().as_vec())
+            .length()
+            > 64. * f64::EPSILON
+    {
+        return Ok(None);
+    }
+    let prior = placed(plan);
+    if runs.iter().any(|r| prior.contains_key(&r.junction))
+        || spokes.iter().any(|(e, _)| plan.spokes.contains_key(e))
+    {
+        return Ok(None);
+    }
+    let Some(j) = at.iter().position(|&k| k == i) else {
+        return Ok(None);
+    };
+    let (spoke, curve) = nth(spokes, j)?;
+    if !matches!(curve, Curve::Circle(_)) {
+        return Ok(None);
+    }
+    let Some((arc, span, ends, sense)) = straight(work, *spoke, curve, a.junction, b.junction)?
+    else {
+        return Ok(None);
+    };
+    if past_half_turn(&arc, span) {
+        return Ok(None);
+    }
+    if runs.iter().any(|r| reach.contains_key(&r.face)) {
+        let add = vec![(arc.clone(), span.min(), span.max())];
+        let mut pair = face_curves(body, a.face)?;
+        pair.extend(face_curves(body, c.face)?);
+        let each = [
+            (a.face, pair.clone(), add.clone()),
+            (b.face, face_curves(body, b.face)?, add.clone()),
+            (c.face, pair, add),
+        ];
+        grown_reach(work, faces, &each, reach)?;
+    }
+    let patch = work.held.curve(&arc, span.min(), span.max())?;
+    let idx = plan.edges.len();
+    plan.edges.push((arc, span, ends));
+    let mut back = vec![(Ins::New(idx), sense.reversed())];
+    for x in a.bounds.iter().rev() {
+        let u = bound_use(body, x)?;
+        back.push((Ins::Old(u.edge), u.sense.reversed()));
+        plan.kept.insert(u.edge);
+    }
+    for (r, list) in [(b, vec![(Ins::New(idx), sense)]), (c, back)] {
+        let first = nth(&r.bounds, 0)?;
+        let ed = plan.edits.entry((r.face, first.lp)).or_default();
+        ed.out.extend(r.bounds.iter().map(|x| x.pos));
+        ed.new.entry(first.pos).or_default().extend(list);
+        plan.touched.insert(r.face);
+    }
+    plan.open.extend(spokes.iter().map(|(e, _)| *e));
+    plan.open.extend(rim);
+    // As for kept_corner, the face incident only at the fixed
+    // junction is part of the closure. Here both retained rim arcs
+    // identify that same axial cap. Its bounding box can overlap the
+    // patch at the tip even though the cap itself does not move.
+    plan.ridges.insert(top);
+    plan.fuse.push((a.face, c.face));
+    Ok(Some(patch))
 }
 
 /// A new edge on `c`, the curve of spoke `s` (an edge with `from` at one end), from `from` to
@@ -9825,17 +10096,49 @@ fn can_rewrite_joint(draft: &Draft, v: VertexId, protected: &BTreeSet<EdgeId>) -
         return None;
     }
     let (a, b) = if a.end()?.id() == v { (a, b) } else { (b, a) };
-    // Leave a complete turn anchored on a seam to the periodic writer.
-    // At a tangency the far end can instead be a real junction with
-    // another cut. Its two trim edges are not a seam.
+    // Leave a full turn anchored on a seam to the periodic writer
+    // unless it is a circular rim on a frustum. In that case require
+    // the existing seam to run to the opposite closed rim. The exact
+    // writer keeps that seam and its two distinct endpoints.
     let far = a.start()?;
-    if far.id() == b.end()?.id()
-        && far.edges().any(|edge| {
+    if far.id() == b.end()?.id() {
+        for edge in far.edges() {
             let mut fins = edge.fins();
-            matches!((fins.next(), fins.next()), (Some(x), Some(y)) if x.face == y.face)
-        })
-    {
-        return None;
+            let (x, y) = (fins.next()?, fins.next()?);
+            if x.face != y.face {
+                continue;
+            }
+            let opposite = if edge.start()?.id() == far.id() {
+                edge.end()?
+            } else {
+                edge.start()?
+            };
+            if opposite.id() == far.id()
+                || !matches!(
+                    a.shape()?,
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                )
+                || !a.fins().any(|f| f.face == x.face)
+                || !matches!(draft.face(x.face)?.surface(), Surface::Cone(_))
+                || !opposite.edges().any(|e| {
+                    e.start().map(scx_brep::Vertex::id) == Some(opposite.id())
+                        && e.end().map(scx_brep::Vertex::id) == Some(opposite.id())
+                        && matches!(
+                            e.shape(),
+                            Some(EdgeShape::Curve {
+                                curve: Curve::Circle(_),
+                                ..
+                            })
+                        )
+                        && e.fins().any(|f| f.face == x.face)
+                })
+            {
+                return None;
+            }
+        }
     }
     let EdgeShape::Curve {
         curve:
