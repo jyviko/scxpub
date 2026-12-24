@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, Face, Finished, UseGeom};
+use scx_brep::{Brep, Document, EdgeShape, Face, Finished, UseGeom};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Ellipse};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -285,7 +285,7 @@ fn a_turned_face_and_its_edges_are_held_tight_in_its_frame() {
             assert!(held.contains(&tight, p, 0.0), "{p:?}");
             assert!(held.world(held.point(p)).distance(p) < 1e-12);
         }
-        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
             panic!("an edge with no curve")
         };
         let c = held.curve(curve, interval.min(), interval.max()).unwrap();
@@ -1904,6 +1904,125 @@ fn a_trim_over_the_cut_of_a_closed_wall_is_read_past_it() {
     let open = net.clone().opened([true, false]);
     assert!(clear(&open, [0.8, 1.0], 3.2, 0.0));
     assert!(!clear(&open, [0.8, 1.05], 2.0, 0.0));
+}
+
+/// A face whose loop runs over its closed net's cut by less than the uv box's allowance there is
+/// read past the cut (1264P on row PF7689). The net's knots run from -2^34 to about 0.1, where the
+/// first knot and the period fall short of the last knot by the period's rounding and the
+/// allowance is 0.034; the loop runs over the cut by 1/128, where the polygon's first side has
+/// come from (4, 0) to 3.875 from the hole's axis, all of its last side 4 or more. Both sides run
+/// at one speed, so the trim's edges are lines.
+#[test]
+fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
+    let first = -17_179_869_184.0; // -2^34
+    // 0.1 to a 2^-18, the spacing of numbers at the first knot, and 2^-22 more.
+    let last = 26_215.0 / 262_144.0 + 1.0 / 4_194_304.0;
+    let round = [
+        [4.0, 0.0],
+        [2.0, 0.0],
+        [2.0, -8.0],
+        [8.0, -8.0],
+        [8.0, 0.0],
+        [4.0, 0.0],
+    ];
+    let points = round
+        .iter()
+        .flat_map(|p| [0.0, 10.0].map(|z| [p[0], p[1], z]))
+        .collect();
+    let u = [
+        first,
+        first,
+        first + 0.125,
+        -3.0,
+        -2.0,
+        last - 0.25,
+        last,
+        last,
+    ];
+    let net = NurbsSurface::new(
+        KnotVector::new(1, u.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(6, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap();
+    assert!(first + net.period(ParamAxis::U).unwrap() < last);
+
+    let doc = Document::default();
+    // The hole's faces, and a face of a block laid on the net inside a rectangle up to `end`.
+    let bore = |r: f64| {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        scx_make::cylinder(&frame, mm(r), mm(10.0), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let clear = |end: f64, r: f64| {
+        // Both ends of the trim are on the line y = 0: a block beside it, its side there laid on
+        // the net.
+        let wall = Surface::Nurbs(Arc::new(net.clone()));
+        let [far, near] = [-0.1, end].map(|u| wall.point(Point2::new(u, 0.25)).x);
+        let frame = Frame::new(Point3::new(near, -1.0, 2.5), Vec3::Z, Vec3::X).unwrap();
+        let size = [mm(far - near), mm(1.0), mm(5.0)];
+        let made = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc)).unwrap();
+        let body = made.body;
+        let on_line = |f: &Face<'_, Finished>| f.uses().all(|u| u.start().point().y.abs() < 1e-9);
+        let side = body.faces().find(on_line).unwrap();
+        let id = side.id();
+        let laid: Vec<UseGeom> = side
+            .uses()
+            .map(|u| {
+                let e = u.edge();
+                let [p, q] = [e.start(), e.end()].map(|v| {
+                    let x = v.point();
+                    let over = if x.x - near < far - x.x { end } else { -0.1 };
+                    [over, x.z / 10.0]
+                });
+                let EdgeShape::Curve { interval: ivl, .. } = e.shape() else {
+                    panic!("a block's edges are lines")
+                };
+                let (a, b) = (ivl.min(), ivl.max());
+                let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+                let c = NurbsCurve::new(knots, vec![p, q], None).unwrap();
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(Arc::new(c)),
+                    interval: *ivl,
+                }
+            })
+            .collect();
+        let mut d = body.into_draft();
+        let f = d.face_mut(id).unwrap();
+        f.surface = wall;
+        for (u, geom) in f.loops[0].uses.iter_mut().zip(laid) {
+            u.geom = geom;
+        }
+        let body = d.finish_unoriented(&doc).map_err(|u| u.cause).unwrap().0;
+        let face = body.face(id).unwrap();
+        let hole = bore(r);
+        let faces: Vec<_> = hole
+            .faces()
+            .map(|f| (f, Held::WORLD.corners(&f.bounding_box().unwrap())))
+            .collect();
+        let (res, stop) = (doc.resolution(), Stop::new());
+        let mut budget = Budget::unlimited();
+        let at = (res, res.xsect().mm());
+        let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+        let boxed = face.uv_box().unwrap().x_max();
+        let off = super::net_off_tube(&mut work, face, &net, &faces).unwrap();
+        (boxed, off)
+    };
+    let past = last + 1.0 / 128.0;
+    let (boxed, off) = clear(past, 3.95);
+    assert!(boxed < last, "the uv box is cut at {boxed}");
+    assert!(!off);
+    // Short of the cut only the last side is read; up to it, or between its two places, the
+    // whole turn.
+    assert!(clear(0.05, 3.95).1);
+    for end in [boxed, 0.5 * (boxed + last), last] {
+        assert!(!clear(end, 3.95).1, "{end}");
+    }
+    assert!(clear(past, 1.9).1);
 }
 
 /// The straight piece from `p` to `q`.

@@ -2397,7 +2397,7 @@ fn patch_meets(
 ///   dimple sunk in a disc's top, near its wall: PF2060, [`in_tube`]).
 /// - a cone `f`, when `gone` is such a hole whose tube lies strictly inside one nappe of the
 ///   cone (a hole drilled in a frustum's top, near its wall: the pin's #24675), [`in_cone`].
-/// - a NURBS `f`, when `gone` is such a hole and the whole of `f`'s surface over its uv box
+/// - a NURBS `f`, when `gone` is such a hole and the whole of `f`, read past its net's cut,
 ///   keeps further from the hole's axis than its radius, both accuracies and `tol` (a bore up
 ///   the middle of a twisted tower, near its walls' waists: PF7689), [`net_off_tube`].
 ///
@@ -2509,9 +2509,10 @@ fn off_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: 
     near > radius + other.radius().mm() + tol
 }
 
-/// Whether the whole of NURBS face `face`'s surface `net` over its uv box keeps further from
-/// the axis of the hole `faces` ([`tube_of`]) than its radius, both faces' accuracies and the
-/// tolerance ([`filled_clear`]): [`net_keeps_off`] over the box. Each piece read charges one
+/// Whether the whole of NURBS face `face`'s surface `net` keeps further from the axis of the
+/// hole `faces` ([`tube_of`]) than its radius, both faces' accuracies and the tolerance
+/// ([`filled_clear`]): [`net_keeps_off`] over the box that leaves nothing of the face out at a
+/// closed net's cut ([`Face::uv_cover`](scx_brep::Face::uv_cover)). Each piece read charges one
 /// unit of the operation's budget.
 fn net_off_tube(
     work: &mut Work<'_, '_>,
@@ -2519,7 +2520,7 @@ fn net_off_tube(
     net: &NurbsSurface<3>,
     faces: &[(scx_brep::Face<'_>, Vec<Point3>)],
 ) -> Result<bool, LocalError> {
-    let (Some(tube), Some(over)) = (tube_of(faces), face.uv_box()) else {
+    let (Some(tube), Some(over)) = (tube_of(faces), face.uv_cover()) else {
         return Ok(false);
     };
     let own = |f: scx_brep::Face<'_>| Ivl::from(f.accuracy().map_or(0.0, |a| a.length().mm()));
@@ -2537,14 +2538,17 @@ fn net_off_tube(
 /// The part of `net`'s own domain along `axis` that a trim over `lo..=hi` reads, and how far
 /// the rows at the domain's two ends may stand apart where the trim takes both for one line.
 /// A trim that reaches or passes the cut of a net that repeats along `axis` is read a whole
-/// period, for every point past the cut is evaluated at its image in the domain; `None` for one
-/// that leaves a domain that does not repeat, or whose cut's gap has no bound.
+/// period, for every point past the cut is evaluated at its image in the domain. The cut is at
+/// the nearer of the last knot and the first knot and a period: far from zero the two are
+/// apart by the period's rounding. `None` for a trim that leaves a domain that does not repeat,
+/// or whose cut's gap has no bound.
 fn read_along(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Option<(f64, f64, f64)> {
     let d = net.knot_vector(axis).domain();
     let (a, b) = (d.min(), d.max());
-    if net.period(axis).is_none() {
-        (a <= lo && hi <= b).then_some((lo, hi, 0.0))
-    } else if a < lo && hi < b {
+    let Some(period) = net.period(axis) else {
+        return (a <= lo && hi <= b).then_some((lo, hi, 0.0));
+    };
+    if a < lo && hi < b.min(a + period) {
         Some((lo, hi, 0.0))
     } else {
         Some((a, b, net.cut_gap(axis)?))

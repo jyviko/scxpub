@@ -8,7 +8,8 @@
 //! kernel: at each height and turn the way out to the nearest of the four walls, sunk along
 //! their normals by the wall, and the sunk ball, less the grown bore; the angles where one takes
 //! over from another found by halving, 8000 heights, and the last two grids carried on to the
-//! limit. They hold to about 1e-5.
+//! limit. They hold to about 1e-5. The 5e-3 the shells are held to is an allowance against a change
+//! of what is built, not explained by that error (docs/research/88, PF7689).
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
 

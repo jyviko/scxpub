@@ -161631,15 +161631,16 @@ A mirrored cone's face could not be moved at all: `replace::placed_within` read 
   faces and no third piece comes to it, whatever order the pieces come in; no seam is moved. Here the seam cuts the loop twice, and the
   joined loop's arc is chosen as on a loop left whole. A ball bounds an open band only: a closed one could go round its pole.
 - **Bore.** The features are split off and the bore filled, which asked for proof that the fill stays clear of the walls; none was
-  given for a net. `net_off_tube` bounds the wall's distance from the axis over the whole of its uv box by the control hulls of its
+  given for a net. `net_off_tube` bounds the wall's distance from the axis over all of the face (`Face::uv_cover`) by the control hulls of its
   halved pieces, against the radius, both accuracies and the tolerance, both sides rounded outward. A trim that reaches the cut of a net
-  that repeats is read over the whole turn, with the gap at the cut counted. A wall not shown clear is refused as before.
+  that repeats (the nearer of its last knot and the first and a period) is read over the whole turn, with the gap at the cut counted. A wall not shown clear is refused as before.
 - Volumes, scx | by integral | pin: rounds 16280.214754 | 16280.2160 | 16280.201; rounds at 1.5 24033.875952 | 24033.8765 | not run;
   bore and ball 20912.224579 | 20912.2250 | 20912.219; bore alone 20905.984046 | 20905.9866 | not run.
 - The two bore-only volumes stand 2.6e-3 under the integral. The integral is not the cause (8000 heights and the limit differ by 4e-5)
   and nor is the mass (stated error 2e-6 with the ball). Over the walls it is some 2e-7 of depth, under the tolerance their offsets
   are fitted to, and Prove's and Sample's bodies with bore and ball differ by 3.8e-3 between them. So the fit is the likely
-  cause; it is not proved.
+  cause; it is not proved. The tests' 5e-3 is an allowance against a change of these volumes, not a bound on them: the integral's own
+  error, some 1e-5, does not explain it.
 - Bores by their distance from the waists, no ball: 0.01 inside builds, 20919.191847 (by integral 20919.1944); 5e-7 inside, touching and
   0.001 across are refused (`TopologyChanges`, `NonManifold`, `ClosedTraced`).
 - **Not done.** The rounded tower builds under Prove only. Under Sample its rounds are not dropped and the shell is refused
