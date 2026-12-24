@@ -11434,6 +11434,7 @@ impl Ctx<'_> {
 pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Curve> {
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
+    let reach = run.bound() + tol;
     // a plane chamfer's rail on a plane support lies where the two planes meet (row PF3825):
     // the traced foot is taken onto that line, so the rail lies on both planes to rounding
     // whatever the trace's own accuracy (a sampled trace's foot stands ~1e-10 off, which a
@@ -11444,9 +11445,15 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
             || at(t0),
             |line| line.point(line.direction().dot(at(t0) - line.origin())),
         ),
+        // a marched round's foot is where its ball touches the support (row PF7932): the
+        // trace's own foot, up to 1e-6 off, would tilt the round along the whole rail
+        (Some(round), on) if run.closed().is_none() => {
+            crate::closed::contact(run.blend(), round, on, at(t0))
+                .filter(|p| p.distance(at(t0)) <= reach)
+                .unwrap_or_else(|| at(t0))
+        }
         _ => at(t0),
     };
-    let reach = run.bound() + tol;
     let holds = |curve: &Curve| {
         (0..CHECKS).all(|k| {
             let t = over.min() + over.length() * k as f64 / (CHECKS - 1) as f64;

@@ -390,6 +390,13 @@ pub enum BlendWhy {
     /// it does not come off the body, move with a moved support, or go back on the drafted
     /// or moved one, whole.
     Standing,
+    /// The face is a round to the body's resolution, but its rail `edge` is not tangent
+    /// closely enough to read it as one, so it can be neither made again nor moved as an
+    /// ordinary face (that would slide it off its supports, row `PF7932`).
+    NotTangent {
+        /// The rail.
+        edge: EdgeId,
+    },
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -1117,7 +1124,7 @@ impl std::error::Error for OffsetError {
 impl scx_brep::Located for BlendWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::RunsOn { edge } => edge.loci(),
+            Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
             Self::Distance
             | Self::NotExact
             | Self::Chain

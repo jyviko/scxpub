@@ -99,8 +99,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
-    Aim, Contact, CurveSurfaceHit, GapError, Short, Sphere, StandIn, Surface, SurfaceError,
-    curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
+    Aim, Closest, Contact, CurveSurfaceHit, GapError, Short, Sphere, StandIn, Surface,
+    SurfaceError, curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
 };
 
 use crate::leave::{self, Candidate};
@@ -1982,6 +1982,34 @@ fn centre_of(
             (off_axis(s, c) <= ON_RADIUS * (1.0 + s.radius().mm().max(r)) && near(r))
                 .then_some((Centre::Fixed { c }, r))
         }
+        _ => None,
+    }
+}
+
+/// Where the ball of the circular round `round`, at the station of `foot`, touches `on`: the
+/// closed form's own contact beside a marched foot. `None` where the round is not one ball's
+/// path, `on` has no closed-form nearest point, or the nearest is not one point.
+pub(crate) fn contact(
+    blend: &Blend,
+    round: ExactRound,
+    on: &Surface,
+    foot: Point3,
+) -> Option<Point3> {
+    if blend.section() != Section::Circle {
+        return None;
+    }
+    let (centre, _) = centre_of(blend.spine().single()?, Some(round), None)?;
+    let c = centre.at(foot)?;
+    let near = match on {
+        Surface::Plane(s) => s.closest(c),
+        Surface::Cylinder(s) => s.closest(c),
+        Surface::Cone(s) => s.closest(c),
+        Surface::Sphere(s) => s.closest(c),
+        Surface::Torus(s) => s.closest(c),
+        _ => return None,
+    };
+    match near {
+        Closest::One(f) => Some(f.point),
         _ => None,
     }
 }
