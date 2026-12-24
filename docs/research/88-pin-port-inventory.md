@@ -155334,3 +155334,29 @@ well, were still refused as a thin wall.
   1865-tube-and-sector-meeting-along-cylinder-walls#6 (none) 0.026 / 0.023, pin 0.266. That is the cost of asking. No call of that corpus is answered here, so the
   cost of an answer is not measured.
 - sampled: none. retries: none. No pin function was ported.
+
+## PF7702 as built (2026-12-24, area-seam-crossing-1): two extrusions along one line meet where their profiles cross
+
+- The case: two ovals of one sketch raised untapered and joined. SolidCraft makes each one wall closed over its seam, the seam at the outline's
+  start, which is a crossing of the two: both walls have their seam on the line they cross along. The general method refused the pair ("neither
+  proved apart nor loop-free") at that line's end; with the seams elsewhere, or a wall a piece, it built.
+- The pin: `SurfOfExtrusion::intersect_with_surf_of_extrusion` (`sm_IntersectGenerators`): parallel extrusions meet along the rulings through
+  their generators' intersections. Ported as `analytic::swept::pair`, the part of `swept` that said "Not built: two extrusions along one sweep"
+  (TG157). The seam has no part in it: a crossing is a point of two plane curves wherever a wall ends.
+- Proved, not sampled: hulls apart; one crossing where every difference of one piece's control points crosses every one of the other's one way
+  (total positivity of the basis); one touch where the enclosed `h''` has one sign. Within `HALVINGS` or `None`, to the general method as before:
+  profiles that run together, that cross within the tangent angle, or that touch at a corner.
+- A closed wall's net is periodic: its window may run over the seam, and a crossing found from both ends is one.
+- Seen along the sweep, but not taken to lie square to it (area-lab-pair-walls-1): two pieces are apart along a direction only where their hulls
+  over the walls' whole heights are, in outward rounding. Two walls square to one another and swept 16384 along `(1, 1, 0)` have their middles at
+  one point; the direction between them was the rounding's, along the sweep, and the crossing was lost.
+- Two meetings are one where both profiles run from the one to the other beside it in space, height included, and the heights both walls have
+  there end alike within the tolerance. Two branches of a profile over one point are two rulings where their heights are apart, and else the
+  pair is left to the general method: neither is dropped for the other, and their heights are never joined. Every meeting left is
+  held to its contact, one counted in another together with it: a corner on a closed wall's seam is judged from both its sides.
+- Bounded before the first halving: `MAX_PIECES` spans a wall, `MAX_PAIRS` pairs, and no window too short beside its parameters to be halved.
+  A piece's second derivative is read on its own span only, found from both its ends.
+- The check asks the same (`analytic::one_sweep`): where two such walls touch, its trace of what the strips leave was undecided.
+- Truths: `swept/pair/tests.rs` (the ellipses' crossing at `y = 1` and touch at `y = 15` in closed form, seams on it and 1e-9 to 0.3 off it,
+  both orders, whole closed walls); `scx-make/tests/walls_on_one_sweep.rs` (the union's volume by the ellipses' segments).
+- retries: none. sampled: none. pin-shape: none.

@@ -75,6 +75,10 @@ if cap == "cut" && (sketch == "two" || lower <= 0.0) {
     throw "cap = cut needs the ovals 1 mm apart in one sketch: as drawn nothing of A stands out above B";
 }
 let one = walls == "one";
+// just under the drawn place the upper crossings are still taken for the touch at A's top
+if cap == "cut" && cuts_a.len() < 4 {
+    throw "cap = cut needs the ovals to cross at four places: lower is too small for that";
+}
 if one && (draft != 0.0 || cap == "cut") {
     throw "walls = one needs draft 0 and whole ovals: a tapered piece is its own wall";
 }
@@ -105,7 +109,7 @@ if shown != "b" {
     let seams_a = if one {
         1
     } else if cap == "whole" { 4 + cuts_a.len() } else { 6 };
-    if one && lower > 0.0 {
+    if one && lower > 0.0 && sketch == "one" {
         // the lower crossings stand 0.005 mm above A's axis ends: scx cuts the one wall at so
         // short a piece, the pin does not
         expect(a, #{ check: "clean" });
