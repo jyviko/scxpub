@@ -152,11 +152,25 @@ const DECIDED: Basis = Basis::Decided {
     owed: Owed::SampledTrace,
 };
 
+/// Whether `basis` is the sampled round's own mark: a decision that owes the sampled trace,
+/// and besides it at most the rails' exits read by samples ([`Owed::ExitSamples`], row
+/// PF4301), nothing merely sampled or deferred.
+fn decided_by_the_trace(basis: Basis) -> bool {
+    let debts = basis.debts();
+    debts.decided().any(|o| o == Owed::SampledTrace)
+        && debts
+            .decided()
+            .all(|o| matches!(o, Owed::SampledTrace | Owed::ExitSamples))
+        && debts.sampled().next().is_none()
+        && debts.deferred().next().is_none()
+}
+
 /// What is wrong with the marks of `got`, the round built under `proofs`; empty where they are
 /// right. In every mode nothing is deferred, and each crease (an edge with a use on the round
 /// and one on a plane) has a record on its edge, and none on its use on the plane but a
 /// certified one. Under Prove and Defer nothing is decided: no edge, body note or warning.
-/// Under Sample the creases' edges and their uses on the round are [`DECIDED`], the use's
+/// Under Sample the creases' edges and their uses on the round are
+/// [`decided_by_the_trace`], the use's
 /// figure positive, as is every vertex of the round's loop, its figure above rounding, and the
 /// body's notes and the report say so. Steps after the round (the
 /// band's checks) note decisions of their own on the body, which are theirs to test.
@@ -202,12 +216,12 @@ fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
         let edge = e.accuracy().map(|r| r.basis);
         let (round, cut) = (round.bound(), cut.bound());
         let edge_right = match edge {
-            Some(b) if sampled => b == DECIDED,
+            Some(b) if sampled => decided_by_the_trace(b),
             Some(b) => matches!(b, Basis::Certified(_)),
             None => false,
         };
         let round_right = match round {
-            Some(r) if sampled => r.basis == DECIDED && r.acc.length().mm() > 0.0,
+            Some(r) if sampled => decided_by_the_trace(r.basis) && r.acc.length().mm() > 0.0,
             Some(r) => matches!(r.basis, Basis::Certified(_)),
             None => !sampled,
         };
@@ -237,7 +251,7 @@ fn marks(got: &Brep, warnings: &[Warning], proofs: Proofs) -> Vec<String> {
         let basis = rec.as_ref().map(|r| r.basis);
         // a figure of rounding's size would say the place is exact
         let figure = rec.is_some_and(|r| r.acc.length().mm() > 1e-12);
-        if (basis == Some(DECIDED)) != sampled || (sampled && !figure) {
+        if basis.is_some_and(decided_by_the_trace) != sampled || (sampled && !figure) {
             wrong.push(format!("vertex {v:?}: {basis:?}, a figure {figure}"));
         }
     }
