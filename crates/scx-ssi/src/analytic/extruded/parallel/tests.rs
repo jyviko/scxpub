@@ -2119,7 +2119,8 @@ fn a_wall_that_dips_past_its_strip_and_crosses_back_loses_no_crossing() {
 /// A wall in the plane over a span as stored, asked past its knot alone, in a frame turned in space
 /// (PF7402 with PF7486): leaving as the cube of the way it is within the rounding of the plane for ten
 /// tolerances, and the line at the knot answers for that. One that dips past the plane and crosses back
-/// halfway keeps its doubt, and so does one that leaves the same way from no span in the plane.
+/// halfway keeps its doubt, and so does one that comes from no span
+/// in the plane and crosses it `1e-14^(1/3) = 2.2e-5` past the knot.
 #[test]
 fn a_line_that_ends_a_strip_answers_for_the_rounding_past_it() {
     let x = Vec3::new(2.0, 1.0, -2.0) * (1.0 / 3.0);
@@ -2133,7 +2134,7 @@ fn a_line_that_ends_a_strip_answers_for_the_rounding_past_it() {
     for (name, heights, open) in [
         ("leaves", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], false),
         ("dips", [0.0, 0.0, 0.0, 0.0, 0.0, -1e-3, 3e-3], true),
-        ("no strip", [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], true),
+        ("no strip", [1.0, 0.0, 0.0, -1e-14, 0.0, 0.0, 1.0], true),
     ] {
         for side in [1.0, -1.0] {
             let points: Vec<[f64; 3]> = thirds
