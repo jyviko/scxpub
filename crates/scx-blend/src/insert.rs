@@ -6525,8 +6525,14 @@ fn answered(
             })),
         ) => {
             let corners = body.edge(edge).map_or_else(Vec::new, |x| x.ends().to_vec());
+            // row PF1992: a held chamfer's stations fold where its foot stands farther off the edge
+            // than the edge's radius of curvature there: its size alone, no fit named
+            let held = matches!(e, InsertError::Plan(_))
+                && (asks.iter().find(|a| a.edges.contains(&edge)))
+                    .is_some_and(|a| a.size.held_law(a.section));
             Err(match corners_fit(body, asks, &corners, cx) {
                 Ok(Some(refused)) => refused,
+                Ok(None) if held => InsertError::too_large(edge, 0.0),
                 Ok(None) => e,
                 Err(stopped) => stopped,
             })
