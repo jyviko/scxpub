@@ -891,23 +891,7 @@ impl Flats {
         let Some(s) = turned_to(body, face, &s) else {
             return Ok(None);
         };
-        let stays = f.uses().all(|u| {
-            body.edge(u.record().edge).is_some_and(|e| {
-                e.accuracy().is_none()
-                    && match (e.shape(), &s) {
-                        (EdgeShape::Curve { curve, interval }, _) => {
-                            stays_on(curve, *interval, &s, 0.5 * tol)
-                        }
-                        // the pole, which the frame was turned to
-                        (EdgeShape::Collapsed, Surface::Sphere(b)) => {
-                            let d = e.start().point() - b.frame().origin();
-                            (d.length() - b.radius().mm()).abs() <= 0.5 * tol
-                        }
-                        (EdgeShape::Collapsed, _) => false,
-                    }
-            })
-        });
-        Ok(stays.then_some(s))
+        Ok(edges_stay(f, &s, 0.5 * tol).then_some(s))
     }
 
     /// Whether `face` has been read, as a NURBS face.
@@ -933,6 +917,35 @@ impl Flats {
         }
         (with, first)
     }
+}
+
+/// Whether every edge of `f` records no accuracy but zero (which states what no record does,
+/// or that the edge is on its geometry: [`scx_num::cert::Recorded`]; a debt it carries stays
+/// on it) and is proved to stay within `tol` of `s`, a
+/// plane, cylinder or sphere: `f` can be put on `s` as it stands ([`put_on`]), no edge met
+/// again, whatever the faces across its edges are. A line or circle by [`stays_on`], a NURBS
+/// curve on a plane by [`hull_on`], a pole by its point.
+fn edges_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
+    f.uses().all(|u| {
+        let e = u.edge();
+        e.accuracy().is_none_or(|r| r.acc == Accuracy::ZERO)
+            && match (e.shape(), s) {
+                (
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(c),
+                        ..
+                    },
+                    Surface::Plane(p),
+                ) => hull_on(c, p, tol),
+                (EdgeShape::Curve { curve, interval }, _) => stays_on(curve, *interval, s, tol),
+                // the pole, which the frame was turned to
+                (EdgeShape::Collapsed, Surface::Sphere(b)) => {
+                    let d = e.start().point() - b.frame().origin();
+                    (d.length() - b.radius().mm()).abs() <= tol
+                }
+                (EdgeShape::Collapsed, _) => false,
+            }
+    })
 }
 
 /// The cylinder or sphere `s`, the same points, its frame turned so its seam is the seam edge
@@ -1012,33 +1025,32 @@ fn leaving_rim(body: &Brep, plan: &Plan) -> BTreeSet<EdgeId> {
     links.filter(|e| body.edge(*e).is_some()).collect()
 }
 
-/// The nets of the ends of the picked edges on the walls of openings ([`ends_on_openings`]).
+/// The nets of the ends of the picked edges on the walls of openings ([`ends_on_openings`]),
+/// each with the plane or cylinder it is.
 #[derive(Default)]
-struct OnOpening {
-    /// Those that are planes.
-    planes: BTreeMap<FaceId, Plane>,
-    /// Those that are cylinders.
-    walls: BTreeMap<FaceId, Surface>,
-}
+struct OnOpening(BTreeMap<FaceId, Surface>);
 
 /// The nets to put on the planes and cylinders they are before the blend of `asks`, where a run
 /// of the picked edges ends on the wall of an opening cut through the part and that wall is a
 /// net (row `PF7107`), with the first such end; `None` where there is none. Such an end has one
 /// face across it, a NURBS surface proved a cylinder the part lies outside there, and the
 /// edge's two faces are each a plane or a cylinder, as they are or proved ([`Flats::plane`],
-/// [`Flats::wall`]: every edge stays on it). It is what
+/// [`Flats::wall`]), with every edge of each proved to stay on it ([`edges_stay`]), so the
+/// change ([`put_on`]) meets no edge again and asks nothing of the faces across them. Where one
+/// of these is not so proved the end is left on its nets. It is what
 /// [`crate::past_opening::round_over_opening`]'s plan asks of the exact faces, read here
 /// before anything is planned. The blend's size is not read: whether its rail passes over the
 /// wall is a matter of the size, and the nets' own ends say so for some sizes only, so a small
 /// blend that would end on the net is made on the closed forms as a large one is.
 ///
-/// With them go the faces beside the wall, which bound what the opening took.
+/// With them go the faces beside the wall, which bound what the opening took, each only where
+/// it is proved the same way: one that is not stays the net it is, and a blend that needs it
+/// (one past the opening) keeps its refusal.
 ///
 /// perf: topology only, but at such an end on a net: then a recognition of each of those
 /// faces (under 0.05 % of a round of 2 on a box of nets). The answer costs what the analytic
-/// part's does, which for a round inside the bite's radius is more than on the nets: 57.8G
-/// instructions against 2.4G at 5, all but 2 % of it the room check's corner balls
-/// (`scx_check`'s `edge_ball`) on the band's cut, as on the analytic disc (58.7G).
+/// part's does: 0.84G instructions for a round of 5 where the nets took 0.74G, 0.07G for a
+/// chamfer of 5 where they took 1.09G (release).
 ///
 /// # Errors
 ///
@@ -1082,7 +1094,7 @@ pub(crate) fn ends_on_openings(
             continue;
         }
         let mut on = OnOpening::default();
-        on.walls.insert(wall, s);
+        on.0.insert(wall, s);
         let mut all = true;
         for face in own {
             all &= on.put(body, face, &mut flats, budget, cx)?;
@@ -1096,17 +1108,14 @@ pub(crate) fn ends_on_openings(
             .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
             .collect();
         for face in faces_beside(body, &rims) {
-            // a face beside it of another kind is left as it is
+            // one of another kind, or whose edges are not all proved to stay on its plane or
+            // cylinder, is left as it is: the blend may not need it
             on.put(body, face, &mut flats, budget, cx)?;
         }
         first.get_or_insert(v);
-        found.planes.extend(on.planes);
-        found.walls.extend(on.walls);
+        found.0.extend(on.0);
     }
-    let mut on = surfaces(found.planes);
-    on.extend(found.walls);
-    on.sort_by_key(|(f, _)| *f);
-    Ok(first.map(|v| (v, on)))
+    Ok(first.map(|v| (v, found.0.into_iter().collect())))
 }
 
 /// Whether `face` has the vertex `v`.
@@ -1116,8 +1125,8 @@ fn touches(body: &Brep, face: FaceId, v: VertexId) -> bool {
 }
 
 impl OnOpening {
-    /// Whether `face` is a plane or a cylinder, as it is or proved, a net among the faces to
-    /// put on it.
+    /// Whether `face` is a plane or a cylinder, as it is or proved with every edge staying on
+    /// it ([`edges_stay`]), a net among the faces to put on it.
     fn put(
         &mut self,
         body: &Brep,
@@ -1131,17 +1140,24 @@ impl OnOpening {
             Some(Surface::Nurbs(_)) => {}
             _ => return Ok(false),
         }
-        if self.walls.contains_key(&face) {
+        if self.0.contains_key(&face) {
             return Ok(true);
         }
         budget.charge(1)?;
         if let Some(p) = flats.plane(body, face, 0, budget, cx)? {
-            self.planes.insert(face, p);
-            return Ok(true);
+            let tol = cx.doc.resolution().approx().mm();
+            let p = Surface::Plane(p);
+            let stays = body
+                .face(face)
+                .is_some_and(|f| edges_stay(f, &p, 0.5 * tol));
+            if stays {
+                self.0.insert(face, p);
+            }
+            return Ok(stays);
         }
         match Flats::wall(body, face, budget, cx)? {
             Some(s @ Surface::Cylinder(_)) => {
-                self.walls.insert(face, s);
+                self.0.insert(face, s);
                 Ok(true)
             }
             _ => Ok(false),
@@ -1537,8 +1553,8 @@ pub(crate) fn flatten(
     Ok((done.body, done.changes))
 }
 
-/// `body` with each face of `walls` on the cylinder or sphere [`Flats::wall`] proved it, and the
-/// edit's changes. Every edge of such a face is proved to stay on it, so none is met again: the
+/// `body` with each face of `walls` on the cylinder or sphere [`Flats::wall`] proved it, or the
+/// plane or cylinder [`ends_on_openings`] did, and the edit's changes. Every edge of such a face is proved to stay on it, so none is met again: the
 /// surface is changed and the face's pcurves are written again from its edges, which with every
 /// vertex stay as they are.
 ///
@@ -1547,7 +1563,7 @@ pub(crate) fn flatten(
 /// [`LocalError::Stopped`] where the call is stopped, the budget's where a fit runs out of it,
 /// and the writer's or the finish's own cause where a pcurve is not written or the body does
 /// not finish.
-fn put_on(
+pub(crate) fn put_on(
     body: &Brep,
     walls: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
@@ -1710,10 +1726,10 @@ fn on_its_faces(e: scx_brep::Edge<'_>, zone: f64, budget: &mut Budget, stop: &St
     matches!(gap, Ok(Some(g)) if g <= zone)
 }
 
-/// Whether the line or circle `curve`, over `over`, is proved within `tol` of the plane,
+/// Whether the line, circle or ellipse `curve`, over `over`, is proved within `tol` of the plane,
 /// cylinder or sphere `s` all along (row `PF7233`), in closed form: a line where both its ends are
 /// (their heights over a plane; on a cylinder both ends off its axis by its radius, on one
-/// ruling), a circle by its centre, tilt and radius (on a sphere by its axis' distance from the
+/// ruling), a circle or an ellipse by its centre, tilt and radii (on a sphere by its axis' distance from the
 /// centre, its height and radius). `false` for any other pair.
 fn stays_on(curve: &Curve, over: Extent1d, s: &Surface, tol: f64) -> bool {
     match (curve, s) {
@@ -1729,6 +1745,14 @@ fn stays_on(curve: &Curve, over: Extent1d, s: &Surface, tol: f64) -> bool {
             let tilt = c.frame().z().as_vec().cross(z).length();
             let lift = (c.frame().origin() - p.frame().origin()).dot(z).abs();
             lift + c.radius().mm() * tilt <= tol
+        }
+        (Curve::Ellipse(c), Surface::Plane(p)) => {
+            // likewise, each half-axis by its own slope off the plane
+            let z: Vec3 = p.frame().z().into();
+            let slope = |a: Vec3| a.dot(z).abs();
+            let lift = (c.frame().origin() - p.frame().origin()).dot(z).abs();
+            let (a, b) = (c.semi_x().mm(), c.semi_y().mm());
+            lift + a * slope(c.frame().x().into()) + b * slope(c.frame().y().into()) <= tol
         }
         (Curve::Line(_), Surface::Cylinder(cy)) => {
             // the two ends' vectors off the axis: near each other and of the radius' length,

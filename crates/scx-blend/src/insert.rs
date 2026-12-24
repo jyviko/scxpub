@@ -4333,8 +4333,7 @@ fn blend_asked(
     // and the planes and cylinders beside it, is blended on those (row PF7107): chosen from the
     // faces alone, whatever the size, before anything is planned; its answer stands
     if let Some((vertex, on)) = crate::flat::ends_on_openings(body, asks, &mut cx.budget(), cx)? {
-        let tol = cx.doc.resolution().approx().mm();
-        let (flat, first) = match crate::flat::flatten(body, &on, tol, cx) {
+        let (flat, first) = match crate::flat::put_on(body, &on, cx) {
             Ok(made) => made,
             Err(e) if crate::carry_on::stops(e.kind()) => {
                 return Err(crate::carry_on::stopped(e.kind(), cx));
