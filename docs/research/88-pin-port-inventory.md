@@ -160332,3 +160332,19 @@ Deleting one of two flats that cross on a ball (`scx-local`, `delete/ball_gap.rs
   `a_crossing_with_no_bound_proved_states_none_and_owes_it`; `scx-blend/tests/net_runoff.rs`
   `an_edge_between_two_nets_read_as_planes_states_its_distance_from_their_crossing` and
   `a_round_past_the_side_of_two_bowed_nets_overstates_no_edge`.
+
+## PF7457 as built (12-24): the post beside the notch on nets, tests only
+
+A post 6 x 6 x 8 at (6, 6) beside the notch at (10, 10), all rounded 1 in one blend, was refused `trace_continues_tangentially` as a
+NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove and Sample; no kernel change was needed here.
+
+- Cause: the convex pass is planned once without the arcs its rounds wrap (row `BL32`), to find them. On nets that plan's rail runs on past
+  its End at the notch's round and meets the post's foot. The round never goes there.
+- By reading, PF7176 cured it: a crossing past an End's cap at a smooth vertex is not the rail's (`plan.rs`, `past_the_cap`), as the pin's
+  `make_end_at_smooth_vertex` drops its trace there. Not bisected.
+- Tried on twelve other places and sizes (r 0.5 to 1.5), planes and nets, both modes: all clean, within 6.4e-7 mm3 of the closed form.
+- Tests: the twin at r 1 in `a_post_s_foot_turns_about_its_rounded_uprights_beside_a_notch`; the torus box's twin at 1 and 0.5 now under Prove too,
+  at its closed volumes. There the Full check finds nothing wrong and leaves two pairs undecided (`SsiRefused`, `Unresolved`), each the torus and a
+  round of this blend (row PF8538). The test takes at most those two.
+- Not landed: reading the wrapped arcs off the body and planning the pass once, which changes no figure here (row PF8539).
+- sampled: none new. retries: none. slow-downs: none. pin-shape: none.
