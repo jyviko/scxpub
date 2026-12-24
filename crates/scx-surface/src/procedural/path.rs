@@ -981,7 +981,10 @@ impl SurfaceFn<3> for Source<'_> {
 
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
         let (lo, hi) = v.ends();
-        let g = self.profile.point(v, lo + (hi - lo) / 2.0);
+        // The generator's piece is the middle's. Between two neighbouring floats the middle can
+        // round to `hi`, a break's next piece: `lo`'s is the one that holds the range.
+        let mid = lo + (hi - lo) / 2.0;
+        let g = self.profile.point(v, if mid < hi { mid } else { lo });
         let p = match self.motion {
             Motion::Path(m) => m.eval(u, g, Approach::Above),
             Motion::Screw(m) => m.eval(u, g),

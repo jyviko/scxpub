@@ -339,11 +339,19 @@ struct Left {
     power: Ivl,
 }
 
+/// The middle of `[a, b]`, `None` where it is not strictly inside: between two neighbouring
+/// floats it rounds to an end, and an end may be a break (a path's joint, a conic's quarter
+/// arc), where the series there would be the next piece's. The boxes answer for such a cell.
+fn inner_middle(a: f64, b: f64) -> Option<f64> {
+    let mid = a + 0.5 * (b - a);
+    (a < mid && mid < b).then_some(mid)
+}
+
 /// The conic arc `shape` over `[c, d]`, inside one quarter arc: its Taylor polynomial about
 /// the middle in Bernstein form, and the remainder (module docs); `None` where the series is
-/// not finite.
+/// not finite or there is no [`inner_middle`].
 fn conic_points(shape: Closed, c: f64, d: f64) -> Option<Pieced> {
-    let mid = c + 0.5 * (d - c);
+    let mid = inner_middle(c, d)?;
     let (z, one) = (Ivl::from(0.0), Ivl::from(1.0));
     let at = |t: Ivl| shape.point(Ser::of([t, one, z, z, z, z]), mid);
     let (point, over) = (at(Ivl::from(mid)), at(Ivl::new(c, d)));
@@ -470,7 +478,8 @@ impl Kept {
 }
 
 /// [`Framed`] over `[a, b]`: the Taylor coefficients about the middle to the fourth, and the
-/// fifth over the stretch; `None` where a series is not finite or the stretch spans a joint.
+/// fifth over the stretch; `None` where a series is not finite, the stretch spans a joint or
+/// it has no [`inner_middle`].
 fn framed(m: &PathMotion, (a, b): (f64, f64)) -> Option<Framed> {
     let forward = Forward::new(m);
     let z = Ivl::from(0.0);
@@ -486,7 +495,7 @@ fn framed(m: &PathMotion, (a, b): (f64, f64)) -> Option<Framed> {
         let (p, [x, y, w]) = forward.motion.frame_at(var(u), forward.side)?;
         Some([[p.x, p.y, p.z], x.to_array(), y.to_array(), w.to_array()])
     };
-    let mid = a + 0.5 * (b - a);
+    let mid = inner_middle(a, b)?;
     let (point, over) = (at(Ivl::from(mid))?, at(Ivl::new(a, b))?);
     let taylor = |narrow: bool| -> [Along; 4] {
         core::array::from_fn(|c| {

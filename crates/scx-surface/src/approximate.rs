@@ -1896,6 +1896,9 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             (0.5 * a + 0.5 * b).clamp(a, b),
             (0.5 * c + 0.5 * d).clamp(c, d),
         );
+        // Between two neighbouring floats the centre rounds to an end, which may be a break of
+        // the source: the partials there can be the next piece's, so no form is centred on it.
+        let inside = a < mu && mu < b && c < mv && mv < d;
         let (cu, cv) = (Ivl::from(mu), Ivl::from(mv));
         let key = [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()];
         let source = self.source;
@@ -1969,6 +1972,9 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             // The mean-value form about the centre, met with the enclosure over the box.
             let centred = |over: [Ivl; D], at: [Ivl; D], by_u: [Ivl; D], by_v: [Ivl; D]| {
                 let mut out = over;
+                if !inside {
+                    return out;
+                }
                 for (k, o) in out.iter_mut().enumerate() {
                     let (Some(&m), Some(&x), Some(&y)) = (at.get(k), by_u.get(k), by_v.get(k))
                     else {
@@ -2014,12 +2020,14 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
                         fit.partials_over_piece::<4>(spans, [u, v], About::Origin)?,
                     ),
                 };
-                let form = g_taylor(t, &s_at, &s_over, du, dv);
+                let form = inside.then(|| g_taylor(t, &s_at, &s_over, du, dv));
                 let met = SurfaceJet::from_fn(|i, j| {
                     let mut m = diff(f.get(i, j), s.get(i, j));
                     let others = [
                         diff(t.over.get(i, j), s_over.get(i, j)),
-                        form.get(i, j).unwrap_or([Ivl::whole(); D]),
+                        form.as_ref()
+                            .and_then(|f| f.get(i, j))
+                            .unwrap_or([Ivl::whole(); D]),
                     ];
                     for o in others {
                         for (m, y) in m.iter_mut().zip(o) {
