@@ -285,6 +285,7 @@ mod thread_tip_ease;
 mod tight_pipe_mesh;
 mod tilted_hole_boundary_ends;
 mod torus_profiles;
+mod touch_not_joined;
 mod tp_kernel_d;
 mod tube_caps_union;
 mod turned_spindles;

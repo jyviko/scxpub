@@ -797,6 +797,7 @@ fn dedup(mut poly: Vec<Point2>) -> Vec<Point2> {
     poly
 }
 
+pub(super) mod near;
 pub(super) mod parallel;
 
 #[cfg(test)]
