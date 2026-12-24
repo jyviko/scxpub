@@ -31,6 +31,7 @@ mod boss_past_rim;
 mod boss_round_fit;
 mod boss_seam;
 mod boss_sides;
+mod bowed_wall_mouth;
 mod bspline_ball;
 mod bspline_ball_contact;
 mod cap_at_cliff;

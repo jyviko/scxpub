@@ -153815,3 +153815,15 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   settings, before PF6003 too. The ball rolls on the half beside the edge and cuts into the other. The Full check names that crease on the block itself.
 - sampled: none. retries: none. slow-downs: one proof of a net as a plane on a lone round wider than that net. No pin function
   was ported.
+
+## PF7650, PF7397 as built (2026-12-24): a rolling ball asked beside nets, and a stepped mitre on a freeform wall
+
+- **RollingBall asked at a suitcase or a ball corner on a NURBS twin (PF7650).** The style was judged on the nets before anything else, so the suitcase was
+  refused `UnequalRadii`, with promotion on too. A ball corner of rounds along lines beside nets is now handed on (`corner::rolling_ball_route`): the twin is
+  the planes' torus (63304.770747 for 3, 3, 8 on a 40 cube) with promotion on, and with it off by PF7566's two passes. One that gets as far as the
+  fill with neither done is refused `NotPlanar`, not for its radii; that is conditional on getting that far, and no test reaches it. Radii with no ball
+  (3, 4, 8) are refused `UnequalRadii` as before.
+- **A stepped mitre on a freeform wall (PF7397).** The suspected fault is not there: a slot's mouth on a wall bowed as a cubic is 2496.472102534 by slices and
+  2496.4721025 as built (Prove), 2496.472093 sampled, its corner on the wall. A test only.
+- Tests: `line_turn_twins::a_rolling_ball_asked_on_a_twin_is_the_planes`, `bowed_wall_mouth`. Pin not asked for either.
+- sampled: none added. retries: none. slow-downs: none known, cost not measured. splits: none.
