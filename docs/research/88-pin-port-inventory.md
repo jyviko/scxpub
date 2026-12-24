@@ -157440,3 +157440,30 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - Not covered: bores held as nets, parallel bores, bores with a counterbore, and a body with a concave edge beside its bores keep the old
   order.
 - sampled: none new. retries: none new; `ScxRetry` is no longer owed where the choice is proved. slow-downs: none measured.
+
+## PF7865, PF7863 as built (12-24): two bores that meet once grown, beside a cut smaller than the wall; a bore ending on another's axis
+- PF7865. A block of 40 with two bores of radius 3 whose walls meet once grown by 2, one upright edge chamfered or rounded by 1: refused
+  `TopologyChanges`. The cut is smaller than the wall and has no wall of its own in the void, so it is dropped from the cavity's source
+  (`crate::drop`, the pin's collapsed face mated across). That source was then only offset face by face; the feature split, which the same
+  block takes without the cut, was never asked. Without the bores, or with either one alone, it built.
+- `drop::hollow_dropped` now asks `features::bores_meet` of the source, as `shell::hollow_choosing` asks it of the body, and takes the split
+  on the same proof, before any offset. No second route after it.
+- `features::pockets` read what lies across a face's outer loop as a pocket of the face: from the block's side the other sides and the bore
+  in them were one "pocket", so that bore was no bore to the proof. Beyond an outer loop is the rest of the body, and it is passed over. The
+  sharp block is now proved too: it takes the split up front and owes no `ScxRetry`.
+- Volumes, scx, closed form and solidcore alike: sharp 19133.907479; chamfer 1, 1.9, 2, 2.1: 19113.907479, 19071.258389, 19066.260726,
+  19061.223064; round 1, 1.9, 2, 2.1, 5: 19125.323406, 19102.918974, 19099.571185, 19096.128972, 18988.836638. The void keeps a round past the
+  wall, and a chamfer whose leg is past `2 (2 - sqrt 2)` = 1.17.
+- Not covered: a round that keeps a wall of its own (2.1, 5) is tangent to its sides, which the proof does not read; those build on the
+  offset's refusal as before (`ScxRetry`). A source with a cut dropped whose features are not proved plain bores is still refused.
+- PF7863. A drum with a bore 40 deep and an upright one of its radius ending on its axis: `Pcurves(Winds)` on main 0957a33507. Fixed by PF7485:
+  with its change to `scx_local::replace` taken out, this tree gives the defect again for every upright bore ending on the axis or below
+  it. Only tests are added: the upright bore ending on the axis, 1, 3 and 6 below it. 109457.447917, 109463.192719, 109503.990664, 109654.787111, the integral's and solidcore's.
+- solidcore refuses the upright bore ending 1 or 2 above the axis (docs/12 `shell-bore-ending-just-above-another-s-axis-refused`).
+- NURBS twins: refused, and not by the cut: one bore held as a net in a plain block is refused `Replace(Seam)` with no cut at all, and a
+  round of 1 as a net `WallTooThin`, room 1. solidcore builds every twin run (the block with no bore, one and two, sharp and cut by 1, and
+  the drum), the volumes above. The proof reads stored cylinders only.
+- Cost: instructions of the shell alone, release, one core, millions (Prove, Sample, solidcore): sharp block 43, 45, 1718 (829 before, by the
+  refused offset and the split after it); chamfer 1: 44, 46, 1738; round 1: 44, 46, 2780 (both refused before); one bore and a
+  chamfer of 1: 8, 8, unchanged; the drum 4260, 4158, 6126, unchanged.
+- sampled: none. retries: none new. pin-shape: the choice is made from the source up front, the pin from its trimmed offsets.

@@ -7221,7 +7221,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (row PF6936): builds s up to 1.5, Full clean; the Full check reports the fold (`FaceFolds`) from s = 1.51, where the top turns back by more than the zone.
 - Row: none for the refusal (scx right). Evidence: crates/scx-make/tests/face_folds.rs `a_fold_away_from_the_corners_is_found_past_the_zone`, crates/scx-local/tests/fold_in_plane.rs. Seen: pin 4ea5c83307.
 
-
 ### `pin-round-on-nurbs-faces-area-short`
 
 **solidcore's area of a block rounded on its exact NURBS faces is 3.4e-4 short of the closed form, asked for 1e-10; its volume is right, and on the plane faces its area is too.**
@@ -7290,7 +7289,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF5712): the first is `Overhang` and the second `FacesBack`, each with a point: scx-boolean `tests/pull_side.rs` `a_ceiling_only_partly_over_a_floor_is_an_overhang`, `a_rod_faces_back_where_its_lowest_ruling_is_on_the_face`.
 - The first is stated in its documentation as a limit. Row: none (scx right). Seen: pin 6fc7c8262c, run on both bodies.
 
-
 ### `pin-same-revolution-knots-in-a-short-stretch`
 
 **solidcore's reading of two surfaces of revolution as one from their generators' nets lets knots differ by 1e-12, which over a stretch no longer than that is a different surface.**
@@ -7299,7 +7297,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6fc7c8262c): `query/same_surface.rs` `same_meridian_control_net` bounds what the knots do by `degree * gap * span`, here 6e-12, so one surface at 1e-5. Read in the source, not run.
 - scx (row PF7361): carried the rule until then; the bound now holds the gap against the least stretch and the weights' spread, and what it does not prove goes to the certified comparison of the two curves.
 - Row: none. Evidence: crates/scx-surface/tests/same_revolution.rs `knots_a_little_apart_in_a_short_stretch_are_two_surfaces`.
-
 
 ### `chain-radius-law-moves-with-parametrisation`
 
@@ -7650,7 +7647,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: crates/scx-offset/tests/shell_opened_at_law_round.rs.
 - Row: PF7800. Seen: pin c72e97cac7.
 
-
 ### `strip-chamfers-each-stand-alone`
 
 **Both edges of a narrow strip chamfered wider than the strip come out as two planes meeting in a crease along it, not one chamfer across the corner.** An answer that differs on purpose (the owner's 12-14 ruling, rows PF4027 and PF4028), not a wrong volume.
@@ -7689,8 +7685,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7170): builds both sizes, 582.7033195 and 585.4110660, and the opposite pair, 582.0852870.
 - Evidence: scx-blend `tests/tangent_poles.rs` `rounds_that_meet_at_a_tangent_point_are_built_together`; the lab's points. Seen: pin 6fc7c8262c.
 
-
-
 ### `shell-ball-notch-ceiling-gone-refused`
 
 **Shelling half a ball with a round notch in its rim is refused where the wall is thick enough that the notch's ceiling leaves no inner face.**
@@ -7719,3 +7713,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: Transform Face on a chamfered pin works in one direction and fails in the next, with nothing on the model to tell them apart.
 - scx (PF8035): builds them all. The wall that stays fixes where the shared rim starts, and the moved wall's own seam is laid to end there.
 - Row: none (scx right). Evidence: crates/scx-local/tests/replace.rs `eccentric_rims_keep_a_common_seam_vertex`.
+
+### `shell-bore-ending-just-above-another-s-axis-refused`
+
+**The closed shell of a drum is refused where an upright bore breaks into another of its radius and ends just above that one's axis; ending on the axis or below it, the shell builds.**
+- Input: a drum of radius 50, height 120; a bore of radius 3, 40 deep, from (50, 0, 20) towards the axis; an upright bore of radius 3 at (15, 0) from the top down to z = 21, or 22; closed shell 2.
+- Truth: by integration over the two bores' common width, the upright one's floor (two slivers beside the other bore) 2 lower in the void: 109457.628822854 and 109459.420895963.
+- solidcore (pin bce254529d, the application's fixes on, run): `EdgeVanishes` at 21; at 22 "an offset edge's extended curve is cut at neither end". At 20, 19, 18, 17 and 14 it builds the truth.
+- scx: 109457.628822854 and 109459.420895963, Full clean; both owe `ScxRetry`.
+- Row: none (scx right). Evidence: run 12-24, PF7863. Seen: pin bce254529d.
