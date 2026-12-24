@@ -963,7 +963,8 @@ fn whether_a_blend_fits_beside_a_recess_goes_by_its_reach_on_the_ceiling() {
 /// Row `PF6593` (D132): every face its NURBS image, the ceiling among them. Read as the plane it is
 /// proved to be, the blend beside a recess is the one on the body as made, its warning too; with
 /// geometry promotion off no face is read as a plane, and a blend is that one or refused by name,
-/// never another shape.
+/// never another shape. A round that keeps a net's far edge ends the same way (row `PF8174`), beside
+/// a plain window too.
 #[test]
 fn a_net_ceiling_beside_a_recess_is_read_as_its_plane_or_refused_by_name() {
     let back = End::Back {
@@ -971,10 +972,15 @@ fn a_net_ceiling_beside_a_recess_is_read_as_its_plane_or_refused_by_name() {
         far: true,
     };
     let mut wrong = Vec::new();
-    for ends in [[End::Wall, back], [back, End::Open]] {
+    for ends in [[End::Wall, back], [back, End::Open], [End::Wall, End::Wall]] {
         let r = Recess { ends };
+        let plain = ends == [End::Wall; 2];
         let b = scx_bodyq::nurbs_twin(&r.body(), &[]).unwrap().body;
         for (d, is_round) in [(2.5, false), (5.0, false), (2.5, true), (5.0, true)] {
+            // a plain window's chamfer wider than its wall names the size that fits
+            if plain && d > WALL && !is_round {
+                continue;
+            }
             let past = ends.map(|e| if d > WALL { e.runs() } else { 0.0 });
             let across = if is_round {
                 Across::Round
@@ -1012,17 +1018,13 @@ fn a_net_ceiling_beside_a_recess_is_read_as_its_plane_or_refused_by_name() {
                                     why: RollWhy::WallFoot { .. } | RollWhy::TracedWall { .. },
                                     ..
                                 },
-                            ) if !promoted => {}
+                            ) if !(promoted || plain && is_round) => {}
                             // the crease trim's ends are read on planes as stored: named by the
                             // edge's end, as before
                             Err(InsertError::Corner {
                                 kind: CornerKind::End(EndKind::RunsOut),
                                 ..
                             }) if d < WALL => {}
-                            // row PF8174: a lone round that keeps a net's far edge (PF7782) is
-                            // refused by the Boolean under it, beside a plain window too
-                            Err(InsertError::KeptEdge { .. })
-                                if !promoted && is_round && d > WALL => {}
                             Err(e) => wrong.push(format!("{what}: {e:?}")),
                         }
                     }

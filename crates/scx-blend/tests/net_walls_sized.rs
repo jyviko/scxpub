@@ -2,6 +2,7 @@
 //! Row `PF7782`: a round bigger than the wall beside it, on nets (every face its exact NURBS
 //! image), with geometry promotion on and off. It keeps the wall's far edge as on stored planes;
 //! where a net is not the plane its corners span the round rolls past that edge and says so.
+//! Row `PF8174`: the same on walls and sizes whose foot falls between the net's samples.
 
 #![allow(
     clippy::unwrap_used,
@@ -50,8 +51,18 @@ fn with_cx<T>(settings: &Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 /// The round of `r` on the wall's edge.
 fn rounded(body: &Brep, r: f64, settings: &Settings) -> Result<Blended, InsertError> {
+    rounded_at(body, EDGE, r, settings)
+}
+
+/// The round of `r` on the edge at `at`.
+fn rounded_at(
+    body: &Brep,
+    at: [f64; 3],
+    r: f64,
+    settings: &Settings,
+) -> Result<Blended, InsertError> {
     let asks = [BlendAsk {
-        edges: vec![edge_at(body, EDGE)],
+        edges: vec![edge_at(body, at)],
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     }];
@@ -148,12 +159,16 @@ fn wall() -> Brep {
 
 const EDGE: [f64; 3] = [T, DEPTH, 0.5 * H];
 
-/// The section area above the arc of the ball tangent to `x = T` and through the far edge:
-/// `r xc - ∫_0^xc sqrt(r^2 - t^2) dt`, `xc = sqrt(r^2 - (r - T)^2)`, the ball's foot `xc` down
-/// the wall.
-fn kept_section(r: f64) -> f64 {
-    let xc = (r * r - (r - T) * (r - T)).sqrt();
+/// The section area above the arc of the ball tangent to the wall's side and through the far edge
+/// of its narrow face, `t` across: `r xc - ∫_0^xc sqrt(r^2 - s^2) ds`,
+/// `xc = sqrt(r^2 - (r - t)^2)`, the ball's foot `xc` down the side.
+fn kept_over(t: f64, r: f64) -> f64 {
+    let xc = (r * r - (r - t) * (r - t)).sqrt();
     r * xc - 0.5 * (xc * (r * r - xc * xc).sqrt() + r * r * scx_num::fmath::asin(xc / r))
+}
+
+fn kept_section(r: f64) -> f64 {
+    kept_over(T, r)
 }
 
 /// The section taken where the round rolls past, on the narrow face continued: the ball tangent
@@ -190,6 +205,44 @@ fn a_round_past_a_wall_on_nets_keeps_the_far_edge() {
                 let v = vol(&b.done.body);
                 assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} != {want}");
                 // the round reaches the far edge, so it takes the whole narrow face: 6 - 1 + 1
+                assert_eq!(b.done.body.faces().count(), 6, "{what}");
+                assert!(
+                    !says_past(&b) && owes(&b) == [false; 2],
+                    "{what}: {:?}",
+                    b.done.report
+                );
+            }
+        }
+    }
+}
+
+/// Row `PF8174`: the round's foot on a net falls at any height between the net's samples. It was
+/// read at the nearest sample, up to 3e-4 beside the foot, where the net and the ball are no
+/// further apart than 1.5e-8, and the kept edge's Boolean cut the net's border there and not the
+/// ball's.
+#[test]
+fn a_kept_edge_on_nets_is_built_wherever_the_foot_falls() {
+    for ([l, d, h], sizes) in [
+        ([8.0, 8.0, 2.0], &[2.5, 3.0][..]),
+        ([30.0, 40.0, 3.0], &[5.0]),
+        ([30.0, 60.0, 16.0], &[16.5, 17.0, 18.0, 20.0]),
+    ] {
+        let block = extrude_xy(
+            polygon(&[[0.0, 0.0], [l, 0.0], [l, d], [0.0, d]]),
+            vec![],
+            0.0,
+            h,
+        );
+        let nets = twin(&block);
+        for &r in sizes {
+            let want = l * (h * d - kept_over(h, r));
+            for (name, s) in settings() {
+                let what = format!("{l}x{d}x{h} r {r} {name}");
+                let b = rounded_at(&nets, [0.5 * l, 0.0, h], r, &s)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                sound(&what, &b.done.body);
+                let v = vol(&b.done.body);
+                assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} != {want}");
                 assert_eq!(b.done.body.faces().count(), 6, "{what}");
                 assert!(
                     !says_past(&b) && owes(&b) == [false; 2],

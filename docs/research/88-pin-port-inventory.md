@@ -160982,3 +160982,48 @@ touch. `net::grain`'s rule changes none of these. Asks that did not change were 
 `a_strip_that_passes_a_long_wall_is_not_traced_along_it`, `the_part_kept_holds_what_lies_near_the_sheet_and_little_else`,
 `a_place_the_clip_of_the_net_rounds_away_is_near`, `a_crossing_the_clip_of_a_net_rounds_away_is_not_called_nothing`,
 `a_corner_that_dips_through_a_wall_is_not_called_nothing` (the last two in both orders).
+## PF8174 as built (2026-12-24): a touch along a sweep is placed where the surfaces come deepest
+
+- A lone round wider than the wall beside it, every face a net, KeepEdges, was refused at some sizes: `KeptEdge`, the
+  Boolean's `Defect(Piece)`. A block 8 x 8 x 2 built at 2.4 and 4, not at 2.5 and 3; on planes every size built.
+- Cause: `scx-ssi/src/analytic/swept.rs`, a net proved a sweep against a cylinder. A tangent touch was placed at the nearest
+  of the run's sampled points: 2.44921875 for 2.44948974, 2.7e-4 along the net and only 1.5e-8 off the ball. The section's
+  open end then made a second point beside the round's own end and cut the net's border there, not the ball's. Whether a
+  size failed hung on where the samples fell. The blend hands the Boolean nothing wrong.
+- Now: from the deepest sample, downhill, the zero of `h'` is held between two points where the sign of `h'` is past its
+  rounding. A bracket within the resolution along the surface: its middle is the touch.
+- A wider bracket (a touch of order 4, a flat minimum), no sign of `h'` past rounding on both sides, or an extremum
+  shallower than the sample: the sample stands, as before.
+- Each slope and its rounding are read by the knot span they lie in, from inside the bracket: read by the next span, of
+  another speed, a slope drowns in the rounding and the sample stands.
+- Neighbouring parameters further apart along the surface than the resolution place nothing: the closed form is left (t2 1265O).
+- Not done: placing a flat touch at the zero of `h'''`. Two forms did, by its depth (t2 1264V) and by its distance from the
+  bracket's middle (t2 1267N). `c x^2 (x^2 + 4 a x + 6 a^2)` is `c ((x + a)^4 - 4 a^3 x - a^4)`: its touch is at 0, and at
+  `c = 2^-17`, `a = 2^-13` it differs from a touch of order 4 at `-a` by less than the rounding of `h'`. No reading tells them apart.
+- The rule, shared with two sweeps' touches (`pair.rs`, PF8248), which are solved apart: first where the touch is, by a
+  bracket of the slope or facing feet; then whether a lens is deep enough for two crossings.
+- It moves the touch for every shape that takes this route: a net that is a sweep or a revolution against a cylinder, and
+  a sweep's net against a plane along it. Two sweeps (`pair.rs`, PF7702) place their own touches and are not changed.
+- Tests: `scx-ssi` `swept::tests::a_touch_is_placed_where_the_profile_is_deepest`,
+  `a_touch_of_order_four_stands_at_its_deepest_sample`,
+  `a_flat_touch_is_not_moved_within_the_rounding_of_its_slope`,
+  `a_touch_is_not_moved_to_a_zero_of_the_third_derivative_beside_it`,
+  `a_touch_is_not_given_where_the_parameter_does_not_place_it`,
+  `a_touch_is_placed_beside_spans_of_another_speed`; `scx-blend/tests/net_walls_sized.rs`
+  `a_kept_edge_on_nets_is_built_wherever_the_foot_falls`.
+- The pin (d917cbe37f, KeepEdges) builds the 14 sizes asked on 8 x 8 x 2, 40 x 20 x 5, 30 x 40 x 3 and 30 x 60 x 16, on
+  planes and on nets, each within 1e-15 of the kept section's volume, 6 faces: the same bodies.
+- `scx-blend/src/touching_faces.rs`: at a vertex where two faces only touch, a sliver is cut off before the chain is rounded.
+  On nets with promotion off that cut left other faces (`Touching`, `OtherMaterial`), its touch being misplaced; now it is
+  clean, and the chain's ball stands still on the cylinder just cut. That is `Touching` too, with the cause `StandsStill`:
+  the bare trace refusal named an edge and a face of the cut body, which the caller does not have. Only a stand-still on
+  such a cylinder is renamed. Held by `arcs_used_up::blends_on_nets_meet_as_on_the_ball_they_are_where_promoted`, unchanged.
+- The refusal had hidden another fault (from PF6593's recesses): with promotion off no band is read on a net, so a round kept
+  on a net's far edge beside a recess ended with its edge and said nothing, 115.179 taken for 121.682. `insert::kept_over_foot`
+  reads the walls' feet on the very planes its section is read on (`Touch::nets`, through the asked edge's line) and refuses it
+  by name (`IntoMaterial`). A plane through other corners may lean along the edge by 6e-9, and then no band is read (t2 1270K);
+  a band not read on a face that has a wall's foot is refused too (`WallFoot`), never taken as clear. With promotion on it runs on to the recess's wall, as before. Beside a plain window it builds. Test:
+  `window_blend_ends::a_net_ceiling_beside_a_recess_is_read_as_its_plane_or_refused_by_name`, which took this row's refusal before, and
+  `outline::tests::a_kept_round_s_feet_are_read_on_its_section_s_planes`.
+- Not cured, another fault (PF8354): a kept round along the closed parameter of a net top is refused, `Defect(Build)`.
+- Sampled: none. Retries: none. Slow-downs: a few hundred derivative readings for each tangent run, not measured.

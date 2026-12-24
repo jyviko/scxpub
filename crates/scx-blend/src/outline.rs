@@ -1434,6 +1434,7 @@ pub(crate) fn keep(
         }
     };
     let (e, r) = (t.edge, t.r);
+    crate::insert::kept_over_foot(body, plan, asks, (e, &t.nets), budget, cx)?;
     let res = cx.doc.resolution();
     let built = region(body, &t, res, budget, cx)?;
     let Some(def_res) = Resolution::new(res.approx() * 2.0) else {
@@ -2132,12 +2133,21 @@ fn touch(
     let Some(kept_as) = kept_as else {
         return Ok(None);
     };
+    let supports = nets
+        .iter()
+        .filter(|(f, _)| *f == kept || *f == off)
+        .map(|(f, own)| {
+            let (at, normal) = own.plane();
+            (*f, at, normal)
+        })
+        .collect();
     let touch = Box::new(Touch {
         edge: e,
         kept,
         kept_as,
         promoted: false,
         carried,
+        nets: supports,
         off,
         onto,
         far,
@@ -2328,6 +2338,7 @@ fn rolled(
         kept_as,
         promoted: false,
         carried: 0.0,
+        nets: Vec::new(),
         off,
         onto,
         far,
@@ -3112,6 +3123,161 @@ mod tests {
                         // counted before it)
                         Err(InsertError::KeptEdge { .. }) if bow == 0.0 && base != 0.0 => {}
                         Err(e) => panic!("{what}: {e:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row PF8174 (t2 1270K): a wall 3 thick with a window 30 wide under a ceiling at 45, open past one
+    /// of its ends to a recess's wall 5 on, or with walls at both; every face a net, geometry promotion
+    /// off. The ceiling's corner at `(1, 20)` stands 2e-7 high, within the resolution: a plane through
+    /// any corner and the farthest from it leans along the picked edge, the section's own does not.
+    /// The feet are read on the section's: the round that runs on is refused, wherever the ceiling's
+    /// loop starts, and the one between two walls is built.
+    #[test]
+    fn a_kept_round_s_feet_are_read_on_its_section_s_planes() {
+        use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
+        use scx_planar::{Region, Segment};
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let prism = |outer: &[[f64; 2]], z: [f64; 2]| {
+            let n = outer.len();
+            let at = |i: usize| Point2::new(outer[i % n][0], outer[i % n][1]);
+            let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
+            let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+            let span = Span::new(mm(z[0]), mm(z[1]));
+            extrude(
+                &region,
+                &Frame::WORLD,
+                span,
+                &mut scx_brep::op::PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body
+        };
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_geometry_promotion_disabled(true);
+        let recess = [
+            [-1.0, -15.0],
+            [4.0, -15.0],
+            [4.0, 20.0],
+            [1.0, 20.0],
+            [1.0, 15.0],
+            [-1.0, 15.0],
+        ];
+        let plain = [[-1.0, -15.0], [4.0, -15.0], [4.0, 15.0], [-1.0, 15.0]];
+        for (window, runs_on) in [(&recess[..], true), (&plain[..], false)] {
+            let wall = prism(
+                &[[0.0, -25.0], [3.0, -25.0], [3.0, 30.0], [0.0, 30.0]],
+                [0.0, 60.0],
+            );
+            let cut = boolean(
+                &wall,
+                &prism(window, [15.0, 45.0]),
+                BooleanOp::Subtract,
+                &mut scx_brep::op::PlainCx::new().cx(&doc),
+            )
+            .unwrap();
+            let body = scx_bodyq::nurbs_twin(&cut.body, &[]).unwrap().body;
+            let ceiling = |b: &Brep| {
+                b.faces()
+                    .find(|f| {
+                        let on =
+                            |u: scx_brep::Use<'_>| (u.edge().start().point().z - 45.0).abs() < 1e-3;
+                        f.uses().all(on)
+                    })
+                    .unwrap()
+                    .id()
+            };
+            for turn in 0..window.len() {
+                for lift in [0.0, 2e-7] {
+                    let what = format!("runs on {runs_on}, loop turned {turn}, lifted {lift}");
+                    let id = ceiling(&body);
+                    let corner = body
+                        .vertices()
+                        .find(|v| (v.point() - Point3::new(1.0, 20.0, 45.0)).length() < 1e-9)
+                        .map(scx_brep::Vertex::id);
+                    assert_eq!(corner.is_some(), runs_on, "{what}");
+                    let mut d = body.clone().into_draft();
+                    if let Some(v) = corner {
+                        d.vertex_mut(v).unwrap().point.z += lift;
+                    }
+                    d.face_mut(id).unwrap().loops[0].uses.rotate_left(turn);
+                    let b = d.finish(&doc).unwrap().0;
+                    let edge = b
+                        .edges()
+                        .find(|e| {
+                            let m = e.start().point() + (e.end().point() - e.start().point()) * 0.5;
+                            (m - Point3::new(0.0, 0.0, 45.0)).length() < 1e-9
+                        })
+                        .unwrap()
+                        .id();
+                    let asks = [BlendAsk {
+                        edges: vec![edge],
+                        section: Section::Circle,
+                        size: crate::Size::Radius(mm(5.0)),
+                    }];
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let mut budget = Budget::unlimited();
+                    let plan =
+                        crate::plan::plan(&b, &asks, b.resolution().zone(), &mut budget, &stop)
+                            .unwrap();
+                    let opts = BlendOptions::default();
+                    let Some(Settled::Kept { touch, .. }) =
+                        settled(&b, &plan, &asks, &opts, &mut budget, cx).unwrap()
+                    else {
+                        panic!("{what}: not kept");
+                    };
+                    assert_eq!(touch.nets.len(), 2, "{what}");
+                    let mut asked = |nets: &[(FaceId, Point3, Vec3)]| {
+                        crate::insert::kept_over_foot(
+                            &b,
+                            &plan,
+                            &asks,
+                            (edge, nets),
+                            &mut budget,
+                            cx,
+                        )
+                    };
+                    let guard = asked(&touch.nets);
+                    // a support that leans along the edge gives no band: that is not clear
+                    let leans = Vec3::new(0.0, 5.7e-9, 0.0);
+                    let lost: Vec<_> = touch
+                        .nets
+                        .iter()
+                        .map(|&(f, p, n)| (f, p, n + leans))
+                        .collect();
+                    let lost = asked(&lost);
+                    assert!(
+                        matches!(
+                            lost,
+                            Err(InsertError::Unrolled {
+                                why: RollWhy::WallFoot { .. },
+                                ..
+                            })
+                        ),
+                        "{what}: {lost:?}"
+                    );
+                    let made = crate::blend_with(&b, &asks, &opts, cx);
+                    if runs_on {
+                        assert!(
+                            matches!(guard, Err(InsertError::IntoMaterial { .. })),
+                            "{what}: {guard:?}"
+                        );
+                        assert!(
+                            matches!(
+                                made,
+                                Err(InsertError::IntoMaterial { .. } | InsertError::TooLarge { .. })
+                            ),
+                            "{what}: {:?}",
+                            made.map(|_| "built")
+                        );
+                    } else {
+                        assert!(guard.is_ok(), "{what}: {guard:?}");
+                        assert!(made.is_ok(), "{what}: {:?}", made.map(|_| "built"));
                     }
                 }
             }
