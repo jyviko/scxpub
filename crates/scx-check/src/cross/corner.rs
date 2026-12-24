@@ -475,9 +475,9 @@ use scx_nurbs_surface::{Boundary, ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
 
-use super::band::KeptSpeeds;
+use super::band::{KeptSpeeds, Trims};
 use super::{Bound, box_lower, line_apart};
-use crate::gaps::{allowance, trim_bound};
+use crate::gaps::allowance;
 
 mod half_space;
 #[cfg(test)]
@@ -2695,7 +2695,7 @@ fn edge_ball(
     cone: &Dirs,
     m: Reach<'_>,
     centred: &dyn Fn() -> Option<[f64; 2]>,
-    trims: &[(EdgeId, [f64; 2])],
+    trims: &Trims,
 ) -> Option<Local> {
     let (edges, own) = shared_edge(passages, ccw, [arcs_a, arcs_b], [sec_a, sec_b])?;
     // A gap piece that leaves the inner disc must reach a shared edge's end (module doc, "Each
@@ -2754,7 +2754,7 @@ fn edge_bound(
     jumps: [Option<&Jump>; 2],
     ccw: [bool; 2],
     m: &Reach<'_>,
-    trims: &[(EdgeId, [f64; 2])],
+    trims: &Trims,
     (id, k): (EdgeId, usize),
     own: &Dirs,
     slopes: [f64; 2],
@@ -2796,13 +2796,13 @@ fn edge_bound(
     // PF2541), never past what the gaps prove of it (`gaps::allowance`); else the record, or
     // the trim's lift measured where the record is under the allowance (`gaps::trim_bound`).
     // The band is the wider.
-    let measured = trims.iter().find(|(e, _)| *e == id).map(|&(_, t)| t);
+    let laid = trims.laid(id);
     let mut sides = [0.0; 2];
     for (i, (side, f)) in sides.iter_mut().zip(faces).enumerate() {
         let u = edge.uses().find(|u| u.face().id() == f.id())?;
-        *side = match measured {
+        *side = match laid {
             Some(t) => t.get(i)?.min(allowance(u, zone)),
-            None => trim_bound(u, [edge.accuracy()], zone)?,
+            None => trims.bound(u, zone)?,
         };
     }
     if !sides.iter().all(|s| s.is_finite()) {
@@ -3122,7 +3122,7 @@ pub(super) fn local(
     allowed: f64,
     claim: f64,
     least: f64,
-    trims: &[(EdgeId, [f64; 2])],
+    trims: &Trims,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Local {
@@ -8058,7 +8058,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 0.0,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
@@ -8122,7 +8122,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 least,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             );
@@ -8173,7 +8173,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
-            &[],
+            &Trims::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         ) else {
@@ -8248,7 +8248,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
-            &[],
+            &Trims::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         ) else {
@@ -8377,7 +8377,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
-            &[],
+            &Trims::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         ) else {
@@ -8572,7 +8572,7 @@ mod tests {
                         1e-5,
                         1e-4,
                         0.0,
-                        &[],
+                        &Trims::default(),
                         &mut Budget::unlimited(),
                         &Stop::new(),
                     );
@@ -8679,7 +8679,7 @@ mod tests {
             1e-5,
             0.0,
             0.0,
-            &[],
+            &Trims::default(),
             &mut Budget::unlimited(),
             &Stop::new(),
         ) else {
@@ -9053,7 +9053,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 0.0,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             ) {
@@ -9126,7 +9126,7 @@ mod tests {
                 1e-5,
                 1e-4,
                 0.0,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             ) {
@@ -10636,7 +10636,7 @@ mod tests {
                 allowed,
                 1e-4,
                 0.0,
-                &[],
+                &Trims::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

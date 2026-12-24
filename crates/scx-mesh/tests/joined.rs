@@ -1,0 +1,542 @@
+// Written for solidcorex. Apache-2.0.
+//! Solids that overlap in one mesh are one solid: `reconstruct`, `faceted` and a mesh as a
+//! Boolean's tool count what they share once (row `PF8084`), whatever the order of the solids and triangles and whatever the fit. Volumes
+//! by hand.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use core::f64::consts::{FRAC_PI_4, PI, TAU};
+
+use scx_boolean::BooleanOp;
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document};
+use scx_check::Scope;
+use scx_mass::{RelAccuracy, volume};
+use scx_mesh::{
+    Fit, Form, MeshError, MeshRefusal, Proof, Reconstructed, Short, TriMesh, Weld, faceted,
+    mesh_boolean, reconstruct, weld, weld_without_repeats,
+};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{cos, sin};
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+
+type Soup = Vec<[Point3; 3]>;
+
+/// The box from `lo` to `hi`, facing out, or in as a cavity.
+fn cuboid(lo: [f64; 3], hi: [f64; 3], out: bool) -> Soup {
+    let c = |i: usize| {
+        let [x, y, z] = [0, 1, 2].map(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] });
+        Point3 { x, y, z }
+    };
+    let faces = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let mut soup = Soup::new();
+    for f in faces {
+        let mut q = f.map(c);
+        if !out {
+            q.reverse();
+        }
+        soup.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+    }
+    soup
+}
+
+/// The upright prism over a regular polygon of `n` corners at `radius` about the axis `(x, y)`,
+/// the first corner at `from` radians, from `z[0]` to `z[1]`.
+fn round(n: u32, radius: f64, from: f64, [x, y]: [f64; 2], z: [f64; 2]) -> Soup {
+    let at = |i: u32, z: f64| {
+        let a = from + TAU * f64::from(i % n) / f64::from(n);
+        Point3 {
+            x: x + radius * cos(a),
+            y: y + radius * sin(a),
+            z,
+        }
+    };
+    let mut soup = Soup::new();
+    for i in 0..n {
+        let j = i + 1;
+        soup.push([at(i, z[0]), at(j, z[0]), at(j, z[1])]);
+        soup.push([at(i, z[0]), at(j, z[1]), at(i, z[1])]);
+        if (1..n - 1).contains(&i) {
+            soup.push([at(0, z[0]), at(j, z[0]), at(i, z[0])]);
+            soup.push([at(0, z[1]), at(i, z[1]), at(j, z[1])]);
+        }
+    }
+    soup
+}
+
+fn run(mesh: &TriMesh, fit: f64) -> Result<Reconstructed, MeshError> {
+    let deviation = Length::from_mm(fit);
+    reconstruct(
+        mesh,
+        Fit { deviation },
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+}
+
+fn volume_of(body: &Brep) -> f64 {
+    let accuracy = RelAccuracy::new(1e-10).unwrap();
+    let mut plain = PlainCx::new();
+    let doc = Document::default();
+    let cx = plain.cx(&doc);
+    volume(
+        body,
+        accuracy,
+        cx.scratch,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Every order of `n` things.
+fn orders(n: usize) -> Vec<Vec<usize>> {
+    let Some(last) = n.checked_sub(1) else {
+        return vec![Vec::new()];
+    };
+    let shorter = orders(last);
+    (0..n)
+        .flat_map(|at| {
+            shorter.iter().map(move |o| {
+                let mut o = o.clone();
+                o.insert(at, last);
+                o
+            })
+        })
+        .collect()
+}
+
+/// The shells as one mesh in every order of them, each shell's triangles started at a few places.
+fn meshes(shells: &[Soup]) -> Vec<TriMesh> {
+    let mut all = Vec::new();
+    for order in orders(shells.len()) {
+        for start in [0, 5, 9] {
+            let turned = order.iter().flat_map(|&i| {
+                let mut s = shells[i].clone();
+                s.rotate_left(start);
+                s
+            });
+            let soup: Soup = turned.collect();
+            all.push(weld(&soup, Weld::Exact, &Document::default()).unwrap());
+        }
+    }
+    all
+}
+
+/// What is wrong with the joined body of `mesh`: nothing where it has the volume `want` within
+/// `within`, is sound, and says that it was joined and that its distance is not proved.
+fn fault(mesh: &TriMesh, fit: f64, want: f64, within: f64) -> Option<String> {
+    let r = match run(mesh, fit) {
+        Ok(r) => r,
+        Err(e) => return Some(format!("{e:?}")),
+    };
+    let v = volume_of(&r.body);
+    let doc = Document::default();
+    let full = scx_check::check(&r.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    let mut listed: Vec<usize> = r
+        .faces
+        .iter()
+        .flat_map(|f| f.triangles.iter().map(|t| t.index()))
+        .collect();
+    listed.sort_unstable();
+    let told = matches!(r.form, Form::Joined { .. })
+        && r.proof == Proof::Unproven { why: Short::Joined }
+        && listed.into_iter().eq(0..mesh.triangles().len());
+    let good = (v - want).abs() <= within && full.is_clean() && told;
+    (!good).then(|| format!("volume {v}, {:?}, {:?}", full.list, r.form))
+}
+
+/// The same of the mesh's facets, and of the mesh taken as a tool from a block of `room` around it.
+fn facet_fault(mesh: &TriMesh, room: &Brep, want: f64) -> Option<String> {
+    let doc = Document::default();
+    let fit = Fit {
+        deviation: Length::from_mm(1e-3),
+    };
+    let clean = |b: &Brep| {
+        scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full)
+            .unwrap()
+            .is_clean()
+    };
+    let facets = match faceted(mesh, fit, &mut PlainCx::new().cx(&doc)) {
+        Ok(f) => f.made.body,
+        Err(e) => return Some(format!("facets: {e:?}")),
+    };
+    let v = volume_of(&facets);
+    if (v - want).abs() > 1e-6 || !clean(&facets) {
+        return Some(format!("facets: {v}"));
+    }
+    let cut = match mesh_boolean(
+        room,
+        mesh,
+        BooleanOp::Subtract,
+        fit,
+        &mut PlainCx::new().cx(&doc),
+    ) {
+        Ok(r) => r.done.body,
+        Err(e) => return Some(format!("cut: {e:?}")),
+    };
+    let left = volume_of(room) - volume_of(&cut);
+    ((left - want).abs() > 1e-6 || !clean(&cut)).then(|| format!("cut: {left}"))
+}
+
+/// Block 20 x 20 x 20 with a 10 x 10 x 10 cavity and a bar, 7041, 6546 and 7060 mm3 (the pin's
+/// answers at a fit of 0.05, and 23, 18 and 20 too many at 0.002); two cubes half in each other,
+/// sharing a corner, and one inside the other (the pin counts what they share twice).
+#[test]
+fn overlapping_solids_count_what_they_share_once_in_every_order() {
+    let block = || cuboid([0.0; 3], [20.0; 3], true);
+    let bar = || cuboid([-10.0, 4.0, 14.0], [6.0, 6.0, 16.0], true);
+    let cases = [
+        (
+            "bar at a corner of the cavity",
+            vec![block(), bar(), cuboid([5.0; 3], [15.0; 3], false)],
+            7041.0,
+        ),
+        (
+            "cavity on the block's wall",
+            vec![block(), bar(), cuboid([0.0, 5.0, 5.0], [15.0; 3], false)],
+            6546.0,
+        ),
+        (
+            "bar through the wall",
+            vec![
+                block(),
+                cuboid([10.0, 9.0, 9.0], [30.0, 11.0, 11.0], true),
+                cuboid([5.0; 3], [15.0; 3], false),
+            ],
+            7060.0,
+        ),
+        (
+            "half in each other",
+            vec![block(), cuboid([10.0, 0.0, 0.0], [30.0, 20.0, 20.0], true)],
+            12000.0,
+        ),
+        (
+            "sharing a corner",
+            vec![block(), cuboid([10.0; 3], [30.0; 3], true)],
+            15000.0,
+        ),
+        (
+            "one inside the other",
+            vec![block(), cuboid([5.0; 3], [15.0; 3], true)],
+            8000.0,
+        ),
+    ];
+    let room = weld(
+        &cuboid([-20.0; 3], [40.0; 3], true),
+        Weld::Exact,
+        &Document::default(),
+    );
+    let room = run(&room.unwrap(), 0.05).unwrap().body;
+    let mut wrong = Vec::new();
+    for (name, shells, want) in &cases {
+        for (i, m) in meshes(shells).iter().enumerate() {
+            for fit in [0.05, 0.002] {
+                wrong.extend(fault(m, fit, *want, 1e-6).map(|w| (name, i, fit, w)));
+            }
+            wrong.extend(facet_fault(m, &room, *want).map(|w| (name, i, 0.0, w)));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// Three bars 20 x 4 x 4 through one another at one place: 3 x 320 less twice the shared 64.
+/// And three cubes of 10 up a diagonal, 3 mm a step.
+#[test]
+fn three_solids_that_overlap_are_one() {
+    let bars = vec![
+        cuboid([-10.0, -2.0, -2.0], [10.0, 2.0, 2.0], true),
+        cuboid([-2.0, -10.0, -2.0], [2.0, 10.0, 2.0], true),
+        cuboid([-2.0, -2.0, -10.0], [2.0, 2.0, 10.0], true),
+    ];
+    // The first two share 7 x 7 x 7, the last two too, the first and last 4 x 4 x 4, which is all
+    // three: 3000 - 343 - 343 - 64 + 64.
+    let steps = vec![
+        cuboid([0.0; 3], [10.0; 3], true),
+        cuboid([3.0; 3], [13.0; 3], true),
+        cuboid([6.0; 3], [16.0; 3], true),
+    ];
+    let mut wrong = Vec::new();
+    for (name, shells, want) in [("bars", bars, 832.0), ("steps", steps, 2314.0)] {
+        for (i, m) in meshes(&shells).iter().enumerate() {
+            wrong.extend(fault(m, 0.05, want, 1e-6).map(|w| (name, i, w)));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// A round bar of radius 3 (64 sides) 10 mm into the block and 10 out of it, made a cylinder:
+/// 8000 + 90 pi. A square prism turned an eighth in another, 30 and 20 high: 30 x 400 and 20 x
+/// (400 - the octagon they share, 8 x 10^2 tan(pi/8)).
+#[test]
+fn a_round_bar_and_a_turned_block_are_joined() {
+    let pin = vec![
+        cuboid([0.0; 3], [20.0; 3], true),
+        round(64, 3.0, 0.0, [9.0, 11.0], [10.0, 30.0]),
+    ];
+    let half = 10.0 * 2f64.sqrt();
+    let turned = vec![
+        round(4, half, 0.0, [0.0, 0.0], [0.0, 20.0]),
+        round(4, half, FRAC_PI_4, [0.0, 0.0], [-5.0, 25.0]),
+    ];
+    let octagon = 800.0 * (2f64.sqrt() - 1.0);
+    let mut wrong = Vec::new();
+    for (name, shells, want) in [
+        ("round bar", pin, 8000.0 + 90.0 * PI),
+        ("turned", turned, 30.0 * 400.0 + 20.0 * (400.0 - octagon)),
+    ] {
+        for (i, m) in meshes(&shells).iter().enumerate() {
+            wrong.extend(fault(m, 0.05, want, 1e-5).map(|w| (name, i, w)));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// A bar that starts in a cavity and runs into its wall lies inside the block's outside, and still
+/// shares material: 8000 - 1000 + 16 x 5.
+#[test]
+fn a_bar_from_a_cavity_into_its_wall_is_joined() {
+    let shells = [
+        cuboid([0.0; 3], [20.0; 3], true),
+        cuboid([5.0; 3], [15.0; 3], false),
+        cuboid([8.0, 8.0, 3.0], [12.0, 12.0, 10.0], true),
+    ];
+    let wrong: Vec<_> = meshes(&shells)
+        .iter()
+        .filter_map(|m| fault(m, 0.05, 7080.0, 1e-6))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// The same block twice is one block: a hair apart as a mesh with two shells; at the very same
+/// corners the weld refuses it, and is one shell once the repeats are taken out.
+#[test]
+fn one_solid_twice_is_one_solid() {
+    let block = cuboid([0.0; 3], [20.0; 3], true);
+    let near = cuboid([1e-6; 3], [20.0 + 1e-6; 3], true);
+    let wrong: Vec<_> = meshes(&[block.clone(), near])
+        .iter()
+        .filter_map(|m| fault(m, 0.05, 8000.0, 1e-2))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+
+    let twice: Soup = block.iter().chain(&block).copied().collect();
+    let doc = Document::default();
+    let refused = weld(&twice, Weld::Exact, &doc);
+    assert!(
+        matches!(
+            refused,
+            Err(MeshError::Refused(
+                MeshRefusal::Winding { .. } | MeshRefusal::NonManifoldEdge { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    let once = weld_without_repeats(&twice, None, Weld::Exact, &doc).unwrap();
+    let r = run(&once.mesh, 0.05).unwrap();
+    assert!((volume_of(&r.body) - 8000.0).abs() < 1e-6);
+}
+
+/// Solids that only touch, or stand apart, or in a cavity, share nothing: in a mesh of nothing
+/// else they keep the forms of a mesh without overlaps, 9000, 8125 and 8000 - 1000 + 125. Those
+/// clear of each other are sound. Two on one face keep both faces there, which the check finds.
+#[test]
+fn solids_that_share_nothing_are_not_joined() {
+    let block = || cuboid([0.0; 3], [20.0; 3], true);
+    let hollow = || cuboid([5.0; 3], [15.0; 3], false);
+    let cases = [
+        (
+            "on a face",
+            vec![block(), cuboid([20.0, 5.0, 5.0], [30.0, 15.0, 15.0], true)],
+            9000.0,
+            false,
+        ),
+        (
+            "apart",
+            vec![block(), cuboid([25.0; 3], [30.0; 3], true)],
+            8125.0,
+            true,
+        ),
+        (
+            "in the cavity",
+            vec![block(), hollow(), cuboid([7.0; 3], [12.0; 3], true)],
+            7125.0,
+            true,
+        ),
+    ];
+    let doc = Document::default();
+    let deviation = Length::from_mm(1e-3);
+    let mut wrong = Vec::new();
+    for (name, shells, want, clear) in &cases {
+        for (i, m) in meshes(shells).iter().enumerate() {
+            let made = run(m, 0.05).map(|r| (matches!(r.form, Form::Joined { .. }), r.body));
+            let facets = faceted(m, Fit { deviation }, &mut PlainCx::new().cx(&doc));
+            for got in [made, facets.map(|f| (false, f.made.body))] {
+                let (joined, body) = match got {
+                    Ok(got) => got,
+                    Err(e) => {
+                        wrong.push((name, i, format!("{e:?}")));
+                        continue;
+                    }
+                };
+                let v = volume_of(&body);
+                let full = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full);
+                let list = format!("{:?}", full.unwrap().list);
+                let found = if *clear {
+                    list == "[]"
+                } else {
+                    list.contains("ShellsTouch")
+                };
+                if joined || (v - want).abs() > 1e-6 || !found {
+                    wrong.push((name, i, format!("joined {joined}, {v}, {list}")));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// The same plate is refused in every order of the solids beside two cubes that overlap, and
+/// beside a block with a pocket flush with its face.
+#[test]
+fn a_solid_with_no_side_is_refused_whatever_else_the_mesh_holds() {
+    let plate = || cuboid([20.0 - 9e-6, 5.0, 8.0], [20.0 + 9e-6, 6.0, 9.0], true);
+    let block = || cuboid([0.0; 3], [20.0; 3], true);
+    let cubes = [
+        cuboid([40.0; 3], [60.0; 3], true),
+        cuboid([45.0; 3], [65.0; 3], true),
+    ];
+    let pocket = [
+        cuboid([80.0; 3], [100.0; 3], true),
+        cuboid([85.0, 85.0, 90.0], [95.0, 95.0, 100.0], false),
+    ];
+    let meets = |e: &MeshError| matches!(e, MeshError::Refused(MeshRefusal::ShellsMeet { .. }));
+    let doc = Document::default();
+    let deviation = Length::from_mm(1e-3);
+    let mut wrong = Vec::new();
+    for (name, [c, d]) in [("cubes", cubes), ("pocket", pocket)] {
+        for (i, m) in meshes(&[block(), plate(), c, d]).iter().enumerate() {
+            let facets = faceted(m, Fit { deviation }, &mut PlainCx::new().cx(&doc));
+            if !run(m, 0.05).is_err_and(|e| meets(&e)) || !facets.is_err_and(|e| meets(&e)) {
+                wrong.push((name, i));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A solid 1.8e-5 thick across a wall of the block, half of it either side, has no side to be on: it is
+/// refused in every order, never joined in one and kept apart in another.
+#[test]
+fn a_solid_thinner_than_the_resolution_across_a_wall_is_refused() {
+    let plate = cuboid([20.0 - 9e-6, 5.0, 8.0], [20.0 + 9e-6, 6.0, 9.0], true);
+    let block = cuboid([0.0; 3], [20.0; 3], true);
+    let meets = |e: &MeshError| matches!(e, MeshError::Refused(MeshRefusal::ShellsMeet { .. }));
+    let mut wrong = Vec::new();
+    for start in 0..12 {
+        let mut plate = plate.clone();
+        plate.rotate_left(start);
+        for soup in [[block.clone(), plate.clone()], [plate, block.clone()]] {
+            let m = weld(&soup.concat(), Weld::Exact, &Document::default()).unwrap();
+            let deviation = Length::from_mm(1e-3);
+            let doc = Document::default();
+            let facets = faceted(&m, Fit { deviation }, &mut PlainCx::new().cx(&doc));
+            if !run(&m, 0.05).is_err_and(|e| meets(&e)) || !facets.is_err_and(|e| meets(&e)) {
+                wrong.push(start);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// A tool of two solids run into each other, in a block of 40 and out of it (row `PF8110`): the
+/// tool, what a cut takes, what the intersection holds, and what the union adds. Two bars 20 x 4 x
+/// 4 share 4 x 4 x 3; two cubes of 10 share 125; and a cube of 20 with a post of 10 x 10 x 25, 15
+/// of it in the cube, has a corner of 10 x 10 x 10 and 5 x 5 x 10 of the post in the block.
+#[test]
+fn a_tool_of_overlapping_solids_takes_what_they_share_once() {
+    let doc = Document::default();
+    let deviation = Length::from_mm(1e-3);
+    let fit = Fit { deviation };
+    let block = weld(&cuboid([0.0; 3], [40.0; 3], true), Weld::Exact, &doc).unwrap();
+    let block = run(&block, 0.05).unwrap().body;
+    let cases = [
+        (
+            "bars",
+            cuboid([10.0, 18.0, 18.0], [30.0, 22.0, 22.0], true),
+            cuboid([18.0, 10.0, 17.0], [22.0, 30.0, 21.0], true),
+            [592.0, 63408.0, 592.0, 64000.0],
+        ),
+        (
+            "corner",
+            cuboid([10.0; 3], [20.0; 3], true),
+            cuboid([15.0; 3], [25.0; 3], true),
+            [1875.0, 62125.0, 1875.0, 64000.0],
+        ),
+        (
+            "out of the block",
+            cuboid([30.0; 3], [50.0; 3], true),
+            cuboid([35.0, 35.0, 20.0], [45.0; 3], true),
+            [9000.0, 62750.0, 1250.0, 71750.0],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, a, b, want) in cases {
+        for soup in [[a.clone(), b.clone()].concat(), [b, a].concat()] {
+            let tool = weld(&soup, Weld::Exact, &doc).unwrap();
+            let facets = faceted(&tool, fit, &mut PlainCx::new().cx(&doc)).map(|f| f.made.body);
+            let ops = [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Union];
+            let made = ops.map(|op| {
+                mesh_boolean(&block, &tool, op, fit, &mut PlainCx::new().cx(&doc))
+                    .map(|r| r.done.body)
+            });
+            for (i, (body, want)) in [facets].into_iter().chain(made).zip(want).enumerate() {
+                let got = body.map(|b| {
+                    let full = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full);
+                    (volume_of(&b), full.unwrap().list)
+                });
+                if !matches!(&got, Ok((v, list)) if (v - want).abs() < 1e-6 && list.is_empty()) {
+                    wrong.push((name, i, want, got));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

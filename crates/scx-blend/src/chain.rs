@@ -2,19 +2,22 @@
 //! The chain of edges a trace runs along, and the side of each face the ball lies on (the
 //! knife-edge rule), read from the geometry.
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::domain::ParamDomain;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::Surface;
-use scx_surface::blend::Side;
+use scx_surface::blend::{Section, Side};
+use scx_surface::{Definition, Surface};
 
 use crate::TraceError;
 use crate::pieces::EdgePieces;
@@ -1082,10 +1085,87 @@ pub(crate) fn share(
     Ok(Some(ways))
 }
 
+/// Whether edge `e`, read as `r`, is a round's own contact with the face it was rolled on: one
+/// of its faces is a blend tangent to its supports (any section but the chord), the edge's
+/// pcurve there is the row of one support's feet (`v = 0` or `1` of the blend's net, the
+/// surface's own `v` run back where it is flipped), and the other face lies on that support's
+/// very surface ([`carried`]). By the blend's definition the two are then tangent all along the edge: the
+/// angle its net and that surface show there (row `PF6367`: `4e-9` to `2e-7` rad, its sign
+/// turning along the seam) is the net's fit, not a crease, whatever its size. `false` where any
+/// of that does not hold, and the edge is read as before.
+fn rolled_along(body: &Brep, e: EdgeId, r: &Reading) -> bool {
+    let [f0, f1] = r.faces.map(|f| body.face(f));
+    let (Some(f0), Some(f1)) = (f0, f1) else {
+        return false;
+    };
+    let along = |round: scx_brep::Face<'_>, other: scx_brep::Face<'_>, at: Point2| {
+        let Surface::Procedural(p) = round.surface() else {
+            return false;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return false;
+        };
+        let blend = b.base().blend();
+        if blend.section() == Section::Chord {
+            return false;
+        }
+        let mut uses = round.uses().filter(|u| u.edge().id() == e);
+        let (Some(u), None) = (uses.next(), uses.next()) else {
+            return false;
+        };
+        let UseGeom::Pcurve { curve, .. } = u.geom() else {
+            return false;
+        };
+        let Some((1, v)) = crate::leave::iso::iso_of(curve) else {
+            return false;
+        };
+        let [_, flipped] = b.flip();
+        let row = if flipped { -v } else { v };
+        let [s0, s1] = blend.supports();
+        let support = if row == 0.0 {
+            s0
+        } else if row == 1.0 {
+            s1
+        } else {
+            return false;
+        };
+        if *b.place() == Affine::IDENTITY {
+            carried(other.surface(), support.surface(), at)
+        } else {
+            support
+                .surface()
+                .transformed(b.place())
+                .is_ok_and(|(s, _)| carried(other.surface(), &s, at))
+        }
+    };
+    along(f0, f1, r.uv[1]) || along(f1, f0, r.uv[0])
+}
+
+/// Whether `support` is the surface `own`, or `own` carried past its domain by its definition
+/// ([`scx_surface::extend`], as a trace runs a sweep's wall on past an open end, row `PF5521`):
+/// the same surface on `own`'s domain. The two are first compared at `at`, a point of that
+/// domain, where the carried surface is `own` bit for bit.
+fn carried(own: &Surface, support: &Surface, at: Point2) -> bool {
+    if own == support {
+        return true;
+    }
+    let (Surface::Procedural(_), Surface::Procedural(_)) = (own, support) else {
+        return false;
+    };
+    let d = support.domain();
+    let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
+        return false;
+    };
+    own.point(at) == support.point(at)
+        && scx_surface::extend(own, Extent2d::from_intervals(u, v))
+            .is_ok_and(|x| x.surface == *support)
+}
+
 /// The side of each face's surface the ball lies on, from the reading (the knife-edge
 /// rule; pin `sector_sides`): to first order, the side of surface `i` the other face runs
 /// into, `sign(b_(1-i) . n_i)`; where that does not show and the faces run on into each
-/// other (`b_0 . b_1 <= 0`) the edge is smooth; where they fold back onto each other (a
+/// other (`b_0 . b_1 <= 0`) the edge is smooth, as it is whatever its reading where a round
+/// meets the face it was rolled on ([`rolled_along`]); where they fold back onto each other (a
 /// cusp) the second order decides, `sign((k_(1-i) n_(1-i) - k_i n_i) . n_i)` for the
 /// normal curvature vectors, and faces that agree there osculate. `size` scales the
 /// second-order test.
@@ -1103,7 +1183,7 @@ pub(crate) fn decide_sides(
     let [b0, b1] = r.into;
     let first = [b1.dot(n0), b0.dot(n1)];
     let side = |x: f64| if x > 0.0 { Side::Front } else { Side::Back };
-    if first.iter().all(|x| x.abs() >= ROUNDING) {
+    if first.iter().all(|x| x.abs() >= ROUNDING) && !rolled_along(body, e, r) {
         return Ok((first.map(side), None));
     }
     if b0.dot(b1) <= 0.0 {

@@ -1621,7 +1621,8 @@ pub(crate) fn side_ends(
 /// pin's side-face turn, row `PF1631`) has no crossing on it, and reads as its own end, not as
 /// the edge's end its foot is clamped to. Where no one edge at `v` has the two side rails'
 /// faces (they share a face, or no edge joins them), the rails' own ends, as [`side_ends`].
-/// The flag says whether both were read on the side edge.
+/// The flag says whether both were read on the side edge: a choice of the turn's shape, not a
+/// proof that either rail ends there ([`ends_on_side_edge`]).
 ///
 /// # Errors
 ///
@@ -1664,6 +1665,47 @@ pub(crate) fn side_ends_on_edge(
     match (on_edge(xa, off(a1))?, on_edge(xb, off(b1))?) {
         (Some(fa), Some(fb)) => Ok(([fa, fb], true)),
         (fa, fb) => Ok(([fa.unwrap_or(xa), fb.unwrap_or(xb)], false)),
+    }
+}
+
+/// Whether side rail `rail` ends at its end `k` on the side edge `edge` (row `PF6368`), read on
+/// its support: the point its support pcurve ends at stands within `reach` of the trimmed edge.
+/// How far the rail's own curve stands off that point is another matter, held apart to `reach`
+/// and the rail's bound: the bound is the rail's distance from its support, and none of it is
+/// room along the support toward the edge. A rail that ends short of the edge, or runs past
+/// it or past its end, does not end on it.
+///
+/// # Errors
+///
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`] from the foot search on a NURBS side
+/// edge; [`CornerError::Shape`] where it has no foot.
+fn ends_on_side_edge(
+    rail: &FaceRail,
+    k: usize,
+    support: &Surface,
+    (curve, interval): (&Curve, &Extent1d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    let t = if k == 0 {
+        rail.over.min()
+    } else {
+        rail.over.max()
+    };
+    let on_support = support.point(rail.on_support.point(t));
+    let lift = reach + rail.bound.filter(|b| b.is_finite()).unwrap_or(0.0);
+    if !((rail.end_point(k) - on_support).length() <= lift) {
+        return Ok(false);
+    }
+    match curve.invert_within(on_support, Some(interval), budget, stop) {
+        Ok(i) => {
+            let foot = curve.foot_within(interval, on_support, i).point;
+            Ok((foot - on_support).length() <= reach)
+        }
+        Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(CornerError::Stopped),
+        Err(_) => Err(CornerError::Shape),
     }
 }
 
@@ -1946,24 +1988,45 @@ pub(crate) fn net_side_turn(
         );
         (side_f.surface().clone(), past, None)
     };
-    // where the large side rail runs past the side face's edge (traced past the plane end
-    // face, row `PF1631`), its cut ends where it crosses the side face's surface, nearest its
-    // end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended side
-    // surface); else at its end on the sharp edge (row `PF1144`)
+    // the large round's cut ends at its side rail's end where that is on the sharp edge, the
+    // side face's own boundary ([`ends_on_side_edge`], row `PF1144`; the pin's `new_vert_l`, `adjust_concave_corner_
+    // topology`: the rail's crossing with the side edge, read on the edge, no surface met
+    // again; row `PF6368`, a twisted side wall). Where the rail runs past the edge (traced past
+    // the plane end face, row `PF1631`), at its crossing with the side face's surface nearest
+    // its end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended
+    // side surface); one that crosses it nowhere ends at its own end
     let large_end = end(large_side, large.2);
-    // a rail that crosses the side surface only at its end on the sharp edge (its end the
-    // meeting, found at its start by no search) ends there
-    let (low_t, low) = match first_meeting(
-        &large_side.curve,
-        large_side.over,
-        large_end,
-        (&side, past),
-        res,
-        budget,
-        stop,
-    )? {
+    let large_on_edge = match side_edge_at(body, v, [a1.face, b1.face]) {
+        Some((curve, interval)) => {
+            let support = body.face(large_side.face).ok_or(CornerError::Faces)?;
+            ends_on_side_edge(
+                large_side,
+                large.2,
+                support.surface(),
+                (&curve, &interval),
+                reach,
+                budget,
+                stop,
+            )?
+        }
+        None => false,
+    };
+    let met = if large_on_edge {
+        None
+    } else {
+        first_meeting(
+            &large_side.curve,
+            large_side.over,
+            large_end,
+            (&side, past),
+            res,
+            budget,
+            stop,
+        )?
+    };
+    let (low_t, low) = match met {
         Some((t, p, _)) => (t, p),
-        None if !runs_on => (large_end, large_side.curve.point(large_end)),
+        None if large_on_edge || !runs_on => (large_end, large_side.curve.point(large_end)),
         None => return Err(apart),
     };
     let large_surface = if large_face.exact.is_some() {
@@ -4023,11 +4086,7 @@ fn meets_ring(
             budget,
             stop,
         )
-        .map_err(|e| match e {
-            SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
-            SurfaceError::Stopped => CornerError::Stopped,
-            _ => CornerError::Shape,
-        })?;
+        .map_err(meeting_refused)?;
         let away = |h: &CurveSurfaceHit| match h {
             CurveSurfaceHit::Point { point, .. } => {
                 ends.iter().all(|e| !((*point - *e).length() <= reach))
@@ -5624,12 +5683,16 @@ pub(crate) fn first_meeting(
 }
 
 /// The refusal of a rail's meeting search ([`first_meeting`]): the budget's, the stop's, else
-/// [`CornerError::Shape`].
+/// the intersector's own cause ([`CornerError::MeetingUndecided`],
+/// [`CornerError::MeetingRefused`]).
 fn meeting_refused(e: SurfaceError) -> CornerError {
     match e {
         SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
         SurfaceError::Stopped => CornerError::Stopped,
-        _ => CornerError::Shape,
+        SurfaceError::Undecided { t } => CornerError::MeetingUndecided { t },
+        cause => CornerError::MeetingRefused {
+            cause: cause.name(),
+        },
     }
 }
 
@@ -7435,6 +7498,63 @@ mod nearest_meeting_tests {
             bound: None,
             pole: false,
         }
+    }
+
+    /// Row `PF6368`: a side rail ends on the side edge where its support point stands within
+    /// the reach of it, whatever its bound: the edge is `x = 0`, `y` in `[0, 1]` on the plane
+    /// `z = 0`, and the rail runs to `(-short, y)` on it, its own curve `lift` above, from
+    /// either side in parameter.
+    #[test]
+    fn a_side_rail_ends_on_the_edge_by_its_support_point_not_its_bound() {
+        let reach = 1e-3;
+        let support = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let edge = Curve::Line(Line::new(Point3::ORIGIN, Vec3::Y).unwrap());
+        let span = Extent1d::new(0.0, 1.0).unwrap();
+        let ends = |short: f64, y: f64, lift: f64, bound: Option<f64>| {
+            let mut read = [0, 1].map(|k: usize| {
+                // the rail's end `k` at its parameter 0, the rail running in from `-x`
+                let way = if k == 0 { -1.0 } else { 1.0 };
+                let over = if k == 0 { [0.0, 1.0] } else { [-1.0, 0.0] };
+                let mut rail = face_rail(
+                    Curve::Line(
+                        Line::new(Point3::new(-short, y, lift), Vec3::new(way, 0.0, 0.0)).unwrap(),
+                    ),
+                    Extent1d::new(over[0], over[1]).unwrap(),
+                );
+                rail.on_support =
+                    Curve2::Line(Line2::new(Point2::new(-short, y), Vec2::new(way, 0.0)).unwrap());
+                rail.bound = bound;
+                super::ends_on_side_edge(
+                    &rail,
+                    k,
+                    &support,
+                    (&edge, &span),
+                    reach,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            read.sort_unstable();
+            assert_eq!(read[0], read[1]);
+            read[0]
+        };
+        // on the edge, its curve off the support by a rail's fit
+        assert!(ends(0.0, 0.5, 0.0, None));
+        assert!(ends(0.5 * reach, 0.5, 0.4 * reach, Some(0.5 * reach)));
+        assert!(ends(0.0, 0.5, 1.4 * reach, Some(0.5 * reach)));
+        // short of the edge or past it by more than the reach: a loose bound is no room
+        for short in [1.25 * reach, -1.25 * reach] {
+            for bound in [None, Some(0.5 * reach), Some(100.0 * reach)] {
+                assert!(!ends(short, 0.5, 0.0, bound), "{short} {bound:?}");
+            }
+        }
+        // past the edge's own end
+        assert!(!ends(0.0, 1.0 + 1.25 * reach, 0.0, Some(0.5 * reach)));
+        // a curve farther off its support than its bound says is no record of an end there
+        assert!(!ends(0.0, 0.5, 1.6 * reach, Some(0.5 * reach)));
     }
 
     /// The cubic Bezier rail with x running -8 to 8 and y's controls `ys` (z 0), reversed

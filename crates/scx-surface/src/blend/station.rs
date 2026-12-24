@@ -37,18 +37,18 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// One support's foot: its point, its partials, the unit normal towards the ball and that
 /// normal's partials.
-struct Foot<T> {
-    p: Vec3<T>,
+pub(super) struct Foot<T> {
+    pub(super) p: Vec3<T>,
     su: Vec3<T>,
     sv: Vec3<T>,
-    m: Vec3<T>,
+    pub(super) m: Vec3<T>,
     mu: Vec3<T>,
     mv: Vec3<T>,
 }
 
 /// The foot of the jet `j`, the ball on the side `sign` of it: `m = sign n / |n|` with
 /// `n = S_u x S_v`, and `m_u = sign (n_u - n (n . n_u) / (n . n)) / |n|`, likewise in `v`.
-fn foot<T: Trig>(j: &Jet<T>, sign: f64) -> Foot<T> {
+pub(super) fn foot<T: Trig>(j: &Jet<T>, sign: f64) -> Foot<T> {
     let n = j.su.cross(j.sv);
     let nu = j.suu.cross(j.sv) + j.su.cross(j.suv);
     let nv = j.suv.cross(j.sv) + j.su.cross(j.svv);

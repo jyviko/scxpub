@@ -67,7 +67,7 @@ tags! {
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
-        /// Format versions 24 to 31: a list of every face rolled off, with no side of its seam
+        /// Format versions 24 to 33: a list of every face rolled off, with no side of its seam
         /// ([`RolledOff::fin`], row `PF5695`): read from the blend ([`sided`]).
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
@@ -77,18 +77,18 @@ tags! {
         FrontStanding = 6, "front_standing";
         /// [`SideTag::FrontStanding`] on the back.
         BackStanding = 7, "back_standing";
-        /// Format versions 25 to 31: [`SideTag::FrontLeads`] on a support standing for an
+        /// Format versions 25 to 33: [`SideTag::FrontLeads`] on a support standing for an
         /// analytic surface, which follows the rail, before the list (row `PF6347`).
         FrontLeadsStanding = 8, "front_leads_standing";
         /// [`SideTag::FrontLeadsStanding`] on the back.
         BackLeadsStanding = 9, "back_leads_standing";
-        /// Since format version 32: a list of the faces rolled off, at least one, in the
+        /// Since format version 34: a list of the faces rolled off, at least one, in the
         /// order [`Support::led_by`] added them (row `PF6336`), each with the leads it was
         /// itself rolled off after ([`put_chain`], row `PF1992`).
         FrontLeadsSided = 10, "front_leads_sided";
         /// [`SideTag::FrontLeadsSided`] on the back.
         BackLeadsSided = 11, "back_leads_sided";
-        /// Since format version 32: [`SideTag::FrontLeadsSided`] on a support standing for an
+        /// Since format version 34: [`SideTag::FrontLeadsSided`] on a support standing for an
         /// analytic surface, which follows the rail, before the list (rows `PF6347`, `PF1992`).
         FrontLeadsSidedStanding = 12, "front_leads_sided_standing";
         /// [`SideTag::FrontLeadsSidedStanding`] on the back.
@@ -111,7 +111,7 @@ tags! {
         /// [`Size::Chords`] since format version 21, its supports' leads recorded.
         /// Of a link its faces turn tangent at no end of.
         Chords = 7, "chords_led";
-        /// Since format version 32: [`Size::Chords`] of a link whose faces turn tangent at an
+        /// Since format version 34: [`Size::Chords`] of a link whose faces turn tangent at an
         /// end, which it narrows to: after its distances which ends ([`EndsTag`], row
         /// `PF5703`).
         ChordsNarrowing = 8, "chords_narrowing";
@@ -226,13 +226,13 @@ impl SideTag {
         match self {
             Self::Front | Self::Back => Written::ANY,
             Self::FrontLed | Self::BackLed => Written([21, 23]),
-            Self::FrontLeads | Self::BackLeads => Written([24, 31]),
+            Self::FrontLeads | Self::BackLeads => Written([24, 33]),
             Self::FrontStanding | Self::BackStanding => Written::since(25),
-            Self::FrontLeadsStanding | Self::BackLeadsStanding => Written([25, 31]),
+            Self::FrontLeadsStanding | Self::BackLeadsStanding => Written([25, 33]),
             Self::FrontLeadsSided
             | Self::BackLeadsSided
             | Self::FrontLeadsSidedStanding
-            | Self::BackLeadsSidedStanding => Written::since(32),
+            | Self::BackLeadsSidedStanding => Written::since(34),
         }
     }
 }
@@ -251,7 +251,7 @@ impl SizeTag {
             | Self::UnledChords => Written::ANY,
             Self::Chords => Written::since(21),
             Self::LawAlong | Self::BallLawAlong => Written::since(28),
-            Self::ChordsNarrowing => Written::since(32),
+            Self::ChordsNarrowing => Written::since(34),
         }
     }
 }
@@ -268,7 +268,7 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
 /// seam has no record refuses with [`WriteCause::NoRecord`], so a cache replays the operation
 /// rather than store a support without it (row `PF5550`). Format versions 21 to 23 wrote one lead
 /// with no count ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by [`take_one_lead`], and
-/// versions 24 to 31 a list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and, since 25, their
+/// versions 24 to 33 a list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and, since 25, their
 /// standing tags), none with the side of the seam a lead's face lies on: [`take_support`] says so
 /// and [`sided`] reads it from the blend; a support read alone with such a lead is refused
 /// ([`ReadCause::UnsidedLead`]). An empty list is no writer's spelling and is refused
@@ -326,7 +326,7 @@ struct ReadSupport {
     /// The versions that wrote that tag.
     written: Written,
     /// Where its leads are spelled with no side of their seams ([`RolledOff::fin`]; format
-    /// versions 21 to 31), the place of the tag that says so: each then stands with a side not
+    /// versions 21 to 33), the place of the tag that says so: each then stands with a side not
     /// read from the record, which [`sided`] gives it.
     unsided: Option<usize>,
 }
@@ -520,7 +520,7 @@ fn stood(blend: &Blend, range: Option<Extent1d>, at: usize) -> Result<(), ReadEr
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
 /// the seam's parameter interval, the side of the seam the face lies on ([`RolledOff::fin`],
-/// a sense, row `PF5695`, format version 32), the seed's `uv`, then the stretch of the spine
+/// a sense, row `PF5695`, format version 34), the seed's `uv`, then the stretch of the spine
 /// it is rolled off on ([`RolledOff::on`], format version 29): whether it has a lower bound
 /// and, if so, the bound, then the same for the upper.
 fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
@@ -611,7 +611,7 @@ fn take_chain<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     inner.ok_or_else(|| ReadError::new(at, ReadCause::Truncated))
 }
 
-/// A face rolled off as format versions 21 to 31 wrote it: as [`put_lead`] with no side of the
+/// A face rolled off as format versions 21 to 33 wrote it: as [`put_lead`] with no side of the
 /// seam, then the seed, then whether it is rolled off past a joint only and, if so, the joint's
 /// spine parameter and whether past means after it. The side it stands with here is not the
 /// record's ([`sided`] sets it).

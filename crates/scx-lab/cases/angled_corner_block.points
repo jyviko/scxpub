@@ -435,7 +435,7 @@ point rim_chamfer_1_nurbs
   param side_size 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 71386.890398 tol 0.0001 bug chamfer-open-chain-one-offset
-  twin scx PF6008 shape right=analytic
+  twin scx PF8219 shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid. Past the edge's end the NURBS edge's own polynomial carries the run on, 7.7e-5 mm off at the end cut
 
 point rim_chamfer_1_corner_10

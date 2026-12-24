@@ -531,6 +531,7 @@ impl Rolling<'_> {
             exits: None,
             exit_past_end: None,
             to_crossing: [0.0; 2],
+            fold: None,
             proofs: self.run.proofs(),
             grown: None,
             flat_past: [[None; 2]; 2],

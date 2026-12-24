@@ -521,7 +521,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Bound;
-use crate::gaps::{Lifts, trim_bound_by};
+use crate::gaps::{KeptLifts, Lifts, trim_bound_by};
 
 pub(super) mod both;
 pub(super) mod crease;
@@ -1130,7 +1130,7 @@ impl KeptSpeeds {
 
 /// Upper bounds of `|S_u|` and `|S_v|` over `uv`: certified, from [`Surface::along`] on the
 /// three axes; `None` where one is not finite.
-pub(super) fn speeds(s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
+pub(crate) fn speeds(s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
     speeds_of(&axis_speeds(s, uv)?)
 }
 
@@ -1201,11 +1201,27 @@ pub(super) fn banded(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Banded {
+    let mut out = Banded {
+        trims: Trims::of(body, shared),
+        ..Banded::default()
+    };
     let laid: Vec<(EdgeId, Laid<'_>)> = shared
         .iter()
         .filter_map(|&e| {
             laid_along(
-                body, faces, surfaces, boxes, ends, e, speeds, pads, allowed, 1.0, lifts, budget,
+                body,
+                faces,
+                surfaces,
+                boxes,
+                ends,
+                e,
+                speeds,
+                pads,
+                allowed,
+                1.0,
+                lifts,
+                &out.trims.lifts,
+                budget,
             )
             .map(|l| (e, Laid { defined, ..l }))
         })
@@ -1220,10 +1236,9 @@ pub(super) fn banded(
                 Kind::Tube(_) => None,
             });
         if past.is_some_and(|rest: Vec<Extent2d>| !rest.is_empty()) {
-            return Banded::default();
+            return out;
         }
     }
-    let mut out = Banded::default();
     // Each edge's image link, kept for its narrowed search (below), whose sides read the same
     // images at the same accuracies (row PF4979).
     let mut links = KeptLinks::default();
@@ -1238,7 +1253,7 @@ pub(super) fn banded(
         // pcurve's image's distance from the edge over its whole span whatever the band's
         // proof reads (module doc, "Measured edges"), and a corner ball at the edge's end
         // reads it (`corner` module doc, "A shared edge decides its own band"; row PF2541).
-        out.trims.push((e, [l.sides[0].acc, l.sides[1].acc]));
+        out.trims.lay(e, [l.sides[0].acc, l.sides[1].acc]);
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
         let mut finer = Finer::of(share);
         let band = band_of(
@@ -1268,6 +1283,7 @@ pub(super) fn banded(
                 allowed,
                 RING_NARROW,
                 lifts,
+                &out.trims.lifts,
                 budget,
             )
         {
@@ -1342,7 +1358,40 @@ impl Finer {
 }
 
 /// Each laid edge's two trims' distances from it, the faces' in order ([`Banded::trims`]).
-pub(super) type Trims = Vec<(EdgeId, [f64; 2])>;
+#[derive(Default)]
+pub(super) struct Trims {
+    laid: Vec<(EdgeId, [f64; 2])>,
+    /// The lifts searched for the pair, laid edges' and others'.
+    lifts: KeptLifts,
+}
+
+impl Trims {
+    /// None laid, with room for the lifts of the pair's `shared` edges.
+    pub(super) fn of(body: &Brep, shared: &[EdgeId]) -> Self {
+        Self {
+            laid: Vec::new(),
+            lifts: KeptLifts::of(body, shared),
+        }
+    }
+
+    /// Adds the edge `e`, its two trims within `sides` of it, in the pair's order of faces.
+    pub(super) fn lay(&mut self, e: EdgeId, sides: [f64; 2]) {
+        self.laid.push((e, sides));
+    }
+
+    /// The two trims' distances from the edge `e`, where it was laid.
+    pub(super) fn laid(&self, e: EdgeId) -> Option<[f64; 2]> {
+        self.laid.iter().find(|(x, _)| *x == e).map(|&(_, t)| t)
+    }
+
+    /// How far use `u`'s trim lies from its edge, for one that was not laid
+    /// ([`trim_bound`](crate::gaps::trim_bound) with the edge's own record), its lift searched
+    /// once a pair ([`KeptLifts`]).
+    pub(super) fn bound(&self, u: scx_brep::Use<'_>, zone: f64) -> Option<f64> {
+        let records = [u.edge().accuracy()];
+        trim_bound_by(u, records, zone, Lifts::SEARCHED, &self.lifts)
+    }
+}
 
 /// The two faces' sides along a shared edge, laid before anything is proved: each a side of
 /// its face's box or a tube along its pcurve, with the edge's curve, parameters and parting.
@@ -1381,6 +1430,7 @@ fn laid_along<'a>(
     allowed: f64,
     share: f64,
     lifts: Lifts,
+    kept: &KeptLifts,
     budget: &mut Budget,
 ) -> Option<Laid<'a>> {
     let edge = body.edge(e)?;
@@ -1431,7 +1481,7 @@ fn laid_along<'a>(
         // vertex, by its corner ([`super::corners_in`]).
         // Under the sampled arm of the gate's decision site `GateLiftSampled` (row PF4905) a
         // costly use's lift is read at the pin's trim samples (`gaps::trim_bound_by`).
-        let acc = trim_bound_by(found, [edge.accuracy(), found.bound()], zone, lifts)?;
+        let acc = trim_bound_by(found, [edge.accuracy(), found.bound()], zone, lifts, kept)?;
         let UseGeom::Pcurve {
             curve: pcurve,
             interval: on,
@@ -2112,7 +2162,8 @@ fn band_of(
                 if widest.is_none_or(|w| want <= w.r) {
                     return true;
                 }
-                let trims = [(edge.id(), [sides[0].acc, sides[1].acc])];
+                let mut trims = Trims::default();
+                trims.lay(edge.id(), [sides[0].acc, sides[1].acc]);
                 let ball = super::corner::local(
                     body, faces, surfaces, bounds, v, 0.0, allowed, 0.0, want, &trims, budget, stop,
                 );

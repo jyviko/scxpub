@@ -199,6 +199,7 @@ mod tip;
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, line_of};
+use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
 use crate::room::touched;
@@ -326,6 +327,10 @@ struct Round {
     /// face the plan names off, and the other judged by the pin's own judge
     /// ([`turned_off`]). Unread for other rounds.
     off: [bool; 2],
+    /// For a turned chamfer that stops on a [`Floor`] past a short face, that face's far point
+    /// and where the chord meets the floor there, from the edge ([`chord_floors`], row `PF7856`),
+    /// in the order of `feet`: the section stops at the floor.
+    floors: [Option<[Vec3; 2]>; 2],
     /// The warning on a chamfer beside a wall that bends, its faces bending on an exact
     /// section but read on the straight section at other sizes than asked
     /// ([`crate::chamfer_section::Exact::note`], row `PF4830`): noted on the operation only
@@ -626,11 +631,11 @@ pub(crate) fn crease(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
-    crease_stopped(body, plan, asks, overflow, &[], budget, cx)
+    crease_stopped(body, plan, asks, overflow, (&[], &[]), budget, cx)
 }
 
 /// [`crease`] with each round's region kept on the open side of the walls `stops` gives it
-/// ([`PastSide::stop`], row PF4948).
+/// ([`PastSide::stop`], row PF4948), a chamfer's section cut at its `floors` ([`Floor`]).
 ///
 /// # Errors
 ///
@@ -640,12 +645,20 @@ pub(crate) fn crease_stopped(
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
-    stops: &[(EdgeId, StopWall)],
+    (stops, floors): (&[(EdgeId, StopWall)], &[Floor]),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
     let entry = Entry::Overflow;
-    let ready = match prepare(body, plan, asks, overflow, (entry, stops), budget, cx) {
+    let ready = match prepare(
+        body,
+        plan,
+        asks,
+        overflow,
+        (entry, stops, floors),
+        budget,
+        cx,
+    ) {
         Ok(r) => r,
         // a round on a plane and a cone wall, decided from the geometry in closed form before
         // any march, with no cause to refuse or with its centres folding back past an end of
@@ -779,7 +792,15 @@ pub(crate) fn meet(
     let Some(overflow) = met_ends(body, plan, tol, gap) else {
         return Ok(None);
     };
-    let ready = prepare(body, plan, asks, overflow, (Entry::Meet, &[]), budget, cx)?;
+    let ready = prepare(
+        body,
+        plan,
+        asks,
+        overflow,
+        (Entry::Meet, &[], &[]),
+        budget,
+        cx,
+    )?;
     take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
@@ -836,7 +857,7 @@ pub(crate) fn walled_fill(
         plan,
         asks,
         overflow,
-        (Entry::Overflow, &[]),
+        (Entry::Overflow, &[], &[]),
         budget,
         cx,
     )?;
@@ -1999,7 +2020,7 @@ pub(crate) fn beyond_refused(
         plan,
         asks,
         overflow,
-        (Entry::Overflow, &[]),
+        (Entry::Overflow, &[], &[]),
         budget,
         cx,
     ) {
@@ -2062,7 +2083,7 @@ fn cut_rounds(
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
-    (entry, stops): (Entry, &[(EdgeId, StopWall)]),
+    (entry, stops, cut_at): (Entry, &[(EdgeId, StopWall)], &[Floor]),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Cuts, InsertError> {
@@ -2159,6 +2180,10 @@ fn cut_rounds(
             }
             if r.turned.is_some() {
                 r.off = turned_off(body, plan, &r, ask, budget, cx)?;
+                match chord_floors(body, &r, cut_at, tol) {
+                    Some(cut) => r.floors = cut,
+                    None => return Err(refuse(RollWhy::Section)),
+                }
             }
             // a concave turned round is taken only where its rail runs off a plane square to
             // the axis across convex rims onto planar walls, which trim it (row PF2225, the
@@ -2364,7 +2389,7 @@ fn prepare(
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
-    (entry, stops): (Entry, &[(EdgeId, StopWall)]),
+    (entry, stops, floors): (Entry, &[(EdgeId, StopWall)], &[Floor]),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Ready, InsertError> {
@@ -2380,7 +2405,15 @@ fn prepare(
         flats,
         fill,
         near,
-    } = cut_rounds(body, plan, asks, overflow, (entry, stops), budget, cx)?;
+    } = cut_rounds(
+        body,
+        plan,
+        asks,
+        overflow,
+        (entry, stops, floors),
+        budget,
+        cx,
+    )?;
     // entered by [`meet`]'s test, every two regions are proved apart or meet back to back
     let near = near.or_else(|| (entry == Entry::Meet).then_some(overflow_chain(&overflow)));
     let gap = cx.doc.resolution().zone().mm();
@@ -4199,12 +4232,12 @@ fn section(
                     return Ok(Err(RollWhy::NotExact));
                 };
                 let folds = b
-                    .balls_fold(run, tol, cx.stop)
+                    .balls_fold(run, tol, [false; 2], cx.stop)
                     .map_err(|_| InsertError::Stopped)?;
                 // a linear rolling-ball law is its cone (above); a cross-section law's
                 // sections are square to the edge, linear or not
                 let rolling = x.round() == LawRound::RollingBall;
-                if (rolling && linear(x.values())) || folds.is_some() {
+                if (rolling && linear(x.values())) || !folds.is_clear() {
                     return Ok(Err(RollWhy::Section));
                 }
                 Some(Taper::Net {
@@ -4233,6 +4266,7 @@ fn section(
         walls,
         taper,
         off: [false; 2],
+        floors: [None; 2],
         note,
         arcs: Vec::new(),
         across: Vec::new(),
@@ -7459,6 +7493,294 @@ fn turned_off(
     Ok(off)
 }
 
+/// A floor a turned chamfer stops on (row `PF7856`): a concave circle about the axis of the
+/// picked edge's own, the far side of a face shorter than the chamfer reaches (the foot of a low
+/// boss, of a shallow counterbore's wall). [`coaxial_floor`] reads it; the judgement of a wall's
+/// foot under [`crate::WallFoot::Stop`] names it, and the section is cut there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Floor {
+    /// The picked edge.
+    pub(crate) edge: EdgeId,
+    /// Its short face.
+    pub(crate) face: FaceId,
+    /// The face's far circle, where the floor starts.
+    pub(crate) foot: EdgeId,
+}
+
+/// A floor read by [`coaxial_floor`] in the half plane through the picked edge's start. Its
+/// lengths are upper bounds, enclosed from the stored frame: a cone whose origin stands 2^40
+/// from the foot rounds the foot's height there by more than the tolerance.
+pub(crate) struct ReadFloor {
+    /// The foot there, from the edge's start.
+    far: Vec3,
+    /// The unit outward normal there of the floor moved onto the edge's axis
+    /// ([`ReadFloor::about`]), enclosed: square to its generator in the half plane, which is the
+    /// section's line.
+    n: Vec3<Ivl>,
+    /// How far the foot stands off the floor's own surface.
+    gap: f64,
+    /// How far the floor's axis stands off the edge's.
+    shift: f64,
+    /// How far a place moves, over its distance from the point the floor leans about, when the
+    /// floor's axis is turned onto the edge's.
+    lean: f64,
+    /// The edge's start, from that point.
+    from: Vec3<Ivl>,
+}
+
+/// `v` as an enclosure of itself.
+fn held(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
+}
+
+/// `a - b`, enclosed.
+fn between(a: Point3, b: Point3) -> Vec3<Ivl> {
+    held(a.to_vec()) - held(b.to_vec())
+}
+
+/// `v` times `by`, enclosed.
+fn times(v: Vec3<Ivl>, by: Ivl) -> Vec3<Ivl> {
+    v.map(|x| x * by)
+}
+
+/// The direction of `w`'s part square to the unit `axis`, enclosed. By two products, not by taking
+/// the part along the axis away: that would leave the rounding of a tall `w` in it.
+fn out_from(axis: Vec3<Ivl>, w: Vec3<Ivl>) -> Option<Vec3<Ivl>> {
+    axis.cross(w.cross(axis)).unit()
+}
+
+/// An upper bound on how far a frame's three stored directions, as they are used, move a unit
+/// vector from where a square frame near it does: the size of `M^T M - 1`, `M` their matrix.
+fn out_of_square(frame: &Frame) -> f64 {
+    let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(|d| held(d.as_vec()));
+    let off = |d: Vec3<Ivl>| d.norm_squared() - Ivl::from(1.0);
+    let two = Ivl::from(2.0);
+    [
+        off(x),
+        off(y),
+        off(z),
+        two * x.dot(y),
+        two * y.dot(z),
+        two * z.dot(x),
+    ]
+    .into_iter()
+    .fold(Ivl::from(0.0), |sum, e| sum + Ivl::from(e.mag()))
+    .hi
+}
+
+impl ReadFloor {
+    /// The floor `surface` about the edge's circle `(centre, axis, start)`, at the foot `far` from
+    /// `start` in that half plane, `outward` the floor's own normal there. `None` for a surface
+    /// that is no plane, cylinder or cone, or one that does not lie along the axis.
+    ///
+    /// The section's line is the generator of the floor's surface moved rigidly onto the edge's
+    /// axis, never the floor's own normal at the foot: beside its axis a cone's normal turns out of
+    /// the half plane, by the offset over the foot's radius, and the line square to it there
+    /// leans off every generator, however parallel the axes are.
+    fn about(
+        surface: &Surface,
+        (centre, axis, start): (Point3, Vec3, Point3),
+        far: Vec3,
+        outward: Vec3,
+    ) -> Option<Self> {
+        let about = held(axis).unit()?;
+        let w = between(start, centre);
+        let x0 = out_from(about, w)?;
+        let foot = |o: Point3| between(start, o) + held(far);
+        let off_axis = |o: Point3| between(o, centre).cross(about).norm().hi;
+        // how far the foot is out from the line through `o` along the unit `z`, and along it
+        let radial = |o: Point3, z: Vec3<Ivl>| {
+            let d = foot(o);
+            (d.cross(z).norm(), d.dot(z))
+        };
+        // an axis's direction, and how far its frame's stored directions move the surface about it
+        let axis_of = |f: &Frame| Some((held(f.z().as_vec()).unit()?, out_of_square(f)));
+        // the floor's axis, the point it leans about, how far that stands off the edge's axis,
+        // how far the foot is off the floor, and the normal of the floor about the edge's axis
+        let ((z, skew), o, shift, gap, n) = match surface {
+            Surface::Plane(p) => {
+                // its points are its origin and its stored x and y alone: far from the origin the
+                // stored z is not square to them, and the plane has no other skew
+                let [x, y] = [p.frame().x(), p.frame().y()].map(|d| held(d.as_vec()));
+                let (z, o) = (x.cross(y).unit()?, p.frame().origin());
+                // a plane turns about where it meets the axis, here to rounding
+                let along = between(o, centre).dot(z).mid() / held(axis).dot(z).mid();
+                let on = centre + axis * along;
+                let off = between(on, o).dot(z).mag();
+                ((z, 0.0), on, off, foot(o).dot(z).mag(), about)
+            }
+            Surface::Cylinder(c) => {
+                let o = c.frame().origin();
+                let (across, _) = radial(o, held(c.frame().z().as_vec()).unit()?);
+                let gap = (across - Ivl::from(c.radius().mm())).mag();
+                (axis_of(c.frame())?, o, off_axis(o), gap, x0)
+            }
+            Surface::Cone(c) => {
+                let (z, o) = (held(c.frame().z().as_vec()).unit()?, c.frame().origin());
+                let (across, v) = radial(o, z);
+                let there = Ivl::from(c.radius().mm()) + Ivl::from(c.slope()) * v;
+                // the nappe the foot is on, and how fast its radius grows along the edge's axis
+                let nappe = match there {
+                    Ivl { lo, .. } if lo > 0.0 => 1.0,
+                    Ivl { hi, .. } if hi < 0.0 => -1.0,
+                    _ => return None,
+                };
+                let along = c.frame().z().dot(axis).signum();
+                let grows = Ivl::from(c.slope() * along * nappe);
+                let n = (x0 - times(about, grows)).unit()?;
+                let gap = (across - there * Ivl::from(nappe)).mag();
+                (axis_of(c.frame())?, o, off_axis(o), gap, n)
+            }
+            _ => return None,
+        };
+        let sine = z.cross(about).norm().hi;
+        let faces = n.dot(held(outward));
+        // a turn moves a place by its chord, twice the sine of half the angle: at most twice the
+        // angle's own sine, being acute. The stored directions move it by `skew` more, their
+        // axis turned by at most twice that and the surface about it by as much again.
+        let lean = (Ivl::from(2.0 * sine) + Ivl::from(4.0) * Ivl::from(skew)).hi;
+        (sine <= DIR_TOL && faces.mig() > 0.0).then_some(Self {
+            far,
+            n: if faces.hi < 0.0 { n.map(|x| -x) } else { n },
+            gap,
+            shift,
+            lean,
+            from: between(start, o),
+        })
+    }
+
+    /// The most the floor stands, anywhere about the axis, from what the section's straight line
+    /// out of the foot along `S`'s generator to `to` (from the edge's start) sweeps.
+    ///
+    /// `S` is the floor's surface moved rigidly onto the edge's axis, by `shift` and a turn
+    /// about a point: a place `x` from that point by at most `shift + lean |x|`. So the
+    /// foot, `gap` off the floor, is within `gap + shift + lean |x|` of `S`, and the line, along
+    /// `S`'s own generator, keeps that distance from it over its whole length. The floor is off
+    /// `S` by the same bound once more, at the farther of the line's ends.
+    fn strays(&self, to: Vec3) -> f64 {
+        let reach = |v: Vec3| (self.from + held(v)).norm().hi;
+        let (gap, shift) = (Ivl::from(self.gap), Ivl::from(self.shift));
+        let two = Ivl::from(2.0);
+        // a place turned about the edge's axis, and its own on `S`, stand this much farther
+        let far = Ivl::from(reach(self.far).max(reach(to))) + two * shift + gap;
+        (gap + two * (shift + Ivl::from(self.lean) * far)).hi
+    }
+
+    /// Where the chord from `fa` to `fb` (from the edge's start) meets the section's line, as its
+    /// share of the chord and its place. `None` where it does not surely cross the line, or the
+    /// floor itself may meet the chord farther than `tol` from there: the floor keeps within
+    /// [`Self::strays`] of the line, and the place found stands off the line by what its own
+    /// residual reads, so the chord meets the floor within the two over the sine between them.
+    fn meets(&self, [fa, fb]: [Vec3; 2], tol: f64) -> Option<(f64, Vec3)> {
+        let off = |p: Vec3| (held(p) - held(self.far)).dot(self.n);
+        let (a, b) = (off(fa), off(fb));
+        if !((a.lo > 0.0 && b.hi < 0.0) || (a.hi < 0.0 && b.lo > 0.0)) {
+            return None;
+        }
+        let s = a.mid() / (a.mid() - b.mid());
+        let to = fa + (fb - fa) * s;
+        let chord = held(fb) - held(fa);
+        let sine = chord.unit()?.dot(self.n).mig();
+        let stray = Ivl::from(self.strays(to)) + Ivl::from(off(to).mag());
+        (stray.hi <= (Ivl::from(tol) * Ivl::from(sine)).lo).then_some((s, to))
+    }
+}
+
+/// `f`'s far point in the half plane through `start` and the floor there. `None` unless the picked edge and the foot are circles about the axis
+/// `(centre, axis)`, the foot whole or covering the edge's turn, and the face across the foot is
+/// a plane square to that axis, or a cylinder or a cone about it, that faces back up the face.
+/// Directions alike to [`DIR_TOL`] do not make two circles one about the axis: at a radius of
+/// 1e5 a floor leaning by 8e-10 is 8e-5 mm off a quarter turn away. So the foot's circle and the
+/// floor beside it are held to `tol` as lengths, about the whole turn ([`ReadFloor::strays`]).
+pub(crate) fn coaxial_floor(
+    body: &Brep,
+    f: Floor,
+    (centre, axis, start): (Point3, Vec3, Point3),
+    tol: f64,
+) -> Option<ReadFloor> {
+    let w = start - centre;
+    let x0 = unit(w - axis * w.dot(axis))?;
+    let about = held(axis).unit()?;
+    let up = |o: Point3| between(o, centre).dot(about);
+    // the most a circle about `o` along `z`, `r` in radius, stands off one about the axis, a turn
+    // moving it by at most twice its sine ([`ReadFloor::about`]); `None` where it leans
+    let off_axis = |o: Point3, z: Vec3, r: f64| {
+        let sine = Ivl::from(held(z).unit()?.cross(about).norm().hi);
+        let turned = Ivl::from(2.0) * sine * Ivl::from(r);
+        (sine.hi <= DIR_TOL).then_some((between(o, centre).cross(about).norm() + turned).hi)
+    };
+    // an edge's circle about the axis: its radius, its height and its turn
+    let turn_of = |e: scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } if off_axis(c.frame().origin(), c.frame().z().into(), c.radius().mm())
+            .is_some_and(|off| off <= tol) =>
+        {
+            Some((
+                c.radius().mm(),
+                up(c.frame().origin()),
+                arc_about(centre, axis, x0, c, *interval),
+            ))
+        }
+        _ => None,
+    };
+    let (_, _, own) = turn_of(body.edge(f.edge)?)?;
+    let x = body.edge(f.foot)?;
+    let (rho, h, turn) = turn_of(x)?;
+    let whole = x.start().id() == x.end().id();
+    if !(rho > tol && (whole || arc_covers(turn, own, tol / rho))) {
+        return None;
+    }
+    let far = x0 * rho + axis * h.mid() - w;
+    // the foot itself, enclosed: what `far` is off it by is the floor's too
+    let from = between(start, centre);
+    let out = out_from(about, from)?;
+    let true_far = times(out, Ivl::from(rho)) + times(about, h) - from;
+    let missed = (true_far - held(far)).norm().hi;
+    let g = x.fins().map(|u| u.face).find(|g| *g != f.face)?;
+    let foot = start + far;
+    let outward = crate::cliff::outward_at(body, g, foot)?;
+    let mut read = ReadFloor::about(body.face(g)?.surface(), (centre, axis, start), far, outward)?;
+    read.gap = (Ivl::from(read.gap) + Ivl::from(missed)).hi;
+    let up_the_face = read.n.dot(held(unit(far)?)).hi < -DIR_TOL;
+    (read.strays(far) <= tol && up_the_face).then_some(read)
+}
+
+/// Where the section of the turned chamfer `r` is cut by `floors`, for each of its faces the far
+/// circle's point and the chord's point on the floor, from the edge at its start. `None` where a
+/// floor it reaches does not cut it so, or two leave nothing of the chord.
+fn chord_floors(
+    body: &Brep,
+    r: &Round,
+    floors: &[Floor],
+    tol: f64,
+) -> Option<[Option<[Vec3; 2]>; 2]> {
+    let mut cut = [None; 2];
+    let mut at = [0.0, 1.0];
+    let t = r.turned.as_ref()?;
+    for f in floors.iter().filter(|f| f.edge == r.edge) {
+        let k = r.faces.iter().position(|x| *x == f.face)?;
+        let foot = *r.feet.get(k)?;
+        let (into, reach) = (unit(foot)?, foot.length());
+        let floor = coaxial_floor(body, *f, (t.centre, t.axis, r.start), tol)?;
+        let far = floor.far;
+        let width = far.dot(into);
+        if width >= reach - tol {
+            continue; // the chamfer ends on the face, short of the floor
+        }
+        let on_face = width > tol && (far - into * width).length() <= tol;
+        if !(on_face && *r.off.get(k)?) {
+            return None;
+        }
+        let (s, to) = floor.meets(r.feet, tol)?;
+        *cut.get_mut(k)? = Some([far, to]);
+        *at.get_mut(k)? = s;
+    }
+    let [a, b] = at;
+    (a < b).then_some(cut)
+}
+
 /// Whether the plan has `r`'s chain off its `k`th face: the face the plan names off, or one
 /// it runs on into smoothly at a plain join of the chain's links (row `PF1299`, #10843: the
 /// plan names one face of a closed outline's walls, the first link's, and the ball is off
@@ -9728,7 +10050,30 @@ fn turned_profile(
         }
         None => Segment::line(from, to),
     };
-    let segs = vec![side(0, p, a), mid, side(1, b, p)];
+    let mut segs = Vec::with_capacity(5);
+    if r.floors == [None; 2] {
+        segs.extend([side(0, p, a), mid, side(1, b, p)]);
+    } else {
+        // the chord cut off at a floor (row `PF7856`): along the floor from the face's far side
+        // to the chord
+        let [fl0, fl1] = r.floors.map(|f| f.map(|f| f.map(|v| local(w + v))));
+        let from = if let Some([far, q]) = fl0 {
+            segs.extend([Segment::line(p, far), Segment::line(far, q)]);
+            q
+        } else {
+            segs.push(side(0, p, a));
+            a
+        };
+        if let Some([far, q]) = fl1 {
+            segs.extend([
+                Segment::line(from, q),
+                Segment::line(q, far),
+                Segment::line(far, p),
+            ]);
+        } else {
+            segs.extend([Segment::line(from, b), side(1, b, p)]);
+        }
+    }
     let reg =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
     Ok(Some((reg, frame, x0)))
@@ -10172,6 +10517,7 @@ mod tests {
             walls: [None; 2],
             taper: None,
             off: [false; 2],
+            floors: [None; 2],
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
@@ -10873,6 +11219,7 @@ mod tests {
             walls: [None; 2],
             taper: None,
             off: [false; 2],
+            floors: [None; 2],
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
@@ -11344,5 +11691,144 @@ mod tests {
             Some(absorbed)
         );
         assert!(changed_on((&body, None), absorbed, &step));
+    }
+
+    /// A cone beside the rim's axis (review 1244I): the rim about Z, the foot 100 tolerances out,
+    /// the floor a cone of slope 2 (its radius grows by 2 a height of 1) on the parallel axis a
+    /// tenth of a tolerance over, through the foot. Its normal at the foot leans off the half
+    /// plane, and the line square to that normal there leaves the cone by nearly 9 tolerances at
+    /// the chord's crossing 4e7 out; the generator about the rim's axis stays within a tenth.
+    #[test]
+    fn a_cone_beside_the_axis_is_followed_along_its_generator() {
+        let tol = 1e-5;
+        let a = 1e8 * tol; // both setbacks
+        let (rho, off) = (100.0 * tol, 0.1 * tol);
+        let foot = Point3::new(rho, 0.0, 0.0);
+        let start = Point3::new(rho, 0.0, 0.8 * a);
+        let feet = [Vec3::new(0.0, 0.0, -a), Vec3::new(a, 0.0, 0.0)];
+        let far = foot - start;
+        let radius = fmath::hypot(rho, off);
+        // the distance off a cone of slope 2 about the line along Z at that y
+        let from_cone = |p: Point3, y: f64| {
+            ((fmath::hypot(p.x, p.y - y) - radius - 2.0 * p.z) / 5f64.sqrt()).abs()
+        };
+        let outward = unit(Vec3::new(-rho / radius, off / radius, 2.0)).unwrap();
+        let read = |z: Vec3, y: f64| {
+            let turned = fmath::atan(2.0) * z.z.signum();
+            let frame = Frame::new(Point3::new(0.0, y, 0.0), z, Vec3::X).unwrap();
+            let r = Length::from_mm(radius);
+            let cone = scx_surface::Cone::new(frame, r, turned, Sense::Reversed).unwrap();
+            let about = (Point3::ORIGIN, Vec3::Z, start);
+            ReadFloor::about(&Surface::Cone(cone), about, far, outward)
+        };
+        for z in [Vec3::Z, -Vec3::Z] {
+            let floor = read(z, off).unwrap();
+            // the generator climbs by 1 in 2
+            let along = Vec3::new(2.0, 0.0, 1.0);
+            let tilt = floor.n.dot(held(along));
+            assert!(
+                tilt.lo <= 0.0 && tilt.hi >= 0.0 && tilt.mag() < 1e-13,
+                "{tilt:?}"
+            );
+            let (s, to) = floor.meets(feet, tol).unwrap();
+            // the chord z = x - a / 5 and the generator z = x / 2
+            assert!((s - 0.4).abs() < 1e-9, "{s}");
+            let p = start + to;
+            for k in 0..16 {
+                let (sin, cos) = fmath::sin_cos(f64::from(k) * PI / 8.0);
+                let r = p.x;
+                let turned = Point3::new(r * cos, r * sin, p.z);
+                let d = from_cone(turned, off);
+                assert!(d < 0.101 * tol, "{k}: {d}");
+            }
+        }
+        // the floor's own normal, as it was read before: off by nearly 9 tolerances
+        let n = outward;
+        let (fa, fb) = ((feet[0] - far).dot(n), (feet[1] - far).dot(n));
+        let to = feet[0] + (feet[1] - feet[0]) * (fa / (fa - fb));
+        let d = from_cone(start + to, off);
+        assert!(d > 8.5 * tol && d < 9.0 * tol, "{d}");
+        // farther over than the sine between chord and floor (1 / sqrt 10) leaves: refused
+        assert!(read(Vec3::Z, 2.0 * off).unwrap().meets(feet, tol).is_none());
+        // on the axis but leaning, over the 447 mm to the crossing, to a tenth of the tolerance:
+        // 1e-10 is 4.5e-8 mm and taken, 9e-10 is 4e-7 mm and refused
+        let lean = |by: f64| read(unit(Vec3::new(0.0, by, 1.0)).unwrap(), 0.0).unwrap();
+        assert!(lean(1e-10).meets(feet, tol / 10.0).is_some());
+        assert!(lean(9e-10).meets(feet, tol / 10.0).is_none());
+    }
+
+    /// A cone whose origin stands far below the foot (review 1247U): at 2^40 the foot's height
+    /// over it rounds away, and the cone read there passes through a foot nearly 3 tolerances off
+    /// it. At 2^20 what is lost is a hair: the same foot off the cone is refused for its gap, and
+    /// a foot on it is taken.
+    #[test]
+    fn a_cone_with_its_origin_far_off_is_read_to_what_its_frame_holds() {
+        let tol = 1e-5;
+        let k = fmath::tan(fmath::atan(2.0));
+        let feet = [Vec3::new(0.0, 0.0, -10.0), Vec3::new(10.0, 0.0, 0.0)];
+        let read = |high: f64, h: f64, on: bool| {
+            let base = 2.0 * high + 100.0;
+            let rho = base - k * high;
+            let start = Point3::new(rho + if on { k * h } else { 0.0 }, 0.0, 8.0 + h);
+            let frame = Frame::new(Point3::new(0.0, 0.0, high), Vec3::Z, Vec3::X).unwrap();
+            let r = Length::from_mm(base);
+            let cone = scx_surface::Cone::new(frame, r, fmath::atan(2.0), Sense::Reversed).unwrap();
+            assert_eq!(cone.slope().to_bits(), k.to_bits());
+            let outward = unit(Vec3::new(-1.0, 0.0, k)).unwrap();
+            let about = (Point3::ORIGIN, Vec3::Z, start);
+            let far = Vec3::new(0.0, 0.0, -8.0);
+            ReadFloor::about(&Surface::Cone(cone), about, far, outward).unwrap()
+        };
+        let h = fmath::powi(2.0, -15);
+        // as the plain subtraction has it: the height is the origin's alone
+        let high = fmath::powi(2.0, 40);
+        assert_eq!((h - high).to_bits(), (-high).to_bits());
+        let floor = read(high, h, false);
+        assert!(floor.gap > k * h, "{}", floor.gap);
+        assert!(floor.meets(feet, tol).is_none());
+        let high = fmath::powi(2.0, 20);
+        let floor = read(high, h, false);
+        assert!((floor.gap - k * h).abs() < 1e-8, "{}", floor.gap);
+        assert!(floor.meets(feet, tol).is_none());
+        let floor = read(high, h, true);
+        assert!(floor.gap < 1e-8, "{}", floor.gap);
+        // the chord z = x - 10 and the generator z = x / 2 - 8, from the start: at x = 4
+        let (s, to) = floor.meets(feet, tol).unwrap();
+        assert!((s - 0.4).abs() < 1e-9, "{s}");
+        assert!((to - Vec3::new(4.0, 0.0, -6.0)).length() < 1e-9, "{to:?}");
+    }
+
+    /// A plane whose origin stands far off along it (review 1254D): its x climbs by 2^-50, within
+    /// what a frame may hold, so 2^33 from the origin it stands 7.6e-6 over where its z says. The
+    /// foot is within the tolerance of it, the chord's crossing at 45 degrees is not: refused.
+    /// The same plane with its x square to the axis is taken from there.
+    #[test]
+    fn a_plane_with_its_origin_far_off_is_read_by_its_own_two_directions() {
+        let tol = 1e-5;
+        let feet = [Vec3::new(0.0, 0.0, -10.0), Vec3::new(10.0, 0.0, 0.0)];
+        let read = |away: f64, climb: f64| {
+            let origin = Point3::new(-away, 0.0, 0.0);
+            let frame = Frame::from_axes(origin, Vec3::new(1.0, 0.0, climb), Vec3::Z).unwrap();
+            assert_eq!(frame.x().z.to_bits(), climb.to_bits());
+            let start = Point3::new(100.0, 0.0, 8.0);
+            let about = (Point3::new(0.0, 0.0, 8.0), Vec3::Z, start);
+            let plane = Surface::Plane(scx_surface::Plane::new(frame));
+            ReadFloor::about(&plane, about, Vec3::new(0.0, 0.0, -8.0), Vec3::Z).unwrap()
+        };
+        let (away, climb) = (fmath::powi(2.0, 33), fmath::powi(2.0, -50));
+        let floor = read(away, climb);
+        let off = (away + 100.0) * climb;
+        assert!((floor.gap - off).abs() < 1e-9 && off < tol, "{}", floor.gap);
+        assert!(floor.meets(feet, tol).is_none());
+        // farther off, the foot itself is off the plane
+        assert!(read(fmath::powi(2.0, 40), climb).gap > 9e-4);
+        // the chord from 10 down to 10 out crosses 8 down at 2 out
+        for away in [0.0, away, fmath::powi(2.0, 40)] {
+            let floor = read(away, 0.0);
+            assert!(floor.gap < 1e-9, "{}", floor.gap);
+            let (s, to) = floor.meets(feet, tol).unwrap();
+            assert!((s - 0.2).abs() < 1e-12, "{s}");
+            assert!((to - Vec3::new(2.0, 0.0, -8.0)).length() < 1e-9, "{to:?}");
+        }
     }
 }

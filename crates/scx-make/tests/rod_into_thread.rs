@@ -706,11 +706,9 @@ fn the_touching_sections_hold_their_record_of_the_true_walls() {
     let mut seen = 0;
     for e in got.edges() {
         let Some(r) = e.accuracy() else { continue };
-        if r.basis
-            != (scx_num::cert::Basis::Sampled {
-                owed: scx_num::cert::Owed::TangentContact,
-            })
-        {
+        // whatever else the section owes beside it (row PF7569)
+        let touch = scx_num::cert::Owed::TangentContact;
+        if !r.basis.debts().sampled().any(|o| o == touch) {
             continue;
         }
         let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {

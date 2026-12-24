@@ -210,6 +210,8 @@ pub(crate) struct Rims<'a> {
     /// The caller's proofs, for the plan's traces (row PF3742, the decision site
     /// `SampledTrace`'s fork in `trace::run`); [`Proofs::Prove`] for rims made outside a plan.
     proofs: Proofs,
+    /// Whether a trace past its faces takes the `SampledTrace` fork too ([`Rims::whole_round`]).
+    whole_round: bool,
     /// Each asked edge's chain as the plan built it, with that chain's own ask, where the
     /// plan has given them ([`Rims::asked_chains`]), and the edge's link in it.
     chains: BTreeMap<EdgeId, (Arc<AskedChain>, usize)>,
@@ -277,6 +279,7 @@ impl<'a> Rims<'a> {
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
+            whole_round: false,
             chains: BTreeMap::new(),
         }
     }
@@ -303,6 +306,20 @@ impl<'a> Rims<'a> {
     pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
         self.proofs = proofs;
         self
+    }
+
+    /// These rims for a plan of closed edges' rounds, each traced whole on its supports past
+    /// their faces for a caller that decides on the trace as it is made (row PF7140,
+    /// [`crate::crease_ring`]): its trace takes the `SampledTrace` fork, which one run past an
+    /// open end does not (`trace::ChainSamples`).
+    pub(crate) const fn whole_round(mut self, whole: bool) -> Self {
+        self.whole_round = whole;
+        self
+    }
+
+    /// Whether these are such a plan's ([`Rims::whole_round`]).
+    pub(crate) const fn is_whole_round(&self) -> bool {
+        self.whole_round
     }
 
     /// The proofs the plan's traces run under ([`Rims::under`]).

@@ -11,7 +11,8 @@ use core::fmt;
 
 use scx_bodyq::BodyqError;
 use scx_brep::{
-    Absent, EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull,
+    Absent, EdgeId, Entity, FaceId, FinishCause, OpenError, PcurveWriteError, ReverseError,
+    TableFull,
 };
 use scx_curve::CurveError;
 use scx_make::{EditableError, MakeError};
@@ -401,6 +402,15 @@ impl From<TableFull> for LocalError {
     }
 }
 
+impl From<OpenError> for LocalError {
+    fn from(e: OpenError) -> Self {
+        match e {
+            OpenError::Full(e) => e.into(),
+            OpenError::Absent(e) => e.into(),
+        }
+    }
+}
+
 impl From<Absent> for LocalError {
     fn from(e: Absent) -> Self {
         Self::Defect(LocalDefect::Absent(e))
@@ -658,11 +668,15 @@ impl fmt::Display for MoveRefusal {
             Self::Separates { .. } => {
                 f.write_str("the move would cut the body into separate pieces")
             }
+            Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
             Self::PassesAsNet { .. } => f.write_str(
                 "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and reading \
                  such a face as the analytic surface it is is turned off",
             ),
+            Self::PassesThrough { .. } => {
+                f.write_str("the move would take a face through another face of the body")
+            }
             Self::SweepsOverlap { .. } => f.write_str(
                 "one moved face adds material where another cuts it away, past other faces of \
                  the body; move them one at a time",

@@ -96,7 +96,7 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 | 5 | `scx-mass` | mass properties: area, volume, centroid, moments, the signed volume, the volume of a faceted body, face and loop measures, the area of a section sheet | brep | 4,792 |
 | 5 | `scx-bodyq` | reads on finished bodies: point, curve and ray classification, ray firing, the sides at a meeting (`sides_along`, `side_at_touch`; the pin's `ShellRayWorld` and `VertexSector` as reads), the tangent-contact witness, the tight face and body boxes (certified, not kept), distance by certified critical points with a stated tie-break and a `unique` flag, contact, ray hits naming the most specific entity, Betti numbers, the sliver and thin-place finder, pick, continuity, tangent chains, face measures, recognition of planar profiles | brep, planar, ssi | 73,693 |
 | 6 | `scx-check` | the full validity check: integrity, the body validation, the geometric validity checks that intersect surfaces (with no two faces crossing away from their shared edges), the clearance reports (with two vertices within coincidence), and the outward test (the check, then a signed volume); the result contract (2.3) | bodyq, ssi, mass | 8,653 |
-| 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq | 12,766 |
+| 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq, mass, check | 12,766 |
 | 6 | `scx-hlr` | hidden lines, silhouettes, projected outlines and view projection | bodyq, ssi | 10,948 |
 | 7 | `scx-boolean` | the cellular merge, union, subtract, intersect (n-ary union and cut over the merge's regions), sections and cuts, imprint in a stated dimension order (with its vertex-sector choice), split by surface or sheet (both sides, either may be empty), trims of sheets by sheets, body-body and face-face intersection, the planar Boolean of two sheets, caller-stated incidences verified, tangent contact settled by stated facts, then closed form, then tracing, the same-body shortcut, interference (apart, touching or overlapping, with the common's volume); face and edge merge are `scx-brep` Draft methods it calls | bodyq, ssi, mass | 47,303 |
 | 7 | `scx-step` | the mapping between STEP and bodies: geometry, solids and sheets; product structure into placed instances; export writes the resolution as the context uncertainty, with per-entity accuracies | p21, stitch, check | — (`solidcore-step`, `step-export`) |
@@ -117,6 +117,12 @@ found by integrating faces, and a reconstructed mesh reads the body's exact volu
 A fifth edge, `scx-boolean` → `scx-mass`, was added on 11-27 (research 60 §6, Q3): interference
 reports the volume of the common. It makes no cycle and moves no layer, since `scx-mass` is layer 5
 and `scx-boolean` layer 7.
+
+A sixth, `scx-stitch` → `scx-check`, was added on 12-24 (row PF6547): a sheet stitched onto a solid
+fills the space it closes only where the faces it brings together, those the fill removes among
+them, are proved not to cross, by the crossing test the full check runs, so the two cannot
+disagree. `scx-check` depends on nothing at or above
+`scx-stitch`, so it makes no cycle; `layers.txt` lists it below already.
 
 Step 8's edges were added on 11-29 (research 78 §6.2, coordinator ruling E; each is a capability
 that needs it). `scx-local` adds boolean (the merge and select of the heal), bodyq (continuity and
@@ -351,7 +357,7 @@ wrong: it becomes the place where everything depends on everything.
   - The alternative, moving the point classifier into `scx-brep`, also gives no cycle, but brings
     the ray preparation that trims on read (11.1) into the data model (research 56 C.3).
 - Mass leaves `scx-bodyq` as `scx-mass` on `scx-brep`, so the mass of saved bodies takes no
-  classification. The full check leaves it as `scx-check`, which `scx-stitch` does not need.
+  classification. The full check leaves it as `scx-check`, of which `scx-stitch` takes the faces-crossing test alone.
 - Change if:
   - more than a handful of `scx-bodyq` items need private access to `scx-brep`; or
   - the slice shows `scx-surface`'s projection must be finished before `scx-brep` can be tested.
@@ -532,7 +538,7 @@ pub enum FinishCause { Structure(StructureCause), Geometry(GeometryCause) }
 - It is applied where a result leaves the kernel: each feature crate returns `Proved`, and an
   app that calls an operation crate directly calls the contract on what it keeps.
 - Operations do not call it. Internal calls are then not proved twice, and `scx-boolean` and
-  `scx-stitch`, which sit beside or below `scx-check`, need no new edge.
+  `scx-stitch` need no edge for it (`scx-stitch` has one for the crossing test, 1.1).
 - Tests prove every operation result (9.2).
 
 **C5. Whole-table copy-on-write.** This is kept as ruled on 11-26, from research 51.

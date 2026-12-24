@@ -6,7 +6,8 @@
 //! run against the senses the faces round it use them in, so the patch uses each edge the
 //! other way, as a closed body does. Open edges that meet three or more at a vertex, or
 //! that do not run on, are [`PatchCause::NotALoop`]: which loop is meant is not guessed.
-//! Holes are items in the order of their lowest edge.
+//! Holes are items in the order of their lowest edge, a flat face with holes in the order of the
+//! lowest edge of any of its loops.
 //!
 //! **A plane fill.** A loop certified within the zone of one plane is filled by a plane face
 //! ([`Fill::Plane`]): the plane of a circle or ellipse in the loop when there is one,
@@ -17,6 +18,13 @@
 //! gap ([`scx_brep::Draft::write_pcurves_projecting`]). That is exact and G0, and nothing
 //! else changes; the neighbours need not be planes (a cylinder's cap is a plane face on its
 //! circle).
+//!
+//! **A flat face with holes** ([`patch_holes`], solidcore #37306). A loop inside another in its
+//! plane is a hole of the face that loop bounds, so the two (and any other loop straight inside)
+//! are filled by one plane face, one [`Hole`] whose edges are the outline's and then the holes'.
+//! A loop inside such a hole bounds a face of its own (the `holed` module). Such loops are read
+//! together in the plane the face is made on; where they are not proved clear of each other and
+//! nested one way there, the group fails as one item, [`PatchCause::Nesting`].
 //!
 //! **The height field and MK11's patch.** Any other loop is filled as follows: four sides by
 //! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex; any other loop that
@@ -150,6 +158,7 @@
 //! the whole body's tolerance to the allowance). The loop placed, the cap closes the body as
 //! any patch does. No joins are measured, as for a plane fill.
 
+mod holed;
 mod rim;
 mod tangency;
 
@@ -159,7 +168,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use scx_brep::op::{
-    Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind, record_owed, sampled_warnings,
+    Cx, Done, Outcome, Raise, Report, Skipped, StepBudget, Warning, WarningKind, record_owed,
+    sampled_warnings,
 };
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Given,
@@ -169,8 +179,8 @@ use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
     ArcForm, CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
-    MatchedStation, Neighbour, PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill,
-    n_sided, n_sided_tangent, stands_as_height_field,
+    MatchedStation, Neighbour, PatchError, PatchSide, RingBreak, RingEdge, Tangency, coons,
+    fill_matched, iso_fill, n_sided, n_sided_tangent, ring_breaks, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -189,6 +199,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::error::{PatchCause, RepairCause, RepairDefect, RepairError};
 use crate::heal::OnItemFailure;
+use holed::Ring;
 
 /// A patched body and what each hole became.
 #[derive(Debug, Clone)]
@@ -223,7 +234,8 @@ impl Outcome for Patched {
 pub struct Hole {
     /// Its item index.
     pub item: usize,
-    /// Its edges, the input body's, in loop order from the lowest.
+    /// Its edges, the input body's, in loop order from the lowest; a flat face's holes' after
+    /// its outline's, so the lowest of all may be a hole's.
     pub edges: Vec<EdgeId>,
     /// What filled it.
     pub fill: Fill,
@@ -359,7 +371,8 @@ pub struct Join {
 
 /// `body`'s holes patched (see the [module](self)).
 ///
-/// Items are the holes, in order of their lowest edge; `on_failure` says what a failing one
+/// Items are the holes, in order of their lowest edge (a flat face with holes is one item, by the
+/// lowest edge of any of its loops); `on_failure` says what a failing one
 /// does (01 §5.2). Under [`OnItemFailure::Skip`] the others are patched, each failure in
 /// `report.skipped` (round 1). A body with no open edge is returned as it is.
 ///
@@ -387,7 +400,8 @@ pub fn patch_holes(
             holes: Vec::new(),
         });
     }
-    let loops = loops(body, &open)?;
+    let mut budget = cx.budget();
+    let loops = holed::grouped(body, loops(body, &open)?, *cx.doc, &mut budget, cx.stop)?;
     let asked = Asked {
         continuity: Continuity::G0,
         points: &[],
@@ -399,6 +413,7 @@ pub fn patch_holes(
         Route::Fill(asked),
         Host::Holes,
         on_failure,
+        budget,
         cx,
     )
 }
@@ -477,6 +492,7 @@ pub fn patch_loop(
         Route::Fill(asked),
         host,
         OnItemFailure::Stop,
+        cx.budget(),
         cx,
     )
 }
@@ -528,12 +544,13 @@ pub fn patch_on_face(
         Route::Support(&on),
         host,
         OnItemFailure::Stop,
+        cx.budget(),
         cx,
     )
 }
 
 /// The loops of a body's holes, each a loop of runs or why it is not one.
-type Loops = Vec<Result<Vec<Run>, PatchCause>>;
+type Loops = Vec<Result<Ring, PatchCause>>;
 
 /// Where a patch goes: joined into the body at its hole, or alone on a rim (row PF2701).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -570,12 +587,13 @@ fn one_loop(body: &Brep, edges: &[EdgeId], rim: bool) -> Result<(Loops, Host), R
             return Err(refuse(PatchCause::NotOpen { edge }));
         }
         let runs = rim_loop(body, &picked).map_err(refuse)?;
-        return Ok((vec![Ok(runs)], Host::Rim { not_open: edge }));
+        return Ok((vec![Ok(Ring::alone(runs))], Host::Rim { not_open: edge }));
     }
     let loops = loops(body, &picked)?;
     if loops.len() != 1 {
         return Err(refuse(PatchCause::NotOneLoop { edges: picked }));
     }
+    let loops = loops.into_iter().map(|l| l.map(Ring::alone)).collect();
     Ok((loops, Host::Holes))
 }
 
@@ -697,14 +715,14 @@ struct On<'a> {
 /// [`patch_on_face`]'s one path.
 fn patch(
     body: &Brep,
-    loops: &[Result<Vec<Run>, PatchCause>],
+    loops: &[Result<Ring, PatchCause>],
     route: Route<'_>,
     host: Host,
     on_failure: OnItemFailure,
+    mut budget: StepBudget,
     cx: &mut Cx<'_>,
 ) -> Result<Patched, RepairError> {
     let stop_at_first = matches!(on_failure, OnItemFailure::Stop);
-    let mut budget = cx.budget();
     let mut failed: Vec<Skipped<PatchCause>> = Vec::new();
     let mut placed: Vec<(usize, Vec<EdgeId>, Placed)> = Vec::new();
     // A rim's patch is made alone: the draft holds the loop's edges only (row PF2701).
@@ -715,7 +733,7 @@ fn patch(
                 .first()
                 .and_then(|l| l.as_ref().ok())
                 .ok_or(RepairError::Defect(RepairDefect::Draft))?;
-            let (d, shell) = rim_draft(body, runs)?;
+            let (d, shell) = rim_draft(body, &runs.outline)?;
             (d, Some(shell))
         }
     };
@@ -741,7 +759,7 @@ fn patch(
                 dr = trial;
                 let edges = lp
                     .as_ref()
-                    .map_or_else(|_| Vec::new(), |r| r.iter().map(|r| r.edge).collect());
+                    .map_or_else(|_| Vec::new(), |r| r.runs().map(|r| r.edge).collect());
                 placed.push((item, edges, p));
             }
             Err(Fail::Item(cause)) => {
@@ -1107,6 +1125,19 @@ fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError)
     }
 }
 
+/// The curves of `runs`, each with its interval and the patch's sense on it.
+fn sides_of<'a>(body: &'a Brep, runs: &[Run]) -> Result<Vec<(&'a Curve, Extent1d, Sense)>, Fail> {
+    let mut sides = Vec::with_capacity(runs.len());
+    for r in runs {
+        let EdgeShape::Curve { curve, interval } = body.edge(r.edge).ok_or_else(defect)?.shape()
+        else {
+            return Err(defect());
+        };
+        sides.push((curve, *interval, r.sense));
+    }
+    Ok(sides)
+}
+
 /// One hole filled in `t`: a cap on its support when `route` names one; else a plane face
 /// when the loop is certified on a plane, otherwise MK11's patch joined in place. On failure
 /// `t` is left part-edited, for the caller to drop. With `rim`, the loop is a rim's
@@ -1116,13 +1147,14 @@ fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError)
 fn place(
     body: &Brep,
     t: &mut Draft,
-    runs: &[Run],
+    ring: &Ring,
     route: Route<'_>,
     rim: Option<scx_brep::ShellId>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Placed, Fail> {
+    let runs = ring.outline.as_slice();
     let asked = match route {
         Route::Fill(asked) => asked,
         Route::Support(on) => return place_on(body, t, runs, on, doc, budget, stop),
@@ -1132,15 +1164,8 @@ fn place(
         points,
         crown,
     } = asked;
-    let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
-    let mut sides = Vec::with_capacity(runs.len());
-    for r in runs {
-        let EdgeShape::Curve { curve, interval } = body.edge(r.edge).ok_or_else(defect)?.shape()
-        else {
-            return Err(defect());
-        };
-        sides.push((curve, *interval, r.sense));
-    }
+    let edges: Vec<EdgeId> = ring.runs().map(|r| r.edge).collect();
+    let sides = sides_of(body, runs)?;
     stop.check()
         .map_err(|_| Fail::Error(RepairError::Cancelled))?;
     budget
@@ -1152,12 +1177,13 @@ fn place(
         [shell; 2]
     } else {
         let first = runs.first().ok_or_else(defect)?;
-        let round = body
+        // As the draft has it: an earlier face with holes may have joined two shells.
+        let round = t
             .edge(first.edge)
             .and_then(|e| e.fins().next())
             .ok_or_else(defect)?
             .face;
-        body.face(round).ok_or_else(defect)?.record().sides
+        t.face(round).ok_or_else(defect)?.record().sides
     };
     let zone = doc.resolution().zone();
     // G2, G1 on a loop standing as a height field over its plane (row PF1792), and any fill
@@ -1179,16 +1205,17 @@ fn place(
     }
     let plain = continuity == Continuity::G0;
     if let Some(frame) = plane_of(&sides, zone.mm()).filter(|_| plain) {
-        let uses = runs
-            .iter()
-            // A placeholder the writer replaces.
-            .map(|r| EdgeUse::new(r.edge, r.sense, UseGeom::Point(Point2::new(0.0, 0.0))))
+        // Loops grouped with this one are flat with it, so a face with holes is made here.
+        holed::join_shells(t, &ring.holes, face_sides[0])?;
+        let loops = core::iter::once(&ring.outline)
+            .chain(&ring.holes)
+            .map(|l| holed::uses(l))
             .collect();
         let face = t
             .add_face(FaceRecord::new(
                 Surface::Plane(Plane::new(frame)),
                 face_sides,
-                vec![LoopRecord::new(uses)],
+                loops,
             ))
             .map_err(|_| defect())?;
         t.write_pcurves_projecting(face, &doc, zone, budget, stop)
@@ -1344,15 +1371,37 @@ struct FaceAcross<'a> {
 }
 
 impl<'a> MatchSide<'a> {
-    /// The part of the side between fractions `lo` and `hi` of its run, run the same way.
-    fn part(&self, lo: f64, hi: f64) -> Option<MatchSide<'a>> {
-        // The run's own end exactly at its end.
-        let at = |t: f64| match (t >= 1.0, self.sense) {
-            (true, Sense::Forward) => self.interval.max(),
-            (true, Sense::Reversed) => self.interval.min(),
-            (false, _) => self.at(t),
+    /// The side cut where the ring's `breaks` on it lie, in the run's order: each piece with
+    /// the fraction of the run it starts at.
+    ///
+    /// The run's two ends stay the interval's own to the bit, and a break on one of the curve's
+    /// knots is cut at that knot as the break carries it: a cut a rounding off it leaves the
+    /// piece a span of that rounding, which no solve can take (row PF7479). No knot is looked
+    /// for here, since on a chart far from zero the one next to a trim's end may be the trim's
+    /// neighbour and not its end.
+    fn cut(&self, breaks: &[RingBreak]) -> Option<Vec<(f64, MatchSide<'a>)>> {
+        let (start, end) = match self.sense {
+            Sense::Forward => (self.interval.min(), self.interval.max()),
+            Sense::Reversed => (self.interval.max(), self.interval.min()),
         };
-        let (a, b) = (at(lo), at(hi));
+        let mut cuts = vec![(0.0, start)];
+        cuts.extend(
+            breaks
+                .iter()
+                .filter(|b| b.at > 0.0)
+                .map(|b| (b.at, b.knot.unwrap_or_else(|| self.at(b.at)))),
+        );
+        cuts.sort_by(|p, q| p.0.total_cmp(&q.0));
+        cuts.dedup();
+        let ends = cuts.iter().skip(1).map(|c| c.1).chain([end]);
+        cuts.iter()
+            .zip(ends)
+            .map(|(&(at, from), to)| Some((at, self.part(from, to)?)))
+            .collect()
+    }
+
+    /// The part of the side from the curve's parameter `a` to `b`, run the same way.
+    fn part(&self, a: f64, b: f64) -> Option<MatchSide<'a>> {
         Some(MatchSide {
             curve: self.curve,
             interval: Extent1d::new(a.min(b), a.max(b))?,
@@ -1638,28 +1687,51 @@ fn place_matched(
         // patch_edges against the pin's patch_edges_report: box top 1.25e8 against 0.72e8
         // (1.74x), cylinder end ring 1.64e9 against 1.42e9 (1.15x); hexagon, not measured
         // since the edges stay the body's own (PF6637), 4.72e8 against 2.05e8 (2.31x).
-        // The pin's pieces (`kernel::fill::loop_pieces`): a loop of one edge in four equal
-        // pieces of its parameter, of two edges in two each.
-        let per = match n {
-            1 => 4,
-            2 => 2,
-            _ => 1,
-        };
-        let mut pieces = Vec::with_capacity(n * per);
-        for side in &sides {
-            for j in 0..per {
-                let (lo, hi) = (j as f64 / per as f64, (j + 1) as f64 / per as f64);
-                let mut piece = side.part(lo, hi).ok_or_else(defect)?;
+        // Fewer than three corners: the ring's four sides, stretches of the loop of about one
+        // length (the pin's `ring_sides`, #27981). Each edge is cut where a side starts inside
+        // it, on its own knots where they are near: a cut at a quarter of its parameter left a
+        // sliver of a span beside a knot, and equations no solve could take (row PF7479).
+        let edges_of: Vec<RingEdge<'_>> = sides
+            .iter()
+            .map(|s| RingEdge {
+                curve: s.curve,
+                interval: s.interval,
+                sense: s.sense,
+            })
+            .collect();
+        let breaks = ring_breaks(&edges_of, &corner);
+        let mut pieces = Vec::with_capacity(n + 4);
+        // The edge each piece is cut from, and the piece each of the ring's sides starts at.
+        let mut per_edge = Vec::with_capacity(n);
+        let mut ring = breaks.map(|_| [0usize; 4]);
+        for (k, side) in sides.iter().enumerate() {
+            let on: Vec<RingBreak> = breaks
+                .iter()
+                .flatten()
+                .filter(|b| b.edge == k)
+                .copied()
+                .collect();
+            let cut = side.cut(&on).ok_or_else(defect)?;
+            per_edge.push(cut.len());
+            for (at, mut piece) in cut {
                 // From G2 the general fill reads each face's height jet to the order asked
                 // (PF1848, PF3029).
                 if let Some(face) = piece.across.as_mut() {
                     face.jet = (continuity.order() >= 2).then_some(continuity.order());
                 }
+                for (slot, _) in ring
+                    .iter_mut()
+                    .flatten()
+                    .zip(breaks.iter().flatten())
+                    .filter(|(_, b)| b.edge == k && b.at == at)
+                {
+                    *slot = pieces.len();
+                }
                 pieces.push(piece);
             }
         }
         let piece_corner = corners(&pieces)?;
-        let Some(layout) = IsoLayout::of(&piece_corner) else {
+        let Some(layout) = IsoLayout::of(&piece_corner, ring) else {
             // A crown or points have no other fill: the general fill's refusal of the layout.
             // A plain G1 loop with no layout here (fewer than three corners, not four
             // edges) is the caller's tangent n-sided patch, chosen from the corners before
@@ -1703,7 +1775,8 @@ fn place_matched(
         // Each piece's whole edge: a piece of an arc edge is cut from the edge's held form.
         let wholes: Vec<Extent1d> = sides
             .iter()
-            .flat_map(|s| core::iter::repeat_n(s.interval, per))
+            .zip(&per_edge)
+            .flat_map(|(s, count)| core::iter::repeat_n(s.interval, *count))
             .collect();
         let spec = IsoSpec {
             tol,
@@ -1718,11 +1791,12 @@ fn place_matched(
             // against the pin's `patch_edges_with` through a point at G0: lens 1.17G (pin
             // 0.86G), snow 10.9G (pin 10.3G; main took 55.6G to refuse); a whole circle as
             // main (G1 4.10G against the pin's 1.19G, row PF4909).
-            arcs: if per == 1 {
+            arcs: if pieces.len() == n {
                 ArcForm::Held
             } else {
                 ArcForm::Pieces(&wholes)
             },
+            ring,
         };
         let made = PlainCx::metered(budget, &doc, stop, |cx| {
             iso_fill(&patch_sides, &mut piece_stations, &spec, cx)
@@ -1742,11 +1816,11 @@ fn place_matched(
         // One patch is joined by its corners; the others by their pieces, each run's in its
         // order.
         let by_run = (layout != IsoLayout::One).then(|| {
-            made.faces
-                .borders
-                .chunks(per)
-                .map(|c| c.iter().flatten().copied().collect::<Vec<_>>())
-                .collect::<Vec<_>>()
+            let mut borders = made.faces.borders.iter();
+            per_edge
+                .iter()
+                .map(|c| borders.by_ref().take(*c).flatten().copied().collect())
+                .collect::<Vec<Vec<_>>>()
         });
         let joined = join_in(
             body,
@@ -2743,4 +2817,101 @@ fn neighbour_joins(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A line of 10 mm on `[base, base + 1]`, with knots at `inner`.
+    fn line(base: f64, inner: &[f64]) -> Curve {
+        let mut knots = vec![base, base];
+        knots.extend(inner);
+        knots.extend([base + 1.0, base + 1.0]);
+        let points = knots[1..knots.len() - 1]
+            .iter()
+            .map(|k| [10.0 * (k - base), 0.0, 0.0])
+            .collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+    }
+
+    fn side(curve: &Curve, a: f64, b: f64, sense: Sense) -> MatchSide<'_> {
+        MatchSide {
+            curve,
+            interval: Extent1d::new(a, b).unwrap(),
+            sense,
+            across: None,
+        }
+    }
+
+    /// The pieces' ends in the run's order, each piece run `sense`'s way.
+    fn ends(pieces: &[(f64, MatchSide<'_>)], sense: Sense) -> Vec<[f64; 2]> {
+        pieces
+            .iter()
+            .map(|(_, p)| {
+                assert_eq!(p.sense, sense);
+                match sense {
+                    Sense::Forward => [p.interval.min(), p.interval.max()],
+                    Sense::Reversed => [p.interval.max(), p.interval.min()],
+                }
+            })
+            .collect()
+    }
+
+    /// The chart's start far from zero, and its step there: 2^-18, 3.8e-5 mm on the line.
+    const FAR: f64 = 17_179_869_184.0;
+    const STEP: f64 = 1.0 / 262_144.0;
+
+    /// A trim one step inside its curve's first and last knots keeps its own ends to the bit,
+    /// whole and cut, on a chart from 0 and on one from 2^34, whichever way it runs. (Its ends
+    /// were moved onto the knots beside them, 3.8e-5 mm away, on the far chart alone.)
+    #[test]
+    fn a_trim_beside_a_knot_keeps_its_own_ends() {
+        for base in [0.0, FAR] {
+            let c = line(base, &[]);
+            let (a, b) = (base + STEP, base + 1.0 - STEP);
+            for (sense, run) in [(Sense::Forward, [a, b]), (Sense::Reversed, [b, a])] {
+                let s = side(&c, a, b, sense);
+                assert_eq!(ends(&s.cut(&[]).unwrap(), sense), [run], "{base} {sense:?}");
+                let half = RingBreak {
+                    edge: 0,
+                    at: 0.5,
+                    knot: None,
+                };
+                let cut = s.cut(&[half]).unwrap();
+                assert_eq!((cut[0].0, cut[1].0), (0.0, 0.5));
+                let m = base + 0.5;
+                let want = [[run[0], m], [m, run[1]]];
+                assert_eq!(ends(&cut, sense), want, "{base} {sense:?}");
+            }
+        }
+    }
+
+    /// Of two knots one step apart, the one the break was put on is the one cut at.
+    #[test]
+    fn a_cut_at_one_of_two_close_knots_is_at_that_one() {
+        for base in [0.0, FAR] {
+            let pair = [base + 0.25, base + 0.25 + STEP];
+            let c = line(base, &pair);
+            let (a, b) = (base, base + 1.0);
+            for (sense, run) in [(Sense::Forward, [a, b]), (Sense::Reversed, [b, a])] {
+                for knot in pair {
+                    let at = (knot - run[0]).abs();
+                    let on = RingBreak {
+                        edge: 0,
+                        at,
+                        knot: Some(knot),
+                    };
+                    let cut = side(&c, a, b, sense).cut(&[on]).unwrap();
+                    let want = [[run[0], knot], [knot, run[1]]];
+                    assert_eq!(ends(&cut, sense), want, "{base} {sense:?}");
+                }
+            }
+        }
+    }
 }

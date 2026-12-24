@@ -793,7 +793,7 @@ fn swept(
                 ReplaceRefusal::LoopsCross { .. } | ReplaceRefusal::LoopCrossesItself { .. },
             ),
         )) => Ok(None),
-        Err(e) => Err(OffsetError::Local(e)),
+        Err(e) => Err(OffsetError::of_move(e)),
     }
 }
 
@@ -1799,7 +1799,9 @@ fn owe_open(open: &[Undecided], body: &mut Brep, cx: &mut Cx<'_>) {
 /// [`gate`] on a body whose faces `kept` are carried over unchanged (surface and loops) from
 /// an input already known to have no two faces passing through each other: every face's loops
 /// are read, but a pair of two kept faces is not asked whether it crosses, since neither
-/// changed (row `PF1445`: a shell's outer faces are its input's). Nor is a pair of two faces
+/// changed (row `PF1445`: a shell's outer faces are its input's). A face proved a part of one of
+/// the input's (row `PF7708`: an inward shell's rim, `shell::part_of_its_face`) is kept too:
+/// it passes through no face that one does not. Nor is a pair of two faces
 /// of `copied`, each the same by identity as a face of another body that passed [`gate`]
 /// whole (row `PF2337`: a shell's cavity faces copied from its gated offset, `shell::unchanged`).
 /// `copied` is asked for only once every face's loops hold, so a body the loops refuse pays
@@ -2345,7 +2347,7 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
 /// about 200 s each). Chosen from the body's records before anything is asked.
 fn met_at_stations(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Sampled {
             owed: Owed::CreaseStations
         }
@@ -2368,7 +2370,7 @@ fn met_at_stations(basis: Basis) -> bool {
 // the op (about 1 s each) once the section was cut in closed form.
 fn met_in_closed_form(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Decided {
             owed: Owed::ScrewCylinderSampled
         }

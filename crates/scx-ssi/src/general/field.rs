@@ -234,9 +234,9 @@ use super::traced::{
 use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, LinkHalt, Near, NodeProof, Open,
-    ProvedNode, Remade, RimSpan, Rules, Screen, Square, StallAt, StallWhy, Trace, box_groups,
-    casteljau_err, cell_bounds, chord_net, diagonal, lerp, link_at_nodes, off_pole, off_rim, range,
-    rim, strict_sign, zero_edge,
+    ProvedNode, Remade, RimSpan, Rules, Screen, Square, StallAt, StallWhy, Trace, beside_rim,
+    box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp, link_at_nodes, off_pole,
+    off_rim, range, rim, strict_sign, zero_edge,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -4577,6 +4577,7 @@ fn branch(
             definitions: None,
             walls: None,
             read: None,
+            displaced: false,
         },
     }))
 }
@@ -6134,12 +6135,13 @@ pub(super) fn traced(
             (runs || run_to(k)).then_some(h)
         });
         // A side of the piece on the rim that lies on both surfaces, with one curve leaving
-        // it (row PF1859): the quotient off it is traced, and the side is a rim run.
+        // it (row PF1859), or one beside it that no curve joins to it (row PF7411): the
+        // quotient off it is traced, and the side is a rim run.
         let on_rim = rim(&uv, ne);
         let rim_h = || {
             (0..4)
                 .filter(|&k| on_rim.get(k) == Some(&true) && poles.get(k) != Some(&true))
-                .find_map(|k| Some((k, off_rim(&g, k)?)))
+                .find_map(|k| Some((k, off_rim(&g, k).or_else(|| beside_rim(&g, k))?)))
         };
         let off_pole = pole_h.is_some();
         let (g, whole_rim) = match pole_h {

@@ -799,7 +799,7 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
 
 /// Row `PF5695`: a lead keeps the side of its seam its face lies on ([`RolledOff::fin`]: the
 /// length along a led section is signed by it) through a record, in both encodings, either
-/// sense (format version 32, side tags 10 and 11).
+/// sense (format version 34, side tags 10 and 11).
 #[test]
 fn a_lead_keeps_its_side_of_the_seam() {
     for fin in [Sense::Forward, Sense::Reversed] {
@@ -897,7 +897,7 @@ fn an_earlier_versions_body_with_a_lead_reads() {
 /// Row `PF5629`: a lead whose seam ends at a vertex a station passes through
 /// ([`SeamVertex`]: the roll-on piece's End plane at an open end on the seam's vertex, where the
 /// section has nothing on the face rolled off) keeps that vertex through a record (format
-/// version 32), in both encodings: dropped, the station there would read
+/// version 34), in both encodings: dropped, the station there would read
 /// the seam again and refuse, another definition. Either end of the span, either side.
 #[test]
 fn a_lead_ending_at_a_seam_vertex_round_trips() {
@@ -931,7 +931,7 @@ fn a_lead_ending_at_a_seam_vertex_round_trips() {
 
 /// Row `PF1992`: a lead rolled off a face that was itself rolled off another
 /// ([`RolledOff::before`]: a roll-on piece that rolls on again) keeps its whole chain through
-/// a record (format version 32), in both encodings, each lead's vertex
+/// a record (format version 34), in both encodings, each lead's vertex
 /// with it: dropped, the station would measure from the face rolled off alone, another
 /// definition.
 #[test]
@@ -1031,7 +1031,7 @@ fn a_chain_of_leads_past_the_cap_is_not_written() {
 }
 
 /// A chamfer held from the edge with a lead on each support ([`apart`]), each on the side the
-/// versions before 32 defined.
+/// versions before 34 defined.
 fn both_led() -> Blend {
     let [a, _] = held(Some(false)).supports().clone();
     let [_, b] = held(None).supports().clone();
@@ -1093,7 +1093,7 @@ fn read_spelled(
 
 /// Row `PF1992` (t2 1245E): a tag is read only in a record of a version that wrote it, in both
 /// encodings. Leads with their sides (tags 10 and 11) and a narrowing chamfer came with version
-/// 32, a law's arc length with 28; the lists without sides ended with 31. Under any other header
+/// 34, a law's arc length with 28; the lists without sides ended with 33. Under any other header
 /// each is refused at its tag, by name; under its own, and with no header, it reads.
 #[test]
 fn a_tag_is_refused_under_a_version_that_did_not_write_it() {
@@ -1118,23 +1118,23 @@ fn a_tag_is_refused_under_a_version_that_did_not_write_it() {
         }
     };
     for led in [led.clone(), on_the_back(&led)] {
-        for v in [24, 28, 31] {
+        for v in [24, 28, 31, 33] {
             refused(&led, [false; 2], v, "blend_side", Some(side));
-            // version 31 is a predecessor as the others are: its lists read
+            // version 33 is a predecessor as the others are: its lists read
             reads(&led, [true; 2], Some(v));
         }
-        refused(&led, [true; 2], 32, "blend_side", Some(side));
+        refused(&led, [true; 2], 34, "blend_side", Some(side));
         refused(&led, [true; 2], 23, "blend_side", Some(side));
-        reads(&led, [false; 2], Some(32));
+        reads(&led, [false; 2], Some(34));
         reads(&led, [false; 2], None);
     }
     let narrowing = held(None).narrowing_to([true, false]);
-    for v in [21, 28, 31] {
+    for v in [21, 28, 31, 33] {
         refused(&narrowing, [false; 2], v, "blend_size", None);
         reads(&held(None), [false; 2], Some(v));
     }
     refused(&held(None), [false; 2], 20, "blend_size", None);
-    reads(&narrowing, [false; 2], Some(32));
+    reads(&narrowing, [false; 2], Some(34));
     reads(&narrowing, [false; 2], None);
     let along = square(mapped(LawRound::CrossSection, &[1.0, 1.5]), Section::Circle);
     refused(&along, [false; 2], 27, "blend_size", None);
@@ -1145,7 +1145,7 @@ fn a_tag_is_refused_under_a_version_that_did_not_write_it() {
 /// a support whose leads have no side beside one whose lead states the other side is refused at
 /// the second's tag, in both orders and both encodings: read on, the first's missing side was
 /// told from the blend for both supports, and the stated one was replaced without a word. So is
-/// a list without sides on a narrowing chamfer, which only version 32 wrote.
+/// a list without sides on a narrowing chamfer, which only version 34 wrote.
 #[test]
 fn leads_with_and_without_sides_do_not_mix_in_one_blend() {
     let led = both_led();
@@ -1190,7 +1190,7 @@ fn leads_with_and_without_sides_do_not_mix_in_one_blend() {
             bin(a).len()
         };
         assert_eq!(bytes.at, first + bin(b.surface()).len());
-        for v in [31, 32] {
+        for v in [33, 34] {
             for e in read_spelled(&blend, old, Some(v)).map(Result::unwrap_err) {
                 assert!(matches!(e.cause, ReadCause::BadTag { .. }), "{v}: {e:?}");
             }
@@ -2756,8 +2756,8 @@ fn the_writer_decides_nothing_of_a_record_written_now() {
             }
         }
     }
-    // 29 and 30 are reserved, and refused before any support is read (tests/corrupt.rs)
-    for v in (24..=now).filter(|v| !(29..=30).contains(v)) {
+    // 29, 30 and 32 are reserved, and refused before any support is read (tests/corrupt.rs)
+    for v in (24..=now).filter(|v| ![29, 30, 32].contains(v)) {
         for e in from_main(&old_blend(&held(Some(true)), v)) {
             let e = e.unwrap_err();
             assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{v} {e:?}");

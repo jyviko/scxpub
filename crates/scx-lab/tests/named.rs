@@ -153,6 +153,9 @@ fn a_bore_leaving_walls_under_the_resolution_leaves_the_posts_and_names_what_wen
     let case = load(&bored(1.0), &Point::new()).unwrap_or_else(|e| panic!("{}", e.message));
     let (r, z) = (1.0 - 2e-6_f64, 1e-5);
     let half = ((r - 1.0 + z) * (r + 1.0 - z)).sqrt();
+    // The most two faces read as one stand apart: the resolution and the rounding of copies as far
+    // out as the bore's end, z = 3 (PF7541).
+    let reach = z + scx_num::tol::rounding_of_copies(3.0).mm();
     let left = 2.0 * (4.0 - core::f64::consts::PI * r * r) - 2.9867e-7;
     for mode in Mode::BOTH {
         let (report, body) = run_mode_body(&case, mode);
@@ -172,7 +175,7 @@ fn a_bore_leaving_walls_under_the_resolution_leaves_the_posts_and_names_what_wen
                 "{tag}: {gone:?}, {area}"
             );
             assert!(
-                (gone.bound - gone.area * z).abs() < 1e-12 * z,
+                (gone.bound - gone.area * reach).abs() < 1e-14 * gone.bound,
                 "{tag}: {gone:?}"
             );
         }

@@ -53,7 +53,7 @@ use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, sp
 use super::crossing::named;
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, met_at, one_point};
+use super::grid::{Cap, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_at, one_point};
 use super::leave::{Leave, Swell, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
@@ -883,20 +883,8 @@ impl Chain {
 
     /// The plane of the closed section, if it lies in one within `zone`.
     fn area(&self, zone: f64) -> Result<Option<(Point3, Vec3)>, LoftError> {
-        let mut ring = Vec::new();
-        for (c, _) in &self.pieces {
-            for (a, b) in spans(c) {
-                for k in 0..SPAN_SAMPLES {
-                    let t = a + (b - a) * (k as f64 / SPAN_SAMPLES as f64);
-                    ring.push(Point3::from_array(c.point(t, Approach::Above)?));
-                }
-            }
-        }
-        let middle = mean(&ring);
+        let (ring, middle, twice) = ring_area(self.pieces.iter().map(|(c, _)| c))?;
         let next = || ring.iter().zip(ring.iter().cycle().skip(1));
-        let twice = next().fold(Vec3::new(0.0, 0.0, 0.0), |s, (&p, &q)| {
-            s + (p - middle).cross(q - middle)
-        });
         let Some(n) = twice.normalized().map(Vec3::from) else {
             return Ok(None);
         };
@@ -1508,6 +1496,30 @@ fn middle_of(c: &Chain) -> Point3 {
     })
 }
 
+/// Points round the closed loop of `curves`, their mean, and twice the area of the polygon through
+/// them, a vector along the axis it goes round counter-clockwise.
+pub(super) fn ring_area<'a>(
+    curves: impl Iterator<Item = &'a NurbsCurve<3>>,
+) -> Result<(Vec<Point3>, Point3, Vec3), LoftError> {
+    let mut ring = Vec::new();
+    for c in curves {
+        for (a, b) in spans(c) {
+            for k in 0..SPAN_SAMPLES {
+                let t = a + (b - a) * (k as f64 / SPAN_SAMPLES as f64);
+                ring.push(Point3::from_array(c.point(t, Approach::Above)?));
+            }
+        }
+    }
+    let middle = mean(&ring);
+    let twice = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .fold(Vec3::new(0.0, 0.0, 0.0), |s, (&p, &q)| {
+            s + (p - middle).cross(q - middle)
+        });
+    Ok((ring, middle, twice))
+}
+
 /// [`loft_capped`]'s refusals, decided on the sections before any skin, and the winding: every
 /// chain turned round when the first goes round clockwise about the way the loft travels.
 fn capped(chains: &mut [Chain], zone: f64) -> Result<(), LoftError> {
@@ -2025,7 +2037,7 @@ pub(super) fn points(s: &NurbsSurface<3>, [round, across]: [bool; 2], zone: f64)
     let open = |i: usize| if round { None } else { column(i) };
     let end = |j: usize| if across { None } else { row(j) };
     Points {
-        rows: [end(0), end(net.ncols() - 1)],
+        rows: [end(0), end(net.ncols() - 1)].map(|p| p.map(Tip::At)),
         columns: [open(0), open(net.nrows() - 1)],
         inner: Vec::new(),
     }

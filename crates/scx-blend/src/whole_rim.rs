@@ -941,7 +941,7 @@ fn one_rim(body: &Brep, parted: &[VertexId], allowed: f64, cx: &Cx<'_>) -> Optio
     let none = BTreeSet::new();
     for &v in parted {
         let pair: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
-        if pair.len() != 2 || draft.join_edges_at(v, &none).is_ok() {
+        if pair.len() != 2 || draft.join_edges_at(v, &none, cx.doc).is_ok() {
             continue;
         }
         if let Some(joined) = conics_joined(&draft, v, allowed, cx) {

@@ -54,6 +54,7 @@ mod delete;
 pub mod dome;
 mod draft;
 mod edge_edit;
+mod engulfed;
 mod error;
 mod events;
 mod extend;
@@ -105,6 +106,7 @@ pub use draft::{
 pub use edge_edit::{
     EdgeEditRefusal, EdgeInFace, EdgeInFaceError, EdgeSplit, SplitAt, make_edge_in_face, split_edge,
 };
+pub use engulfed::without_engulfed;
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use events::{Decision, EventKind, LocalEvent, LocalEvents, Unclassified, local_events};
 pub use extend::{
@@ -117,6 +119,7 @@ pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use loops::nurbs_spans;
 pub use motion::{
     Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
+    move_faces_alone, move_faces_through, move_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use project_trim::{

@@ -306,6 +306,7 @@ point ring_seam_83_nurbs
   note NURBS twin of ring_seam_83: Four slots round the wall, the seam at 83 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7705
   mode sample
+  runs full
   param blend round
   param nurbs on
   param off 10.0
@@ -342,6 +343,7 @@ point ring_seam_84_nurbs
   note NURBS twin of ring_seam_84: Four slots round the wall, the seam at 84 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7705
   mode sample
+  runs full
   param blend round
   param nurbs on
   param off 10.0
@@ -1112,3 +1114,37 @@ point bore_seam_split_nurbs
   expect ahead
   twin pin seam-in-band-of-chain-status verdict right=analytic
   equivalence required the analytic and the NURBS post are the same solid, so the rounded body is the same, 6188.559069
+
+point seam_280
+  note A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam to 190 degrees before the round (PF5460), so the round here meets none; that turn goes with PF8106, and the report stays open until then; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
+  row PF8106
+  mode sample
+  param blend round
+  param nurbs off
+  param off 10.0
+  param opening cross_cut
+  param r 2.0
+  param rc 10.0
+  param seam 280.0
+  param tool cylinder
+  param wall plain
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point seam_280_nurbs
+  note NURBS twin of seam_280: A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam to 190 degrees before the round (PF5460), so the round here meets none; that turn goes with PF8106, and the report stays open until then; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
+  row PF8106
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param opening cross_cut
+  param r 2.0
+  param rc 10.0
+  param seam 280.0
+  param tool cylinder
+  param wall plain
+  pin {"area":1625.060895419762,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4304.522871038287}
+  expect match
+  twin pin seam-in-band-of-chain-status verdict right=nurbs
+  equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid, 4304.522869

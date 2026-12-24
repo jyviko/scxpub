@@ -19,7 +19,8 @@
 //!   `c` is near `x`, a shorter significand on the same grid otherwise), their uv unchanged
 //!   (a translation maps a kind to the same kind with the same parameters). A rational net's
 //!   numerators `w P`, and what lies far outside the boxes, may round, at the size of the
-//!   moved number: [`Local::surface`] says by how much. The certificates do not add it;
+//!   moved number: [`Local::surface`] says by how much. The certificates add it only for a pair
+//!   with a side written as one point and moved as one ([`super::restated`], row `PF7605`);
 //! - the move out rounds once per coordinate, and that rounding is measured exactly (the
 //!   error of `fl(x + c)` by Knuth's two-sum) and added to every bound it touches, so no
 //!   certificate claims more than it proved;
@@ -48,6 +49,17 @@ use crate::error::SsiError;
 pub(super) struct Local {
     /// The local origin, in the world.
     c: Vec3,
+}
+
+/// A surface moved into the frame ([`Local::asked`]).
+#[derive(Clone, Debug)]
+pub(super) struct Asked {
+    /// The surface there.
+    pub(super) surface: Arc<Surface>,
+    /// How far at most a point of it lies from its exact place, at the same uv (mm).
+    pub(super) off: f64,
+    /// A side written as one point was moved as that point.
+    pub(super) pole: bool,
 }
 
 impl Local {
@@ -97,6 +109,29 @@ impl Local {
             two_sum_error(*o, -c, *to)
         }));
         (kept && off.is_finite()).then_some((moved, off))
+    }
+
+    /// `s` moved into the frame as the intersector asks it: [`Self::surface`], a NURBS side
+    /// written as one point kept one ([`NurbsSurface::less_with_poles`], row `PF7605`: beside a
+    /// pole that parted by the rounding of its far coordinates the walls' normals turn over, and
+    /// the search was left undecided there). With it, how far a point of it lies from its exact
+    /// place, which a pair with such a side carries into its answer ([`super::restated`]); a
+    /// pair with none does not (module doc).
+    ///
+    /// [`NurbsSurface::less_with_poles`]: scx_nurbs_surface::NurbsSurface::less_with_poles
+    pub(super) fn asked(&self, s: &Surface) -> Option<Asked> {
+        let (surface, off, pole) = if let Surface::Nurbs(n) = s {
+            let (moved, off, pole) = n.less_with_poles([self.c.x, self.c.y, self.c.z]).ok()?;
+            (moved.into(), off, pole)
+        } else {
+            let (moved, off) = self.surface(s)?;
+            (moved, off, false)
+        };
+        off.is_finite().then(|| Asked {
+            surface: Arc::new(surface),
+            off,
+            pole,
+        })
     }
 
     /// `c` moved into the frame, and how far at most a point of it lies from its exact place
@@ -341,6 +376,7 @@ mod tests {
                 definitions: None,
                 walls: Some(vec![(ends, 1e-9)].into()),
                 read: None,
+                displaced: false,
             },
         };
         let moved = local

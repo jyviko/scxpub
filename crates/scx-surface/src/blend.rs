@@ -62,8 +62,8 @@ pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;
 pub use net::{
-    BALLS_FOLD_BASIS, BlendNet, DefinitionJet, ExtrusionRound, Leader, NetError, NetFit, NetParts,
-    PartsCause, SpanBound, SpanClaim, SpanProof, Undecided,
+    BALLS_FOLD_BASIS, BlendNet, DefinitionJet, ExtrusionRound, Folding, Leader, NetError, NetFit,
+    NetParts, PartsCause, SpanBound, SpanClaim, SpanProof, Undecided,
 };
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{
@@ -82,6 +82,7 @@ mod corrected;
 mod exact;
 mod law;
 mod lead;
+mod narrow;
 mod net;
 mod offset;
 mod rail;
@@ -1165,6 +1166,13 @@ pub enum BlendError {
         /// The ball's radius where they start to fold.
         radius: f64,
     },
+    /// Whether a rolling ball of varying radius's balls fold is not decided (row `PF7169`): no
+    /// station read folds, but a span is not proved free of a fold ([`Folding::Undecided`]).
+    /// It says nothing of the size.
+    FoldUndecided {
+        /// The ball's radius there.
+        radius: f64,
+    },
     /// A spine's pieces as read do not make a spine ([`Spine::from_pieces`], row `PF2406`):
     /// joints out of order, or a scale zero or not finite.
     Spine {
@@ -1181,6 +1189,7 @@ impl BlendError {
             Self::SizeNotPositive { .. }
             | Self::OffsetsNeedChord { .. }
             | Self::BallsFold { .. }
+            | Self::FoldUndecided { .. }
             | Self::Spine { .. } => ErrorKind::Refused,
             Self::RollingBallLaw => ErrorKind::Unsupported,
         }
@@ -1194,6 +1203,7 @@ impl BlendError {
             Self::OffsetsNeedChord { .. } => "blend_offsets_need_chord",
             Self::RollingBallLaw => "blend_rolling_ball_law",
             Self::BallsFold { .. } => "blend_balls_fold",
+            Self::FoldUndecided { .. } => "blend_fold_undecided",
             Self::Spine { .. } => "blend_spine",
         }
     }
@@ -1218,6 +1228,11 @@ impl fmt::Display for BlendError {
             Self::BallsFold { radius } => write!(
                 f,
                 "the round's balls fold over one another where its radius is {radius}"
+            ),
+            Self::FoldUndecided { radius } => write!(
+                f,
+                "it is not decided whether the round's balls fold over one another where its \
+                 radius is {radius}"
             ),
             Self::Spine { cause } => write!(f, "the blend's spine pieces do not join: {cause}"),
             Self::RollingBallLaw => write!(

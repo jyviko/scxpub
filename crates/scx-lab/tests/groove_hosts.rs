@@ -272,19 +272,16 @@ fn the_torus_slit_chamfers_close_and_wrap_at_option_f() {
     }
 }
 
-/// PF6374: the torus's slit turned 20 degrees, its rims chamfered 1.5. The truth is the D59
-/// bevels trimmed on their own intersection (`tests/data/chamfer_wrap/exposed.py`; its grids
-/// agree to 3e-4, held here to 0.01, and the slit straight, the same
-/// bevels trimmed at the mirror plane; the two scripts agree there within 1e-4). One offset held
-/// round each rim, whose wedge varies, cut 11.68 and 10.00 too much (PF1992): its setback on
-/// the walls ran from 1.217 to 1.999.
+/// PF6374, PF7095: the torus's slit turned 20 and 15 degrees, its rims chamfered. The truth is the
+/// D59 bevels trimmed on their own intersection (`tests/data/chamfer_wrap/exposed.py`; its grids
+/// agree to 3e-4, and `union_truth.py` to 3e-4; held here to 0.01). The blend's own mitre held
+/// one offset round each rim and cut 11.68 and 0.243 too much (the pin the 0.243 too).
 #[test]
 fn the_tilted_torus_rims_are_chamfered_at_their_setback() {
     let mut off = Vec::new();
     for (z_a, half, s, tilt, want) in [
         (7.2, 32.5, 1.5, 20.0, 69_011.654_594),
         (7.2, 32.5, 1.5, 0.0, 69_015.426_567),
-        // `torus_tilt_chamfer` (PF6268): one offset round the rim cut 0.243 too much
         (8.0, 45.0, 0.3, 15.0, 69_058.922_889),
     ] {
         let p = at(&[

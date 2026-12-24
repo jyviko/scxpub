@@ -694,7 +694,7 @@ fn thickened(
     let owed: BTreeSet<Owed> = [&kept_layer, &new_layer]
         .iter()
         .flat_map(|l| l.records.values())
-        .filter_map(|r| match r.basis {
+        .filter_map(|r| match r.basis.lead() {
             Basis::Sampled { owed } => Some(owed),
             // a Deferred or Decided layer record was made by a fork or deferral of this op,
             // whose note is already in the scratch (research 105 §3.2.1)
@@ -703,7 +703,8 @@ fn thickened(
             | Basis::Unproven(_)
             | Basis::Stated
             | Basis::Deferred { .. }
-            | Basis::Decided { .. } => None,
+            | Basis::Decided { .. }
+            | Basis::Several(_) => None,
         })
         .collect();
     for o in owed {
@@ -2271,9 +2272,12 @@ impl Read {
                 // takes the closed-form arm below, as in `crate::sheets` (`fitted_on`).
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval })
                     if let Some(place) = self.places.get(&id)
-                        && routes
-                            .get(&f)
-                            .is_none_or(|(route, _)| sheets_fitted_on(*route, curve)) =>
+                        && routes.get(&f).is_none_or(|(route, _)| match body.face(f) {
+                            Some(face) => {
+                                sheets_fitted_on(*route, face.surface(), curve, *interval, h)
+                            }
+                            None => true,
+                        }) =>
                 {
                     let image = match (faces.get(&f), routes.get(&f)) {
                         (Some(Surface::Nurbs(net)), _) => place

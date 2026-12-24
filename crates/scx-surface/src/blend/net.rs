@@ -112,6 +112,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::breaks;
 use super::corrected::Off;
+use super::narrow;
 use super::section::SectionMemo;
 use super::spine::Spine;
 use super::station::{self, Home, Lines, OFF_LINES, Over, SizeAt};
@@ -830,9 +831,63 @@ impl Blend {
     }
 }
 
+/// Whether a varying ball's envelope folds over a run ([`Blend::balls_fold`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Folding {
+    /// It does not: proved over the whole run.
+    Clear,
+    /// Proved not to, but for the last piece before a tangent end: there only the balls in a box
+    /// proposed for it are ([`BALLS_FOLD_BASIS`]), and that the exact run stays in that box is
+    /// not proved.
+    ClearToClose {
+        /// The radius at such an end.
+        radius: f64,
+    },
+    /// It does, from the ball of this radius on: its progress read not above zero
+    /// ([`BALLS_FOLD_BASIS`]).
+    Folds {
+        /// The radius where the fold starts.
+        radius: f64,
+    },
+    /// Neither is shown: no station read folds, and a span is not proved.
+    Undecided {
+        /// The radius at the span's middle.
+        radius: f64,
+    },
+}
+
+impl Folding {
+    /// Whether the run is proved free of a fold.
+    #[must_use]
+    pub const fn is_clear(self) -> bool {
+        matches!(self, Self::Clear)
+    }
+}
+
+/// Toward an end where the supports are tangent, a span the narrow arc's bound
+/// ([`narrow::progress_over`]) does not prove is halved without the series being tried where the
+/// unit normals at the feet of its middle stand no farther apart than this: about 7 degrees,
+/// where the arc adds at most 0.002 of the progress at the feet, so what the bound gives away
+/// is little. Not so beside a knot line, which the bound does not cross. It changes a span's cost, never an answer that is proved.
+const NARROW: f64 = 0.125;
+
+/// How often a run's span is halved before the piece left at a tangent end is taken whole,
+/// by the box proposed for its feet ([`narrow::closing_box`]): a run's 4096th, where the
+/// station's own box is still proved beside it on every case met (it is lost some `1e-5`
+/// from the end).
+const CLOSE_DEPTH: usize = 12;
+
+/// Gauss-Newton steps from a foot to a point of the surface a run's 4096th away
+/// ([`Blend::feet_of`]): the point lies on the surface, so each step squares the miss.
+const FOOT_STEPS: usize = 4;
+
 /// Spans of a touch-circle round's regularity test (row `PF1092`, [`Blend::balls_fold`]) are
 /// halved at most this many times below the spine's own spans.
 const FOLD_DEPTH: usize = 24;
+
+/// How often [`Blend::stops_fitting`] halves the step between two of the scan's stations: to
+/// `2^-20` of it.
+const FIT_STEPS: usize = 20;
 
 /// The pin's scan of a round for folding balls (`ball_is_regular`): this many steps over
 /// the run, before the certified spans.
@@ -842,6 +897,13 @@ const FOLD_STEPS: usize = 32;
 /// superlinearly (Illinois), about a dozen evaluations to the run's resolution; this bounds a
 /// progress that is not smooth across the bracket, where it falls back to halving.
 const ONSET_STEPS: usize = 60;
+
+/// The first box [`Blend::span_regular`] tries about a narrow span's middle feet: this many
+/// times the feet's way to the span's ends, and no less than [`SWEEP_LEAST`] of `1 + |x|`.
+const SWEEP: f64 = 1.5;
+
+/// [`SWEEP`]'s least radius, the rounding of the feet.
+const SWEEP_LEAST: f64 = 1e-12;
 
 /// The basis of a fold [`Blend::balls_fold`] names: the pin's closed form read in `f64` at a
 /// station, or a span still unproved at the floor. A regular round is certified.
@@ -879,10 +941,21 @@ impl Blend {
     /// `tol` is the operation's accuracy, in mm: the most the corrected wall's ball may stand from
     /// the stored wall's, and the ball move at a knot of the spine that turns.
     ///
-    /// `None` where every span is proved. `Some(radius)` at the fold's onset, or, for a span
-    /// still unproved at the floor, the radius at its middle (undecided, refused). Decided from
-    /// the law and supports before any net. A fold is [`BALLS_FOLD_BASIS`] (owed
-    /// [`Owed::BallsFold`]); `None` is certified.
+    /// Toward an end of the run where the supports are tangent (`tangent`, at `along`'s least
+    /// and greatest `t`; row `PF7169`) the touch arc narrows to a point and the series spreads
+    /// without bound though the progress does not. A narrow span ([`NARROW`]) is proved there
+    /// by the narrow arc's bound over its feet's box, or beside a knot line piece by piece as any
+    /// other. The last piece ([`CLOSE_DEPTH`]) is read over a box proposed for it from its two
+    /// ends' feet ([`narrow::closing_box`]): every ball whose feet lie in that box is proved, and
+    /// the feet where the piece starts are proved to lie in it. Nothing says more: the exact run
+    /// may leave the box, and so may the feet it ends at where the box is cut at a knot line
+    /// (which is then not crossed). That is owed: [`Folding::ClearToClose`].
+    ///
+    /// [`Folding::Clear`] where every span is proved. [`Folding::Folds`] at the fold's onset, read
+    /// ([`BALLS_FOLD_BASIS`], owed [`Owed::BallsFold`]). [`Folding::Undecided`] for a span still
+    /// unproved at the floor whose middle does not read as a fold, and where the ball stops
+    /// fitting ([`Blend::stops_fitting`]); a fold between two stations before that is not looked for. Decided from the law and
+    /// supports before any net.
     ///
     /// # Errors
     ///
@@ -891,10 +964,11 @@ impl Blend {
         &self,
         along: Extent1d,
         tol: f64,
+        tangent: [bool; 2],
         stop: &Stop,
-    ) -> Result<Option<f64>, Stopped> {
+    ) -> Result<Folding, Stopped> {
         if !self.touches() {
-            return Ok(None);
+            return Ok(Folding::Clear);
         }
         let (t0, t1) = (along.min(), along.max());
         let seeds = Seeds::marched(self, t0, t1, stop)?;
@@ -903,10 +977,20 @@ impl Blend {
         for k in 0..=FOLD_STEPS {
             stop.check()?;
             let t = t0 + (t1 - t0) * k as f64 / FOLD_STEPS as f64;
+            // no arc to read at a tangent end itself
+            let [first, last] = tangent;
+            if (k == 0 && first) || (k == FOLD_STEPS && last) {
+                continue;
+            }
             if folds(t) {
-                return Ok(Some(self.fold_onset(before, t, &seeds)));
+                return Ok(Folding::Folds {
+                    radius: self.fold_onset(before, t, &seeds),
+                });
             }
             before = t;
+        }
+        if let Some(radius) = self.stops_fitting(&seeds, tangent) {
+            return Ok(Folding::Undecided { radius });
         }
         let spans = cuts(self.spine(), along);
         let mut stack: Vec<(f64, f64, usize)> = spans
@@ -917,13 +1001,34 @@ impl Blend {
                 _ => None,
             })
             .collect();
-        let mut before: Option<lines::Proved> = None;
+        let mut closed = None;
+        let mut before: Option<Regular> = None;
         while let Some((a, b, depth)) = stack.pop() {
             stop.check()?;
-            if let Some(span) = progress_over(self, [a, b], &seeds, tol).filter(|p| p.least > 0.0) {
+            let [first, last] = tangent;
+            let end = if last && b >= t1 {
+                Some((a, b))
+            } else {
+                (first && a <= t0).then_some((b, a))
+            };
+            let regular = match end.filter(|_| depth >= CLOSE_DEPTH) {
+                Some((far, end)) => {
+                    let held = self.closing_regular(far, end, &seeds);
+                    if held.is_some() {
+                        closed = Some(end);
+                    }
+                    held.map(Regular::Closing)
+                }
+                None => self
+                    .span_regular([a, b], (t0, t1, tangent), &seeds, tol)
+                    .map(Regular::Span),
+            };
+            if let Some(span) = regular {
                 // the spans come in order, so the one before ends at `a`
-                if (before.as_ref()).is_some_and(|w| !lines::one_branch(self, a, w, &span, tol)) {
-                    return Ok(Some(radius_at(self, a, &seeds)));
+                if (before.as_ref()).is_some_and(|w| !w.meets(self, a, &span, tol)) {
+                    return Ok(Folding::Undecided {
+                        radius: radius_at(self, a, &seeds),
+                    });
                 }
                 before = Some(span);
                 continue;
@@ -931,15 +1036,137 @@ impl Blend {
             let mid = 0.5 * (a + b);
             if depth >= FOLD_DEPTH || !(a < mid && mid < b) {
                 // every span before `a` is proved: a fold here is the first
-                if folds(mid) {
-                    return Ok(Some(self.fold_onset(a, mid, &seeds)));
-                }
-                return Ok(Some(radius_at(self, mid, &seeds)));
+                return Ok(if folds(mid) {
+                    Folding::Folds {
+                        radius: self.fold_onset(a, mid, &seeds),
+                    }
+                } else {
+                    Folding::Undecided {
+                        radius: radius_at(self, mid, &seeds),
+                    }
+                });
             }
             stack.push((mid, b, depth + 1));
             stack.push((a, mid, depth + 1));
         }
-        Ok(None)
+        Ok(closed.map_or(Folding::Clear, |end| Folding::ClearToClose {
+            radius: radius_at(self, end, &seeds),
+        }))
+    }
+
+    /// The radius at which the ball stops fitting between the supports: two of the scan's stations
+    /// in a row have no ball (one alone may be Newton's failure), so no span over them can be
+    /// proved. Bisected from the station before them, to the last ball had. A `tangent` end, where
+    /// the station is singular, says nothing.
+    // perf: the spans before that point shrink toward it: proving them all first, only to refuse
+    // the run at it, took 65 s in a debug build (row PF7169)
+    fn stops_fitting(&self, seeds: &Seeds, tangent: [bool; 2]) -> Option<f64> {
+        let [first, last] = tangent.map(usize::from);
+        let on = first..seeds.ts.len().checked_sub(last)?;
+        let (ts, xs) = (seeds.ts.get(on.clone())?, seeds.xs.get(on)?);
+        let k = (xs.windows(2)).position(|w| w.iter().all(Option::is_none))?;
+        let (mut had, mut none) = (*ts.get(k.checked_sub(1)?)?, *ts.get(k)?);
+        for _ in 0..FIT_STEPS {
+            let mid = 0.5 * (had + none);
+            if seeds.station(self, mid).is_ok() {
+                had = mid;
+            } else {
+                none = mid;
+            }
+        }
+        Some(radius_at(self, had, seeds))
+    }
+
+    /// The box proposed for the run from its station at `far` to its tangent `end`
+    /// ([`narrow::closing_box`]), where every ball with its feet in it is proved not to fold;
+    /// else `None`. That the run stays in it is not shown.
+    fn closing_regular(&self, far: f64, end: f64, seeds: &Seeds) -> Option<[Ivl; 4]> {
+        let x = station_x(&seeds.station(self, far).ok()?);
+        let close = self.feet_of(self.spine().point(end), x)?;
+        let y = narrow::closing_box(self, x, close)?;
+        let least = narrow::progress_over(self, Ivl::new(far.min(end), far.max(end)), x, y)?;
+        (least > 0.0).then_some(y)
+    }
+
+    /// The span `a..b` of [`Blend::balls_fold`]'s `run` (its ends and which of them are tangent),
+    /// where it is proved that no ball folds over it: by the narrow arc's bound
+    /// ([`narrow::progress_over`]), which holds for an arc of any width under a half turn, then
+    /// by the series ([`progress_over`]). A narrow arc toward a tangent end ([`NARROW`]) that the
+    /// bound does not prove is read by the series only where its feet come near a knot line, on
+    /// each piece the line parts ([`lines::progress_across`]).
+    // perf: the bound reads each foot once where the series solves the section to order three,
+    // and proves far wider spans: the tricylinder's edge, 2 to 1, 593 spans in 0.09 s where the
+    // series took 43 909 in 5.1 s; 1 to 2, 359 in 0.06 s for 12 933 in 1.8 s (row PF7169)
+    fn span_regular(
+        &self,
+        [a, b]: [f64; 2],
+        (t0, t1, [first, last]): (f64, f64, [bool; 2]),
+        seeds: &Seeds,
+        tol: f64,
+    ) -> Option<lines::Proved> {
+        let series = || progress_over(self, [a, b], seeds, tol).filter(|p| p.least > 0.0);
+        let ts = Ivl::new(a, b);
+        let mid = 0.5 * (a + b);
+        let Ok(s) = seeds.station(self, mid) else {
+            return series();
+        };
+        // the box the feet sweep, from the span's end stations: toward a tangent end the system
+        // is nearly singular, and the search grown from Newton's step alone ([`station::over`])
+        // proves only spans that shrink with the square of the distance to the end
+        let x = station_x(&s);
+        let swept = || {
+            let mut radius = x.map(|c| SWEEP_LEAST * (1.0 + c.abs()));
+            for t in [a, b] {
+                let at = seeds.station(self, t).ok()?;
+                for ((r, y), c) in radius.iter_mut().zip(station_x(&at)).zip(x) {
+                    *r = r.max(SWEEP * (y - c).abs());
+                }
+            }
+            let ov = station::over_box(self, ts, x, radius)?;
+            let least = narrow::progress_over(self, ts, x, ov.root)?;
+            (least > 0.0).then(|| lines::Proved {
+                least,
+                mid,
+                pieces: vec![(OFF_LINES, x, ov)],
+            })
+        };
+        if let Some(span) = swept() {
+            return Some(span);
+        }
+        let toward = (first && mid - t0 <= t1 - mid) || (last && t1 - mid <= mid - t0);
+        let [f0, f1] = s.near().feet;
+        if !(toward && (f0 - f1).length() <= NARROW * s.radius()) {
+            return series();
+        }
+        // a knot line inside the narrow arc may stay inside one of the halves however often the
+        // span is halved, and the bound above reads one piece: the pieces are proved each
+        let met = span_lines(self, [a, b], x, seeds)?;
+        if !on_a_line(met) {
+            return None;
+        }
+        lines::progress_across(self, [a, b], x, met, tol).filter(|p| p.least > 0.0)
+    }
+
+    /// The parameters on each support of its point nearest `p`, by Gauss-Newton from the feet
+    /// `x`, in `f64`: where a run closes on a point of both supports.
+    fn feet_of(&self, p: Point3, x: [f64; 4]) -> Option<[f64; 4]> {
+        let [u1, v1, u2, v2] = x;
+        let [s1, s2] = self.supports();
+        let foot = |s: &super::Support, u: f64, v: f64| {
+            let mut uv = Point2::new(u, v);
+            for _ in 0..FOOT_STEPS {
+                let j = s.surface().jet::<1>(uv, [Approach::Above; 2]);
+                let (at, su, sv) = (j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?);
+                let d = p - Point3::ORIGIN - at;
+                let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+                let w = e * g - f * f;
+                let (bu, bv) = (d.dot(su), d.dot(sv));
+                uv = Point2::new(uv.x + (g * bu - f * bv) / w, uv.y + (e * bv - f * bu) / w);
+            }
+            (uv.x.is_finite() && uv.y.is_finite()).then_some(uv)
+        };
+        let (f, g) = (foot(s1, u1, v1)?, foot(s2, u2, v2)?);
+        Some([f.x, f.y, g.x, g.y])
     }
 
     /// The radius where the arc's progress falls to zero between `a` (above zero) and `b`
@@ -997,11 +1224,38 @@ impl Blend {
     }
 }
 
+/// A part of a run over which [`Blend::balls_fold`] proved that no ball folds.
+enum Regular {
+    /// A span, on the branch its boxes hold.
+    Span(lines::Proved),
+    /// The last piece at a tangent end: every ball with its feet in this box
+    /// ([`narrow::closing_box`]), which the run is not proved to stay in.
+    Closing([Ivl; 4]),
+}
+
+impl Regular {
+    /// Whether what was proved of `self` and of `after`, which meet at `t`, is proved to hold of
+    /// one ball there. Two spans' balls are the same ([`lines::one_branch`]). Beside a closing
+    /// piece it is membership only: the span's feet at `t` lie in the piece's box
+    /// ([`lines::feet_within`]), so the piece starts among the balls proved. It does not say that
+    /// the box holds no second ball at `t`, nor that the run stays in it past `t`.
+    fn meets(&self, blend: &Blend, t: f64, after: &Self, tol: f64) -> bool {
+        match (self, after) {
+            (Self::Span(w), Self::Span(span)) => lines::one_branch(blend, t, w, span, tol),
+            (Self::Span(span), Self::Closing(y)) | (Self::Closing(y), Self::Span(span)) => {
+                lines::feet_within(blend, t, span, *y)
+            }
+            // a run is halved long before its two closing pieces meet
+            (Self::Closing(_), Self::Closing(_)) => false,
+        }
+    }
+}
+
 /// The stations of [`Blend::balls_fold`]'s scan, each Newton's root started at its
 /// neighbour's: the supports' rails are one point each before any trace (the reading's
 /// feet), which Newton reaches from only near that point, so the scan is marched out from
-/// its middle station, started at the rails, to either end. A station whose root is not had
-/// starts the next one from the last root that was.
+/// its middle station, or the nearest to it that has a root, started at the rails, to either
+/// end. A station whose root is not had starts the next one from the last root that was.
 struct Seeds {
     /// The scan's parameters, in order.
     ts: Vec<f64>,
@@ -1015,11 +1269,22 @@ impl Seeds {
             .map(|k| t0 + (t1 - t0) * k as f64 / FOLD_STEPS as f64)
             .collect();
         let mut xs: Vec<Option<[f64; 4]>> = vec![None; ts.len()];
-        let mid = FOLD_STEPS / 2;
-        let rails = ts
-            .get(mid)
-            .and_then(|&t| station::solve(blend, t).ok())
-            .map(|s| station_x(&s));
+        // the middle, or the nearest to it where a ball fits (row PF7169)
+        let mut from: Vec<usize> = (0..ts.len()).collect();
+        from.sort_by_key(|k| k.abs_diff(FOLD_STEPS / 2));
+        let mut found = None;
+        for k in from {
+            stop.check()?;
+            let Some(&t) = ts.get(k) else { continue };
+            if let Ok(s) = station::solve(blend, t) {
+                found = Some((k, station_x(&s)));
+                break;
+            }
+        }
+        let Some((mid, x)) = found else {
+            return Ok(Self { ts, xs });
+        };
+        let rails = Some(x);
         if let Some(x) = xs.get_mut(mid) {
             *x = rails;
         }
@@ -1340,13 +1605,9 @@ fn progress_over(
 ) -> Option<lines::Proved> {
     let mid = 0.5 * (a + b);
     let x = station_x(&seeds.station(blend, mid).ok()?);
-    // perf: only a NURBS support has knot lines, so only it reads the span's end stations
-    if (blend.supports().iter()).any(|s| matches!(s.surface(), Surface::Nurbs(_))) {
-        let end = |t: f64| seeds.station(blend, t).map_or(x, |s| station_x(&s));
-        let met = lines::lines_met(blend, [end(a), x, end(b)])?;
-        if on_a_line(met) {
-            return lines::progress_across(blend, [a, b], x, met, tol);
-        }
+    let met = span_lines(blend, [a, b], x, seeds)?;
+    if on_a_line(met) {
+        return lines::progress_across(blend, [a, b], x, met, tol);
     }
     let ts = Ivl::new(a, b);
     let ov = station::over(blend, ts, Approach::Above, x)?;
@@ -1356,6 +1617,17 @@ fn progress_over(
         mid,
         pieces: vec![(OFF_LINES, x, ov)],
     })
+}
+
+/// The knot lines the feet of the span `[a, b]` come near, `x` its middle station's
+/// ([`lines::lines_met`]); `None` where one coordinate's feet reach two.
+fn span_lines(blend: &Blend, [a, b]: [f64; 2], x: [f64; 4], seeds: &Seeds) -> Option<Lines> {
+    // perf: only a NURBS support has knot lines, so only it reads the span's end stations
+    if !(blend.supports().iter()).any(|s| matches!(s.surface(), Surface::Nurbs(_))) {
+        return Some(OFF_LINES);
+    }
+    let end = |t: f64| seeds.station(blend, t).map_or(x, |s| station_x(&s));
+    lines::lines_met(blend, [end(a), x, end(b)])
 }
 
 /// The bound of [`progress_over`] from the feet's box `ov` over `ts` about `x`, the feet on
@@ -3219,6 +3491,47 @@ fn closing_controls_over(
     ts: Ivl,
     o: Vec3,
 ) -> Option<Vec<Hom<Ser>>> {
+    let f = closing_feet(blend, c, ts)?;
+    let [c1, c2] = f.centres;
+    let [r1, _] = f.radii;
+    let t = Ser::of(core::array::from_fn(|k| match k {
+        0 => ts,
+        1 => Ivl::from(1.0),
+        _ => Ivl::from(0.0),
+    }))
+    .to_order(2);
+    let feet = Feet {
+        f: f.p,
+        c: (c1 + c2) * Ser::lift(0.5),
+        r: r1,
+        m: f.m,
+        vanishes: blend.vanishes(),
+        circle: closing_circle(blend, c, t),
+    };
+    controls(layout, &feet, o)
+}
+
+/// The circle the closing piece `c`'s section at `t` lies on: a touch circle's `m'` (row
+/// PF7169) runs straight from the middle of the piece's offset points' derivative at its first
+/// knot, the net's own there, to the same at its end. The ball's envelope runs along the ball at
+/// its touch circle, so a circle turned by `a` from it stands off the envelope by the square of
+/// `a` times the arc's height, itself the square of the arc's narrow width.
+fn closing_circle<T: Field>(blend: &Blend, c: &TangentClose, t: T) -> Circle<T> {
+    Circle::of(blend, || {
+        let [t0, t1] = c.t();
+        let rate = |t: f64| {
+            let [c1, c2] = closing_feet(blend, c, Ivl::from(t))?.centres;
+            let d = (c1 + c2).map(|x| 0.5 * x.at(1).mid());
+            (d.is_finite() && d.dot(d) > 0.0).then_some(d)
+        };
+        let (d0, d1) = (rate(t0)?, rate(t1)?);
+        let s = (t - T::lift(t0)) * T::lift(1.0 / (t1 - t0));
+        Some(lifted::<T>(d0) + lifted::<T>(d1 - d0) * s)
+    })
+}
+
+/// The feet of the closing piece `c` over the spine run `ts` ([`station::feet_over_run`]).
+fn closing_feet(blend: &Blend, c: &TangentClose, ts: Ivl) -> Option<station::SerFeet> {
     let [t0, t1] = c.t();
     let len = Ivl::from(t1) - Ivl::from(t0);
     let s = (ts - Ivl::from(t0)) / len;
@@ -3239,18 +3552,7 @@ fn closing_controls_over(
         Approach::Above
     };
     let lines = station::feet_on_lines(blend, home, toward, 2, || Some(duv.map(Ivl::mid)));
-    let f = station::feet_over_run(blend, ts, uv, duv, home, lines)?;
-    let [c1, c2] = f.centres;
-    let [r1, _] = f.radii;
-    let feet = Feet {
-        f: f.p,
-        c: (c1 + c2) * Ser::lift(0.5),
-        r: r1,
-        m: f.m,
-        vanishes: blend.vanishes(),
-        circle: Circle::of(blend, || None),
-    };
-    controls(layout, &feet, o)
+    station::feet_over_run(blend, ts, uv, duv, home, lines)
 }
 
 /// [`closing_bound`] over the cell `s0..s1` of the span `ta..tb` holding the rows `rows`.
@@ -3400,7 +3702,7 @@ fn closing_controls(
         r: r1,
         m: f.m,
         vanishes: blend.vanishes(),
-        circle: Circle::of(blend, || None),
+        circle: closing_circle(blend, c, t),
     };
     controls(layout, &feet, Vec3::new(0.0, 0.0, 0.0)).ok_or(no)
 }

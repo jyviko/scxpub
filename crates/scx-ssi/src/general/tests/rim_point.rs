@@ -173,3 +173,25 @@ fn a_corner_alone_is_a_touch() {
         }
     }
 }
+
+/// The direction of a crossing is read down to the rounding of the normals: at 1.4e-6, under the
+/// angle taken for parallel, as at 1; one within the pin's limit of the side runs along it, and
+/// two parallel normals give none.
+#[test]
+fn a_crossing_runs_across_a_side_at_any_angle_past_the_rounding() {
+    use super::super::rim_point::runs_across;
+    use scx_num::vector3d::Vec3;
+    let side = Vec3::new(0.0, 3.0, 0.0);
+    for sine in [1.0, 1.4e-6, 1e-9] {
+        assert!(runs_across(side, Vec3::new(sine, 0.0, 0.0)), "{sine}");
+        assert!(
+            runs_across(side, Vec3::new(sine * 1e-3, sine, 0.0)),
+            "{sine}"
+        );
+        assert!(
+            !runs_across(side, Vec3::new(sine * 1e-4, sine, 0.0)),
+            "{sine}"
+        );
+    }
+    assert!(!runs_across(side, Vec3::new(1e-16, 0.0, 0.0)));
+}

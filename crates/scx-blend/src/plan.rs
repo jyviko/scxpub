@@ -2817,6 +2817,9 @@ pub struct Plan {
     /// Row `PF6638`: what held back the plan across seams this one was kept over
     /// (`insert.rs` `across_seams`).
     seams_held: Option<crate::overflow::SeamsHeld>,
+    /// Row `PF7782`: whether the lone round keeps the far edge, where the sampled arm of
+    /// [`scx_num::cert::DecisionSite::NetOwnPlane`] decided it.
+    net_sampled: Option<bool>,
     /// Row `PF7628`: the ends that meet a chamfer of another pass ([`Earlier::ends`]).
     meets: Vec<(EdgeId, VertexId)>,
     /// Row `PF7319`: the proof owed where a run's smooth crossings, or its stall past an End's
@@ -3035,6 +3038,18 @@ impl Plan {
     pub(crate) fn kept_over(mut self, held: Option<crate::overflow::SeamsHeld>) -> Self {
         self.seams_held = held;
         self
+    }
+
+    /// Row `PF7782`: this plan with what the points tried on a net decided, so that the site is
+    /// asked once a blend.
+    pub(crate) const fn with_net_sampled(mut self, kept: Option<bool>) -> Self {
+        self.net_sampled = kept;
+        self
+    }
+
+    /// Row `PF7782`: what the points tried on a net decided ([`Self::with_net_sampled`]).
+    pub(crate) const fn net_sampled(&self) -> Option<bool> {
+        self.net_sampled
     }
 
     /// Row `PF6638`: what held back the plan across seams ([`Self::kept_over`]).
@@ -3270,6 +3285,34 @@ pub(crate) fn plan_continuing(
     .0
 }
 
+/// Row `PF7140`: [`plan_continuing`] of a closed edge's round, whose trace whole round it is
+/// sampled under [`Proofs::Sample`] as a trace on its faces is ([`crate::closed::Rims::whole_round`]):
+/// the caller ([`crate::crease_ring`]) decides on it and marks what it makes.
+pub(crate) fn plan_whole_round(
+    body: &Brep,
+    asks: &[BlendAsk],
+    faces: [FaceId; 2],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        RunOut::No,
+        false,
+        TracePast::Whole(faces),
+        None,
+        (Earlier::default(), &[]),
+        proofs,
+    )
+    .0
+}
+
 /// Which leaves past their planar end face ([`Plan::beyond`]) a plan runs out there.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RunOut<'a> {
@@ -3292,6 +3335,9 @@ enum TracePast {
     /// These faces, from the start, each run's march past its open ends stopped at the
     /// given stations ([`plan_continuing`]).
     Faces([FaceId; 2], [Option<f64>; 2]),
+    /// These faces, from the start, under a closed edge's round whose trace takes the caller's
+    /// proofs ([`plan_whole_round`]).
+    Whole([FaceId; 2]),
     /// Each chain's face other than this one, from the start ([`plan_walls`]).
     Beside(FaceId),
 }
@@ -3571,13 +3617,30 @@ fn plan_body(
         {
             let size = ask_of.get(&a).and_then(|&i| asks.get(i));
             let size = size.map_or(0.0, |a| a.size.scale().mm());
+            // Row PF7170: where the faces meet tangentially at the vertex the round's section
+            // has no width, so neither round has anything to run on into the other with: each
+            // closes on the vertex ([`EndKind::Vanishes`]), as it does asked alone
+            let allowed = (tolerance.mm(), tolerance.mm() / size);
+            let closing = closes_at(body, v, [a, b], allowed, budget, stop)?;
+            if closing == Closing::Closes {
+                continue;
+            }
             let others = others_at(body, v, &[a, b])?;
             let pair = crate::join_gap::asked([a, b], asks, &ask_of);
             let chamfer = ask_of
                 .get(&a)
                 .and_then(|&i| asks.get(i))
                 .is_some_and(|x| matches!(x.size, Size::Chamfer(_)));
-            match side_at(body, v, pair, &others, size, &mut spans, budget, stop)? {
+            let side = side_at(body, v, pair, &others, size, &mut spans, budget, stop)?;
+            // where the faces' normals at the vertex do not decide, whether the rounds run on there
+            // is not told; where they turn there anyway nothing rests on it
+            if let Closing::Unread { edge } = closing
+                && !matches!(side, SideAt::Turns)
+            {
+                let cause = TraceError::ClosingUndecided { edge, vertex: v };
+                return Err(PlanError::Read { edge, cause });
+            }
+            match side {
                 SideAt::Turns => {
                     if chamfer {
                         mitred.insert(v, [a, b]);
@@ -3747,6 +3810,7 @@ fn plan_body(
         .rolling_to(to_ends)
         .meeting(earlier.ends)
         .settling_stalls()
+        .whole_round(matches!(past, TracePast::Whole(_)))
         .under(proofs);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row
     // PF7062): kept on the rim it may still build ([`crate::groove_ring`])
@@ -3798,6 +3862,10 @@ fn plan_body(
             walls.dedup();
             traced_past(
                 body, &chain, &a.size, a.section, tolerance, &walls, &rims, budget, stop,
+            )
+        } else if let TracePast::Whole(faces) = past {
+            traced_past(
+                body, &chain, &a.size, a.section, tolerance, &faces, &rims, budget, stop,
             )
         } else if let TracePast::Faces(faces, to) = past {
             crate::trace::traced_past_to(
@@ -4725,6 +4793,7 @@ fn plan_body(
         retried,
         ledges: Vec::new(),
         seams_held: None,
+        net_sampled: None,
         meets: earlier.ends.to_vec(),
         ends_owed,
     };
@@ -5349,6 +5418,57 @@ fn side_at(
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(cause) => Err(PlanError::Read { edge: o, cause }),
     }
+}
+
+/// Whether rounds of two edges close on the vertex they share ([`closes_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// Each closes on it: both edges' faces are tangent there, by bounded normals.
+    Closes,
+    /// Not both do, by bounded normals.
+    Open,
+    /// The normals at the end of `edge` do not decide it: one is not bounded, or the opening is
+    /// within their error of the sine asked.
+    Unread { edge: EdgeId },
+}
+
+/// Whether each of `edges` has its two faces tangent at its end at `v`, so that a round of either
+/// closes on `v`. A round of radius `r` between faces that open by the sine `s` has a section `r s`
+/// wide, so they are tangent where that is within the tolerance `tol`: `within` is `tol` over the
+/// size. The width is that of a round by its radius alone: a chamfer is held to the same sine by
+/// its setback, and a law by its largest size.
+///
+/// It is the end's own normals that decide ([`crate::end_read`]), at a pole the limits the edge
+/// comes in to: how long the edge is, how it is split and how its curve is parameterised have no
+/// part in it. Where they do not decide nothing stands in for them.
+fn closes_at(
+    body: &Brep,
+    v: VertexId,
+    edges: [EdgeId; 2],
+    (tol, within): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Closing, PlanError> {
+    let mut unread = None;
+    for e in edges {
+        let read = |cause| match cause {
+            TraceError::Exhausted(x) => PlanError::Exhausted(x),
+            TraceError::Stopped => PlanError::Stopped,
+            cause => PlanError::Read { edge: e, cause },
+        };
+        let (_, [t0, t1]) = curve_of(body, e).map_err(read)?;
+        let starts = body.edge(e).is_some_and(|x| x.start().id() == v);
+        let t = if starts { t0 } else { t1 };
+        let end = crate::end_read::end(body, e, t, (tol, within), budget, stop).map_err(read)?;
+        if end.held {
+            if end.tangent {
+                continue;
+            }
+            return Ok(Closing::Open);
+        }
+        unread = unread.or(Some(e));
+    }
+    Ok(unread.map_or(Closing::Closes, |edge| Closing::Unread { edge }))
 }
 
 /// Whether every run of the `blended` edges at `v` vanishes there, both rails
@@ -8153,6 +8273,9 @@ impl scx_brep::Located for Overflow {
         }
     }
 }
+
+#[cfg(test)]
+mod closing_tests;
 
 #[cfg(test)]
 mod tests {

@@ -838,3 +838,28 @@ fn rounds_along_a_twisted_path_meet_the_screw_derivation() {
         );
     }
 }
+
+/// Row PF6367, Brett's user case 19: every edge of the twisted star rounded. The volume is an
+/// integral over level slices, made apart from the kernel: each slice's outline is the section
+/// with its corners rounded by the balls that roll up them (their area is
+/// [`along_volumes`]'), and within a cap round the outline of the balls of radius `r` under the
+/// cap that touch that rounded wall, `sqrt(r^2 - (z - L + r)^2)` out from their centres'
+/// curve. Halving the step four times over moves it by less than 1e-5. The pin's body at 90
+/// degrees is 1196.452022, 2.1e-3 under.
+#[test]
+fn the_twisted_star_with_every_edge_rounded_is_the_rolled_balls_body() {
+    for (twist, want) in [(90.0, 1_196.454_102), (-30.0, 1_203.026_439)] {
+        let m = sample(&at(&[
+            ("edges", text("all")),
+            ("twist", num(twist)),
+            ("r", num(0.2)),
+        ]));
+        let v = volume(&m);
+        assert!(
+            (v - want).abs() <= 1e-4,
+            "{twist}: {v} against {want} ({:?})",
+            m.not_made
+        );
+        assert!(m.findings.is_empty() && m.undecided == 0, "{twist}: {m:?}");
+    }
+}

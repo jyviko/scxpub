@@ -784,6 +784,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
         definitions: None,
         walls: None,
         read: None,
+        displaced: false,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(
@@ -852,6 +853,7 @@ fn a_proved_crossing_marched_to_no_branch_keeps_the_refusal() {
 mod algebraic;
 mod apart;
 mod band_astride;
+mod beside_rim;
 mod corner_graze;
 mod curve_kind;
 mod extrusion_corner;
@@ -867,6 +869,7 @@ mod plane;
 mod pole_floor;
 mod pole_limit;
 mod region;
+mod restated;
 mod rim_contact;
 mod rim_corner;
 mod rim_curves;

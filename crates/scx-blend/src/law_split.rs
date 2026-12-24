@@ -699,15 +699,41 @@ fn cones_apart([a0, a1]: [f64; 2], [b0, b1]: [f64; 2], between: f64) -> bool {
 
 /// One span of a rail as [`spans_apart`] reads it: its parameters, its certified box, and its
 /// derivative's enclosure.
+#[derive(Clone, Copy)]
 struct Span {
     t: [f64; 2],
     point: Point3<Ivl>,
     d: Vec3<Ivl>,
 }
 
+impl Span {
+    fn over(curve: &Curve, t: [f64; 2]) -> Self {
+        Self {
+            t,
+            point: curve.enclose_over(t[0], t[1]),
+            d: curve.enclose_jet_over(t[0], t[1]).d[0],
+        }
+    }
+
+    /// Whether the two spans' boxes are apart.
+    fn off(&self, other: &Self) -> bool {
+        let off = |p: Ivl, q: Ivl| p.hi < q.lo || q.hi < p.lo;
+        let (p, q) = (self.point, other.point);
+        off(p.x, q.x) || off(p.y, q.y) || off(p.z, q.z)
+    }
+
+    /// The span's halves on `curve`; `None` where no parameter lies between its ends.
+    fn halves(&self, curve: &Curve) -> Option<[Self; 2]> {
+        let [lo, hi] = self.t;
+        let mid = 0.5 * (lo + hi);
+        (lo < mid && mid < hi).then(|| [[lo, mid], [mid, hi]].map(|t| Self::over(curve, t)))
+    }
+}
+
 /// Whether the rails `[r, s]` on one face meet nowhere but within `least` of an apex where
-/// both vanish: every pair of their spans ([`each_span`]) has certified boxes apart, or is held
-/// on the two sides of a plane through an apex ([`sides`]). A pair that is neither is not
+/// both vanish: every pair of their spans ([`each_span`]), halved where need be
+/// ([`APART_HALVINGS`]), has certified boxes apart, or is held on the two sides of a plane
+/// through an apex ([`sides`]). A pair that is neither is not
 /// read apart, so rails that cross anywhere else are never passed. Each span's box and
 /// derivative are enclosed once.
 ///
@@ -735,16 +761,11 @@ fn spans_apart(
     let mut read = |x: Rail<'_>| -> Result<Vec<Span>, InsertError> {
         let mut out = Vec::new();
         each_span(x.curve, x.over, &mut || pay(1), &mut |t| {
-            out.push(Span {
-                t,
-                point: x.curve.enclose_over(t[0], t[1]),
-                d: x.curve.enclose_jet_over(t[0], t[1]).d[0],
-            });
+            out.push(Span::over(x.curve, t));
         })?;
         Ok(out)
     };
     let (rs, ss) = (read(r)?, read(s)?);
-    let off = |p: Ivl, q: Ivl| p.hi < q.lo || q.hi < p.lo;
     let mut boxes = 0;
     for x in &rs {
         for y in &ss {
@@ -752,25 +773,48 @@ fn spans_apart(
                 pay(1)?;
             }
             boxes = (boxes + 1) % BOX_BLOCK;
-            let (p, q) = (x.point, y.point);
-            if off(p.x, q.x) || off(p.y, q.y) || off(p.z, q.z) {
+            if x.off(y) {
                 continue;
             }
-            let mut held = false;
-            for ap in apexes {
-                pay(1)?;
-                if sides(ap, [r, s], [x, y], least) {
-                    held = true;
-                    break;
+            // the pairs left to hold apart, each with the halvings it took
+            let mut left = vec![(*x, *y, 0_u32)];
+            while let Some((x, y, depth)) = left.pop() {
+                if x.off(&y) {
+                    continue;
                 }
-            }
-            if !held {
-                return Ok(false);
+                let mut held = false;
+                for ap in apexes {
+                    pay(1)?;
+                    if sides(ap, [r, s], [&x, &y], least) {
+                        held = true;
+                        break;
+                    }
+                }
+                if held {
+                    continue;
+                }
+                if depth == APART_HALVINGS {
+                    return Ok(false);
+                }
+                // both enclosures narrow with the span: the pair is read again in quarters
+                pay(4)?;
+                let (Some(xs), Some(ys)) = (x.halves(r.curve), y.halves(s.curve)) else {
+                    return Ok(false);
+                };
+                for p in xs {
+                    left.extend(ys.map(|q| (p, q, depth + 1)));
+                }
             }
         }
     }
     Ok(true)
 }
+
+/// How many times [`spans_apart`] halves a pair of spans neither boxed apart nor held by a
+/// plane (row PF7170): several rounds closing on one vertex leave it a narrow angle apart, and
+/// a rail that runs from there round its face in one span turns through more than that angle.
+/// Halved ten times it turns through a thousandth of it.
+const APART_HALVINGS: u32 = 10;
 
 /// Box comparisons of [`spans_apart`]'s pair walk charged as one unit of work: each is six
 /// float comparisons, far under a unit's evaluation.

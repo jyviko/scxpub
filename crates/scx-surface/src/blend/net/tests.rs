@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -28,7 +28,8 @@ use super::super::{
     Blend, Fullness, KnotLine, Law, LawRound, Measure, Section, Side, Size, SmoothOrder, Support,
 };
 use super::{
-    BlendNet, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim, SpanProof, Undecided,
+    BlendNet, Folding, NetError, NetFit, NetJoint, NetParts, PartsCause, SpanClaim, SpanProof,
+    Undecided,
 };
 use crate::{Cylinder, Plane, Surface};
 
@@ -1835,18 +1836,24 @@ fn law_round_at(o: Point3, values: &[f64]) -> Blend {
 #[test]
 fn a_folds_onset_does_not_hang_on_the_scans_stations() {
     let b = law_round(&[2.0, 2.0, 40.0, 3.0]);
-    let stop = Stop::new();
-    let whole = b.balls_fold(run(0.0, 20.0), AIM, &stop).unwrap().unwrap();
+    let onset = |b: &Blend, along| match b.balls_fold(along, AIM, [false; 2], &Stop::new()) {
+        Ok(Folding::Folds { radius }) => radius,
+        x => panic!("{x:?}"),
+    };
+    let whole = onset(&b, run(0.0, 20.0));
     assert!(whole > 3.0 && whole < 40.0, "{whole}");
     for a in [0.3, 1.1, 2.7] {
-        let r = b.balls_fold(run(a, 20.0), AIM, &stop).unwrap().unwrap();
+        let r = onset(&b, run(a, 20.0));
         assert!(
             (r - whole).abs() <= 1e-9 * whole,
             "from {a}: {r} vs {whole}"
         );
     }
     let clear = law_round(&[2.0, 3.0, 3.0, 2.0]);
-    assert_eq!(clear.balls_fold(run(0.0, 20.0), AIM, &stop).unwrap(), None);
+    assert_eq!(
+        clear.balls_fold(run(0.0, 20.0), AIM, [false; 2], &Stop::new()),
+        Ok(Folding::Clear)
+    );
 }
 
 /// The rolling ball of the Bernstein radius law `values` over half the turn of the top rim of
@@ -1917,7 +1924,7 @@ fn a_walls_knot_line_is_not_a_fold() {
         ] {
             for wall in [&cylinder, &twin] {
                 let b = rim_law_round(wall.clone(), &law);
-                let got = b.balls_fold(along, AIM, &stop).unwrap();
+                let got = b.refused_at(along, AIM, &stop).unwrap();
                 assert_eq!(got, None, "{law:?} over {along:?}");
             }
         }
@@ -1926,7 +1933,7 @@ fn a_walls_knot_line_is_not_a_fold() {
     let steep = [2.0, 34.0 / 3.0, 34.0 / 3.0, 2.0];
     let [on_cylinder, on_twin] = [&cylinder, &twin].map(|wall| {
         let b = rim_law_round(wall.clone(), &steep);
-        b.balls_fold(run(0.0, PI), AIM, &stop).unwrap().unwrap()
+        b.refused_at(run(0.0, PI), AIM, &stop).unwrap().unwrap()
     });
     assert!(8.72 < on_cylinder && on_cylinder < 8.93, "{on_cylinder}");
     assert!(
@@ -1961,6 +1968,18 @@ fn a_touch_circle_on_a_walls_knot_line_is_the_cylinders() {
             "{on_cylinder:?} vs {on_twin:?}"
         );
         assert!((on_cylinder.1 - on_twin.1).abs() <= 1e-12);
+    }
+}
+
+impl Blend {
+    /// The radius [`Blend::balls_fold`] refuses the run `along` at, folded or undecided; `None`
+    /// where it is clear.
+    fn refused_at(&self, along: Extent1d, tol: f64, stop: &Stop) -> Result<Option<f64>, Stopped> {
+        Ok(match self.balls_fold(along, tol, [false; 2], stop)? {
+            Folding::Clear => None,
+            Folding::Folds { radius } | Folding::Undecided { radius } => Some(radius),
+            Folding::ClearToClose { .. } => panic!("no end is tangent"),
+        })
     }
 }
 
@@ -2043,12 +2062,12 @@ fn a_hollow_just_past_a_far_off_knot_is_judged() {
     let stop = Stop::new();
     for a in [0.0, 0.1] {
         assert_eq!(
-            round(a).balls_fold(run(0.0, 20.0), AIM, &stop).unwrap(),
+            round(a).refused_at(run(0.0, 20.0), AIM, &stop).unwrap(),
             None,
             "{a}"
         );
     }
-    let got = round(1.0).balls_fold(run(0.0, 20.0), AIM, &stop).unwrap();
+    let got = round(1.0).refused_at(run(0.0, 20.0), AIM, &stop).unwrap();
     assert!(got.is_some_and(|r| (1.4..=1.6).contains(&r)), "{got:?}");
 }
 
@@ -2065,7 +2084,7 @@ fn two_knot_lines_nearer_than_the_margin_are_no_fold() {
     let wall = standing_wall(1, &along, &[0.0, 0.0, 10.0, 10.0], &points);
     let b = wall_law_round(wall, Point2::new(k, 2.5), [2.0, 3.0]);
     assert_eq!(
-        b.balls_fold(run(0.0, 20.0), AIM, &Stop::new()).unwrap(),
+        b.refused_at(run(0.0, 20.0), AIM, &Stop::new()).unwrap(),
         None
     );
 }
@@ -2086,7 +2105,7 @@ fn a_wall_bent_less_than_a_degree_at_a_knot_is_not_clear() {
         let along = [0.0, 0.0, 10.0, 30.0, 30.0];
         let wall = standing_wall(1, &along, &[0.0, 0.0, 10.0, 10.0], &points);
         let b = wall_law_round(wall, Point2::new(10.0, 2.5), [2.0, 3.0]);
-        let got = b.balls_fold(run(0.0, 20.0), AIM, &stop).unwrap();
+        let got = b.refused_at(run(0.0, 20.0), AIM, &stop).unwrap();
         assert_eq!(got.is_none(), clear, "{bend}: {got:?}");
     }
 }
@@ -2113,12 +2132,12 @@ fn a_jump_is_no_clearer_far_from_the_origin() {
             // line while neither piece holds its foot, and hollow it touches both at once. How
             // small the jump is does not say the section went forward over it (t2 1222mX)
             for tol in [AIM, 1e-2] {
-                let got = round(bend, up).balls_fold(run(0.0, 20.0), tol, &stop);
+                let got = round(bend, up).refused_at(run(0.0, 20.0), tol, &stop);
                 assert!(got.unwrap().is_some(), "{bend} at {up} within {tol}");
             }
         }
     }
-    let flat = round(0.0, 0.0).balls_fold(run(0.0, 20.0), AIM, &stop);
+    let flat = round(0.0, 0.0).refused_at(run(0.0, 20.0), AIM, &stop);
     assert_eq!(flat.unwrap(), None);
 }
 
@@ -2141,7 +2160,7 @@ fn a_foot_read_past_both_pieces_ends_is_no_crossing() {
     let t = 10.0 + 1.5e-7;
     let r = 2.9 + 0.2 * t / 20.0;
     assert!(t > 10.0 && t - r * b / (1.0 + b * b).sqrt() < 10.0);
-    let got = round.balls_fold(run(0.0, 20.0), AIM, &Stop::new()).unwrap();
+    let got = round.refused_at(run(0.0, 20.0), AIM, &Stop::new()).unwrap();
     assert!(got.is_some());
 }
 
@@ -2169,7 +2188,7 @@ fn a_small_bend_before_a_tight_hollow_is_a_long_jump() {
         // touches both pieces at once and its foot jumps from one to the other, and an accuracy
         // that holds the jump does not say the section went forward over it (t2 1222mX)
         for tol in [AIM, 1e-3] {
-            let got = b.balls_fold(run(9.0, 10.072), tol, &stop).unwrap();
+            let got = b.refused_at(run(9.0, 10.072), tol, &stop).unwrap();
             assert_eq!(got.is_none(), clear, "{bend} within {tol}: {got:?}");
         }
     }
@@ -2193,7 +2212,7 @@ fn a_chords_width_is_not_certified_where_the_curvature_jumps() {
     let folds = |measure: Measure, scale: f64| {
         let at = Point2::new(8.75, 2.5);
         let b = wall_round_by(measure, wall.clone(), at, [2.0 * scale, 3.0 * scale], 0.0);
-        b.balls_fold(run(10.0, 12.5), AIM, &stop).unwrap()
+        b.refused_at(run(10.0, 12.5), AIM, &stop).unwrap()
     };
     assert_eq!(folds(Measure::Radius, 1.0), None);
     assert!(folds(Measure::ChordWidth, core::f64::consts::SQRT_2).is_some());
@@ -2223,7 +2242,7 @@ fn a_bend_met_at_a_corner_of_two_knot_lines_is_not_clear() {
         let along = [0.0, 0.0, 10.0, 20.5, 20.5];
         let wall = standing_wall(1, &along, &[-10.0, -10.0, 2.5, 5.0, 5.0], &points);
         let b = wall_law_round(wall, Point2::new(10.0, 2.5), [2.0, 3.0]);
-        let got = b.balls_fold(run(0.0, 20.0), AIM, &stop).unwrap();
+        let got = b.refused_at(run(0.0, 20.0), AIM, &stop).unwrap();
         assert_eq!(got.is_none(), clear, "{bend}: {got:?}");
     }
 }
@@ -2246,7 +2265,7 @@ fn a_turned_or_far_walls_knot_line_is_not_a_fold() {
         let twin = Surface::Nurbs(Arc::new(wall.to_nurbs(&over).unwrap()));
         for (form, wall) in [("cylinder", wall), ("twin", twin)] {
             let b = rim_law_round_on(o, axis, k, wall, &[2.0, 3.0]);
-            let got = b.balls_fold(run(0.0, PI), AIM * k, &Stop::new()).unwrap();
+            let got = b.refused_at(run(0.0, PI), AIM * k, &Stop::new()).unwrap();
             assert_eq!(got, None, "{form} at {o:?}, {k} times");
         }
     }
@@ -2274,7 +2293,7 @@ fn a_short_handles_turn_is_held_to_the_accuracy() {
         let wall = standing_wall(1, &along, &[0.0, 0.0, 10.0, 10.0], &points);
         let round = wall_law_round(wall, Point2::new(10.0, 3.0), [2.9, 3.1]);
         let got = round
-            .balls_fold(run(0.0, 10.0 + 0.5 * h), tol, &Stop::new())
+            .refused_at(run(0.0, 10.0 + 0.5 * h), tol, &Stop::new())
             .unwrap();
         assert_eq!(
             got.is_none(),
@@ -4194,4 +4213,212 @@ fn a_budget_run_out_in_the_flush_stays_out() {
             .any(|s| !dyadic(s.along(), t0, t1 - t0));
     }
     assert!(merged_unpaid);
+}
+
+/// Two cylinders of radius 5 about `z` and `y` through `(o, 0, 0)` and a ball of the Bernstein
+/// law `values` inside both, over the quarter of their crossing `(5 cos t, 5 sin t, 5 sin t)`
+/// from the point `(o + 5, 0, 0)`, where their walls are tangent, to `t = pi / 2` (row PF7169).
+fn crossed_law_round(o: f64, values: &[f64]) -> Blend {
+    crossed_law_round_on(o, values, |_, wall| wall)
+}
+
+/// [`crossed_law_round`] with each wall as `wall` gives it, from its place and its cylinder.
+fn crossed_law_round_on(o: f64, values: &[f64], wall: impl Fn(usize, Surface) -> Surface) -> Blend {
+    use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, SQRT_2};
+    let centre = Point3::new(o, 0.0, 0.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    // the feet of the edge's points, near enough for Newton: the turn `t`, the height `5 sin t`
+    let support = |i: usize, z: Vec3, turn: f64| {
+        let f = Frame::new(centre, z, x).unwrap();
+        let rail = Line2::new(Point2::new(0.0, 0.0), Vec2::new(turn, 4.5)).unwrap();
+        let cylinder = Cylinder::new(f, mm(5.0), Sense::Forward).unwrap();
+        Support::new(
+            Arc::new(wall(i, Surface::Cylinder(cylinder))),
+            Side::Back,
+            Curve2::Line(rail),
+        )
+    };
+    let f = Frame::new(centre, Vec3::new(0.0, -FRAC_1_SQRT_2, FRAC_1_SQRT_2), x).unwrap();
+    let edge = scx_curve::Ellipse::new(f, mm(5.0), mm(5.0 * SQRT_2), Sense::Forward).unwrap();
+    let law = Law::new(
+        Measure::Radius,
+        LawRound::RollingBall,
+        values,
+        0.0,
+        1.0 / FRAC_PI_2,
+    )
+    .unwrap();
+    Blend::new(
+        [
+            support(0, Vec3::new(0.0, 0.0, 1.0), 1.0),
+            support(1, Vec3::new(0.0, 1.0, 0.0), -1.0),
+        ],
+        Curve::Ellipse(edge),
+        Size::Law(law),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Truth row (PF7169): a ball whose radius changes toward a point where its walls are tangent
+/// does not fold there. At that point the centre moves by `G = (10 - r) / sqrt 2` along the
+/// edge and by `r'` toward the axis, and the progress is `G^2 (1 + r / (2 (5 - r)))`: well above
+/// zero for any slope. Proved clear either way round, for a small change as for a large one,
+/// far from the origin too.
+#[test]
+fn a_changing_ball_is_proved_not_to_fold_into_a_tangent_point() {
+    let quarter = run(0.0, core::f64::consts::FRAC_PI_2);
+    for o in [0.0, 2000.0] {
+        for law in [[1.0, 2.0], [2.0, 1.0], [0.1, 0.2], [1.0, 1.01]] {
+            let b = crossed_law_round(o, &law);
+            let got = b
+                .balls_fold(quarter, AIM, [true, false], &Stop::new())
+                .unwrap();
+            // clear, but for the piece it closes on the point by, named by the radius there
+            let Folding::ClearToClose { radius } = got else {
+                panic!("{law:?} at {o}: {got:?}");
+            };
+            assert!((radius - law[0]).abs() < 1e-9, "{law:?} at {o}: {radius}");
+        }
+    }
+}
+
+/// Row PF7169 (t2 1223O): a wall's knot line across the narrow part of the arc, at no halving's
+/// end, is crossed as one farther on is. Each wall is one rational arc about the tangent point,
+/// and the same arc with a knot put in at `u = 0.1183`, which the foot crosses near `t = 0.02`,
+/// or at -0.0371 on the other wall, or both. The shape is the same, and so is the answer.
+#[test]
+fn a_knot_line_across_the_narrow_arc_is_not_a_fold() {
+    let along = run(0.0, 0.5);
+    // the wall some 0.75 rad either way of `u = 0`, as one arc: [`Cylinder::to_nurbs`] breaks there
+    let one_arc = |wall: &Surface| {
+        let turn = 3.75;
+        // `u` is a length only at the quarters' ends, so the half angle's cosine is the points'
+        let [p, q, across] =
+            [0.0, turn, 5.0 * core::f64::consts::PI].map(|u| wall.point(Point2::new(u, 0.0)));
+        let axis = p + (across - p) * 0.5;
+        let weight = (p - axis).dot(q - axis) / 25.0;
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (u, w) in [(-turn, 1.0), (0.0, weight), (turn, 1.0)] {
+            for v in [-1.0, 4.5] {
+                let p = wall.point(Point2::new(u, v));
+                // half a turn on, the point across the axis
+                let across = wall.point(Point2::new(u + 5.0 * core::f64::consts::PI, v));
+                let axis = p + (across - p) * 0.5;
+                points.push((axis + (p - axis) * (1.0 / w)).to_array());
+                weights.push(w);
+            }
+        }
+        NurbsSurface::new(
+            KnotVector::new(2, vec![-turn, -turn, -turn, turn, turn, turn]).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 4.5, 4.5]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            Some(Net::new(3, 2, weights).unwrap()),
+        )
+        .unwrap()
+    };
+    for law in [[1.0, 2.0], [2.0, 1.0]] {
+        for knots in [
+            [None, None],
+            [Some(0.1183), None],
+            [None, Some(-0.0371)],
+            [Some(0.1183), Some(-0.0371)],
+        ] {
+            let b = crossed_law_round_on(0.0, &law, |i, wall| {
+                let one = one_arc(&wall);
+                // the same wall, to the rounding: 5 from its axis
+                let [p, across] =
+                    [0.0, 5.0 * core::f64::consts::PI].map(|u| wall.point(Point2::new(u, 2.0)));
+                let on = Surface::Nurbs(Arc::new(one.clone())).point(Point2::new(1.0, 2.0));
+                let off = (on - (p + (across - p) * 0.5)).length();
+                assert!((off - 5.0).abs() < 1e-12, "{off}");
+                Surface::Nurbs(Arc::new(match knots[i] {
+                    Some(k) => one.insert_knot(ParamAxis::U, k, 1).unwrap(),
+                    None => one,
+                }))
+            });
+            let got = b
+                .balls_fold(along, AIM, [true, false], &Stop::new())
+                .unwrap();
+            assert!(
+                matches!(got, Folding::ClearToClose { radius } if (radius - law[0]).abs() < 1e-9),
+                "{law:?} {knots:?}: {got:?}"
+            );
+        }
+    }
+}
+
+/// The narrow arc's bound is a lower bound: on boxes about stations beside the tangent point it
+/// is above zero and at most the progress read at every station inside (the pin's closed
+/// form). At the point itself, over the box the feet close in, at most the closed form's value.
+#[test]
+fn the_narrow_arcs_bound_is_below_the_progress_read() {
+    use super::super::{narrow, station};
+    for law in [[1.0, 2.0], [2.0, 1.0], [0.5, 3.0]] {
+        let b = crossed_law_round(0.0, &law);
+        let at = |t: f64| {
+            let s = station::solve_from(&b, t, [t, 4.5 * t, -t, 4.5 * t]).unwrap();
+            let [p, q] = s.uv();
+            ([p.x, p.y, q.x, q.y], b.progress(&s.near(), true).unwrap())
+        };
+        for t in [0.01, 0.03, 0.06] {
+            let (a, c) = (0.99 * t, 1.01 * t);
+            let (x, _) = at(t);
+            let ts = Ivl::new(a, c);
+            // the box the feet sweep, as the span's test takes it
+            let mut wide = [1e-12_f64; 4];
+            for (y, _) in [at(a), at(c)] {
+                for ((w, y), x) in wide.iter_mut().zip(y).zip(x) {
+                    *w = w.max(1.5 * (y - x).abs());
+                }
+            }
+            let ov = station::over_box(&b, ts, x, wide).unwrap();
+            let lo = narrow::progress_over(&b, ts, x, ov.root).unwrap();
+            assert!(lo > 0.0, "{law:?} at {t}: {lo}");
+            for s in [a, t, c] {
+                let (_, read) = at(s);
+                assert!(lo <= read, "{law:?} at {s}: {lo} over {read}");
+            }
+        }
+        let (x, _) = at(1e-3);
+        let y = narrow::closing_box(&b, x, [0.0; 4]).unwrap();
+        let lo = narrow::progress_over(&b, Ivl::new(0.0, 1e-3), x, y).unwrap();
+        let (r, slope) = (law[0], (law[1] - law[0]) / core::f64::consts::FRAC_PI_2);
+        let g2 = (10.0 - r) * (10.0 - r) / 2.0;
+        let truth = g2 * (1.0 + r / (2.0 * (5.0 - r))) / (g2 + slope * slope);
+        assert!(lo > 0.0 && lo <= truth, "{law:?}: {lo} over {truth}");
+    }
+}
+
+/// Truth row (PF7169): a round that is regular at the tangent point and folds farther on is
+/// still named, by the radius it folds at. From 0.5 to 3 the touch arc opens to a half turn at
+/// the radius 2.80, read outside the kernel (progress 0.50 at 2.7998, below -2 at 2.8077).
+#[test]
+fn a_fold_far_from_a_tangent_point_is_found() {
+    let quarter = run(0.0, core::f64::consts::FRAC_PI_2);
+    let b = crossed_law_round(0.0, &[0.5, 3.0]);
+    let got = b
+        .balls_fold(quarter, AIM, [true, false], &Stop::new())
+        .unwrap();
+    let Folding::Folds { radius } = got else {
+        panic!("{got:?}");
+    };
+    assert!((radius - 2.8037).abs() < 4.0e-3, "{radius}");
+}
+
+/// A ball that stops fitting between the walls is not called a fold. On this edge the progress
+/// at a foot is `mu (|c'|^2 - r'^2)`, above zero wherever a ball fits, and read outside the
+/// kernel it stays above 0.7 of `|c'|^2` up to the radius 3.4, past which no ball touches both
+/// walls: what is not known there is said to be undecided, by the radius reached.
+#[test]
+fn a_ball_that_stops_fitting_is_undecided_and_no_fold() {
+    let quarter = run(0.0, core::f64::consts::FRAC_PI_2);
+    let b = crossed_law_round(0.0, &[0.2, 0.2, 9.0, 0.2]);
+    let got = b
+        .balls_fold(quarter, AIM, [true, false], &Stop::new())
+        .unwrap();
+    let Folding::Undecided { radius } = got else {
+        panic!("{got:?}");
+    };
+    assert!(radius > 3.3 && radius < 3.5, "{radius}");
 }

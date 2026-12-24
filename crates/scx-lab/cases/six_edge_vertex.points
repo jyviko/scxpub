@@ -212,6 +212,7 @@ point tower_in_nurbs
   note NURBS twin of tower_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499614 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -246,6 +247,7 @@ point tower_9_wing_10_in
   note Brett's report 36279402 (row PF7168): the tower drafted in 9 degrees, wing x 10 in and wing y 10 out, all six rounded. The round between the tower and wing x ends between two walls that both lean in over it, on the plane through its side edges, as at 8 and at 10. The pin refuses.
   row PF7168
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -262,6 +264,7 @@ point tower_9_wing_10_in_nurbs
   note NURBS twin of tower_9_wing_10_in: scx builds 3790.123894, as on planes (PF6552). The pin refuses.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -279,6 +282,7 @@ point tower_in_10_nurbs
   note NURBS twin of tower_in_10: both build 26 faces. scx 3674.199622, as on planes, against the pin's 3675.101390 (-0.902, 2.5e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -313,6 +317,7 @@ point tower_out_nurbs
   note NURBS twin of tower_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -347,6 +352,7 @@ point wing_x_in_nurbs
   note NURBS twin of wing_x_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499652 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -381,6 +387,7 @@ point wing_x_out_nurbs
   note NURBS twin of wing_x_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -415,6 +422,7 @@ point wing_y_in_nurbs
   note NURBS twin of wing_y_in: both build 26 faces. scx 3826.997515, as on planes, against the pin's 3827.499583 (-0.502, 1.3e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -449,6 +457,7 @@ point wing_y_out_nurbs
   note NURBS twin of wing_y_out: both build 26 faces. scx 4195.626079, as on planes, against the pin's 4195.026952 (+0.599, 1.4e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -483,6 +492,7 @@ point all_in_nurbs
   note NURBS twin of all_in: both build 33 faces. scx 3483.368896, as on planes, against the pin's 3484.691927 (-1.323, 3.8e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -517,6 +527,7 @@ point mixed_nurbs
   note NURBS twin of mixed: both build 33 faces. scx 3848.504132, as on planes, against the pin's 3848.963205 (-0.459, 1.2e-04 of it): the six-sided corner patch has no one volume; scx's is held tangent to each of the six rounds (D104). The 2 mm3 is a coarse comparison, no truth: about 1 mm of a round 3 on a square edge.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -595,6 +606,7 @@ point tower_10_wing_x_9_5
   note The tower drafted in 10 degrees and wing x 9.5, all six rounded: the round between them ends between two walls that both lean in over it, on the plane through its side edges (PF7168). The pin refuses.
   row PF7168
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all
@@ -611,6 +623,7 @@ point tower_10_wing_x_9_5_nurbs
   note NURBS twin of tower_10_wing_x_9_5: scx builds 3365.392211, as on planes (PF6552). The pin refuses.
   row PF6552
   mode sample
+  runs full
   param H 20.0
   param blend round
   param edges all

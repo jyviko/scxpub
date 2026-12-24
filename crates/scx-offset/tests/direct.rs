@@ -20,9 +20,12 @@ use scx_surface::{Surface, blend::Section};
 mod apex;
 mod bar;
 mod flats;
+mod lip;
 mod mixed;
 mod post;
+mod rim;
 mod ringed;
+mod round;
 mod stops;
 mod termination;
 
@@ -1549,6 +1552,42 @@ fn a_moved_spherical_cut_matches_subtracting_it_last() {
         no_tool(&out.changes);
         b = out.body;
         y = next;
+    }
+}
+
+/// The same cut moved half a millimetre off the side it is open in, which closes that window, with
+/// a cube of 0.4 buried near: under the ball it stays as it was. In the box about the two
+/// balls, though in neither ball, it is possible interference.
+#[test]
+fn a_moved_spherical_cut_leaves_a_void_clear_of_it() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for (z, clear) in [(-0.7, true), (1.5, false)] {
+        let with_void = |y: f64, cx: &mut Cx<'_>| {
+            let cube = scx_make::block(&frame(-0.7, -2., z), [mm(0.4); 3], cx)
+                .unwrap()
+                .body;
+            let stock = window_stock(cx, y);
+            scx_boolean::boolean(&stock, &cube, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        };
+        let b = with_void(5., cx);
+        let sphere = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let made = direct::move_faces(&b, &[sphere], Motion::Translate(Vec3::Y * -0.5), cx);
+        if clear {
+            let want = with_void(4.5, cx);
+            let made = made.unwrap().body;
+            assert!((valid(&made, cx) - valid(&want, cx)).abs() < 1e-6);
+            assert_eq!(skins(&made), 2);
+        } else {
+            assert_eq!(may_pass(made)[0], sphere);
+        }
     }
 }
 
@@ -4327,6 +4366,309 @@ fn a_window_opens_the_same_wherever_the_seam_of_its_ball_lies() {
     }
 }
 
+/// The level face at height `z`.
+fn level_at(b: &Brep, z: f64) -> FaceId {
+    b.faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if p.frame().z().as_vec().cross(Vec3::Z).length() < 1e-9
+                    && (p.frame().origin().z - z).abs() < 1e-9)
+        })
+        .unwrap()
+        .id()
+}
+
+/// A pocket's floor moved out through the underside of a block that has a ball's hollow beside
+/// the pocket, open at the top or buried. The move opens neither. The space the floor sweeps is
+/// taken, as in a block with no ball, and leaves a hole right through.
+#[test]
+fn a_pocket_s_floor_goes_through_the_underside_beside_a_ball() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(&Frame::WORLD, [mm(40.), mm(20.), mm(10.)], cx)
+        .unwrap()
+        .body;
+    let at = Frame::new(Point3::new(4., 6., 5.), Vec3::Z, Vec3::X).unwrap();
+    let pocket = scx_make::block(&at, [mm(10.), mm(8.), mm(8.)], cx)
+        .unwrap()
+        .body;
+    let ball = |x: f64, z: f64, r: f64, cx: &mut Cx<'_>| {
+        let at = Frame::new(Point3::new(x, 10., z), Vec3::Z, Vec3::X).unwrap();
+        scx_make::sphere(&at, mm(r), cx).unwrap().body
+    };
+    let whole = |r: f64| 4. / 3. * std::f64::consts::PI * r * r * r;
+    for (tool, gone) in [
+        (ball(30., 10., 3., cx), 0.5 * whole(3.)),
+        (ball(24., 5., 3., cx), whole(3.)),
+    ] {
+        let mut part = block.clone();
+        for t in [&pocket, &tool] {
+            part = scx_boolean::boolean(&part, t, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        let floor = level_at(&part, 5.);
+        let made = direct::move_faces(&part, &[floor], Motion::Offset(mm(-8.)), cx).unwrap();
+        let want = 8000. - 800. - gone;
+        let v = valid(&made.body, cx);
+        assert!((v - want).abs() < 1e-6, "{v} not {want}");
+        assert!(made.changes.faces.kept(floor).is_empty());
+    }
+}
+
+/// A block 50 x 50 x 22, its top at 12 and a pocket's floor [0, 10] x [0, 10] at 8, with a cube of
+/// 1 buried at (4, 5, 6), and each of `balls` a ball of 2 buried about it. The part and the floor.
+fn pocket_over_a_cube(balls: &[Point3], cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let box_at = |o: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+        scx_make::block(&frame(o[0], o[1], o[2]), size.map(mm), cx)
+            .unwrap()
+            .body
+    };
+    let mut part = box_at([-20., -20., -10.], [50., 50., 22.], cx);
+    let mut tools = vec![
+        box_at([0., 0., 8.], [10., 10., 6.], cx),
+        box_at([3.5, 4.5, 5.5], [1.; 3], cx),
+    ];
+    for &c in balls {
+        let at = Frame::new(c, Vec3::Z, Vec3::X).unwrap();
+        tools.push(scx_make::sphere(&at, mm(2.), cx).unwrap().body);
+    }
+    for t in &tools {
+        part = scx_boolean::boolean(&part, t, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    let floor = level_at(&part, 8.);
+    (part, floor)
+}
+
+/// The shells that bound the material: the outer one and one of each hollow.
+fn skins(b: &Brep) -> usize {
+    b.regions()
+        .filter(|r| r.is_solid())
+        .map(|r| r.shells().count())
+        .sum()
+}
+
+/// The floor moved down 4 takes the buried cube whole: the void grows by 400 less the cube. So it
+/// does beside a ball that only comes near: its box, not the ball, reaches under the floor from
+/// 11.8, and nothing of it from 12.2. No shell of the cube is left in the air.
+#[test]
+fn a_floor_takes_a_void_whole_beside_a_ball_it_does_not_open() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let ball = 4. / 3. * std::f64::consts::PI * 8.;
+    for x in [None, Some(12.2), Some(11.8)] {
+        let balls: Vec<_> = x.iter().map(|&x| Point3::new(x, 5., 3.)).collect();
+        let (part, floor) = pocket_over_a_cube(&balls, cx);
+        let made = direct::move_faces(&part, &[floor], Motion::Offset(mm(-4.)), cx).unwrap();
+        let hollow = balls.len() as f64 * ball;
+        let before = valid(&part, cx);
+        assert!(
+            (before - (55000. - 400. - 1. - hollow)).abs() < 1e-6,
+            "{x:?}"
+        );
+        let v = valid(&made.body, cx);
+        assert!((before - v - 399.).abs() < 1e-6, "{x:?}: {before} to {v}");
+        assert_eq!(skins(&made.body), 1 + balls.len(), "{x:?}");
+    }
+}
+
+/// The same floor over a ball that it does open, its top at 5 over the new floor at 4: the cube
+/// goes with the space the floor sweeps, and the ball opens by its window of depth 1.
+#[test]
+fn a_floor_takes_a_void_whole_and_opens_a_ball() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (part, floor) = pocket_over_a_cube(&[Point3::new(7., 5., 3.)], cx);
+    let made = direct::move_faces(&part, &[floor], Motion::Offset(mm(-4.)), cx).unwrap();
+    let pi = std::f64::consts::PI;
+    let below = pi * (32. / 3. - 5. / 3.);
+    let v = valid(&made.body, cx);
+    assert!((v - (55000. - 800. - below)).abs() < 1e-6, "{v}");
+    assert_eq!(skins(&made.body), 1);
+}
+
+/// The pocket's wall at x = 10 leans out below the floor, x = 10 + (8 - z) / 2, so the floor widens
+/// as it goes down, past the box of the one it was. A cube of 0.4 at 10.6 lies all outside that box
+/// and in the space the floor sweeps, as one at 9.6 does. It goes whole, and the ball opens.
+#[test]
+fn a_widening_floor_takes_a_void_outside_its_old_box_and_opens_a_ball() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let pi = std::f64::consts::PI;
+    for x in [10.6, 9.6] {
+        let mut part = scx_make::block(&frame(-20., -20., -10.), [mm(50.), mm(50.), mm(22.)], cx)
+            .unwrap()
+            .body;
+        // The pocket's section in x and height, 10 wide at 8 and 8 wide at 12, drawn on past the top.
+        let at = Frame::new(Point3::new(0., 10., 0.), -Vec3::Y, Vec3::X).unwrap();
+        let section = crate::sc_b11::polygon(&[[0., 8.], [10., 8.], [7., 14.], [0., 14.]]);
+        let pocket = crate::sc_b11::extrude_in(&at, section, Vec::new(), 0., 10.);
+        let cube = scx_make::block(&frame(x - 0.2, 4.8, 5.8), [mm(0.4); 3], cx)
+            .unwrap()
+            .body;
+        let ball = scx_make::sphere(&frame(7., 5., 3.), mm(2.), cx)
+            .unwrap()
+            .body;
+        for t in [&pocket, &cube, &ball] {
+            part = scx_boolean::boolean(&part, t, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        let floor = level_at(&part, 8.);
+        let made = direct::move_faces(&part, &[floor], Motion::Offset(mm(-4.)), cx).unwrap();
+        let gone = valid(&part, cx) - valid(&made.body, cx);
+        let want = 440. - 0.064 - 5. * pi / 3.;
+        assert!((gone - want).abs() < 1e-6, "{x}: {gone} not {want}");
+        assert_eq!(skins(&made.body), 1, "{x}");
+    }
+}
+
+/// A floor raised off a ball open in it, and in the block's side too, closes the window; raised
+/// past the top of a boss that stands on it too, it would leave the boss's top inside the
+/// material. Refused, naming the two.
+#[test]
+fn a_floor_that_closes_a_window_and_buries_a_boss_is_refused_by_place() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(&frame(-20., -20., -10.), [mm(50.), mm(50.), mm(14.)], cx)
+        .unwrap()
+        .body;
+    let at = Frame::new(Point3::new(28.4, 5., 2.4), Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&at, mm(2.), cx).unwrap().body;
+    let open = scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let top = side_at(&open, Vec3::Z);
+    let raised = direct::move_faces(&open, &[top], Motion::Offset(mm(3.)), cx).unwrap();
+    let pi = std::f64::consts::PI;
+    let left = pi * (32. / 3. - 0.4 * 0.4 * (6. - 0.4) / 3.);
+    let v = valid(&raised.body, cx);
+    assert!((v - (2500. * 17. - left)).abs() < 1e-6, "{v}");
+    let boss = scx_make::block(&frame(-10., -10., 4.), [mm(5.), mm(5.), mm(1.)], cx)
+        .unwrap()
+        .body;
+    let part = scx_boolean::boolean(&open, &boss, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let at = |z: f64| level_at(&part, z);
+    let (floor, lid) = (at(4.), at(5.));
+    match direct::move_faces(&part, &[floor], Motion::Offset(mm(3.)), cx) {
+        Err(scx_offset::OffsetError::Unsupported(
+            scx_offset::OffsetUnsupported::TopologyChanges { faces, .. },
+        )) => assert_eq!(faces, in_order([floor, lid])),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn in_order(mut faces: [FaceId; 2]) -> Vec<FaceId> {
+    faces.sort_unstable();
+    faces.to_vec()
+}
+
+/// Two faces the refusal names as moved and possibly passed.
+fn may_pass(
+    made: Result<scx_brep::op::Done<scx_local::Moved>, scx_offset::OffsetError>,
+) -> [FaceId; 2] {
+    match made {
+        Err(scx_offset::OffsetError::Unsupported(
+            scx_offset::OffsetUnsupported::TopologyChanges {
+                faces,
+                cause: Some(scx_offset::TopologyCause::MayPass { face, passed }),
+            },
+        )) => {
+            assert_eq!(faces, in_order([face, passed]));
+            [face, passed]
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A whole pocket offset by 4, floor and walls, over the buried cube and the ball: 18 x 18 x 8, the
+/// cube gone with it, and the ball open below its floor.
+#[test]
+fn a_pocket_grown_over_a_void_takes_it_and_opens_a_ball() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (part, floor) = pocket_over_a_cube(&[Point3::new(7., 5., 3.)], cx);
+    let mut picks: Vec<_> = part
+        .face(floor)
+        .unwrap()
+        .uses()
+        .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>())
+        .filter(|&f| f != floor)
+        .collect();
+    picks.insert(0, floor);
+    assert_eq!(picks.len(), 5);
+    let made = direct::move_faces(&part, &picks, Motion::Offset(mm(-4.)), cx).unwrap();
+    let v = valid(&made.body, cx);
+    let want = 55000. - 2592. - 9. * std::f64::consts::PI;
+    assert!((v - want).abs() < 1e-6, "{v} not {want}");
+    assert_eq!(skins(&made.body), 1);
+}
+
+/// A block's top raised off a ball open in it and in its side, one wall straight or leaning out by
+/// a half, and a post that stands far off on the same foot, its top between the two heights. By
+/// straight walls the top's way is known and the window closes. Beside the leaning wall it is read
+/// by heights alone: with the post it is refused, as possible interference, though it could be
+/// built.
+#[test]
+fn a_window_closes_beside_a_leaning_wall_but_not_with_a_post_between_the_heights() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let pi = std::f64::consts::PI;
+    let left = pi * (32. / 3. - 0.4 * 0.4 * (6. - 0.4) / 3.);
+    let at = Frame::new(Point3::new(0., 30., 0.), -Vec3::Y, Vec3::X).unwrap();
+    for lean in [0., 0.5] {
+        for post in [false, true] {
+            let foot = -20. + 9. * lean;
+            let section = crate::sc_b11::polygon(&[
+                [-30., -10.],
+                [80., -10.],
+                [80., -5.],
+                [30., -5.],
+                [30., 4.],
+                [-20., 4.],
+                [foot, -5.],
+                [-30., -5.],
+            ]);
+            let mut part = crate::sc_b11::extrude_in(&at, section, Vec::new(), 0., 50.);
+            let ball = scx_make::sphere(&frame(28.4, 5., 2.4), mm(2.), cx)
+                .unwrap()
+                .body;
+            part = scx_boolean::boolean(&part, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            if post {
+                let post = scx_make::block(&frame(60., 0., -5.), [mm(10.), mm(10.), mm(10.5)], cx)
+                    .unwrap()
+                    .body;
+                part = scx_boolean::boolean(&part, &post, scx_boolean::BooleanOp::Union, cx)
+                    .unwrap()
+                    .body;
+            }
+            let top = level_at(&part, 4.);
+            let made = direct::move_faces(&part, &[top], Motion::Offset(mm(3.)), cx);
+            if post && lean > 0. {
+                assert_eq!(may_pass(made)[0], top);
+                continue;
+            }
+            let v = valid(&made.unwrap().body, cx);
+            let flat = 550. + 9. * (50. - 4.5 * lean) + 3. * (50. + 1.5 * lean);
+            let want = 50. * flat - left + if post { 1050. } else { 0. };
+            assert!((v - want).abs() < 1e-6, "{lean} {post}: {v} not {want}");
+        }
+    }
+}
+
 /// Three steps 10 wide at 10, 15 and 20, the lowest raised: it goes on alone past the second
 /// and past the third, V = 200 (10 + d) + 200 15 + 200 20, by a move or by a support drawn with
 /// its normal either way.
@@ -4421,4 +4763,72 @@ fn offset_the_island_inside_a_tilted_ring_groove() {
     assert_eq!(ids.len(), 1);
     let back = scx_local::move_faces(&moved.body, &ids, Motion::Offset(mm(0.5)), cx).unwrap();
     assert!((valid(&back.body, cx) - initial).abs() < 1e-6);
+}
+
+#[test]
+fn tilting_one_lip_of_a_groove_extends_the_seam_on_the_same_side() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let block = scx_make::block(
+        &frame(-11., -11.625, -9.25),
+        [mm(22.), mm(23.25), mm(18.5)],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let (s, c) = scx_num::fmath::sin_cos(0.06);
+    let axes = Frame::new(
+        Point3::new(1., 0., 9.),
+        Vec3::new(-s, 0., c),
+        Vec3::new(c, 0., s),
+    )
+    .unwrap();
+    let tool = scx_make::torus(&axes, mm(7.), mm(2.), cx).unwrap().body;
+    let b = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let cap = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().z > 0.99)
+                && f.loops().count() == 2
+        })
+        .unwrap()
+        .id();
+    let top = b.face(cap).unwrap().surface();
+    let seam = b
+        .edges()
+        .find(|e| {
+            let mut fins = e.fins();
+            matches!((fins.next(), fins.next()),(Some(a),Some(b)) if a.face==b.face)
+        })
+        .unwrap();
+    let [a, z] = seam.ends();
+    let (outer, inner) = if b.vertex(a).unwrap().point().x > 8. {
+        (a, z)
+    } else {
+        (z, a)
+    };
+    let fixed = b.vertex(inner).unwrap().point();
+    let initial = valid(&b, cx);
+    // The pivot lies between the two lips. One hit of the tilted
+    // plane stays on the old seam, near its opposite end.
+    for angle in [-0.01, 0.01] {
+        let tilt = Affine::rotation(Point3::new(8., 0., 9.25), Vec3::Y, angle).unwrap();
+        let target = top.transformed(&tilt).unwrap().0;
+        let moved = scx_local::replace_faces(&b, &[(cap, target)], cx).unwrap();
+        let body = &moved.body;
+        valid(body, cx);
+        assert_eq!(body.edges().len(), b.edges().len());
+        let kept = moved.changes.vertices.kept(outer);
+        let [id] = kept.as_slice() else {
+            panic!("lost outer seam end")
+        };
+        let p = body.vertex(*id).unwrap().point();
+        assert!(p.x > 9.9 && (p.z - 9.25) * angle < 0.);
+        assert_eq!(body.vertex(inner).unwrap().point(), fixed);
+        let back = scx_local::replace_faces(body, &[(cap, top.clone())], cx).unwrap();
+        assert!((valid(&back.body, cx) - initial).abs() < 1e-6);
+    }
 }

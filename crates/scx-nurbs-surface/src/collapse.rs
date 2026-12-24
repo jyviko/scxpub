@@ -97,6 +97,10 @@ pub struct PoleNormal {
     pub normal: [f64; 3],
     /// The order `k` of the first term `N_k` certified not to vanish: 0 off a pole.
     pub order: usize,
+    /// How far `normal` may be from the unit vector along `N_k`, as a length: the enclosure's
+    /// half diagonal over what is left of its middle, and the rounding. Infinite where the
+    /// enclosure is wider than its middle is long.
+    pub error: f64,
 }
 
 /// A homogeneous point with certified bounds on the rounding of its coordinates (`ex` on
@@ -573,10 +577,6 @@ impl NurbsSurface<3> {
     /// higher order, or one this enclosure cannot separate from zero), and the errors of
     /// [`Self::collapse`] and [`Self::partials_over_piece`].
     pub fn pole_normal(&self, uv: [f64; 2], dir: [f64; 2], reach: f64) -> Result<PoleNormal> {
-        if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
-            return Err(refused(CollapseCause::Direction { dir }));
-        }
-        let verdict = self.collapse(uv, reach)?;
         let side = |x: f64| {
             if x < 0.0 {
                 Approach::Below
@@ -584,14 +584,36 @@ impl NurbsSurface<3> {
                 Approach::Above
             }
         };
+        self.pole_normal_on(uv, dir.map(side), dir, reach)
+    }
+
+    /// [`Self::pole_normal`] on the piece `sides` picks at a knot of each direction, for a `dir`
+    /// that does not say: one straight into the net from a pole's side runs along the knot line
+    /// it starts on, and the pieces to its two sides may have two limits.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::pole_normal`].
+    pub fn pole_normal_on(
+        &self,
+        uv: [f64; 2],
+        sides: [Approach; 2],
+        dir: [f64; 2],
+        reach: f64,
+    ) -> Result<PoleNormal> {
+        if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
+            return Err(refused(CollapseCause::Direction { dir }));
+        }
+        let verdict = self.collapse(uv, reach)?;
         let [u, v] = uv;
         let [a, b] = dir;
-        let span = |axis: ParamAxis, t: f64, d: f64| {
+        let span = |axis: ParamAxis, t: f64, side: Approach| {
             self.knot_vector(axis)
-                .span(t, side(d))
+                .span(t, side)
                 .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
         };
-        let spans = [span(ParamAxis::U, u, a)?, span(ParamAxis::V, v, b)?];
+        let [su, sv] = sides;
+        let spans = [span(ParamAxis::U, u, su)?, span(ParamAxis::V, v, sv)?];
         let mut jet =
             self.partials_over_piece::<ORDER>(spans, [Ivl::from(u), Ivl::from(v)], About::Middle)?;
         // The pure partials along a collapsed direction are identically zero.
@@ -639,14 +661,55 @@ impl NurbsSurface<3> {
                 let mid = n.map(Ivl::mid);
                 let len = norm(&mid);
                 if len > 0.0 && len.is_finite() {
+                    // two vectors within `off` of each other, the shorter at least `len - off`
+                    // long, have directions within `2 off / (len - off)` of each other
+                    let off = norm(&n.map(|x| 0.5 * (x.hi - x.lo)));
+                    let error = if off < len {
+                        2.0 * off / (len - off) * (1.0 + gamma(16)) + gamma(16)
+                    } else {
+                        f64::INFINITY
+                    };
                     return Ok(PoleNormal {
                         normal: mid.map(|x| x / len),
                         order: k,
+                        error,
                     });
                 }
             }
         }
         Err(refused(CollapseCause::HighOrderPole { uv, dir }))
+    }
+
+    /// `uv`, a point of a face's own chart, as the net's parameters: a parameter along a
+    /// direction the net repeats in ([`Self::period`]) that lies past the knots' range (a face
+    /// across a closed net's end runs on past it) is moved by whole periods onto the range, to
+    /// the end the way in `dir` leaves from where it lands on one. A parameter on the range is
+    /// kept as it is. The pin's `limit_normal` asks its evaluator at the same point of the net.
+    #[must_use]
+    #[allow(clippy::float_cmp)] // an end of the range is met at the knot itself
+    pub fn on_range(&self, uv: [f64; 2], dir: [f64; 2]) -> [f64; 2] {
+        let (lo, hi) = (self.domain().min(), self.domain().max());
+        let wrap = |x: f64, d: f64, (a, b): (f64, f64), axis: ParamAxis| {
+            let Some(period) = self.period(axis) else {
+                return x;
+            };
+            if (a..=b).contains(&x) || !(period > 0.0 && x.is_finite()) {
+                return x;
+            }
+            let y = (x - ((x - a) / period).floor() * period).clamp(a, b);
+            if y == a && d < 0.0 {
+                b
+            } else if y == b && d > 0.0 {
+                a
+            } else {
+                y
+            }
+        };
+        let ([u, v], [du, dv]) = (uv, dir);
+        [
+            wrap(u, du, (lo.x, hi.x), ParamAxis::U),
+            wrap(v, dv, (lo.y, hi.y), ParamAxis::V),
+        ]
     }
 }
 
@@ -677,7 +740,7 @@ impl PoleNormalRead {
 
     /// What the normal rests on: `None` for the certified limit, the debt for the mean.
     #[must_use]
-    pub const fn owed(&self) -> Option<Owed> {
+    pub fn owed(&self) -> Option<Owed> {
         match self {
             Self::Limit(_) => None,
             Self::Mean { .. } => MEAN_BASIS.owed(),

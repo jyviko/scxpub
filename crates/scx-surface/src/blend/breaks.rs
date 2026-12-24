@@ -118,6 +118,25 @@ fn grows_from_a_knot(kv: &KnotVector, a: f64, b: f64) -> bool {
     behind.is_some_and(|k| (b - k).abs() >= LEAVES * (a - k).abs())
 }
 
+/// The part of the box `u x v` on the piece of `s` holding `from` ([`leaves_piece`]'s): the
+/// box itself for a kind with one parametrisation. `None` where none of it is there.
+pub(super) fn on_piece(s: &Surface, from: Point2, u: Ivl, v: Ivl) -> Option<[Ivl; 2]> {
+    let Surface::Nurbs(n) = s else {
+        return Some([u, v]);
+    };
+    let cut = |axis: ParamAxis, a: f64, x: Ivl| {
+        let kv = n.knot_vector(axis);
+        let lo = knots(kv, f64::NEG_INFINITY, a.next_up()).next_back();
+        let hi = knots(kv, a, f64::INFINITY).next();
+        let (lo, hi) = (
+            x.lo.max(lo.unwrap_or(f64::NEG_INFINITY)),
+            x.hi.min(hi.unwrap_or(f64::INFINITY)),
+        );
+        (lo <= hi).then(|| Ivl::new(lo, hi))
+    };
+    Some([cut(ParamAxis::U, from.x, u)?, cut(ParamAxis::V, from.y, v)?])
+}
+
 /// Per unknown (`u1, v1, u2, v2`), with its support, the interior knots of a NURBS support
 /// where its second partials may differ on the line's two sides: where it is at most `C1`,
 /// its multiplicity plus two above its degree. The round's centre is `S + r n`, and the

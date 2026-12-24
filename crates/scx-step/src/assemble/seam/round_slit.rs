@@ -44,7 +44,7 @@ use scx_surface::{Sphere, Surface};
 
 use super::about::Perpendicular;
 use super::slit::slit_path;
-use super::{Assembler, Result, Seam, Work, poles, revolution, through_pole};
+use super::{Assembler, Result, Seam, Work, closed_at_two_poles, poles, revolution, through_pole};
 use crate::import::{BuildError, Note, Waits};
 
 /// The most points along a face's slits tried for the upper pole (the pin's
@@ -344,29 +344,33 @@ impl Assembler<'_> {
     }
 
     /// The inner slits of face `fi` (by loop index, ascending) the pin's `drop_inner_slits` leaves out,
-    /// classed before anything is built and apart from choosing a seat: on a sphere face with
-    /// a rim (a loop that is no slit), each loop that is a slit of at least two uses
-    /// ([`slit_path`]), is not the verified seam ([`Self::seam_slit_outer`]: a slit marked
-    /// outer at loop 0), and whose every edge has exactly its two uses in the body, out and
+    /// classed before anything is built and apart from choosing a seat: on a face with
+    /// a rim (a loop that is no slit), each loop that is a slit
+    /// ([`Self::encloses_nothing`]), is not the outer bound (a slit marked
+    /// outer at loop 0; on a sphere the verified seam, [`Self::seam_slit_outer`]),
+    /// and whose every edge has exactly its two uses in the body, out and
     /// back along it (a use anywhere else, a rim of this face or a `VERTEX_LOOP`'s face
-    /// included, keeps it). A face of slits alone is left as it is. The face's own loops are
+    /// included, keeps it). A face of slits alone is left as it is, and so is a surface other
+    /// than a sphere closed at two poles, whichever parameter goes round, where a slit can be
+    /// the seam. The face's own loops are
     /// looked at first; the body's uses are counted only where it has both a slit and a rim,
     /// for its slits' edges alone, the count charged to the work's budget.
     pub(super) fn inner_slits(&self, fi: usize, work: &mut Work<'_>) -> Result<Vec<usize>> {
         let Some(f) = self.faces.get(fi) else {
             return Ok(Vec::new());
         };
-        if !matches!(f.surface, Surface::Sphere(_)) {
+        // Most faces have one loop, and no surface is asked for its poles.
+        let sphere = matches!(f.surface, Surface::Sphere(_));
+        if f.loops.len() < 2 || (!sphere && closed_at_two_poles(&f.surface)) {
             return Ok(Vec::new());
         }
         let mut slits: Vec<usize> = Vec::new();
         let mut rim = false;
         for (li, l) in f.loops.iter().enumerate() {
-            match slit_path(l) {
-                Some(_) if li == 0 && f.marked => {}
-                Some(_) if l.len() >= 2 => slits.push(li),
-                Some(_) => {}
-                None => rim |= !l.is_empty(),
+            if !self.encloses_nothing(l, sphere) {
+                rim |= !l.is_empty();
+            } else if li != 0 || !f.marked {
+                slits.push(li);
             }
         }
         if slits.is_empty() || !rim {
@@ -390,6 +394,35 @@ impl Assembler<'_> {
                     .is_some_and(|l| l.iter().all(|(e, _)| uses.get(e) == Some(&2)))
             })
             .collect())
+    }
+
+    /// Whether loop `l` is a slit of no area. On a sphere, a loop out along edges and straight
+    /// back ([`slit_path`]): a branched one stays, as in the pin, since a part of it can be the
+    /// sphere's seam. On any other surface, a loop that walks edges branching like a tree out
+    /// and back (the pin's `walks_a_tree`, #37222), a straight run among them: each edge once
+    /// each way, one after another, with no way round among them. A closed edge out and back
+    /// (a torus's seam) is a way round.
+    fn encloses_nothing(&self, l: &[(EdgeId, Sense)], sphere: bool) -> bool {
+        if sphere {
+            return slit_path(l).is_some();
+        }
+        let mut ways: BTreeMap<EdgeId, [usize; 2]> = BTreeMap::new();
+        for &(e, s) in l {
+            let [out, back] = ways.entry(e).or_default();
+            *(if s == Sense::Forward { out } else { back }) += 1;
+        }
+        if l.is_empty() || ways.values().any(|w| *w != [1, 1]) {
+            return false;
+        }
+        let mut met = BTreeSet::new();
+        for (&(e, s), &next) in l.iter().zip(l.iter().cycle().skip(1)) {
+            match self.start_of(next) {
+                Some(v) if self.start_of((e, s.reversed())) == Some(v) => met.insert(v),
+                _ => return false,
+            };
+        }
+        // One connected walk: a tree has one vertex more than edges, a way round fewer.
+        met.len() == ways.len() + 1
     }
 
     /// Leave the inner slits `inner` (loop indices, from [`Self::inner_slits`]) out of face
@@ -552,5 +585,122 @@ impl Assembler<'_> {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_brep::Document;
+    use scx_curve::{Circle, Curve};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Sphere, Surface};
+
+    use super::super::super::{Assembler, BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
+    use crate::import::Note;
+    use crate::{ShellRole, SolidOrSheet, Uncertainty};
+
+    /// The spline of a sphere of radius 5 closed at its two poles, with a rim that goes round no
+    /// pole and, as a bound of its own, the meridian from pole to pole out and back: the seam
+    /// pass keeps the meridian's edge, whichever of the spline's parameters goes round, and
+    /// says no [`Note::SlitDropped`]. The spline cut at its equator has one pole: there a slit
+    /// from the rim's plane up is left out, with its face and its one edge told. Asked of the
+    /// pass alone: no body is made of the first, as a seam written so is read on a sphere and a
+    /// revolution only ([`Assembler::seam_slit_outer`]).
+    #[test]
+    fn a_meridian_from_pole_to_pole_is_kept_whichever_parameter_goes_round() {
+        let (o, r) = (Point3::ORIGIN, Length::from_mm(5.0));
+        let [x, y, z] =
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|[x, y, z]| Vec3::new(x, y, z));
+        let ball = Sphere::new(Frame::new(o, z, x).unwrap(), r, Sense::Forward).unwrap();
+        let ball = Surface::Sphere(ball);
+        let net = |v0: f64| {
+            let part = Extent2d::from_bounds(0.0, v0, 1.0, 1.0).unwrap();
+            ball.to_nurbs(&part).unwrap().with_periods()
+        };
+        let (whole, half) = (net(0.0), net(0.5));
+        for (what, n, from, dropped) in [
+            ("round u", whole.clone(), -5.0_f64, false),
+            ("round v", whole.swapped(), -5.0, false),
+            ("one pole", half, 3.0, true),
+        ] {
+            let doc = Document::default();
+            let mut asm = Assembler::new(
+                &doc,
+                SolidOrSheet::Sheet,
+                Uncertainty::Stated(1e-6),
+                crate::ProvedTo::Document,
+                vec![ShellSpec {
+                    entity: 1,
+                    role: ShellRole::Outer,
+                    reversed: false,
+                }],
+                None,
+            );
+            let mut edge = |key: u64, at: Frame, r: f64, ends: [Point3; 2]| {
+                let [start, end] = if ends[0] == ends[1] {
+                    let v = asm.add_vertex(key, ends[0]).unwrap();
+                    [v, v]
+                } else {
+                    [
+                        asm.add_vertex(key, ends[0]).unwrap(),
+                        asm.add_vertex(key + 1, ends[1]).unwrap(),
+                    ]
+                };
+                let k = Circle::new(at, Length::from_mm(r), Sense::Forward).unwrap();
+                let spec = EdgeSpec {
+                    entity: key,
+                    curve_entity: key + 1000,
+                    curve: Curve::Circle(k),
+                    start,
+                    end,
+                    same_sense: true,
+                };
+                asm.add_edge(spec, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+            };
+            // On the side of -x, above the equator: 4.8 from the centre, so 1.4 across.
+            let (c, rim_r) = (Vec3::new(-0.6, 0.0, 0.8), 1.4);
+            let at = o + c * 4.8;
+            let start = at + y * rim_r;
+            let rim = edge(10, Frame::new(at, c, y).unwrap(), rim_r, [start; 2]);
+            // In the plane y = 0 on the side of +x, up to the north pole.
+            let low = Point3::new((25.0 - from * from).sqrt(), 0.0, from);
+            let up = Frame::new(o, y * -1.0, x).unwrap();
+            let (e, s) = edge(20, up, 5.0, [low, Point3::new(0.0, 0.0, 5.0)]);
+            let bound = |uses| BoundSpec {
+                uses,
+                outer: false,
+                pcurves: Vec::new(),
+            };
+            asm.add_face(FaceSpec {
+                entity: 7,
+                shell: 0,
+                surface: Surface::Nurbs(Arc::new(n)),
+                natural: what != "round v",
+                bounds: vec![bound(vec![rim]), bound(vec![(e, s), (e, s.reversed())])],
+                points: Vec::new(),
+            });
+            // Whether the face then gets a seam is not asked here.
+            let _ = asm.seams(&mut Budget::unlimited(), &Stop::new());
+            let kept = asm.edge_in(e).is_some();
+            let told: Vec<(u64, usize)> = asm
+                .notes
+                .iter()
+                .filter_map(|n| match n {
+                    Note::SlitDropped { face, edges } => Some((*face, *edges)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(kept, !dropped, "{what}");
+            let want: &[(u64, usize)] = if dropped { &[(7, 1)] } else { &[] };
+            assert_eq!(told, want, "{what}");
+        }
     }
 }

@@ -207,16 +207,6 @@ struct Rational<const D: usize> {
     weighted: Net<[f64; D]>,
 }
 
-/// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
-/// underflow, so a smaller product that is not zero by a zero factor is not shown to be.
-fn exact_product(w: f64, p: f64, q: f64) -> bool {
-    if p == 0.0 || w == 1.0 {
-        return q == p;
-    }
-    let (product, rest) = scx_num::eft::two_prod(w, p);
-    product == q && rest == 0.0 && product.abs() > 1e-250 && product.is_finite()
-}
-
 impl<const D: usize> NurbsSurface<D> {
     /// The surface with control points `points` on the knots `u` (rows) and `v` (columns);
     /// rational with `weights`, a net of the same shape.
@@ -643,7 +633,7 @@ impl<const D: usize> NurbsSurface<D> {
         w.iter().all(|&x| x == first).then(|| {
             // an exact product is no distance apart (a weight of 1, or a power of two)
             let exact = |q: &[f64; D], p: &[f64; D]| {
-                (q.iter().zip(p)).all(|(&q, &p)| exact_product(first, p, q))
+                (q.iter().zip(p)).all(|(&q, &p)| scx_num::eft::exact_product(first, p, q))
             };
             let gap = (weighted.points().iter().zip(self.points.points()))
                 .filter(|(q, p)| !exact(q, p))
