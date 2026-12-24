@@ -43,6 +43,18 @@
 //! the odd round there at any `R`, and only the one pass has a fold. A corner that fails any of
 //! these is not a saddle corner and keeps its route.
 //!
+//! **Nets** (rows `PF7351`, `PF7566`, `PF7638`). A corner of one convexity and unequal radii is
+//! taken beside nets too, flat or curved, with geometry promotion on or off: no net is read as
+//! a plane, or asked how near one it is, on its face or off it (an edge's curve is asked whether it is a
+//! line before its faces are looked at, which qualifies no net). The ball rolled round the odd round needs neither:
+//! that round is tangent to both walls, so it leaves on the shared face, whatever its shape, a
+//! curve tangent to both pair edges. The directions here are the edges' own at the vertex. They
+//! say which corner this is and whether it may have room; the room and the arc are read off the
+//! body the first pass built (`crate::insert`). The setback fill in its place is another solid (a cube's
+//! corner of 2, 2 and 3 mm, with a top bowed 1.5e-5 mm, was filled 10 mm3 off). The tight corner is not
+//! built beside a net yet and is refused by name ([`refused_beside_nets`]). The corner of
+//! both convexities and the equal one at a cliff are taken between stored planes only.
+//!
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
 //! corners, three directions and two lengths each.
 
@@ -99,6 +111,9 @@ pub(crate) struct SaddleCorner {
     pub(crate) radius: f64,
     /// What the first pass leaves at the corner for the second to round with the pair.
     pub(crate) along: Along,
+    /// Whether [`saddle`] takes the corner with a net among its walls: what the first pass
+    /// leaves there is then read off its body. `false` in the other passes.
+    pub(crate) nets: bool,
 }
 
 /// What a first pass leaves at a corner for the second pass to round with the corner's
@@ -460,6 +475,7 @@ fn rolled_corner(
             runs: [run_a, run_b],
             radius: r,
             along: Along::Arc,
+            nets: false,
         },
         needs,
         ends,
@@ -890,9 +906,20 @@ pub(crate) fn saddle(
         }
         let overflow =
             overflowing_odd(body, plan, asks, c.vertex(), c.blended(), tol, budget, stop)?;
-        if let Some(found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow) {
-            candidates.push(found);
+        let Some(found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow)
+        else {
+            continue;
+        };
+        if found.corner.nets {
+            // a setback asked there by its distance is the corner asked for (row `PF7379`)
+            if c.blended()
+                .iter()
+                .any(|&e| opts.asked(e, c.vertex()).is_some())
+            {
+                continue;
+            }
         }
+        candidates.push(found);
     }
     if candidates.is_empty() {
         return Ok(None);
@@ -1110,16 +1137,21 @@ fn candidate(
         return None;
     }
     let edges = [e0, e1, e2];
+    let stored = edges.iter().all(|&e| plane_round(body, e));
     let mut read: Vec<(f64, Vec3, [FaceId; 2], bool)> = Vec::with_capacity(3);
     for &e in &edges {
-        if !ball_round(plan, asks, e) || !plane_round(body, e) {
+        if !ball_round(plan, asks, e) {
             return None;
         }
         let r = size_of(plan, asks, e).map(Length::mm)?;
         if !(r.is_finite() && r > 0.0) {
             return None;
         }
-        let (dir, fs) = away(body, e, v).ok()?;
+        let (dir, fs) = if stored {
+            away(body, e, v).ok()?
+        } else {
+            across(body, e, v)?
+        };
         if fs[0] == fs[1] {
             return None;
         }
@@ -1132,6 +1164,10 @@ fn candidate(
     let concave = [c0, c1, c2];
     let concaves = concave.iter().filter(|&&c| c).count();
     let mixed = concaves == 1 || concaves == 2;
+    // beside nets one convexity and unequal radii alone (module docs)
+    if !stored && (mixed || overflow.is_some()) {
+        return None;
+    }
     let (odd, overflows) = if mixed {
         let odd_concave = concaves == 1;
         (concave.iter().position(|&c| c == odd_concave)?, false)
@@ -1209,11 +1245,49 @@ fn candidate(
             runs: [vec![ea], vec![eb]],
             radius: r,
             along: Along::Arc,
+            nets: !stored,
         },
         setback,
         overflows,
         below_fold,
     })
+}
+
+/// The unit direction of `e` at its end `v`, along the edge, and its two faces, each stored as
+/// a plane or a net: `None` for any other edge, and for one with no direction there.
+fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
+    let edge = body.edge(e)?;
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let dir = if edge.start().id() == v {
+        curve.jet::<1>(interval.min(), Approach::Above).d[0]
+    } else {
+        -curve.jet::<1>(interval.max(), Approach::Below).d[0]
+    };
+    let dir = dir.normalized()?;
+    let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let &[f0, f1] = fins.as_slice() else {
+        return None;
+    };
+    let wall = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_) | Surface::Nurbs(_)))
+    };
+    (wall(f0) && wall(f1)).then_some((dir.as_vec(), [f0, f1]))
+}
+
+/// The first corner of `saddle` beside nets that is refused, not filled: one whose odd round is
+/// the smaller (the tight corner, [`crate::tight`]: the bridge there reads a circle between
+/// stored planes, and the first pass leaves neither; rows `PF7351`, `PF7558`).
+pub(crate) fn refused_beside_nets(
+    plan: &Plan,
+    asks: &[BlendAsk],
+    saddle: &Saddle,
+) -> Option<VertexId> {
+    let refused =
+        |c: &&SaddleCorner| c.nets && size_of(plan, asks, c.odd).is_some_and(|x| x.mm() < c.radius);
+    saddle.corners.iter().find(refused).map(|c| c.vertex)
 }
 
 /// Whether an edge of length `len` runs on past `need` by the room a pass leaves ([`ROOM`]).
@@ -1286,6 +1360,7 @@ mod tests {
     use scx_num::budget::{Budget, Stop};
     use scx_num::fmath;
     use scx_num::frame::Frame;
+    use scx_num::units::Accuracy;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::Point3;
     use scx_nurbs::Approach;
@@ -1294,6 +1369,7 @@ mod tests {
 
     use super::*;
     use crate::Size;
+    use crate::flat::Halt;
 
     fn block(x: f64, y: f64, z: f64) -> Brep {
         let frame = Frame::new(
@@ -1337,6 +1413,57 @@ mod tests {
             &Stop::new(),
         )
         .unwrap()
+    }
+
+    /// Beside nets the corner is told without recognizing one as a plane, with promotion on or
+    /// off (the selector is not told which): on a budget of nothing it answers, where one
+    /// recognition of a net is charged and runs out, and a stop set is not met. The corner is
+    /// the one stored planes give.
+    #[test]
+    fn a_corner_beside_nets_is_told_with_no_recognition() {
+        let b = block(20.0, 20.0, 20.0);
+        let e = corner(&b);
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let tol = Accuracy::new(twin.resolution().approx()).unwrap();
+        let stop = Stop::new();
+        // the witness: every wall's recognition costs
+        for f in twin.faces().map(scx_brep::Face::id) {
+            let mut none = Budget::new(0);
+            let read = crate::flat::proved_plane(&twin, f, tol, &mut none, &stop);
+            assert!(matches!(read, Err(Halt::Exhausted(_))), "{read:?}");
+        }
+        for radii in [[2.0, 2.0, 3.0], [2.0, 2.0, 1.0]] {
+            let asks = asks(&e, &radii);
+            let plan = crate::plan::plan(
+                &twin,
+                &asks,
+                twin.resolution().approx(),
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .unwrap();
+            let opts = crate::BlendOptions::default();
+            let mut none = Budget::new(0);
+            let mut on = saddle(&twin, &plan, &asks, &opts, &mut none, &stop)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{radii:?}"));
+            assert!(on.corners[0].nets, "{radii:?}");
+            let refused = refused_beside_nets(&plan, &asks, &on);
+            assert_eq!(refused.is_some(), radii[2] < 2.0, "{radii:?}");
+            on.corners[0].nets = false;
+            assert_eq!(Some(on), planned(&b, &asks), "{radii:?}");
+        }
+    }
+
+    /// The equal corner whose short edge ends at a cliff (row `PF5591`) is taken between stored
+    /// planes only, as before the nets were: on the plate's twin the plan has no saddle corner.
+    #[test]
+    fn an_equal_corner_at_a_cliff_is_not_taken_beside_nets() {
+        let b = block(20.0, 20.0, 1.5);
+        let asks = asks(&corner(&b), &[2.0, 2.0, 2.0]);
+        assert!(planned(&b, &asks).is_some());
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        assert_eq!(planned(&twin, &asks), None);
     }
 
     /// The three edges at the block's corner at the origin.
@@ -1767,6 +1894,7 @@ mod tests {
                 runs,
                 radius: 1.0,
                 along: Along::Arc,
+                nets: false,
             },
             needs: true,
             ends: Some(Ok(ends)),

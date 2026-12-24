@@ -3147,8 +3147,9 @@ pub enum RollRefusedWhy {
     NoRoom,
     /// The odd round is built and leaves each edge of the pair its piece, but no run of edges
     /// between that round and the face the two share joins the pieces: the round ends off that
-    /// face, or something else lies between. The first pass's own refusals, an intersection
-    /// not decided among them, are never this: they are returned as they are.
+    /// face, or something else lies between; or, beside nets, the run turns where it meets a
+    /// piece by more than the second pass rolls on over. The first pass's own refusals, an
+    /// intersection not decided among them, are never this: they are returned as they are.
     NoArc,
     /// An edge of the pair comes back to the corner: it has no far end.
     Closed,
@@ -11277,8 +11278,8 @@ fn other_faces_parallel(
     }
 }
 
-/// Whether the first pass `done` of a rolled corner's rounds left each edge beside it a piece the
-/// second pass can roll along (row `PF6656`), read off the body it built. The length is a lower
+/// Whether the first pass `done` of a rolled corner's rounds, or of a corner's beside nets (row
+/// `PF7566`), left each edge beside it a piece the second pass can roll along (row `PF6656`), read off the body it built. The length is a lower
 /// bound: chords, less each piece's recorded accuracy at both its ends. The bound's rounding
 /// decides no solid: past it the second pass builds the rolled ball or refuses, short of it
 /// the blend is refused, and the one pass is taken in neither case.
@@ -11303,7 +11304,8 @@ fn room_left(
         (long - 2.0 * off).max(0.0)
     };
     let room = corner::saddle::ROOM * body.resolution().approx().mm();
-    for c in &saddle.corners {
+    let read = |c: &&corner::saddle::SaddleCorner| saddle.rolled || c.nets;
+    for c in saddle.corners.iter().filter(read) {
         for run in &c.runs {
             let left: f64 = run.iter().flat_map(|&e| left_of(done, e)).map(least).sum();
             if left <= room {
@@ -11590,8 +11592,12 @@ fn saddle_ahead(
         cx.settings.proofs,
     );
     let found = match plan {
-        Ok(plan) => corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop)
-            .map(|s| s.is_some()),
+        // a corner the passes refuse beside nets does not go ahead (row PF7566)
+        Ok(plan) => {
+            corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop).map(|s| {
+                s.is_some_and(|s| corner::saddle::refused_beside_nets(&plan, asks, &s).is_none())
+            })
+        }
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(false),
@@ -11774,7 +11780,9 @@ fn disputed_refusal(
 /// ([`asks_as_given`]); [`InsertError::Full`] where a saddle
 /// corner's pair keeps no piece or its arc is not found after a first pass that built, which
 /// the corner's own proofs rule out (scx's defect, not a refusal of the input);
-/// [`InsertError::RollRefused`] where a rolled corner's is.
+/// [`InsertError::RollRefused`] where a rolled corner's is, or that of a corner beside nets;
+/// [`InsertError::ViaSetback`] at a corner refused beside a net
+/// ([`corner::saddle::refused_beside_nets`]).
 fn saddle_first(
     body: &Brep,
     plan: &Plan,
@@ -11787,6 +11795,8 @@ fn saddle_first(
     // bends the other way (rows PF6218 and PF6158, `corner::saddle::rolled`): each corner decides for itself, from the
     // plan. Where a corner needs the second kind its passes are taken, and a saddle corner
     // apart from it is found again in the pass that holds its rounds
+    // perf: beside nets two passes where the fill took one (rows PF7566, PF7638): the fill was
+    // another solid
     let saddle = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)?;
     let held: Vec<VertexId> = saddle
         .iter()
@@ -11801,6 +11811,15 @@ fn saddle_first(
     let Some(saddle) = rolled.or(saddle) else {
         return Ok(None);
     };
+    // the tight corner is not built beside a net yet (rows PF7351, PF7558), and the setback fill
+    // in its place is another solid than the one asked
+    if let Some(vertex) = corner::saddle::refused_beside_nets(plan, asks, &saddle) {
+        return Err(InsertError::ViaSetback {
+            vertex,
+            event: CornerEvent::Ball,
+            why: SetbackWhy::UnequalSizes,
+        });
+    }
     let done = saddle_passes(body, plan, asks, opts, &saddle, cx, budget)?;
     // what the choice of the passes rests on, on the body: each pass traced its rounds again
     let mark = cx.scratch.owed_mark();
@@ -11859,9 +11878,7 @@ fn saddle_passes(
     if let Some((vertex, why)) = saddle.doubt {
         return Err(InsertError::RollRefused { vertex, why });
     }
-    if saddle.rolled {
-        room_left(body, &first.done, saddle)?;
-    }
+    room_left(body, &first.done, saddle)?;
     // the asked edges the odd rounds took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
     let (mut second, mut places, mut turns) = (Vec::new(), Vec::new(), Vec::new());
@@ -11958,7 +11975,8 @@ fn saddle_passes(
             // only where both pair edges outrun that setback (and every other corner's on them)
             // by ten tolerances, so each keeps a piece ending on the arc. A round ending on a
             // chain of the other bend (`corner::saddle::rolled`, rows PF6218 and PF6158) had its
-            // pieces read above; one whose round leaves no arc between them is refused by name.
+            // pieces read above, and so had one beside nets (row PF7566); one whose round leaves no
+            // arc between them is refused by name.
             // Any other miss is scx's own defect, hence `Full`, not a room refusal.
             // Two indices, never mixed: `build` is the second-pass ask the arc is rounded in
             // (the one holding the run's first surviving piece, which the arc meets), `asked`
@@ -11974,8 +11992,11 @@ fn saddle_passes(
             let Some(asked) = asks.iter().position(|a| a.edges.contains(&c.pair[0])) else {
                 return Err(InsertError::Full);
             };
-            if arcs.is_empty() {
-                return Err(if saddle.rolled {
+            // beside nets the arc is read off faces fitted to a tolerance, so it is asked to run on
+            // from both pieces, as the second pass's chain must (rows PF7566, PF7761)
+            let parted = c.nets && !arc_runs_on(at, &arcs, &pieces, c.radius);
+            if arcs.is_empty() || parted {
+                return Err(if saddle.rolled || parted {
                     InsertError::RollRefused {
                         vertex: c.vertex,
                         why: RollRefusedWhy::NoArc,
@@ -12287,6 +12308,32 @@ fn rim_passes(
         }
         made => made,
     }
+}
+
+/// Whether the run `arcs` of [`saddle_arc`] goes on smoothly, at each end from a piece of the
+/// corner's pair and at each joint within, by the test the second pass's chain of radius `radius`
+/// holds its joints to ([`crate::chain::rolls_on`]; the pin's `test_g1_continuity`). A joint that cannot be read is not smooth, nor is an empty run.
+fn arc_runs_on(at: &Brep, arcs: &[EdgeId], pieces: &[Vec<EdgeId>; 2], radius: f64) -> bool {
+    let size = Some(Length::from_mm(radius));
+    let joined = |a: EdgeId, b: EdgeId| {
+        let (Some(x), Some(y)) = (at.edge(a), at.edge(b)) else {
+            return false;
+        };
+        let ends = y.ends();
+        x.ends()
+            .into_iter()
+            .filter(|v| ends.contains(v))
+            .any(|v| crate::chain::rolls_on(at, a, b, v, size).unwrap_or(false))
+    };
+    let (Some(&head), Some(&tail)) = (arcs.first(), arcs.last()) else {
+        return false;
+    };
+    let from = |run: &[EdgeId], arc: EdgeId| run.iter().any(|&e| joined(e, arc));
+    let [pa, pb] = pieces;
+    let ends = (from(pa, head) && from(pb, tail)) || (from(pb, head) && from(pa, tail));
+    ends && arcs
+        .windows(2)
+        .all(|w| matches!(*w, [a, b] if joined(a, b)))
 }
 
 /// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle
