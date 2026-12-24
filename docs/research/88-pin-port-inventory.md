@@ -153473,3 +153473,23 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
 - sampled: none. retries: none. No pin function was ported.
 - **Cost**, a debug build, 12 operations deep past any lens (M instructions, before and after, on the branch's earlier base, without the 12-24 rule for the pieces of the rim): chamfered rods against longer plain ones 1,358.05 and
   1,358.13; two chamfered 680.85 and 680.94; plain rods 205.68 and 205.78 (+0.05%). The thin lenses themselves were not measured, nor the pin.
+
+### PF7494: a section's piece beside an edge is a cut on the face's side of it alone, as built (12-24)
+
+- Case: a plane over the floor of a notch 0.009 deep, whose far corner is a vertex recorded to 0.0097. The section meets the floor's line at one end and
+  that vertex at the other, and runs in the notch between them. A trace of main showed PF4202's rule (`turns_off`, `settle_turns`) keep the piece, because
+  the section goes on past the vertex into the material. The face's loop then did not close: `Trace`.
+- `settle_turns` now asks on which side of the edge the piece lies (`turned_inside`) where the section goes on: kept on the face's side, dropped off it. The
+  side is the offset of the piece's end from the edge's line against the way into the face, and must pass the operands' own accuracies. It is read on a
+  plane and on a net proved flat within that accuracy with its normals on one side. Undecided, and on any other face: kept as before, and the edge owes the proof
+  (`Index::owe_run`). Prove and Sample take the same route.
+- A box whose corner stands 0.0045 under the notch's floor at the loose corner was refused `ThinnerThanResolution`. That was not this rule:
+  `guard::dipped_corner` (PF2867) read the corner under the floor's plane as a lump of its own. It is none where the wedge runs on past the
+  floor's edge into material that rises over the plane (`runs_on_past`). solidcore builds this one at the closed form.
+- Tests: scx-boolean `loose_corner_side`, volumes by clipping the drawn polygon in the test. Notches, holes and their opposites, the vertex half way up and on
+  the plane, PF4202's short edge, planes and nets, a round floor, both operand orders, Prove and Sample. PF4202's two cases in `rim_turn` hold.
+- Left open, the same before and after: with the material over the edge at a loose corner, nets are refused `Trace`; a hole under the plane with its vertex on it
+  is refused `Build` when split or taken from the box; a box joined over a short notch or hole is refused `NonManifold` on nets. The full check calls the floor
+  and the cut one surface where both are kept, since it takes the loose vertex's 0.0097 as the pair's coincidence (`FacesCross`).
+- sampled: `turned_inside` undecided, under RunAlongSampled. retries: none. slow-downs: one normal per piece judged so, not measured. pin-shape: ours.
+  forgone: none. splits: none. solidcore bugs: none.

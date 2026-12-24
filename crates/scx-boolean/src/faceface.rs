@@ -1925,10 +1925,10 @@ fn settle_turns(
 /// the line against the direction into the face, the surface's normal crossed with the edge as
 /// the face's loop runs along it (the loops run about the natural normal). The offset must pass
 /// what the operands cannot tell apart ([`crate::points::own_accuracies`]). That sign is the
-/// side on a plane, on a cylinder and a cone (`e` is a ruling, and the offset's part along the
-/// tangent there is `r sin(turn)`, of the turn's own sign), and on a net flat within the same
-/// accuracy whose normals are proved to one side. `None` for any other face, or an offset
-/// within the accuracy. A seam has its face on both sides.
+/// side on a plane, and on a net flat within the same accuracy whose normals are proved to one
+/// side. `None` for any other face (on a cylinder a straight section never turns off a ruling;
+/// on a cone it does at the apex alone), or an offset within the accuracy. A seam has its face
+/// on both sides.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn turned_inside(
     ops: Operands<'_>,
@@ -1972,11 +1972,7 @@ fn turned_inside(
     let own = crate::points::own_accuracies(ops, side, ed, None, x, p, length);
     let s = face.surface();
     let normal = match s {
-        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
-            let (uv, ..) = surface_foot(face, side, p - w, budget, stop)?;
-            s.normal(uv, [Approach::Above; 2])
-                .map(scx_num::math::UnitVec3::as_vec)
-        }
+        Surface::Plane(plane) => Some(plane.frame().z().as_vec()),
         Surface::Nurbs(n) => match (scx_surface::net_normal(n), face.uv_box()) {
             (Some(m), Some(uv)) if flat_within(n, m, own) => s
                 .normal_side_over(uv, m, budget, stop)
