@@ -25147,13 +25147,25 @@ impl Insert<'_> {
                 *g.ends.get_mut(k).ok_or(trim)? = id;
                 self.collapsed.push(x);
                 self.trims.extend(new.map(|n| (x, n)));
+                // should the edge stand after all, its uses there are asked again
+                for f in on {
+                    if self.plan.turned(v, f, x) && !self.refitted.contains(&(x, f)) {
+                        self.refitted.push((x, f));
+                    }
+                }
                 return Ok(());
             }
         }
         let new = new.ok_or_else(|| trim.clone())?;
         let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
         *g.ends.get_mut(k).ok_or_else(|| trim.clone())? = id;
-        self.trimmed_to(x, new).ok_or(trim)
+        self.trimmed_to(x, new).ok_or(trim)?;
+        for f in on {
+            if self.plan.turned(v, f, x) || self.refitted.contains(&(x, f)) {
+                self.past_last_arc(x, f, budget)?;
+            }
+        }
+        Ok(())
     }
 
     /// Puts edge `x` and its uses over `new`. `None` where `x` is not in the draft.
@@ -25174,11 +25186,8 @@ impl Insert<'_> {
                     }
                 }
             });
-            if self.plan.turned(v, f, x) || self.refitted.contains(&(x, f)) {
-                self.past_last_arc(x, f, budget)?;
-            }
         }
-        Ok(())
+        Some(())
     }
 
     /// Edge `x`'s pcurve on end face `face`, a NURBS surface, where it is an angle on the surface's
@@ -25271,7 +25280,7 @@ impl Insert<'_> {
                 }
             }
         }
-        Some(())
+        Ok(())
     }
 
     /// Whether the plan's corner at `v` is a tangent cliff ([`crate::cliff::tangent`]): the
@@ -27749,6 +27758,15 @@ impl Insert<'_> {
         collapsed.dedup();
         for (x, over) in self.standing(&collapsed, new_edges, budget)? {
             if self.trimmed_to(x, over).is_some() {
+                let again: Vec<FaceId> = self
+                    .refitted
+                    .iter()
+                    .filter(|r| r.0 == x)
+                    .map(|r| r.1)
+                    .collect();
+                for f in again {
+                    self.past_last_arc(x, f, budget)?;
+                }
                 collapsed.retain(|&c| c != x);
             }
         }
