@@ -418,6 +418,7 @@ pub fn node_label(case: &Case, i: usize) -> String {
         ),
         Some(Node::Revolved(r)) => format!("revolved {}", profile_about(&r.profile)),
         Some(Node::Turned(t)) => format!("node {} turned {} deg", t.body, num(t.angle)),
+        Some(Node::Pushed(p)) => format!("{} {}", p.way.name(), num(p.by)),
         Some(Node::Sheet(s)) => {
             use scx_lab::swept::Path;
             let path = match &s.path {

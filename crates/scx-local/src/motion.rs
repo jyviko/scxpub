@@ -102,6 +102,12 @@ pub const TANGENT_ANGLE: f64 = 1.0e-8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moved {}
 
+impl scx_brep::op::NoSkips for Moved {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// How faces move.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Motion {

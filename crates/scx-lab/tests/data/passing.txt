@@ -93,10 +93,10 @@ pin post_cross_cut_seam ring_seam_85
 pin post_cross_cut_seam ring_seam_86
 pin post_cross_cut_seam ring_seam_87
 pin post_cross_cut_seam ring_seam_88
+pin post_pushed_back under_7_push_nurbs
 pin spindles star_made_45
 pin spindles star_made_45_nurbs
 pin torus_box_corner one_curve_half_nurbs
-pin torus_box_corner one_curve_quarter
 pin torus_box_corner one_curve_quarter_nurbs
 pin twisted_star_sweeps arc30_all_nurbs
 pin twisted_star_sweeps arc30_hole_vertex_nurbs
@@ -287,6 +287,17 @@ scx post_cross_cut_seam seam_100
 scx post_cross_cut_seam seam_260
 scx post_cross_cut_seam seam_280
 scx post_cross_cut_seam seam_90_nurbs
+scx post_pushed_back beside_13_offset
+scx post_pushed_back beside_13_push
+scx post_pushed_back beside_21_push
+scx post_pushed_back beside_27_push
+scx post_pushed_back beside_7_offset
+scx post_pushed_back beside_7_push
+scx post_pushed_back under_13_hole
+scx post_pushed_back under_13_offset
+scx post_pushed_back under_13_push
+scx post_pushed_back under_13_two_offset
+scx post_pushed_back under_27_offset
 scx six_edge_vertex concave
 scx six_edge_vertex concave_nurbs
 scx six_edge_vertex convex
@@ -486,6 +497,9 @@ scx variable_fillets edge_four_t50_linear_nurbs
 scx variable_fillets edge_four_t50_smooth_nurbs
 scx variable_fillets edge_four_t70_linear_nurbs
 scx variable_fillets edge_four_t70_smooth_nurbs
+scx variable_fillets edge_past_side_90_r14_nurbs
+scx variable_fillets edge_past_side_96_r12_nurbs
+scx variable_fillets edge_past_side_96_r14_nurbs
 scx variable_fillets edge_t25_linear_nurbs
 scx variable_fillets edge_t25_smooth_nurbs
 scx variable_fillets edge_t50_linear_nurbs
@@ -520,6 +534,7 @@ scx variable_fillets ratio_arc_5
 scx variable_fillets ratio_arc_5_nurbs
 scx variable_fillets ratio_arc_closed
 scx variable_fillets ratio_arc_closed_nurbs
+scx variable_fillets ratio_edge_20_nurbs
 scx variable_fillets ratio_edge_5_nurbs
 scx variable_fillets ratio_edge_closed_nurbs
 scx variable_fillets ratio_step_2_nurbs

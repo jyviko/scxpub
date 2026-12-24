@@ -244,6 +244,36 @@ impl Walk<'_> {
     }
 }
 
+/// Whether rail `k` of `run` leaves its support's face on the end face's surface `e` at the
+/// run's end (`last` or first), within the body's approximation. The surface is read untrimmed,
+/// so this does not show that the round ends on that face; it only withholds the size limit the
+/// balls of the walk come to, which then says nothing of the round (row `PF7381`: beside a wall that holds both sides of a thin part, the ball nearest the
+/// walk's point touches the other side, and named 1.13 for a round that ends at 2.42).
+fn ends_on(
+    body: &Brep,
+    run: &Run,
+    k: usize,
+    e: &Surface,
+    last: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    let end = usize::from(last);
+    let (Some(ends), Some(rail), Some(s)) = (
+        run.ends().get(k).copied(),
+        run.rails().get(k).copied(),
+        run.blend().supports().get(k),
+    ) else {
+        return Ok(false);
+    };
+    let (Some(crate::TraceEnd::Boundary { .. }), Some(&t)) = (ends.get(end), rail.get(end)) else {
+        return Ok(false);
+    };
+    let p = s.surface().point(s.rail().point(t));
+    let (_, q) = foot_on(e, p, budget, stop)?;
+    Ok((p - q).length() <= body.resolution().approx().mm())
+}
+
 /// The pin's `largest_ball_ending_on_end_face` for rail `k` of `run`, which ran out at vertex
 /// `v` (spine parameter `tv`) of blended edge `e` without crossing end face `f`'s surface:
 /// the largest round whose rail still ends on `f`, less the fit margin (`margin_tol` the
@@ -280,6 +310,17 @@ pub(crate) fn fit(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
+    if ends_on(
+        body,
+        run,
+        k,
+        end.surface(),
+        tv > interval.mid(),
+        budget,
+        stop,
+    )? {
+        return Ok(None);
+    }
     // the pin's constant offsets, one on both sides (below): a round, or an equal chamfer,
     // the chord of the same ball (row PF1990: the pin judges its chamfer solver's offsets as
     // a round's, and the ball's rail is the same whatever the section)

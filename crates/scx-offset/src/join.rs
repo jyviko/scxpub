@@ -680,6 +680,15 @@ fn extend_resolved_gated(
     cx: &mut Cx<'_>,
 ) -> Result<Gated, OffsetError> {
     kinds(body, asks, rounds)?;
+    // Planar ends pushed in past a face they become flush with cut their own footprints, by the
+    // direct move's rule (row `PF7643`, `crate::direct::pull`), chosen by geometry before
+    // anything is built. It ends on its own gate.
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && let Some(done) = crate::direct::pull::past_flush(body, asks, cx)?
+    {
+        return Ok(Gated::passed(done.kind()));
+    }
     // A face beside a moved plane that closes on the way is taken out first, and the move made
     // on the body without it (row `PF875`, `crate::passes`).
     // Where every moved plane lands on a face that stays, the move is made there, the faces

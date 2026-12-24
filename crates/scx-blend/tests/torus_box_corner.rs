@@ -751,14 +751,13 @@ fn one_upright_and_one_cut_curve_of_a_torus_box_round_together() {
             assert_eq!(found.class, Class::Solid, "{r} {nets}");
             assert!(found.list.is_empty(), "{r} {nets}: {:?}", found.list);
             // what the check leaves undecided: on the nets a crossing at the cut curve's other
-            // end, rounded alone too; on the analytic body at 0.25 the search for a fold in the
-            // corner's patch, which ends out of work beside its point side
+            // end, rounded alone too. The search for a fold in the corner's patch ends on both
+            // (row `PF7199`; on the analytic body at 0.25 it ran out of work beside the point side)
             let open: Vec<bool> = found
                 .undecided
                 .iter()
                 .map(|u| match u {
                     scx_check::Undecided::LoopsCross { near, .. } => nets && near.y < -15.0,
-                    scx_check::Undecided::FaceFolds { .. } => !nets && r < 0.5,
                     _ => false,
                 })
                 .collect();
@@ -768,6 +767,14 @@ fn one_upright_and_one_cut_curve_of_a_torus_box_round_together() {
                 found.undecided
             );
             assert!(open.len() <= 1, "{r} {nets}: {:?}", found.undecided);
+            assert!(
+                !found
+                    .unchecked
+                    .iter()
+                    .any(|(_, o)| *o == scx_num::cert::Owed::BlendFaceFold),
+                "{r} {nets}: {:?}",
+                found.unchecked
+            );
             assert_eq!(b.faces().count(), 8, "{r} {nets}");
             let v = vol(&b);
             assert!((v - pin).abs() < 1e-4, "{r} {nets}: {v} against {pin}");
@@ -899,6 +906,36 @@ fn a_ball_that_folds_a_little_at_the_corner_leaves_a_crease() {
 fn a_ball_that_folds_far_at_the_corner_leaves_a_crease() {
     creased(17.25, 0.25, 0.25, 6121.06323);
     creased(17.0, 0.5, 0.5, 6412.22471);
+}
+
+/// The full check asks the creased round's faces for folds and leaves some open: their nets turn
+/// back just past the crease (row `PF7199`). Each is owed (`Owed::BlendFaceFold`) in every mode,
+/// so the body is clean and not proved.
+#[test]
+fn a_creased_round_s_face_left_open_is_owed() {
+    let body = rounded(16.5, 0.75, 0.75, Proofs::Sample).unwrap();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let report = with_proofs(proofs, |cx| {
+            scx_check::check(&body, cx, Scope::Full).unwrap()
+        });
+        assert!(report.is_clean() && !report.is_proved(), "{report:?}");
+        let owed: Vec<_> = report
+            .unchecked
+            .iter()
+            .filter(|(_, o)| *o == scx_num::cert::Owed::BlendFaceFold)
+            .collect();
+        assert!(!owed.is_empty(), "{:?}", report.unchecked);
+        for (at, _) in owed {
+            let scx_brep::Entity::Face(f) = at else {
+                panic!("{at:?}");
+            };
+            let face = body.face(*f).unwrap();
+            assert!(
+                matches!(face.surface(), scx_surface::Surface::Procedural(_)),
+                "{f:?}"
+            );
+        }
+    }
 }
 
 /// Prove refuses the fold as before: that no other ball covers the round is not proved.

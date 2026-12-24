@@ -37,6 +37,7 @@ scx-nurbs = { path = "../scx-nurbs" }
 scx-offset = { path = "../scx-offset" }
 # The lab's sweeps along lines, arcs, helices and splines (PF6366, src/swept.rs).
 scx-paths = { path = "../scx-paths" }
+scx-local = { path = "../scx-local" }
 # The case scripts' interpreter (MIT OR Apache-2.0, layers.txt [lab-external]). No default
 # features: no run-time random hash seed, no clock (`no_time`), no file modules
 # (`no_module`: a script reaches nothing but what the lab registers).

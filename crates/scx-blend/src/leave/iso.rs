@@ -82,6 +82,17 @@ pub(crate) fn edge_iso(
     edge_iso_read(body, face, (support, false), edge, iso_of)
 }
 
+/// [`edge_iso`], where `continued` says whether a procedural support is the face's sweep
+/// carried past its domain ([`crate::Run::continued`]).
+pub(crate) fn edge_iso_on(
+    body: &Brep,
+    face: FaceId,
+    support: (&Surface, bool),
+    edge: EdgeId,
+) -> Option<(usize, f64)> {
+    edge_iso_read(body, face, support, edge, iso_of)
+}
+
 fn edge_iso_read(
     body: &Brep,
     face: FaceId,

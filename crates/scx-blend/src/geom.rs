@@ -410,15 +410,17 @@ pub struct BlendFace {
     /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
     /// vertex records it. An end may owe proofs of several kinds, each once with its widest gap.
     pub(crate) ends_owed: EndSlots,
-    /// Per end, where a turn mitre's side rail ends on the one vertex both rounds' side rails
-    /// share at the side edge (row `PF1955`; the pin's `RailXEdgeuse` corner vertex, made by
-    /// topology and placed at the rails' crossing with the side edge,
-    /// `calc_rail_int_edgeuse`): that rail's index and the crossing. Set for sampled rails,
-    /// whose ends stand off the edge within their bounds, and for the second link's side rail
-    /// where the two reach the edge apart within the pin's corner tolerance (row `PF4528`,
-    /// the crossing then the first's) ([`crate::turn::net_mitre`]); insert makes the vertex
-    /// there and records each rail end's distance on it.
-    pub(crate) side_meet: [Option<(usize, Point3)>; 2],
+    /// Per end and rail, where a turn mitre's rail ends on the one vertex both rounds' rails
+    /// share there: the vertex's place. On the side edge (row `PF1955`; the pin's
+    /// `RailXEdgeuse` corner vertex, made by topology and placed at the rails' crossing with
+    /// the side edge, `calc_rail_int_edgeuse`), set for sampled side rails, whose ends stand
+    /// off the edge within their bounds, and for the second link's side rail where the two
+    /// reach the edge apart within the pin's corner tolerance (row `PF4528`, the crossing then
+    /// the first's); on a split of the shared support, for the second link's shared rail at a
+    /// slight turn, whose rib ends on the first's (row `PF7802`)
+    /// ([`crate::turn::net_mitre`]). Insert makes the vertex there and records each rail
+    /// end's distance on it.
+    pub(crate) meet: [[Option<Point3>; 2]; 2],
     /// Whether the face's parameter runs against its edge's own (row `PF2489`): a group's
     /// member read backwards on the joined spine its shared net is built on, its ends then in
     /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
@@ -1079,6 +1081,25 @@ pub enum FaceEnd {
 }
 
 impl FaceEnd {
+    /// The ribs this end is made of, none where it ends on no curve of its own.
+    pub(crate) fn ribs_mut(&mut self) -> Vec<&mut Rib> {
+        match self {
+            Self::Cut { rib, .. } | Self::Rounded { rib, .. } | Self::Valley { rib, .. } => {
+                vec![rib]
+            }
+            Self::Cuts { cuts, .. } => cuts.iter_mut().map(|(_, rib)| rib).collect(),
+            Self::SideCut { ribs, .. } | Self::Crest { ribs, .. } => ribs.iter_mut().collect(),
+            Self::SideCuts { ribs, .. } => ribs.iter_mut().collect(),
+            Self::Lens { ribs, lens, .. } => ribs.iter_mut().chain([&mut lens.cut]).collect(),
+            Self::Mitred { ribs, .. } => ribs.iter_mut().map(|(_, rib)| rib).collect(),
+            Self::Join { .. }
+            | Self::Corner { .. }
+            | Self::Capped { .. }
+            | Self::Open { .. }
+            | Self::Seam { .. } => Vec::new(),
+        }
+    }
+
     /// Each face one of this end's cuts ran on past, with the box its surface was continued to
     /// for it ([`Rib::grown`]) and the cut.
     pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
@@ -7477,7 +7498,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: EndSlots::default(),
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
@@ -7603,7 +7624,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: EndSlots::default(),
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
@@ -11911,7 +11932,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: EndSlots::default(),
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,

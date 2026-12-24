@@ -132,6 +132,7 @@ use scx_num::invert::Inversion;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::Boundary;
 use scx_surface::{
     Aim, ContinueAs, GapError, Short, SideGrown, Surface, curve_surface_gap, extend_sides,
     extend_sides_over, pcurve_of, same_surface,
@@ -2077,7 +2078,10 @@ fn pole_run(
     let body = work.body;
     let face = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
     let surface = face.surface().clone();
-    if !matches!(surface, Surface::Sphere(_) | Surface::Cone(_)) {
+    if !matches!(
+        surface,
+        Surface::Sphere(_) | Surface::Cone(_) | Surface::Nurbs(_)
+    ) {
         return Ok(None);
     }
     let lp = nth(&face.record().loops, b.lp)?;
@@ -2098,7 +2102,8 @@ fn pole_run(
         Sense::Forward => (interval.max(), interval.min()),
         Sense::Reversed => (interval.min(), interval.max()),
     };
-    let (vx, vy) = (curve.point(t_end).y, curve.point(t_start).y);
+    let (end, start) = (curve.point(t_end), curve.point(t_start));
+    let (vx, vy) = (end.y, start.y);
     let to = match &surface {
         Surface::Sphere(ball) => {
             let [south, north] = ball.poles();
@@ -2113,6 +2118,25 @@ fn pole_run(
             }
             apex
         }
+        // A NURBS surface closed in `u` (its seam stands there), its side that way one point.
+        Surface::Nurbs(n) => {
+            if (end.x - start.x).abs() >= (vx - vy).abs() {
+                return Ok(None);
+            }
+            let whole = n.domain();
+            let (side, v) = if vx > vy {
+                (Boundary::VMax, whole.y_max())
+            } else {
+                (Boundary::VMin, whole.y_min())
+            };
+            if !surface.collapsed_side(side) {
+                return Ok(None);
+            }
+            scx_surface::Pole {
+                v,
+                point: surface.point(Point2::new(whole.x_min(), v)),
+            }
+        }
         _ => return Ok(None),
     };
     let x = body
@@ -2122,13 +2146,21 @@ fn pole_run(
         .end(su.sense);
     let at = body.vertex(x).ok_or_else(|| absent(x.into()))?.point();
     // The band's seam: the meridian from the gap to the pole, as the sphere's face makes it.
-    let ParamDomain::Periodic { period, base, .. } = surface.domain().u else {
-        return Ok(None);
+    let (base, period) = match surface.domain().u {
+        ParamDomain::Periodic { period, base, .. } => (base, period),
+        ParamDomain::Bounded(r) => (r.min(), r.length()),
+        _ => return Ok(None),
     };
     let (lo, hi) = (vx.min(to.v), vx.max(to.v));
     let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
         .ok_or(LocalDefect::NoBox)?;
-    let made = scx_make::face(&surface, &Trim::Box(band), cx)
+    // A NURBS surface's face goes round its seam only over its whole domain, so the band is made
+    // on the surface held to it (in the same uv).
+    let of = match &surface {
+        Surface::Nurbs(_) => Surface::Nurbs(Arc::new(surface.to_nurbs(&band)?)),
+        _ => surface,
+    };
+    let made = scx_make::face(&of, &Trim::Box(band), cx)
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
     let tol = work.tol;
     let mut meridian = None;

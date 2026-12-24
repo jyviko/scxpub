@@ -361,8 +361,6 @@ struct FaceIn {
     surface: Surface,
     /// Whether the face's normal (as built) is the surface's natural normal.
     natural: bool,
-    /// Whether the source marks an outer bound, or it is on a plane.
-    bounded: bool,
     /// Whether a bound is marked outer.
     marked: bool,
     /// Its loops in the source's senses about the face's normal, the outer bound first, with
@@ -1085,13 +1083,11 @@ impl<'a> Assembler<'a> {
             surface = seated;
             given.clear();
         }
-        let bounded = outer.is_some() || matches!(surface, Surface::Plane(_));
         self.faces.push(FaceIn {
             entity,
             shell,
             surface,
             natural,
-            bounded,
             marked: outer.is_some(),
             loops,
             points,
@@ -2308,9 +2304,11 @@ impl<'a> Assembler<'a> {
                 near,
                 &mut fit,
             )?;
-            if f.bounded
-                && FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
-                    == Some(false)
+            // A face whose loops disagree with its same_sense is turned over, whether or not the
+            // source marks an outer bound (the pin's `face_pcurves`; the seam pass has completed
+            // the faces that are the outside of their loops before).
+            if FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
+                == Some(false)
             {
                 f.natural = !f.natural;
                 Written {

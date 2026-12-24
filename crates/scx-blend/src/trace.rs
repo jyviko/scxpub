@@ -59,6 +59,7 @@ mod roll_on;
 pub(crate) mod room;
 mod seam_ball;
 mod sections;
+mod sheet_foot;
 pub(crate) use ball_regular::section_at as ball_section_at;
 pub(crate) use joined_run::{JoinedRun, joined_run};
 pub(crate) use past_end::{EXTENSION, past_end};
@@ -6236,6 +6237,19 @@ fn run<R: Reach>(
             }
         }
     }
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, the nearest
+    // point to a setback off the edge can lie on the part's other side: the ball is grown from
+    // the edge instead. Its feet start the first station only, which is solved as ever
+    // perf: eight stations read without their proof, once an edge beside a swept wall
+    let grown = if rolled == [false; 2] && join_near.is_none() {
+        sheet_foot::first_feet(&seed_blend, tm, [reading.uv, seeds], tol)
+    } else {
+        None
+    };
+    if let Some(feet) = grown {
+        seeds = feet;
+    }
+    let grown = grown.is_some();
     // row PF5703 (Brett's ruling D75): a chamfer held from the edge narrows only into an end of
     // its edge where the two faces turn tangent, read off the faces there before any trace
     let mut narrows = if matches!(size, DefSize::Chords(_)) {
@@ -7115,6 +7129,11 @@ fn run<R: Reach>(
             .zip(&mut spine_seeds)
             .enumerate()
         {
+            // row PF7381: the feet of a ball grown from the edge stand; the nearest points can
+            // lie on the other side of a thin part's tip
+            if grown {
+                break;
+            }
             if let Err(err) = budget.charge(1) {
                 return Some(Err(err.into()));
             }
@@ -10140,6 +10159,12 @@ fn centre_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<(Point3, Vec3)> {
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, both feet and
+    // the centre are solved together from the last feet, up front for one ball's offsets
+    if let Some(radius) = sheet_foot::one_ball(supports, o) {
+        budget.charge(1).ok()?;
+        return sheet_foot::centre(supports, uv, radius, (a, n), aim);
+    }
     // a support's foot near `x` from the last one (row `PF1162`: the global search on a
     // spline support, at every step of the march, took most of the cone and plane chamfer
     // round's cost), its point and its normal toward the ball
@@ -10733,6 +10758,10 @@ fn open_centre_spine(
     } else {
         ends_at
     };
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, an end's ball is
+    // grown from the edge's point there, not looked for at its size from the feet of another
+    // perf: eight centres for one, at each end of an edge beside a swept wall
+    let swept = sheet_foot::swept(supports);
     // row `PF1138`: the `to` end's centre, from the feet of its point, so the march ends
     // where it crosses that end's plane at that centre. A link that turns back on itself (a
     // loop's long link) has its end plane facing its start, so the start already lies past
@@ -10743,6 +10772,23 @@ fn open_centre_spine(
     // that far off the end stood off tangent by a gap that grew with the part.
     let to_centre = match (to_feet, to_touch) {
         (Some(_), Some(c)) => Some(c),
+        (Some(mut feet), None) if swept => {
+            sheet_foot::grown_centre(&mut feet, to_pt, |uv, k, x| {
+                centre_on(
+                    supports,
+                    uv,
+                    offsets.map(|o| o * k),
+                    x,
+                    to_pt,
+                    to_dir,
+                    scale,
+                    aim,
+                    budget,
+                    stop,
+                )
+            })
+            .map(|(c, _)| c)
+        }
         (Some(mut feet), None) => centre_on(
             supports, &mut feet, offsets, to_pt, to_pt, to_dir, scale, aim, budget, stop,
         )
@@ -10759,6 +10805,23 @@ fn open_centre_spine(
         uv = feet;
         let chord = to_centre.map(|o| o - c).filter(|d| d.length() > aim);
         (c, chord.map_or_else(|| unit(from_dir), unit))
+    } else if let (true, Some(feet)) = (swept, from_feet) {
+        uv = feet;
+        let (x, t) = sheet_foot::grown_centre(&mut uv, from_pt, |uv, k, x| {
+            centre_on(
+                supports,
+                uv,
+                offsets.map(|o| o * k),
+                x,
+                from_pt,
+                from_dir,
+                scale,
+                aim,
+                budget,
+                stop,
+            )
+        })?;
+        (x, if t.dot(from_dir) < 0.0 { -t } else { t })
     } else {
         let (x, t) = centre_on(
             supports, &mut uv, offsets, from_pt, from_pt, from_dir, scale, aim, budget, stop,

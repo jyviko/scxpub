@@ -380,7 +380,8 @@ pub(crate) fn proved_plane_or_ball(
 /// The plane `face`'s whole surface is, past the face too: a plane as it is, or a NURBS
 /// surface proved within `tol` of one over its whole domain (the pin's `is_planar` on the
 /// surface). For a step that uses the surface past the face. `None` for any other surface, a
-/// net that leaves the plane past the face included.
+/// net that leaves the plane past the face included. With it how far the net is from that
+/// plane, at most (`0` for a plane).
 ///
 /// # Errors
 ///
@@ -393,11 +394,13 @@ pub(crate) fn whole_plane(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Plane>, Halt> {
+) -> Result<Option<(Plane, f64)>, Halt> {
     match body.face(face).map(Face::surface) {
-        Some(Surface::Plane(p)) => Ok(Some(*p)),
+        Some(Surface::Plane(p)) => Ok(Some((*p, 0.0))),
         Some(s @ Surface::Nurbs(n)) => match Accuracy::new(Length::from_mm(tol)) {
-            Some(acc) => plane_over(s, &n.domain(), acc, budget, stop),
+            Some(acc) => {
+                Ok(plane_bound_over(s, &n.domain(), acc, budget, stop)?.map(|(p, d)| (p, d.mm())))
+            }
             None => Ok(None),
         },
         _ => Ok(None),

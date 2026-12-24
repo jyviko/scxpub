@@ -37,13 +37,19 @@
 //! **Nets** (row `PF7782`). Along a straight edge a face written as a net is read on the plane
 //! its own corners span ([`crate::own_plane`]), with nothing recognized in the net, so it and
 //! the plane it stands for are one answer with geometry promotion on or off. The net is held to
-//! half the body's zone ([`Resolution::approx`]), in place alone. A net proved off
+//! half the body's zone ([`Resolution::approx`]), in place alone: a test of the corner plane, where
+//! the rules for ledges above and for a narrow wall below let it be asked. A net proved off
 //! that plane is a curved face: the round rolls past, as beside a curved face of any kind, and
 //! warns that the rim was not kept ([`NotHonoured::EdgeRolledPast`]). One proved neither rolls
 //! past with that warning too under Prove, the proof owed ([`Owed::NetPlaneUntold`]); under
 //! Sample it keeps the rim where every point tried on the net is that near, decided at
 //! the site [`DecisionSite::NetOwnPlane`]. Where the net not kept to a plane is the face the round
 //! is wider than, rolling past is refused instead (row `PF7881`, **Not taken here**).
+//! What the nets stand off those planes is counted (row `PF7157`): of the round's two faces
+//! together, and of the end that moves the round's end the more. An edge made that states a figure
+//! states that with it ([`crate::carried_end::restated`]); one that states none lies within the zone,
+//! and nets together farther than the zone refuse the round, naming the far edge
+//! ([`RollWhy::FarEdge`]).
 //!
 //! **Built** as the edge roll's ball ([`crate::on_edge`], the concave twin: the ball resting on
 //! the kept face and touching a sharp edge, recorded as [`MadeBlend::OnEdge`]): the section
@@ -93,7 +99,9 @@
 //! than three edges. But a lone round along a straight edge, wider than a face beside it that is a
 //! net not proved a plane, up to a rim of that face as above, is refused under [`EdgeOverflow::KeepEdges`]
 //! ([`RollWhy::FarEdge`], row `PF7881`): the ball that touches the rim is not built beside a
-//! curved face, and the one rolled past is not what was asked. (Wider than a flat face beside a
+//! curved face, and the one rolled past is not what was asked. Beside a side that is one curve moved
+//! along the edge, where the ball is proved short of the rim, off the face only by a hole or a slot in
+//! it, the rim is not passed and nothing is refused for it. (Wider than a flat face beside a
 //! curved one it rolls past, as the pin's does.) A
 //! decided round whose region or Boolean does not finish is refused by name
 //! ([`InsertError::KeptEdge`]); it is not rolled past instead (the pin's own choice of rolling
@@ -107,17 +115,19 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NotHonoured, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, UseGeom, VertexId};
 use scx_curve::{Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{DecisionSite, Owed};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::{Blend, Section, Side, Size, Support};
 use scx_surface::{Surface, pcurve_of};
 
@@ -125,6 +135,7 @@ use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
 use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_of};
 use crate::own_plane::OwnPlane;
+use crate::retried::Retried;
 use crate::{
     Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
     MadeFill, Overflow, Plan, RollWhy,
@@ -367,6 +378,11 @@ fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
 /// Edge `e`'s line and the span of its ends along it: an exact line, or a curve proved one
 /// within [`CURVE_TOL`] ([`crate::flat::line_of`]).
 fn line_edge(body: &Brep, e: EdgeId) -> Option<(Line, [Point3; 2])> {
+    line_edge_within(body, e, CURVE_TOL)
+}
+
+/// [`line_edge`] within `tol`: for the edges of a face that itself is read as its plane within it.
+fn line_edge_within(body: &Brep, e: EdgeId, tol: f64) -> Option<(Line, [Point3; 2])> {
     let ed = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return None;
@@ -375,7 +391,7 @@ fn line_edge(body: &Brep, e: EdgeId) -> Option<(Line, [Point3; 2])> {
     if let Curve::Line(l) = curve {
         return Some((*l, ends));
     }
-    let (o, du) = crate::flat::line_of(curve, *interval, CURVE_TOL)?;
+    let (o, du) = crate::flat::line_of(curve, *interval, tol)?;
     Some((Line::new(o, du).ok()?, ends))
 }
 
@@ -520,7 +536,7 @@ fn contact_on_face(
         if x == e {
             continue;
         }
-        let Some((l, [p, q])) = line_edge(body, x) else {
+        let Some((l, [p, q])) = line_edge_within(body, x, tol) else {
             return false;
         };
         // an edge square to the line only cuts the round where the face does: the round is
@@ -1040,16 +1056,17 @@ fn taken(
 /// # Errors
 ///
 /// A spent budget or a stop.
-// perf: on a lone round wider than its face, a net, only: that net's proof as a plane, and
-// the convexity of the face's edges parallel to the round's
+// perf: on a lone round off its face, a net, only: that net's proof as a plane, the convexity
+// of the face's edges parallel to the round's, and one station of the ball
 pub(crate) fn curved_side(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
+    let stop = cx.stop;
     if opts.edge_overflow != EdgeOverflow::KeepEdges {
         return Ok(None);
     }
@@ -1087,7 +1104,35 @@ pub(crate) fn curved_side(
     let tol = body.resolution().zone().mm();
     let spine = Spine::Straight { du };
     let rims = rims_of_face(body, e, ends, *face, spine, &sect, r, tol, budget, stop)?;
-    Ok(rims.first().map(|&(edge, _)| InsertError::Unrolled {
+    if rims.is_empty() {
+        return Ok(None);
+    }
+    let [p, q] = ends;
+    let read = extruded_foot(
+        body,
+        e,
+        *face,
+        (du, (q - p).length()),
+        r,
+        asks,
+        budget,
+        stop,
+    )?;
+    // a rim the ball is proved short of is not passed: the face is left by a cut in it
+    let short = |rim: EdgeId| {
+        read.value
+            .as_ref()
+            .and_then(|f| short_of(body, *face, [e, rim], f, tol))
+            == Some(true)
+    };
+    let passed = rims.iter().find(|&&(rim, _)| !short(rim));
+    // the refusal withdrawn rests on the ball's reading
+    if passed.is_none()
+        && let Some(owed) = read.retried
+    {
+        cx.scratch.owe(owed, None);
+    }
+    Ok(passed.map(|&(edge, _)| InsertError::Unrolled {
         overflow: Box::new(*overflow),
         why: RollWhy::FarEdge { edge },
     }))
@@ -1103,6 +1148,238 @@ enum Taken {
     /// The same with a net proved neither on nor off its plane: the ball that touches the rim if
     /// it is on it, and whether every point tried on such nets is ([`OwnPlane::Untold`]).
     Untold(Box<Touch>, bool),
+}
+
+/// The axis across a net that is an extrusion along `du`, and the step along it: two rows of points of
+/// equal weight, each point of one the other's moved by one vector, the same to the last bit, that
+/// is along `du` within [`DIR_TOL`]; and the row a regular curve, running one way throughout. A
+/// station then stands for all: the surface is one curve moved, its normal the same all along.
+///
+/// Rows each moved along `du` by other lengths do not serve, however little they lean: over a short
+/// knot span a change of place too small to see turns the section by any angle.
+fn extruded(s: &Surface, du: Vec3) -> Option<(ParamAxis, Vec3)> {
+    let Surface::Nurbs(n) = s else { return None };
+    if n.weights().is_some() {
+        return None;
+    }
+    let p = n.points();
+    let (axis, count) = match (p.nrows(), p.ncols()) {
+        (2, c) if c > 2 => (ParamAxis::V, c),
+        (r, 2) if r > 2 => (ParamAxis::U, r),
+        _ => return None,
+    };
+    let row = |k: usize| -> Option<Vec<Point3>> {
+        (0..count)
+            .map(|j| {
+                let q = if axis == ParamAxis::V {
+                    p.get(k, j)
+                } else {
+                    p.get(j, k)
+                }?;
+                Some(Point3::new(q[0], q[1], q[2]))
+            })
+            .collect()
+    };
+    let (a, b) = (row(0)?, row(1)?);
+    // the two halves of a rounded difference are one pair for one exact difference
+    let step = |a: &Point3, b: &Point3| {
+        [(b.x, a.x), (b.y, a.y), (b.z, a.z)].map(|(b, a)| scx_num::eft::two_sum(b, -a))
+    };
+    let mut steps = a.iter().zip(&b).map(|(a, b)| step(a, b));
+    let first = steps.next()?;
+    if !steps.all(|s| s == first) {
+        return None;
+    }
+    let by = Vec3::new(first[0].0, first[1].0, first[2].0);
+    if !(by.length() > 0.0 && by.cross(du).length() <= DIR_TOL * by.length()) {
+        return None;
+    }
+    let chord = *a.last()? - *a.first()?;
+    a.windows(2)
+        .all(|w| matches!(w, [p, q] if (*q - *p).dot(chord) > 0.0))
+        .then_some((axis, by))
+}
+
+/// The ball of the lone round on an edge at the edge's middle, by its foot on the side's surface in
+/// and past the side's trim.
+struct Foot {
+    /// Its parameters on the side's surface.
+    uv: Point2,
+    /// The axis across that surface, and its step along the edge ([`extruded`]).
+    across: ParamAxis,
+    by: Vec3,
+    /// The other face's plane, by a point and its unit normal.
+    plane: (Point3, Vec3),
+    /// Which side of the surface's normal, and of the plane's, the ball is on, and its radius.
+    sides: [f64; 2],
+    r: f64,
+    /// How far the ball read here is, at most, from one that touches both.
+    apart: f64,
+    /// How much the side nears the plane over the edge's length.
+    leans: f64,
+}
+
+impl Foot {
+    /// The parameter across the side.
+    fn over(&self, q: Point2) -> f64 {
+        if self.across == ParamAxis::V {
+            q.y
+        } else {
+            q.x
+        }
+    }
+
+    /// How far off its place beside the plane the ball stands that touches the side `s` at a point of
+    /// `at`: `0` for one that touches both.
+    fn stands(&self, s: &Surface, at: Extent2d) -> Option<Ivl> {
+        let (o, n) = self.plane;
+        let dot =
+            |a: [Ivl; 3]| a[0] * Ivl::from(n.x) + a[1] * Ivl::from(n.y) + a[2] * Ivl::from(n.z);
+        let m = s.normal_direction_over(at)?;
+        let long = (m.x.square() + m.y.square() + m.z.square()).sqrt();
+        if !(long.lo > 0.0) {
+            return None;
+        }
+        Some(
+            s.range_along(n, at)? - dot([o.x, o.y, o.z].map(Ivl::from))
+                + dot([m.x, m.y, m.z]) / long * Ivl::from(self.sides[0] * self.r)
+                - Ivl::from(self.sides[1] * self.r),
+        )
+    }
+
+    /// Whether the ball is proved short of the rim that lies in the box `rim` of the side `s`, all
+    /// along the edge: its foot is more than `tol` from the rim square to the edge, and every ball
+    /// that touches the side on the rim stands the same way off the plane by more than `tol` and
+    /// than this one may be wrong. The foot moves along the edge without a break, so it would have to
+    /// pass one of those to pass the rim.
+    fn short_of(&self, s: &Surface, rim: Extent2d, tol: f64) -> Option<bool> {
+        let point = |q: Point2| Extent2d::from_bounds(q.x, q.y, q.x, q.y);
+        // the rim's own points, wherever along the edge a sheared net has them
+        let (here, there) = (self.stands(s, point(self.uv)?)?, self.stands(s, rim)?);
+        if !(there.mig() > tol + self.apart + here.mag()) {
+            return Some(false);
+        }
+        // square to the step the side is the same at every parameter along it
+        let beside = if self.across == ParamAxis::V {
+            Extent2d::from_bounds(self.uv.x, rim.y_min(), self.uv.x, rim.y_max())
+        } else {
+            Extent2d::from_bounds(rim.x_min(), self.uv.y, rim.x_max(), self.uv.y)
+        }?;
+        let (p, q) = (s.box_over(point(self.uv)?)?, s.box_over(beside)?);
+        let (p, q) = ((p.min(), p.max()), (q.min(), q.max()));
+        let d = [
+            Ivl::new(p.0.x, p.1.x) - Ivl::new(q.0.x, q.1.x),
+            Ivl::new(p.0.y, p.1.y) - Ivl::new(q.0.y, q.1.y),
+            Ivl::new(p.0.z, p.1.z) - Ivl::new(q.0.z, q.1.z),
+        ];
+        let b = [self.by.x, self.by.y, self.by.z].map(Ivl::from);
+        let square = [
+            d[1] * b[2] - d[2] * b[1],
+            d[2] * b[0] - d[0] * b[2],
+            d[0] * b[1] - d[1] * b[0],
+        ];
+        let long = (b[0].square() + b[1].square() + b[2].square()).sqrt();
+        let off = (square[0].square() + square[1].square() + square[2].square()).sqrt() / long;
+        Some(off.lo > tol + self.apart + self.leans)
+    }
+}
+
+/// The [`Foot`] on `face` of the lone round of radius `r` on `e`, which runs along `du` for
+/// `length`, with what its reading owes. `None` unless `face` is an extrusion along the edge
+/// ([`extruded`]) and the other face a plane, or where no such ball is solved.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_arguments)]
+fn extruded_foot(
+    body: &Brep,
+    e: EdgeId,
+    face: FaceId,
+    (du, length): (Vec3, f64),
+    r: f64,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<Option<Foot>>, InsertError> {
+    let none = Ok(Retried::clean(None));
+    let [ask] = asks else { return none };
+    let (Some(s), Some(Surface::Plane(top))) = (
+        body.face(face).map(scx_brep::Face::surface),
+        faces_of(body, e)
+            .into_iter()
+            .find(|f| *f != face)
+            .and_then(|f| body.face(f))
+            .map(scx_brep::Face::surface),
+    ) else {
+        return none;
+    };
+    let Some((across, by)) = extruded(s, du) else {
+        return none;
+    };
+    let tol = body.resolution().approx();
+    let read = match crate::trace::contact(body, e, &ask.size, ask.section, tol, budget, stop) {
+        Ok(read) => read,
+        Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+        // no ball read: nothing is proved of its foot
+        Err(_) => return none,
+    };
+    let foot = read.value.and_then(|c| {
+        let k = c.faces.iter().position(|&f| f == face)?;
+        let (uv, at) = (*c.station.uv().get(k)?, *c.station.feet().get(1 - k)?);
+        let (o, n): (Point3, Vec3) = (top.frame().origin(), top.frame().z().into());
+        let (p, m) = (
+            s.point(uv),
+            s.normal(uv, [scx_nurbs::Approach::Above; 2])?.as_vec(),
+        );
+        let (apart, sides) = [[1.0, 1.0], [1.0, -1.0], [-1.0, 1.0], [-1.0, -1.0]]
+            .map(|w| (((p + m * (r * w[0])) - (at + n * (r * w[1]))).length(), w))
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(Foot {
+            uv,
+            across,
+            by,
+            plane: (o, n),
+            sides,
+            r,
+            apart: apart + (at - o).dot(n).abs(),
+            leans: by.dot(n).abs() / by.length() * length,
+        })
+    });
+    Ok(Retried {
+        value: foot,
+        retried: read.retried,
+    })
+}
+
+/// Whether the foot `f` on `face` is between the edge and the rim of `[edge, rim]`, and
+/// [`Foot::short_of`] that rim over all of its trimmed length.
+fn short_of(body: &Brep, face: FaceId, [e, rim]: [EdgeId; 2], f: &Foot, tol: f64) -> Option<bool> {
+    let on = body.face(face)?;
+    // the parameters on the net of an edge of the face, all of it
+    let over = |x: EdgeId| {
+        let u = on.uses().find(|u| u.record().edge == x)?;
+        let (EdgeShape::Curve { interval, .. }, UseGeom::Pcurve { curve, .. }) =
+            (body.edge(x)?.shape(), u.geom())
+        else {
+            return None;
+        };
+        let q = curve.enclose_over(interval.min(), interval.max());
+        Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi)
+    };
+    let (edge, rim) = (over(e)?, over(rim)?);
+    let ((e0, e1), (r0, r1)) = (
+        (f.over(edge.min()), f.over(edge.max())),
+        (f.over(rim.min()), f.over(rim.max())),
+    );
+    let w = f.over(f.uv);
+    if !((e1 < w && w < r0) || (r1 < w && w < e0)) {
+        return Some(false);
+    }
+    // (the enclosure of a rim on the net's own border goes a rounding past it)
+    f.short_of(on.surface(), crate::flat::clipped(on.surface(), rim)?, tol)
 }
 
 /// The edge and radius of `plan`'s round where it is a lone constant circular convex round off
@@ -1163,6 +1440,17 @@ pub(crate) fn keep(
         return Ok(None);
     };
     let (done, changes, rounds, round) = built;
+    // what the Boolean states of the edges it made is of the planes the faces were read as
+    let done = if t.carried > 0.0 {
+        crate::carried_end::restated(done, &changes, t.carried, None, *cx.doc).ok_or(
+            InsertError::KeptEdge {
+                chain: 0,
+                cause: CreaseError::NoRound,
+            },
+        )?
+    } else {
+        done
+    };
     // a region that opened other air (a closed hollow, or past a sealed cavity's walls):
     // refused as the room check refuses a round built on its faces (row PF5554)
     if let Some(refused) = crate::room::opened(body, (body, None), (e, 0), Some(r), &done, &changes)
@@ -1340,12 +1628,22 @@ struct Setup {
     lines: [Line2; 2],
     offsets: [f64; 2],
     cylinder: [Option<f64>; 2],
+    /// How far the two faces' own nets are from the planes the region is swept on, together;
+    /// infinite where one is not enclosed.
+    read: f64,
     c2: Point2,
     ends3: [Point3; 2],
     rims: [Vec<Point2>; 2],
     /// The nets among the round's two faces and its ends, each with how it stands to the plane
     /// its own corners span, which the section is read on (row `PF7782`).
     nets: Vec<(FaceId, OwnPlane)>,
+}
+
+/// [`crate::carried_end::departs`] of `face`, infinite where its net is not enclosed.
+fn stands_off(body: &Brep, face: FaceId, at: Point3, n: Vec3) -> f64 {
+    let f = body.face(face);
+    f.and_then(|f| crate::carried_end::departs(f, at, n))
+        .unwrap_or(f64::INFINITY)
 }
 
 /// The section of the round of radius `r` on convex edge `e` where the outline reads one
@@ -1516,6 +1814,7 @@ fn setup(
     }; 2];
     let mut offsets = [0.0; 2];
     let mut cylinder = [None, None];
+    let mut off_own: f64 = 0.0;
     for (k, ((face, n), side)) in rd.faces.iter().zip(rd.n).zip(sides).enumerate() {
         let Some(s) = body.face(*face).map(scx_brep::Face::surface) else {
             return Ok(None);
@@ -1546,6 +1845,12 @@ fn setup(
         let Some(n2) = Vec2::new(n2.x, n2.y).normalized().map(|x| *x) else {
             return Ok(None);
         };
+        // a net's own distance is from the plane the region is swept on, along the edge
+        // (row PF7157)
+        if let Spine::Straight { .. } = spine {
+            let (x, y): (Vec3, Vec3) = (sect.frame.x().into(), sect.frame.y().into());
+            off_own += stands_off(body, *face, sect.lift(p), x * n2.x + y * n2.y);
+        }
         let d = side.sign() * r;
         if let (Some(l), Some(o)) = (lines.get_mut(k), offsets.get_mut(k)) {
             *l = Line2 {
@@ -1586,6 +1891,7 @@ fn setup(
         lines,
         offsets,
         cylinder,
+        read: off_own,
         c2,
         ends3,
         rims,
@@ -1600,7 +1906,9 @@ fn setup(
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// [`RollWhy::FarEdge`] naming the rim where the ball is decided along a straight edge and the nets
+/// among its faces and ends are together farther from their planes than the body's resolution;
+/// a spent budget or a stop.
 #[allow(clippy::too_many_lines)]
 fn touch(
     body: &Brep,
@@ -1626,6 +1934,7 @@ fn touch(
         lines,
         offsets,
         cylinder,
+        read,
         c2,
         ends3,
         rims,
@@ -1745,7 +2054,7 @@ fn touch(
             stop,
         )?;
     }
-    let (length, cuts, swept) = match spine {
+    let (length, cuts, swept, ended) = match spine {
         Spine::Straight { du } => {
             let length = (ends3[1] - ends3[0]).dot(du);
             if length.is_nan() || length <= tol {
@@ -1755,6 +2064,7 @@ fn touch(
                 return Ok(None);
             };
             let mut cuts: Vec<(EndCut, f64)> = Vec::new();
+            let mut ended: f64 = 0.0;
             for ((g, at), ledge) in ends.iter().zip(ends3).zip(ledges) {
                 let cut = match ledge {
                     Some((o, n)) => crate::on_edge::plane_cut(o, n),
@@ -1765,6 +2075,13 @@ fn touch(
                 let Some(cut) = cut else {
                     return Ok(None);
                 };
+                // an end net cut by its plane: the round's crossing of it moves along the edge
+                // (row PF7157)
+                if let Some((at, n)) = ledge
+                    && nets.iter().any(|(f, _)| f == g)
+                {
+                    ended = ended.max(stands_off(body, *g, at, n) / n.dot(du).abs());
+                }
                 cuts.push((cut, (at - ends3[0]).dot(du)));
             }
             let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
@@ -1776,7 +2093,7 @@ fn touch(
             let Some(swept) = crate::on_edge::swept_past(&cuts, du, v, tol) else {
                 return Ok(None);
             };
-            (length, cuts, swept)
+            (length, cuts, swept, ended)
         }
         Spine::Turned { .. } => (
             0.0,
@@ -1785,6 +2102,7 @@ fn touch(
                 reach: 0.0,
                 past: 0.0,
             },
+            0.0,
         ),
     };
     if nets
@@ -1792,6 +2110,18 @@ fn touch(
         .any(|(_, own)| matches!(own, OwnPlane::Off { .. }))
     {
         return Ok(Some(Taken::Past(e)));
+    }
+    // the ball is decided on the planes and touches `far`: nets together too far from those to
+    // build it on leave it unbuilt, and it is not rolled past that rim instead (row PF7157)
+    let carried = read + ended;
+    if carried > tol {
+        return match plan.overflows() {
+            [overflow] => Err(InsertError::Unrolled {
+                overflow: Box::new(*overflow),
+                why: RollWhy::FarEdge { edge: far },
+            }),
+            _ => Ok(None),
+        };
     }
     // a net kept is rested on as the plane its corners span, which holds it
     let own = nets.iter().find(|(f, _)| *f == kept).map(|(_, own)| own);
@@ -1807,6 +2137,7 @@ fn touch(
         kept,
         kept_as,
         promoted: false,
+        carried,
         off,
         onto,
         far,
@@ -1874,6 +2205,7 @@ fn rolled(
         lines,
         offsets: _,
         cylinder,
+        read: _,
         c2,
         ends3: _,
         rims,
@@ -1995,6 +2327,7 @@ fn rolled(
         kept,
         kept_as,
         promoted: false,
+        carried: 0.0,
         off,
         onto,
         far,
@@ -2433,10 +2766,354 @@ fn region(
 mod tests {
     use super::*;
 
+    /// The block 40 x 20 x 10 with its side bowed out by 0.05, the side's net with a knot 0.006
+    /// above its bottom edge, and the point next to that edge at x = 40 drawn out by `by`.
+    fn knotted(doc: scx_brep::Document, by: f64) -> (Brep, [EdgeId; 2], FaceId) {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_planar::{Region, Segment};
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (q, c) = (Point2::new, -0.2 / 3.0);
+        let segs = vec![
+            Segment::cubic(
+                q(0.0, 10.0),
+                q(c, 20.0 / 3.0),
+                q(c, 10.0 / 3.0),
+                q(0.0, 0.0),
+            ),
+            Segment::line(q(0.0, 0.0), q(20.0, 0.0)),
+            Segment::line(q(20.0, 0.0), q(20.0, 10.0)),
+            Segment::line(q(20.0, 10.0), q(0.0, 10.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(40.0));
+        let body = extrude(&region, &frame, span, cx).unwrap().body;
+        let (side, net) = body
+            .faces()
+            .find_map(|f| match f.surface() {
+                Surface::Nurbs(n) => Some((f.id(), n.clone())),
+                _ => None,
+            })
+            .unwrap();
+        // the profile, its height even in its parameter, and where that is 0.006
+        let across = if net.degree(ParamAxis::U) == 3 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        let old = net.points();
+        let row: Vec<[f64; 3]> = (0..4)
+            .map(|k| {
+                *if across == ParamAxis::U {
+                    old.get(k, 0)
+                } else {
+                    old.get(0, k)
+                }
+                .unwrap()
+            })
+            .collect();
+        let down = row[0][2] > row[3][2];
+        let knots = net.knot_vector(across).clone();
+        let d = knots.domain();
+        let up = if down { 1.0 - 0.0006 } else { 0.0006 };
+        let c = scx_nurbs::NurbsCurve::new(knots, row, None)
+            .unwrap()
+            .elevate(1)
+            .unwrap()
+            .insert_knot(d.min() + d.length() * up, 4)
+            .unwrap();
+        let m = c.points().len();
+        assert_eq!(m, 9);
+        let next = if down { m - 2 } else { 1 };
+        let at = |x: f64, k: usize| {
+            let [_, y, z] = c.points()[k];
+            [x, if x > 0.0 && k == next { y - by } else { y }, z]
+        };
+        let along = net
+            .knot_vector(if across == ParamAxis::U {
+                ParamAxis::V
+            } else {
+                ParamAxis::U
+            })
+            .clone();
+        let first = old.get(0, 0).unwrap()[0];
+        let ends = if first > 1.0 {
+            [40.0, 0.0]
+        } else {
+            [0.0, 40.0]
+        };
+        let new = if across == ParamAxis::V {
+            let p = ends.iter().flat_map(|x| (0..m).map(|k| at(*x, k)));
+            let p = scx_nurbs_surface::Net::new(2, m, p.collect()).unwrap();
+            scx_nurbs_surface::NurbsSurface::new(along, c.knot_vector().clone(), p, None)
+        } else {
+            let p = (0..m).flat_map(|k| ends.map(|x| at(x, k)));
+            let p = scx_nurbs_surface::Net::new(m, 2, p.collect()).unwrap();
+            scx_nurbs_surface::NurbsSurface::new(c.knot_vector().clone(), along, p, None)
+        };
+        let mut draft = body.edit();
+        draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(new.unwrap()));
+        let body = draft.finish(&doc).unwrap().0;
+        let edges = [10.0, 0.0].map(|z| {
+            let mid = Point3::new(20.0, 0.0, z);
+            body.edges()
+                .find(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        (curve.point(interval.mid()) - mid).length() < 1e-6
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+                .unwrap()
+                .id()
+        });
+        (body, edges, side)
+    }
+
+    /// Row PF7881, review 1248S: a side of points `(u + K(z), y(z), z)`, flat near its bottom and top
+    /// and bowed by 1 between, over x from 0 to 2^19, `K` rising from 0 to `2^20` within 2^-14 of the
+    /// bottom. The line picked leans by 2^-31, so that a ball of 10 is 6.1e-5 short of the bottom
+    /// half way along and 6.1e-5 past it at x = 0; the foot's own `u` is -786432, where the bottom
+    /// lies outside the side and the plane is far enough off. Read where the bottom is, it is
+    /// refused, as with no shear. Under a level top a ball of 9.9 is short of the bottom
+    /// in either net, and one 5e-6 short is not told from one that touches it.
+    #[test]
+    fn a_far_edge_is_read_where_a_sheared_net_has_it() {
+        let low = 1.0 / 16384.0;
+        let knots = scx_nurbs::KnotVector::new(
+            3,
+            [
+                vec![0.0; 4],
+                vec![low; 3],
+                vec![4.0; 3],
+                vec![7.0; 3],
+                vec![11.0; 4],
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let reach = 2_097_152.0;
+        let side = |shear: f64| {
+            let mut row = vec![[0.0, 0.0, 0.0]];
+            for (a, b, out, k) in [
+                (0.0, low, 0.0, [0.0, 1.0, 1.0]),
+                (low, 4.0, 0.0, [1.0; 3]),
+                (4.0, 7.0, -1.0, [1.0; 3]),
+                (7.0, 11.0, 0.0, [1.0; 3]),
+            ] {
+                let y = [out, out, 0.0];
+                for (j, (y, k)) in y.into_iter().zip(k).enumerate() {
+                    let at = [1.0 / 3.0, 2.0 / 3.0, 1.0][j];
+                    row.push([shear * k, y, if j == 2 { b } else { a + (b - a) * at }]);
+                }
+            }
+            let points = [-reach, reach]
+                .iter()
+                .flat_map(|u| row.iter().map(move |[x, y, z]| [x + u, *y, *z]))
+                .collect();
+            let net = scx_nurbs_surface::Net::new(2, row.len(), points).unwrap();
+            let along = scx_nurbs::KnotVector::new(1, vec![-reach, -reach, reach, reach]).unwrap();
+            Surface::Nurbs(Arc::new(
+                scx_nurbs_surface::NurbsSurface::new(along, knots.clone(), net, None).unwrap(),
+            ))
+        };
+        let (half, tol) = (262_144.0, 1e-5);
+        let lean = 1.0 / 2_147_483_648.0;
+        for shear in [1_048_576.0, 0.0] {
+            for (lean, r, want) in [
+                (lean, 10.0, false),
+                (0.0, 9.9, true),
+                (0.0, 10.0 - 5e-6, false),
+            ] {
+                let s = side(shear);
+                let du = Vec3::new(1.0, 0.0, lean).normalized().unwrap().as_vec();
+                let (across, by) = extruded(&s, du).unwrap();
+                assert_eq!((across, by), (ParamAxis::V, Vec3::X * (2.0 * reach)));
+                let n = Vec3::new(-lean, 0.0, 1.0).normalized().unwrap().as_vec();
+                let o = Point3::new(0.5 * half, 0.0, 10.0);
+                // the foot half way along, on the flat part: its height is the ball's centre's
+                let z = 10.0 + lean * 0.5 * half - r;
+                let uv = Point2::new(half - s.point(Point2::new(0.0, z)).x, z);
+                assert!((s.point(uv) - Point3::new(half, 0.0, z)).length() < 1e-9);
+                let foot = Foot {
+                    uv,
+                    across,
+                    by,
+                    plane: (o, n),
+                    // the net's normal is out of the body, the plane's too
+                    sides: [-1.0, -1.0],
+                    r,
+                    apart: 0.0,
+                    leans: lean * 2.0 * half,
+                };
+                let here = Extent2d::from_bounds(uv.x, uv.y, uv.x, uv.y).unwrap();
+                assert!(foot.stands(&s, here).unwrap().mag() < 1e-9);
+                let rim = Extent2d::from_bounds(0.0, 0.0, 2.0 * half, 0.0).unwrap();
+                let got = foot.short_of(&s, rim, tol);
+                assert_eq!(got, Some(want), "shear {shear}, leaning {lean}, r {r}");
+            }
+        }
+    }
+
+    /// Row PF7881, review 1246L: over a knot span 0.006 wide a point moved by 3e-8 turns the side
+    /// by 2e-5 at its bottom edge, so that a ball whose foot is 5e-5 short of that edge half way along
+    /// is past it at the end. No line joining the net's points leans by 1e-9. Such a side is no
+    /// extrusion and nothing is read of its foot. The same net without that is one, and there
+    /// the ball is short of the edge by its own height, 7e-5, but not where that is within the zone.
+    #[test]
+    fn a_side_that_turns_along_the_edge_over_a_short_span_is_no_extrusion() {
+        let doc = scx_brep::Document::default();
+        // the ball that touches the bottom edge where the side's slope there is `s`
+        let limit = |s: f64| 10.0 / (1.0 + s / (1.0 + s * s).sqrt());
+        for (by, s, want) in [
+            (0.0, 0.020_015, Some(true)),
+            (0.0, 0.020_001, Some(false)),
+            (3e-8, 0.020_015, None),
+        ] {
+            let (body, [e, rim], side) = knotted(doc, by);
+            assert!(by / 40.0 < DIR_TOL);
+            let r = limit(s);
+            let ask = BlendAsk {
+                edges: vec![e],
+                size: crate::Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            let foot = extruded_foot(
+                &body,
+                e,
+                side,
+                (Vec3::X, 40.0),
+                r,
+                &[ask],
+                &mut Budget::new(1_000_000),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            let tol = body.resolution().zone().mm();
+            let got = foot.map(|f| short_of(&body, side, [e, rim], &f, tol) == Some(true));
+            assert_eq!(got, want, "moved by {by}, slope {s}");
+        }
+    }
+
     fn line(n: [f64; 2], c: f64) -> Line2 {
         Line2 {
             n: Vec2::new(n[0], n[1]),
             c,
+        }
+    }
+
+    /// `body` with the plane net of `face` raised off itself by `by` at its middle alone, linearly from
+    /// its border: a net whose poles lie on it, so it is held where it stands `by` off its plane.
+    fn peaked(body: Brep, face: FaceId, by: f64) -> Brep {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let f = body.face(face).unwrap();
+        let s = f.surface();
+        let Surface::Nurbs(net) = s else {
+            panic!("a net")
+        };
+        let over = net.domain();
+        let n = s
+            .normal(over.mid(), [scx_nurbs::Approach::Above; 2])
+            .unwrap()
+            .as_vec();
+        let mut points = Vec::new();
+        for i in [0.0, 0.5, 1.0] {
+            for j in [0.0, 0.5, 1.0] {
+                let q = Point2::new(over.x_interval().evaluate(i), over.y_interval().evaluate(j));
+                let up = if i == 0.5 && j == 0.5 { by } else { 0.0 };
+                points.push((s.point(q) + n * up).to_array());
+            }
+        }
+        let knots = |e: Extent1d| {
+            let k = vec![e.min(), e.min(), e.evaluate(0.5), e.max(), e.max()];
+            KnotVector::new(1, k).unwrap()
+        };
+        let net = NurbsSurface::new(
+            knots(over.x_interval()),
+            knots(over.y_interval()),
+            Net::new(3, 3, points).unwrap(),
+            None,
+        );
+        let mut d = body.into_draft();
+        d.face_mut(face).unwrap().surface = Surface::Nurbs(Arc::new(net.unwrap()));
+        d.finish(&scx_brep::Document::default()).unwrap().0
+    }
+
+    /// The three contributors together, one of them seen past the cut of a closed net only (t2 1254T):
+    /// a round of 3 beside a wall 2 high, the wall 4.9e-6 off its plane and an end 4.6e-6, and the top
+    /// bowed by 1e-6 in the first span past the cut. The two are within the zone and the three are not:
+    /// refused, with the knots from 0 and from `2^34`. With the top flat the count
+    /// lets the round through, to the Boolean.
+    #[test]
+    fn a_bow_past_a_cut_counts_with_the_wall_and_the_end() {
+        use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
+        use scx_nurbs_surface::ParamAxis;
+        let doc = scx_brep::Document::default();
+        let far = scx_num::fmath::powi(2.0, 34);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                for (base, bow) in [0.0, far, -far]
+                    .into_iter()
+                    .flat_map(|b| [(b, 1e-6), (b, 0.0)])
+                {
+                    let what = format!("{axis:?} from {base}, bow {bow}, {proofs:?}");
+                    let (body, _) = crate::own_plane::tests::passing(
+                        [8.0, 8.0, 2.0],
+                        axis,
+                        base,
+                        1.0 / 128.0,
+                        bow,
+                    );
+                    let on = |body: &Brep, at: Point3| {
+                        body.faces()
+                            .find(|f| {
+                                let s = f.surface();
+                                (s.point(f.uv_box().unwrap().mid()) - at).length() < 1e-4
+                            })
+                            .unwrap()
+                            .id()
+                    };
+                    let (wall, end) = (
+                        on(&body, Point3::new(4.0, 0.0, 1.0)),
+                        on(&body, Point3::new(0.0, 4.0, 1.0)),
+                    );
+                    let body = peaked(peaked(body, wall, 4.9e-6), end, 4.6e-6);
+                    let edge = body
+                        .edges()
+                        .find(|e| {
+                            let m = e.start().point() + (e.end().point() - e.start().point()) * 0.5;
+                            (m - Point3::new(4.0, 0.0, 2.0)).length() < 1e-9
+                        })
+                        .unwrap()
+                        .id();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let ask = BlendAsk {
+                        edges: vec![edge],
+                        section: Section::Circle,
+                        size: crate::Size::Radius(Length::from_mm(3.0)),
+                    };
+                    let got = crate::blend_with(&body, &[ask], &BlendOptions::default(), cx);
+                    println!("{what}: {:?}", got.as_ref().map(|_| "built"));
+                    match got {
+                        Ok(_) => assert!(bow == 0.0, "{what}: built"),
+                        // (the far edge's refusal, with the size that fits where one is found)
+                        Err(InsertError::TooLarge { fits, .. }) => {
+                            assert!(bow > 0.0 && (1.9..2.0).contains(&fits), "{what}: {fits}");
+                        }
+                        Err(InsertError::Unrolled {
+                            why: RollWhy::FarEdge { .. },
+                            ..
+                        }) if bow > 0.0 => {}
+                        // (the Boolean refuses these nets: the ball was decided and counted before it)
+                        Err(InsertError::KeptEdge { .. }) if bow == 0.0 => {}
+                        Err(e) => panic!("{what}: {e:?}"),
+                    }
+                }
+            }
         }
     }
 

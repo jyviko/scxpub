@@ -1779,10 +1779,10 @@ impl Assembler<'_> {
             return Ok(None);
         }
         // Two faces that meet on one torus are not both the rest of it: a ring in patches with
-        // every loop the wrong way round, where each confirms the next.
+        // every loop the wrong way round, where each confirms the next. It is turned over when it
+        // is written, as every face is whose loops say it is the outside of them.
         for kin in self.kin_on_surface(fi, &mine) {
             if self.all_clockwise(&kin.surface, &kin.loops, work)? {
-                self.contradicted(fi);
                 return Ok(None);
             }
         }

@@ -26,14 +26,10 @@ use scx_num::vector3d::Point3;
 use super::connect::SectionPoint;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::mixed::{OpenSection, SpaceSection, matched};
-use super::points::{nearest_on_piece, nearest_within, share, side};
+use super::points::{NEAR, beside, nearest_on_piece, nearest_within, share, side};
 use super::section::MIN_EDGE;
 use crate::PatchSide;
 use crate::error::MakeError;
-
-/// How near the least distance a conic's nearest point on its interval is found, as a share of
-/// the largest coordinate: a spline's search answers to as much ([`Curve::invert_within`]).
-const NEAR: f64 = 1e-12;
 
 /// The point of a side at the fraction `f` of its interval.
 fn point_of(side: &PatchSide, f: f64) -> Point3 {
@@ -59,8 +55,7 @@ fn accuracy(on: Point3, p: Point3) -> f64 {
 }
 
 /// A number in 0 to 1 at which `read` gives `on` within [`accuracy`], and how far the point it
-/// gives is from `p`: `guess`, or one of the two doubles on each side of it (a joint belongs to
-/// one of its two sides, and a rounding can cross it); the nearest to `on`, the first of equal
+/// gives is from `p`: one of the five [`beside`] `guess`, the nearest to `on`, the first of equal
 /// ones. `None` where none does: near a very short span the curve runs farther than that between
 /// one double and the next.
 fn held(
@@ -69,15 +64,14 @@ fn held(
     on: Point3,
     p: Point3,
 ) -> Option<(f64, f64)> {
-    let (down, up) = (guess.next_down(), guess.next_up());
     let mut best: Option<(f64, f64, f64)> = None;
-    for f in [guess, down, up, down.next_down(), up.next_up()] {
-        let Some(q) = read(f.clamp(0.0, 1.0)) else {
+    for f in beside(guess) {
+        let Some(q) = read(f) else {
             continue;
         };
         let off = q.distance(on);
         if off <= accuracy(on, p) && best.is_none_or(|b| off < b.0) {
-            best = Some((off, f.clamp(0.0, 1.0), q.distance(p)));
+            best = Some((off, f, q.distance(p)));
         }
     }
     best.map(|(_, f, gap)| (f, gap))

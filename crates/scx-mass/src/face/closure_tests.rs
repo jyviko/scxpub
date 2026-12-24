@@ -113,6 +113,7 @@ fn a_far_corners_fan_holds_its_stated_error() {
                     net: None,
                     surface: on_face.then(moved).flatten(),
                     edges,
+                    trims: Vec::new(),
                 };
                 let (off, stated) = corner_flux(first, reversed, &near);
                 let case = format!("{first} {reversed}, moved {on_face} {edges}");
@@ -174,6 +175,7 @@ fn a_faces_closure_reads_the_same_on_both_sides_of_the_switch() {
                         net: on_face.then(net).flatten(),
                         surface: about.clone().filter(|_| on_face),
                         edges,
+                        trims: Vec::new(),
                     };
                     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                     let meter = &mut Meter::new(&mut budget, &stop);
@@ -403,6 +405,7 @@ fn a_far_corner_on_a_rational_rail_is_read_by_its_stored_numerators() {
                         net: None,
                         surface: None,
                         edges,
+                        trims: Vec::new(),
                     };
                     if on_face {
                         near.net = Local::of(&case.surface, Point3::new(FAR, 0.0, 0.0));

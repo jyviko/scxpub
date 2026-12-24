@@ -149,9 +149,9 @@ impl Assembler<'_> {
             return None;
         }
         // Two faces that meet on one sphere are not both the rest of it: a ball in patches with
-        // every loop the wrong way round, where each confirms the next.
+        // every loop the wrong way round, where each confirms the next. It is turned over when it
+        // is written, as every face is whose loops say it is the outside of them.
         if self.kin_overlaps(fi, &rims, lifted, sphere) {
-            self.contradicted(fi);
             return None;
         }
         let sweeps = |about: &Perpendicular| -> Option<Vec<Sweep>> {

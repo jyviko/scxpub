@@ -210,15 +210,6 @@ impl Assembler<'_> {
         if !turned.is_empty() {
             self.neighbours = Neighbours::of(&self.faces, reach);
         }
-        let doubted: Vec<usize> = self
-            .neighbours
-            .agree
-            .iter()
-            .filter_map(|(&fi, &agree)| (!agree).then_some(fi))
-            .collect();
-        for fi in doubted {
-            self.contradicted(fi);
-        }
     }
 
     /// [`Self::turn_cone_rim`] on every cone face of two rims or more with no seam.
@@ -288,14 +279,6 @@ impl Assembler<'_> {
         beside
             .keys()
             .any(|&gi| self.runs_right(gi, &rim) == Some(true))
-    }
-
-    /// Face `fi` is contradicted: where its loops say it is the outside of them, it is turned over
-    /// when it is written, as a face whose bound is marked as the outer one is.
-    pub(super) fn contradicted(&mut self, fi: usize) {
-        if let Some(f) = self.faces.get_mut(fi) {
-            f.bounded = true;
-        }
     }
 
     /// The faces sharing an edge with `mine` of face `fi` that are its kin on one and the same

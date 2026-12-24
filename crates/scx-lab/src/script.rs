@@ -26,6 +26,9 @@
 //!   edges, radius)`, a curvature-continuous one (PF7661), with `round`'s options but a law;
 //! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
 //!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
+//! - `push(shape, faces, d)` and `offset_faces(shape, faces, d)`, the faces `face(primitive, name)`
+//!   names, or an array of them, moved `d` along their outward normals (into the material where
+//!   negative) by the direct move or the face offset ([`crate::push`], PF7643);
 //! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
 //!   the frame's `+y` into an open sheet; `trim(sheet, tool, [[x, y, z], ...])`, the regions of
 //!   `sheet` nearest the points, cut where the sheet `tool` crosses it; `split(body, tool,
@@ -1061,6 +1064,38 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(node))
         },
     );
+    for way in [crate::push::Way::Push, crate::push::Way::Offset] {
+        let s = Rc::clone(state);
+        e.register_fn(
+            way.name(),
+            move |body: Shape, faces: Dynamic, by: Dynamic| -> Fallible<Shape> {
+                let what = way.name();
+                let list = match faces.clone().try_cast::<Array>() {
+                    Some(list) => list,
+                    None => vec![faces],
+                };
+                let faces = list
+                    .into_iter()
+                    .map(|f| match f.try_cast::<Pick>() {
+                        Some(f @ Pick::Face(..)) => Ok(f),
+                        _ => fail(format!("{what}: the faces are face(primitive, name)")),
+                    })
+                    .collect::<Fallible<Vec<Pick>>>()?;
+                if faces.is_empty() {
+                    return fail(format!("{what}: no face given"));
+                }
+                let by = finite(num(&by, what)?, what)?;
+                let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+                let body = st.known(body)?;
+                Ok(st.push(Node::Pushed(crate::push::Pushed {
+                    body,
+                    faces,
+                    by,
+                    way,
+                })))
+            },
+        );
+    }
     let s = Rc::clone(state);
     e.register_fn(
         "sheet",

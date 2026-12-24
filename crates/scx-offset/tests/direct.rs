@@ -19,6 +19,7 @@ use scx_surface::{Surface, blend::Section};
 
 mod apex;
 mod bar;
+mod carry;
 mod flats;
 mod lip;
 mod mixed;
@@ -2068,6 +2069,9 @@ fn the_two_ends_can_meet_and_clip_a_shared_corner() {
     }
 }
 
+/// A post through the block's side, 20 long from z = -17 to 3, its end pulled up past the
+/// block's bottom at -10 (row PF7643, ruling D129). Only the post's own footprint goes on: the
+/// block keeps the rest of its bottom, and past z = 3 the overhang is gone.
 #[test]
 fn projecting_end_crosses_a_shoulder() {
     let d = Document::default();
@@ -2080,31 +2084,32 @@ fn projecting_end_crosses_a_shoulder() {
         (-12., 0., false, true),
         (-12., -12., false, false),
     ] {
-        let stock = |z: f64, cx: &mut Cx<'_>| {
-            let lower = z.max(-10.);
-            let block = scx_make::block(
-                &frame(-10., -10., lower),
-                [mm(20.), mm(20.), mm(10. - lower)],
-                cx,
-            )
-            .unwrap()
-            .body;
-            if hole { bore(&block, 4., cx) } else { block }
-        };
-        let post = |z, cx: &mut Cx<'_>| {
+        let column = |z: f64, to: f64, cx: &mut Cx<'_>| {
             if round {
-                scx_make::cylinder(&frame(x, y, z), mm(6.), mm(3. - z), cx)
+                scx_make::cylinder(&frame(x, y, z), mm(6.), mm(to - z), cx)
                     .unwrap()
                     .body
             } else {
                 scx_make::block(
                     &frame(x - 6., y - 6., z),
-                    [mm(12.), mm(12.), mm(3. - z)],
+                    [mm(12.), mm(12.), mm(to - z)],
                     cx,
                 )
                 .unwrap()
                 .body
             }
+        };
+        let post = |z, cx: &mut Cx<'_>| column(z, 3., cx);
+        let stock = |z: f64, cx: &mut Cx<'_>| {
+            let block = cube(cx);
+            let block = if hole { bore(&block, 4., cx) } else { block };
+            if z <= -10. {
+                return block;
+            }
+            let under = column(-20., z, cx);
+            scx_boolean::boolean(&block, &under, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
         };
         let union = |z, cx: &mut Cx<'_>| {
             scx_boolean::boolean(
@@ -2235,21 +2240,23 @@ fn projecting_end_leaves_the_other_foot_in_place() {
     )
     .unwrap();
     assert!((valid(&continued.body, cx) - valid(&expected, cx)).abs() < 1e-7);
+    // The original pick goes on alone (ruling D129): over the segment of the post inside the
+    // square, and over the rest of it, still in the open.
+    let segment = 36. * scx_num::fmath::acos(2. / 6.) - 2. * 32_f64.sqrt();
     let next = direct::move_faces(&b, &[id], Motion::Offset(mm(-8.)), cx).unwrap();
-    assert!((valid(&next.body, cx) - valid(&expected, cx)).abs() < 1e-7);
-    // Both circular walls end at z=3. Beyond it the second post
-    // remains joined only over the part inside the square.
+    let post = 36. * std::f64::consts::PI;
+    assert!((valid(&landed.body, cx) - valid(&next.body, cx) - post).abs() < 1e-7);
+    // The outer wall ends at z=3. Beyond it only the segment is cut.
     let cap = direct::move_faces(&b, &[id], Motion::Offset(mm(-20.)), cx).unwrap();
-    let area = 400. - (36. * scx_num::fmath::acos(2. / 6.) - 2. * 32_f64.sqrt());
     for dx in [0.01, 1., 5.] {
         let after = direct::move_faces(&b, &[id], Motion::Offset(mm(-20. - dx)), cx).unwrap();
-        assert!((valid(&cap.body, cx) - valid(&after.body, cx) - dx * area).abs() < 1e-7);
+        assert!((valid(&cap.body, cx) - valid(&after.body, cx) - dx * segment).abs() < 1e-7);
         assert_eq!(after.body.lumps().count(), 1);
     }
 }
 
 #[test]
-fn projecting_end_collects_two_successive_treads() {
+fn projecting_end_passes_two_successive_treads() {
     let d = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&d);
@@ -2258,10 +2265,9 @@ fn projecting_end_collects_two_successive_treads() {
             .unwrap()
             .body;
         for (x, level) in [(-4., -10.), (2., -5.)] {
-            let lower = z.max(level);
             let block = scx_make::block(
-                &frame(x, -10., lower),
-                [mm(6.), mm(20.), mm(10. - lower)],
+                &frame(x, -10., level),
+                [mm(6.), mm(20.), mm(10. - level)],
                 cx,
             )
             .unwrap()
@@ -2704,10 +2710,12 @@ fn a_tread_raised_past_the_upper_top_leaves_it() {
     }
 }
 
-/// The upper face absorbs two treads, loses a post, then lands on
-/// the floor of a blind bore as the rest of the block disappears.
+/// The block's top, 20 square, lowered past the tops of two round posts beside it and then past
+/// the block's own bottom, into the lower post. It keeps to its square (ruling D129): the
+/// posts stay outside it, 8000 goes with the block and below that the half-disc of the lower
+/// post in the square, the integral of sqrt(100 - x^2) from -1 to 10.
 #[test]
-fn descending_past_a_bore_floor_keeps_the_surviving_cap() {
+fn a_top_lowered_through_the_block_leaves_the_posts_beside_it() {
     use scx_boolean::{BooleanOp, boolean};
     let d = Document::default();
     let mut pc = PlainCx::new();
@@ -2726,12 +2734,15 @@ fn descending_past_a_bore_floor_keeps_the_surviving_cap() {
             .body;
         let lid = top(&body);
         let at = |b: &Brep, id, dz, cx: &mut Cx<'_>| {
-            direct::move_faces(b, &[id], Motion::Offset(mm(dz)), cx).unwrap()
+            direct::move_faces(b, &[id], Motion::Offset(mm(dz)), cx)
+                .unwrap_or_else(|e| panic!("{} faces by {dz}: {e:?}", b.faces().len()))
         };
         let zero = at(&body, lid, -10., cx);
+        let whole = valid(&body, cx);
+        let disc =
+            25. * std::f64::consts::PI + 0.5 * (99_f64.sqrt() + 100. * scx_num::fmath::asin(0.1));
         let check = |b: &Brep, h: f64, cx: &mut Cx<'_>| {
-            assert_eq!(b.faces().len(), 3);
-            assert!((valid(b, cx) - 100. * std::f64::consts::PI * (17. + h)).abs() < 1e-7);
+            assert!((valid(b, cx) - (whole - 8000. + disc * (h + 10.))).abs() < 1e-7);
         };
         for h in [-10., -10.01, -11., -16.5] {
             let out = at(&body, lid, h - 10., cx);
@@ -2747,9 +2758,26 @@ fn descending_past_a_bore_floor_keeps_the_surviving_cap() {
             );
             let joined = zero.changes.faces.kept(lid);
             let [id] = joined.as_slice() else { panic!() };
-            let again = at(&zero.body, *id, h, cx);
+            // From there the end has passed the posts' tops and meets the far side alone, and
+            // the posts it leaves stand apart: the direct move refuses, as it does a slot's floor, and the
+            // face offset gives the body of the whole pull.
+            let ask = [(*id, mm(h))];
+            let again =
+                scx_offset::offset_faces(&zero.body, &ask, scx_offset::Join::Extend, cx).unwrap();
             check(&again.body, h, cx);
             assert_eq!(again.changes.faces.kept(*id).len(), 1);
+            let refused = direct::move_faces(&zero.body, &[*id], Motion::Offset(mm(h)), cx);
+            assert!(
+                matches!(
+                    refused,
+                    Err(scx_offset::OffsetError::Local(
+                        scx_local::LocalError::Refused(scx_local::LocalRefusal::Move(
+                            scx_local::MoveRefusal::Separates { .. }
+                        ))
+                    ))
+                ),
+                "{h}"
+            );
         }
     }
 }
@@ -4830,5 +4858,62 @@ fn tilting_one_lip_of_a_groove_extends_the_seam_on_the_same_side() {
         assert_eq!(body.vertex(inner).unwrap().point(), fixed);
         let back = scx_local::replace_faces(body, &[(cap, top.clone())], cx).unwrap();
         assert!((valid(&back.body, cx) - initial).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn translating_a_recess_and_its_lip_past_a_side_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = |by: Vec3, cx: &mut Cx<'_>| {
+        let block = scx_make::block(
+            &frame(-10.5, -11.875, -9.5),
+            [mm(21.), mm(23.75), mm(19. + by.z)],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let tool = scx_make::sphere(&frame(6. + by.x, 5. + by.y, 8. + by.z), mm(7.), cx)
+            .unwrap()
+            .body;
+        scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let b = stock(Vec3::new(0., 0., 0.), cx);
+    let cap = b
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().z>0.99))
+        .unwrap()
+        .id();
+    let ball = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(),Surface::Plane(p) if p.frame().z().as_vec().y>0.99))
+        .unwrap();
+    let by = Vec3::new(-0.5, 0.15, -0.25);
+    let reference = stock(by, cx);
+    let volume = valid(&reference, cx);
+    for ids in [[cap, ball], [ball, cap]] {
+        let before = cx.scratch.charged();
+        let moved = direct::move_faces(&b, &ids, Motion::Translate(by), cx).unwrap();
+        assert_eq!(moved.report.work, cx.scratch.charged() - before);
+        no_tool(&moved.changes);
+        assert_eq!(moved.changes.faces.kept(cap).len(), 2);
+        assert_eq!(moved.changes.faces.kept(ball).len(), 1);
+        let keep = moved.changes.faces.kept(wall.id());
+        let [id] = keep.as_slice() else {
+            panic!("lost stationary wall")
+        };
+        assert_eq!(moved.body.face(*id).unwrap().surface(), wall.surface());
+        assert_eq!(moved.body.faces().len(), reference.faces().len());
+        assert!((valid(&moved.body, cx) - volume).abs() < 1e-6);
+        let next = direct::move_faces(&moved.body, &keep, Motion::Offset(mm(-0.1)), cx).unwrap();
+        assert!(valid(&next.body, cx) < volume);
     }
 }

@@ -694,7 +694,12 @@ fn crossing_owing(
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         _ => {}
     }
-    let side = |t: f64, budget: &mut Budget| side(s, curve, t, budget, stop);
+    // the same edge where a seam runs on as its circle, whose side is read on that
+    let line = match &arc {
+        Some(_) => None,
+        None => line_of(body, run, k, support, ek.id()),
+    };
+    let side = |t: f64, budget: &mut Budget| side(s, (curve, line), t, budget, stop);
     let at = |i: usize| start + (reached - start) * (i as f64 / SCAN as f64);
     let first = (start, side(start, budget)?.ok_or(Missed::NoCrossing)?);
     let mut lo = first;
@@ -1064,7 +1069,7 @@ pub(crate) fn across(
     budget.charge(1).map_err(Missed::Exhausted)?;
     // a side not read is undecided, never no crossing
     let side = |t: f64, budget: &mut Budget| {
-        side(s, curve, t, budget, stop)?
+        side(s, (curve, None), t, budget, stop)?
             .ok_or(Missed::Unread)
             .map(Some)
     };
@@ -1809,17 +1814,41 @@ fn side_of_surface(
     Ok(Some((p - foot.point).dot(Vec3::from(n))))
 }
 
+/// The line `(axis, value)` of support `k`'s own parameters that edge `e` of its face runs
+/// along ([`crate::leave::iso::edge_iso_on`]), which [`side`] reads the edge's side by; `None`
+/// where the edge is no such line, or the support repeats along `axis`.
+fn line_of(body: &Brep, run: &Run, k: usize, face: FaceId, e: EdgeId) -> Option<(usize, f64)> {
+    let s = run.blend().supports().get(k)?.surface();
+    let continued = run.continued().get(k).copied().unwrap_or(false);
+    let (axis, at) = crate::leave::iso::edge_iso_on(body, face, (s, continued), e)?;
+    let d = s.domain();
+    let along = if axis == 0 { d.u } else { d.v };
+    along.period().is_none().then_some((axis, at))
+}
+
 /// The signed side `g(t)` of support `s`'s rail point at `t` from the edge `curve` on the
 /// support (the module docs' root function); `None` where the normal, the foot or its
 /// tangent is not read.
+///
+/// An edge that is a line of the support's own parameters ([`line_of`]) is read in them:
+/// `g` is the foot's parameter less the line's value, of the same sign up to one sign for the
+/// whole edge, and no foot on the edge is sought. The nearest point of the edge in space can
+/// lie on the other side of a thin part, where the support turns round its tip and holds
+/// both sides (one closed wall, row `PF7381`): the sign there was of the wrong side, and a
+/// rail still inside its face was read as crossing its end. The callers use `g`'s sign, its
+/// order and its ratios only.
 fn side(
     s: &Support,
-    curve: &Curve,
+    (curve, line): (&Curve, Option<(usize, f64)>),
     t: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, Missed> {
     let uv = s.rail().point(t);
+    if let Some((axis, at)) = line {
+        let x = if axis == 0 { uv.x } else { uv.y };
+        return Ok(Some(x - at));
+    }
     let p = s.surface().point(uv);
     let Some(n) = s.surface().normal(uv, [Approach::Above; 2]) else {
         return Ok(None);
@@ -1924,6 +1953,7 @@ pub(crate) fn run_on(
                 continue;
             };
             budget.charge(1).map_err(Missed::Exhausted)?;
+            let curve = (curve, line_of(body, run, j, support, next));
             let reach = edge_reach.max(support_reach(body, run, support, end, t_v));
             let (Some(gv), Some(gr)) = (
                 side(s, curve, t_v, budget, stop)?,
