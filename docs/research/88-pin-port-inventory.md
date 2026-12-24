@@ -156686,6 +156686,8 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   moved by half the last control leg. `NurbsCurve::clamped` forms the end's own control points only, by the end span's
   blossoms. It went through a continuation past the end, which failed where the end span is half a rounding of its end, and refused a good
   rational curve whose weight is not positive out there.
+  Both factors of a blossom's step are formed from the knots there: as `1 - alpha` the second came to 0 beside a knot a rounding past the end,
+  and an end of weight `2^-40` lost its share of the point before it, 1.2e-4 mm.
 - Test: scx-make `a_section_with_spans_too_short_for_the_unit_range_is_not_bent`, five curves against their closed form: four exact, and
   that refusal for the one whose knots come together; `a_piece_shaped_by_a_knot_outside_its_domain_keeps_its_ends` for the knots outside.
 - sampled: none. retries: none. slow-downs: one pass over the distinct knots, not measured. pin-shape: ours; what the pin does here was not read.

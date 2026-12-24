@@ -25,6 +25,7 @@
 )]
 
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_nurbs::deviation;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
 
@@ -485,6 +486,31 @@ fn a_rational_end_is_clamped_whatever_its_weight_past_it() {
         assert_eq!(k.points()[1], [1.0, 1.0]);
         assert_eq!(k.points()[2 - last], [0.0, 0.0]);
     }
+}
+
+/// A last weight of `2^-40` with a knot outside the end by `e = 2^-52`: the end takes `e / (2 + e)`
+/// of the point before it, which weighs `2^40` times as much, so it stands at `y = 1 / 8193`, not on
+/// the last point. The end evaluated before and after clamping, and turned round.
+#[test]
+fn a_light_end_keeps_its_heavy_neighbour_s_share_when_clamped() {
+    let light = fmath::powi(2.0, -40);
+    let knots = [-1.0, -1.0, -1.0, 1.0, 1.0 + f64::EPSILON, 2.0];
+    let at = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]];
+    let c = NurbsCurve::new(kv(2, &knots), at, Some(vec![1.0, 1.0, light])).unwrap();
+    let want = [16385.0 / 8193.0, 1.0 / 8193.0];
+    let k = c.clamped().unwrap();
+    assert!(k.knot_vector().is_clamped());
+    for c in [&c, &k] {
+        assert!(dist(c.point(1.0, BELOW).unwrap(), want) <= 1e-15);
+    }
+    assert!(dist(*k.points().last().unwrap(), want) <= 1e-15);
+    let turned = c.reversed();
+    let k = turned.clamped().unwrap();
+    assert!(k.knot_vector().is_clamped());
+    for c in [&turned, &k] {
+        assert!(dist(c.point(-1.0, ABOVE).unwrap(), want) <= 1e-15);
+    }
+    assert!(dist(k.points()[0], want) <= 1e-15);
 }
 
 /// A last span of half a rounding of its end, 1: as long a step past the end comes back to it. The

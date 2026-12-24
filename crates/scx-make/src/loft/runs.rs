@@ -1580,6 +1580,33 @@ mod tests {
         }
     }
 
+    /// An end of weight `2^-40` that a knot a rounding outside the domain gives `e / (2 + e)`,
+    /// `e = 2^-52`, of the point of weight 1 before it: it stands at `y = 1 / 8193`. As given and on
+    /// `[0, 1]`, both ways round.
+    #[test]
+    fn a_light_point_keeps_its_heavy_neighbour_s_share_on_the_unit_range() {
+        let light = fmath::powi(2.0, -40);
+        let points = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+        let c = curve(
+            &[-1.0, -1.0, -1.0, 1.0, 1.0 + f64::EPSILON, 2.0],
+            &points,
+            Some(&[1.0, 1.0, light]),
+        );
+        let want = Point3::new(16385.0 / 8193.0, 1.0 / 8193.0, 0.0);
+        for (c, u, side) in [
+            (c.clone(), 1.0, Approach::Below),
+            (c.reversed(), -1.0, Approach::Above),
+        ] {
+            let on = unit(&c).unwrap();
+            let v = if u > 0.0 { 1.0 } else { 0.0 };
+            for (c, u) in [(&c, u), (&on, v)] {
+                let got = Point3::from_array(c.point(u, side).unwrap());
+                let off = got.distance(want);
+                assert!(off < 1e-14, "at {u}: {off} off");
+            }
+        }
+    }
+
     /// Every joint of a line and an arc is tangent in each section, with a ratio of speeds of its
     /// own. The arcs take the lines' ratio at twice their degree, the lines stay as given, and no
     /// section moves.
