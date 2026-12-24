@@ -2559,12 +2559,16 @@ mod tests {
             .collect();
         let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
         let vs = KnotVector::new(1, vec![-3.0, -3.0, 3.0, 3.0]).unwrap();
-        let wall = Surface::Nurbs(Arc::new(
-            NurbsSurface::new(us, vs, Net::new(6, 2, net).unwrap(), None)
-                .unwrap()
-                .with_periods(),
-        ));
-        assert_eq!(wall.domain().u.period(), Some(5.0));
+        let net = NurbsSurface::new(us, vs, Net::new(6, 2, net).unwrap(), None).unwrap();
+        let said = net.clone().with_periods();
+        assert_eq!(said.period(ParamAxis::U), Some(5.0));
+        for net in [said, net] {
+            misses_on_the_other_lip(&Surface::Nurbs(Arc::new(net)), THICK);
+        }
+    }
+
+    /// The same whether the net's record says it closes or not (row `PF7311`).
+    fn misses_on_the_other_lip(wall: &Surface, thick: f64) {
         let line = |p: [f64; 3], d: [f64; 3], q: Point2, e: Vec2| -> (Curve, Curve2) {
             let k = || KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
             let three = [-1.0, 1.0]
@@ -2581,17 +2585,17 @@ mod tests {
         let (_, two) = line([0.0; 3], [0.0, 0.0, 1.0], Point2::new(5.0, 0.0), up);
         let uses = [&one, &two].map(|pcurve| SeamUse {
             pcurve,
-            gap: Bound::Proved(THICK),
+            gap: Bound::Proved(thick),
         });
-        let piece = SeamPiece::new(&wall, &c, uses, over(-1.0, 1.0), REACH);
+        let piece = SeamPiece::new(wall, &c, uses, over(-1.0, 1.0), REACH);
         let slant = Vec2::new(-0.05, 1.0);
         let r = line(
-            [0.0, THICK, 0.0],
+            [0.0, thick, 0.0],
             [0.1, 0.0, 1.0],
             Point2::new(2.5, 0.0),
             slant,
         );
-        for gap in [1e-12, THICK] {
+        for gap in [1e-12, thick] {
             let met = read(&piece, &r, (-0.5, 0.5), gap, [None; 2]).unwrap();
             assert_eq!(met, Met::Miss, "{gap}");
         }
@@ -2599,7 +2603,7 @@ mod tests {
             gap: Bound::Proved(0.0),
             ..u
         });
-        let piece = SeamPiece::new(&wall, &c, exact, over(-1.0, 1.0), REACH);
+        let piece = SeamPiece::new(wall, &c, exact, over(-1.0, 1.0), REACH);
         // `u` from 4.86 to 5.04.
         let r = line(
             [-0.05, 0.0, 0.0],

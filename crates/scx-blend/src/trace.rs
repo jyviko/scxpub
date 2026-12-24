@@ -6030,6 +6030,10 @@ fn run<R: Reach>(
         // or the ball at the seam's own joint stands off it (row PF8037), told before the trace
         .or_else(|| crossings.and_then(|c| c.across_of(e, reading.faces)))
         .or_else(|| seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()));
+    let seam_face = match seam_face {
+        None => seam_beside(body, e, reading.faces, d_hi, stop)?,
+        found => found,
+    };
     // the edge's ends its run goes on past (row PF1602)
     let open_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
         .into_iter()
@@ -12056,6 +12060,81 @@ fn seam_at_joint(
                 })
         })
     })
+}
+
+/// The face of `faces` whose own seam ends at neither end of `e` and comes within the rail's
+/// setback `far` of it (row `PF7311`: a box on a ball's NURBS twin, every edge rounded; the ball's
+/// seam ends on the junction beside a corner and leaves the strip across the corner's rail): a
+/// NURBS face with no period that closes exactly along one axis, as [`seam_at_joint`] reads it at
+/// a joined end. The rail beside `e` there may meet the cut, where a net not unrolled ends: the
+/// rail stopped at it, and no seam crossed it. A seam at an end of `e` is read by
+/// [`seam_at_joint`] and [`seam_at_turn`].
+///
+/// # Errors
+///
+/// [`TraceError::Stopped`].
+// perf: only on such a net with a seam elsewhere in the edge's loop: one search that the two
+// curves stay apart
+fn seam_beside(
+    body: &Brep,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    far: f64,
+    stop: &Stop,
+) -> Result<Option<FaceId>, TraceError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let own = edge.ends();
+    for f in faces {
+        let Some(face) = body.face(f) else {
+            continue;
+        };
+        let Surface::Nurbs(n) = face.surface() else {
+            continue;
+        };
+        let d = face.surface().domain();
+        if d.u.period().is_some() || d.v.period().is_some() || unroll::closed_axis(n).is_none() {
+            continue;
+        }
+        for lp in face.loops() {
+            let of = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count();
+            if of(e) == 0 {
+                continue;
+            }
+            for x in lp.uses().map(|u| u.record().edge) {
+                let Some(seam) = body
+                    .edge(x)
+                    .filter(|s| x != e && of(x) == 2 && !s.ends().iter().any(|v| own.contains(v)))
+                else {
+                    continue;
+                };
+                let scx_brep::EdgeShape::Curve {
+                    curve: cut,
+                    interval: run,
+                } = seam.shape()
+                else {
+                    continue;
+                };
+                let apart = curve
+                    .proved_apart(
+                        *interval,
+                        cut,
+                        *run,
+                        scx_num::units::Length::from_mm(far),
+                        stop,
+                    )
+                    .map_err(|_| TraceError::Stopped)?;
+                if !apart {
+                    return Ok(Some(f));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that
