@@ -401,6 +401,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`breakout-round-on-nurbs-faces-refused`](#breakout-round-on-nurbs-faces-refused): the edges where a hole breaks out through a rounded corner, rounded, are refused when the faces are exact NURBS.
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 - [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
+- [`slight-twist-crossing-answered-as-a-touch`](#slight-twist-crossing-answered-as-a-touch): a flat patch and a net twisting 1e-4 about its side cross along a millimetre, and the intersector gives one corner point.
 
 ## Wrong solids
 
@@ -7138,3 +7139,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pins 0711cd35e3 and bce254529d): 106π for cuts from 10.5 to 13.1, the wall ending at the tangent circle; 124π for cuts from 13.5. The body gains 18π somewhere between. A wall of 2 does the same: 178π for cuts up to 14, 220.67π at 14.5. Its test `a_split_dome_cut_off_below_the_crossing_is_bridged_as_a_whole_one` asserts 106π at 12.
 - scx: the closed form at every height, wherever the ball's seam is and in how many faces the dome is (row PF7214; Brett, D126, 2026-12-23). A ball whose poles are off the wall's axis is not built yet (PF7666).
 - Evidence: `crates/scx-offset/tests/capsule_wall.rs`.
+### `slight-twist-crossing-answered-as-a-touch`
+
+**Two patches that cross along about a millimetre at a very small angle are answered with one touching point at the corner where the curve starts.**
+- Input: the unit square `z = 0` over x in 0..1, y in -1..1 (degree 1 net), and the net `z = h + c x y^3` over x in -1..1, y in -1.5..1.5, c = 1e-4, h = 0.25e-6, 0.75e-6 and 3e-6; tolerance 1e-6; either order.
+- Truth: closed form. They cross where `x = h / (c |y|^3)`, y < 0: from (h/c, -1) on the side y = -1 to (1, -(h/c)^(1/3)), a single curve with both ends on the square's sides.
+- solidcore (pin 6fc7c8262c, `global_surface_intersect`, every fix on): one Touching point, (h/c, -1, 0), and at the two smaller h the side x = 0 as a Coincident curve. No curve through the patches. At c = 1e-3 and 1e-2 it gives the curve at every one of these h.
+- scx (row PF7324): the curve at h = 3e-6 in both modes; at the two smaller h a refusal at the start it found, never an answer without the curve.
+- Row: none for the pin's touch. Evidence: scx-ssi `general/tests/rim_lost.rs`. Seen: pin 6fc7c8262c.
