@@ -66,12 +66,11 @@ use core::ops::Range;
 
 use std::borrow::Cow;
 
-use scx_brep::op::{Cx, Warning, WarningKind};
+use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::Mm;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::End as Held;
 use scx_nurbs::fit::averaging_repeated;
@@ -88,7 +87,7 @@ use super::crossing::{Necks, centred, crossing, named, turned_round};
 use super::draft::DraftEnd;
 use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
-    Cap, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_columns, snapped_met,
+    Cap, Cells, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_columns, snapped_met,
 };
 use super::leave::{self, Leave, LimitedSwell, Swell};
 use super::lies_back::lies_back;
