@@ -2514,3 +2514,26 @@ fn a_section_along_a_knot_line_reads_as_on_one_span() {
         }
     }
 }
+
+/// t2 1245C: a point's distance is read at a station the chamfer has. Along the `x` axis over
+/// `[0, 1]` the point `(100, 1, 0)` of the plane stands 1 from the axis, at `t = 100`: no distance of
+/// this chamfer's, as it is over a span that holds that station, or its end.
+#[test]
+fn a_distance_is_read_only_at_a_station_of_the_span() {
+    let floor = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let floor = Surface::Plane(Plane::new(floor));
+    let b = Blend::new(
+        [floor, wall()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+        Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+        Size::Chords([Length::from_mm(1.0); 2]),
+        Section::Chord,
+    )
+    .unwrap();
+    let read = |x: f64, over| b.held_to(0, Point3::new(x, 1.0, 0.0), Point2::new(x, 1.0), over);
+    assert_eq!(read(100.0, [0.0, 1.0]), None);
+    assert_eq!(read(-0.5, [0.0, 1.0]), None);
+    for (x, over) in [(100.0, [0.0, 100.0]), (0.5, [0.0, 1.0]), (1.0, [0.0, 1.0])] {
+        let d = read(x, over).unwrap();
+        assert!((d - 1.0).abs() < 1e-12, "{x}: {d}");
+    }
+}

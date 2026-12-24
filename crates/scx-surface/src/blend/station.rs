@@ -29,6 +29,8 @@ use crate::{Surface, SurfaceError};
 mod chord;
 mod cover;
 
+use cover::WALKED;
+
 /// Both directions' pieces from above: a foot on a knot line takes the piece above it, as
 /// [`Patch::at`] picks its home.
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -572,8 +574,10 @@ const NEAREST_SAMPLES: u32 = 64;
 /// spine's point to `p` ([`section_arc`], [`led_arc`] where the support was rolled off another
 /// face), in the plane square to the spine through `p`. That plane's station is the spine's
 /// point nearest `p`: the nearest of [`NEAREST_SAMPLES`] steps over `over`, then Newton on
-/// `(p - c) . c' = 0`, past `over` too. `None` where Newton does not settle on a least distance
-/// or the section has no length to `p`. Sampled, as every held length (`Owed::ChamferAlong`).
+/// `(p - c) . c' = 0`. `None` where Newton does not settle on a least distance, its station is not
+/// in `over` (the chamfer has none there: t2 1245C), `p` is off its plane, the section has no length
+/// to `p`, or `p` lies short of the seam the support was rolled onto over, where the section is
+/// still on the face before. Sampled, as every held length (`Owed::ChamferAlong`).
 pub(super) fn held_to(
     blend: &Blend,
     k: usize,
@@ -608,7 +612,24 @@ pub(super) fn held_to(
     if !settled {
         return None;
     }
+    let slack = 1e-9 * (hi - lo).abs();
+    if !(lo.min(hi) - slack <= t && t <= lo.max(hi) + slack) {
+        return None;
+    }
     let (c, d) = heading(blend, t);
+    let near = WALKED + 64.0 * f64::EPSILON * c.length();
+    let off = (p - Point3::ORIGIN - c).dot(d).abs() / d.length();
+    if off.is_nan() || off > near {
+        return None;
+    }
+    if let Some(lead) = s.lead_at(t)
+        && let Crossing::At(x, x_uv, s_at) =
+            alone(|work| seam_crossing(lead, s.surface(), t, c, d, uv, work))?
+        && let on = lead_on(lead, x_uv, s_at, d)?
+        && (p - x).dot(on) < -near * on.length()
+    {
+        return None;
+    }
     match s.lead_at(t) {
         None => alone(|work| section_arc(s.surface(), c, d, c, uv, work)),
         Some(lead) => {
