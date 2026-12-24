@@ -151253,8 +151253,8 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
 - Now the shape is read beside NURBS faces too (`line_rounds_on_nets`) and the corner is `NotPlanar`: with promotion on it goes on its planes and is
   their torus. With promotion off, or on a face that is no plane, it is refused `ViaSetback`, `NotPlanar` (`corner::fill_of_another_corner`), as is
   any ball corner of such rounds that no net route takes. A setback asked, by a distance or by the style, is filled as beside planes.
-- Controls (review 1233F): the torus body's volume is derived, 63304.770746994. A top with straight borders and its middle pole raised is refused
-  under Auto with promotion on and off; a setback asked there is refused by the fill (`FlatOffFace`). By the style the twin's fill is
+- Controls (review 1233F): the torus body's volume is derived, 63304.770746994. A top with straight borders and its middle pole raised was refused
+  under Auto with promotion on and off, and is rolled round since PF7638 (it takes 675.2079077); a setback asked there is refused by the fill (`FlatOffFace`). By the style the twin's fill is
   the planes', 63286.238686. By distances of 12 the twin is filled, 63274.531868, where the planes are refused (`AtEnd`): open.
 - Left, row PF7426: the mitre of a short round about an L's inside corner on nets (one edge 3, `r` 4), refused `blend_mitre`: the rounds touch at the
   corner's foot, a contact not traced. Planes and promoted twins give 34252.353936, an integral with no kernel. Two chamfer twins, the L's mixed
@@ -152797,22 +152797,24 @@ pin-shape: none.
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
 
-## PF7566 and PF7351 as built (12-23): unequal rounds at a corner beside flat nets
+## PF7566, PF7351 (slice 1), PF7638 and PF7761 as built (12-24): unequal rounds at a corner beside nets
 
 - Three rounds of one convexity at a corner, two of one size, between nets built a clean solid of the wrong size: `corner::saddle` took a corner's rounds only between
   stored planes, so on nets the odd round did not go first and the corner fell to the setback fill. Where the corner has room, a larger odd round now goes first there as
   between planes, and the pair's ball rolls round it.
-- No net is read as a plane, with geometry promotion on or off. The corner's three edges span a plane for each wall (`saddle::beside_nets`), and `flat::held_to` bounds the
-  wall's control points from that plane by the approximation tolerance. The walls stay nets. The bound is of place, not of slope, so the room of each pair edge and a smooth
-  arc between their pieces are read off the first pass's body; a miss is `RollRefused` (`NoRoom`, `NoArc`) at the corner.
-- A net proved within the tolerance of no plane keeps the corner's own route, the setback, as a curved analytic wall does. One proved neither is refused, `ViaSetback`
-  `UnequalSizes`; so is a smaller odd round, until the tight corner is built beside nets.
+- No net is read as a plane, nor asked how near one it is, with geometry promotion on or off. The odd round is tangent to both walls, so whatever the shape of the
+  face the pair shares it leaves there a curve tangent to both pair edges, and the pair's ball rolls round it. The edges' directions at the vertex tell which corner this is;
+  the room of each pair edge and a smooth arc between their pieces are read off the first pass's body; a miss is `RollRefused` (`NoRoom`, `NoArc`) at the corner.
+- PF7638's cause: a net proved within the tolerance of no plane kept the corner's own route, the setback fill, which is set back from the corner and so another solid. That
+  proof also read the net over its face's box, where a part of the net off the face could send a flat corner to the fill (t2 1237J). The question is gone, for flat and curved nets alike.
+- PF7761's cause: the arc's joints were held to parallel, or to what a fitted edge's faces say; the second pass's chain takes a turn within the pin's tangency tolerance
+  (`test_g1_continuity`). They are now read as that chain reads them (`chain::rolls_on`).
+- A smaller odd round is refused, `ViaSetback` `UnequalSizes`, until the tight corner is built beside nets.
 - The corner of both convexities, and the equal one at a cliff, are taken between stored planes only, as before.
 - A suitcase with room (3, 3 and 8 at a cube's corner) is such a corner, so on nets it is now the planes' body with promotion off too, where PF7379 refused it by name
-  (`line_turn_twins`, `a_suitcase_on_a_twin_is_the_planes`).
+  (`line_turn_twins`, `a_suitcase_on_a_twin_is_the_planes`), and under a raised top too (`a_suitcase_beside_a_raised_top_is_rolled_round`).
 - Kites of 45, 90 and 120 degrees and a pocket, 2, 2 and 3 or 4: the closed form within 7e-11 mm3 under Prove and 3e-6 mm3 under Sample (`unequal_nets`). A post on a slab,
   its uprights 2 or 2.5 and its foot and top 1: within 3e-10 and 2e-6 mm3 (`pass_order`); before, 1.70 and 2.24 mm3 short.
-- Open: three sizes all different, a leaning odd edge smaller than the pair, and a corner without room keep their setback fill, on nets as on planes. Beside a side net
-  that is not flat to rounding (bowed 1e-7 mm), Sample refuses `NoArc` where Prove builds.
-- sampled: none new. retries: none. slow-downs: beside nets two passes, and one pass over each net's control points, in place of one pass and the fill. splits: the
+- Open: three sizes all different, a leaning odd edge smaller than the pair, and a corner without room keep their setback fill, on nets as on planes.
+- sampled: none new. retries: none. slow-downs: beside nets two passes in place of one pass and the fill. splits: the
   smaller odd round, refused, above.

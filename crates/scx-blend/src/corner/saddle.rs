@@ -43,20 +43,20 @@
 //! the odd round there at any `R`, and only the one pass has a fold. A corner that fails any of
 //! these is not a saddle corner and keeps its route.
 //!
-//! **Nets** (rows `PF7351`, `PF7566`). A corner of one convexity and unequal radii is taken beside
-//! nets too. No net is read as a plane, with geometry promotion on or off: the corner's own three
-//! edges span a plane for each wall, and each net is asked whether it stays within the
-//! approximation tolerance of that one over its face ([`beside_nets`]). That tells which corner this
-//! is and no more. The walls keep their nets, both passes roll along them, and since a net near a
-//! plane may still lean off it, the room and the arc are read off the body the first pass built
-//! (`crate::insert`), not taken from the planes. A net proved curved keeps the corner's own route;
-//! one proved neither is refused by name, and so is the tight corner, not built beside a net yet
-//! ([`refused_beside_nets`]): the setback fill there is another solid. The corner of both
-//! convexities and the equal one at a cliff are taken between stored planes only.
+//! **Nets** (rows `PF7351`, `PF7566`, `PF7638`). A corner of one convexity and unequal radii is
+//! taken beside nets too, flat or curved, with geometry promotion on or off: no net is read as
+//! a plane, or asked how near one it is, on its face or off it (an edge's curve is asked whether it is a
+//! line before its faces are looked at, which qualifies no net). The ball rolled round the odd round needs neither:
+//! that round is tangent to both walls, so it leaves on the shared face, whatever its shape, a
+//! curve tangent to both pair edges. The directions here are the edges' own at the vertex. They
+//! say which corner this is and whether it may have room; the room and the arc are read off the
+//! body the first pass built (`crate::insert`). The setback fill in its place is another solid (a cube's
+//! corner of 2, 2 and 3 mm, with a top bowed 1.5e-5 mm, was filled 10 mm3 off). The tight corner is not
+//! built beside a net yet and is refused by name ([`refused_beside_nets`]). The corner of
+//! both convexities and the equal one at a cliff are taken between stored planes only.
 //!
 //! Decided from the plan and the body before anything is built. Work: one pass over the plan's
-//! corners, three directions and two lengths each; of a net beside a corner that would be taken,
-//! one pass over its control points.
+//! corners, three directions and two lengths each.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop, Stopped};
@@ -111,20 +111,9 @@ pub(crate) struct SaddleCorner {
     pub(crate) radius: f64,
     /// What the first pass leaves at the corner for the second to round with the pair.
     pub(crate) along: Along,
-    /// What is known of the walls of a corner [`saddle`] takes beside nets; `None` for one
-    /// between stored planes, and for every corner of the other passes.
-    pub(crate) nets: Option<Nets>,
-}
-
-/// How the walls of a corner beside nets stand to the planes its own edges span
-/// ([`beside_nets`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Nets {
-    /// Each net stays within the approximation tolerance of its plane over its face.
-    Held,
-    /// Some net is neither proved to, nor proved curved: the corner is refused
-    /// ([`refused_beside_nets`]).
-    Undecided,
+    /// Whether [`saddle`] takes the corner with a net among its walls: what the first pass
+    /// leaves there is then read off its body. `false` in the other passes.
+    pub(crate) nets: bool,
 }
 
 /// What a first pass leaves at a corner for the second pass to round with the corner's
@@ -486,7 +475,7 @@ fn rolled_corner(
             runs: [run_a, run_b],
             radius: r,
             along: Along::Arc,
-            nets: None,
+            nets: false,
         },
         needs,
         ends,
@@ -917,11 +906,11 @@ pub(crate) fn saddle(
         }
         let overflow =
             overflowing_odd(body, plan, asks, c.vertex(), c.blended(), tol, budget, stop)?;
-        let Some(mut found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow)
+        let Some(found) = candidate(body, plan, asks, c.vertex(), c.blended(), tol, overflow)
         else {
             continue;
         };
-        if found.corner.nets.is_some() {
+        if found.corner.nets {
             // a setback asked there by its distance is the corner asked for (row `PF7379`)
             if c.blended()
                 .iter()
@@ -929,11 +918,6 @@ pub(crate) fn saddle(
             {
                 continue;
             }
-            // a curved wall: the corner keeps its own route
-            let Some(nets) = beside_nets(body, &found.corner, tol) else {
-                continue;
-            };
-            found.corner.nets = Some(nets);
         }
         candidates.push(found);
     }
@@ -1261,7 +1245,7 @@ fn candidate(
             runs: [vec![ea], vec![eb]],
             radius: r,
             along: Along::Arc,
-            nets: (!stored).then_some(Nets::Undecided),
+            nets: !stored,
         },
         setback,
         overflows,
@@ -1269,15 +1253,19 @@ fn candidate(
     })
 }
 
-/// The unit direction of `e` from its end `v` to its other end, and its two faces, each stored
-/// as a plane or a net: `None` for any other edge. The vertices alone are read; the edge's
-/// curve is not asked to be a line. Where its two walls are held to their planes
-/// ([`beside_nets`]) it runs along the line those planes cross in.
+/// The unit direction of `e` at its end `v`, along the edge, and its two faces, each stored as
+/// a plane or a net: `None` for any other edge, and for one with no direction there.
 fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
     let edge = body.edge(e)?;
-    let [s, t] = edge.ends();
-    let far = if s == v { t } else { s };
-    let dir = (body.vertex(far)?.point() - body.vertex(v)?.point()).normalized()?;
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let dir = if edge.start().id() == v {
+        curve.jet::<1>(interval.min(), Approach::Above).d[0]
+    } else {
+        -curve.jet::<1>(interval.max(), Approach::Below).d[0]
+    };
+    let dir = dir.normalized()?;
     let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
     let &[f0, f1] = fins.as_slice() else {
         return None;
@@ -1289,46 +1277,16 @@ fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
     (wall(f0) && wall(f1)).then_some((dir.as_vec(), [f0, f1]))
 }
 
-/// How the walls of `corner` stand to the planes its own edges span: the pair's shared face to
-/// the plane of the pair's directions, each side to the plane of the odd edge's and its pair
-/// edge's, all through the vertex ([`crate::flat::held_to`]). The planes are made of the
-/// corner's vertices and stand for no face: no surface is recognized, and a wall that lies
-/// flat on another plane than the corner's is not held. `None` where a wall is proved curved.
-fn beside_nets(body: &Brep, corner: &SaddleCorner, tol: f64) -> Option<Nets> {
-    use crate::flat::Held;
-    let at = body.vertex(corner.vertex)?.point();
-    let [a, b] = corner.pair;
-    let read = |e: EdgeId| across(body, e, corner.vertex);
-    let (o, a, b) = (read(corner.odd)?, read(a)?, read(b)?);
-    let mut nets = Nets::Held;
-    for (x, y) in [(a, b), (o, a), (o, b)] {
-        let face = x.1.into_iter().find(|f| y.1.contains(f))?;
-        let held = x.0.cross(y.0).normalized().map_or(Held::Undecided, |n| {
-            crate::flat::held_to(body, face, at, n.as_vec(), tol)
-        });
-        match held {
-            Held::Within => {}
-            Held::Undecided => nets = Nets::Undecided,
-            Held::Curved => return None,
-        }
-    }
-    Some(nets)
-}
-
-/// The first corner of `saddle` beside nets that is refused, not filled: one whose walls are
-/// not settled ([`Nets::Undecided`]), or whose odd round is the smaller one (the tight corner,
-/// [`crate::tight`]: the bridge there reads a circle between stored planes, and the first pass
-/// leaves neither; rows `PF7566`, `PF7558`).
+/// The first corner of `saddle` beside nets that is refused, not filled: one whose odd round is
+/// the smaller (the tight corner, [`crate::tight`]: the bridge there reads a circle between
+/// stored planes, and the first pass leaves neither; rows `PF7351`, `PF7558`).
 pub(crate) fn refused_beside_nets(
     plan: &Plan,
     asks: &[BlendAsk],
     saddle: &Saddle,
 ) -> Option<VertexId> {
-    let refused = |c: &&SaddleCorner| match c.nets {
-        None => false,
-        Some(Nets::Undecided) => true,
-        Some(Nets::Held) => size_of(plan, asks, c.odd).is_some_and(|x| x.mm() < c.radius),
-    };
+    let refused =
+        |c: &&SaddleCorner| c.nets && size_of(plan, asks, c.odd).is_some_and(|x| x.mm() < c.radius);
     saddle.corners.iter().find(refused).map(|c| c.vertex)
 }
 
@@ -1489,10 +1447,10 @@ mod tests {
             let mut on = saddle(&twin, &plan, &asks, &opts, &mut none, &stop)
                 .unwrap()
                 .unwrap_or_else(|| panic!("{radii:?}"));
-            assert_eq!(on.corners[0].nets, Some(Nets::Held), "{radii:?}");
+            assert!(on.corners[0].nets, "{radii:?}");
             let refused = refused_beside_nets(&plan, &asks, &on);
             assert_eq!(refused.is_some(), radii[2] < 2.0, "{radii:?}");
-            on.corners[0].nets = None;
+            on.corners[0].nets = false;
             assert_eq!(Some(on), planned(&b, &asks), "{radii:?}");
         }
     }
@@ -1936,7 +1894,7 @@ mod tests {
                 runs,
                 radius: 1.0,
                 along: Along::Arc,
-                nets: None,
+                nets: false,
             },
             needs: true,
             ends: Some(Ok(ends)),

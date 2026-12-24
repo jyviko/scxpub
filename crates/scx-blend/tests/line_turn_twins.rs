@@ -17,8 +17,7 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, CornerChoice, InsertError, SetBack, SetbackWhy, Size, TurnChoice,
-    blend_with,
+    BlendAsk, BlendOptions, CornerChoice, InsertError, SetBack, Size, TurnChoice, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -285,18 +284,6 @@ fn suitcase(
     blend_with(body, &asks, opts, &mut cx).map(|d| d.done.body)
 }
 
-/// The corner refused by name, not filled.
-fn not_filled(label: &str, got: &Result<Brep, InsertError>) {
-    let why = matches!(
-        got,
-        Err(InsertError::ViaSetback {
-            why: SetbackWhy::NotPlanar,
-            ..
-        })
-    );
-    assert!(why, "{label}: {got:?}");
-}
-
 /// The two ways a setback is asked at the suitcase's corner of `body`: the style, and a
 /// distance along each of its rounds.
 fn setbacks_asked(body: &Brep) -> [(&'static str, BlendOptions); 2] {
@@ -420,11 +407,14 @@ fn raised_top() -> Brep {
     d.finish(&Document::default()).unwrap().0
 }
 
-/// Two straight borders prove no plane: beside the raised top the corner is refused by name
-/// under Auto whatever promotion may read. A setback asked goes to the fill, which refuses it
-/// for its own reason: the flat rounds' ends leave the raised face.
+/// Beside the raised top the larger round goes first all the same and the ball of 3 rolls round
+/// it (row `PF7638`), whatever promotion may read. What the rounds take is worked out without the
+/// kernel: the height between the raised top and the highest of the balls that touch it and the
+/// rounded walls from inside, by Gauss quadrature (675.2079077; 675.2079097 with 16 points a
+/// piece for 24; under a flat top it is the closed form to 1e-11). A setback asked goes to the
+/// fill, which refuses it for its own reason: the flat rounds' ends leave the raised face.
 #[test]
-fn a_suitcase_beside_a_raised_top_is_refused_by_name() {
+fn a_suitcase_beside_a_raised_top_is_rolled_round() {
     let body = raised_top();
     // the middle pole's share of the top: 4 (1/3)^2 of 40 by 40
     let plain = 64000.0 + 4.0 / 9.0 * 1600.0;
@@ -432,8 +422,9 @@ fn a_suitcase_beside_a_raised_top_is_refused_by_name() {
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for promote in [true, false] {
             let label = format!("raised, {proofs:?} promote {promote}");
-            let auto = suitcase(&body, proofs, promote, &BlendOptions::default());
-            not_filled(&label, &auto);
+            let auto = suitcase(&body, proofs, promote, &BlendOptions::default())
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            held(&label, &auto, 10, plain - 675.207_907_7);
             for (name, opts) in &setbacks_asked(&body) {
                 let got = suitcase(&body, proofs, promote, opts);
                 assert!(

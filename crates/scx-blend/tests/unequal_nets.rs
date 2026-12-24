@@ -14,7 +14,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, InsertError, RollRefusedWhy, SetbackWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, SetbackWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -200,10 +200,16 @@ fn vol(b: &Brep) -> f64 {
         .value
 }
 
-/// `body` with the net at the middle `q` of a face bowed out by `bow` in its middle, its edges
-/// where they were.
-fn bowed(body: Brep, q: [f64; 3], out: [f64; 3], bow: f64) -> Brep {
-    let q = Point3::new(q[0], q[1], q[2]);
+/// `body` with the net at the middle `q` of a face, a rectangle's uv box, raised along `out` by
+/// `high` times the product of a quadratic spline of `knots` (0 to 1 across the box) and
+/// `coefs` in each direction, `coefs` read from the box's corner nearest `from`.
+fn raised(
+    body: Brep,
+    [q, from, out]: [[f64; 3]; 3],
+    (knots, coefs): (&[f64], &[f64]),
+    high: f64,
+) -> Brep {
+    let [q, from] = [q, from].map(|p| Point3::new(p[0], p[1], p[2]));
     let mid = |f: &scx_brep::Face<'_>| f.surface().point(f.uv_box().unwrap().mid());
     let face = body
         .faces()
@@ -211,27 +217,49 @@ fn bowed(body: Brep, q: [f64; 3], out: [f64; 3], bow: f64) -> Brep {
         .unwrap();
     let (id, s, over) = (face.id(), face.surface().clone(), face.uv_box().unwrap());
     let (i, j) = (over.x_interval(), over.y_interval());
-    let knots = |e: Extent1d| {
-        let (a, b) = (e.min(), e.max());
-        KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap()
+    // each direction run from the end nearest `from`
+    let at = |u: f64, v: f64| s.point(Point2::new(i.evaluate(u), j.evaluate(v)));
+    let far = |u: f64, v: f64| (at(u, v) - from).length();
+    let turned = [
+        far(1.0, 0.0) + far(1.0, 1.0) < far(0.0, 0.0) + far(0.0, 1.0),
+        far(0.0, 1.0) + far(1.0, 1.0) < far(0.0, 0.0) + far(1.0, 0.0),
+    ];
+    let along = |turned: bool| -> (Vec<f64>, Vec<f64>) {
+        if turned {
+            (
+                knots.iter().rev().map(|k| 1.0 - k).collect(),
+                coefs.iter().rev().copied().collect(),
+            )
+        } else {
+            (knots.to_vec(), coefs.to_vec())
+        }
     };
+    let [(ku, cu), (kv, cv)] = turned.map(along);
+    // where a control point stands on the flat net
+    let stands = |k: &[f64], n: usize| 0.5 * (k[n + 1] + k[n + 2]);
     let mut points = Vec::new();
-    for (a, u) in [0.0, 0.5, 1.0].into_iter().enumerate() {
-        for (b, v) in [0.0, 0.5, 1.0].into_iter().enumerate() {
-            let mut p = s
-                .point(Point2::new(i.evaluate(u), j.evaluate(v)))
-                .to_array();
-            if (a, b) == (1, 1) {
-                // the middle control point's share there is a quarter
-                p = [0, 1, 2].map(|k| p[k] + 4.0 * bow * out[k]);
-            }
-            points.push(p);
+    for (a, x) in cu.iter().enumerate() {
+        for (b, y) in cv.iter().enumerate() {
+            let p = at(stands(&ku, a), stands(&kv, b)).to_array();
+            points.push([0, 1, 2].map(|k| p[k] + high * x * y * out[k]));
         }
     }
-    let net = NurbsSurface::new(knots(i), knots(j), Net::new(3, 3, points).unwrap(), None).unwrap();
+    let on = |k: &[f64], e: Extent1d| {
+        KnotVector::new(2, k.iter().map(|&t| e.evaluate(t)).collect()).unwrap()
+    };
+    let net = Net::new(cu.len(), cv.len(), points).unwrap();
+    let net = NurbsSurface::new(on(&ku, i), on(&kv, j), net, None).unwrap();
     let mut d = body.into_draft();
     d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
     d.finish(&Document::default()).unwrap().0
+}
+
+/// `body` with the net at the middle `q` of a face bowed out by `bow` in its middle, its edges
+/// where they were.
+fn bowed(body: Brep, q: [f64; 3], out: [f64; 3], bow: f64) -> Brep {
+    // the middle control point's share there is a quarter
+    let spline = (&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0][..], &[0.0, 1.0, 0.0][..]);
+    raised(body, [q, q, out], spline, 4.0 * bow)
 }
 
 /// A block's corner at the origin, 20 by 20 by `h`.
@@ -315,52 +343,148 @@ fn a_smaller_odd_round_between_nets_is_refused_by_name() {
     }
 }
 
-/// A net near its plane, not on it: one wall of a cube's corner bowed out in its middle, its
-/// edges where they were; the tolerance is 5e-6. Bowed 1e-6 its control points are held to the
-/// corner's plane and the odd round goes first; bowed 4e-6 they are not, though no point of
-/// the wall is 5e-6 off, and the corner is refused by name, never filled. Where a side is bowed
-/// the arc the first pass leaves is asked for on its body: under `Sample` the side's fitted
-/// round meets the pair's piece at an angle, which is refused at the corner.
+/// The rounds' area by the approximation tolerance: how far off a volume may be where each
+/// round's net lies within that of the rolled ball.
+fn slack(body: &Brep) -> f64 {
+    let area = 0.5 * PI * (2.0 * 20.0 * 2.0 + 20.0 * 3.0) + 24.0 * PI;
+    area * body.resolution().approx().mm()
+}
+
+/// What the larger odd round, 3 beside two of 2, takes at the cube's corner whose top is bowed
+/// out by the first number, less what it takes under a flat top. Worked out without the kernel:
+/// the prism outside the odd round under the bowed top, and the height between that top and the
+/// highest of the balls of 2 that touch it and the odd-rounded wall from inside, by Gauss
+/// quadrature over the wall (16 and 24 points a piece agree to 5e-7; under a
+/// flat top it is the closed form to 5e-12).
+const BOWED: [(f64, f64); 4] = [
+    (1e-3, -0.009_257_0),
+    (-1e-3, 0.009_259_2),
+    (0.4, -3.523_172_8),
+    (-0.4, 3.885_475_9),
+];
+
+/// Row `PF7638`: a cube's corner on nets, its top bowed in or out by any amount, is rolled round
+/// as under a flat top, never filled. Before, a top proved curved (bowed 1.5e-5 mm, the
+/// tolerance being 5e-6) sent the corner to the setback fill, 10 mm3 off with no warning.
 #[test]
-fn a_wall_near_its_plane_is_rolled_along_or_refused() {
+fn a_corner_under_a_bowed_top_is_rolled_round() {
     let c = plate(20.0);
-    let (top, side) = (
-        ([10.0, 10.0, 20.0], [0.0, 0.0, 1.0]),
-        ([10.0, 0.0, 10.0], [0.0, -1.0, 0.0]),
+    let near = [4e-6, 1.5e-5].map(|b| [(b, None), (-b, None)]);
+    for (bow, more) in near
+        .into_iter()
+        .flatten()
+        .chain(BOWED.map(|(b, m)| (b, Some(m))))
+    {
+        let net = bowed(twin(&c.body), [10.0, 10.0, 20.0], [0.0, 0.0, 1.0], bow);
+        for (mode, s) in settings().into_iter().skip(1).step_by(2) {
+            let name = format!("bow {bow:e} {mode}");
+            let o = c.rounded(&net, [2.0, 3.0], false, &s);
+            let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert!(o.fills.is_empty(), "{name}: filled");
+            let off = vol(&net)
+                - vol(&o.done.body)
+                - c.moved(2.0, 3.0)
+                - more.unwrap_or(-9.258_088 * bow);
+            // the small bows to first order, as [`SIDE`]
+            assert!(off.abs() <= slack(&net) + 1e-6, "{name}: {off:e}");
+            let found = with_cx(&s, |cx| scx_check::check(&o.done.body, cx, Scope::Full)).unwrap();
+            assert_eq!(found.class, Class::Solid, "{name}");
+            assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+        }
+    }
+}
+
+/// What the larger odd round takes more, to first order, per mm its side wall is bowed out: the
+/// bow over the wall it takes away, less the bow's push on the rounds (each ball's centre moves
+/// with the wall where it touches it), integrated without the kernel. The same sum for a bowed
+/// top is -9.258088, where the figures of [`BOWED`] at 1e-3 give -9.2581.
+const SIDE: f64 = -14.314_219;
+
+/// Row `PF7761`: a side wall bowed out, by less and by more than the tolerance (5e-6). Under
+/// `Sample` the round along it is fitted, and meets the pair's piece at the fit's angle: the
+/// second pass rolls on over it, as over any joint within the pin's tangency tolerance. (Some
+/// other bows, 1.5e-5 inward among them, are refused by the passes, `Rib` or a rail not
+/// decided, as main's fill refused them all.)
+#[test]
+fn a_corner_beside_a_bowed_side_is_rolled_round() {
+    let c = plate(20.0);
+    for size in [1e-7, 1e-6, 4e-6, 3e-5] {
+        for bow in [size, -size] {
+            let net = bowed(twin(&c.body), [10.0, 0.0, 10.0], [0.0, -1.0, 0.0], bow);
+            for (mode, s) in settings().into_iter().skip(1).step_by(2) {
+                let name = format!("bow {bow:e} {mode}");
+                let o = c.rounded(&net, [2.0, 3.0], false, &s);
+                let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert!(o.fills.is_empty(), "{name}: filled");
+                let off = vol(&net) - vol(&o.done.body) - c.moved(2.0, 3.0) - SIDE * bow;
+                assert!(
+                    off.abs() <= slack(&net) + 10.0 * size * size,
+                    "{name}: {off:e}"
+                );
+            }
+        }
+    }
+}
+
+/// A net's part outside its face says nothing of the corner. An L's top, flat over the face and
+/// raised only over the corner cut away, and a top whose one bump a hole takes: each is the
+/// corner of the same solid on flat nets, the larger odd round rolled round, the smaller refused
+/// by name. (The box of either face holds four points of the net no plane is near.)
+#[test]
+fn a_net_raised_outside_its_face_leaves_the_corner_as_it_is() {
+    let ell = prism(
+        &[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 15.0],
+            [15.0, 15.0],
+            [15.0, 20.0],
+            [0.0, 20.0],
+        ],
+        0.0,
+        20.0,
     );
-    let want = c.moved(2.0, 3.0);
-    for ((q, out), is_side) in [(top, false), (side, true)] {
-        for bow in [1e-6, 4e-6] {
-            let net = bowed(twin(&c.body), q, out, bow);
-            let v = net
-                .vertices()
-                .find(|v| (v.point() - Point3::new(0.0, 0.0, 20.0)).length() < 1e-9)
-                .unwrap()
-                .id();
-            for (i, (mode, s)) in settings().into_iter().enumerate() {
-                let name = format!("side {is_side} bow {bow:e} {mode}");
-                let sampled = i >= 2;
-                match c.rounded(&net, [2.0, 3.0], false, &s) {
-                    Ok(o) if bow < 2e-6 && !(is_side && sampled) => {
-                        assert!(o.fills.is_empty(), "{name}: filled");
-                        let took = vol(&net) - vol(&o.done.body);
-                        // the rounds' area by the tolerance, as above
-                        let area = 0.5 * PI * (2.0 * 20.0 * 2.0 + 20.0 * 3.0) + 24.0 * PI;
-                        let tol = net.resolution().approx().mm();
-                        assert!(
-                            (took - want).abs() <= area * tol,
-                            "{name}: {took} for {want}"
-                        );
-                    }
-                    Err(InsertError::RollRefused { vertex, why }) if bow < 2e-6 => {
-                        assert!(is_side && sampled, "{name}");
-                        assert_eq!((vertex, why), (v, RollRefusedWhy::NoArc), "{name}");
-                    }
-                    Err(InsertError::ViaSetback { vertex, why, .. }) if bow > 2e-6 => {
-                        assert_eq!((vertex, why), (v, SetbackWhy::UnequalSizes), "{name}");
-                    }
-                    other => panic!("{name}: {:?}", other.map(|_| ())),
-                }
+    let holed = with_cx(&Settings::new(), |cx| {
+        let hole = prism(&square(8.0, 12.0), -1.0, 21.0);
+        boolean(
+            &prism(&square(0.0, 20.0), 0.0, 20.0),
+            &hole,
+            BooleanOp::Subtract,
+            cx,
+        )
+    });
+    let raise = |body: &Brep, knots: &[f64], coefs: &[f64], high: f64| {
+        let k: Vec<f64> = knots.iter().map(|x| x / 20.0).collect();
+        let (mid, up) = ([10.0, 10.0, 20.0], [0.0, 0.0, 1.0]);
+        raised(twin(body), [mid, [0.0, 0.0, 20.0], up], (&k, coefs), high)
+    };
+    // 0.001 max(0, (x - 15) / 5)^2 max(0, (y - 15) / 5)^2, and a bump over 8 to 12
+    let beyond = [0.0, 0.0, 0.0, 15.0, 20.0, 20.0, 20.0];
+    let bump = [0.0, 0.0, 0.0, 8.0, 9.0, 11.0, 12.0, 20.0, 20.0, 20.0];
+    let holed = holed.unwrap().body;
+    let cases = [
+        ("L", raise(&ell, &beyond, &[0.0, 0.0, 0.0, 1.0], 1e-3), ell),
+        (
+            "hole",
+            raise(&holed, &bump, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 0.1),
+            holed,
+        ),
+    ];
+    let c = plate(20.0);
+    for (what, net, flat) in cases {
+        for (mode, s) in settings().into_iter().skip(1).step_by(2) {
+            let name = format!("{what} {mode}");
+            for body in [twin(&flat), net.clone()] {
+                let o = c.rounded(&body, [2.0, 3.0], false, &s);
+                let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert!(o.fills.is_empty(), "{name}: filled");
+                let off = vol(&flat) - vol(&o.done.body) - c.moved(2.0, 3.0);
+                assert!(off.abs() <= slack(&body), "{name}: {off:e}");
+                let got = c.rounded(&body, [2.0, 1.0], false, &s);
+                let Err(InsertError::ViaSetback { why, .. }) = got else {
+                    panic!("{name}: {:?}", got.map(|_| ()));
+                };
+                assert_eq!(why, SetbackWhy::UnequalSizes, "{name}");
             }
         }
     }

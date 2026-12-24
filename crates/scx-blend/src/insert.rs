@@ -3183,8 +3183,9 @@ pub enum RollRefusedWhy {
     NoRoom,
     /// The odd round is built and leaves each edge of the pair its piece, but no run of edges
     /// between that round and the face the two share joins the pieces: the round ends off that
-    /// face, or something else lies between; or, beside nets, the run turns where it meets a piece. The first pass's own refusals, an intersection
-    /// not decided among them, are never this: they are returned as they are.
+    /// face, or something else lies between; or, beside nets, the run turns where it meets a
+    /// piece by more than the second pass rolls on over. The first pass's own refusals, an
+    /// intersection not decided among them, are never this: they are returned as they are.
     NoArc,
     /// An edge of the pair comes back to the corner: it has no far end.
     Closed,
@@ -11383,7 +11384,7 @@ fn room_left(
         (long - 2.0 * off).max(0.0)
     };
     let room = corner::saddle::ROOM * body.resolution().approx().mm();
-    let read = |c: &&corner::saddle::SaddleCorner| saddle.rolled || c.nets.is_some();
+    let read = |c: &&corner::saddle::SaddleCorner| saddle.rolled || c.nets;
     for c in saddle.corners.iter().filter(read) {
         for run in &c.runs {
             let left: f64 = run.iter().flat_map(|&e| left_of(done, e)).map(least).sum();
@@ -11874,8 +11875,8 @@ fn saddle_first(
     // bends the other way (rows PF6218 and PF6158, `corner::saddle::rolled`): each corner decides for itself, from the
     // plan. Where a corner needs the second kind its passes are taken, and a saddle corner
     // apart from it is found again in the pass that holds its rounds
-    // perf: beside nets two passes, and a pass over each net's control points, where the fill
-    // took one (row PF7566): the fill was another solid
+    // perf: beside nets two passes where the fill took one (rows PF7566, PF7638): the fill was
+    // another solid
     let saddle = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)?;
     let held: Vec<VertexId> = saddle
         .iter()
@@ -11890,8 +11891,8 @@ fn saddle_first(
     let Some(saddle) = rolled.or(saddle) else {
         return Ok(None);
     };
-    // the tight corner is not built beside a net yet (rows PF7566, PF7558), nor a corner whose
-    // nets are not settled, and the setback fill in its place is another solid than the one asked
+    // the tight corner is not built beside a net yet (rows PF7351, PF7558), and the setback fill
+    // in its place is another solid than the one asked
     if let Some(vertex) = corner::saddle::refused_beside_nets(plan, asks, &saddle) {
         return Err(InsertError::ViaSetback {
             vertex,
@@ -12071,9 +12072,9 @@ fn saddle_passes(
             let Some(asked) = asks.iter().position(|a| a.edges.contains(&c.pair[0])) else {
                 return Err(InsertError::Full);
             };
-            // beside nets the walls are held to their planes in place, not in slope, so the arc
-            // is asked to run on from both pieces, as the second pass's chain must (row PF7566)
-            let parted = c.nets.is_some() && !arc_runs_on(at, &arcs, &pieces);
+            // beside nets the arc is read off faces fitted to a tolerance, so it is asked to run on
+            // from both pieces, as the second pass's chain must (rows PF7566, PF7761)
+            let parted = c.nets && !arc_runs_on(at, &arcs, &pieces, c.radius);
             if arcs.is_empty() || parted {
                 return Err(if saddle.rolled || parted {
                     InsertError::RollRefused {
@@ -12390,9 +12391,10 @@ fn rim_passes(
 }
 
 /// Whether the run `arcs` of [`saddle_arc`] goes on smoothly, at each end from a piece of the
-/// corner's pair and at each joint within, by the test a chain holds its joints to
-/// ([`crate::chain::runs_on`]). A joint that cannot be read is not smooth, nor is an empty run.
-fn arc_runs_on(at: &Brep, arcs: &[EdgeId], pieces: &[Vec<EdgeId>; 2]) -> bool {
+/// corner's pair and at each joint within, by the test the second pass's chain of radius `radius`
+/// holds its joints to ([`crate::chain::rolls_on`]; the pin's `test_g1_continuity`). A joint that cannot be read is not smooth, nor is an empty run.
+fn arc_runs_on(at: &Brep, arcs: &[EdgeId], pieces: &[Vec<EdgeId>; 2], radius: f64) -> bool {
+    let size = Some(Length::from_mm(radius));
     let joined = |a: EdgeId, b: EdgeId| {
         let (Some(x), Some(y)) = (at.edge(a), at.edge(b)) else {
             return false;
@@ -12401,7 +12403,7 @@ fn arc_runs_on(at: &Brep, arcs: &[EdgeId], pieces: &[Vec<EdgeId>; 2]) -> bool {
         x.ends()
             .into_iter()
             .filter(|v| ends.contains(v))
-            .any(|v| crate::chain::runs_on(at, a, b, v).unwrap_or(false))
+            .any(|v| crate::chain::rolls_on(at, a, b, v, size).unwrap_or(false))
     };
     let (Some(&head), Some(&tail)) = (arcs.first(), arcs.last()) else {
         return false;

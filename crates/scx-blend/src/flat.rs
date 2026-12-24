@@ -571,55 +571,6 @@ pub(crate) fn flatness_reaching(
     }
 }
 
-/// How a face stands to a plane its caller made of other data ([`held_to`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Held {
-    /// The whole face stays within the tolerance of that plane.
-    Within,
-    /// The face is within the tolerance of no plane at all ([`spans_beyond_a_plane`]).
-    Curved,
-    /// Neither proved.
-    Undecided,
-}
-
-/// How `face` stands to the plane through `at` square to the unit `normal`: a relation of the
-/// stored surface to a plane given, no plane being looked for in the surface (so not a geometry
-/// promotion, row `PF6194`). A net stays within `tol` of the plane where the control points of
-/// its knot spans the face is on do, by the hull property, their rounding counted
-/// ([`scx_nurbs_surface::Hull::range_along`]). It is a bound of place alone: a net held may
-/// still lean off the plane, so a caller that needs its normals reads them where it uses them.
-/// A stored plane is [`Held::Within`]: its caller's plane is made of points on it.
-///
-/// Work: one pass over the control points, and 126 quartets of points where they are not held.
-pub(crate) fn held_to(body: &Brep, face: FaceId, at: Point3, normal: Vec3, tol: f64) -> Held {
-    let Some(f) = body.face(face) else {
-        return Held::Undecided;
-    };
-    let s = f.surface();
-    if matches!(s, Surface::Plane(_)) {
-        return Held::Within;
-    }
-    let (Surface::Nurbs(n), Some(over)) = (s, patch(f)) else {
-        return Held::Undecided;
-    };
-    let over = trimmed(f, n, &over);
-    let [nx, ny, nz] = [normal.x, normal.y, normal.z].map(Ivl::from);
-    let base = nx * Ivl::from(at.x) + ny * Ivl::from(at.y) + nz * Ivl::from(at.z);
-    // the unit normal's own rounding
-    let most = tol * (1.0 - 8.0 * f64::EPSILON);
-    let within = n.visit_hulls_over(&over, |hull| {
-        let off = hull.range_along(normal) - base;
-        (-most <= off.lo && off.hi <= most).then_some(())
-    });
-    if within.is_some() {
-        return Held::Within;
-    }
-    match Accuracy::new(Length::from_mm(tol)) {
-        Some(acc) if spans_beyond_a_plane(s, &over, acc) => Held::Curved,
-        _ => Held::Undecided,
-    }
-}
-
 /// Whether `s` is proved not within `acc` of any plane over `over`: of its points at a 3 x 3
 /// grid over `over` (corners, edge middles and the middle), four span a tetrahedron wider
 /// than `2 acc`. A slab holding a tetrahedron is at least its width, the least of its four
