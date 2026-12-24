@@ -187,8 +187,9 @@ fn a_plate_just_past_a_net_balls_rim_crosses_it() {
 
 /// Row `PF7719`: the ball's centre on the top, its axis a hair off it: the cut passes each pole
 /// `1e-5` away, turns half round it on the net, and its trim follows it there without swinging.
-/// Not every such cut is built: with its seam a part turn off, or joined where it is subtracted here,
-/// the ball of radius 0.975 is refused by name.
+/// Not every such cut is right yet: with its seam a part turn off, or joined where it is subtracted
+/// here, the ball of radius 0.975 is refused by name (`PF8194`), and turned `3e-5` with its seam a
+/// quarter turn round it keeps a sharp trim (`PF8192`).
 #[test]
 fn a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them() {
     let doc = Document::default();

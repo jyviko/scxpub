@@ -638,9 +638,9 @@
 //! traced once, whole, on those regular charts, carries what the nets may be off (that distance
 //! over the sine), and is judged against both faces' trims as the ball's circle on a plane is, past
 //! either net's rim too. Any other such pair is asked as before; both are decided before the trace,
-//! and a refusal of the trace is the pair's answer. Where the ball reaches past the wall by some
-//! `1e-12` at most (one radius on one axis, touching all along a circle) they touch, which is no
-//! crossing, as the closed form answers the exact pair.
+//! and a refusal of the trace is the pair's answer. Where all they share is in a strip along the axis
+//! no wider than the allowance (one radius on one axis, touching all along a circle, or a hair past
+//! that) they touch at most as far as the width tells, which is no crossing; it does not prove them tangent.
 //!
 //! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
@@ -1777,10 +1777,12 @@ const STEEP: f64 = 0.5;
 /// line the curve runs clear of the poles.
 ///
 /// No point of `C` is nearer to `c` across the axis than `|rho - D|`, so
-/// `z^2 <= (R + d)^2 - (rho - D)^2`. Where that keeps `z` within half the allowance (a ball and a
-/// wall of one radius on one axis, which touch along a circle), the ball reaches past the wall by no
-/// more than `z^2 / 2R`, some `1e-12`: they touch at most, which is no crossing, as the closed form
-/// says of the exact pair.
+/// `|z| <= H`, `H^2 = (R + d)^2 - (rho - D)^2`. Where `H` is within half the allowance
+/// ([`WallMeet::at_most_touch`]) all they share is in a strip no more than `2 H`, so the allowance,
+/// from side to side along the axis, and the ball reaches past the wall by `H^2 / (R + d + |rho - D|)`,
+/// less than `H`: whatever crosses there is not told from a contact, and is no crossing. A ball and a
+/// wall of one radius on one axis, which touch along a circle, are such a pair. It is no proof that a
+/// pair is tangent: a ball of radius 1 that reaches `8e-12` past a coaxial wall has `H = 4e-6`.
 // perf: PF7719: up to two recognitions a pair of a net with a side drawn to one point and a
 // cylinder or another net, and one trace on regular charts, in place of the nets' own.
 fn ball_on_wall(
@@ -1823,7 +1825,7 @@ fn ball_on_wall(
     let Some(meet) = WallMeet::of(&cylinder, &sphere, (Ivl::from(dc) + Ivl::from(db)).hi) else {
         return Ok(None);
     };
-    if meet.high <= 0.5 * allowed {
+    if meet.at_most_touch(allowed) {
         return answered(
             Intersection::Pieces {
                 curves: Vec::new(),
@@ -1940,6 +1942,12 @@ struct WallMeet {
 }
 
 impl WallMeet {
+    /// Whether all the two share is in a strip along the axis no wider than `allowed`: a contact, as
+    /// far as that tells.
+    fn at_most_touch(&self, allowed: f64) -> bool {
+        self.high <= 0.5 * allowed
+    }
+
     /// Of the points of `cylinder` within `off` of `sphere`, enclosed. `None` where a bound is
     /// not a number.
     fn of(
@@ -8088,6 +8096,25 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    /// Row PF7719: a ball a little past a coaxial wall meets it in two circles, each `h` from its
+    /// centre: a contact at most where they are no more than the allowance apart. A wall and a ball of
+    /// one radius on one axis touch.
+    #[test]
+    fn a_ball_hardly_past_a_wall_is_a_contact_by_the_width_of_what_they_share() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let forward = scx_num::frame::Sense::Forward;
+        let ball = scx_surface::Sphere::new(frame, Length::from_mm(1.0), forward).unwrap();
+        let allowed = 1e-5;
+        for (h, touch) in [(0.0, true), (4.9e-6, true), (5.1e-6, false), (1e-3, false)] {
+            let rho = Length::from_mm((1.0_f64 - h * h).sqrt());
+            let wall = scx_surface::Cylinder::new(frame, rho, forward).unwrap();
+            let meet = WallMeet::of(&wall, &ball, 0.0).unwrap();
+            assert!(meet.high >= h * (1.0 - 1e-4) - 1e-7, "{h}: {meet:?}");
+            assert!(meet.high <= h * (1.0 + 1e-4) + 1e-7, "{h}: {meet:?}");
+            assert_eq!(meet.at_most_touch(allowed), touch, "{h}: {meet:?}");
+        }
+    }
 
     /// Row PF7719: every point of a cylinder within `off` of a sphere is within the bounds
     /// [`WallMeet`] states: its height, the cosine of the two normals, the cosine with the line

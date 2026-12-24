@@ -43,7 +43,8 @@
 //! of `1e-6` where the edge is straight (a ball of radius 1 cut `1e-5` off its pole). So there the
 //! image is also held to the edge's own foot on the face, within `r^2 / (50 L)` at `r` from the
 //! pole, `L` the edge's reach from it ([`PastPole`]). An edge that passes within the aim, or eight
-//! aims off or more, is fitted by the aim alone.
+//! aims off or more, is fitted by the aim alone. This is a rule for where the search halves, read
+//! at samples; it is not proved of the fit returned, whose certificate is of the 3-D gap alone.
 //!
 //! The gap is in 3-D, not in uv: a pcurve's error in uv near a pole moves the surface's
 //! point by next to nothing, and on a cylinder of radius `r` an error in `u` moves it by
@@ -575,6 +576,7 @@ pub fn spline_pcurve(
         } else {
             Proving::Every
         },
+        priorities: None,
         deferred: false,
     };
     let kinks = curve_kinks(curve, over, aim.degree, within);
@@ -2503,7 +2505,8 @@ const PAST_SHARE: f64 = 0.02;
 const PAST_AIMS: f64 = 8.0;
 
 /// A pole of a NURBS face the curve fitted passes and does not run through (module docs, "Past a
-/// pole"): where the image is held to the edge's foot, besides the aim.
+/// pole"): where the image is held to the edge's foot, besides the aim. A sampled rule: whether it
+/// is asked rests on a search of the curve's samples, a rounding guard and a local foot found.
 #[derive(Clone, Copy, Debug)]
 struct PastPole {
     /// The pole.
@@ -2600,6 +2603,9 @@ struct EdgeGap<'a> {
     last: f64,
     /// The poles the edge passes near ([`PastPole`]).
     poles: Vec<PastPole>,
+    /// How soon each span of a round turned down by [`PastPole`]'s rule is to be halved
+    /// ([`Seen::rank`]).
+    priorities: Option<Vec<f64>>,
     /// Which spans are proved ([`Proving`]).
     proving: Proving,
     /// Whether any round of the search deferred a span's proof: the fit returned is then
@@ -2617,11 +2623,22 @@ const SEEN: u32 = 16;
 /// curve besides even pieces of the whole interval.
 const SEEN_PER_CURVE_SPAN: u32 = 4;
 
+/// What the samples of a span saw ([`EdgeGap::seen`]).
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    /// The largest distance seen: one the span is known to reach.
+    reach: f64,
+    /// The parameter it was seen at.
+    at: f64,
+    /// How far past what it may be the span is, in parts of the aim: `reach`, or beside a pole the
+    /// edge passes ([`PastPole`]) the aim as many times over as a point is off the edge's foot by
+    /// more than it may be, if that is more. For ranking alone: no distance.
+    rank: f64,
+}
+
 impl EdgeGap<'_> {
     /// The largest distance seen at [`SEEN`] points inside `span` between the surface at
-    /// the pcurve and the edge, less its rounding: a distance the span is known to reach;
-    /// and the parameter it was seen at. Beside a pole the edge passes ([`PastPole`]) a point off
-    /// the edge's foot by more than it may be counts as past the aim `within` by as many times.
+    /// the pcurve and the edge, less its rounding, and how the span ranks ([`Seen`]).
     fn seen(
         &self,
         pcurve: &Curve2,
@@ -2629,12 +2646,13 @@ impl EdgeGap<'_> {
         within: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(f64, f64), PcurveFitError> {
+    ) -> Result<Seen, PcurveFitError> {
         stop.check().map_err(|_| PcurveFitError::Stopped)?;
         budget
             .charge(u64::from(SEEN))
             .map_err(PcurveFitError::Exhausted)?;
         let mut most = (0.0_f64, span.min());
+        let mut rank = 0.0_f64;
         for i in 1..=SEEN {
             let s = (f64::from(i) - 0.5) / f64::from(SEEN);
             let t = span.min() * (1.0 - s) + span.max() * s;
@@ -2650,13 +2668,17 @@ impl EdgeGap<'_> {
                 };
                 if let Some((uv, _)) = local_foot(n, q, pcurve.point(t), budget, stop)? {
                     let off = (self.surface.point(uv) - p).length();
-                    if off > may && within * (off / may) > most.0 {
-                        most = (within * (off / may), t);
+                    if off > may {
+                        rank = rank.max(within * (off / may));
                     }
                 }
             }
         }
-        Ok(most)
+        Ok(Seen {
+            reach: most.0,
+            at: most.1,
+            rank: rank.max(most.0),
+        })
     }
 
     /// The largest distance seen, as [`EdgeGap::seen`], at [`SEEN_PER_CURVE_SPAN`] points
@@ -2765,13 +2787,15 @@ impl SpanCertificate<2> for EdgeGap<'_> {
         // search halves the span seen furthest past, so the round is not certified (its
         // bounds are left infinite, which they are).
         let mut seen = Vec::with_capacity(spans.len());
+        let mut ranks = Vec::with_capacity(spans.len());
         let mut worst = (f64::NEG_INFINITY, 0.0);
         for span in spans {
-            let (d, t) = self.seen(&pcurve, span, within, budget, stop)?;
-            if d > worst.0 {
-                worst = (d, t);
+            let s = self.seen(&pcurve, span, within, budget, stop)?;
+            if s.reach > worst.0 {
+                worst = (s.reach, s.at);
             }
-            seen.push(d);
+            seen.push(s.reach);
+            ranks.push(s.rank);
         }
         // A round seen past the aim by less than [`CLOSE`] of it, and no less than the round
         // before: the halving gained nothing there, so the edge itself may be off past the
@@ -2781,7 +2805,12 @@ impl SpanCertificate<2> for EdgeGap<'_> {
         if stalled {
             self.stalls(&pcurve, worst.1, within, budget, stop)?;
         }
-        if worst.0 > within {
+        // A round some span of which swings beside a pole ([`PastPole`]) is not the last either: it
+        // is left unproved the same way, its spans keep what they are known to reach, and which
+        // one is halved is told apart from that.
+        let swings = ranks.iter().any(|&r| r > within);
+        self.priorities = swings.then_some(ranks);
+        if worst.0 > within || swings {
             return Ok(seen
                 .into_iter()
                 .map(|lower| Certified {
@@ -2895,6 +2924,10 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             }
         }
         Ok(out)
+    }
+
+    fn priorities(&mut self) -> Option<Vec<f64>> {
+        self.priorities.take()
     }
 }
 
