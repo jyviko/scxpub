@@ -278,6 +278,29 @@ impl Overflow {
     }
 }
 
+/// What closes a round's end where the face its edge ends on stops at the wall
+/// (`#{ surface: "tangent" | "follow" }`): scx's `scx_blend::SurfaceExtension`. The pin always
+/// follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extension {
+    /// The face's tangent plane at the wall.
+    Tangent,
+    /// The face's own surface carried on.
+    Follow,
+}
+
+impl Extension {
+    /// The law a script names.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "tangent" => Some(Self::Tangent),
+            "follow" => Some(Self::Follow),
+            _ => None,
+        }
+    }
+}
+
 /// One shape of the recipe. Operands are earlier nodes, by index.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
@@ -338,6 +361,8 @@ pub enum Node {
         overflow: Option<Overflow>,
         /// What the blend does at a wall's foot inside its band, else scx's default (it stops).
         wall_foot: Option<Foot>,
+        /// The surface extension asked, else scx's default (the pin has one law, follow).
+        extension: Option<Extension>,
         /// A round's radius law along its edges, `size` its radius at the start
         /// ([`crate::law`], PF6354); none for a constant size.
         law: Option<crate::law::Law>,

@@ -1663,6 +1663,20 @@ pub enum NotHonoured {
     /// reach the round's axis; a spindle torus whose arc stays clear is kept, row `PF6105`),
     /// so the round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
     EdgeRolledPast,
+    /// The pick (a round asked to end at `vertex` on the tangent plane of the face its wall
+    /// stands on, `SurfaceExtension::Tangent`) ends there on that face carried on instead, as
+    /// under `Follow` (row `PF6136`, Brett D120): the face's slope changes along the wall (a
+    /// cone under a flat wall), and the ruled surface straight on from it is not built yet.
+    EndFollowsFace {
+        /// The vertex of the end.
+        vertex: VertexId,
+    },
+    /// As [`Self::EndFollowsFace`], but whether the round follows the face or that face was
+    /// there under it already is not shown either way.
+    EndNotVerified {
+        /// The vertex of the end.
+        vertex: VertexId,
+    },
     /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs on
     /// into another round of the same size and section with no corner between them (a join
     /// of one chain, smooth or ending on a cliff): there is no corner to set back (row

@@ -417,6 +417,7 @@ fn through_later_round(
     let opts = BlendOptions {
         turn: TurnChoice::Mitre,
         voids: crate::Voids::Keep,
+        surface_extension: crate::SurfaceExtension::Follow,
         ..BlendOptions::default()
     };
     let rounded = match blend_step(sb, &[ask], &opts, cx) {

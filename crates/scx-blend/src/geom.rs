@@ -16110,8 +16110,9 @@ mod tests {
                 section: Section::Circle,
             };
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let plan = crate::plan::plan_under(&body, &[ask], mm(tol), &mut budget, &stop, proofs)
-                .unwrap();
+            let plan =
+                crate::plan::plan_under(&body, &[ask], mm(tol), &mut budget, &stop, proofs.into())
+                    .unwrap();
             let traced = &plan.chains()[0].trace().unwrap().runs()[0];
             for bounded in 0..2_usize {
                 let mut swapped = [None; 2];

@@ -2047,6 +2047,7 @@ fn rebuild<K>(
             // opens one (row PF7217)
             voids: scx_blend::Voids::Keep,
             edge_turns: carried_mitres(body, &moved, &rounds, bridges),
+            surface_extension: scx_blend::SurfaceExtension::Follow,
             ..scx_blend::BlendOptions::default()
         };
         let made = crate::direct::stage(

@@ -1239,7 +1239,7 @@ mod tests {
             tolerance,
             &mut budget,
             &stop,
-            proofs,
+            proofs.into(),
             cx.promotes(),
         )
         .unwrap();

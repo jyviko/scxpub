@@ -161557,3 +161557,64 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF6136, PF7203, PF7246 as built (12-23): a round's end where the face its wall stands on stops at the wall
+
+- Decision (Brett, D120): `Tangent` is the default, `Follow` an option that fails where it cannot. `BlendOptions::surface_extension`. A saved
+  round without the value reads as `Follow` (`SurfaceExtension::saved`), and so do rig records and the pin's replays.
+- Rounds only. A chamfer does not read the choice (`Plan::chamfered`): its class is the level ledge of PF6133 alone, any other end is the
+  face carried on, as solidcore's, and no notice is made of it. One edge's chamfer and round can so end differently on a tilted nose or
+  a log. Test: `spline_nose::a_chamfer_does_not_read_the_choice`.
+- `Tangent`: the round ends on that face's tangent plane along the wall, at any tilt. The class (`free_cap::tangent_class`) is the topology's:
+  a plain end of a convex edge whose end face stops at the wall. A face that is there under the whole round (a cylinder sticking out past the
+  block) is the end under either value.
+- The class and the cap's proof read a NURBS face in the ledge's own frame (`levelled`, `moved_into`): the enclosures are boxes in the
+  coordinates' axes, so the same net turned in space was not decided.
+- An end no free cap closes (a slot or a pocket in the round's corner, a plane that climbs out through the block's top) is cut on the ledge's
+  plane by the crease trim (`end_fits::open_ledge`).
+- `Follow`: no ledge; the face carried on, the pin's end. Refused by name where a nose of one face comes round on itself
+  (`blend_end_turns_round`) and where a net stops at the wall (`blend_end_face_stops`); both were `blend_finish` defects.
+- A slope that changes along the wall (a cone under a flat wall): `Tangent` still follows the face, main's body to the last bit, and says so
+  on the edge (`NotHonoured::EndFollowsFace`). The ruled extension there is not built.
+- Whatever route built it, an end under `Tangent` that follows the face says so (`end_notes`, read off the result: the round meets a face that
+  stops at the wall in a curve outside that face as it was), the ends the class does not take among them. Such a curve is quiet only where
+  the whole of it is proved on the old face, by pieces in the face's own parameters (`end_notes::rib_on`); three points can only show it
+  off. Neither shown: `NotHonoured::EndNotVerified`. Running out of budget says that too, and never refuses the body; the work is in the report's.
+- Where a round is cut on a ledge by the crease trim, the openings that cut itself goes through (a slot, a pocket) are the end's
+  (`crease::at_ledges`): the rim followed from the cut's own edge on the round, wall to wall, however far up the round it runs, where all of it
+  is proved clear of the plane that ends the round at its other end, slanted or not. A rim that reaches that plane, is not told from it, or
+  only touches such an opening at a vertex, and every other contact, is refused as before.
+- A sealed hollow the round reaches, across the ledge's plane or inside its corner, is opened under the default void setting (PF7217). With
+  cavities kept (`Voids::Keep`) it is refused, by each step's room check or by its place (PF7378).
+- Open: a round over a pocket open at the top is refused alone (`blend_breaks_through`) and builds, to its integral, beside a round whose rail
+  leaves its face (`a_slot_at_one_end_lets_no_other_round_open_a_hollow`): only the crease trim reads such contacts.
+- The read of a moved net carries the move's rounding: of a point into the reach and the resolution, each at the end that proves the
+  comparison, and of the two partials into the normal's cone, open where the normal cannot be told from none (`free_cap::Reach::normals`).
+- A loop torn by whole turns of a periodic surface is put back only by its verified jumps, closed, onto the uses the face had, or left whole
+  as it is (`insert::whole_loop`).
+- PF7373 (surface-extension-3 to -5): a block on a log with every face a net ends on the tangent plane as the solids do, at 3, 9 and 16.
+  Stored as nets and then joined, the block's end and the log's end disc stay two faces on one plane, and the end has an edge more than the
+  class took: a support split along an edge at the vertex, carried on smoothly by the face past it, is read as one
+  (`free_cap::ledge_sides`), and the cap's spoke runs over the support itself. The cap's proof reads a long net over
+  the cells cut beside the face's edges after the whole net (`Triangle::clear_of_net`): the log's uv box passes the tangent line by 2
+  degrees, where a control point stands 0.46 off the plane.
+  A net is clear where one line of the cap's plane has the whole section of its points' hull by the slab about that plane on its far side:
+  the crossings of segments between points on opposite sides too. The slab is as thick as the face's recorded accuracy and the
+  restriction's proved error (`insert::restricted_within`); in the plane the net is held to the tolerance, the error taken off, so a face is held to the
+  tolerance and its own accuracy. A net can cross the cap between points none of which is near the plane
+  (`a_net_that_crosses_between_its_points_is_not_clear`, t2 1239C). A cell is skipped only where the face is proved off it, and read
+  whole; one past the net's domain is left to the search over cells.
+- The notice compares a round's end with the face as it was only where the two nets are proved one over the domain they share: one degree,
+  one knot vector, points and weights that agree (`end_notes::same_chart`). Points that agree at chosen parameters prove nothing.
+- Where the split support stands on a log that sticks out under it, so the log is there under the whole round, the round lands on the log
+  under either choice (`a_split_support_on_a_log_that_sticks_out_ends_on_the_log`).
+- `Follow` on the first body at 9 and 16 was a wrong body on main (394.231910 and 1245.967519 removed: a flat end through the vertex). It is
+  refused by name now (`free_cap::follows_past_split`); solidcore builds both (378.161019, 1171.188883). Building it is row PF7673.
+- The wall's edge may be a curve that stays in the tangent plane (row PF7662's plate), under either choice: `Tangent` ends on the flat, `Follow` on
+  the lower round carried on. `free_cap::stays_on` encloses each piece's height over that plane from the curve's own weighted points and
+  knots. A curve cut to the piece first can lose the terms of its greatest weights, and was certified without them (t2 1252Z).
+- Truth: closed forms and integrals over the round's corner, no kernel. Tests: scx-blend `tests/spline_nose.rs`, `tests/carry_on.rs`; the case
+  lab's `cylinder_out_of_nowhere`. The pin's side: docs/12 `pin-round-end-follows-nose-cylinder`.
+- sampled: none. retries: none. slow-downs: a ledge whose cap is not proved takes the crease trim, a Boolean. pin-shape: `Follow`. splits: none.
+- Cost, building the shape, a round of 9, the full check and a mesh together (instructions:u, release, Prove): a block on a log 0.20G under
+  `Tangent`, 6.26G under `Follow`.
