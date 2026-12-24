@@ -2106,3 +2106,61 @@ fn a_held_chamfers_feet_jet_is_the_slope_of_its_feet() {
     }
     assert!(off > 1e-3, "the held series: {off}");
 }
+
+/// t2 1245C's control: a stored span of 1 whose one coordinate runs from 0 to 0.1 at the rate 1 at
+/// both ends turns back between them, its rate -0.35 at the middle, and passes 0.05 three times.
+/// The range over the span and over a stretch about its middle hold that wherever the span starts,
+/// at `t = 2^21` as at 0, and read either way along; over the ends' stretches it keeps its sign.
+#[test]
+fn a_stored_spans_reversal_is_in_its_rates_wherever_it_starts() {
+    let knot = |t: f64, x: f64, dx: f64| RailKnot {
+        station: super::KnotAt::Sampled {
+            near: crate::blend::FeetNear {
+                t,
+                uv: [Point2::new(x, 0.0), Point2::new(0.0, 0.0)],
+                feet: [Point3::ORIGIN; 2],
+                centre: Point3::ORIGIN,
+                offsets: [0.0; 2],
+                residual: 0.0,
+            },
+            seed: [Point2::new(x, 0.0), Point2::new(0.0, 0.0)],
+        },
+        side: Approach::Above,
+        dx: [dx, 0.0, 0.0, 0.0],
+        xe: [scx_num::interval::Ivl::from(0.0); 4],
+        dxe: [scx_num::interval::Ivl::from(0.0); 4],
+        fourth: [0.0; 4],
+        rate: 0.0,
+        row_rate: 0.0,
+        probe_met_knot_line: false,
+        sampled: true,
+        held: station::Held::Read,
+    };
+    for from in [0.0, 2_097_152.0, -2_097_153.0] {
+        for sign in [1.0, -1.0] {
+            // rising from 0 to 0.1, or falling back from 0.1 to 0
+            let (x0, x1) = if sign > 0.0 { (0.0, 0.1) } else { (0.1, 0.0) };
+            let (a, b) = (knot(from, x0, sign), knot(from + 1.0, x1, sign));
+            let fit = |s: f64| super::hermite(&a, &b, from + s)[0] - 0.05;
+            let (p, q) = (fit(0.125) * sign, fit(0.875) * sign);
+            assert!(
+                p > 0.0 && q < 0.0,
+                "{from} {sign}: it leaves and comes back"
+            );
+            let over = |lo: f64, hi: f64| super::rates_between(&a, &b, [from + lo, from + hi])[0];
+            let middle = scx_num::interval::Ivl::from(-0.35 * sign);
+            for r in [over(0.0, 1.0), over(0.375, 0.625), over(0.5, 0.5)] {
+                assert!(
+                    r.lo <= middle.lo && middle.hi <= r.hi,
+                    "{from} {sign}: {r:?}"
+                );
+            }
+            let whole = over(0.0, 1.0);
+            assert!(whole.lo < 0.0 && whole.hi > 0.0, "{from} {sign}: {whole:?}");
+            for r in [over(0.0, 0.0625), over(0.9375, 1.0)] {
+                let (near, far) = (r.lo * sign, r.hi * sign);
+                assert!(near > 0.0 && far > 0.0, "{from} {sign}: {r:?}");
+            }
+        }
+    }
+}

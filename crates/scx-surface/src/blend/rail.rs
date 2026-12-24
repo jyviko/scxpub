@@ -1722,27 +1722,30 @@ fn hermite(a: &RailKnot, b: &RailKnot, t: f64) -> [f64; 4] {
     })
 }
 
-/// The range over `sub` of the derivative of [`hermite`]'s interpolant: a quadratic, held by
-/// the hull of its three Bézier coefficients there. Over a stretch shorter than the sampled
-/// rates' own step the chord's slope is rounding: the knots' rates alone.
+/// The range over `sub` of the derivative of [`hermite`]'s interpolant, the stored data taken as they
+/// are: a quadratic, held by the hull of its three Bezier coefficients there, each rounded outward.
+/// The same rule at every length: over a stretch so short that its chord's slope is the feet's own
+/// rounding the range is wide, and so is what the stored cubic does there (t2 1245C: its reversal
+/// was thrown away for the knots' rates). Of two knots at one parameter, no cubic, their rates.
 fn rates_between(a: &RailKnot, b: &RailKnot, [lo, hi]: [f64; 2]) -> [Ivl; 4] {
-    let h = b.t() - a.t();
+    let (start, end) = (Ivl::from(a.t()), Ivl::from(b.t()));
     let (xa, xb) = (a.x(), b.x());
     core::array::from_fn(|i| {
-        let (da, db) = (at4(a.dx, i), at4(b.dx, i));
-        if h.abs() <= SAMPLED_STEP * (1.0 + a.t().abs()) {
-            return Ivl::from(da).hull(Ivl::from(db));
+        let [da, db] = [a.dx, b.dx].map(|x| Ivl::from(at4(x, i)));
+        if a.t() == b.t() {
+            return da.hull(db);
         }
-        let chord = (at4(xb, i) - at4(xa, i)) / h;
-        let at = |t: f64| {
-            let s = (t - a.t()) / h;
-            let mid = 3.0 * chord - da - db;
-            let r = 1.0 - s;
-            r * r * da + 2.0 * r * s * mid + s * s * db
+        let h = end - start;
+        let chord = (Ivl::from(at4(xb, i)) - Ivl::from(at4(xa, i))) / h;
+        let mid = Ivl::from(3.0) * chord - da - db;
+        let share = |t: f64| (Ivl::from(t) - start) / h;
+        let (s, e) = (share(lo), share(hi));
+        let one = Ivl::from(1.0);
+        // the derivative's polar form, its coefficients over the stretch
+        let at = |p: Ivl, q: Ivl| {
+            (one - p) * (one - q) * da + (p * (one - q) + q * (one - p)) * mid + p * q * db
         };
-        let (p, m, q) = (at(lo), at(0.5 * (lo + hi)), at(hi));
-        let mid = 2.0 * m - 0.5 * (p + q);
-        Ivl::from(p).hull(Ivl::from(q)).hull(Ivl::from(mid))
+        at(s, s).hull(at(s, e)).hull(at(e, e))
     })
 }
 
