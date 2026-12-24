@@ -24,7 +24,8 @@
 //!   (rulings D108 and D129, rows PF7508 and PF7643).
 //! - The stock seen through a hole that goes all through a post and ends where the post does:
 //!   a tube's end pushed into the plate cuts a ring (D129 again).
-//! - One reached through a window: from a wall's outline into a hole of that wall.
+//! - Where the move adds, one reached through a window: from a wall's outline into a hole of that
+//!   wall. A slot through a boss is left as it is, passed or not.
 //! - One that has no part in the gap.
 //! - Where the move adds, one with material over all of it before the target: the floor of a
 //!   slot through a boss. The boss goes on over it, and the slot is left as a void, as a bore
@@ -248,9 +249,10 @@ impl<'b> Front<'b> {
                 continue;
             }
             for l in face.loops() {
-                // Round the loop it came by, and from a hole in the face out to its outline;
-                // never in at a window.
-                if at(l) == by || outer(l) {
+                // Round the loop it came by, and from a hole in the face out to its outline.
+                // In at a window only where it cuts: what is found there beside the gap has no
+                // part in it, and a bar across the gap has.
+                if at(l) == by || outer(l) || self.way < 0.0 {
                     done.insert(at(l));
                     self.cross(l, level, &mut open);
                 }

@@ -239,10 +239,12 @@ fn tops_at_several_heights_join_one_by_one() {
     moved(&headed, 20., 25., 1600. * 45.);
 }
 
-/// A slot through the boss that the plate wholly passes is a void in the block, as a bore is.
+/// A slot through the boss is not the plate's to fill, as a bore is not: open to above where the
+/// plate stops in it, a void in the block where the plate wholly passes it.
 #[test]
 fn a_slot_through_the_boss_is_left_as_a_void() {
     let b = less(&bossed(), &[block([10., 18., 25.], [30., 22., 30.])]);
+    moved(&b, 20., 7., 1600. * 27. + 100. * 13. - 10. * 4. * 5.);
     moved(&b, 20., 25., 1600. * 45. - 10. * 4. * 5.);
 }
 
@@ -302,7 +304,8 @@ fn a_top_moved_past_a_round_holes_floor_is_refused() {
     moved(&tube, 40., -25., 1600. * 20. - PI * (36. - 9.) * 5.);
 }
 
-/// Neither command builds the top face at `z` moved up by `by`.
+/// Neither command builds the top face at `z` moved up by `by`. Offset Face may name the band that
+/// closes first and the room there is.
 fn refused(b: &Brep, z: f64, by: f64) {
     let (f, by) = (top(b, z), mm(by));
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -316,9 +319,10 @@ fn refused(b: &Brep, z: f64, by: f64) {
             assert!(
                 matches!(
                     said,
-                    Some(OffsetError::Unsupported(
-                        OffsetUnsupported::TopologyChanges { .. }
-                    ))
+                    Some(
+                        OffsetError::FaceCloses { .. }
+                            | OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+                    )
                 ),
                 "{said:?}"
             );

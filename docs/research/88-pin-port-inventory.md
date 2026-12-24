@@ -161199,8 +161199,8 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   keeps its own footprint (D108, D129): a raised step stands the other way about, a boss sunk into
   its plate leaves a pocket, and a boss flush with the plate's side keeps an open notch over it when
   the plate is raised past it (71500).
-- **Also kept.** A pin standing on the floor; a hole down the boss; a slot through the boss, left as
-  a void as a bore is; the ring a tube cuts in its plate.
+- **Also kept.** A pin standing on the floor; a hole down the boss; a slot through the boss, as a bore is, whether
+  the plate stops in it or passes it; the ring a tube cuts in its plate.
 - **Refused.** `TopologyChanges` where the top or floor reaches out past the face's own outline (an
   arm over the plate's side), and where a cut comes near another solid of the body.
 - **Round holes.** `direct/pull.rs` cut the footprint past a round hole's floor (36282.7433 for
