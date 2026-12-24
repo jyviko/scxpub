@@ -105,8 +105,8 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::Surface;
+use scx_nurbs::Approach;
+use scx_surface::{Surface, SurfaceError};
 
 use crate::analytic::{self, Contact};
 use crate::error::{Refusal, SingularKind, SsiError};
