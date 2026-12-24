@@ -157015,3 +157015,23 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   the start, the end and the middle knot, angles on both sides of the limit).
 
 sampled: none. retries: none. slow-downs: none. pin-shape: none. splits: none.
+
+## PF8118 as built (2026-12-24): a contact asked finer than its bounds' rounding ends
+
+Two parallel cylinders 2.73 apart, asked for a width of 1e-13 of their size, cut cells up their nearest line until the
+budget ran out. Their gap had a closed-form bound (`tube_gap`) less a flat 128 roundings of the coordinates, 6.8e-12 at 100
+off the origin; the search told a bracket out of reach only at 32 roundings, 1.6e-12.
+
+- `contact/profile.rs`: the bound between two tubes, and a tube and a plane, is worked out in intervals from the numbers the
+  shapes store (origins, directions, parameters, radii) and the differences of the ends, for any direction: proved to a few
+  roundings of the distance. A plane face whose edges are circles lies in a disc (`disc`), which has the same bound: a rod's end 1e-5
+  off another rod kept its lower end short of the width.
+- A line's end and a cone's radius are sums whose terms may cancel; the older bounds that allow for rounding by the sum's
+  size now allow for a line's terms, and are left out for a cone whose terms are far larger than its radii.
+- `contact.rs`, `Held`: a bracket under 1024 roundings is compared each time the work since the search began is four times what it was
+  (4096 units at least), and one not a quarter narrower ends `Short::Precision` with the bracket reached.
+- `contact.rs`, `MOST_WAITING`: the heap holds at most `2^22` pairs, asked before it grows. A pair with no room counts in
+  the bracket's lower end, and the search ends as a spent budget does. The pin holds `2^18`.
+- Tests: `contact_line.rs` (closed forms, unit ceilings, rods of radius 0.05, 5 and 5000 near and far), `profile.rs`, `contact.rs` (a full heap).
+- Left: walls that are NURBS twins of parallel cylinders still close by cells only.
+- sampled: none. retries: none. slow-downs: none measured.
