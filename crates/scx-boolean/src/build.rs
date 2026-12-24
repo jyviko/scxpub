@@ -4644,8 +4644,9 @@ struct Join {
     accuracy: Option<Arc<Recorded>>,
     /// Whether `gone` was read [`backwards`]: its uses' pcurves run the other way.
     turned: bool,
-    /// Whether both edges are pieces of the one curve, in one parameter: what each states of
-    /// its curve it states of the joined one.
+    /// Whether both edges are pieces of the one curve, in one parameter, and the joined edge's
+    /// record is true of both ([`Recorded::larger_covers`]): what each states of its curve it
+    /// states of the joined one.
     one_curve: bool,
 }
 
@@ -4765,7 +4766,13 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     }
     // What the joined edge claims covers both pieces ([`joined_accuracy`]).
     let accuracy;
-    let one_curve = !turned && c0 == c1;
+    let one_curve = !turned
+        && c0 == c1
+        && Recorded::larger_covers(
+            first.accuracy(),
+            second.accuracy(),
+            ops.a.resolution().zone(),
+        );
     let (curve, interval) = if c0 == c1 {
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)

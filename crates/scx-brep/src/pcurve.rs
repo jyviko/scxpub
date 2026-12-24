@@ -721,8 +721,10 @@ impl Draft {
     /// those vertices as the pin does. The joined use's bound is the larger of the two: on an end
     /// of the surface each piece's bound must already be about the joined pcurve and the joined
     /// curve, so there the pieces are one pcurve to the bit, their intervals meet and end where
-    /// `keep`'s does to the bit, and `one_curve` says both edges were one parametrized curve. Lines
-    /// a rounding apart are not one: a net may be that steep beside its end. The pin drops the
+    /// `keep`'s does to the bit, and `one_curve` says both edges were one parametrized curve, the
+    /// joined edge's record true of both. Lines a rounding apart are not one: a net may be that
+    /// steep beside its end. Nor may a piece that states no length take a finer one from the
+    /// other ([`Recorded::larger_covers`]). The pin drops the
     /// joined edge's curve onto the face again (`delete_topological_vertex_joining`,
     /// `get_or_create_uv_trim_curve`); the pieces' pcurves run on are the pcurve of the joined
     /// curve, so nothing is fitted. `kept` is unchanged where the face's uses are exact
@@ -804,7 +806,10 @@ impl Draft {
             if iso_at(&pc, 0).is_none() && iso_at(&pc, 1).is_none() {
                 return;
             }
-            on_end = one_curve && is_one_run(first, then, *interval) && is_at_end(surface, &pc);
+            on_end = one_curve
+                && is_one_run(first, then, *interval)
+                && is_at_end(surface, &pc)
+                && Recorded::larger_covers(ba.as_deref(), bb.as_deref(), doc.resolution().zone());
             let kind = Kind::Curve {
                 pc,
                 interval: over,
@@ -5545,7 +5550,7 @@ mod side_runs {
     use std::sync::Arc;
 
     use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::cert::{Basis, Recorded};
+    use scx_num::cert::{Basis, Owed, Recorded};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Sense;
     use scx_num::units::{Accuracy, Length};
@@ -5586,9 +5591,49 @@ mod side_runs {
         Surface::Nurbs(Arc::new(net.unwrap()))
     }
 
-    /// Whether [`Draft::kept_run_on`] joins two uses, used one way, of the line `(t, 0, 0)` over
-    /// `[0, 1]` and `[from, 2]`, the first at `u = 0`, the second at `u = aside`.
-    fn joins(aside: f64, from: f64, one_curve: bool) -> bool {
+    /// `S(u, v) = (v, u - 2^-18 h(v), 0)`, `u` in `[0, 1]`, `h` linear between 0 at `v` = 0, 1 and
+    /// 2, and 1 at `at`: its side `u = 0` is on the line `(t, 0, 0)` at both ends of both halves
+    /// and `2^-18` off it at `at`.
+    fn bumped(at: f64) -> Surface {
+        let vs = if at < 1.0 {
+            [0.0, at, 1.0, 2.0]
+        } else {
+            [0.0, 1.0, at, 2.0]
+        };
+        let points = [0.0, 1.0]
+            .into_iter()
+            .flat_map(|u| {
+                vs.map(|v| {
+                    let h = if v == at { 1.0 } else { 0.0 };
+                    [v, u - h / f64::from(1 << 18), 0.0]
+                })
+            })
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, vs[1], vs[2], 2.0, 2.0]).unwrap(),
+            Net::new(2, 4, points).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    type Record = Option<Arc<Recorded>>;
+
+    fn record(mm: f64, basis: Basis) -> Record {
+        let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+        Some(Arc::new(Recorded { acc, basis }))
+    }
+
+    /// The joined use's record where [`Draft::kept_run_on`] joins two uses, used one way, of the
+    /// line `(t, 0, 0)` over `[0, 1]` and `[from, 2]` with the records `bounds`, the first at
+    /// `u = 0`, the second at `u = aside`; `None` where it leaves them.
+    fn run_on(
+        surface: &Surface,
+        (aside, from): (f64, f64),
+        [first, second]: [Record; 2],
+        one_curve: bool,
+    ) -> Option<Record> {
         let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
         let mut draft = Draft::new();
         let mut vertex = |x: f64| {
@@ -5604,32 +5649,36 @@ mod side_runs {
         };
         let keep = draft.add_edge(EdgeGeom::new(shape, ends)).unwrap();
         let gone = EdgeId::from_raw(keep.raw() + 1);
-        let item = |edge, u: f64, interval| Item {
-            edge,
-            sense: Sense::Forward,
-            kind: Kind::Curve {
+        let held = |edge, u: f64, interval, bound| {
+            let kind = Kind::Curve {
                 pc: Curve2::Line(Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap()),
                 interval,
                 projected: false,
-                bound: Some(Arc::new(Recorded {
-                    acc: Accuracy::new(Length::from_mm(1.0 / f64::from(1 << 24))).unwrap(),
-                    basis: Basis::Stated,
-                })),
+                bound,
                 proof: None,
-            },
-            start_budget: 1e-5,
-            end_budget: 1e-5,
+            };
+            let item = Item {
+                edge,
+                sense: Sense::Forward,
+                kind,
+                start_budget: 1e-5,
+                end_budget: 1e-5,
+            };
+            KeptUses {
+                items: [((edge, true), item)].into(),
+                held: true,
+                ..KeptUses::new()
+            }
         };
-        let held = |i: Item| KeptUses {
-            items: [((i.edge, true), i)].into(),
-            held: true,
-            ..KeptUses::new()
-        };
-        let pieces = held(item(keep, 0.0, over(0.0, 1.0)));
-        let mut kept = held(item(gone, aside, over(from, 2.0)));
+        let pieces = held(keep, 0.0, over(0.0, 1.0), first);
+        let mut kept = held(gone, aside, over(from, 2.0), second);
         let doc = Document::default();
-        draft.kept_run_on(&steep(), &mut kept, &pieces, keep, gone, one_curve, &doc);
-        kept.items.contains_key(&(keep, true))
+        draft.kept_run_on(surface, &mut kept, &pieces, keep, gone, one_curve, &doc);
+        let joined = kept.items.remove(&(keep, true))?;
+        let Kind::Curve { bound, .. } = joined.kind else {
+            panic!("{joined:?}");
+        };
+        Some(bound)
     }
 
     /// Two pieces along the end of a net join only where each one's bound is about the joined
@@ -5638,13 +5687,61 @@ mod side_runs {
     /// net is `2^-11` from the edge.
     #[test]
     fn a_bound_is_not_carried_to_the_line_beside_it() {
-        let off = |u: f64| steep().point(Point2::new(u, 1.5)).y.abs();
-        assert!(off(ASIDE) < 1.0 / f64::from(1 << 24), "{}", off(ASIDE));
+        let net = steep();
+        let off = |u: f64| net.point(Point2::new(u, 1.5)).y.abs();
+        let fine = 1.0 / f64::from(1 << 24);
+        assert!(off(ASIDE) < fine, "{}", off(ASIDE));
         assert!(off(0.0) > 4e-4, "{}", off(0.0));
 
-        assert!(joins(0.0, 1.0, true));
-        assert!(!joins(ASIDE, 1.0, true));
-        assert!(!joins(0.0, 1.0 + 1e-15, true), "a joint a rounding apart");
-        assert!(!joins(0.0, 1.0, false), "two curves");
+        let joins = |at, one_curve| {
+            let both = [record(fine, Basis::Stated), record(fine, Basis::Stated)];
+            run_on(&net, at, both, one_curve).is_some()
+        };
+        assert!(joins((0.0, 1.0), true));
+        assert!(!joins((ASIDE, 1.0), true));
+        assert!(!joins((0.0, 1.0 + 1e-15), true), "a joint a rounding apart");
+        assert!(!joins((0.0, 1.0), false), "two curves");
+    }
+
+    /// A piece that states no length is within the body's resolution of its edge and may be
+    /// farther than the other piece states, here `2^-18` for `2^-24`: the two stay two, whichever
+    /// of them it is, and where its record is a debt with no length too. Pieces that both state
+    /// none join and still state none, owing what either owed; a length of the resolution or
+    /// more holds for both.
+    #[test]
+    fn a_piece_that_states_no_length_takes_no_finer_one() {
+        let owed = Basis::Decided {
+            owed: Owed::TangentTrace,
+        };
+        let debt = || record(0.0, owed);
+        let zone = Document::default().resolution().zone().mm();
+        let fine = 1.0 / f64::from(1 << 24);
+        for (at, unstated_first) in [(0.5, true), (1.5, false)] {
+            let net = bumped(at);
+            let off = |v: f64| net.point(Point2::new(0.0, v)).y.abs();
+            assert!(off(at) > 60.0 * fine && off(at) < zone, "{}", off(at));
+            assert!(off(2.0 - at) < fine, "{}", off(2.0 - at));
+
+            let run = |stated: Record, unstated: Record| {
+                let both = if unstated_first {
+                    [unstated, stated]
+                } else {
+                    [stated, unstated]
+                };
+                run_on(&net, (0.0, 1.0), both, true)
+            };
+            for unstated in [None, debt()] {
+                for stated in [record(fine, Basis::Stated), record(0.0, Basis::Stated)] {
+                    assert_eq!(run(stated, unstated.clone()), None, "{at} {unstated:?}");
+                }
+            }
+            assert_eq!(run(None, None), Some(None));
+            assert_eq!(run(None, debt()), Some(debt()));
+            assert_eq!(run(debt(), None), Some(debt()));
+            let wide = record(2.0 * zone, Basis::Stated);
+            assert_eq!(run(wide.clone(), None), Some(wide));
+            let joined = run(record(2.0 * zone, Basis::Stated), debt());
+            assert_eq!(joined, Some(record(2.0 * zone, owed)));
+        }
     }
 }
