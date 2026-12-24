@@ -556,7 +556,7 @@ fn dot(at: Point3, curves: usize) -> Vec<PatchSide> {
     vec![PatchSide::new(Curve::Nurbs(c.into()), on); curves]
 }
 
-fn crosses_its_centre<R>(made: Result<Made<R>, MakeError>) -> bool {
+fn crosses_its_centre<R>(made: &Result<Made<R>, MakeError>) -> bool {
     matches!(
         made,
         Err(MakeError::Loft(LoftError::Refused(
@@ -585,17 +585,17 @@ fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
             };
             let through = waist(0.5);
             let capped = loft_capped(&through, 3, &mut PlainCx::new().cx(&doc));
-            assert!(crosses_its_centre(capped), "{round} {nurbs}");
+            assert!(crosses_its_centre(&capped), "{round} {nurbs}");
             let free = [Leave::default(); 2];
             let sheet = loft_sheet(&through, 3, free, &mut PlainCx::new().cx(&doc));
-            assert!(crosses_its_centre(sheet), "{round} {nurbs}");
+            assert!(crosses_its_centre(&sheet), "{round} {nurbs}");
             let holed: Vec<Vec<_>> = through
                 .into_iter()
                 .zip([0.0, 8.0, 40.0])
                 .map(|(hole, z)| vec![ring(z, 50.0, nurbs), hole])
                 .collect();
             let holed = loft_capped_loops(&holed, 3, &mut PlainCx::new().cx(&doc));
-            assert!(crosses_its_centre(holed), "{round} {nurbs}");
+            assert!(crosses_its_centre(&holed), "{round} {nurbs}");
 
             let open = loft_capped(&waist(12.0), 3, &mut PlainCx::new().cx(&doc)).unwrap();
             if round {
@@ -624,7 +624,7 @@ fn a_sheet_turned_half_round_is_two_that_share_a_vertex() {
         let free = [Leave::default(); 2];
         loft_sheet(&sides, 3, free, &mut PlainCx::new().cx(&doc))
     };
-    assert!(crosses_its_centre(open([20.0, 0.5, 60.0])));
+    assert!(crosses_its_centre(&open([20.0, 0.5, 60.0])));
     let round = [
         ring(0.0, 20.0, true),
         ring(20.0, 15.0, true),
