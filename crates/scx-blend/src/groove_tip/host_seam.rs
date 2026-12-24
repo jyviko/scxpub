@@ -247,40 +247,74 @@ pub(super) fn put_back(
     }
     let zone = united.resolution().zone();
     let least = zone.mm() / (t.major().mm() + t.minor().mm());
-    // the seams partly there first: their ends are the face's own vertices
-    let mut gaps: Vec<(bool, Cut)> = Vec::new();
+    // the stretches of one circle that run on from one another are cut together: alone, one that
+    // ends where the next begins would end inside the face
+    let mut gaps: Vec<(f64, Vec<Cut>)> = Vec::new();
+    let mut chains: Vec<Vec<(&Seam, Extent1d)>> = Vec::new();
     for s in own.iter().filter(|s| matches!(s.curve, Curve::Circle(_))) {
         for gap in missing(done.as_ref().map_or(united, |d| &d.body), s, least) {
-            let whole = gap.length() >= TAU - least;
-            gaps.push((
-                whole,
-                if whole {
-                    Cut::whole(s.curve.clone())
-                } else {
-                    Cut::over(s.curve.clone(), gap)
-                },
-            ));
+            // (an end at a vertex the body has needs no other stretch to meet)
+            let open = |(s, g): &(&Seam, Extent1d)| {
+                [g.min(), g.max()]
+                    .map(|t| s.curve.point(t))
+                    .into_iter()
+                    .filter(|p| {
+                        united
+                            .vertices()
+                            .all(|v| v.point().distance(*p) > zone.mm())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mine = open(&(s, gap));
+            let (joined, rest): (Vec<_>, Vec<_>) = chains.into_iter().partition(|c| {
+                c.iter().any(|other| {
+                    one_circle(&other.0.curve, &s.curve, zone.mm())
+                        && open(other)
+                            .iter()
+                            .any(|p| mine.iter().any(|q| p.distance(*q) <= zone.mm()))
+                })
+            });
+            chains = rest;
+            chains.push(joined.into_iter().flatten().chain([(s, gap)]).collect());
         }
     }
-    gaps.sort_by_key(|g| g.0);
-    for (_, cut) in gaps {
+    for chain in chains {
+        let long = chain.iter().map(|(_, g)| g.length()).sum();
+        let cuts = chain.into_iter().map(|(s, gap)| {
+            if gap.length() >= TAU - least {
+                Cut::whole(s.curve.clone())
+            } else {
+                Cut::over(s.curve.clone(), gap)
+            }
+        });
+        gaps.push((long, cuts.collect()));
+    }
+    // the circles partly there first: their ends are the face's own vertices
+    gaps.sort_by_key(|g| g.0 >= TAU - least);
+    for (_, chain) in gaps {
         let on: Vec<FaceId> = {
             let body = done.as_ref().map_or(united, |d| &d.body);
             let hosts = body.faces().filter(|f| f.surface() == host);
             hosts.map(scx_brep::Face::id).collect()
         };
         for f in on {
-            let body = done.as_ref().map_or(united, |d| &d.body);
-            let made = cx.metered(budget, |cx| {
-                imprint_curves(body, f, core::slice::from_ref(&cut), cx)
-            });
-            match made {
-                Ok(i) => {
-                    done = Some(after(done.take(), i.done));
+            let mut cuts = chain.clone();
+            while !cuts.is_empty() {
+                let body = done.as_ref().map_or(united, |d| &d.body);
+                let made = cx.metered(budget, |cx| imprint_curves(body, f, &cuts, cx));
+                match made {
+                    Ok(i) => {
+                        done = Some(after(done.take(), i.done));
+                        break;
+                    }
+                    // that stretch of the seam lies in what the bevels took, or on another face
+                    Err(BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(k))))
+                        if k < cuts.len() =>
+                    {
+                        cuts.remove(k);
+                    }
+                    Err(e) => return Err(GrooveTipError::Boolean(e)),
                 }
-                // that stretch of the seam lies in what the bevels took, or on another face
-                Err(BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(_)))) => {}
-                Err(e) => return Err(GrooveTipError::Boolean(e)),
             }
         }
     }
