@@ -159015,3 +159015,19 @@ Rods 20 long, of radius 3 and `3 + dr`, crossing at their middles, their leans t
 - **perf:** per pair of leaning cylinder faces, two axis distances; one scan of the operands' faces for each pair of walls; a seam near the other wall, one closed-form root pair; one proved curve search for each traced section of a pair taken up.
 - **Pin:** no function ported; it refuses these (docs/12 `rods-on-nearly-one-axis-refused`).
 - sampled: none new; one fewer (`CoincidentPatches` on equal rods within the resolution). retries: none.
+## PF8248, fillets as built (12-24): an edge on a closed net's seam
+
+A round or chamfer of an edge that another wall's seam cuts in two was refused `trace_closing_undecided` on nets (PF7169 introduced the
+question whether the two pieces' blends close on the shared vertex or run on).
+
+- **Why.** `end_read::net_normal` reads a face's normal at the edge's end by the foot of its point. On the seam of a net whose two ends meet, the foot
+  may be found at the end the edge does not come in on; the whole turn between the two was taken as the reading's own doubt, two knots lay
+  within it, and the end was left unread.
+- **Now** (`end_read::seam_foot`). Where the net is proved to close there to the tolerance along the whole side, the foot is on one end and the
+  edge's own station by the other, the normal is read at the seam on the edge's side. The station must be within the tolerance of that place along
+  both parameters, and how far it is stays the reading's doubt. Anywhere else, an open net included, the read is as before.
+- Tests: `end_read::tests::an_edge_that_starts_on_a_closed_nets_seam_has_the_normal_of_its_own_side` (a cylinder's net, both ends, the foot at
+  either), `a_crease_between_a_foot_and_its_station_leaves_the_normal_unread` (an open net, and a crease beside a seam); difftest `blends_over_the_other_cylinders_seam_hold_on_the_nurbs_twin`.
+- The form twin `pt-e38c67c35421a03d#0` builds again too and stays `invalid`: its finding, an internal pole of the net of a sphere, is on the
+  input twin before the blend.
+- sampled: none. retries: none.
