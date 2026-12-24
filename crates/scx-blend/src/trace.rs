@@ -12068,9 +12068,9 @@ fn seam_at_joint(
 /// setback `far` of it (row `PF7311`: a box on a ball's NURBS twin, every edge rounded; the ball's
 /// seam ends on the junction beside a corner and leaves the strip across the corner's rail): a
 /// NURBS face with no period that closes exactly along one axis, as [`seam_at_joint`] reads it at
-/// a joined end, and closes there without a crease. The rail beside `e` there may meet the cut,
-/// where a net not unrolled ends: the rail stopped at it, and no seam crossed it. A seam at an end
-/// of `e` is read by [`seam_at_joint`] and [`seam_at_turn`].
+/// a joined end, and is smooth there ([`unroll::one_plane_at_cut`]). The rail beside
+/// `e` there may meet the cut, where a net not unrolled ends: the rail stopped at it, and no seam
+/// crossed it. A seam at an end of `e` is read by [`seam_at_joint`] and [`seam_at_turn`].
 ///
 /// # Errors
 ///
@@ -12128,7 +12128,7 @@ fn seam_beside(
                     .proved_apart(*interval, cut, *run, Length::from_mm(far), stop)
                     .map_err(|_| TraceError::Stopped)?;
                 // a crease at the cut is an edge of the body: no rail runs on across it
-                if !apart && Arc::clone(n).with_smooth_periods().period(axis).is_some() {
+                if !apart && unroll::one_plane_at_cut(n, axis) {
                     return Ok(Some(f));
                 }
             }
