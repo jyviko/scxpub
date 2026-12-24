@@ -87,7 +87,7 @@ fn a_pick_that_means_no_face_or_two_is_refused() {
 /// What `rest` leaves unmet in the first mode.
 fn unmet(rest: &str) -> Vec<String> {
     let first = block(rest).into_iter().next();
-    first.map(|m| m.unmet).unwrap_or_default()
+    first.map_or_default(|m| m.unmet)
 }
 
 #[test]

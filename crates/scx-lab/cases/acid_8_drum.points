@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin d917cbe37f
 
 point one
   note Control: one bore. Derived volume 103844.003.
@@ -166,3 +166,16 @@ point bosses_nurbs
   twin scx PF7742 verdict right=analytic
   twin pin PF7742 verdict right=analytic
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
+
+point hollow_lower
+  note Measured failure: scx refuses to keep the lower half of a closed hollow drum cut at z 61, the pin builds it. The smallest body of the acid test's stage 6. Derived volume 52037.341.
+  row PF8275
+  mode sample
+  param bosses no
+  param half lower
+  param holes none
+  param nurbs off
+  param wall 2.0
+  pin {"area":52665.659244779294,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":52037.340714061334}
+  expect known
+  scx {"area":null,"kind":"refused","name":"sides_disagree","node":3,"outcome":"sides_disagree","rank":0,"volume":null}

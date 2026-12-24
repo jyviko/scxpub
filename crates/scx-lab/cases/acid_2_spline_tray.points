@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin d917cbe37f
 
 point round_draft
   note The smallest body scx refused before PF7687: the top round and the 3 degree draft. Derived volume 22263.864, allowance 0.05.
@@ -105,4 +105,16 @@ point bare
   param vented no
   param wall 1.5
   pin {"area":29845.9223089245,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":22028.96396239755}
+  expect match
+
+point round_bosses_draft_vented
+  note The acid test's stage 6: round_bosses_draft with a bore through each hollow boss. Derived volume 22816.784.
+  mode sample
+  param bosses yes
+  param lean 3.0
+  param nurbs off
+  param rounded yes
+  param vented yes
+  param wall 1.5
+  pin {"area":31388.9023773806,"edges":34,"faces":19,"outcome":"valid","rank":4,"vertices":22,"volume":22816.78452446414}
   expect match

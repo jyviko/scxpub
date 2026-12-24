@@ -37,9 +37,14 @@ fn published() -> Vec<String> {
 /// The published cases whose points are owed their NURBS twins (PF5997): cases and points
 /// published after the twins were first recorded. Every other case's points each have theirs;
 /// remove a case from here once `scx-lab-pin points twins` has added them.
-const TWINS_OWED: [&str; 9] = [
+const TWINS_OWED: [&str; 14] = [
+    "acid_10_grazing_union",
     "acid_1_half_torus",
     "acid_2_spline_tray",
+    "acid_3_padded_block",
+    "acid_4_bored_cube",
+    "acid_5_far_box",
+    "acid_6_needle_ball",
     "acid_8_drum",
     "acid_9_twisted_loft",
     "disc_rim_overflow",

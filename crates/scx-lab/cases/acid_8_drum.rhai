@@ -23,13 +23,14 @@
 //   bosses only                   103107.071
 //   five rings + bosses           217298.662   (the acid test's own stage 5)
 //   ring, the part under z 61      74875.659   (the ring less 59 of the drum with 57 of the void)
+//   no hole, the part under z 61   52037.341   (61 of the drum less 59 of the void)
 // Not in the lab yet: stage 7, the upper half mirrored in z 140.
 //
 // PF7690, repaired: where two bores grown by the wall are proved to overlap, scx splits all the bores
 // off the void at once. Before, the ring went hole by hole and took about twice the pin's time, and
 // the five rings with the bosses were refused as if no wall of 2 fitted.
 
-describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and seven bosses, shelled closed. Fails today: nurbs on with two bores or more, or with bosses (PF7739, PF7742, PF7835, PF7836)");
+describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and seven bosses, shelled closed. Fails today: nurbs on with two bores or more, or with bosses (PF7739, PF7742, PF7835, PF7836); keeping the lower half (PF8275)");
 
 let holes  = choice("holes", "one", ["none", "one", "two", "three", "every_second", "ring", "five_rings"]);
 let bosses = choice("bosses", "no", ["no", "yes"]);
@@ -84,11 +85,17 @@ if wall > 0.0 {
     }
     show(out);
     if half != "whole" {
+        // PF8275: the lower half is refused, with any holes or none; the upper half builds.
         // stage 6: the drum cut through at z 61 opens the void; the test keeps both sides, the lab one at a time
         let cut = sheet(frame([-60.0, -60.0, 61.0], x, [0.0, 0.0, -1.0]), line(120.0), 120.0);
         out = split(out, cut, [49.0, 0.0, if half == "upper" { 90.0 } else { 40.0 }]);
-        if half == "lower" && holes == "ring" && bosses == "no" && wall == 2.0 {
-            expect(out, #{ check: "clean", solids: 1, volume: [74875.659, 0.01] });
+        let below = switch `${half} ${holes} ${bosses} ${wall}` {
+            "lower none no 2.0" => 52037.341,
+            "lower ring no 2.0" => 74875.659,
+            _ => 0.0,    // not derived
+        };
+        if below > 0.0 {
+            expect(out, #{ check: "clean", solids: 1, volume: [below, 0.01] });
         } else {
             expect(out, #{ check: "clean", solids: 1 });
         }
@@ -101,7 +108,7 @@ sweep("wall", #{ holes: ["three"], wall: [0.5, 1.0, 1.5, 1.9, 2.0, 2.5] });
 
 gate(#{ });
 gate(#{ holes: "ring" });
-gate(#{ holes: "ring", half: "lower" });
+gate(#{ holes: "none", half: "lower" });
 gate(#{ holes: "five_rings", bosses: "yes" });
 gate(#{ holes: "two" });
 gate(#{ holes: "three" });
