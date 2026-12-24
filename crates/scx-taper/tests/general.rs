@@ -1172,6 +1172,108 @@ fn two_ellipse_arcs_crossing_at_a_corner_are_ruled_to_the_crossing() {
     }
 }
 
+/// A wall ruled to its cut joins the points the clearance reads it by (PF7703,
+/// `walls_apart_cut`): the ellipse arc's quarter-arc parameter, broken at its ellipse's axes, at
+/// `s` and at the affine image of `s` in the part kept, going up and, `u` turned round, going
+/// down. An arc of the ellipse of semi-axes 5 and 3 and the same turned half round about the
+/// middle of its chord: over parts of two quarters, a whole one, and one with its ends 8e-13 and
+/// 1.6e-12 past the axes, which counted by its own sweep is one piece going up and two going
+/// down.
+#[test]
+fn an_ellipse_arcs_wall_is_ruled_in_its_quarters_parameter() {
+    let (t, h) = (0.1, 2.0);
+    let d = t * h;
+    let below = |mut lo: f64, mut hi: f64, f: &dyn Fn(f64) -> bool| {
+        for _ in 0..60 {
+            let m = 0.5 * (lo + hi);
+            if f(m) { lo = m } else { hi = m }
+        }
+        0.5 * (lo + hi)
+    };
+    let mid = |k: f64| (k + 0.5) * FRAC_PI_2;
+    let eighth = fmath::tan(PI / 8.0);
+    let quarters = |t: f64| {
+        let k = (t / FRAC_PI_2).floor();
+        k + 0.5 + 0.5 * fmath::tan(0.5 * (t - mid(k))) / eighth
+    };
+    for ends in [
+        [PI / 6.0, 5.0 * PI / 6.0],
+        [0.3, 2.2],
+        [0.0, FRAC_PI_2],
+        [8e-13, FRAC_PI_2 + 1.6e-12],
+    ] {
+        let [x0, x1] = ends.map(quarters);
+        let at = |s: f64, d: f64| {
+            let x = x0 + s * (x1 - x0);
+            let k = x.floor();
+            let phi = mid(k) + 2.0 * fmath::atan((2.0 * (x - k) - 1.0) * eighth);
+            let (sn, c) = fmath::sin_cos(phi);
+            let l = fmath::hypot(3.0 * c, 5.0 * sn);
+            p(5.0 * c - 3.0 * d * c / l, 3.0 * sn - 5.0 * d * sn / l)
+        };
+        let (a, b) = (at(0.0, 0.0), at(1.0, 0.0));
+        let arc =
+            |c: Point2, ends| Segment::ellipse(c, Vec2::new(5.0, 0.0), 0.6, ends, Sense::Forward);
+        let other = p(a.x + b.x, a.y + b.y);
+        let segs = vec![arc(p(0.0, 0.0), [a, b]), arc(other, [b, a])];
+        // the moved curves cross where two points of this one have the corners' sum: along the
+        // chord the partner's, across it the crossing's
+        let across = |s: f64, q: f64| {
+            let sum = (at(s, d) - a) + (at(q, d) - b);
+            let chord = b - a;
+            (
+                sum.x * chord.x + sum.y * chord.y,
+                sum.y * chord.x - sum.x * chord.y,
+            )
+        };
+        let partner = |s: f64| below(0.5, 1.0, &|q| across(s, q).0 < 0.0);
+        let first = below(0.0, 0.5, &|s| across(s, partner(s)).1 > 0.0);
+        let last = partner(first);
+        assert!(
+            first > 1e-3 && last < 1.0 - 1e-3,
+            "{ends:?}: {first} {last}"
+        );
+        let r = region(segs, vec![]);
+        for height in [h, -h] {
+            let (body, f) = cornered_built(&r, height, t, Corner::Tangent);
+            let arc = (r.outer().segments().iter())
+                .position(
+                    |s| matches!(*s, Segment::Ellipse { centre, .. } if centre == p(0.0, 0.0)),
+                )
+                .unwrap();
+            let wall = f.walls[0][arc][0];
+            let scx_surface::Surface::Nurbs(net) = body.face(wall).unwrap().surface() else {
+                panic!("not ruled");
+            };
+            let dom = net.domain();
+            let (u, v) = (dom.x_interval(), dom.y_interval());
+            for i in 0..=32 {
+                let s = f64::from(i) / 32.0;
+                let along = if height > 0.0 { s } else { 1.0 - s };
+                let read = |v: f64| {
+                    net.point(
+                        [u.min() + along * u.length(), v],
+                        [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above],
+                    )
+                    .unwrap()
+                };
+                // the wall runs from its foot, whichever end of `v` that is
+                let rows = [read(v.min()), read(v.max())];
+                let (foot, top) = if rows[0][2].abs() < rows[1][2].abs() {
+                    (rows[0], rows[1])
+                } else {
+                    (rows[1], rows[0])
+                };
+                for (got, want) in [(foot, at(s, 0.0)), (top, at(first + s * (last - first), d))] {
+                    let off = fmath::hypot(got[0] - want.x, got[1] - want.y);
+                    // the net's rows are within a tenth of the zone, 1e-6
+                    assert!(off <= 2e-6, "{ends:?} {height} {s}: {off:e}");
+                }
+            }
+        }
+    }
+}
+
 /// Leaning out, the same two arcs part at each corner and tangent planes close the gap (as they
 /// did before): every section is the lens moved out with its two corners mitred.
 #[test]
