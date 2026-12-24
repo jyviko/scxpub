@@ -154880,7 +154880,9 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
 - Refused as before: a size past the bound, a face with an inside corner (a plus: a blend alone ends at that corner, so the intersection
   would keep a wedge there; the pin refuses it too), unequal sizes, swept turns and setbacks.
 - Nets: `flat_corner::nets` puts a net that is a plane on its plane where the picked bands overlap (PF7483). It now does so where they meet
-  within the accuracy too. With geometry promotion disabled no net is read as a plane, so those are refused as before.
+  within the accuracy too. With geometry promotion disabled no net is read as a plane, so those are refused as before. So is a
+  face on nets with no two parallel sides (a triangle): the bands are compared on parallel sides only.
+- Not this change's: a 30 x 20 top on nets chamfered 3e-5 under its limit builds, and measuring its volume fails (`Defect(StepControl)`).
 - `taken_whole.rs` expected a chamfer of 5 round the top of a 10 cube to be refused. It builds now, as at the pin.
 - Closed forms, never a kernel's answer: chamfers `L W H - s^2 (L + W) + 4 s^3 / 3`; rounds the integral of the section over the height
   (`rounded_top`); both plates (6916.6667, 7511.43058); a hexagon and a triangle, a pyramid on a prism. Tests: `taken_at_limit`.
