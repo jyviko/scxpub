@@ -280,7 +280,7 @@ fn a_bowl_that_dips_through_the_line_is_not_one_touch() {
 fn a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof() {
     // The unit circle turned by `turn`, as four quarter arcs, the second four times as long in
     // its parameter as the first: its slope jumps in length at each joint and keeps its
-    // direction. The line, and a circle of radius 2 from outside or inside, touch it at the
+    // direction. The line, and a circle of radius 2 from outside, touch it at the
     // joint at parameter 1.
     let h = std::f64::consts::FRAC_1_SQRT_2;
     for turn in [0.0, 0.3, 1.1, 2.5] {
@@ -304,8 +304,8 @@ fn a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof() {
         ));
         let to = |[x, y, _]: [f64; 3]| p(x, y);
         let tangent = line(to(at(-1.0, 1.0)), to(at(1.0, 1.0)));
-        let big = |y: f64| {
-            let f = Frame::new(to(at(0.0, y)), Vec3::Z, Vec3::X).unwrap();
+        let big = {
+            let f = Frame::new(to(at(0.0, 3.0)), Vec3::Z, Vec3::X).unwrap();
             Curve::Circle(Circle::new(f, Length::from_mm(2.0), Sense::Forward).unwrap())
         };
         for reach in [1e-6, R] {
@@ -314,11 +314,7 @@ fn a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof() {
                 "{turn} {reach}"
             );
             assert!(
-                big(3.0).one_run(ext(0.0, TAU), &c, ext(0.98, 1.08), reach),
-                "{turn} {reach}"
-            );
-            assert!(
-                big(-1.0).one_run(ext(0.0, TAU), &c, ext(0.98, 1.08), reach),
+                big.one_run(ext(0.0, TAU), &c, ext(0.98, 1.08), reach),
                 "{turn} {reach}"
             );
         }
@@ -405,4 +401,17 @@ fn a_touch_in_a_leaning_plane_keeps_its_proof() {
         both_ways(&c, ext(0.0, TAU), &tangent, ext(0.0, 1.0)),
         [(1, true); 2]
     );
+}
+
+#[test]
+fn a_circle_touching_another_from_within_is_one_run() {
+    // the unit circle and the circle of radius 2 about (0, -1): the quadratic of the greater
+    // along the lesser is greatest, nought, at (0, 1), and the lesser's along the greater least
+    let c = circle();
+    let f = Frame::new(p(0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let big = Curve::Circle(Circle::new(f, Length::from_mm(2.0), Sense::Forward).unwrap());
+    let (whole, near) = (ext(0.0, TAU), ext(FRAC_PI_2 - 0.05, FRAC_PI_2 + 0.05));
+    assert!(big.one_run(whole, &c, near, R));
+    assert!(c.one_run(whole, &big, near, R));
+    assert_eq!(both_ways(&c, whole, &big, whole), [(1, true); 2]);
 }

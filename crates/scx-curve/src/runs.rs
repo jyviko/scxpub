@@ -311,9 +311,8 @@ fn one_dip(
             }
         }
         let (value, slope) = at(lo);
-        let reach = (Ivl::from(to) - Ivl::from(lo)).hull(Ivl::from(lo) - Ivl::from(from));
-        let fall = Ivl::from(slope.mag()).mul_ulp(reach);
-        if !(value.sub_ulp(fall).lo >= -within) {
+        let along = (Ivl::from(to) - Ivl::from(lo)).hull(Ivl::from(from) - Ivl::from(lo));
+        if !(value.add_ulp(slope.mul_ulp(along)).lo >= -within) {
             return false;
         }
         from = to;
