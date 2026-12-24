@@ -2957,7 +2957,6 @@ mod dimensions {
             limits,
             qualifier: None,
             datum: None,
-            datum_entity: None,
         }
     }
 

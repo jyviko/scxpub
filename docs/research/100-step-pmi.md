@@ -33,7 +33,7 @@ ruled (12-09) that this code may come into scx. It is ported here.
     writes nothing and adds no work beyond one emptiness check per part.
   - `read(&Exchange)` gives each part's `Pmi<FileItem>`, keyed by the file's own entity ids. It
     lists what it skipped as typed `Skip`s.
-  - `on_bodies(&pmi, &import.built)` carries the read PMI onto the imported bodies through
+  - `on_bodies(&read, &import.built)` (one part's `Pmi` before slice 12) carries the read PMI onto the imported bodies through
     `Built::faces/edges/vertices`. This replaces SolidCraft's geometric matching of edges and
     vertices, which was there only because solidcore's import gave no edge or vertex map.
 - **Typed limits.** Deviations and an ISO 286 fit are one `Limits` enum, so a dimension cannot
@@ -538,10 +538,15 @@ and leaves out is named. The code is `pmi/losses.rs`.
   the two between non-equidistant lines or surfaces are a width. A form named `unknown`, or with
   no name, is `Zone::Unknown` with no entry, as the file says no more. The writer writes
   `Zone::Unknown` as `unknown`.
-- **Datums by entity.** `Datum::entity` is the file's `DATUM`; `DatumRef::entity`,
-  `Dimension::datum_entity` and `Target::datum_entity` name it. Two datums of a part with the
-  same letters are told apart by it, and the pair is one `Loss::DuplicateDatumLetters`. None for
-  PMI that is made and not read; the writer goes by the letters as before.
+- **Tolerance principle.** Only the two names of RP 4.1 Table 5 are one (`Loss::TolerancePrinciple`).
+  Any other name of a dimension's value is a label, as CAD systems give their records, and no entry.
+- **Datums by entity.** `PartPmi::ids` has the file's `DATUM` of each datum, of each datum reference
+  frame by frame, and of each size and target that names one, in the order of the records. Two
+  datums of a part with the same letters are told apart by it, and the pair is one
+  `Loss::DuplicateDatumLetters`. The records themselves have letters alone: a record that is made
+  and not read has no entity, and an application holds the same records for both. A record that is
+  skipped or left out takes its ids with it; a reference whose datum is not there keeps its id, and
+  `DatumIds::datum` finds none for it, where the letters would find the other datum.
 - **`on_bodies`** takes the `Read` and gives an `OnBodies`: each part on the bodies with what was
   left out of it, and both lists.
 - **One reading for each way of writing.** A datum, a datum system and its references, a value and

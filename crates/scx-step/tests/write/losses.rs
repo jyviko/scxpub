@@ -4,7 +4,7 @@
 //! entities .
 
 use super::*;
-use scx_step::pmi::{Loss, Partial};
+use scx_step::pmi::{DatumIds, FrameIds, Loss, Partial};
 
 /// A file of three faces: a position (#43) with Ⓜ, a Ø zone and datum A at Ⓜ, a flatness (#46)
 /// and a size (#50), all read whole.
@@ -229,6 +229,23 @@ fn each_entity_without_a_record_is_one_entry_with_its_kind() {
     }
 }
 
+/// A label on a dimension's value is no tolerance principle: only the names of RP 4.1 Table 5 are.
+#[test]
+fn a_label_on_a_dimensions_value_is_no_tolerance_principle() {
+    let named = |name: &str| {
+        changed(
+            "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)",
+            &format!("SHAPE_DIMENSION_REPRESENTATION('{name}',(#51),$)"),
+            "",
+        )
+    };
+    assert_eq!(named("Linear Size.17"), changed("", "", ""));
+    for name in ["envelope requirement", "Envelope Requirement"] {
+        let principle = Loss::TolerancePrinciple("envelope requirement".into());
+        assert_eq!(named(name).partial, vec![lost(50, principle)], "{name}");
+    }
+}
+
 /// What hangs on an entity that is skipped is said with it, not lost with it: here the free
 /// state of a tolerance without items and of one without a kind.
 #[test]
@@ -362,8 +379,8 @@ fn a_zone_forms_name_is_its_zone_and_an_unknown_one_is_said() {
     assert_eq!(got.partial, vec![lost(43, want)]);
 }
 
-/// Two datums of one part with the same letters: each keeps its entity, the frame names the one
-/// it is on, and the pair is one entry. The same letters on another part are no pair.
+/// Two datums of one part with the same letters: the part has the entity of each, and of the one the
+/// frame names, and the pair is one entry. The same letters on another part are no pair.
 #[test]
 fn datums_of_the_same_letters_are_told_apart_by_their_entity() {
     let second = "#60=DATUM_FEATURE('',$,#1,.T.);
@@ -384,14 +401,11 @@ fn datums_of_the_same_letters_are_told_apart_by_their_entity() {
         let datums: Vec<_> = got
             .parts
             .iter()
-            .flat_map(|p| &p.pmi.datums)
-            .map(|d| (d.letters.as_str(), d.entity))
+            .flat_map(|p| p.pmi.datums.iter().zip(&p.ids.datums))
+            .map(|(d, id)| (d.letters.as_str(), *id))
             .collect();
-        assert_eq!(datums, [("A", Some(32)), ("A", Some(62))]);
-        assert_eq!(
-            got.parts[0].pmi.tolerances[0].datums[0].0[0].entity,
-            Some(want)
-        );
+        assert_eq!(datums, [("A", 32), ("A", 62)]);
+        assert_eq!(got.parts[0].ids.tolerances[0].datums, [want]);
         let pair = Loss::DuplicateDatumLetters {
             letters: "A".into(),
             first: 32,
@@ -459,6 +473,165 @@ fn a_written_file_has_no_entry_and_the_entries_come_along_onto_the_bodies() {
     let on = on_bodies(&read, &[]);
     assert_eq!(on.parts[0].shape, 1);
     assert_eq!((on.skipped, on.partial), (read.skipped, read.partial));
+}
+
+/// Two datums A of one part, on a face each (#13 and #12), with a target of the same number each
+/// (on #11 and #12) and a frame each (#43 and #81). Before the second frame two are skipped: one
+/// has no items, one names the second A and then no `DATUM`.
+const TWO_DATUMS_A: &str = "#60=DATUM_FEATURE('',$,#1,.T.);
+#61=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#60,#10,#12);
+#62=DATUM('',$,#1,.F.,'A');
+#63=SHAPE_ASPECT_RELATIONSHIP('',$,#60,#62);
+#64=DATUM_TARGET('','area',#1,.T.,'1');
+#65=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#64,#10,#11);
+#66=SHAPE_ASPECT_RELATIONSHIP('',$,#64,#32);
+#67=DATUM_TARGET('','area',#1,.T.,'1');
+#68=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#67,#10,#12);
+#69=SHAPE_ASPECT_RELATIONSHIP('',$,#67,#62);
+#70=DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#62,$);
+#71=DATUM_REFERENCE_COMPARTMENT('',$,#1,.F.,#30,$);
+#72=DATUM_SYSTEM('A',$,#1,.F.,(#70));
+#73=DATUM_SYSTEM('A|?',$,#1,.F.,(#70,#71));
+#79=PERPENDICULARITY_TOLERANCE('no items','',#40,#24,(#72));
+#80=PERPENDICULARITY_TOLERANCE('no datum','',#40,#22,(#73));
+#81=PERPENDICULARITY_TOLERANCE('perp','',#40,#22,(#72));";
+
+/// The names, by `DATUM`, of the frames' first references and of the targets.
+fn named_by(ids: &DatumIds) -> (Vec<Option<u64>>, &[u64]) {
+    let first = |f: &FrameIds| f.datums.first().copied();
+    (ids.tolerances.iter().map(first).collect(), &ids.targets)
+}
+
+/// With two datums of the same letters each frame and each target keeps the one it names, where
+/// others are skipped before it, where a datum is not read, and where records do not come in on
+/// the bodies: a datum that is not there is found by nobody, not taken for the other.
+#[test]
+fn a_reference_never_goes_over_to_another_datum_of_its_letters() {
+    let whole = changed("", "", TWO_DATUMS_A);
+    let skipped: Vec<_> = whole.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+    assert_eq!(skipped, [(79, &Skip::NoItems), (80, &Skip::DatumReference)]);
+    let ids = &whole.parts[0].ids;
+    assert_eq!(ids.datums, [32, 62]);
+    assert_eq!(
+        named_by(ids),
+        (vec![Some(32), None, Some(62)], &[32, 62][..])
+    );
+    assert_eq!((ids.datum(32), ids.datum(62)), (Some(0), Some(1)));
+
+    // The first A's feature names no face: it is skipped, and the frame on it still says #32.
+    let read = changed("#30,#10,#13)", "#30,#10,#99)", TWO_DATUMS_A);
+    assert_eq!(read.skipped[0].entity, 30);
+    let ids = &read.parts[0].ids;
+    assert_eq!(ids.datums, [62]);
+    assert_eq!(
+        named_by(ids),
+        (vec![Some(32), None, Some(62)], &[32, 62][..])
+    );
+    assert_eq!((ids.datum(32), ids.datum(62)), (None, Some(0)));
+
+    // On a body with the faces `came`, whatever else it has.
+    let (bodies, pmi) = every_kind();
+    let mut built = read_back(&export(&bodies, pmi).unwrap().into_parts().0.text)
+        .1
+        .built;
+    built.truncate(1);
+    let face = built[0].faces[0].1;
+    let mut on = |came: &[u64]| {
+        built[0].faces = came.iter().map(|id| (*id, face)).collect();
+        on_bodies(&whole, &built).parts.remove(0)
+    };
+    // Not the first A's (#13).
+    let part = on(&[11, 12]);
+    assert_eq!(part.left, [(Record::Datum(0), FileItem::Face(13))]);
+    assert_eq!(part.ids.datums, [62]);
+    assert_eq!(
+        named_by(&part.ids),
+        (vec![Some(32), None, Some(62)], &[32, 62][..])
+    );
+    assert_eq!((part.ids.datum(32), part.ids.datum(62)), (None, Some(0)));
+    // The second A's alone: the first frame and the first target are left out with the first A.
+    let part = on(&[12]);
+    assert_eq!(part.pmi.tolerances.len(), 2);
+    assert_eq!(part.ids.datums, [62]);
+    assert_eq!(named_by(&part.ids), (vec![None, Some(62)], &[62][..]));
+    // The first A's alone: its frame and its target were on another face.
+    let part = on(&[13]);
+    assert_eq!(part.ids.datums, [32]);
+    assert_eq!(named_by(&part.ids), (vec![], &[][..]));
+}
+
+/// The `DATUM`s stay beside the records they belong to: those of a common datum in order, those
+/// of a frame below another under its own, and on the bodies only those of the records that came.
+#[test]
+fn the_datums_entities_stay_beside_their_records() {
+    let (bodies, mut pmi) = every_kind();
+    pmi.tolerances[1].datums = vec![Compartment(vec![one("B", None), one("A", None)])];
+    let mut lower = pmi.tolerances[2].clone();
+    lower.value_mm = 0.1;
+    pmi.tolerances[2].lower = vec![lower];
+    pmi.targets = vec![target(&pmi, "A", "1", TargetShape::Point)];
+    let w = export(&bodies, pmi).unwrap();
+    let (ex, imp) = read_back(&w.into_parts().0.text);
+    let letters = |id: &u64| match &ex.get(*id).unwrap().params()[4] {
+        Param::Str(s) => s.clone(),
+        p => panic!("{p:?}"),
+    };
+    // Every id names the `DATUM` with the letters its record has.
+    let agree = |pmi_letters: Vec<Vec<String>>, ids: Vec<Vec<u64>>| {
+        let of: Vec<Vec<String>> = ids
+            .iter()
+            .map(|f| f.iter().map(letters).collect())
+            .collect();
+        assert_eq!(of, pmi_letters);
+    };
+    fn frames(ids: &FrameIds) -> Vec<Vec<u64>> {
+        let mut all = vec![ids];
+        let mut k = 0;
+        while let Some(at) = all.get(k).copied() {
+            all.extend(&at.lower);
+            k += 1;
+        }
+        all.iter().map(|f| f.datums.clone()).collect()
+    }
+    fn check<I>(pmi: &Pmi<I>, ids: &DatumIds, agree: impl Fn(Vec<Vec<String>>, Vec<Vec<u64>>)) {
+        let one = |s: &String| vec![s.clone()];
+        agree(
+            pmi.datums.iter().map(|d| one(&d.letters)).collect(),
+            ids.datums.iter().map(|d| vec![*d]).collect(),
+        );
+        agree(
+            pmi.targets.iter().map(|t| one(&t.datum)).collect(),
+            ids.targets.iter().map(|d| vec![*d]).collect(),
+        );
+        agree(
+            pmi.dimensions
+                .iter()
+                .map(|d| d.datum.clone().into_iter().collect())
+                .collect(),
+            ids.dimensions
+                .iter()
+                .map(|d| d.iter().copied().collect())
+                .collect(),
+        );
+        assert_eq!(pmi.tolerances.len(), ids.tolerances.len());
+        for (t, f) in pmi.tolerances.iter().zip(&ids.tolerances) {
+            let refs = |t: &Tolerance<I>| {
+                let refs = t.datums.iter().flat_map(|c| &c.0);
+                refs.map(|d| d.letters.clone()).collect::<Vec<_>>()
+            };
+            agree(t.frames().into_iter().map(refs).collect(), frames(f));
+        }
+    }
+    let read = read_pmi(&ex);
+    let part = &read.parts[0];
+    check(&part.pmi, &part.ids, agree);
+    assert_eq!(part.ids.tolerances[1].datums.len(), 2);
+    assert_eq!(part.ids.tolerances[2].lower.len(), 1);
+    // With one body away its records are left out, and their datums' entities with them.
+    let on = &on_bodies(&read, &imp.built[..1]).parts[0];
+    assert_ne!(on.left, vec![]);
+    assert_ne!(on.pmi.datums, vec![]);
+    check(&on.pmi, &on.ids, agree);
 }
 
 /// However much a file hangs on its records, what is listed stays within the file's size: of
@@ -980,11 +1153,12 @@ fn the_zone_of_a_simple_tolerance_without_a_record_is_said_with_it() {
     }
 }
 
-/// The compartments of the first tolerance of `read`, each datum's letters and entity.
-fn referred(read: &Read) -> Vec<Vec<(String, Option<u64>)>> {
-    let datums = &read.parts[0].pmi.tolerances[0].datums;
-    let of = |c: &Compartment| c.0.iter().map(|d| (d.letters.clone(), d.entity)).collect();
-    datums.iter().map(of).collect()
+/// The letters of the datums the first tolerance of `read` refers to, and their entities.
+fn referred(read: &Read) -> (Vec<&str>, &[u64]) {
+    let part = &read.parts[0];
+    let datums = part.pmi.tolerances[0].datums.iter();
+    let letters = datums.flat_map(|c| c.0.iter().map(|d| d.letters.as_str()));
+    (letters.collect(), &part.ids.tolerances[0].datums)
 }
 
 /// A `DATUM` written as a complex instance, its letters in its own record, is the datum a
@@ -995,10 +1169,10 @@ fn a_reference_to_a_datum_written_as_a_complex_instance_is_read() {
     let whole = changed("", "", "");
     let got = changed(simple, "(DATUM('A')SHAPE_ASPECT('',$,#1,.F.))", "");
     assert_eq!(got, whole);
-    assert_eq!(referred(&got), [[("A".to_owned(), Some(32))]]);
+    assert_eq!(referred(&got), (vec!["A"], &[32][..]));
     // No letters are no reason to drop the tolerance: the reference keeps the entity.
     let got = changed(simple, "DATUM('',$,#1,.F.,'')", "");
-    assert_eq!(referred(&got), [[(String::new(), Some(32))]]);
+    assert_eq!(referred(&got), (vec![""], &[32][..]));
     // A common datum is two datums and not one of its letters.
     let common = "(COMMON_DATUM()COMPOSITE_SHAPE_ASPECT()DATUM('A-B')SHAPE_ASPECT('',$,#1,.F.))";
     let got = changed(simple, common, "");
@@ -1081,8 +1255,7 @@ fn a_datum_system_is_the_same_in_each_way_it_is_written() {
         ),
     );
     assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![translation]));
-    let a = ("A".to_owned(), Some(32));
-    assert_eq!(referred(&got), [[a.clone(), a]]);
+    assert_eq!(referred(&got), (vec!["A", "A"], &[32, 32][..]));
     // The one datum system of a simple tolerance, without its list.
     let got = changed("", "", "#60=PERPENDICULARITY_TOLERANCE('','',#40,#20,#42);");
     assert_eq!(got.parts[0].pmi.tolerances[2].datums.len(), 1);

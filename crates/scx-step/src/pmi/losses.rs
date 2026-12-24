@@ -87,11 +87,12 @@ pub enum Loss {
         /// The upper limit, a value and no deviation.
         upper: Option<f64>,
     },
-    /// The tolerance principle a dimension names for itself, the name of its value (RP 4.1
-    /// Table 5: `independency`, `envelope requirement`).
+    /// The tolerance principle a dimension names for itself, by the name of its value (RP 4.1
+    /// Table 5): `independency` or `envelope requirement`. Any other name is a label, as
+    /// exporters give their records (`Linear Size.17`), and no loss.
     TolerancePrinciple(String),
     /// Another datum of the part has the same letters: a reference names one of them by
-    /// [`DatumRef::entity`](super::DatumRef::entity).
+    /// [`FrameIds::datums`](super::FrameIds::datums).
     DuplicateDatumLetters {
         /// The letters both have.
         letters: String,
@@ -282,6 +283,9 @@ fn is_dimension(e: &Instance) -> bool {
     let named = |n: &&str| e.has(n);
     DIMENSIONS.iter().any(named) || PATHS.iter().any(named)
 }
+
+/// The tolerance principles a dimension's value names (RP 4.1 Table 5).
+const PRINCIPLES: [&str; 2] = ["independency", "envelope requirement"];
 
 /// A zone projected out of the part (RP 4.1 §6.9.2.2), and its kind that starts off the part.
 const PROJECTED: &str = "PROJECTED_ZONE_DEFINITION";
@@ -727,9 +731,9 @@ impl Reader<'_> {
             return;
         };
         if let Some(name) = self.names.get(value)
-            && !name.is_empty()
+            && let Some(principle) = PRINCIPLES.iter().find(|p| p.eq_ignore_ascii_case(name))
         {
-            lost.push(Loss::TolerancePrinciple(clip(name)));
+            lost.push(Loss::TolerancePrinciple((*principle).to_owned()));
         }
         let items = members(representation(rep).get(1));
         if !lost.visit(items.len()) {

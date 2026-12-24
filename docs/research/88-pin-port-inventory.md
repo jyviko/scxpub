@@ -161624,3 +161624,13 @@ Not a port: scx's own, by maxwxyz. The pin refuses such a file, and so does scx 
 - Not covered (by reading): an operand of a constructed solid whose own record is missing comes in as the whole solid it is, and a component
   whose assembly occurrence is missing is a part of its own, at its own origin. The warning is what tells.
 - Tests: `cut_off` in `scx-p21` and in `scx-step`.
+
+## PF8535 as built (2026-12-24, PR #444): a PMI import names what its records do not hold
+
+- `scx_step::pmi::read` dropped in silence what a record has no field for. Now each such thing is one `Loss`: in `Read::partial` for a record that was read, in `Skipped::lost` for an entity that was not. Research 100, slice 12, has the
+  list and NIST's figures.
+- A zone form's name is read by RP 4.1 Table 13; an unknown one is `Zone::Unknown`, no longer a width. The pin reads it as a width (docs/12 `step-pmi-zone-name-as-width`), and names none of the other losses.
+- On top of the PR: a dimension's value named by a label (`Linear Size.17`) is not said to follow a tolerance principle.
+- `on_bodies` takes the whole `Read`. The file's `DATUM`s are beside the records (`PartPmi::ids`, `PartOnBodies::ids`), not on them as in the PR: a record that is made has none.
+- Not kept, only named: the 35 dimensions of NIST's files with their limits as a range of values.
+- sampled: none. retries: none.

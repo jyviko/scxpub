@@ -1011,11 +1011,11 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
     // The PMI: every record comes back, on the body read.
     let got = pmi::read(&opened.ex);
     assert_eq!(got.skipped, []);
-    let [of_part] = &got.parts[..] else {
-        panic!("one part has PMI: {got:?}")
-    };
-    let (back, lost) = pmi::on_bodies(&of_part.pmi, &opened.import.built);
-    assert_eq!(lost, []);
+    assert_eq!(got.parts.len(), 1, "one part has PMI: {got:?}");
+    assert_eq!(got.partial, []);
+    let back = pmi::on_bodies(&got, &opened.import.built).parts.remove(0);
+    assert_eq!(back.left, []);
+    let back = back.pmi;
     // What each record is on there, by its faces' area and its edges' length, and its datums.
     let on = |items: Vec<pmi::On>, datums: Option<String>| -> Figures {
         let (mut area, mut length) = (0.0, 0.0);

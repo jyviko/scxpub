@@ -128,9 +128,6 @@ impl Material {
 pub struct Datum<I> {
     /// The datum's letters (`A`, `AB`).
     pub letters: String,
-    /// The file's `DATUM`, its identity where two datums of a part have the same letters; none
-    /// for a datum that is no file's. The writer does not use it.
-    pub entity: Option<u64>,
     /// The items of its datum feature, at least one.
     pub items: Vec<I>,
 }
@@ -154,8 +151,6 @@ impl From<DatumRef> for Compartment {
 pub struct DatumRef {
     /// The letters of a datum of the same part.
     pub letters: String,
-    /// The file's `DATUM`, as that datum's [`Datum::entity`].
-    pub entity: Option<u64>,
     /// Its material modifier.
     pub material: Option<Material>,
 }
@@ -507,8 +502,6 @@ pub struct Dimension<I> {
     /// The letters of the datum a size's feature establishes: the size is then one
     /// `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE` and frames may name the letters.
     pub datum: Option<String>,
-    /// That datum's `DATUM` in the file, as a [`Datum::entity`].
-    pub datum_entity: Option<u64>,
 }
 
 /// The shape of a placed datum target (RP 4.1 §6.6.1, Table 10), sizes in mm.
@@ -606,8 +599,6 @@ pub enum TargetKind<I> {
 pub struct Target<I> {
     /// The letters of the datum it helps establish, one of the part's datums.
     pub datum: String,
-    /// That datum's `DATUM` in the file, as a [`Datum::entity`].
-    pub datum_entity: Option<u64>,
     /// Its number in the datum (`A1`'s `1`); not empty, each once per datum.
     pub id: String,
     /// What it is.
@@ -688,7 +679,7 @@ impl<I> Default for Pmi<I> {
 }
 
 /// One record of a [`Pmi`], by its index in its list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Record {
     /// A datum.
     Datum(usize),
@@ -733,7 +724,6 @@ impl<I> Pmi<I> {
             match all(&d.items) {
                 Ok(items) => out.datums.push(Datum {
                     letters: d.letters.clone(),
-                    entity: d.entity,
                     items,
                 }),
                 Err(x) => left.push((Record::Datum(k), x)),
@@ -770,7 +760,6 @@ impl<I> Pmi<I> {
                     limits: d.limits.clone(),
                     qualifier: d.qualifier,
                     datum: d.datum.clone(),
-                    datum_entity: d.datum_entity,
                 }),
                 Err(x) => left.push((Record::Dimension(k), x)),
             }
@@ -800,7 +789,6 @@ impl<I> Pmi<I> {
             match kind {
                 Ok(kind) => out.targets.push(Target {
                     datum: t.datum.clone(),
-                    datum_entity: t.datum_entity,
                     id: t.id.clone(),
                     kind,
                 }),
@@ -906,6 +894,57 @@ pub struct PartPmi {
     pub shape: u64,
     /// Its PMI on the file's entities.
     pub pmi: Pmi<FileItem>,
+    /// The file's `DATUM`s its records are of or name.
+    pub ids: DatumIds,
+}
+
+/// The file's `DATUM`s of one part's PMI, beside its records: a record has a datum's letters
+/// alone, as one that is made and not read has no entity. They tell two datums of a part with
+/// the same letters apart. Each list is in the order of the part's records of that kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DatumIds {
+    /// Each datum's own.
+    pub datums: Vec<u64>,
+    /// Each tolerance's.
+    pub tolerances: Vec<FrameIds>,
+    /// The one a dimension's feature establishes, where it does.
+    pub dimensions: Vec<Option<u64>>,
+    /// The one each datum target helps establish.
+    pub targets: Vec<u64>,
+}
+
+/// The `DATUM`s one frame of a [`Tolerance`] names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameIds {
+    /// That of each [`DatumRef`], compartment by compartment.
+    pub datums: Vec<u64>,
+    /// Those of the frames below it, as in [`Tolerance::lower`].
+    pub lower: Vec<Self>,
+}
+
+impl DatumIds {
+    /// The place among the part's datums of the one that is the `DATUM` `id`, as a frame, a
+    /// size or a target names it; none where that datum is not there (its feature was skipped,
+    /// or did not come in on the bodies). Its letters would then find another with the same.
+    #[must_use]
+    pub fn datum(&self, id: u64) -> Option<usize> {
+        self.datums.iter().position(|d| *d == id)
+    }
+
+    /// Those of the records that are not in `left`.
+    fn without(&self, left: &[(Record, FileItem)]) -> Self {
+        fn kept<T: Clone>(all: &[T], gone: impl Fn(usize) -> bool) -> Vec<T> {
+            let kept = all.iter().enumerate().filter(|(k, _)| !gone(*k));
+            kept.map(|(_, x)| x.clone()).collect()
+        }
+        let left: BTreeSet<Record> = left.iter().map(|(r, _)| *r).collect();
+        Self {
+            datums: kept(&self.datums, |k| left.contains(&Record::Datum(k))),
+            tolerances: kept(&self.tolerances, |k| left.contains(&Record::Tolerance(k))),
+            dimensions: kept(&self.dimensions, |k| left.contains(&Record::Dimension(k))),
+            targets: kept(&self.targets, |k| left.contains(&Record::Target(k))),
+        }
+    }
 }
 
 /// What [`read`] finds.
@@ -925,7 +964,7 @@ pub struct Read {
 #[must_use]
 pub fn read(ex: &Exchange) -> Read {
     let r = Reader::new(ex);
-    let mut parts: BTreeMap<u64, Pmi<FileItem>> = BTreeMap::new();
+    let mut parts: BTreeMap<u64, (Pmi<FileItem>, DatumIds)> = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut done = Done {
         room: losses::Room::new(ex.instances().count()),
@@ -937,7 +976,11 @@ pub fn read(ex: &Exchange) -> Read {
         let is = |n: &str| e.has(n);
         if is("DATUM_FEATURE") && !is("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             match r.datum(id) {
-                Ok(d) => parts.entry(shape_of(id)).or_default().datums.push(d),
+                Ok((d, datum)) => {
+                    let (pmi, ids) = parts.entry(shape_of(id)).or_default();
+                    pmi.datums.push(d);
+                    ids.datums.push(datum);
+                }
                 Err(why) => r.skip(id, why, &mut done, &mut skipped),
             }
         } else if (is("DIMENSIONAL_SIZE") && !is("ANGULAR_SIZE"))
@@ -947,15 +990,21 @@ pub fn read(ex: &Exchange) -> Read {
             || is("ANGULAR_LOCATION")
         {
             match r.dimension(id, e) {
-                Ok((shape, d)) => {
+                Ok((shape, d, datum)) => {
                     r.keep(id, &mut done);
-                    parts.entry(shape).or_default().dimensions.push(d);
+                    let (pmi, ids) = parts.entry(shape).or_default();
+                    pmi.dimensions.push(d);
+                    ids.dimensions.push(datum);
                 }
                 Err(why) => r.skip(id, why, &mut done, &mut skipped),
             }
         } else if is("PLACED_DATUM_TARGET_FEATURE") || is("DATUM_TARGET") {
             match r.target(id, e) {
-                Ok((shape, t)) => parts.entry(shape).or_default().targets.push(t),
+                Ok((shape, t, datum)) => {
+                    let (pmi, ids) = parts.entry(shape).or_default();
+                    pmi.targets.push(t);
+                    ids.targets.push(datum);
+                }
                 Err(why) => r.skip(id, why, &mut done, &mut skipped),
             }
         } else if r.lowers.contains(&id) {
@@ -966,7 +1015,9 @@ pub fn read(ex: &Exchange) -> Read {
                     done.frames.insert(id);
                     r.keep(id, &mut done);
                     r.lower_frames(id, &mut t, 0, &mut done, &mut skipped);
-                    parts.entry(shape).or_default().tolerances.push(t);
+                    let (pmi, ids) = parts.entry(shape).or_default();
+                    pmi.tolerances.push(t.0);
+                    ids.tolerances.push(t.1);
                 }
                 Err(why) => {
                     r.skip_frames(id, &why, &mut done, &mut skipped);
@@ -1004,7 +1055,7 @@ pub fn read(ex: &Exchange) -> Read {
     done.partial.extend(r.duplicate_letters(&mut done.room));
     if !parts.is_empty() {
         let standards = r.standards();
-        for (&shape, pmi) in &mut parts {
+        for (&shape, (pmi, _)) in &mut parts {
             let pd = ex
                 .get(shape)
                 .and_then(|e| e.params().get(2))
@@ -1015,7 +1066,7 @@ pub fn read(ex: &Exchange) -> Read {
     Read {
         parts: parts
             .into_iter()
-            .map(|(shape, pmi)| PartPmi { shape, pmi })
+            .map(|(shape, (pmi, ids))| PartPmi { shape, pmi, ids })
             .collect(),
         skipped,
         partial: done.partial,
@@ -1029,6 +1080,8 @@ pub struct PartOnBodies {
     pub shape: u64,
     /// Its PMI on the bodies.
     pub pmi: Pmi<On>,
+    /// The file's `DATUM`s of these records, those of the ones left out with them.
+    pub ids: DatumIds,
     /// Each record of the [`PartPmi`] left out, by its place there, with the item that came in
     /// as nothing.
     pub left: Vec<(Record, FileItem)>,
@@ -1112,6 +1165,7 @@ pub fn on_bodies(read: &Read, built: &[Built]) -> OnBodies {
                 PartOnBodies {
                     shape: part.shape,
                     pmi,
+                    ids: part.ids.without(&left),
                     left,
                 }
             })
@@ -1443,12 +1497,12 @@ impl<'a> Reader<'a> {
     }
 
     /// The datum a datum reference compartment or element `r` names, with its material
-    /// modifier.
-    fn datum_ref(&self, r: &Instance) -> Why<DatumRef> {
-        let (letters, entity) = self.referred(r).ok_or(Skip::DatumReference)?;
+    /// modifier; its `DATUM` goes into `ids`.
+    fn datum_ref(&self, r: &Instance, ids: &mut FrameIds) -> Why<DatumRef> {
+        let (letters, datum) = self.referred(r).ok_or(Skip::DatumReference)?;
+        ids.datums.push(datum);
         Ok(DatumRef {
             letters: letters.to_owned(),
-            entity: Some(entity),
             material: losses::material(losses::members(losses::reference(r).get(1))),
         })
     }
@@ -1582,13 +1636,13 @@ impl<'a> Reader<'a> {
     /// part's shape: its datum's letters, its number, and a placed shape's placement and sizes
     /// (the `SHAPE_REPRESENTATION_WITH_PARAMETERS` of its property definition) or an explicit
     /// target's geometry (its usages).
-    fn target(&self, id: u64, e: &Instance) -> Why<(u64, Target<FileItem>)> {
+    fn target(&self, id: u64, e: &Instance) -> Why<(u64, Target<FileItem>, u64)> {
         let shape = self.shape(id).ok_or(Skip::Broken)?;
         let word = self.aspect(id).and_then(|p| p.get(1)?.as_str());
         let word = word.unwrap_or("");
         let number = losses::attributes(e, "DATUM_TARGET", 4).first();
         let number = number.and_then(Param::as_str).unwrap_or("").to_owned();
-        let (datum, entity) = self.letters(id).ok_or(Skip::NoLetters)?;
+        let (datum, of) = self.letters(id).ok_or(Skip::NoLetters)?;
         let kind = match (!e.has("PLACED_DATUM_TARGET_FEATURE"), word) {
             (true, "area") => TargetKind::Area(self.items(id)?),
             (true, "curve") => TargetKind::Curve(self.items(id)?),
@@ -1599,10 +1653,10 @@ impl<'a> Reader<'a> {
             shape,
             Target {
                 datum,
-                datum_entity: Some(entity),
                 id: number,
                 kind,
             },
+            of,
         ))
     }
 
@@ -1694,13 +1748,10 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn datum(&self, id: u64) -> Why<Datum<FileItem>> {
-        let (letters, entity) = self.letters(id).ok_or(Skip::NoLetters)?;
-        Ok(Datum {
-            letters,
-            entity: Some(entity),
-            items: self.items(id)?,
-        })
+    fn datum(&self, id: u64) -> Why<(Datum<FileItem>, u64)> {
+        let (letters, of) = self.letters(id).ok_or(Skip::NoLetters)?;
+        let items = self.items(id)?;
+        Ok((Datum { letters, items }, of))
     }
 
     /// A measure's value in mm or radians, its representation item's name and whether it is a
@@ -1731,12 +1782,12 @@ impl<'a> Reader<'a> {
         Ok((v * scale, label, name == "PLANE_ANGLE_MEASURE"))
     }
 
-    fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>)> {
+    fn dimension(&self, id: u64, e: &Instance) -> Why<(u64, Dimension<FileItem>, Option<u64>)> {
         let size_of = |name: Option<&str>| {
             let name = name.unwrap_or("");
             Size::of(name).ok_or_else(|| Skip::SizeName(name.to_owned()))
         };
-        let (mut datum, mut datum_entity) = (None, None);
+        let (mut datum, mut datum_id) = (None, None);
         let (shape, measured) = if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             // Simple: the shape aspect's four, then `applies_to` and the size's name.
             let (name, shape) = match e.record("DIMENSIONAL_SIZE").filter(|_| e.is_complex()) {
@@ -1751,8 +1802,8 @@ impl<'a> Reader<'a> {
                     e.params().get(2).and_then(Param::as_ref_id),
                 ),
             };
-            let (letters, entity) = self.letters(id).ok_or(Skip::NoLetters)?;
-            (datum, datum_entity) = (Some(letters), Some(entity));
+            let (letters, of) = self.letters(id).ok_or(Skip::NoLetters)?;
+            (datum, datum_id) = (Some(letters), Some(of));
             (
                 shape.ok_or(Skip::Broken)?,
                 Measured::Size {
@@ -1836,8 +1887,8 @@ impl<'a> Reader<'a> {
                 limits,
                 qualifier: self.qualifier(items),
                 datum,
-                datum_entity,
             },
+            datum_id,
         ))
     }
 
@@ -1875,12 +1926,7 @@ impl<'a> Reader<'a> {
         Ok(limits)
     }
 
-    fn tolerance(
-        &self,
-        id: u64,
-        e: &Instance,
-        kind: ToleranceKind,
-    ) -> Why<(u64, Tolerance<FileItem>)> {
+    fn tolerance(&self, id: u64, e: &Instance, kind: ToleranceKind) -> Why<(u64, FrameRead)> {
         let gt = e
             .record("GEOMETRIC_TOLERANCE")
             .unwrap_or_else(|| e.params());
@@ -1896,7 +1942,7 @@ impl<'a> Reader<'a> {
         let aspect = gt.get(3).and_then(Param::as_ref_id).ok_or(Skip::Broken)?;
         let shape = self.shape(aspect).ok_or(Skip::Broken)?;
         let items = self.items(aspect)?;
-        let mut datums = Vec::new();
+        let (mut datums, mut ids) = (Vec::new(), FrameIds::default());
         let systems = losses::members(Self::systems(e)).iter();
         for system in systems.filter_map(Param::as_ref_id) {
             let s = self.get(system)?;
@@ -1916,29 +1962,27 @@ impl<'a> Reader<'a> {
                             .iter()
                             .map(|e| {
                                 let e = e.as_ref_id().ok_or(Skip::DatumReference)?;
-                                self.datum_ref(self.get(e)?)
+                                self.datum_ref(self.get(e)?, &mut ids)
                             })
                             .collect::<Why<Vec<_>>>()?;
                         Compartment(datums)
                     }
-                    _ => self.datum_ref(c)?.into(),
+                    _ => self.datum_ref(c, &mut ids)?.into(),
                 };
                 datums.push(compartment);
             }
         }
-        Ok((
-            shape,
-            Tolerance {
-                kind,
-                name,
-                value_mm,
-                zone: self.zone(id),
-                material: losses::material(losses::modifiers(e)),
-                datums,
-                items,
-                lower: Vec::new(),
-            },
-        ))
+        let tolerance = Tolerance {
+            kind,
+            name,
+            value_mm,
+            zone: self.zone(id),
+            material: losses::material(losses::modifiers(e)),
+            datums,
+            items,
+            lower: Vec::new(),
+        };
+        Ok((shape, (tolerance, ids)))
     }
 
     /// The datum systems of the tolerance `e`: a simple instance of a kind with datums, or of
@@ -1979,7 +2023,7 @@ impl<'a> Reader<'a> {
     fn lower_frames(
         &self,
         id: u64,
-        t: &mut Tolerance<FileItem>,
+        t: &mut FrameRead,
         depth: usize,
         done: &mut Done,
         skipped: &mut Vec<Skipped>,
@@ -1992,7 +2036,10 @@ impl<'a> Reader<'a> {
                 self.frame(lower, depth + 1, done, skipped)
             };
             match read {
-                Ok(frame) => t.lower.push(frame),
+                Ok((frame, ids)) => {
+                    t.0.lower.push(frame);
+                    t.1.lower.push(ids);
+                }
                 Err(why) => {
                     skipped.push(Skipped {
                         entity: rel,
@@ -2012,7 +2059,7 @@ impl<'a> Reader<'a> {
         depth: usize,
         done: &mut Done,
         skipped: &mut Vec<Skipped>,
-    ) -> Why<Tolerance<FileItem>> {
+    ) -> Why<FrameRead> {
         let e = self.get(id)?;
         let kind = e
             .records()
@@ -2078,6 +2125,9 @@ impl<'a> Reader<'a> {
         Some(params.first()?.as_f64()? * self.unit_scale(params.get(1)?.as_ref_id()?, depth + 1)?)
     }
 }
+
+/// A frame as it is read: the tolerance and the `DATUM`s it names.
+type FrameRead = (Tolerance<FileItem>, FrameIds);
 
 /// What a read has taken so far, and what its records do not hold.
 #[derive(Default)]

@@ -117,7 +117,6 @@ fn to(letters: &str, material: Option<Material>) -> Compartment {
 fn one(letters: &str, material: Option<Material>) -> DatumRef {
     DatumRef {
         letters: letters.into(),
-        entity: None,
         material,
     }
 }
@@ -135,7 +134,6 @@ fn dim(
         limits,
         qualifier,
         datum: datum.map(str::to_owned),
-        datum_entity: None,
     }
 }
 
@@ -158,12 +156,10 @@ fn every_kind() -> (Vec<Brep>, Pmi<On>) {
         datums: vec![
             Datum {
                 letters: "A".into(),
-                entity: None,
                 items: vec![face(2, 0.0)],
             },
             Datum {
                 letters: "B".into(),
-                entity: None,
                 items: vec![on(0, Item::Edge(bottom))],
             },
         ],
@@ -346,9 +342,9 @@ fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
     on_file_of(w, 0, pmi)
 }
 
-/// The same of the part `part`, its datums those the file has with their letters.
+/// The same of the part `part`.
 fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
-    let (mut got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
+    let (got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
         Ok(match o.item {
             Item::Face(f) => w.faces[part][o.body]
                 .iter()
@@ -373,28 +369,6 @@ fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
         })
     });
     assert!(left.is_empty());
-    let ex = w.clone().into_parts().0.exchange;
-    let datums = named(&ex, "DATUM");
-    let entity = |letters: &str| {
-        let has = |e: &Instance| e.params()[4] == Param::Str(letters.to_owned());
-        Some(datums.iter().find(|(_, e)| has(e)).unwrap().0)
-    };
-    for d in &mut got.datums {
-        d.entity = entity(&d.letters);
-    }
-    for d in &mut got.dimensions {
-        d.datum_entity = d.datum.as_deref().and_then(entity);
-    }
-    for t in &mut got.targets {
-        t.datum_entity = entity(&t.datum);
-    }
-    let mut frames: Vec<&mut Tolerance<FileItem>> = got.tolerances.iter_mut().collect();
-    while let Some(t) = frames.pop() {
-        for d in t.datums.iter_mut().flat_map(|c| &mut c.0) {
-            d.entity = entity(&d.letters);
-        }
-        frames.extend(&mut t.lower);
-    }
     got
 }
 
@@ -582,22 +556,18 @@ fn datums_and_frames_are_written_on_their_faces_and_the_file_imports_the_same() 
         datums: vec![
             Datum {
                 letters: "A".into(),
-                entity: None,
                 items: vec![face(2, 0.0)],
             },
             Datum {
                 letters: "B".into(),
-                entity: None,
                 items: vec![face(0, 0.0)],
             },
             Datum {
                 letters: "C".into(),
-                entity: None,
                 items: vec![face(1, 0.0)],
             },
             Datum {
                 letters: "D".into(),
-                entity: None,
                 items: vec![on(
                     0,
                     Item::Edge(edge(&b, |p| {
@@ -698,7 +668,6 @@ fn a_datum_and_a_frame_on_edges_are_written_on_their_edge_curves() {
     let pmi = Pmi {
         datums: vec![Datum {
             letters: "A".into(),
-            entity: None,
             items: vec![on(0, Item::Edge(left))],
         }],
         tolerances: vec![tol(
@@ -1275,12 +1244,10 @@ fn a_feature_of_several_faces_is_one_usage_and_equal_datum_systems_are_one() {
         datums: vec![
             Datum {
                 letters: "A".into(),
-                entity: None,
                 items: vec![face(2, 0.0)],
             },
             Datum {
                 letters: "B".into(),
-                entity: None,
                 items: vec![face(0, 0.0)],
             },
         ],
@@ -1568,7 +1535,6 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
 fn target(p: &Pmi<On>, datum: &str, id: &str, shape: TargetShape) -> Target<On> {
     Target {
         datum: datum.into(),
-        datum_entity: None,
         id: id.into(),
         kind: TargetKind::Placed {
             shape,
@@ -1783,12 +1749,10 @@ END-ISO-10303-21;
         vec![
             Datum {
                 letters: "A".into(),
-                entity: Some(20),
                 items: vec![FileItem::Face(11), FileItem::Face(12)],
             },
             Datum {
                 letters: "B".into(),
-                entity: Some(50),
                 items: vec![FileItem::Face(13)],
             },
         ]
@@ -1871,7 +1835,6 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
-        entity: None,
         items: vec![item],
     };
     let common = Compartment(vec![one("A", Some(Material::Maximum)), one("B", None)]);
@@ -2617,7 +2580,6 @@ fn a_composite_tolerance_is_frames_related_by_composite_relationships() {
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
-        entity: None,
         items: vec![item],
     };
     let frame = |name: &str, value: f64, datums: Vec<Compartment>, lower: Vec<Tolerance<On>>| {
@@ -3039,7 +3001,6 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
-        entity: None,
         items: vec![item],
     };
     let one_part = |name, pmi| Part {
@@ -3187,13 +3148,11 @@ fn datum_targets_of_every_shape_are_written_with_their_placement_and_read_back()
     );
     let datum = |letters: &str, item| Datum {
         letters: letters.into(),
-        entity: None,
         items: vec![item],
     };
     let down = [0.0, 0.0, -1.0];
     let placed = |datum: &str, id: &str, shape, at: Frame, on: Vec<On>, movable| Target {
         datum: datum.into(),
-        datum_entity: None,
         id: id.into(),
         kind: TargetKind::Placed {
             shape,
@@ -3608,7 +3567,6 @@ fn pmi_on_a_whole_spheres_seam_has_it_written() {
         if !items.is_empty() {
             pmi.datums = vec![Datum {
                 letters: "A".into(),
-                entity: None,
                 items: items.clone(),
             }];
         }
