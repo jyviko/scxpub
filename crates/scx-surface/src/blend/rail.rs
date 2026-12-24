@@ -2372,7 +2372,9 @@ impl Blend {
     /// domain, as the pin clips a fillet trace's step to the domains it traces over
     /// (`SmFilletSolver::StepSolve`, `Extent2d::ClipLine`). `0` where a rail stands on or
     /// past that domain's boundary and the step leaves it: the pin's boundary hit, which ends
-    /// the trace there (row PF5642). Only the supports `which` says are clipped.
+    /// the trace there (row PF5642). Only the supports `which` says are clipped, and a bound
+    /// that would cut the step to one `left_out` holds of is passed over: that bound alone,
+    /// so another of the same support, further on, still cuts the step (row PF7426).
     ///
     /// The extended domain is the whole support's, grown by [`SURFACE_EXTENSION`] of its
     /// size at each corner: the pin grows its base surface's natural domain
@@ -2388,10 +2390,16 @@ impl Blend {
     /// keeps the surface index and the iso side its clipped step lands on: support 0's axes
     /// first, then support 1's, each `u` then `v`, each cutting what the one before left.
     #[must_use]
-    pub fn clip_to_extension(&self, k: &RailKnot, h: f64, which: [bool; 2]) -> ExtensionClip {
+    pub fn clip_to_extension(
+        &self,
+        k: &RailKnot,
+        h: f64,
+        which: [bool; 2],
+        left_out: impl Fn(f64) -> bool,
+    ) -> ExtensionClip {
         let at = k.near().uv.map(|p| [p.x, p.y]);
         let ahead = k.ahead(h).map(|q| [q.x, q.y]);
-        clip_to_domains(self.trace_domains(), at, ahead, h, which)
+        clip_to_domains(self.trace_domains(), at, ahead, h, which, left_out)
     }
 
     /// Each support's extended domain, `[u, v]` each `[lo, hi]` ([`Blend::clip_to_extension`]):
@@ -3024,13 +3032,15 @@ pub struct ExtensionLimit {
 /// [`Blend::clip_to_extension`] on the extended domains `domains`: the step `h` from the
 /// feet `at`, whose first-order predictions over the whole step are `ahead`, cut on each
 /// support `which` names, `u` then `v`, each axis cutting what the one before left (the pin's
-/// `StepSolve` clips by its first domain, then the shortened step by its second).
+/// `StepSolve` clips by its first domain, then the shortened step by its second). A cut
+/// `left_out` holds of is not made, and the step stays as it was for the bounds after it.
 fn clip_to_domains(
     domains: [[[f64; 2]; 2]; 2],
     at: [[f64; 2]; 2],
     ahead: [[f64; 2]; 2],
     h: f64,
     which: [bool; 2],
+    left_out: impl Fn(f64) -> bool,
 ) -> ExtensionClip {
     let mut clip = ExtensionClip { h, limit: None };
     for (support, (((axes, p), q), w)) in domains
@@ -3047,7 +3057,9 @@ fn clip_to_domains(
             // the rate along the spine: the prediction over the whole step, scaled to the
             // step left
             let rate = if h == 0.0 { 0.0 } else { (b - a) / h };
-            if let Some((r, upper)) = clip_axis(bounds, a, rate, clip.h) {
+            if let Some((r, upper)) = clip_axis(bounds, a, rate, clip.h)
+                && !left_out(r)
+            {
                 let limit = ExtensionLimit {
                     support,
                     axis,

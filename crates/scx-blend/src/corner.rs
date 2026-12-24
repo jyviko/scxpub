@@ -7472,6 +7472,15 @@ pub enum CornerError {
         /// The round's edge.
         edge: EdgeId,
     },
+    /// A chamfer of a corner of both convexities runs beside a NURBS face not proved flat (row
+    /// `PF7426`): it is cut to another size there than beside the face the net stands for (row
+    /// `PF6008`), so the corner is not built until that is right.
+    ChamferOnNet {
+        /// The chamfer's edge.
+        edge: EdgeId,
+        /// The NURBS face.
+        face: FaceId,
+    },
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
@@ -7578,6 +7587,11 @@ impl fmt::Display for CornerError {
             Self::RibOffRound { .. } => write!(
                 f,
                 "the corner's rib is not proved to follow its round's own face"
+            ),
+            Self::ChamferOnNet { .. } => write!(
+                f,
+                "a chamfer beside a curved NURBS face meets one of the other convexity: \
+                 its size there is not held yet"
             ),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
             Self::Fit { bound } => write!(
@@ -10199,7 +10213,8 @@ impl scx_brep::Located for CornerError {
             | Self::Trim { edge }
             | Self::NotNet { edge }
             | Self::Leaves { edge }
-            | Self::RibOffRound { edge } => edge.loci(),
+            | Self::RibOffRound { edge }
+            | Self::ChamferOnNet { edge, .. } => edge.loci(),
             Self::Trace(c0) => c0.at().loci(),
             Self::Mixed(c0) => c0.loci(),
             Self::SplitEndOffSupport { face }

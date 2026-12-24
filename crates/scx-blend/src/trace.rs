@@ -4401,6 +4401,10 @@ struct Tracer<'a> {
     /// its kind, carried to the run where the arm was taken ([`Run::exit_past_end`]); `None`
     /// where such a station refuses the run.
     exit_past_end: Option<Owed>,
+    /// Per end of the edge, how far (3D) past it a round's rail runs before it crosses the
+    /// other blend's at the pin's concave corner there ([`concave_crossing`]), `0` where there
+    /// is none, or for a chamfer ([`Tracer::before_crossing`]).
+    to_crossing: [f64; 2],
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
@@ -5820,6 +5824,7 @@ fn run<R: Reach>(
         },
         exits: None,
         exit_past_end: None,
+        to_crossing: [0.0; 2],
         proofs: rims.proofs(),
         creased: None,
     };
@@ -5863,6 +5868,11 @@ fn run<R: Reach>(
                 stop,
             )?;
         }
+    }
+    // rounds alone: a chamfer's net is cut to another size than its analytic face's (row
+    // `PF6008`), so past that bound it would build a body of the wrong size that is refused now
+    if section == Section::Circle {
+        tracer.to_crossing = to_crossing;
     }
     let limit = |join: Option<VertexId>, across: bool, t: f64, dir: f64, crossing: f64| match join {
         Some(_) if !across => t,
@@ -11571,6 +11581,24 @@ impl<'a> Tracer<'a> {
         Ok(())
     }
 
+    /// Whether `t`, past the edge's end toward `dir`, stands before the place where
+    /// this blend's rail crosses the other's at the concave corner there (row `PF7426`):
+    /// within the first-order estimate ([`concave_crossing`]) and half as far again, the
+    /// extension factor's room ([`scx_surface::blend::SURFACE_EXTENSION`]) for a rail that
+    /// bends: how far to look, no proof that they cross. Chosen before the march, for its clip alone ([`Blend::clip_to_extension`]): the
+    /// run's limit and what the corner makes of the rails are not changed.
+    fn before_crossing(&self, t: f64, dir: f64) -> bool {
+        let k = usize::from(dir > 0.0);
+        let (Some(&c), Some(&end)) = (self.to_crossing.get(k), self.edge_t.get(k)) else {
+            return false;
+        };
+        if !(c > 0.0) || (t - end) * dir < 0.0 {
+            return false;
+        }
+        let at = |t: f64| self.blend.spine().jet::<0>(t, Approach::Above).point;
+        (at(t) - at(end)).length() < c * (1.0 + scx_surface::blend::SURFACE_EXTENSION)
+    }
+
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
     /// faces, or until a rail measured over the face it rolled off leaves its face
     /// ([`Tracer::led_off`]). The valleys' change-overs it passes are its leg's
@@ -11746,6 +11774,12 @@ impl<'a> Tracer<'a> {
             // a corner, so that another bound cuts the step, has not met this one: the march
             // goes on to that bound. A cut step too short to move `t` off `cur.t()` is the
             // pin's zero clipped step (`StepSolve`: `is_zero(step_size)`), the hit too.
+            //
+            // Nor does a bound that stands before the other blend's rail at a concave corner (row
+            // PF7426): beside an edge shorter than the radius, the side face's half domain ends
+            // short of where the two blends meet, which the pin refuses there (`TooLarge`). Each
+            // bound is judged by itself: one past the crossing cuts the step as anywhere, also
+            // on the support whose other bound was passed over.
             let asked = t1 - cur.t();
             let clip = here.blend.clip_to_extension(
                 &cur,
@@ -11754,6 +11788,7 @@ impl<'a> Tracer<'a> {
                     !here.past.get(j).copied().unwrap_or(true)
                         && !open.get(j).copied().unwrap_or(true)
                 }),
+                |h| here.before_crossing(cur.t() + h, dir),
             );
             let bound = clip.limit.map(|l| (cur.t() + clip.h, l));
             if asked * dir > 0.0
@@ -14534,6 +14569,7 @@ mod tests {
                 sampled: None,
                 exits: None,
                 exit_past_end: None,
+                to_crossing: [0.0; 2],
                 proofs: Proofs::Sample,
                 creased: None,
             }
@@ -15908,6 +15944,7 @@ mod tests {
             sampled: None,
             exits: None,
             exit_past_end: None,
+            to_crossing: [0.0; 2],
             proofs: Proofs::Prove,
             creased: None,
         }
@@ -17381,6 +17418,7 @@ mod tests {
             sampled: None,
             exits: None,
             exit_past_end: None,
+            to_crossing: [0.0; 2],
             proofs: Proofs::Prove,
             creased: None,
         };
