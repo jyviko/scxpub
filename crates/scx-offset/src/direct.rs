@@ -96,7 +96,7 @@ pub fn move_faces(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    edit(body, faces, Request::Motion(by), cx).map(|done| done.say_used_up(body))
+    edit(body, faces, Request::Motion(by), cx).map(|done| done.say_used_up(body, faces))
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -136,7 +136,7 @@ pub fn replace_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let ids: Vec<_> = with.iter().map(|(id, _)| *id).collect();
-    edit(body, &ids, Request::Supports(with), cx).map(|done| done.say_used_up(body))
+    edit(body, &ids, Request::Supports(with), cx).map(|done| done.say_used_up(body, &ids))
 }
 
 #[derive(Clone, Copy)]
@@ -594,7 +594,10 @@ impl Prepared<'_> {
                 None => step(self.body, cx),
             }
         })
-        .map(|done| done.say_used_up(self.body))
+        .map(|done| {
+            let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
+            done.say_used_up(self.body, &picked)
+        })
     }
 }
 
@@ -655,7 +658,8 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
-    if !closes && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
+    if closes.is_none()
+        && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
     {
         // Account for both searches and closing the old land once.
         healed.report = scx_brep::op::Report {
@@ -663,7 +667,7 @@ fn bare(
             ..healed.report
         };
         let moved = cx.metered(&mut budget, |cx| {
-            construct(&healed.body, faces, request, false, cx)
+            construct(&healed.body, faces, request, None, cx)
         })?;
         return Ok(healed.then(moved));
     }

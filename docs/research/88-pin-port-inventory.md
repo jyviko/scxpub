@@ -152523,7 +152523,7 @@ what distance, how far the body stands back). The operation states the closure; 
   since joints that meet do not prove an arc shrank to a point; and two copies of one ridge are known by their ends and their middles within twice the resolution, which
   bounds nothing along the rest of an arc.
 
-Not yet: direct moves (slice 3; face move and face offset are slice 2, below); the refused rows of D128.
+Not yet: the refused rows of D128 (slice 4). Face move and face offset are slice 2, direct moves slice 3, below.
 
 sampled: none. retries: none.
 
@@ -152546,8 +152546,6 @@ The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one wa
   a point on the right side of the others: a linear programme in three unknowns, walked from a corner of the face, `t` growing at every step. A convex body gives all
   its planes, any other the planes across the face's own edges; there `after` is told only where the result shows those faces meeting.
   The walk ends on a numerical check: the planes at the last corner, summed with no negative weight, are `t` alone within 1e-9 (`sums`). Else the corner is not made out, and nothing is said. It proves no deletion.
-- **Every public move says it:** `move_faces`, and `move_faces_unread`, `_alone` and `_through`, whose callers are operations made of such steps. A direct edit so carries what its steps say until slice 3
-  says it once on its own body; a step raised past the end and cut back can name a place past the cut. A round drops the step's report.
 - **Not said yet:** a whole body moved in at one distance where it is built from its parts (`by_shell.rs`: a four-sided spike beside a post, every face in 3.5, is right and
   silent); a branch eroded away (`extinct.rs`), a ring round a cylinder (`scx_local::ring`), a meridian section
   (`regions::by_section`); by the winding rule, a face not convex on a body that is not, and one that another part of the body grew over.
@@ -152582,6 +152580,25 @@ The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one wa
   and five-sided tops short of their point, at it and past it, on planes and with the top and bottom on nets, and between walls moved in), `offset_closes.rs`, `step_landing.rs`; `scx-local` `move_faces.rs`.
 
 sampled: none. retries: none. The pin says nothing where it builds, and refuses a top pushed to its point or past it (`EdgeVanishes`).
+
+## PF7500 slice 3 as built (2026-12-24): direct moves, and a piece that is gone
+
+The rule of slice 2 for `scx_offset::direct`: `move_faces`, `replace_faces` and `Prepared::apply` say what the move used up once each, on the finished body. No body changes.
+
+- **Steps inside a direct move leave it unsaid.** `scx_local::move_faces_unread`, `_alone` and `_through` state it for them, so nothing is said twice. Where `end.rs` raises a body past the end
+  asked for and cuts it back, what closed on the raised body is dropped: it may stand past the cut.
+- **Five routes state it:** a conical land a cap travels off (`rim.rs`), a face that closes on its rails or at its corners (`direct/vanish.rs`, with the place and the distance from its own closed form), a bevel moved out
+  past its ridge (`return_bevel.rs`), a support driven through a step (`shoulder.rs`: the walls beside it that it passed whole, after their height; a wall whose far rim is not
+  level has `after: None`), and the local move's own passes. A tapered pocket's floor pushed past its point ends the `Opening`.
+- `slide.rs` stretches a region and closes nothing.
+- **A piece gone whole** (`PieceGone`, for all four entries: the two moves, the replacement, the face offset): the operand had several separate pieces, a face of one was picked, and no face
+  of that piece is left. Said once, with the middle of the piece's box and the number of its faces, in place of any `FaceUsedUp` or `EndedShort` for them. A single piece pushed away
+  whole is not this: there is no solid left.
+- **Not said yet:** a wall a bevel runs off (`step_bevel.rs`), a hole or a boss dragged clear of the stock (`feature.rs`, its heal), and what slice 2 lists.
+- Tests, all from closed forms: `tests/direct/vanish.rs` (a bevel to its ridge and past it, a frustum's top, a pocket's floor, a boss pulled into its stock, one of two cubes pushed away),
+  `tests/direct.rs` (a tread raised past two shoulders), `recess_breakthrough.rs` (a chamfer moved out past its ridge in one move and two).
+
+sampled: none. retries: none. The pin says nothing of any of these.
 
 
 

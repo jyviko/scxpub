@@ -12,12 +12,13 @@
 //! ([`super::pull`]).
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
-use scx_brep::{Entity, Face, FaceSide, Merge, Origin, RegionId, Use};
+use scx_brep::op::{Closure, Mm, UsedUp};
+use scx_brep::{EdgeShape, Entity, Face, FaceSide, Merge, Origin, RegionId, Use};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
-use scx_num::{budget::Budget, units::Length};
+use scx_num::{budget::Budget, extent3d::Extent3d, units::Length, vector3d::Point3};
 use scx_planar::{CurveRegion, Region};
 
 pub(super) fn neighbours(face: Face<'_>) -> BTreeSet<FaceId> {
@@ -72,6 +73,100 @@ pub(super) fn level(end: Face<'_>, b: &Brep, direction: f64) -> Option<Levels> {
     Some(Levels { next, treads })
 }
 
+/// The faces of `b` that `made`, the whole edit, has nothing left of, as they closed: each of
+/// `ends` passed them on its way of so much along its outward normal (row `PF7500`). They are
+/// read on the body the edit was given, so a wall cut up on the way is one face here. The ends
+/// themselves are not among them.
+///
+/// A face closes at its point farthest along the way. What shows it closed is that `made` has
+/// nothing of it; its highest vertex within the way is only necessary, as a curved rim can stand
+/// higher between its vertices. For such a rim how far that was is not told, nor where several
+/// ends come near the face and do not reach that point after the same distance.
+pub(super) fn passed(b: &Brep, ends: &[(FaceId, f64)], made: &Done<Moved>) -> Vec<Closure> {
+    let zone = b.resolution().zone().mm();
+    // An end, its plane, the way it goes, how far, and the box it goes through.
+    let ways: Vec<_> = ends
+        .iter()
+        .filter_map(|&(id, d)| {
+            let end = b.face(id)?;
+            let (p, out) = outward_plane(end)?;
+            let from = end.bounding_box()?;
+            let to = Affine::translation(out * d).transformed_box(from)?;
+            Some((id, p, out * d.signum(), d.abs(), Extent3d::union(from, to)))
+        })
+        .collect();
+    let (mut level, mut other) = (Vec::new(), Vec::new());
+    for &w in &made.changes.faces.removed {
+        if ends.iter().any(|&(id, _)| id == w) || !made.changes.faces.kept(w).is_empty() {
+            continue;
+        }
+        let Some(wall) = b.face(w) else { continue };
+        // Those that come near it, or the one there is, each with the wall's height over it.
+        let near = wall.bounding_box();
+        let near: Vec<_> = ways
+            .iter()
+            .filter(|(.., over)| {
+                ways.len() == 1 || near.is_none_or(|n| !n.are_disjoint(over, zone))
+            })
+            .map(|&(id, p, up, way, _)| {
+                let height = move |q: Point3| (q - p).dot(up);
+                let far = wall
+                    .uses()
+                    .map(|u| height(u.start().point()))
+                    .fold(0., f64::max);
+                (id, up, way, height, far)
+            })
+            .collect();
+        let Some((id, up, _, height, far)) = near
+            .iter()
+            .find(|(_, _, way, _, far)| *far > zone && *far <= way + zone)
+        else {
+            continue;
+        };
+        let on_rim = |e: &scx_brep::Edge<'_>| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| far - height(v.point()) <= zone)
+        };
+        // A line is no higher than its ends, nor is an arc in a level plane.
+        let straight = wall.uses().all(|u| match u.edge().shape() {
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            } => true,
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => c.frame().z().as_vec().cross(*up).length() <= 64. * f64::EPSILON,
+            _ => false,
+        });
+        let told = straight && near.iter().all(|(.., f)| (f - far).abs() <= zone);
+        let rim = wall.uses().map(Use::edge).find(on_rim);
+        let top = wall
+            .uses()
+            .map(|u| u.start().point())
+            .find(|&q| far - height(q) <= zone);
+        let Some(at) = rim.and_then(scx_brep::Edge::middle).or(top) else {
+            continue;
+        };
+        let across = rim.and_then(|e| e.fins().map(|x| x.face).find(|&f| f != w));
+        let used = UsedUp {
+            face: w,
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met: across.map_or_else(Vec::new, |f| vec![*id, f]),
+            asked: None,
+        };
+        if told { &mut level } else { &mut other }.push((used, *far));
+    }
+    let mut out = Closure::events(b, level, zone);
+    out.extend(
+        Closure::events(b, other, zone)
+            .into_iter()
+            .map(|c| Closure { after: None, ..c }),
+    );
+    out
+}
+
 pub(super) fn advance(
     b: &Brep,
     (id, own): (FaceId, &BTreeSet<FaceId>),
@@ -86,8 +181,8 @@ pub(super) fn advance(
 /// The curves along `uses`.
 pub(super) fn pieces<'b>(uses: impl Iterator<Item = Use<'b>>) -> Vec<Piece> {
     uses.filter_map(|u| match u.edge().shape() {
-        scx_brep::EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
-        scx_brep::EdgeShape::Collapsed => None,
+        EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+        EdgeShape::Collapsed => None,
     })
     .collect()
 }
@@ -419,7 +514,8 @@ pub(super) fn move_end(
         .filter(|z| (z - travel).abs() <= zone)
         .min_by(|a, b| (a - travel).abs().total_cmp(&(b - travel).abs()))
         .unwrap_or(travel);
-    let made = advance(b, (id, &own_faces(b, end)), rise, cx, &mut budget)?;
+    let mut made = advance(b, (id, &own_faces(b, end)), rise, cx, &mut budget)?;
+    made.report.closed = passed(b, &[(id, rise)], &made);
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
 }

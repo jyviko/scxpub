@@ -289,7 +289,7 @@ pub fn move_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
     moved(body, faces, by, Sweep::Asked, cx)?
-        .map(|done| done.say_used_up(body))
+        .map(|done| done.say_used_up(body, faces))
         .ok_or_else(|| LocalDefect::Boundary.into())
 }
 

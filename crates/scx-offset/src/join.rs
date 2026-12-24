@@ -134,7 +134,8 @@ pub fn offset_faces(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    offset_unsaid(body, asks, join, cx).map(|done| done.say_used_up(body))
+    let picked: Vec<_> = asks.iter().map(|a| a.0).collect();
+    offset_unsaid(body, asks, join, cx).map(|done| done.say_used_up(body, &picked))
 }
 
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.

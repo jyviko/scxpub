@@ -26,7 +26,10 @@ use scx_num::hash::{Rng, mix};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Brep, Changes, Document, EdgeId, Entity, FaceId, FaceSide, RegionId, VertexId};
+use crate::{
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, FaceSide, Origin, RegionId,
+    VertexId,
+};
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
 /// had (row `PF1686`). Faces the operation itself brought onto one surface merge either way;
@@ -1520,6 +1523,17 @@ pub enum WarningKind {
         /// How many pairs.
         pairs: usize,
     },
+    /// A separate piece of the operand is gone whole: a face of it was moved, and nothing of
+    /// the piece is left, while other pieces are (row `PF7500`). The entity is the first by id
+    /// of its faces that were picked, an id of the body given. Said instead of
+    /// [`FaceUsedUp`](WarningKind::FaceUsedUp) and [`EndedShort`](WarningKind::EndedShort) for
+    /// the piece's faces, never beside them.
+    PieceGone {
+        /// The middle of the piece's box in the operand: x, y and z.
+        at: [Mm; 3],
+        /// How many faces it had.
+        faces: usize,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
@@ -2297,6 +2311,81 @@ impl Closure {
             })
             .collect()
     }
+
+    /// `closed`, what a step used up of the body the steps `before` it made, by the faces of
+    /// the body they were all given: `both` is the history of them and the step.
+    ///
+    /// A face can be a piece of one there, by a new id or by the old one. The whole is used up
+    /// only when no piece of it is left, once, however many of `closed` its pieces are in: with
+    /// the last of them, which are one event where they closed within `tol`. Where a piece went
+    /// untold, or at no told distance, neither is the distance the whole closed at.
+    ///
+    /// A face that met over it is named where it has one source, and left out where it has not.
+    fn of_input(
+        closed: &[Self],
+        before: &EntityChanges<FaceId>,
+        both: &EntityChanges<FaceId>,
+        tol: f64,
+    ) -> Vec<Self> {
+        let source = |f: FaceId| match before.origins(f).map(crate::Origins::as_slice) {
+            None => Some(f),
+            Some(&[Origin::Face(g)]) => Some(g),
+            Some(_) => None,
+        };
+        let after = |i: usize| closed.get(i).and_then(|c| c.after).map(Mm::mm);
+        let mut wholes: BTreeMap<FaceId, Vec<(usize, &UsedUp)>> = BTreeMap::new();
+        for (i, c) in closed.iter().enumerate() {
+            for u in &c.faces {
+                if let Some(f) = source(u.face).filter(|&f| both.kept(f).is_empty()) {
+                    wholes.entry(f).or_default().push((i, u));
+                }
+            }
+        }
+        // The events, each with those of `closed` it is made of.
+        let mut events: Vec<(BTreeSet<usize>, Option<f64>, Vec<UsedUp>)> = Vec::new();
+        for (face, pieces) in wholes {
+            let told = |p: &FaceId| pieces.iter().any(|(_, u)| u.face == *p);
+            let times: Option<Vec<f64>> = pieces.iter().map(|&(i, _)| after(i)).collect();
+            let last = times
+                .filter(|_| before.kept(face).iter().all(told))
+                .and_then(|t| t.into_iter().reduce(f64::max));
+            let closes = |i: usize| match (last, after(i)) {
+                (Some(last), Some(t)) => last - t <= tol,
+                (None, None) => true,
+                _ => false,
+            };
+            let mut on: BTreeSet<usize> =
+                pieces.iter().map(|p| p.0).filter(|&i| closes(i)).collect();
+            let piece = pieces.iter().find(|p| on.contains(&p.0));
+            let Some(&(_, u)) = piece.or(pieces.first()) else {
+                continue;
+            };
+            let met: BTreeSet<FaceId> = u.met.iter().filter_map(|&f| source(f)).collect();
+            let mut faces = vec![UsedUp {
+                face,
+                met: met.into_iter().collect(),
+                ..u.clone()
+            }];
+            let mut first = on.iter().filter_map(|&i| after(i)).reduce(f64::min);
+            let (touch, rest): (Vec<_>, Vec<_>) =
+                events.into_iter().partition(|(s, ..)| !s.is_disjoint(&on));
+            events = rest;
+            for (s, t, f) in touch {
+                on.extend(s);
+                first = first.into_iter().chain(t).reduce(f64::min);
+                faces.extend(f);
+            }
+            faces.sort_by_key(|u| u.face);
+            events.push((on, first, faces));
+        }
+        events
+            .into_iter()
+            .map(|(_, first, faces)| Self {
+                faces,
+                after: first.map(Mm::new),
+            })
+            .collect()
+    }
 }
 
 /// The plane of face `f` of `body`: a point of it, and its normal out of the material. `None`
@@ -2442,11 +2531,55 @@ impl<C> Done<C> {
     /// This result and then `next`, an operation on this one's body, as one: `next`'s body,
     /// the changes composed ([`Changes::then`], operands kept) and the reports composed
     /// ([`Report::then`]), so no step's warning is lost on the way (row `PF3482`). A step of
-    /// another kind is retyped first ([`Done::kind`]).
+    /// another kind is retyped first ([`Done::kind`]). What `next` used up is stated by the
+    /// faces of the body this one was given, each whole face once (row `PF7500`).
     #[must_use]
-    pub fn then(self, next: Self) -> Self {
+    pub fn then(self, mut next: Self) -> Self {
+        let closed = core::mem::take(&mut next.report.closed);
+        let before = (!closed.is_empty()).then(|| self.changes.faces.clone());
         let changes = self.changes.then(next.changes, &next.body, |o| o);
+        if let Some(before) = before {
+            let zone = next.body.resolution().zone().mm();
+            next.report.closed = Closure::of_input(&closed, &before, &changes.faces, zone);
+        }
         Self::new(next.body, changes, self.report.then(next.report))
+    }
+
+    /// Says each separate piece of `body`, the operand, that went whole with a face of
+    /// `picked` moved ([`PieceGone`](WarningKind::PieceGone)), and strikes its faces from what
+    /// was used up.
+    fn say_pieces_gone(&mut self, body: &Brep, picked: &[FaceId]) {
+        if body.lumps().nth(1).is_none() {
+            return;
+        }
+        for lump in body.lumps().filter_map(|l| body.region(l)) {
+            let faces: BTreeSet<FaceId> = lump
+                .shells()
+                .flat_map(|s| s.faces().map(|(f, _)| f.id()))
+                .collect();
+            let Some(&first) = picked.iter().filter(|f| faces.contains(f)).min() else {
+                continue;
+            };
+            let gone = |&f: &FaceId| self.changes.faces.kept(f).is_empty();
+            if !faces.iter().all(gone) {
+                continue;
+            }
+            let boxes = faces.iter().filter_map(|&f| body.face(f)?.bounding_box());
+            let Some(over) = boxes.reduce(scx_num::extent3d::Extent3d::union) else {
+                continue;
+            };
+            let (lo, hi) = (over.min(), over.max());
+            self.report.warnings.push(Warning {
+                entity: Entity::Face(first),
+                kind: WarningKind::PieceGone {
+                    at: [lo.x + hi.x, lo.y + hi.y, lo.z + hi.z].map(|x| Mm::new(0.5 * x)),
+                    faces: faces.len(),
+                },
+            });
+            for c in &mut self.report.closed {
+                c.faces.retain(|u| !faces.contains(&u.face));
+            }
+        }
     }
 
     /// Says the faces used up on the way from `body`, the operand ([`Report::closed`]), and
@@ -2458,9 +2591,11 @@ impl<C> Done<C> {
     /// A face that was itself asked to go somewhere, where the finished body does not come to
     /// the plane asked for, is [`EndedShort`](WarningKind::EndedShort). Any other event is
     /// [`FaceUsedUp`](WarningKind::FaceUsedUp), naming its first face. A face that is none of
-    /// `body`'s is not named.
+    /// `body`'s is not named. A separate piece of `body` that went whole with one of the faces
+    /// `picked` is [`PieceGone`](WarningKind::PieceGone), and none of its faces is said.
     #[must_use]
-    pub fn say_used_up(mut self, body: &Brep) -> Self {
+    pub fn say_used_up(mut self, body: &Brep, picked: &[FaceId]) -> Self {
+        self.say_pieces_gone(body, picked);
         let zone = self.body.resolution().zone().mm();
         for c in core::mem::take(&mut self.report.closed) {
             let faces: Vec<&UsedUp> = c
@@ -2793,6 +2928,121 @@ pub trait Outcome {
 mod tests {
     use super::*;
     use crate::{Draft, FaceId, VertexId};
+
+    /// A first step cuts wall 1 in two, one piece keeping the number, gives wall 4 the number 12
+    /// and leaves wall 7 alone. What the second uses up is told by those walls: wall 1 once, when
+    /// neither piece is left, with its last piece.
+    #[test]
+    fn a_wall_is_used_up_once_and_only_when_no_piece_of_it_is_left() {
+        let id = FaceId::from_raw;
+        let made = |f: u32, of: &[u32]| {
+            let of = of.iter().map(|&o| Origin::Face(id(o))).collect();
+            (id(f), crate::Origins::new(of))
+        };
+        let mut before = EntityChanges::default();
+        before.created = vec![
+            made(10, &[2, 3]),
+            made(11, &[1]),
+            made(12, &[4]),
+            made(13, &[5]),
+        ];
+        before.removed = [2, 3, 4, 5].map(id).to_vec();
+        before.split = vec![crate::Split {
+            from: id(1),
+            pieces: vec![id(1), id(11)],
+        }];
+        // The whole history, with `left` of wall 1 there at the end.
+        let both = |left: &[u32]| {
+            let mut c = EntityChanges::default();
+            c.removed = [2, 3, 4, 5, 7].map(id).to_vec();
+            if !left.contains(&1) {
+                c.removed.insert(0, id(1));
+            }
+            if left.contains(&11) {
+                c.created = vec![made(11, &[1])];
+            }
+            c
+        };
+        let tol = 1e-3;
+        // Each event as its walls and its distance; a face stands at the place of its number.
+        let said = |closed: &[(&[u32], Option<f64>)], left: &[u32]| {
+            let closed: Vec<_> = closed
+                .iter()
+                .map(|&(faces, after)| Closure {
+                    faces: faces
+                        .iter()
+                        .map(|&f| UsedUp {
+                            face: id(f),
+                            at: [Mm::new(f64::from(f)); 3],
+                            met: [10, 13, 6].map(id).to_vec(),
+                            asked: None,
+                        })
+                        .collect(),
+                    after: after.map(Mm::new),
+                })
+                .collect();
+            let mut out: Vec<(Vec<(FaceId, f64)>, Option<f64>)> =
+                Closure::of_input(&closed, &before, &both(left), tol)
+                    .into_iter()
+                    .map(|c| {
+                        let faces = c.faces.iter().map(|u| {
+                            assert_eq!(u.met, [5, 6].map(id));
+                            (u.face, u.at[0].mm())
+                        });
+                        (faces.collect(), c.after.map(Mm::mm))
+                    })
+                    .collect();
+            out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            out
+        };
+        let (three, five) = (Some(3.), Some(5.));
+        let (one, four, seven) = (id(1), id(4), id(7));
+        assert_eq!(said(&[(&[1], three)], &[11]), []);
+        assert_eq!(said(&[(&[11], three)], &[1]), []);
+        assert_eq!(said(&[(&[1, 11], three)], &[]), [(vec![(one, 1.)], three)]);
+        assert_eq!(
+            said(&[(&[1, 12], three)], &[11]),
+            [(vec![(four, 12.)], three)]
+        );
+        // The pieces in two closures, in both orders: at one distance they are one event, with
+        // all that went in either.
+        let pair = [(&[1, 7][..], three), (&[11, 12][..], three)];
+        let whole = |at| [(vec![(one, at), (four, 12.), (seven, 7.)], three)];
+        assert_eq!(said(&pair, &[]), whole(1.));
+        assert_eq!(said(&[pair[1], pair[0]], &[]), whole(11.));
+        // The last piece closes the wall, and nothing else goes with it to its distance.
+        for (one_at, eleven_at, last) in [(three, five, 11.), (five, three, 1.)] {
+            let pair = [(&[1, 7][..], one_at), (&[11, 12][..], eleven_at)];
+            for closed in [pair, [pair[1], pair[0]]] {
+                let got = said(&closed, &[]);
+                let mut want = if last > 1. {
+                    vec![
+                        (vec![(one, 11.), (four, 12.)], five),
+                        (vec![(seven, 7.)], three),
+                    ]
+                } else {
+                    vec![
+                        (vec![(one, 1.), (seven, 7.)], five),
+                        (vec![(four, 12.)], three),
+                    ]
+                };
+                want.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                assert_eq!(got, want);
+            }
+        }
+        // A piece at no told distance, or gone untold: nor is the wall's.
+        for closed in [
+            [(&[1][..], three), (&[11, 12][..], None)],
+            [(&[11, 12][..], None), (&[1][..], three)],
+        ] {
+            let want = [(vec![(one, 11.), (four, 12.)], None)];
+            assert_eq!(said(&closed, &[]), want);
+        }
+        assert_eq!(
+            said(&[(&[1, 7], three)], &[]),
+            [(vec![(one, 1.)], None), (vec![(seven, 7.)], three)]
+        );
+    }
 
     fn step(body: &Brep, doc: Document) -> Done<()> {
         let (body, changes) = body.edit().finish(&doc).expect("an empty edit finishes");

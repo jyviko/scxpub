@@ -444,10 +444,7 @@ fn rail_meeting<'a>(
         let [round, one, across, two] = sides;
         let met = [round?.id(), across?.id()];
         let ends = [one?, two?];
-        return Some((
-            axial_meeting(wall, q, p, n, opposite, [a, b], ends)?,
-            met,
-        ));
+        return Some((axial_meeting(wall, q, p, n, opposite, [a, b], ends)?, met));
     }
     let [a, b, c, d] = rails;
     let [fa, fb, fc, fd] = sides;
