@@ -189,16 +189,9 @@ fn crossings(t: &Traced) -> [usize; 2] {
 }
 
 fn checked(b: &Brep) -> Findings {
-    let (doc, mut budget, stop) = (Document::default(), Budget::unlimited(), Stop::new());
-    let (mut scratch, mut trace) = (Scratch::new(), NoTrace);
-    let mut cx = Cx {
-        doc: &doc,
-        settings: Settings::default(),
-        budget: &mut budget,
-        stop: &stop,
-        scratch: &mut scratch,
-        trace: &mut trace,
-    };
+    let (doc, settings, stop) = (Document::default(), Settings::default(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     faces_cross(b, &mut cx).unwrap()
 }
 

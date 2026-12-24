@@ -9,6 +9,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 
 use super::*;
+use crate::general::restated::accuracies;
 
 /// `2^36`, where neighbouring numbers are `1.5e-5` apart.
 const FAR: f64 = 68_719_476_736.0;
@@ -220,11 +221,8 @@ fn only_a_displaced_pair_s_accuracies_are_widened() {
     let bits = |a: [Accuracy; 2]| a.map(|a| a.length().mm().to_bits());
     for given in [[0.0, 0.0], [1e-6, 0.0], [3.7e-6, 1.0 / 3.0 * 1e-5]] {
         let given = given.map(acc);
-        assert_eq!(
-            bits(restated::accuracies(given, [0.0; 2]).unwrap()),
-            bits(given)
-        );
-        let [a, b] = restated::accuracies(given, [2e-6, 5e-6]).unwrap();
+        assert_eq!(bits(accuracies(given, [0.0; 2]).unwrap()), bits(given));
+        let [a, b] = accuracies(given, [2e-6, 5e-6]).unwrap();
         for (wide, given) in [a, b].into_iter().zip(given) {
             let by = wide.length().mm() - given.length().mm();
             assert!((by - 7e-6).abs() < 1e-18 && wide > given, "{by}");
