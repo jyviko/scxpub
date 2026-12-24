@@ -112,3 +112,19 @@ fn a_spline_top_split_by_an_edge_with_a_trim_past_4096_points_full_check_decides
         sound_solid(&format!("{poles} poles"), &b.body);
     }
 }
+
+/// SolidCraft's `a_spline_top_split_by_a_plain_edge_that_needs_its_5000_points_imports_closed`
+/// and `a_part_with_a_long_plain_edge_saved_open_by_0_69_0_opens_as_the_solid` (#36731, #36728):
+/// the same block, its splitting edge of 5,000 control points rippled by 1 um so that no fewer
+/// hold it. All seven faces come in and close, at the volume that no split changes.
+#[test]
+fn a_spline_top_split_by_an_edge_that_needs_its_5000_points_imports_closed() {
+    let mut w = Synthetic::default();
+    let block = w.rippled_split_top_block(5_000, 1e-3);
+    let imp = read_text(&w.file(&[block]));
+    let b = the_body(&imp, SolidOrSheet::Solid, "rippled");
+    assert_eq!(b.body.faces().count(), 7);
+    let v = vol(&b.body);
+    assert!(rel(v, 100_000.0) < 1e-9, "{v}");
+    no_defect_solid("rippled", &b.body);
+}

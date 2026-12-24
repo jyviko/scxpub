@@ -120,6 +120,7 @@ mod decided_marks;
 mod delete_chamfer;
 mod delete_corner_round;
 mod delete_later_round;
+mod delete_picked_rounds;
 mod dimple_notch;
 mod dimple_notch_nurbs;
 mod dimple_wide;

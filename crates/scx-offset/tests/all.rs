@@ -171,6 +171,7 @@ mod sc_repin_c19_shell;
 mod sc_repin_c24_rounded_shell;
 mod sc_repin_c25_cut_loft;
 mod sc_repin_c28_offset;
+mod sc_repin_c30_shells;
 mod sc_smlib_ops_offset;
 mod sc_two_sweeps_shell;
 mod sc_weld;
