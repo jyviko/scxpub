@@ -47,7 +47,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -401,15 +401,17 @@ fn one_wall(body: &Brep, v: VertexId, x: EdgeId, faces: [FaceId; 2]) -> bool {
 /// of a plane or a cylinder, and its point there is within its record (the approximation
 /// accuracy where it has none) of the line's at every parameter of `over`. On a plane the gap
 /// between the two is linear in the parameter, so its ends bound it. On a cylinder so is the
-/// gap of the use with its angle held at the start of `over`, which the use leaves by no more
-/// than the radius times the angle it turns through.
+/// gap of the use with its `u` held at the start of `over`, and the use leaves that one by no
+/// more than the radius times the arcs' largest rate ([`scx_curve::arcs::Arcs::rates_most`]; `u` is
+/// the chart's parameter, not an angle) times how far its `u` goes. Every number is enclosed,
+/// and a gap with no finite bound is not within anything.
 pub(crate) fn runs_as_stored<'a>(
     line: &Line,
     uses: impl IntoIterator<Item = (&'a Surface, &'a UseGeom, Option<&'a Recorded>)>,
     over: &Extent1d,
     res: Resolution,
 ) -> bool {
-    let ends = [over.min(), over.max()];
+    let all = Ivl::new(over.min(), over.max());
     uses.into_iter().all(|(surface, geom, record)| {
         let UseGeom::Pcurve {
             curve: Curve2::Line(image),
@@ -418,26 +420,28 @@ pub(crate) fn runs_as_stored<'a>(
         else {
             return false;
         };
-        let [a, b] = ends.map(|t| image.point(t));
-        let (held, turned) = match surface {
-            Surface::Plane(_) => ([a, b], 0.0),
-            Surface::Cylinder(c) => (
-                [a, Point2::new(a.x, b.y)],
-                c.radius().mm() * (b.x - a.x).abs(),
-            ),
+        let held = image.point(over.min());
+        let aside = match surface {
+            Surface::Plane(_) => Ivl::from(0.0),
+            Surface::Cylinder(c) => {
+                let most = (image.point_over(all).x - Ivl::from(held.x)).mag();
+                Ivl::from(c.radius().mm()) * Ivl::from(c.arcs().rates_most()[0]) * Ivl::from(most)
+            }
             _ => return false,
         };
-        let off = held
-            .into_iter()
-            .zip(ends)
-            .map(|(uv, t)| {
-                let (p, q) = (surface.point(uv), line.point(t));
-                // the two points' own rounding
-                let size = (p - Point3::ORIGIN).length() + (q - Point3::ORIGIN).length();
-                (p - q).length() + 16.0 * f64::EPSILON * size
-            })
-            .fold(0.0, f64::max);
-        off + turned <= record.map_or_else(|| res.approx().mm(), |r| r.acc.length().mm())
+        let within = record.map_or_else(|| res.approx().mm(), |r| r.acc.length().mm());
+        [over.min(), over.max()].into_iter().all(|t| {
+            let t = Ivl::from(t);
+            let uv = image.point_over(t);
+            let p = match surface {
+                Surface::Plane(s) => s.eval(uv.x, uv.y, held),
+                Surface::Cylinder(s) => s.eval(Ivl::from(held.x), uv.y, held),
+                _ => return false,
+            };
+            let gap = p - line.point_over(t);
+            let most = Ivl::from(norm3_upper([gap.x.mag(), gap.y.mag(), gap.z.mag()])) + aside;
+            most.is_finite() && most.mag() <= within
+        })
     })
 }
 
@@ -3106,6 +3110,58 @@ mod side_tests {
             (v(0.0, -1.0), false),
         ] {
             assert_eq!(on_foot_side(u, n, foot), meets, "{n:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod as_stored_tests {
+    use super::*;
+    use scx_curve::Line2;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
+    use scx_surface::Cylinder;
+
+    /// A use on a cylinder of radius 0.1 whose `u` is `3.5e-6 z`, on the line up its +X side,
+    /// against the 5e-6 a body allows it (review 1262E). `u` is the chart's parameter, so the
+    /// use leaves the line by 3.15e-6 at z = 1 and by 6.3e-6 at z = 2. The first is within the
+    /// accuracy and the second is not, nor is any end past it, a use run far enough out for its
+    /// height to round, or one with no finite end.
+    #[test]
+    fn a_use_turning_on_a_thin_cylinder_is_charged_what_it_leaves_the_line_by() {
+        let r = 0.1;
+        let thin = Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap();
+        let up = Line::new(Point3::new(r, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let turning = |rate: f64| UseGeom::Pcurve {
+            curve: Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(rate, 1.0)).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let miss =
+            |z: f64| (thin.point(Point2::new(3.5e-6 * z, z)) - Point3::new(r, 0.0, z)).length();
+        assert!((miss(1.0) - 3.15e-6).abs() < 1e-8, "{}", miss(1.0));
+        assert!((miss(2.0) - 6.3e-6).abs() < 1e-8, "{}", miss(2.0));
+        let thin = Surface::Cylinder(thin);
+        let res = Resolution::default();
+        assert!((res.approx().mm() - 5e-6).abs() < 1e-12);
+        for (rate, z, kept) in [
+            (0.0, 1.0, true),
+            (0.0, 4.0, true),
+            (3.5e-6, 1.0, true),
+            (3.5e-6, 2.0, false),
+            (3.5e-6, 4.0, false),
+            (-3.5e-6, 2.0, false),
+            (0.0, 1e12, false),
+            (0.0, f64::MAX, false),
+        ] {
+            let geom = turning(rate);
+            let got = runs_as_stored(
+                &up,
+                [(&thin, &geom, None)],
+                &Extent1d::new(0.0, z).unwrap(),
+                res,
+            );
+            assert_eq!(got, kept, "u = {rate} z to z = {z}");
         }
     }
 }
