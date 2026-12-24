@@ -2814,8 +2814,15 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     // 0.008 mm lead wall 2.3e-5 rad off a 30 mm wall, 6.9e-4 mm apart at its far edge, stays
     // two faces). perf: eight corner heights per pair of plane faces found coincident.
     if let (Surface::Plane(p0), Surface::Plane(p1)) = (s0, s1) {
+        // Nor may a corner move: an edge of the absorbed face goes where its other face meets the
+        // survivor's plane, its height off that plane over the sine of the angle between the two,
+        // past the tolerance beside a face at a shallow angle (PF7886: 3.5e-6 at 9 degrees is
+        // 2.2e-5). perf: the edges of both faces, only for two planes that are not one record.
         let tol = ops.closed_form_tol(a0, a1)?;
-        return Ok(box_on(p0, &u0, p1, tol) && box_on(p1, &u1, p0, tol));
+        return Ok(box_on(p0, &u0, p1, tol)
+            && box_on(p1, &u1, p0, tol)
+            && corners_stay(ops.of(k0.side), f0, p1, tol)
+            && corners_stay(ops.of(k1.side), f1, p0, tol));
     }
     // Other kinds both ways round, so the answer does not hang on which face is met first.
     // perf: a second closed form per pair of faces met across an edge, asked only when the
@@ -2827,6 +2834,28 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
         a0,
         crate::geom::rims([f1, f0], ops.a.resolution()),
     )?))
+}
+
+/// Whether each corner of the plane face `f` stays within `tol` where `f` is moved onto the plane
+/// `other`, which it lies along: at an edge with another plane face the corner goes along that
+/// face, its height off `other` over the sine of the angle of that face to it. A face that lies
+/// on `other` itself (a piece of the same mitre plane) moves with `f`, and no corner between them.
+fn corners_stay(body: &Brep, f: scx_brep::Face<'_>, other: &scx_surface::Plane, tol: f64) -> bool {
+    let (n, o) = (*other.frame().z(), other.frame().origin());
+    let height = |v: scx_brep::Vertex<'_>| n.dot(v.point() - o).abs();
+    f.uses().map(scx_brep::Use::edge).all(|e| {
+        let high = height(e.start()).max(height(e.end()));
+        e.fins().filter(|x| x.face != f.id()).all(|x| {
+            let Some(beside) = body.face(x.face) else {
+                return true;
+            };
+            let Surface::Plane(p) = beside.surface() else {
+                return true;
+            };
+            high <= tol * n.cross(*p.frame().z()).length()
+                || beside.uses().all(|u| height(u.start()) <= tol)
+        })
+    })
 }
 
 /// Whether the plane face over `ke` on `k` lies within `tol` of `other` (strictly, as the

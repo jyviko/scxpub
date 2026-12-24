@@ -154056,3 +154056,22 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 - Tests: `round_on_split_top` (the pin's `a_rounded_top_moved_down_into_a_bore_keeps_its_round`, two bores added, the nets).
 
 sampled: none. retries: none.
+
+
+
+
+## PF7886 as built, first landing (2026-12-24): a crossing beside a corner both bodies have is that corner
+
+- The case (the pin's #36782, solidcraft#31189): two bodies share a corner within the resolution, a side of one runs along a side of the other from it, and the next
+  side leaves at an angle `θ` of 5.6 to 25 degrees. That side crosses the shared edge at the corner's gap over `sin θ`, up to 3.9e-5 from the corner. Read as a second
+  place it cut two of the three edges there and not the third: `Defect(Piece)`.
+- `corner_crossing::without_corner_crossings`, before the contacts are merged, leaves such a crossing out. The proof is the pin's: two lines through the corner meet once,
+  and the edge crossed is one edge with the other body's line. "Runs along" is read from the contacts: both straight, together at the corner, and the far end of the
+  shorter one on the other; the crossing must lie within that length. Without such a side the crossing stays.
+- `build::coincide` made the two walls along the shared edge one face (they stand 3.5e-6 to 8e-6 apart). The corner beside the shallow side then moved by its height off the
+  kept plane over `sin θ`, past the resolution, and the full check found the two walls crossing. `corners_stay` keeps two planes apart where an edge with another plane
+  face would move farther than the tolerance along that face. A face across the edge that lies on the kept plane itself does not count. The pin never joins these two faces; the wedge cases have its twelve.
+- `ProtoTopologyManager::crossing_at_shared_corner -> scx_boolean::corner_crossing (partial: flush faces)`; `flush_faces -> not ported`.
+- Not built yet: the same corner where the two bodies overlap in height (the pin's cut and common part with flush caps, refused by its own ops call and asserted by its app
+  test). There the two walls cross in a line beside the corner too, not only the edges.
+- sampled: none. retries: none. splits: none.
