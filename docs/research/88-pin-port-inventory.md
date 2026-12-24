@@ -161569,7 +161569,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   rod 47008.9887 (Sample).
 - Not covered: the wall held as a NURBS net (PF8611: the twins stay refused), and a wall that is a sphere or a torus.
 - Not covered either: the tool's seam away from the round's, on a smooth foot (turned 40 degrees, draft 0 to 20, both modes). The pair is proved now, and then the seam, a line lying on the shared wall, ends at the contact
-  line where no point was merged ("a lying piece ends at no merged point"). Refused before too, at the pair. Turned 90 degrees it builds, and with a circular foot at any turn tried.
+  line where no point was merged ("a lying piece ends at no merged point"). Refused before too, at the pair. Turned 90 degrees it builds, and with a circular foot turned 40 (draft 0 and 5).
 - Cutting the boss away, or plugging the hole, leaves the round running out tangent to the wall: a cusp. The volume is right and the Full check finds nothing, but leaves that contact undecided, as it did before at draft 0.
 - The refusals now say what happened, not which proof was missing: "were not intersected: ..." and "a stretch of the crossing through ... could not be traced".
 - pin-shape: other than the pin, which finds the line by its sampled tangent-curve pass (see PF7660). sampled: none new. retries: none new.
