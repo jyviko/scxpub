@@ -39,6 +39,7 @@ mod crossed_cylinders;
 mod crossing_operand;
 mod crown_touch;
 mod cusp_fold;
+mod cut_on_a_joint;
 mod cylinder_ball_meshes;
 mod dipped_ball;
 mod dome_seam_graze;

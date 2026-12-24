@@ -154552,6 +154552,7 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
 - Tests: scx-offset `separated_caps_keep_every_piece_when_a_recess_opens_on_a_wall` (the author's),
   `a_cap_split_by_a_recess_and_the_far_end_moved_together_have_the_closed_volume`, `two_cuts_that_meet_in_the_stock_are_not_taken_one_after_the_other`.
 
+## PF4788 as built (12-22): a NURBS ball centred on a wall, its seam tangent to it
 
 - **Symptom.** A cylinder (r 50, h 40) less a NURBS ball centred on its wall, the ball's seam tangent to the wall: the uncut
   cylinder came back, checked clean, at radius 6, 2 and 0.5, and at 0.1 with the seam
@@ -155360,3 +155361,24 @@ well, were still refused as a thin wall.
 - Truths: `swept/pair/tests.rs` (the ellipses' crossing at `y = 1` and touch at `y = 15` in closed form, seams on it and 1e-9 to 0.3 off it,
   both orders, whole closed walls); `scx-make/tests/walls_on_one_sweep.rs` (the union's volume by the ellipses' segments).
 - retries: none. sampled: none. pin-shape: none.
+- **The Full check of such a cut** landed first, by itself: "PF4788 as built, the Full check of a net at its pole", above.
+- **Ends at a crossing node** (12-24, second landing). With the pole contacts dropped, Viviani's pair with both bodies on nets, 1000 mm out, was no longer refused at the
+  ball's poles, and nine cuts came back as a `Defect` (`LooseSection`, or `Trace` where the post's seam passes the touch). The four branches end at the edges of the
+  squares about the touch at `(2, 0, 0)`; the net's rounding out there makes the squares wide, and two ends lay 1.2e-5 mm apart, past the coincidence of 1e-5. The
+  answer called them ends at one node, and the Boolean, which joins ends by place, was left with one inside a face. The field path now refuses an end further than the
+  coincidence from its node's point, at that end, and the nine are refused by name, as before this row. The pin builds them: that is `PF7503`.
+- **A cut tangent to a closed net's seam at the pole** (12-24, second landing). Joined with `PF7503`'s node, Viviani's cuts with the ball a net were answered whole, and 10 of the
+  81 asked came back as a `Defect` of the ball's face. Two causes, both of a net that closes across its seam and records no period:
+  - the order of the half-edges at the pole (`imprint.rs`, `Fan`) had no period. A curve that leaves the pole along the seam has its tangent's place at `u = 0` and its chord's at `0.9965`,
+    not next to each other, and the walk did not close (`Trace`, 7 cuts). The fan now takes the net's closed length as the period.
+  - an end `8e-16` off the pole has a place round it good to a wide angle only, so the seam's end and the curve's, `3.3e-4` of a turn apart, met (`meets`), and the pole's edge was written as one whole turn
+    and stopped `3.3e-4` short of the next use (`pcurve_pole_needs_edge`, 3 cuts). The turn now ends on its target, and a pass made no turn keeps that step
+    (`toward`, `decided_passes`).
+- **The contacts keep their places** (12-24, t2's 1244E). A piece that gave only touches keeps its contacts as a range of the pair's list, for a second reading as a
+  valley where they make no isolated ones. The pole contacts were cut out of that list first, so a later range named other pieces' contacts, or ran off the end: a piece could
+  take another's contact out, unseen by the last reading. They are now marked in the list's own places, and both readings go by the marks. A piece whose every contact is an arc's end
+  is not asked for a valley. By reading: no cut is known that showed it.
+- Its tests: `a_branch_that_ends_past_the_coincidence_of_its_node_is_refused` (scx-ssi, either end of a chain, either side of the coincidence);
+  `vivianis_solid_on_two_nets_is_right_or_refused_by_name` (scx-boolean, the nine);
+  `a_pole_contact_taken_out_leaves_the_places_of_the_others` (scx-ssi, nine layouts);
+  `pole_fans` (scx-boolean) and `pole_turns` (scx-brep), the two causes by themselves, and a whole loop on a ball that keeps the step when its turn is taken out. The cuts themselves are built only with `PF7503`'s node.
