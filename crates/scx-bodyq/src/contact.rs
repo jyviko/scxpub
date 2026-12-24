@@ -4491,6 +4491,7 @@ mod tests {
         let mut best = none();
         let (x, y) = (part(&short), part(&other));
         witness(&x, &y, &mut best, &mut ends, &mut budget, &Stop::new()).unwrap();
+        assert!(best.witness.is_some() && best.upper.is_finite());
         assert!(best.upper >= gap, "{} {gap}", best.upper);
 
         // the line drawn out along y
@@ -4512,6 +4513,7 @@ mod tests {
         let on_sheet = spot(p, surface_rounding(&sheet, uv, p));
         let on_line = spot(q, curve_rounding(&other, 0.5, q));
         keep_pair(true, on_sheet, on_line, &mut best);
+        assert!(best.witness.is_some() && best.upper.is_finite());
         assert!(best.upper >= gap, "{} {gap}", best.upper);
     }
 
