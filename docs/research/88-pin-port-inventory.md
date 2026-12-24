@@ -154087,10 +154087,18 @@ sampled: none. retries: none.
   Every face near the hull, the end's own faces among them, is read over cells by its enclosures along the plane's normal and into the hull's nearest side, rounded outward. The reach of the ledge's reads holds the hull too.
   A cap not proved so is refused by its end face (`EndPlane`). A cap whose curved support is cut by its plane is read by the same curve it is drawn with. Two caps of one turn with such a spoke are refused.
 - **The edges beside a spoke** (PF7781, corrected). A spoke across a support was held off the chord of an edge's vertices. It is now held off the edge's curve by its control points, and its vertices, grown by the edge's, the vertices' and the use's records, on planes and nets alike.
-  A net's spoke is given the two tolerances of its section only where `sections_straight` holds of the cap.
+  A net's spoke is given the two tolerances of its section, and only where that section is proved a line to the tolerance; on any other
+  net the spoke is held off nothing, and the cap refused.
+- **Every record, by the box too** (second correction). The edge's box, grown by its own record, still passed a spoke whose edge's use
+  or end vertex states a wider one: an edge 4 tolerances off with its trim 3.5 nearer was clear. One test (`Across`) now holds the curve and both
+  vertices, grown by the largest of their records and by the use's past it, off the spoke with its section's stray, along the three coordinates
+  and two directions of the support's plane, rounded outward. A record not given is the resolution at an edge or a vertex, rounding at a use.
+- **Which plane** (second correction). The plane square to the edge stands for the ledge's tangent plane where the two are within the tolerance over
+  the whole cap: read at the points of its spokes' curves with their stray (`within`), no longer at the feet alone.
 - **Truth.** The corner between a line, an arc and the round's arc, times the height: uprights of 0.5, 1 and 2 within 1e-6 mm3, Full clean, Prove and Sample.
 - **Tests.** scx-blend `strip_beside_round` (the upright; a blind bore of radius 0.001 opening in the lens refused, one beside the end harmless); `free_cap::tests::a_bore_in_the_lens_of_a_curved_spoke_leaves_the_cap_unproved`,
-  `a_spoke_across_a_plane_is_read_against_the_whole_of_an_edge`, `a_spoke_across_a_net_is_read_against_the_lines_of_its_edges`.
+  `a_spoke_across_a_plane_is_read_against_the_whole_of_an_edge`, `a_spoke_across_a_net_is_read_against_the_lines_of_its_edges`,
+  `a_spoke_is_held_off_an_edge_by_its_use_s_and_its_vertices_records`, `a_plane_level_at_the_feet_leans_off_a_curved_spoke_s_middle`.
 - **Not built.** A spoke bowed into the triangle: the hull holds it, its own support then stands in it, and the end is refused.
 
 sampled: none new. retries: none. pin-shape: none.
