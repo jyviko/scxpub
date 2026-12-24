@@ -113,6 +113,7 @@ fn a_notch_s_chamfer_stays_on_its_arc_s_turn() {
             Point3::ORIGIN,
             Point3::new(100.0, -200.0, 50.0),
             Point3::new(-1234.567, 987.654, -333.333),
+            Point3::new(-262_144.0, 131_072.0, 65_536.0),
         ] {
             for (x, y) in [(Vec3::X, Vec3::Y), (-Vec3::X, -Vec3::Y), (Vec3::Z, Vec3::X)] {
                 let axes = Frame::new(home, x, y).unwrap();

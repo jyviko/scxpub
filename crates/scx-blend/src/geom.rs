@@ -12414,8 +12414,10 @@ fn projected(
 }
 
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface` over `over`
-/// ([`pcurve_edge_gap`]), enclosed to [`scx_surface::NEAR`] of `reach`: the gap of a rail
-/// whose net is sampled, past the reach its trace gave it (row PF5231), recorded as it is.
+/// ([`pcurve_edge_gap`]), enclosed to [`scx_surface::NEAR`] of `reach`, or to the width the
+/// search resolves at the curve's coordinates where that is larger ([`Aim::finest`]): the gap
+/// of a rail whose net is sampled, past the reach its trace gave it (row PF5231), recorded as
+/// it is.
 /// `reach` sets how finely the gap is measured and is no limit on it: any finite bound is
 /// given, one above `reach` too, and only a gap that cannot be enclosed is an error.
 // perf: one certified gap search to a width of NEAR * reach, only where the rail's gap was
@@ -12429,7 +12431,16 @@ fn enclosed(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Off> {
-    let aim = Aim::Width(scx_surface::NEAR * reach);
+    // no finer than the search resolves at the curve's coordinates: far from the origin a share
+    // of the reach is under the rounding each end of the bracket is padded by, and the search
+    // would halve its pieces until the budget is spent
+    let held = curve.enclose_over(over.min(), over.max());
+    let size = held.x.mag().max(held.y.mag()).max(held.z.mag());
+    let share = scx_surface::NEAR * reach;
+    let aim = match Aim::finest(size) {
+        Aim::Width(least) => Aim::Width(share.max(least)),
+        aim => aim,
+    };
     match pcurve_edge_gap(surface, pc, curve, &over, aim, budget, stop) {
         Ok(b) if b.upper().is_finite() => Ok(b.upper()),
         Ok(b) => Err(Off::Gap(Some(b.lower()))),
