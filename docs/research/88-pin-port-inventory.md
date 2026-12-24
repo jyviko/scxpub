@@ -158918,3 +158918,24 @@ A STEP solid whose spline top is split by an edge that needs its 5,000 control p
 - **Other edges.** Every fit was made both ways, with and without the joints: the 2,929 proved and 2,635 sampled fits of the difftest corpora are the same bit for bit, and of the STEP tests' 382 only five edges' fits differ, all long: 129 points for 126 on two (bounds 3.4e-6 to 2.2e-6 and 3.1e-6 to 1.7e-6), 763 for 1,535 on one (5.0e-6 to 5.2e-10), and the 5,000 and 20,000 point ones, refused before. No bound grew.
 - perf: the first 64 rounds of a fit that needs its joints.
 - sampled: none new. retries: none.
+## PF7530, PF8237 as built (12-24): a round that ends on a net wall carried on past its end
+
+- A block with a circle segment's hole swept round an axis 2 from the circle's centre, the hole's flat wall rounded where it meets the end cap. The
+  solids are cured by PF7310; their NURBS twin, and the twins of the star's hole corners, stopped at `blend_finish`: a net wall's edge was
+  asked again past the wall's end only at the ends PF7421 names (`Plan::turned`).
+- A net wall is asked now where each of its other edges at the vertex is proved to leave the wall's tangent plane there
+  (`Insert::asked_past_arc`, `free_cap::leaves_plane`). Read by the ledge's own enclosure (`stays_on`): the edge's height over that plane,
+  from pieces proved within the distance the blend's ends stand from the vertex, more than half the resolution (5e-6, the ledge's own bound) somewhere. Straight is the
+  case of height 0. An edge that stays in the plane, or is not decided, leaves the use as it is and the end refused: the wall has one tangent
+  plane along it, and the end belongs on that (PF6136, the tilted nose; decision D120), not on the wall carried on.
+- A condition on creases ("no smooth seam at the vertex") was tried first and taken out: it let the tilted nose's twins at 3 and 9 build
+  the body with the nose carried on, 0.074 and 6.16 short.
+- PF8237: a rail's crossing of a smooth seam of a net wall. An angle line at one height is read as the iso line it is, a net ruled past its
+  end holds the face's own parameters, and a seam's fence on a curved support is passed over in the pass that does not read seams, as an iso
+  line is (`leave.rs`, `leave/iso.rs`).
+- Truth: integrals with no kernel. Tests: scx-lab `swept::a_round_past_the_end_of_an_arc_wall_keeps_to_its_arc` (half angles 30 to 78,
+  solids and nets, both modes); scx-blend `free_cap::tests::a_side_edge_leaves_its_faces_plane_by_more_than_the_ledge_allows`, either side of the bound;
+  `cylinder_out_of_nowhere::the_tilted_nose_as_a_net_does_not_end_on_the_nose_carried_on`; case `twisted_star_sweeps`, section=segment.
+- Under Prove the hole corner's twins stay refused: `blend_rib` at rp 30, `trace_rail` at 9, 10 and 12, and `blend_rib` for every edge at 30. The segment's twin at half angle 30
+  builds at its volume with one test of the full check open.
+- sampled: none new. retries: none. splits: none new.

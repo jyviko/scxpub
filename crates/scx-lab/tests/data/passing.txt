@@ -103,7 +103,6 @@ doubt torus_groove_rim lower_rim_chamfer
 doubt torus_groove_rim lower_rim_chamfer_nurbs
 doubt torus_groove_rim rims_chamfer
 doubt torus_groove_rim rims_chamfer_nurbs
-doubt twisted_star_sweeps arc9_hole_vertex_nurbs
 doubt two_cylinders seam_beside_corner_15_nurbs
 doubt two_cylinders seam_beside_corner_16_nurbs
 doubt wedge_dimple_notch chamfer_1_nurbs
@@ -153,9 +152,6 @@ pin spindles star_made_45
 pin spindles star_made_45_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
-pin twisted_star_sweeps arc30_all_nurbs
-pin twisted_star_sweeps arc30_hole_vertex_nurbs
-pin twisted_star_sweeps arc30_root_vertex_nurbs
 pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
 pin two_ovals leaned_out_level
@@ -425,6 +421,7 @@ scx torus_groove_rim with_rim_round_1
 scx twisted_star_sweeps arc9_along
 scx twisted_star_sweeps arc9_along_nurbs
 scx twisted_star_sweeps arc9_hole_vertex
+scx twisted_star_sweeps arc9_hole_vertex_nurbs
 scx twisted_star_sweeps arc9_holes
 scx twisted_star_sweeps arc9_holes_nurbs
 scx twisted_star_sweeps arc9_roots

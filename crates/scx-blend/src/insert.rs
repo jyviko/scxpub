@@ -26796,7 +26796,7 @@ impl Insert<'_> {
                 self.trims.extend(new.map(|n| (x, n)));
                 // should the edge stand after all, its uses there are asked again
                 for f in on {
-                    if self.asked_past_arc(v, f, x) && !self.refitted.contains(&(x, f)) {
+                    if !self.refitted.contains(&(x, f)) && self.asked_past_arc(v, f, x, budget)? {
                         self.refitted.push((x, f));
                     }
                 }
@@ -26808,7 +26808,7 @@ impl Insert<'_> {
         *g.ends.get_mut(k).ok_or_else(|| trim.clone())? = id;
         self.trimmed_to(x, new).ok_or(trim)?;
         for f in on {
-            if self.asked_past_arc(v, f, x) || self.refitted.contains(&(x, f)) {
+            if self.refitted.contains(&(x, f)) || self.asked_past_arc(v, f, x, budget)? {
                 self.past_last_arc(x, f, budget)?;
             }
         }
@@ -26839,12 +26839,51 @@ impl Insert<'_> {
 
     /// Whether an end at `v` running edge `x` on asks its use on face `f` again
     /// ([`Self::past_last_arc`]).
-    fn asked_past_arc(&self, v: VertexId, f: FaceId, x: EdgeId) -> bool {
-        self.plan.turned(v, f, x)
-            || self
-                .grown
-                .iter()
-                .any(|g| g.0 == f && scx_surface::swept_along_net(&g.1))
+    ///
+    /// A wall written as a net is asked where every other edge of it at `v` is proved to leave the
+    /// wall's tangent plane there ([`crate::free_cap::leaves_plane`]): no one plane is the wall's
+    /// along such an edge, and the blend ends on the wall carried on, as on a swept one (row PF7530).
+    /// Along an edge that stays in it, a straight one or a flat curve, that plane is where the end
+    /// belongs, not the wall carried on (the tilted nose, rows PF6136 and PF6137): the use is left as
+    /// it is and the end stays refused. So is one the read leaves open.
+    fn asked_past_arc(
+        &self,
+        v: VertexId,
+        f: FaceId,
+        x: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        if self.plan.turned(v, f, x) {
+            return Ok(true);
+        }
+        let own = self.grown.iter().find(|g| g.0 == f).map(|g| &g.1);
+        if !matches!(own, Some(Surface::Nurbs(_))) {
+            return Ok(own.is_some_and(scx_surface::swept_along_net));
+        }
+        let Some(at) = self.body.vertex(v) else {
+            return Ok(false);
+        };
+        // as far as the blend's ends stand from the vertex
+        let far = self.verts.iter().filter(|n| n.at == v);
+        let rho = far.fold(0.0_f64, |r, n| r.max((n.point - at.point()).length()));
+        let mut sides = at
+            .edges()
+            .filter(|e| e.id() != x && e.fins().any(|n| n.face == f))
+            .map(scx_brep::Edge::id)
+            .peekable();
+        if sides.peek().is_none() {
+            return Ok(false);
+        }
+        for side in sides {
+            match crate::free_cap::leaves_plane(self.body, f, v, side, rho, budget, self.stop) {
+                Ok(true) => {}
+                Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                // in the plane, or not read
+                Ok(false) | Err(_) => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     /// Edge `x`'s pcurve on end face `face`, a wall continued by its own end spans, where it is an angle on the surface's
