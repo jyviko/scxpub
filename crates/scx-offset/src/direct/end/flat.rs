@@ -89,11 +89,17 @@ pub(super) fn event(
         // Use the same final disk and support comparison as below.
         // Subtracting the stroke from an already rounded centre can
         // classify the same contact differently after a translation.
+        // Only where that plan holds: any other move keeps the readings
+        // below. perf: the caller reads the plan a second time.
         for &side in &ends {
             let (q, m) = outward_plane(b.face(side)?)?;
             if m.dot(n) < -EPS
                 && m.cross(n).length() > EPS
                 && wall.height(to, (q, m))[0].mid() <= 0.5 * zone
+                && matches!(
+                    event(b, side, (q, m), (q, m), 0., Some((id, to)), tick),
+                    Some(Event::Shorten | Event::Gone(_))
+                )
             {
                 return Some(Event::PastFlat(side));
             }
