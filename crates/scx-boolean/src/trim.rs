@@ -24,8 +24,8 @@
 //!    near one side of it as the other) picks nothing for sure and is refused
 //!    ([`TrimRefusal::AmbiguousPick`]); there is no tie-break by id.
 //! 4. **Kept.** The faces of the regions no point picks go, with the edges and vertices only
-//!    they used; the faces left are put in one shell of the outside per connected piece
-//!    (faces that share a vertex).
+//!    they used; the faces left are put in one shell per connected piece (faces that share a
+//!    vertex) and region. A piece the cut leaves closed keeps the empty space inside it.
 //!
 //! The target is operand 0 of the result's lineage, the tool operand 1. Both are read only.
 
@@ -33,7 +33,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, BodyqUnsupported, pick_at};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, Entity, EntityKind, FaceId, Operand, Origin, RegionId, ShellRecord};
+use scx_brep::{
+    Brep, EdgeId, Entity, EntityKind, FaceId, FaceSide, Operand, Origin, RegionId, ShellRecord,
+};
 use scx_brep::{Changes, VertexId};
 use scx_num::budget::Budget;
 use scx_num::extent3d::Extent3d;
@@ -543,8 +545,46 @@ fn find(root: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// `body` (a sheet) less `removed`, with the edges and vertices only they used, the faces left
-/// in one shell of the outside per piece (faces that share a vertex).
+/// The regions on `face`'s front and back.
+fn sides_of(face: scx_brep::Face<'_>) -> [RegionId; 2] {
+    [FaceSide::Front, FaceSide::Back].map(|s| face.shell(s).region().id())
+}
+
+/// A body's regions joined into sets, each named by the outside where it holds it, else by its
+/// first in id order.
+struct JoinedRegions {
+    ids: Vec<RegionId>,
+    sets: Joined,
+}
+
+impl JoinedRegions {
+    fn new(body: &Brep) -> Self {
+        let others = body.regions().map(scx_brep::Region::id);
+        let ids: Vec<RegionId> = core::iter::once(RegionId::OUTSIDE)
+            .chain(others.filter(|&r| r != RegionId::OUTSIDE))
+            .collect();
+        let sets = Joined::new(ids.len());
+        Self { ids, sets }
+    }
+
+    fn at(&self, r: RegionId) -> usize {
+        self.ids.iter().position(|&x| x == r).unwrap_or(0)
+    }
+
+    fn join(&mut self, [a, b]: [RegionId; 2]) {
+        self.sets.join(self.at(a), self.at(b));
+    }
+
+    fn of(&mut self, r: RegionId) -> RegionId {
+        let i = self.sets.of(self.at(r));
+        self.ids.get(i).copied().unwrap_or(RegionId::OUTSIDE)
+    }
+}
+
+/// `body` (a sheet) less `removed`, with the edges and vertices only they used. A removed face
+/// joins the regions on its two sides, so a piece left open has one region on both sides and a
+/// closed one that lost nothing keeps the empty space inside it. The faces left are in one shell
+/// per piece (faces that share a vertex) and region.
 pub(crate) fn without(
     body: &Brep,
     removed: &BTreeSet<FaceId>,
@@ -611,28 +651,46 @@ pub(crate) fn without(
     for &v in &lone {
         draft.remove_vertex(v);
     }
-    let mut shells: BTreeMap<usize, scx_brep::ShellId> = BTreeMap::new();
+    let mut joined = JoinedRegions::new(body);
+    // A solid cut open is a sheet: its solid and void regions go.
+    if body.regions().any(scx_brep::Region::is_solid) {
+        for r in body.regions() {
+            joined.join([RegionId::OUTSIDE, r.id()]);
+        }
+    }
+    for &f in removed {
+        if let Some(face) = body.face(f) {
+            joined.join(sides_of(face));
+        }
+    }
+    let mut shells: BTreeMap<(usize, RegionId), scx_brep::ShellId> = BTreeMap::new();
     for (i, &f) in left.iter().enumerate() {
         let r = find(&mut root, i);
-        let s = if let Some(&s) = shells.get(&r) {
-            s
-        } else {
-            let s = draft
-                .add_shell(ShellRecord::new(RegionId::OUTSIDE))
-                .map_err(|_| defect())?;
-            shells.insert(r, s);
-            s
-        };
-        draft.face_mut(f).ok_or_else(defect)?.sides = [s, s];
+        let mut sides = [scx_brep::ShellId::from_raw(0); 2];
+        let at = body.face(f).map(sides_of).ok_or_else(defect)?;
+        for (side, region) in sides.iter_mut().zip(at) {
+            let region = joined.of(region);
+            *side = if let Some(&s) = shells.get(&(r, region)) {
+                s
+            } else {
+                let s = draft
+                    .add_shell(ShellRecord::new(region))
+                    .map_err(|_| defect())?;
+                shells.insert((r, region), s);
+                s
+            };
+        }
+        draft.face_mut(f).ok_or_else(defect)?.sides = sides;
     }
     for s in body.shells() {
         if s.wires().next().is_none() && s.lone_vertices().next().is_none() {
             draft.remove_shell(s.id());
+        } else {
+            draft.shell_mut(s.id()).ok_or_else(defect)?.region = joined.of(s.region().id());
         }
     }
-    // A solid cut open is a sheet: the solid and void regions go (none, for a sheet).
     for r in body.regions().map(scx_brep::Region::id) {
-        if r != RegionId::OUTSIDE {
+        if joined.of(r) != r {
             draft.remove_region(r);
         }
     }
