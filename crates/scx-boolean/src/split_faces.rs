@@ -33,7 +33,7 @@
 //!    with its general curve-curve intersection (`global_curve_intersect`): by
 //!    [`Curve::meetings`] within the coincidence, whatever the face's seams and poles. A
 //!    stretch the meetings prove both cuts keep along is a shared stretch; points they prove
-//!    to be all (each place one crossing, one run, or a conic's touch, `Curve::one_touch`)
+//!    to be all (each place one crossing or one run, `Curve::one_run`)
 //!    are the meets; points found and not proved (two NURBS sections touching) are the pin's
 //!    answer, used owing `Owed::SplitMeetingsUnproved`; an overlap not proved along is not
 //!    answered ([`SplitUnsupported::Crossing`]). Sections that are one stretch (the same

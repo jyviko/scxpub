@@ -60,7 +60,7 @@ use super::crossing::{Walls, crossing, crossing_alone, named};
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_at, one_point};
-use super::leave::{Leave, Swell, leaves_of, left, plane_of};
+use super::leave::{Drift, Leave, Leaves, Left, Swell, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
@@ -99,7 +99,9 @@ pub struct LoftSheet {
     /// What is proved of the skin.
     pub certificate: LoftCertificate,
     /// Each vertex at which the whole sheet comes down to one point between two sections turned half
-    /// round to each other ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched)).
+    /// round to each other ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched)), and each
+    /// end not held to its angle all along
+    /// ([`WarningKind::LeaveAngleOff`](scx_brep::op::WarningKind::LeaveAngleOff)).
     pub warnings: Vec<Warning>,
 }
 
@@ -169,17 +171,24 @@ pub(super) struct Row {
 pub fn loft_sheet(
     sections: &[Vec<PatchSide>],
     degree: usize,
-    leaves: [Leave; 2],
+    leaves: impl Into<Leaves>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let (chains, leaves) = chains(sections, degree, leaves, cx)?;
+    let Leaves { ends, rule } = leaves.into();
+    let (chains, leaves) = chains(sections, degree, ends, cx)?;
     let starts = if leaves.is_some() {
         Starts::Kept
     } else {
         Starts::Nearest
     };
     let (rows, round) = rows(chains, starts, cx.doc.resolution().zone().mm())?;
-    sheet(&rows, round, degree, leaves.map(Condition::Leaves), cx)
+    sheet(
+        &rows,
+        round,
+        degree,
+        leaves.map(|ends| Condition::Leaves(Leaves { ends, rule })),
+        cx,
+    )
 }
 
 /// [`loft_sheet`] with no leaves through the stations of a sweep round a closed smooth path,
@@ -302,7 +311,7 @@ fn end_normals(rows: &[Row], ends: [LoftEnd; 2]) -> Result<[Option<Vec3>; 2], Lo
 #[derive(Clone, Copy)]
 pub(super) enum Condition {
     /// Leaves ([`left`]).
-    Leaves([Leave; 2]),
+    Leaves(Leaves),
     /// The solid loft's ends ([`skin_between`]), with the end rows' plane normals.
     Square([LoftEnd; 2], [Option<Vec3>; 2]),
     /// A last row that is the first again closes the skin as smooth across them as across
@@ -1260,11 +1269,17 @@ fn written(
         if let Some(owed) = owed {
             cx.scratch.owe(owed, None);
         }
+        let mut off = Vec::new();
         match how {
             Some(Condition::Leaves(leaves)) => {
                 cx.stop.check()?;
                 let zone = cx.doc.resolution().zone().mm();
-                (made, _) = left(&wires, &v, &made, leaves, Swell::AsAsked, zone, cx.stop)?;
+                let turned = left(&wires, &v, &made, leaves, Swell::AsAsked, zone, cx.stop)?;
+                Left {
+                    skin: made,
+                    off,
+                    ..
+                } = turned;
             }
             // (skinned with its ends by `free_sheet`)
             Some(Condition::Square(..) | Condition::Round) | None => {}
@@ -1319,6 +1334,7 @@ fn written(
             us,
             vs,
             necks: necks.at,
+            off,
         });
     }
     let doc = *cx.doc;
@@ -1336,6 +1352,7 @@ fn written(
             us,
             vs,
             necks,
+            off,
         } = cut;
         let Skinned {
             surface, through, ..
@@ -1422,7 +1439,11 @@ fn written(
                 held: Vec::new(),
                 limited: None,
             },
-            warnings: pinches.iter().map(pinched).collect(),
+            warnings: pinches
+                .iter()
+                .map(pinched)
+                .chain(off.iter().map(|d| d.warning(None)))
+                .collect(),
         });
         edges.push(ends);
     }
@@ -1465,6 +1486,8 @@ struct Cut {
     vs: Vec<f64>,
     /// Where the whole wall is one point, and two lobes meet ([`crossing`]).
     necks: Vec<f64>,
+    /// The ends it leaves off their angle.
+    off: Vec<Drift>,
 }
 
 /// Where `surface` begins, is to be cut and ends along `axis`.

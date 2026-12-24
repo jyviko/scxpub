@@ -561,67 +561,95 @@ fn across(n: &NurbsSurface<3>, over: &Extent2d) -> Option<NurbsSurface<3>> {
     }
 }
 
+/// `want` taken back into the domain `have` of `n` along `axis`, a direction with a period, by whole
+/// periods: that shift, and the window of the domain a piece over `want` is cut from. `None` for a
+/// window within the domain. An end on a copy's knot line goes back to the knot itself, so the
+/// window's ends are `want`'s less the shift but for a rounding ([`restricted_from`]).
+///
+/// # Errors
+///
+/// [`SurfaceError::OutsideDomain`] past a direction with no period, or across a copy's end.
+fn back(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    want: Extent1d,
+    have: Extent1d,
+) -> Result<Option<(f64, Extent1d)>, SurfaceError> {
+    let (a, b) = (have.min(), have.max());
+    if a <= want.min() && want.max() <= b {
+        return Ok(None);
+    }
+    let Some(p) = n.period(axis).filter(|p| *p > 0.0) else {
+        return Err(SurfaceError::OutsideDomain {
+            axis,
+            min: want.min(),
+            max: want.max(),
+        });
+    };
+    let m = ((want.min() - a) / p).floor();
+    // A copy's knot line is `own + m p`: such an end goes back to `own` itself.
+    let own = |x: f64| {
+        n.knot_vector(axis)
+            .breakpoints()
+            .map(|(own, _)| own)
+            .find(|&own| own + m * p == x)
+            .unwrap_or(x - m * p)
+    };
+    // An end the shift rounds a few ulps past the domain is the domain's end.
+    let slack = 4.0 * f64::EPSILON * (a.abs() + b.abs() + p);
+    let lo = match own(want.min()) {
+        lo if lo < a && a - lo <= slack => a,
+        lo => lo,
+    };
+    let hi = match own(want.max()) {
+        hi if hi > b && hi - b <= slack => b,
+        hi => hi,
+    };
+    let refused = SurfaceError::OutsideDomain {
+        axis,
+        min: want.min(),
+        max: want.max(),
+    };
+    if lo < a || hi > b {
+        return Err(refused);
+    }
+    Ok(Some((m * p, Extent1d::new(lo, hi).ok_or(refused)?)))
+}
+
+/// The window of `n`'s own domain that its restriction to `over` ([`Surface::to_nurbs`]) is cut
+/// from: `over` where it lies in the domain, and past it, on another copy of a closed net, the
+/// window its ends are taken back to. The piece bears `over`'s own ends, and the two windows are a
+/// whole number of periods apart but for a rounding of each end, so the piece's parameters lie off
+/// the surface's by that much: a proof made on the piece has to count it (row PF7345). `None` where
+/// `over` reaches across a copy's end, or past a direction with no period.
+///
+/// [`Surface::to_nurbs`]: crate::Surface::to_nurbs
+#[must_use]
+pub fn restricted_from(n: &NurbsSurface<3>, over: &Extent2d) -> Option<Extent2d> {
+    let have = n.domain();
+    let (wu, wv) = (over.x_interval(), over.y_interval());
+    let u = back(n, ParamAxis::U, wu, have.x_interval()).ok()?;
+    let v = back(n, ParamAxis::V, wv, have.y_interval()).ok()?;
+    let own = |at: Option<(f64, Extent1d)>, want| at.map_or(want, |(_, window)| window);
+    Some(Extent2d::from_intervals(own(u, wu), own(v, wv)))
+}
+
 /// The restriction of a net with a period to `over` where `over` lies past the domain in a
 /// periodic direction, within one copy of it (row PF935): a face whose pcurves run on across
 /// the seam has its box there, and its Bézier pieces are cut at the copies' knot lines
 /// ([`NurbsSurface::knot_lines`]: `own + m p`). The piece is the restriction over `over`
 /// moved back by the `m` whole periods, on knots moved forward again by the same rule, its
-/// ends `over`'s own: the same net, the same point at every uv to the rounding of the shift.
+/// ends `over`'s own: the same net, the same point at every uv to the rounding of the shift,
+/// which moves the parameter and is no bound of the point ([`restricted_from`]).
 /// `None` where `over` is in the domain, or a direction past it has no period or reaches
 /// across a copy's end (the plain restriction then refuses it as outside the domain).
 fn turned(n: &NurbsSurface<3>, over: &Extent2d) -> Result<Option<NurbsSurface<3>>, SurfaceError> {
     let have = n.domain();
-    // Each direction's shift back into the domain (whole periods) and its window there; a
-    // direction within the domain has none.
-    let back = |axis: ParamAxis,
-                want: Extent1d,
-                have: Extent1d|
-     -> Result<Option<(f64, Extent1d)>, SurfaceError> {
-        let (a, b) = (have.min(), have.max());
-        if a <= want.min() && want.max() <= b {
-            return Ok(None);
-        }
-        let Some(p) = n.period(axis).filter(|p| *p > 0.0) else {
-            return Err(SurfaceError::OutsideDomain {
-                axis,
-                min: want.min(),
-                max: want.max(),
-            });
-        };
-        let m = ((want.min() - a) / p).floor();
-        // A copy's knot line is `own + m p`: such an end goes back to `own` itself.
-        let own = |x: f64| {
-            n.knot_vector(axis)
-                .breakpoints()
-                .map(|(own, _)| own)
-                .find(|&own| own + m * p == x)
-                .unwrap_or(x - m * p)
-        };
-        // An end the shift rounds a few ulps past the domain is the domain's end.
-        let slack = 4.0 * f64::EPSILON * (a.abs() + b.abs() + p);
-        let lo = match own(want.min()) {
-            lo if lo < a && a - lo <= slack => a,
-            lo => lo,
-        };
-        let hi = match own(want.max()) {
-            hi if hi > b && hi - b <= slack => b,
-            hi => hi,
-        };
-        let refused = SurfaceError::OutsideDomain {
-            axis,
-            min: want.min(),
-            max: want.max(),
-        };
-        if lo < a || hi > b {
-            return Err(refused);
-        }
-        Ok(Some((m * p, Extent1d::new(lo, hi).ok_or(refused)?)))
-    };
     let (wu, wv) = (over.x_interval(), over.y_interval());
     let (hu, hv) = (have.x_interval(), have.y_interval());
     // A direction past the domain with no period, or past a copy's end: the plain
     // restriction refuses it.
-    let (Ok(su), Ok(sv)) = (back(ParamAxis::U, wu, hu), back(ParamAxis::V, wv, hv)) else {
+    let (Ok(su), Ok(sv)) = (back(n, ParamAxis::U, wu, hu), back(n, ParamAxis::V, wv, hv)) else {
         return Ok(None);
     };
     if su.is_none() && sv.is_none() {

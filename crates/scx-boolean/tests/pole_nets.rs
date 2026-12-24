@@ -112,23 +112,13 @@ fn right(got: &Brep, i: usize, name: &str) {
     assert!((v - want).abs() <= 1e-9 * want, "{name}: {v}, want {want}");
 }
 
-/// The first ball's net first at turn 0: the joined body is two faces of one ball, and the guard
-/// against a body of no volume does not decide its sign. Refused, never a wrong body.
-fn refused(i: usize, name: &str) -> bool {
-    i == 0 && name.contains(": net a with")
-}
-
-/// Every other join builds a solid of the right volume, clean under the Full check. At turn 0 the
+/// Every join builds a solid of the right volume, clean under the Full check. At turn 0 the
 /// first ball's own seam is cut at 150 and 160 degrees, and its middle piece is kept.
 #[test]
 fn balls_and_their_nets_join_whatever_their_poles() {
     for i in 0..TURNS.len() {
         for (name, x, y) in joins(i, Proofs::Sample) {
             let got = joined(&x, &y, BooleanOp::Union, Proofs::Sample);
-            if refused(i, &name) {
-                assert!(got.is_err_and(|e| e.contains("NoVolume")), "{name}");
-                continue;
-            }
             right(&got.unwrap_or_else(|e| panic!("{name}: {e}")), i, &name);
         }
     }
@@ -141,10 +131,6 @@ fn balls_and_their_nets_join_whatever_their_poles() {
 fn balls_and_their_nets_join_whatever_their_poles_proved() {
     for i in 0..TURNS.len() {
         for (name, x, y) in joins(i, Proofs::Prove) {
-            // (the refusal is the Sample test's, seconds a join)
-            if refused(i, &name) {
-                continue;
-            }
             let (got, report) = checked(&x, &y, BooleanOp::Union, Proofs::Prove)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             right(&got, i, &name);
@@ -160,5 +146,22 @@ fn balls_and_their_nets_join_whatever_their_poles_proved() {
                 report.undecided
             );
         }
+    }
+}
+
+/// PF8486: at turn 0 the first ball's net is a face from its pole with two quarter arcs of the
+/// joined outline across it. The volume it encloses with the other face is enclosed in a few
+/// thousand cells, as the analytic ball's is: a cell over a knot line of the net is split along
+/// the arc where the arc's slope makes its width, not towards the pole.
+#[test]
+fn the_volume_of_a_joined_ball_is_enclosed_in_few_cells() {
+    for (name, x, y) in joins(0, Proofs::Sample) {
+        let got = joined(&x, &y, BooleanOp::Union, Proofs::Sample)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let v = scx_mass::enclose_volume(&got, 1.0, &mut budget, &stop).unwrap();
+        let want = 288.0 * PI;
+        assert!(v.lo <= want && want <= v.hi, "{name}: {v:?}");
+        assert!(v.hi - v.lo <= 1.0 && v.cells <= 4096, "{name}: {v:?}");
     }
 }

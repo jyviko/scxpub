@@ -236,11 +236,34 @@ fn a_torus_net_touched_in_its_hole_is_the_same_far_from_the_origin() {
     // against half a second nearer. Under Prove the cut that touches itself had two pairs of
     // faces undecided from 1000 mm out (row PF7509) while the net's section was traced there: off the
     // touch by a rounding, it is the torus's own, which states its distance (row PF7179).
+    // At 16384 mm Prove leaves one pair of the cut's faces undecided: a net's numerators have no
+    // digits left there to be moved exactly nearer the origin, and the pair is proved where it
+    // stands (row PF8343).
     let open = |op, proofs, far: f64| match (op, proofs) {
         (BooleanOp::Intersect, Proofs::Sample) if far > 1000.0 => None,
+        (BooleanOp::Subtract, Proofs::Prove) if far > 1000.0 => Some("FacesCross"),
         _ => Some(""),
     };
     the_same_everywhere("torus on a net", pair, [TORUS, 6.0 * PI * PI], open);
+    // that pair and no other
+    let proofs = Proofs::Prove;
+    let body = cut(&pair(16384.0), BooleanOp::Subtract, proofs, "PF8343");
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(true);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let left = scx_check::check(&body, &mut cx, scx_check::Scope::Full)
+        .unwrap()
+        .undecided;
+    let left: Vec<String> = left.iter().map(|u| format!("{u:?}")).collect();
+    let [one] = left.as_slice() else {
+        panic!("{left:?}");
+    };
+    assert!(
+        one.starts_with("FacesCross { a: FaceId(2), b: FaceId(8),"),
+        "{one}"
+    );
 }
 
 /// Viviani with the post on its exact net, whose knot line `u = pi` runs through the touch

@@ -56,6 +56,7 @@ mod local;
 mod loops;
 mod march;
 pub(crate) use march::node_direction;
+mod near;
 mod net;
 mod patch;
 mod pieces;
@@ -763,6 +764,20 @@ fn crossing_by(
     )
 }
 
+/// `s`, kept as `id`, moved into the frame `l`: kept with the store for the pair's other asks and
+/// later pairs in the same frame (row PF3625).
+fn moved_into(
+    store: Option<&mut CellStore>,
+    id: SideId,
+    l: &local::Local,
+    s: &Surface,
+) -> Option<local::Asked> {
+    match store {
+        Some(st) => st.moved.entry(id).or_insert_with(|| l.asked(s)).clone(),
+        None => l.asked(s),
+    }
+}
+
 /// [`moved_in`]'s answer, owing [`Owed::BesideTangent`] where it is tangent curves alone for a wall
 /// along a plane that may meet the plane beside them (PF7402): a tangent curve claims to be near both
 /// surfaces, not that no crossing is beyond the coincidence from it ([`CurveBound::ToSurfaces`]), and
@@ -842,32 +857,50 @@ fn moved_in(
         at: std::ptr::from_ref(s).addr(),
         frame,
     };
-    // Each surface's move into the frame is kept with the store for the pair's other asks
-    // and later pairs in the same frame (row PF3625).
-    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<local::Asked> {
-        match store.as_deref_mut() {
-            Some(st) => st
-                .moved
-                .entry(id(s, l.bits()))
-                .or_insert_with(|| l.asked(s))
-                .clone(),
-            None => l.asked(s),
-        }
+    let into = |store: &mut Option<&mut CellStore>, l: &local::Local| {
+        let [a, b] = [a, b].map(|s| moved_into(store.as_deref_mut(), id(s, l.bits()), l, s));
+        Some([a?, b?])
     };
-    // Where a side kept a point stands off its stored place, both surfaces' displacements are in
-    // what is asked and answered (row PF7605): in the accuracies, in the gaps the definitions are
-    // proved with, and in every bound of the answer (`restated`). An accuracy that cannot hold
-    // its own declines the move: the pair is asked where it lies.
-    let local = local::Local::of(a, ae, b, be).and_then(|l| {
-        let (la, lb) = (moved_in(&l, a)?, moved_in(&l, b)?);
-        let off = if la.pole || lb.pole {
+    let exact = |[la, lb]: &[local::Asked; 2]| la.off == 0.0 && lb.off == 0.0;
+    let first = local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, into(&mut store, &l)?)));
+    // Both surfaces move into the frame exactly, so what is proved in it is proved of the
+    // surfaces given (row PF7345): into the first where they do, else into the finest they do.
+    // But where a side kept a point stands off its stored place, both surfaces' displacements are
+    // in what is asked and answered (row PF7605): in the accuracies, in the gaps the definitions
+    // are proved with, and in every bound of the answer (`restated`). An accuracy that cannot hold
+    // its own declines that move.
+    let kept = first.as_ref().and_then(|(l, at)| {
+        let [la, lb] = at;
+        let off = if exact(at) {
+            [0.0; 2]
+        } else if la.pole || lb.pole {
             [la.off, lb.off]
         } else {
-            [0.0; 2]
+            return None;
         };
         let wide = restated::accuracies(acc, off)?;
-        Some((l, [la.surface, lb.surface], off, wide))
+        Some((*l, at.clone().map(|x| x.surface), off, wide))
     });
+    let local = match (kept, first) {
+        (Some(kept), _) => Some(kept),
+        (None, None) => None,
+        // perf: each stored number of a surface is read once for its room, and moved once more, for
+        // a pair the first frame rounds; per ask with no store.
+        (None, Some(_)) => {
+            let mut room = |s: &Surface| match store.as_deref_mut() {
+                Some(st) => *(st.rooms)
+                    .entry(std::ptr::from_ref(s).addr())
+                    .or_insert_with(|| local::Room::of(s)),
+                None => local::Room::of(s),
+            };
+            let rooms = room(a).zip(room(b));
+            let l = rooms.and_then(|(ra, rb)| local::Local::of(a, ae, b, be, &[ra, rb]));
+            l.and_then(|l| {
+                let at = into(&mut store, &l)?;
+                exact(&at).then(|| (l, at.map(|x| x.surface), [0.0; 2], acc))
+            })
+        }
+    };
     let frame = local.as_ref().map_or([0; 3], |(l, ..)| l.bits());
     let (acc, gaps) = match &local {
         Some((_, _, off, wide)) => {
@@ -1305,6 +1338,36 @@ fn traced_here(
     if let Some(t) = plane::boundary_plane([a, b], [ae, be], tol, swap, planes, budget, stop)? {
         return Ok(t);
     }
+    let side = if rule.by_leaves() {
+        None
+    } else {
+        field::field_side([a, b], [ae, be], tol)
+    };
+    // Against a sheet so small that it is a plane only within its points' rounding, the net side
+    // is asked over the part of it that can come near the sheet (row PF7345, [`near`]): the plane's
+    // zeros over the rest are none of the sheet's. The part's own sides stand clear of the sheet,
+    // so a curve on the sheet ends where it ended.
+    // perf: the same answer over fewer squares; other forms are traced over the whole extent.
+    let part = match &side {
+        Some((f, form)) if form.by_rounding() => {
+            let (net, sheet) = if *f == 0 {
+                ((b, be), (a, ae))
+            } else {
+                ((a, ae), (b, be))
+            };
+            match near::near(net, sheet, tol, budget, stop)? {
+                near::Near::Apart => return Ok(Traced::default()),
+                near::Near::Part(uv) => Some((1 - f, uv)),
+                near::Near::Whole => None,
+            }
+        }
+        _ => None,
+    };
+    let (ae, be) = match &part {
+        Some((0, uv)) => (uv, be),
+        Some((_, uv)) => (ae, uv),
+        None => (ae, be),
+    };
     let survey = Survey::new_kept(
         a,
         ae,
@@ -1350,6 +1413,7 @@ fn traced_here(
             found,
             [a, b],
             [ae, be],
+            side,
             (found.floor(), within.mm()),
             &crossings,
             rule,
@@ -1358,6 +1422,24 @@ fn traced_here(
         ),
     };
     match field {
+        // The trace answers in places it can name. Where the next parameter of a net stands
+        // farther off than the coincidence, a crossing between two of them is on neither, and
+        // finding none proves nothing (row PF7345).
+        // perf: one reading of each net for a pair the survey left open and the trace found
+        // nothing in.
+        Ok(Some(t))
+            if t.branches.is_empty()
+                && t.nodes.is_empty()
+                && t.touches.is_empty()
+                && t.coincident.is_empty()
+                && !found.pairs().is_empty()
+                && [(a, ae), (b, be)].into_iter().any(|(s, e)| match s {
+                    Surface::Nurbs(n) => net::grain(n, e).is_none_or(|g| g > tol),
+                    _ => false,
+                }) =>
+        {
+            return Err(pieces::whole_pair(a, ae, b, be));
+        }
         // A pcurve of a branch over a NURBS patch is a B-spline, which turns.
         Ok(Some(t)) if swap => {
             return t.turned().ok_or_else(|| SsiError::Uncertified {

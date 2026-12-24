@@ -2220,6 +2220,47 @@ fn lone_chamfer(
             .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
 }
 
+/// The face beside the straight edge `edge`, a net read as a plane ([`Flats::plane`]), whose
+/// plane stands more than half the tolerance off the edge (row `PF8120`): the net bows between its
+/// edges, and the face put on that plane does not keep them (`flat::edges_stay` holds them to that).
+fn off_its_plane(
+    body: &Brep,
+    edge: EdgeId,
+    flats: &mut Flats,
+    chain: usize,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<FaceId>, InsertError> {
+    let Some(e) = body.edge(edge) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Ok(None);
+    };
+    if line_of(curve, *interval, tol).is_none() {
+        return Ok(None);
+    }
+    let ends = [curve.point(interval.min()), curve.point(interval.max())];
+    for face in e.fins().map(|x| x.face) {
+        let net = body
+            .face(face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        if !net {
+            continue;
+        }
+        let Some(p) = flats.plane(body, face, chain, budget, cx)? else {
+            continue;
+        };
+        let z: Vec3 = p.frame().z().into();
+        let off = |x: &Point3| (*x - p.frame().origin()).dot(z).abs();
+        if ends.iter().any(|x| off(x) > 0.5 * tol) {
+            return Ok(Some(face));
+        }
+    }
+    Ok(None)
+}
+
 /// Every check of the crease trim's rounds and end cuts, entered by `overflow`: no region yet.
 fn cut_rounds(
     body: &Brep,
@@ -2284,6 +2325,18 @@ fn cut_rounds(
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
         for link in planned.chain().links() {
             budget.charge(1)?;
+            // the traced sheet's from the start, as beside a net that is no plane at all: the
+            // edges of a face put on a plane this far off them would have to be met again
+            if off
+                && !beyond
+                && !fill
+                && matches!(plan.chains(), [one] if one.chain().links().len() == 1)
+                && matches!(ask.section, Section::Circle | Section::Chord)
+                && let Some(face) =
+                    off_its_plane(body, link.sole(), &mut flats, chain, tol, budget, cx)?
+            {
+                return Err(refuse(RollWhy::TracedWall { face }));
+            }
             let mut r = match section(
                 body,
                 chain,
@@ -4029,7 +4082,7 @@ fn section(
         }
         _ => return Ok(Err(RollWhy::NotLine { edge })),
     };
-    let reading = read(body, edge, interval.mid(), budget, cx.stop)
+    let mut reading = read(body, edge, interval.mid(), budget, cx.stop)
         .map_err(|cause| InsertError::Plan(PlanError::trace(ask_index, cause)))?;
     // each face's surface as the round stands on it: a plane (a NURBS one proved a plane,
     // `flat`), or for a circle one about its axis
@@ -4040,7 +4093,15 @@ fn section(
     for (k, f) in reading.faces.into_iter().enumerate() {
         let s = match turned {
             None => match flats.plane(body, f, chain, budget, cx)? {
-                Some(p) => Some(Surface::Plane(p)),
+                Some(p) => {
+                    if matches!(
+                        body.face(f).map(scx_brep::Face::surface),
+                        Some(Surface::Nurbs(_))
+                    ) {
+                        reading.stand_on(k, &p, dir);
+                    }
+                    Some(Surface::Plane(p))
+                }
                 // a cylinder along the edge, under a round: a wall, the other support a plane
                 // or a wall too
                 None => match body.face(f).map(scx_brep::Face::surface) {

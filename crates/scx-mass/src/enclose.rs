@@ -880,6 +880,21 @@ impl Patch {
             )
         })
     }
+
+    /// [`Patch::clip`] where a series that misses the part is moved to its nearest end: to
+    /// weigh a split, never to enclose.
+    fn nearest<const L: usize>(&self, u: &Ser<L>, v: &Ser<L>) -> (Ser<L>, Ser<L>) {
+        let to = |s: &Ser<L>, p: Ivl| {
+            let x = s.at(0, 0);
+            if x.lo.max(p.lo) <= x.hi.min(p.hi) {
+                s.clip_constant(p.lo, p.hi)
+            } else {
+                let end = if x.hi < p.lo { p.lo } else { p.hi };
+                (*s + Ser::constant(Ivl::from(end) - x, 1)).clip_constant(p.lo, p.hi)
+            }
+        };
+        (to(u, self.u), to(v, self.v))
+    }
 }
 
 /// The hull of `span(i, j)` (a span's range of `(z0 - z) (x_u y_v - x_v y_u)`, [`span_g`])
@@ -1818,13 +1833,13 @@ impl<'a> Engine<'a, '_> {
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::<SMALL>::in_t(&cu, 1), Ser::in_t(&cv, 1));
             let vv = Self::span_v(ends, &vt, &Ser::var_s(Ivl::new(s0, s1), 1));
-            // `s` held at its middle, read only where it decides the split
+            // `s` held at its middle, and `t`, read only where they decide the split
             let rational = patch::net_of(surface).is_some_and(|n| n.weights().is_some());
             let by_s = rational && on_u && cuts.is_empty() && s0 < s1;
             let vm = Self::span_v(ends, &vt, &Ser::var_s(Ivl::from(s0 + (s1 - s0) / 2.0), 1));
             let mut range: Option<Ivl> = None;
-            // the widest patch's range, and its range with `s` held
-            let mut widest: Option<(f64, f64)> = None;
+            // the widest patch, its range's width, and that with `s` held
+            let mut widest: Option<(&Patch, f64, f64)> = None;
             for q in &near {
                 let Some((uq, vq)) = q.clip(&ut, &vv) else {
                     continue;
@@ -1834,23 +1849,35 @@ impl<'a> Engine<'a, '_> {
                 range = Some(range.map_or(r, |x| x.hull(r)));
                 let w = r.hi - r.lo;
                 if by_s
-                    && widest.is_none_or(|(x, _)| w > x)
+                    && widest.is_none_or(|(_, x, _)| w > x)
                     && let Some((uq, vq)) = q.clip(&ut, &vm)
                 {
                     let phi = eval(fc, &uq, &vq, q.near())?;
                     let h = Self::integrand(&phi, flux, false).at(0, 0);
-                    widest = Some((w, h.hi - h.lo));
+                    widest = Some((q, w, h.hi - h.lo));
                 }
             }
             // Along `s` where one patch of a rational net makes most of the width and most of
             // its own comes from `s`; where the patches' ranges differ (a jump across the
             // line) only `t` narrows the hull, and a polynomial patch's range over `s` is no
-            // wider than its net.
-            if let (Some(r), Some((w, h))) = (range, widest)
+            // wider than its net. "Comes from `s`" is against `t` held in its turn: from a pole
+            // the integrand grows as `s`, so holding `s` halves the range of a cell there at
+            // every split, however much of it is the trim's own slope over a wide `t`, which
+            // no split of `s` narrows (PF8486).
+            // perf: one more reading of a patch, only where `s` held halves its range.
+            if let (Some(r), Some((q, w, h))) = (range, widest)
                 && 2.0 * w > r.hi - r.lo
                 && 2.0 * h < w
             {
-                cell.split_t = false;
+                let c = trace.coeffs(memo, &p, Ivl::from(t0 + (t1 - t0) / 2.0), 1);
+                let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
+                let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
+                let (ut, vt) = (Ser::<SMALL>::in_t(&cu, 1), Ser::in_t(&cv, 1));
+                let vv = Self::span_v(ends, &vt, &Ser::var_s(Ivl::new(s0, s1), 1));
+                let (uq, vq) = q.nearest(&ut, &vv);
+                let phi = eval(fc, &uq, &vq, q.near())?;
+                let k = Self::integrand(&phi, flux, false).at(0, 0);
+                cell.split_t = k.hi - k.lo < h;
             }
             let area = (Ivl::from(t1) - Ivl::from(t0)) * (Ivl::from(s1) - Ivl::from(s0));
             let value = range.unwrap_or(Ivl::whole()) * area * Ivl::from(p.sign * w) + sliver;

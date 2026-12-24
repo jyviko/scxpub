@@ -243,6 +243,13 @@ impl<'s> SheetCover<'s> {
         self.boxes.iter().fold(0.0, |m, (_, p)| m.max(p.bound))
     }
 
+    /// Whether [`SheetCover::bound`] holds at `uv` of `s`'s: a box kept here holds it, so the
+    /// point there is proved within that box's bound of the partner's piece.
+    #[must_use]
+    pub fn holds(&self, uv: Point2) -> bool {
+        self.boxes.iter().any(|(b, _)| b.contains_point(uv, 0.0))
+    }
+
     /// Cuts the boxes of the largest bounds further while the cover's bound is over twice the
     /// largest distance read at a box's middle (never under `floor`): a heuristic for when to
     /// stop, not a bound. A box goes only when all that replaces it is read and placed on the

@@ -17,7 +17,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::blend::{Section, Side};
-use scx_surface::{Definition, Surface};
+use scx_surface::{Definition, Plane, Surface};
 
 use crate::TraceError;
 use crate::pieces::EdgePieces;
@@ -743,6 +743,28 @@ pub(crate) struct Reading {
     pub(crate) uv: [Point2; 2],
     pub(crate) n: [Vec3; 2],
     pub(crate) into: [Vec3; 2],
+}
+
+impl Reading {
+    /// Reads face `k`, a net taken as the plane `p`, as that plane beside a straight edge along
+    /// `dir`: its normal and the direction into it, on the sides the net's own were (row
+    /// `PF8120`). The net's tangent plane at the edge is another plane where the net bows: a
+    /// section read from it stands off `p` by the bow's slope times its setback.
+    pub(crate) fn stand_on(&mut self, k: usize, p: &Plane, dir: Vec3) {
+        let z: Vec3 = p.frame().z().into();
+        let (Some(n), Some(into)) = (self.n.get_mut(k), self.into.get_mut(k)) else {
+            return;
+        };
+        let Some(along) = z.cross(dir).normalized().map(Vec3::from) else {
+            return;
+        };
+        *n = if z.dot(*n) < 0.0 { -z } else { z };
+        *into = if along.dot(*into) < 0.0 {
+            -along
+        } else {
+            along
+        };
+    }
 }
 
 /// The outward unit normal of face `f` where `natural` is its surface's natural unit normal:

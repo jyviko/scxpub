@@ -340,6 +340,44 @@ impl Arcs {
         (cm * c - sm * s, sm * c + cm * s)
     }
 
+    /// The Taylor coefficients of `(cos phi, sin phi)` in the parameter to order `W - 1` with
+    /// the formula of `piece`, each enclosed over the range `t`: at every point of `t` the
+    /// `n`-th holds the `n`-th derivative there over `n!`.
+    ///
+    /// With `q = 1 / (1 - i tau)`, `cos psi + i sin psi = 2 q - 1` and its `n`-th coefficient
+    /// is `2 (i a)^n q^(n + 1)`, `a` the rate of `tau` ([`Self::trig`]'s recurrence without the
+    /// factorials). `q`'s parts `1 / (1 + tau^2)` and `tau / (1 + tau^2)` are read tight: the
+    /// first in `tau^2` alone, the second at the range's two ends where it is monotone
+    /// (`|tau| <= 1`; on an arc it is at most `tan(pi/8)`).
+    ///
+    /// perf: a product of two complex numbers for each order, where [`Self::cos_sin`] over a
+    /// jet's scalar divides one series by another (PF8349: that was most of what a drafted
+    /// ellipse wall's certified fit read of its generator).
+    pub fn cos_sin_taylor<const W: usize>(self, t: Ivl, piece: Piece) -> [(Ivl, Ivl); W] {
+        let one = Ivl::from(1.0);
+        let tau = self.tau(t, piece);
+        let over = |tau: Ivl| tau / (one + tau.sqr());
+        let im = if tau.lo >= -1.0 && tau.hi <= 1.0 {
+            over(Ivl::from(tau.lo)).hull(over(Ivl::from(tau.hi)))
+        } else {
+            over(tau)
+        };
+        let q = (one / (one + tau.sqr()), im);
+        let a = Ivl::from(self.rate());
+        let (cm, sm) = self.mid(piece.q);
+        let (cm, sm) = (Ivl::from(cm), Ivl::from(sm));
+        let two = Ivl::from(2.0);
+        let mut c = (two * q.0, two * q.1);
+        core::array::from_fn(|n| {
+            if n == 0 {
+                return self.cos_sin(t, piece);
+            }
+            let ic = (-(c.1 * a), c.0 * a);
+            c = (ic.0 * q.0 - ic.1 * q.1, ic.0 * q.1 + ic.1 * q.0);
+            (cm * c.0 - sm * c.1, sm * c.0 + cm * c.1)
+        })
+    }
+
     /// `(cos phi, sin phi)` and `D` derivatives at `t`, on the arc `side` picks at a break.
     pub fn trig<const D: usize>(self, t: f64, side: Approach) -> ArcTrig<D> {
         let piece = self.piece(t, side);
@@ -1157,6 +1195,49 @@ impl Arcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PF8349: over a range each Taylor coefficient holds the derivative over `n!` at points
+    /// of it, on every quarter arc, and is no wider than the derivative's own change over the
+    /// range allows (a few times the range's length).
+    #[test]
+    fn the_taylor_coefficients_hold_the_derivatives() {
+        let turn = Arcs::turn(1.0);
+        for k in -3..5 {
+            for (from, len) in [(0.0, 0.25), (0.07, 0.01), (0.1, 0.0)] {
+                let lo = 0.25 * f64::from(k) + from;
+                let hi = lo + len;
+                let piece = turn.piece(0.5 * (lo + hi), Approach::Above);
+                let c = turn.cos_sin_taylor::<5>(Ivl::new(lo, hi), piece);
+                for i in 0..=8 {
+                    let t = lo + len * f64::from(i) / 8.0;
+                    let side = if i == 8 && len > 0.0 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                    let at = turn.trig::<4>(t, side);
+                    let mut fact = 1.0;
+                    for (n, &(x, y)) in c.iter().enumerate() {
+                        if n > 0 {
+                            fact *= n as f64;
+                        }
+                        let (dx, dy) = at.nth(n);
+                        for (range, d) in [(x, dx / fact), (y, dy / fact)] {
+                            let slack = 1e-12 * d.abs().max(1.0);
+                            assert!(
+                                range.lo - slack <= d && d <= range.hi + slack,
+                                "{t} order {n}: {d} not in {range:?}"
+                            );
+                            // the rate is under 4, so a derivative over n! under 2 * 4^n and
+                            // its slope under 8 (n + 1) 4^n
+                            let most = 32.0 * (n as f64 + 1.0) * f64::from(1_u32 << (2 * n)) * len;
+                            assert!(range.hi - range.lo <= most + 1e-9, "{t} order {n}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// PF1723: the rates bound the cosine and sine's first two derivatives on every arc and
     /// across its breaks, and are reached at the arcs' middles.

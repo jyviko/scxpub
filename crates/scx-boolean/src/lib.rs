@@ -79,6 +79,7 @@ mod merge;
 mod mouth;
 mod nary;
 mod near_touch;
+mod one_crossing;
 mod own_crossing;
 mod pairs;
 mod pinch;
