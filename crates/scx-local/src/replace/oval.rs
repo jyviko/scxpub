@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use scx_brep::{Face, Stage};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{atan2, cos, sin};
@@ -23,6 +24,7 @@ use scx_num::math::Affine;
 use scx_num::matrix::Matrix;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Cylinder, RecognizeKinds, Surface, SurfaceError, recognize_kinds};
 
 /// An open net proved a round.
@@ -70,11 +72,49 @@ impl Oval {
     }
 }
 
-/// `net` over `over` as a round about `along`, the way a ruling of it runs; `None` where it is not
-/// proved one.
-pub(super) fn read(
+/// The open net face `face` as a round about `along`, the way a ruling of it runs; `None` where it
+/// is not proved one.
+///
+/// It is read over all the face uses, what it runs past the cut of a closed net too, however little
+/// ([`Face::uv_cover`], not the uv box, which takes that off for a rounding where the parameters are
+/// large): as it is, by the restriction over the net's copies there ([`Surface::restrict`]); stretched,
+/// only where every use keeps within the net's knots, as the bound on the stretched net's rounding
+/// says nothing past them.
+pub(super) fn read<S: Stage>(
+    face: Face<'_, S>,
+    along: Vec3,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<OpenRound>, SurfaceError> {
+    let (Surface::Nurbs(net), Some(over)) = (face.surface(), face.uv_cover()) else {
+        return Ok(None);
+    };
+    let knots = net.domain();
+    let held = || {
+        over.is_contained_by(&knots, 0.0)
+            && face.uses().all(|u| {
+                let (u, geom) = ((ParamAxis::U, knots.x_interval()), u.geom());
+                [u, (ParamAxis::V, knots.y_interval())]
+                    .into_iter()
+                    .all(|(axis, k)| {
+                        geom.stays(axis, k.min(), true) && geom.stays(axis, k.max(), false)
+                    })
+            })
+    };
+    match round_of(face.surface(), &over, held, along, accuracy, budget, stop) {
+        // A sliver past the cut that the net cannot be cut to leaves the face unproved.
+        Err(SurfaceError::Nurbs(_)) if !over.is_contained_by(&knots, 0.0) => Ok(None),
+        found => found,
+    }
+}
+
+/// `net` over `over` as a round about `along`, stretched only where `held` says that all that is
+/// used of it lies on its knots.
+fn round_of(
     net: &Surface,
     over: &Extent2d,
+    held: impl FnOnce() -> bool,
     along: Vec3,
     accuracy: Accuracy,
     budget: &mut Budget,
@@ -96,6 +136,9 @@ pub(super) fn read(
         let oval = None;
         return Ok(Some(OpenRound { cylinder, oval }));
     }
+    if !held() {
+        return Ok(None);
+    }
     let Some((map, normals, widest)) = stretch(net, over, along) else {
         return Ok(None);
     };
@@ -104,10 +147,6 @@ pub(super) fn read(
     let Surface::Nurbs(own) = net else {
         return Ok(None);
     };
-    // That bound is one over the net's knots alone.
-    if !over.is_contained_by(&own.domain(), 0.0) {
-        return Ok(None);
-    }
     let Ok((net, Some(off))) = own.transformed_within(&map) else {
         return Ok(None);
     };
@@ -225,7 +264,16 @@ mod tests {
         let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let near = Accuracy::new(Length::from_mm(1e-6)).unwrap();
         let mut budget = Budget::unlimited();
-        read(net, &over, Vec3::Z, near, &mut budget, &Stop::new()).unwrap()
+        round_of(
+            net,
+            &over,
+            || true,
+            Vec3::Z,
+            near,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
     }
 
     /// A quarter of an ellipse is drawn out along its short axis to a cylinder of its long one, a
@@ -255,12 +303,129 @@ mod tests {
             let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
             let near = Accuracy::new(Length::from_mm(a)).unwrap();
             let budget = &mut Budget::unlimited();
-            read(&net, &over, Vec3::Z, near, budget, &Stop::new()).unwrap()
+            round_of(&net, &over, || true, Vec3::Z, near, budget, &Stop::new()).unwrap()
         };
         let off = near(1.0).unwrap().oval.unwrap().off;
         assert!((1e-8..1e-3).contains(&off), "{off}");
         assert!(near(0.9 * off).is_none());
         let parabola = drawn([[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]], 1.0);
         assert!(read_as_round(&parabola).is_none());
+    }
+
+    /// A closed tube of period 1 around, its knots from `base`, 30 long: its last quarter, and a 128th
+    /// before it, that of an ellipse with the half axes `a` and `b`, its first 64th the ellipse's next
+    /// 0.1 of an angle, the middle control point of it `bow` further out, and some way round behind. A
+    /// rounding either side of `base + 0.75` and `base + 1 + 1/128` is within one piece.
+    fn tube([a, b]: [f64; 2], base: f64, bow: f64) -> NurbsSurface<3> {
+        use scx_num::fmath::{cos, sin};
+        let turn = 0.5 * core::f64::consts::PI;
+        let on = |t: f64, k: f64| [a * k * cos(t), b * k * sin(t)];
+        let half = 0.05;
+        let mid = on(turn + half, 1.0 / cos(half));
+        let row = [
+            ([0.0, b], 1.0),
+            ([mid[0], mid[1] + bow], cos(half)),
+            (on(turn + 2.0 * half, 1.0), 1.0),
+            ([-3.0 * a, -4.0 * b], 1.0),
+            ([a, 0.0], 1.0),
+            ([a, b], 0.5_f64.sqrt()),
+            ([0.0, b], 1.0),
+        ];
+        let (first, last) = (1.0 / 64.0, 0.75 - 1.0 / 128.0);
+        let at = [0.0, 0.0, 0.0, first, first, last, last, 1.0, 1.0, 1.0];
+        let round = KnotVector::new(2, at.map(|k| base + k).to_vec()).unwrap();
+        let along = KnotVector::new(1, vec![0.0, 0.0, 30.0, 30.0]).unwrap();
+        let points = row
+            .iter()
+            .flat_map(|([x, y], _)| [[*x, *y, 0.0], [*x, *y, 30.0]])
+            .collect();
+        let weights = row.iter().flat_map(|(_, w)| [*w, *w]).collect();
+        let (points, weights) = (Net::new(7, 2, points), Net::new(7, 2, weights));
+        NurbsSurface::new(round, along, points.unwrap(), Some(weights.unwrap())).unwrap()
+    }
+
+    /// `net` read as a round where a face is on it from `base + 0.75` to `base + 1 + past`, and the
+    /// end of that face's uv box.
+    fn read_from_the_last_quarter(
+        net: NurbsSurface<3>,
+        base: f64,
+        past: f64,
+    ) -> (Option<OpenRound>, f64) {
+        use scx_brep::UseGeom;
+        use scx_curve::{Curve2, Line2};
+        use scx_num::vector2d::{Point2, Vec2};
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let block = scx_testkit::bodies::made::block(
+            &scx_num::frame::Frame::WORLD,
+            [mm(8.0), mm(8.0), mm(8.0)],
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let id = block.faces().next().unwrap().id();
+        let was = block.face(id).unwrap().uv_box().unwrap();
+        let mut draft = block.edit();
+        let face = draft.face_mut(id).unwrap();
+        face.surface = Surface::Nurbs(Arc::new(net));
+        let to = [[base + 0.75, base + 1.0 + past], [0.0, 30.0]];
+        for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                panic!("a side of the face");
+            };
+            let mid = was.mid();
+            let [a, b] = [interval.min(), interval.max()].map(|t| {
+                let p = curve.point(t);
+                Point2::new(
+                    to[0][usize::from(p.x > mid.x)],
+                    to[1][usize::from(p.y > mid.y)],
+                )
+            });
+            *interval = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+            *curve = Curve2::Line(Line2::new(a, Vec2::new(b.x - a.x, b.y - a.y)).unwrap());
+        }
+        let face = draft.face(id).unwrap();
+        let near = Accuracy::new(mm(1e-5)).unwrap();
+        let mut budget = Budget::unlimited();
+        let found = read(face, Vec3::Z, near, &mut budget, &Stop::new()).unwrap();
+        (found, face.uv_box().unwrap().x_max())
+    }
+
+    /// A face that runs a little past the cut of its closed net is read there too, though its uv box
+    /// ends on the cut: with the knots from 2^34 a 128th of the period passes for a rounding there.
+    /// A round bowed out past the cut is none, one that is not is one, and an elliptic one is not
+    /// stretched past the net's knots, its cut or its end. Where the trims end on the cut, what lies
+    /// past it is not the face's.
+    #[test]
+    fn a_round_is_read_as_far_as_its_face_runs_past_the_cut() {
+        let (oval, circle, past) = ([10.0, 5.0], [5.0, 5.0], 1.0 / 128.0);
+        for base in [0.0, scx_num::fmath::powi(2.0, 34)] {
+            let closed = |half, bow| {
+                let net = tube(half, base, bow).with_period(ParamAxis::U).unwrap();
+                move |past| read_from_the_last_quarter(net.clone(), base, past)
+            };
+            for bow in [0.0, 1e-2] {
+                let (to_the_cut, end) = closed(oval, bow)(0.0);
+                assert!(to_the_cut.unwrap().oval.is_some(), "{base} {bow}");
+                assert_eq!(end, base + 1.0);
+                let (over_it, end) = closed(oval, bow)(past);
+                assert!(over_it.is_none(), "{base} {bow}");
+                assert_eq!(end == base + 1.0, base != 0.0, "the uv box's end");
+
+                assert!(closed(circle, bow)(0.0).0.unwrap().oval.is_none());
+                let over_it = closed(circle, bow)(past).0;
+                assert_eq!(over_it.is_some(), bow == 0.0, "{base} {bow}");
+            }
+            // not closed: the face's trims run past the net's end, where its uv box ends
+            let open = tube(oval, base, 0.0);
+            assert!(
+                read_from_the_last_quarter(open.clone(), base, 0.0)
+                    .0
+                    .is_some()
+            );
+            let (over_it, end) = read_from_the_last_quarter(open, base, past);
+            assert!(over_it.is_none(), "{base}");
+            assert_eq!(end, base + 1.0);
+        }
     }
 }

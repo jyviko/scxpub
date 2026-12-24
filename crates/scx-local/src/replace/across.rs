@@ -755,12 +755,8 @@ impl Work<'_, '_> {
         // passes for an ellipse; [`Work::widen`] makes the first one to continue the face.
         for (f, along) in nets {
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-            let Some(over) = face.uv_box() else {
-                continue;
-            };
             let found = oval::read(
-                face.surface(),
-                &over,
+                face,
                 along,
                 self.res.zone_accuracy(),
                 self.budget,

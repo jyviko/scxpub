@@ -159177,6 +159177,7 @@ analytic pocket does; before, it was refused `blend_unrolled`.
   is a guess from five points; `recognize_kinds` on the stretched net proves it.
   The stretched net is stored rounded: how far it is from the exact stretch of the stored homogeneous points (`NurbsSurface::transformed_within`) is taken off the zone the cylinder is proved in
   and added to what the uses are kept clear by.
+  It is read over all the face uses (`Face::uv_cover`), so a bulge a little past the cut of a closed net is seen; stretched only where every use keeps within the knots, as that bound says nothing past them.
 - Fault 3, behind it: the cavity's end arc on the open net the body shares was left undecided by the search for its feet on that net. An edge that bounds a face on the same net lies on it by what
   a body is, so stage 2 takes it whole (`contact.rs::on_own_net`), for the pairs a stated fact covers, where what its pcurve runs past the other face's box, in mm (`past_box`: the steps back in times
   the net's slopes), and its use's allowance or measured lift together stay within the reach. A slack in parameters does not say that: beside a `v` near 1e13 its rounding is a third of a `u` that is 10 mm long.
