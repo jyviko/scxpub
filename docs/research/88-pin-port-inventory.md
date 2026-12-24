@@ -161620,3 +161620,19 @@ stands 2.86 radii past its round. A law's pieces placed at different scales are 
 
 A mirrored cone's face could not be moved at all: `replace::placed_within` read the height of a vertex along the frame's
 `z` and compared it with the domain of `v`, which runs in the cone's sense (`ConePastApex`).
+
+## PF7689 as built (12-24): a twisted tower's rounds and its bore, shelled
+- Case: a square tower (side 40, 100 high) twisted 45 degrees, cut to a ball of radius 55, shelled 1 with the top open (CAD acid test 9):
+  once with the edges on the ball rounded 1, once with a bore of radius 18.47. The walls are nets whose waists come within
+  20 cos(pi/8) = 18.4776 of the bore's axis.
+- **Rounds.** They are not kept past their radius, so they come off the cavity's source as open bands. Three refusals: a stored round's
+  rails were not known as its supports; a band's cap or side could not be a sphere; and a wall's section with the ball comes in two pieces
+  where the ball's own seam cuts it. The pieces are now joined there (`Work::across_joint`); no seam is moved.
+- **Bore.** The features are split off and the bore filled, which asked for proof that the fill stays clear of the walls; none was
+  given for a net. `net_off_tube` bounds the wall's distance from the axis over the whole of its uv box by the control hulls of its
+  halved pieces, against the radius, both accuracies and the tolerance. A wall not shown clear is refused as before.
+- Volumes, scx | by integral | pin: rounds 16280.214754 | 16280.2160 | 16280.201; rounds at 1.5 24033.875952 | 24033.8765 | not run;
+  bore and ball 20912.224579 | 20912.2250 | 20912.219; bore alone 20905.984046 | 20905.9866 | not run.
+- Bores by their distance from the waists, no ball: 0.01 inside builds, 20919.191847 (by integral 20919.1944); 5e-7 inside, touching and
+  0.001 across are refused (`TopologyChanges`, `NonManifold`, `ClosedTraced`).
+- Tests: `scx-offset/tests/acid_tower_shells.rs`. Sampled: none new. Retries: none.
