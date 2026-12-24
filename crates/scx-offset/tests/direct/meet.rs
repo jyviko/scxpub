@@ -349,3 +349,72 @@ fn a_mixed_corner_and_a_meeting_rim_follow_on_one_body() {
         assert!((v - want).abs() < 1e-6, "stock first: {v} {want}");
     });
 }
+
+/// A flat through the axis, or past it, meets the wall at a sharp angle: the upright round then
+/// runs up to the cap and the rim round ends on it, the other way about from a flat further out.
+/// Both follow the cap, to the volumes worked out as above. The flat's own move, alone or with
+/// the cap, is refused by name: neither round is moved as an ordinary face. A flat that starts
+/// further out may move to the axis.
+#[test]
+fn a_flat_through_the_axis_lets_the_cap_take_both_rounds_and_is_not_moved_itself() {
+    // (flat, radius, cap up, volume)
+    let cases = [
+        (0., 1., -0.2, 3_181.762_942_893),
+        (0., 1., 0.7, 3_352.597_923_952),
+        (0., 0.3, 0.14, 3_256.730_967_185),
+        (-3., 0.3, -0.14, 2_104.530_026_223),
+        (-3., 1., 0.2, 2_134.056_990_728),
+    ];
+    // (flat, radius, flat out, cap up)
+    let refused = [
+        (0., 1., 0.2, 0.),
+        (0., 1., -0.2, 0.2),
+        (-3., 0.3, 0.2, -0.2),
+        (0., 0.3, 3., 0.),
+    ];
+    let rounded = |d: f64, radius: f64, cx: &mut Cx<'_>| {
+        let at = [11., 17., d];
+        let sharp = post(at, 1., cx);
+        round(&sharp, rim_and_side(&sharp, at), radius, cx)
+    };
+    modes(|cx| {
+        for (d, radius, up, volume) in cases {
+            let b = rounded(d, radius, cx);
+            let cap = flat(&b, Vec3::Z, 17.);
+            let to = shifted(&b, cap, Vec3::Z * up);
+            let done = direct::replace_faces(&b, &[to], cx).unwrap();
+            let v = valid(&done.body, cx);
+            assert!((v - volume).abs() < 1e-6, "{d} {radius} {up}: {v} {volume}");
+            for f in b.faces() {
+                assert_eq!(done.changes.faces.kept(f.id()).len(), 1);
+            }
+            no_tool(&done.changes);
+        }
+        for (d, radius, out, up) in refused {
+            let b = rounded(d, radius, cx);
+            let mut with = vec![shifted(&b, flat(&b, Vec3::X, -d), Vec3::X * -out)];
+            if up != 0. {
+                with.push(shifted(&b, flat(&b, Vec3::Z, 17.), Vec3::Z * up));
+            }
+            let e = direct::replace_faces(&b, &with, cx).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                        why: scx_offset::BlendWhy::Chain,
+                        ..
+                    })
+                ),
+                "{d} {radius} {out} {up}: {e:?}"
+            );
+        }
+        let b = rounded(3., 1., cx);
+        let with = [
+            shifted(&b, flat(&b, Vec3::X, -3.), Vec3::X * 3.),
+            shifted(&b, flat(&b, Vec3::Z, 17.), Vec3::Z * 0.2),
+        ];
+        let done = direct::replace_faces(&b, &with, cx).unwrap();
+        let v = valid(&done.body, cx);
+        assert!((v - 3_257.689_601_141).abs() < 1e-6, "onto the axis: {v}");
+    });
+}

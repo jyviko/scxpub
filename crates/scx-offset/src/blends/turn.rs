@@ -75,7 +75,12 @@ pub(crate) fn prepare_turn(
             |d| Some(&d.report),
         )
     };
-    let mut sharp = if let Some((rim, side)) = meeting_rounds(body, outer, &gone) {
+    let mut sharp = if let Some((rim, side, flat, over)) = meeting_rounds(body, outer, &gone) {
+        // The upright round runs up to the cap and the rim round ends on it: the flat's own
+        // move would swap which of them passes the other, and is not built (row PF7933).
+        if !over && faces.contains(&flat) {
+            return Err(unsupported(side, BlendWhy::Chain));
+        }
         let first = remove(body, &[rim])?;
         let kept = first.changes.faces.kept(side);
         let [next] = kept.as_slice() else {
@@ -101,9 +106,15 @@ pub(crate) fn prepare_turn(
 
 // A rim round running into a round along the flat of a cylinder.
 // Taken together their boundary has five runs (the flat occurs twice).
-// Taking off the rim first exposes the end of the upright round on
-// the cap. Each removal can then extend the original supports.
-fn meeting_rounds(body: &Brep, outer: &[Carried], gone: &[FaceId]) -> Option<(FaceId, FaceId)> {
+// Taking off the rim first leaves the upright round alone between its
+// supports and the cap. Each removal can then extend the original supports.
+// Gives the rim round, the upright round, the flat, and whether the rim runs on over the
+// upright round's end rather than end on it.
+fn meeting_rounds(
+    body: &Brep,
+    outer: &[Carried],
+    gone: &[FaceId],
+) -> Option<(FaceId, FaceId, FaceId, bool)> {
     let [a, b] = outer else { return None };
     if gone.len() != 2
         || !a.linked
@@ -144,9 +155,9 @@ fn meeting_rounds(body: &Brep, outer: &[Carried], gone: &[FaceId]) -> Option<(Fa
         return None;
     }
     // Match the openings by incidence, independently of sense and loop start.
-    let neighbours = |id, n| {
+    let neighbours = |id| {
         let f = body.face(id)?;
-        if f.loops().len() != 1 || f.loops().next()?.len() != n {
+        if f.loops().len() != 1 {
             return None;
         }
         f.uses()
@@ -159,24 +170,29 @@ fn meeting_rounds(body: &Brep, outer: &[Carried], gone: &[FaceId]) -> Option<(Fa
             })
             .collect::<Option<Vec<_>>>()
     };
-    let mut around = neighbours(rim.face, 5)?;
-    let mut expected = [wall, cap, flat, flat, side.face];
-    expected.sort_unstable();
-    around.sort_unstable();
-    if around != expected {
+    let stop = neighbours(side.face)?
+        .into_iter()
+        .find(|id| ![wall, cap, flat, rim.face].contains(id))?;
+    if !matches!(body.face(stop)?.surface(), Surface::Plane(_)) {
         return None;
     }
-    let end = neighbours(side.face, 4)?;
-    let stop = *end
-        .iter()
-        .find(|&&id| ![wall, flat, rim.face].contains(&id))?;
-    if stop == cap
-        || !matches!(body.face(stop)?.surface(), Surface::Plane(_))
-        || ![wall, flat, rim.face].iter().all(|id| end.contains(id))
-    {
+    let bounded = |id, mut by: Vec<FaceId>| {
+        let mut around = neighbours(id)?;
+        around.sort_unstable();
+        by.sort_unstable();
+        Some(around == by)
+    };
+    // Where the wall meets the flat at a blunt angle the rim runs on over the upright's end to
+    // the flat. Where the flat passes the axis, or nearly, the angle is sharp: the upright runs
+    // up to the cap and the rim ends on it.
+    let over = bounded(rim.face, vec![wall, cap, flat, flat, side.face])?
+        && bounded(side.face, vec![wall, flat, rim.face, stop])?;
+    let under = bounded(rim.face, vec![wall, cap, flat, side.face])?
+        && bounded(side.face, vec![wall, flat, rim.face, stop, cap])?;
+    if !over && !under {
         return None;
     }
-    Some((rim.face, side.face))
+    Some((rim.face, side.face, flat, over))
 }
 
 // A swept corner can end both neighbouring cylinders at a single point.
