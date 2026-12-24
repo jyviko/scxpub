@@ -354,8 +354,8 @@ fn a_replacement_plane_is_the_same_through_any_of_its_points() {
     let cases = [
         // Short of the circle by 2^-19: 6e-5 of radius, and the land stays.
         (short, Some((4, disc(0.) + frustum(10., cut, short)))),
-        // Across the circle: which side holds is within rounding, so it is refused.
-        (0., None),
+        // Across the circle by 7e-14 either way: the shaft cut there.
+        (0., Some((3, disc(0.)))),
         // Touches the circle at its highest point, and well past it.
         (-10. * lean, Some((3, disc(0.)))),
         (-0.25, Some((3, disc(-0.25)))),
@@ -378,7 +378,9 @@ fn a_replacement_plane_is_the_same_through_any_of_its_points() {
                 (valid(&made.body, cx) - volume).abs() < 1e-6,
                 "{at:e} from {x}"
             );
-            assert_eq!(made.body.face(cap).unwrap().surface(), &asked);
+            let kept = made.changes.faces.kept(cap);
+            assert_eq!(kept.len(), 1, "{at:e} from {x}");
+            assert_eq!(made.body.face(kept[0]).unwrap().surface(), &asked);
             no_tool(&made.changes);
         }
     }

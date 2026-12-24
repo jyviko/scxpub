@@ -128,6 +128,11 @@ fn length([x, y, z]: V) -> Ivl {
 /// A plane as stored: a point on it and its outward normal.
 pub(super) type Side = (Point3, Vec3);
 
+/// How far `x` stands over the plane `to`.
+pub(super) fn over(x: Point3, (q, m): Side) -> Ivl {
+    dot(between(q, x), stored(m))
+}
+
 /// The wall of a round bar.
 pub(super) struct Wall {
     o: Point3,
