@@ -13061,8 +13061,10 @@ fn closed_rims(mine: Of<'_>, on: &[On]) -> Vec<EdgeId> {
 
 /// The spans of a dip's rim between the merged points inside the dip. Each of its crossings `ends` is joined to the point
 /// next to it on the rim ([`edge_end`]); where the dip about `q` holds more than one, as a rim's vertex beside the place it
-/// touches, the rim lies on the other face between those too. Each stretch is proved within the reach and its points' gaps, and one
-/// stage 2 has a span over is left out.
+/// touches, the rim lies on the other face between those too. One stage 2 has a span over is left out.
+///
+/// Each stretch is proved within the reach, each point's gap given only to the part next to that point
+/// ([`window_within`]), as [`edge_end`] proves its own.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn spans_between(
     ops: Operands<'_>,
@@ -13113,15 +13115,16 @@ fn spans_between(
             {
                 continue;
             }
-            match curve_surface_gap(
+            match window_within(
                 curve,
-                &over,
+                over,
+                [g0, g1],
                 other.face.surface(),
-                Aim::Against(within),
+                reach,
                 budget,
                 stop,
             ) {
-                Ok(gap) if gap.exceeds(within) == Some(false) => out.push(Span {
+                Ok(true) => out.push(Span {
                     side,
                     edge: e,
                     face,
@@ -13135,7 +13138,7 @@ fn spans_between(
                     why: Short::Stopped,
                     ..
                 }) => return Err(BooleanError::Cancelled),
-                Ok(_) | Err(_) => {}
+                Ok(false) | Err(_) => {}
             }
         }
     }
@@ -14516,9 +14519,14 @@ fn missed_end(
 /// [`lying`] judges): `E` is cut at both, a short edge between them, as the pin builds it (12
 /// edges, 8 vertices). The end is within the edge's coincidence of `E` (a certified foot), farther
 /// than `q`'s reach from `q` (nearer, the cut was missed: a different failure), `q` is a
-/// contact of the other face, and the stretch between them is proved within `reach` and
-/// `q`'s gap of the other face's surface ([`curve_surface_gap`]), never sampled. Read only on
-/// the way to a refusal. `None` where the end is no such crossing.
+/// contact of the other face, and the stretch between them is proved within `reach` of the other
+/// face's surface, `q`'s gap given only to the part next to `q` ([`window_within`]), never
+/// sampled. Read only on the way to a refusal. `None` where the end is no such crossing.
+///
+/// `q`'s gap read over the whole stretch took half a rod's rim, 1.0006e-5 off the other rod's end
+/// at its middle, to lie on that end from a `q` 1.8e-7 wide (PF8569). The first operand's rim is
+/// asked first, and only the thinner rod's has its middle inside the other's end: the two orders
+/// parted, and the body was refused with the thinner rod first.
 ///
 /// With `band`, the end is a ruling of a band the closed form answered (two parallel
 /// cylinders crossing at a small angle: `scx_ssi::analytic` band, PF670): the band is where
@@ -14689,17 +14697,22 @@ fn edge_end(
                         });
                     let proved = band.is_some()
                         || related.is_some()
-                        || match pieces.first().map(|over| {
-                            curve_surface_gap(
+                        || match pieces.first().map(|&over| {
+                            // the slack past `reach + stand` is the next point's own gap,
+                            // so it holds by that point alone
+                            let own = (within - reach - stand).max(0.0);
+                            let ends = if tn <= foot.t { [own, 0.0] } else { [0.0, own] };
+                            window_within(
                                 curve,
                                 over,
+                                ends,
                                 other.face.surface(),
-                                Aim::Against(within),
+                                reach + stand,
                                 budget,
                                 stop,
                             )
                         }) {
-                            Some(Ok(gap)) => gap.exceeds(within) == Some(false),
+                            Some(Ok(proved)) => proved,
                             Some(Err(GapError::Undecided {
                                 why: Short::Stopped,
                                 ..
