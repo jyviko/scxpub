@@ -911,6 +911,9 @@ pub enum InsertError {
         vertex: VertexId,
         /// The pass's refusal.
         cause: Box<InsertError>,
+        /// Whether the end had to be on the one end face that holds the other's short side edge
+        /// (row `PF6974`), and that face does not close it: the blend is not carried on past it.
+        held: bool,
     },
     /// An asked edge that an earlier pass of the same blend took away whole (a round wider
     /// than its faces going first, or a saddle corner's odd rounds) whose own round is not
@@ -4709,12 +4712,19 @@ fn blend_uncut(
             // after): the round into the walls is its route, chosen by the judgement; where
             // that route builds nothing the judgement's refusal is the answer, never a later
             // route's cut under the foot
-            if let Some(reached) = wall_stopped(asks, &refused, opts) {
+            // a round whose end wall's foot draws back likewise (row PF6593): what the round's own
+            // section built there is cut off on the wall's plane, short of the wall
+            let reached = match wall_stopped(asks, &refused, opts) {
+                Some(reached) => Some(reached),
+                None => round_draws_back(body, asks, &refused, cx)?,
+            };
+            if let Some(reached) = reached {
+                let reached = all_judged(body, asks, opts.wall_foot, reached, cx)?;
                 let made = crate::round_into_wall::blend_into_walls(
                     body,
                     asks,
                     opts,
-                    crate::round_into_wall::Route::Chosen(reached),
+                    crate::round_into_wall::Route::Chosen(&reached),
                     None,
                     cx,
                 )?;
@@ -4844,9 +4854,64 @@ const fn smooth_end_refused(e: &InsertError) -> Option<VertexId> {
     }
 }
 
+/// The contact of a constant round refused as too large or as running into the material (`e`),
+/// where the foot of the wall its edge ends on draws back from that wall's plane inside the
+/// round's band ([`WallBand::draws_back`], row PF6593): the round into the walls ends it on the
+/// wall that stands there. `None` for any other refusal or round.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+fn round_draws_back(
+    body: &Brep,
+    asks: &[BlendAsk],
+    e: &InsertError,
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::round_into_wall::Reached>, InsertError> {
+    let (InsertError::IntoMaterial { edge, .. } | InsertError::TooLarge { edge, .. }) = *e else {
+        return Ok(None);
+    };
+    let Some(ask) = asks.iter().find(|a| a.edges.contains(&edge)) else {
+        return Ok(None);
+    };
+    let (crate::Size::Radius(r), scx_surface::blend::Section::Circle) = (&ask.size, ask.section)
+    else {
+        return Ok(None);
+    };
+    let Some(picked) = body.edge(edge).filter(|e| e.start().id() != e.end().id()) else {
+        return Ok(None);
+    };
+    let (size, tol) = (r.mm(), cx.doc.resolution().approx().mm());
+    let mut budget = cx.budget();
+    let mut flats = crate::flat::Flats::default();
+    let mut found = Ok(None);
+    for side in picked.fins().map(|fin| fin.face) {
+        found = WallBand::of(body, edge, side, ask, size, &mut flats, &mut budget, cx).and_then(
+            |band| {
+                let Some(band) = band.value else {
+                    return Ok(None);
+                };
+                let foot =
+                    band.draws_back(body, side, (size, false), tol, &mut flats, &mut budget, cx)?;
+                Ok(foot.map(|foot| crate::round_into_wall::Reached {
+                    pick: edge,
+                    side,
+                    foot,
+                }))
+            },
+        );
+        if !matches!(found, Ok(None)) {
+            break;
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    found
+}
+
 /// The contact a blend's refusal `e` judges, where it is the judgement of a chamfer's band
-/// holding a wall's foot under [`WallFoot::Stop`] ([`wall_judged`], row PF5612): an
-/// [`InsertError::IntoMaterial`] on an edge only chords (chamfers of any kind) are asked on,
+/// holding a wall's foot under [`WallFoot::Stop`] ([`wall_judged`], row PF5612), or under
+/// [`WallFoot::CutUnder`] of a foot that draws back from the plane of the wall the edge ends on
+/// (`WallBand::draws_back`, row PF6593): an [`InsertError::IntoMaterial`] on an edge only chords (chamfers of any kind) are asked on,
 /// which the pin never judges so. The judgement's own pick, side and foot, read on the body
 /// asked (never rebuilt after a remapping; t2's 1218zzAE (2)).
 fn wall_stopped(
@@ -4860,17 +4925,16 @@ fn wall_stopped(
         InsertError::Unrolled {
             overflow,
             why: RollWhy::WallFoot { edge: across },
-        } => match **overflow {
+        } if opts.wall_foot == WallFoot::Stop => match **overflow {
             Overflow::Off { edge, face, .. } => (edge, *across, face),
             _ => return None,
         },
         _ => return None,
     };
-    (opts.wall_foot == WallFoot::Stop
-        && asks
-            .iter()
-            .filter(|a| a.edges.contains(&edge))
-            .all(|a| a.section == scx_surface::blend::Section::Chord)
+    (asks
+        .iter()
+        .filter(|a| a.edges.contains(&edge))
+        .all(|a| a.section == scx_surface::blend::Section::Chord)
         && asks.iter().any(|a| a.edges.contains(&edge)))
     .then_some(crate::round_into_wall::Reached {
         pick: edge,
@@ -4890,7 +4954,8 @@ const fn corner_refusal(e: &InsertError) -> bool {
 /// coordinator 12-06, RD47): a refusal or a case not supported, never a defect, the budget,
 /// the stop, an end no surface closes (the pin's `CornerUnsupported`, which it does not carry on
 /// after: carried on, the fill follows one side's end face and hangs past the other's, row
-/// PF6777), or the caller's own argument (the pin's `Argument`: a body of another document,
+/// PF6777, or one a short side edge's holding surface does not close, row PF6974), or the
+/// caller's own argument (the pin's `Argument`: a body of another document,
 /// no edges, an edge asked twice, a ring with no vertex, a sweep that is no round, a setback
 /// with no corner).
 fn carries_on(e: &InsertError) -> bool {
@@ -4908,7 +4973,8 @@ fn carries_on(e: &InsertError) -> bool {
                     | PlanError::SweptNotRound { .. }
             )
     );
-    !argument && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+    let held = matches!(e, InsertError::EndFaces { held: true, .. });
+    !argument && !held && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
 }
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
@@ -6442,7 +6508,24 @@ fn answered(
                 None => Err(
                     match bands_fit(body, asks, carry, cx).and_then(|b| match b {
                         Some(b) => Ok(Some(b)),
-                        None => faces_fit(body, asks, cx, FitScope::of(asks, opts, &e)),
+                        // the build failed and did not say at what size: the rails' fit is
+                        // named only where the sizes past it do not build either (row PF5548)
+                        None => {
+                            match faces_fit_bounded(
+                                body,
+                                asks,
+                                cx,
+                                FitScope::of(asks, opts, &e),
+                                Past::Accuracy,
+                            )? {
+                                Some((refused, bound))
+                                    if !builds_past_fit(body, asks, opts, &refused, bound, cx)? =>
+                                {
+                                    Ok(Some(refused))
+                                }
+                                _ => Ok(None),
+                            }
+                        }
                     }) {
                         Ok(Some(refused)) => refused,
                         Ok(None) => e,
@@ -6501,8 +6584,8 @@ fn answered(
         // a round's rail into the material beyond a wall (the pin's `RoundIntoMaterial`,
         // PF1375): refused naming the largest size whose rails stay on their faces, as the
         // pin's `note_fit_on_its_faces` names it, else as it is
-        // (a chamfer's under [`WallFoot::Stop`] is no refusal of its size but the
-        // judgement that routes it into the wall, row PF5612: kept as it is); and where the
+        // (a chamfer's under [`WallFoot::Stop`], or cut under a foot that draws back, row PF6593, is no
+        // refusal of its size but the judgement that routes it into the wall, row PF5612: kept); and where the
         // faces name none, the bands of two asked edges that meet between their walls, as
         // for an overflow above (row PF6951: pt-423311845bdd2e1f, its foot along a curve)
         Err(e @ InsertError::IntoMaterial { .. }) if wall_stopped(asks, &e, opts).is_some() => {
@@ -7705,6 +7788,55 @@ fn folds_past_fit(
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(true),
+    }
+}
+
+/// Whether a blend past `bound`, the size at which a rail of `refused`'s edge leaves its face,
+/// builds: `asks` with that edge's ask halfway from the bound to the size asked (row `PF5548`).
+/// Asked after a build that failed for no reason of size: a rail leaving its face is a limit
+/// only where what is built past it fails too, and where the blend is cut at the face's edge
+/// instead it is none (4.32 was named at 10 on a hole's rim over a round, which every size from
+/// there to 9.99 builds). That the blend builds at the size named is [`fit_named_if_built`]'s
+/// check. An ask of no single size, or a trial the budget ends, is not shown to fail, and
+/// counts as building.
+///
+/// # Errors
+///
+/// A stop.
+// perf: one blend more on a build that failed where a rail's fit would be named
+fn builds_past_fit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    refused: &InsertError,
+    bound: f64,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let InsertError::TooLarge { edge, .. } = *refused else {
+        return Ok(false);
+    };
+    let mut past = asks.to_vec();
+    let Some(ask) = past.iter_mut().find(|a| a.edges.contains(&edge)) else {
+        return Ok(true);
+    };
+    let own = ask.size.scale().mm();
+    let Some(size) = corner::scaled_size(&ask.size, 0.5 * (bound + own) / own) else {
+        return Ok(true);
+    };
+    ask.size = size;
+    // its own warnings and work are not the refusal's
+    let mut scratch = Scratch::new();
+    let mut own = Cx::new(
+        cx.doc,
+        cx.settings,
+        &mut scratch,
+        cx.stop,
+        &scx_brep::op::NoTrace,
+    );
+    match blend_once(body, &past, opts, &mut own) {
+        Err(InsertError::Stopped) => Err(InsertError::Stopped),
+        Ok(_) | Err(InsertError::Exhausted(_)) => Ok(true),
+        Err(_) => Ok(false),
     }
 }
 
@@ -13787,7 +13919,12 @@ fn off_into_material(
     let mut floors = Vec::new();
     let mut flats = crate::flat::Flats::default();
     for o in plan.overflows() {
-        let Overflow::Off { chain, edge, face } = *o else {
+        let Overflow::Off {
+            chain,
+            edge,
+            face: off,
+        } = *o
+        else {
             continue;
         };
         let Some(planned) = plan.chains().get(chain) else {
@@ -13803,69 +13940,69 @@ fn off_into_material(
         // chamfer (its distance in, row PF5612); a chamfer cut under the wall's foot keeps
         // the owner's ruling d7 (2026-10-30): built as if the walls went on, what it takes
         // cut from the body (the pocket rim past its floor, the pin's WR-631 step)
-        let Some(size) = wall_judged(ask, opts.wall_foot) else {
+        let judged = wall_judged(ask, opts.wall_foot);
+        let size = judged.unwrap_or_else(|| ask.size.scale().mm());
+        // (a rim has no end wall for its foot to draw back from)
+        if judged.is_none()
+            && body
+                .edge(edge)
+                .is_none_or(|e| e.start().id() == e.end().id())
+        {
             continue;
-        };
-        let read = WallBand::of(body, edge, face, ask, size, &mut flats, budget, cx)?;
-        // a band passed by unread for a station not solved: what passes owes its retry
-        owed = owed.or(read.retried);
-        let band = read.value;
-        let (Some(f), Some(x)) = (body.face(face), body.edge(edge)) else {
-            continue;
-        };
-        let ends = x.ends();
-        for u in f.loops().flat_map(scx_brep::Loop::uses) {
-            let g = u.edge();
-            // a sheet's boundary edge (one face) stands no wall
-            if g.id() == edge || g.uses().len() != 2 || g.ends().iter().any(|v| ends.contains(v)) {
-                continue;
-            }
-            let EdgeShape::Curve { curve, interval } = g.shape() else {
-                continue;
-            };
-            let of_g = [g.start().point(), g.end().point()];
-            // `None`: a band or a curve not read in closed form
-            let holds = band
-                .as_ref()
-                .and_then(|b| b.holds(curve, *interval, of_g, tol));
-            if holds == Some(false) {
-                continue;
-            }
-            let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
-                .map_err(InsertError::Plan)?;
-            if character != crate::plan::Character::Sharp(Bend::Concave) {
+        }
+        // the trace names the first face its start is off; a blend past both of its faces (a
+        // chamfer past the wall's top over a window, row PF6617) is judged on each
+        let chord = ask.section == scx_surface::blend::Section::Chord;
+        let faces = body
+            .edge(edge)
+            .into_iter()
+            .flat_map(|e| e.fins().map(|fin| fin.face))
+            .filter(|&g| g != off);
+        for face in core::iter::once(off).chain(faces) {
+            let read = WallBand::of(body, edge, face, ask, size, &mut flats, budget, cx)?;
+            // a band passed by unread for a station not solved: what passes owes its retry
+            owed = owed.or(read.retried);
+            let band = read.value;
+            // the other face only where the contact is not known to be on it, as the trace reads
+            // `off`; a band not read there is the trace's to judge, not this face's
+            if face != off
+                && !match &band {
+                    Some(b) => b.off(body, face, budget, cx)?,
+                    None => false,
+                }
+            {
                 continue;
             }
             // a rim's chamfer rolled past a foot about its own axis: its section is cut at the
             // floor there, no wall's column needed (row PF7856). Where the far edge is to be kept
             // (`EdgeOverflow::KeepEdges`) the blend fitted to it is another (row PF7858)
-            let floor = crate::crease::Floor {
-                edge,
-                face,
-                foot: g.id(),
+            let floor = |foot| crate::crease::Floor { edge, face, foot };
+            let rolled = |foot| {
+                opts.edge_overflow == crate::EdgeOverflow::RollPast
+                    && planned.chain().links().len() == 1
+                    && rim_floor(body, ask, floor(foot), tol)
             };
-            if opts.edge_overflow == crate::EdgeOverflow::RollPast
-                && planned.chain().links().len() == 1
-                && rim_floor(body, ask, floor, tol)
-            {
-                floors.push(floor);
-                continue;
+            let feet = judged_foot(
+                body,
+                (edge, face),
+                band.as_ref(),
+                (judged.is_some(), chord),
+                (size, &rolled),
+                &mut flats,
+                budget,
+                cx,
+            )?;
+            if let Some(across) = feet.across {
+                return Err(InsertError::IntoMaterial { edge, across, face });
             }
-            if holds.is_none() {
-                unread.push(UnreadFoot {
-                    chain,
-                    edge,
-                    face,
-                    foot: g.id(),
-                    band: band.clone(),
-                });
-                continue;
-            }
-            return Err(InsertError::IntoMaterial {
+            floors.extend(feet.floors.into_iter().map(floor));
+            unread.extend(feet.unread.into_iter().map(|foot| UnreadFoot {
+                chain,
                 edge,
-                across: g.id(),
                 face,
-            });
+                foot,
+                band: band.clone(),
+            }));
         }
     }
     Ok((owed, unread, floors))
@@ -13897,6 +14034,184 @@ fn rim_floor(body: &Brep, ask: &BlendAsk, f: crate::crease::Floor, tol: f64) -> 
         c.point(interval.min()),
     );
     crate::crease::coaxial_floor(body, f, about, tol).is_some()
+}
+
+/// What [`judged_foot`] reads on one face.
+#[derive(Default)]
+struct JudgedFeet {
+    /// The wall's foot the band reaches.
+    across: Option<EdgeId>,
+    /// The feet before it that are not read in closed form.
+    unread: Vec<EdgeId>,
+    /// The feet before it that a rolled chamfer's section is cut at (row PF7856).
+    floors: Vec<EdgeId>,
+}
+
+/// The wall's foot on `face` that the band `band` of the picked edge `edge` is judged to reach
+/// ([`off_into_material`]): `held`, a concave one inside it or joined there to the wall that
+/// ends the edge, where the blend runs on to them ([`WallBand::follows`]); else, for a chamfer
+/// cut under the foot, one that draws back from that wall's plane. With it the concave edges come
+/// back that are not read in closed form, in the loops' order, before any such foot: a face that is
+/// no plane as the operation reads it (`band` is `None`), or a foot along a curve
+/// ([`unread_foot`] judges those). A foot that `rolled` says the section is cut at is passed over,
+/// and comes back too.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+#[allow(clippy::too_many_arguments)]
+fn judged_foot(
+    body: &Brep,
+    (edge, face): (EdgeId, FaceId),
+    band: Option<&WallBand>,
+    (held, chord): (bool, bool),
+    (size, rolled): (f64, &dyn Fn(EdgeId) -> bool),
+    flats: &mut crate::flat::Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<JudgedFeet, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    if !held {
+        // cut under the foot, the blend is built as if the end's wall went on along its own
+        // plane: right only as far as the foot does not draw back from that plane, for past it
+        // there the face goes on over no wall (row PF6593)
+        let across = match band {
+            Some(b) => b.draws_back(body, face, (size, chord), tol, flats, budget, cx)?,
+            None => None,
+        };
+        return Ok(JudgedFeet {
+            across,
+            ..JudgedFeet::default()
+        });
+    }
+    let mut feet = JudgedFeet::default();
+    let (Some(f), Some(asked)) = (body.face(face), body.edge(edge)) else {
+        return Ok(feet);
+    };
+    let ends = asked.ends();
+    for u in f.loops().flat_map(scx_brep::Loop::uses) {
+        let g = u.edge();
+        // a sheet's boundary edge (one face) stands no wall
+        if g.id() == edge || g.uses().len() != 2 || g.ends().iter().any(|v| ends.contains(v)) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = g.shape() else {
+            continue;
+        };
+        // or joined, inside the band's depth, to the wall that ends the asked edge: the blend
+        // runs on to that wall's plane, past the edge's own span where the wall leans away (a
+        // widening window's filled corner, row PF6617)
+        let of_g = [g.start().point(), g.end().point()];
+        // `None`: a band or a curve not read in closed form
+        let holds = band.and_then(|b| b.holds(curve, *interval, of_g, tol));
+        if let (Some(band), Some(false)) = (band, holds) {
+            let Some(end) = band.end_joined(body, face, g, tol) else {
+                continue;
+            };
+            // only where the blend runs on to the walls at that end
+            let sized = (size, chord);
+            if band.follows(body, edge, (face, end), sized, tol, flats, budget, cx)? == Some(false)
+            {
+                continue;
+            }
+            let wall = crate::plan::character(body, end, size, budget, cx.stop)
+                .map_err(InsertError::Plan)?;
+            if wall != crate::plan::Character::Sharp(Bend::Concave) {
+                continue;
+            }
+        }
+        let character = crate::plan::character(body, g.id(), size, budget, cx.stop)
+            .map_err(InsertError::Plan)?;
+        if character == crate::plan::Character::Sharp(Bend::Concave) {
+            if rolled(g.id()) {
+                feet.floors.push(g.id());
+                continue;
+            }
+            if holds.is_none() {
+                feet.unread.push(g.id());
+                continue;
+            }
+            feet.across = Some(g.id());
+            return Ok(feet);
+        }
+    }
+    Ok(feet)
+}
+
+/// The contact `first` a blend was judged to have, then those of the request's other edges, each
+/// judged as [`off_into_material`] judges it, which names only the first: the route into the walls
+/// plans every edge's ends together (two edges either side of a bar, row PF7137).
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+fn all_judged(
+    body: &Brep,
+    asks: &[BlendAsk],
+    wall_foot: WallFoot,
+    first: crate::round_into_wall::Reached,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<crate::round_into_wall::Reached>, InsertError> {
+    use scx_surface::blend::Section;
+    let mut budget = cx.budget();
+    let mut flats = crate::flat::Flats::default();
+    let mut out = vec![first];
+    let picks = asks
+        .iter()
+        .flat_map(|a| a.edges.iter().map(move |&e| (a, e)));
+    let mut read = |ask: &BlendAsk, edge: EdgeId| -> Result<(), InsertError> {
+        // a chamfer as judged on its own; a round only where a foot draws back
+        // ([`round_draws_back`])
+        let held = match (&ask.size, ask.section) {
+            (_, Section::Chord) => wall_judged(ask, wall_foot).is_some(),
+            (crate::Size::Radius(_), Section::Circle) => false,
+            _ => return Ok(()),
+        };
+        let Some(e) = body.edge(edge).filter(|e| e.start().id() != e.end().id()) else {
+            return Ok(());
+        };
+        let size = ask.size.scale().mm();
+        let chord = ask.section == Section::Chord;
+        for side in e.fins().map(|fin| fin.face) {
+            let read = WallBand::of(body, edge, side, ask, size, &mut flats, &mut budget, cx)?;
+            let Some(band) = read.value else {
+                continue;
+            };
+            if !band.off(body, side, &mut budget, cx)? {
+                continue;
+            }
+            // (no floor: only a rim's chamfer has one, and no band is read on an open arc)
+            let feet = judged_foot(
+                body,
+                (edge, side),
+                Some(&band),
+                (held, chord),
+                (size, &|_| false),
+                &mut flats,
+                &mut budget,
+                cx,
+            )?;
+            if let Some(foot) = feet.across {
+                out.push(crate::round_into_wall::Reached {
+                    pick: edge,
+                    side,
+                    foot,
+                });
+            }
+        }
+        Ok(())
+    };
+    let mut done = Ok(());
+    for (ask, edge) in picks {
+        if edge != first.pick {
+            done = read(ask, edge);
+            if done.is_err() {
+                break;
+            }
+        }
+    }
+    cx.scratch.note_charged(budget.used());
+    done.map(|()| out)
 }
 
 /// A wall's foot, a concave edge `foot` of `face`, that [`off_into_material`] does not read in
@@ -14283,6 +14598,8 @@ enum WallBand {
         length: f64,
         back: f64,
         law: Option<(crate::keep_features::LawWidth, Point3, Vec3)>,
+        /// The asked edge's ends.
+        ends: [VertexId; 2],
     },
     /// About a rim: the axis's point and direction, the contact's and the edge's radii (either
     /// order).
@@ -14291,6 +14608,44 @@ enum WallBand {
         axis: Vec3,
         radii: [f64; 2],
     },
+}
+
+/// Whether a contact is not known to be on its face, as `read` answers: a failed reading does not
+/// excuse the face from [`WallBand`]'s judgement, which then rests on the feet inside the band
+/// alone.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn not_on(read: Result<bool, scx_bodyq::BodyqError>) -> Result<bool, InsertError> {
+    match read {
+        Ok(on) => Ok(!on),
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(InsertError::Stopped),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(InsertError::Exhausted(Exhausted { limit }))
+        }
+        Err(_) => Ok(true),
+    }
+}
+
+/// Whether the edge `g` is the foot of a wall: a sharp concave edge. A sheet's boundary edge (one
+/// face) stands none.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+fn concave_foot(
+    body: &Brep,
+    g: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    if body.edge(g).is_none_or(|e| e.uses().len() != 2) {
+        return Ok(false);
+    }
+    let bend = crate::plan::character(body, g, size, budget, cx.stop).map_err(InsertError::Plan)?;
+    Ok(bend == crate::plan::Character::Sharp(Bend::Concave))
 }
 
 impl WallBand {
@@ -14323,6 +14678,9 @@ impl WallBand {
             if w.concave {
                 return none();
             }
+            let Some(ends) = body.edge(edge).map(scx_brep::Edge::ends) else {
+                return none();
+            };
             let Some(i) = w.faces.iter().position(|&f| f == face) else {
                 return none();
             };
@@ -14385,6 +14743,7 @@ impl WallBand {
                 length: (w.end - w.start).dot(w.along),
                 back,
                 law,
+                ends,
             })));
         }
         // a rim: a closed circle on a plane (`face`) square to its axis
@@ -14451,6 +14810,7 @@ impl WallBand {
                     length,
                     back,
                     ref law,
+                    ..
                 } => {
                     let (s, y) = (along(&x, start, dir), along(&x, start, into));
                     if s.hi <= tol || s.lo >= length - tol || y.hi <= tol {
@@ -14509,6 +14869,400 @@ impl WallBand {
 
     /// Pieces of an edge [`Self::clear`] reads at most.
     const PIECES: usize = 256;
+
+    /// The edge of `face` through an end of the asked edge (the foot of the wall that ends it)
+    /// that edge `g` is joined to inside the band's depth; `None` where there is none, or for a
+    /// rim or a law's band.
+    fn end_joined(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        g: scx_brep::Edge<'_>,
+        tol: f64,
+    ) -> Option<EdgeId> {
+        let Self::Strip {
+            start,
+            into,
+            back,
+            law: None,
+            ends,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        g.ends().into_iter().find_map(|v| {
+            let vx = body.vertex(v)?;
+            let depth = (vx.point() - start).dot(into);
+            if !(depth > tol && depth < back - tol) {
+                return None;
+            }
+            vx.edges()
+                .find(|e| {
+                    e.id() != g.id()
+                        && e.uses().len() == 2
+                        && e.ends().iter().any(|x| ends.contains(x))
+                        && e.fins().any(|f| f.face == face)
+                })
+                .map(scx_brep::Edge::id)
+        })
+    }
+
+    /// Whether the blend of the asked edge runs on, at the end the foot `end` of `face` leaves, to the
+    /// walls that stand there and not to that end's own plane: where the run of feet from there
+    /// bounds the opening as deep as the band is ([`crate::opening::Bound::Across`]), whatever the
+    /// edge's other end does (Brett, D132; row PF6593). `Some(false)` where no wall stands at `end`,
+    /// or its run is gone round or goes off over a step: a column beside a step keeps its shelf
+    /// (accepted, rows PF6353 and PF7133). A chamfer between two walls (`chord`) is always built
+    /// by the route into them, which asks the same of each end. Between two walls `None` where that
+    /// is not established: the blend is then judged to reach the foot, and the refusal names it
+    /// unless the route into the walls knows where the blend ends. With one end open, not known is
+    /// not following: the blend ends with its edge. Nor is an edge that stands on the wall's top,
+    /// a wall's foot on its other face too ([`crate::opening::other_foot`]: the shelves of rows
+    /// PF6353 and PF7133).
+    ///
+    /// # Errors
+    ///
+    /// A spent budget, a stop, or a bend not read.
+    #[allow(clippy::too_many_arguments)]
+    fn follows(
+        &self,
+        body: &Brep,
+        edge: EdgeId,
+        (face, end): (FaceId, EdgeId),
+        (size, chord): (f64, bool),
+        tol: f64,
+        flats: &mut crate::flat::Flats,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<bool>, InsertError> {
+        let &Self::Strip { back, .. } = self else {
+            return Ok(Some(false));
+        };
+        if !concave_foot(body, end, size, budget, cx)? {
+            return Ok(Some(false));
+        }
+        // the edge stands on the wall's top: a shelf
+        if let Some(g) = crate::opening::other_foot(body, face, [end, edge])
+            && concave_foot(body, g, size, budget, cx)?
+        {
+            return Ok(Some(false));
+        }
+        // it fits at this end, the face's far edge included (row PF7818)
+        if self.reaches_wall_on(body, edge, (face, end), budget, cx)? {
+            return Ok(Some(false));
+        }
+        let between = self.between_walls(body, edge, face, size, budget, cx)?;
+        if chord && between {
+            return Ok(Some(true));
+        }
+        let plane = flats.plane(body, face, 0, budget, cx)?;
+        let concave = |g| concave_foot(body, g, size, budget, cx);
+        let unknown = if between { None } else { Some(false) };
+        let Some(plane) = plane else {
+            return Ok(unknown);
+        };
+        let run = crate::opening::bound(body, (face, &plane), [end, edge], back, tol, concave)?;
+        Ok(run.map_or(unknown, |run| {
+            Some(matches!(run, crate::opening::Bound::Across { .. }))
+        }))
+    }
+
+    /// Whether the contact is on the face `face`, its boundary included, beside the asked edge's
+    /// end at the straight edge `end` and where it meets the line of `end`; `false` for a law's
+    /// band, or a line it does not meet.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn reaches_wall_on(
+        &self,
+        body: &Brep,
+        edge: EdgeId,
+        (face, end): (FaceId, EdgeId),
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let &Self::Strip {
+            into,
+            back,
+            law: None,
+            ..
+        } = self
+        else {
+            return Ok(false);
+        };
+        let (Some(e), Some(g)) = (body.edge(edge), body.edge(end)) else {
+            return Ok(false);
+        };
+        let Some(v) = e.ends().into_iter().find(|v| g.ends().contains(v)) else {
+            return Ok(false);
+        };
+        let (Some(from), Some(far)) = (
+            body.vertex(v).map(scx_brep::Vertex::point),
+            g.ends()
+                .into_iter()
+                .find(|x| *x != v)
+                .and_then(|x| body.vertex(x))
+                .map(scx_brep::Vertex::point),
+        ) else {
+            return Ok(false);
+        };
+        let run = far - from;
+        let depth = run.dot(into);
+        if depth <= cx.doc.resolution().approx().mm() || self.off_at(body, face, v, budget, cx)? {
+            return Ok(false);
+        }
+        let at = from + run * (back / depth);
+        Ok(!not_on(scx_bodyq::face_contains(
+            body, face, at, budget, cx.stop,
+        ))?)
+    }
+
+    /// Whether a wall stands at both ends of the asked edge.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget, a stop, or a bend not read.
+    fn between_walls(
+        &self,
+        body: &Brep,
+        edge: EdgeId,
+        face: FaceId,
+        size: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        for foot in self.end_feet(body, edge, face) {
+            let Some(foot) = foot else {
+                return Ok(false);
+            };
+            if !concave_foot(body, foot, size, budget, cx)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The edge of `face` beside the asked edge at each of its ends; none for a rim.
+    fn end_feet(&self, body: &Brep, edge: EdgeId, face: FaceId) -> [Option<EdgeId>; 2] {
+        let &Self::Strip { ends, .. } = self else {
+            return [None; 2];
+        };
+        ends.map(|v| {
+            body.face(face)?
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .map(scx_brep::Use::edge)
+                .find(|e| e.id() != edge && e.ends().contains(&v))
+                .map(scx_brep::Edge::id)
+        })
+    }
+
+    /// The foot, of the walls joined to one that ends the asked edge, that draws back from that
+    /// wall's plane inside the band's depth: the face goes on past the plane there. The feet
+    /// are walked from the edge's end round the face's loop as long as they are concave and
+    /// joined inside the band; each is read whole ([`crate::opening::comes_past`]). Only where
+    /// the blend runs on to those walls ([`Self::follows`]). `None` where there is
+    /// none, where the end's own foot is not straight (it has no plane), or for a rim.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget, a stop, or a bend not read.
+    fn draws_back(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        (size, chord): (f64, bool),
+        tol: f64,
+        flats: &mut crate::flat::Flats,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<EdgeId>, InsertError> {
+        let Self::Strip {
+            start,
+            into,
+            back,
+            ends,
+            ..
+        } = *self
+        else {
+            return Ok(None);
+        };
+        let Some(f) = body.face(face) else {
+            return Ok(None);
+        };
+        let inside = |p: Point3| {
+            let depth = (p - start).dot(into);
+            depth > tol && depth < back - tol
+        };
+        for ring in f.loops() {
+            // each edge of the loop, whole, from its first point to its last as the loop runs
+            let mut uses: Vec<(scx_brep::Edge<'_>, [VertexId; 2])> = Vec::new();
+            for u in ring.uses() {
+                let e = u.edge();
+                let (a, b) = (e.start().id(), e.end().id());
+                let ends = if u.sense() == Sense::Reversed {
+                    [b, a]
+                } else {
+                    [a, b]
+                };
+                uses.push((e, ends));
+            }
+            let Some(at) = uses.iter().position(|(e, _)| {
+                let [a, b] = [e.start().id(), e.end().id()];
+                [a, b] == ends || [b, a] == ends
+            }) else {
+                continue;
+            };
+            let n = uses.len();
+            for ahead in [true, false] {
+                let step = |i: usize| {
+                    let j = if ahead { at + i } else { at + n - i };
+                    uses.get(j % n).map(|&(e, [a, b])| {
+                        let far = if ahead { b } else { a };
+                        (e, far)
+                    })
+                };
+                let Some((end, corner)) = step(1) else {
+                    continue;
+                };
+                let from = uses.get(at).and_then(|&(_, [a, b])| {
+                    let (near, far) = if ahead { (b, a) } else { (a, b) };
+                    Some((body.vertex(near)?.point(), body.vertex(far)?.point()))
+                });
+                let (Some((from, other)), Some(mut joint)) =
+                    (from, body.vertex(corner).map(scx_brep::Vertex::point))
+                else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, interval } = end.shape() else {
+                    continue;
+                };
+                if n < 3
+                    || crate::flat::line_of(curve, *interval, tol).is_none()
+                    || !inside(joint)
+                    || !concave_foot(body, end.id(), size, budget, cx)?
+                {
+                    continue;
+                }
+                let Some((_, along)) = (joint - from).length_and_unit() else {
+                    continue;
+                };
+                let along = Vec3::from(along);
+                // square to the wall's plane in the face, away from the asked edge
+                let away = (from - other) - along * (from - other).dot(along);
+                let Some((_, away)) = away.length_and_unit() else {
+                    continue;
+                };
+                let plane = (from, Vec3::from(away));
+                for i in 2..n {
+                    let Some((g, far)) = step(i) else {
+                        break;
+                    };
+                    let (Some(far), EdgeShape::Curve { curve, interval }) =
+                        (body.vertex(far).map(scx_brep::Vertex::point), g.shape())
+                    else {
+                        break;
+                    };
+                    if !inside(joint) || !concave_foot(body, g.id(), size, budget, cx)? {
+                        break;
+                    }
+                    if crate::opening::comes_past(curve, *interval, plane, (start, into), back, tol)
+                    {
+                        let asked = uses.get(at).map(|(e, _)| e.id());
+                        let walled = match asked {
+                            Some(e) => {
+                                let sized = (size, chord);
+                                let end = (face, end.id());
+                                self.follows(body, e, end, sized, tol, flats, budget, cx)?
+                                    != Some(false)
+                            }
+                            None => chord,
+                        };
+                        // (gone round, this end says nothing of the other)
+                        if walled {
+                            return Ok(Some(g.id()));
+                        }
+                        break;
+                    }
+                    joint = far;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the contact beside the asked edge's end `v` is off the face `face`, or not known to
+    /// be on it ([`not_on`]); `false` for a rim, or a vertex not read.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn off_at(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        v: VertexId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let Self::Strip {
+            into,
+            length,
+            back,
+            ref law,
+            ..
+        } = *self
+        else {
+            return Ok(false);
+        };
+        let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            return Ok(false);
+        };
+        let back = match law {
+            Some((width, from, dir)) => {
+                let s = (p - *from).dot(*dir).clamp(0.0, length);
+                width.greatest([s, s]).unwrap_or(back)
+            }
+            None => back,
+        };
+        not_on(scx_bodyq::face_contains(
+            body,
+            face,
+            p + into * back,
+            budget,
+            cx.stop,
+        ))
+    }
+
+    /// Whether the contact at the asked edge's middle is off the face `face`, or not known to be
+    /// on it ([`not_on`]); `false` for a rim, whose faces the ring does not tell apart.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn off(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let Self::Strip {
+            start,
+            along,
+            into,
+            length,
+            back,
+            ..
+        } = *self
+        else {
+            return Ok(false);
+        };
+        let at = start + along * (0.5 * length) + into * back;
+        not_on(scx_bodyq::face_contains(body, face, at, budget, cx.stop))
+    }
 
     /// Whether an edge of the face along `curve` over `interval`, from `ends[0]` to
     /// `ends[1]`, runs inside the band more than `tol` from its sides: a straight edge in
@@ -14757,6 +15511,82 @@ fn past_built(
         }
 }
 
+/// How the crease trim ends a blend whose rail comes past the end of its face's side edge
+/// ([`once`], row PF4948).
+enum PastEnd {
+    /// On the plane of the wall its edge runs into.
+    Plane,
+    /// On that plane, and kept on the open side of the wall over the corner.
+    Stopped(crate::crease::StopWall),
+    /// It does not: the rail is out of the body there.
+    Elsewhere,
+    /// It does not: the foot of the wall past the corner, this edge, draws back from the plane, so
+    /// the round into the walls ends it.
+    DrawsBack(EdgeId),
+    /// Nothing builds it: refused, naming its size ([`named_past_side`]).
+    Refused,
+}
+
+/// How the crease trim ends the blend at `past`.
+///
+/// A contact that is on the ceiling as far as the edge and that plane go there fits, whatever its section or the wall-foot setting: it
+/// ends with its edge on the plane, a recess behind the wall or not (Brett, D132; rows PF6593 and
+/// PF7818; the pin's too). Else a chamfer cut under the walls between two of them goes on where the
+/// foot of the wall past the corner draws back from that plane ([`WallBand::draws_back`]): the
+/// ceiling goes on over no wall there, and the round into the walls ends it on the wall that
+/// stands. Any other is [`past_built`]'s to say.
+///
+/// # Errors
+///
+/// A spent budget, a stop, or a bend not read.
+// perf: PF6593: at such an end only, two more points read in the face and, where one is off it and
+// walls stand at both ends, the feet beside the edge walked
+fn past_end(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    past: &crate::crease::PastSide,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<PastEnd, InsertError> {
+    let to = past_to(body, past, budget, cx)?;
+    let Some(ask) = asks.get(past.ask).filter(|_| to != PastTo::Air) else {
+        return Ok(PastEnd::Elsewhere);
+    };
+    let (size, tol) = (ask.size.scale().mm(), cx.doc.resolution().approx().mm());
+    let mut flats = crate::flat::Flats::default();
+    let read = WallBand::of(
+        body, past.edge, past.face, ask, size, &mut flats, budget, cx,
+    )?;
+    if let Some(band) = read.value {
+        // along the edge's whole length and up to the plane, which a side that is not square to the
+        // edge meets short of its end or past it
+        if to == PastTo::Material
+            && !band.off_at(body, past.face, past.vertex, budget, cx)?
+            && !not_on(scx_bodyq::face_contains(
+                body, past.face, past.at, budget, cx.stop,
+            ))?
+        {
+            return Ok(PastEnd::Plane);
+        }
+        let (edge, face) = (past.edge, past.face);
+        if opts.wall_foot == WallFoot::CutUnder
+            && band.between_walls(body, edge, face, size, budget, cx)?
+            && let Some(foot) =
+                band.draws_back(body, face, (size, true), tol, &mut flats, budget, cx)?
+        {
+            return Ok(PastEnd::DrawsBack(foot));
+        }
+    }
+    Ok(match past.stop {
+        _ if !past_built(asks, opts, past, to) => PastEnd::Refused,
+        Some(wall) if opts.wall_foot == WallFoot::Stop && to == PastTo::Material => {
+            PastEnd::Stopped(wall)
+        }
+        _ => PastEnd::Plane,
+    })
+}
+
 /// The final refusal `refused` of a blend at an end that runs out, naming the size that fits
 /// (row PF4948, the pin's `size_reaching`, #30062): where the rail runs into the material past
 /// its face's side edge, the size at which it reaches that edge's far end, less the fit margin;
@@ -14822,8 +15652,10 @@ fn past_side_size(
         else {
             continue;
         };
-        let to = past_to(body, &past, budget, cx)?;
-        if to == PastTo::Air || past_built(asks, opts, &past, to) {
+        if !matches!(
+            past_end(body, asks, opts, &past, budget, cx)?,
+            PastEnd::Refused
+        ) {
             continue;
         }
         let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(body, e);
@@ -14915,6 +15747,12 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // a closed convex chamfer that takes the wall it runs along whole, down to its far edge or
+    // past it (row PF5548), decided from the geometry
+    if let Some(made) = crate::crease_sheet::wall_taken_whole(body, plan, asks, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
     // the ball rolls on that edge (row LP1-NG2), built whole; a decided roll whose region is
     // not built is refused (`on_edge` module docs)
@@ -14935,7 +15773,7 @@ fn once(
     }
     // the same beside a curved net, whose kept edge is not built: refused, not rolled past (row
     // PF7881)
-    if let Some(refused) = crate::outline::curved_side(body, plan, asks, opts, budget, cx.stop)? {
+    if let Some(refused) = crate::outline::curved_side(body, plan, asks, opts, budget, cx)? {
         return Err(refused);
     }
     // a lone convex round on an open arc rolled past its face's far rim (row PF5931, the
@@ -14986,8 +15824,9 @@ fn once(
     // edge the asked edge runs into (row PF4948, the pin's #30062: a window whose inner corners
     // are filled, its ceiling short of its sides), decided from the section before the corners
     // are refused: cut at the creases, its end on the wall's plane carried on, and under
-    // [`WallFoot::Stop`] kept on the open side of the wall over the corner. A round's is
-    // refused, naming its size ([`named_past_side`])
+    // [`WallFoot::Stop`] kept on the open side of the wall over the corner; any blend whose
+    // contact is on its face there, on that plane alone. Another round's is refused, naming its
+    // size ([`named_past_side`])
     // perf: PF4948: where an end that runs out has no route, its section and side edge read
     if routes.iter().any(|(_, r)| runs_out_unrouted(r)) {
         let pasts = crate::crease::past_sides(body, plan, asks, budget, cx)?;
@@ -14995,13 +15834,19 @@ fn once(
         // the walls it stops on; at the corner itself there is nothing over it to keep
         let mut stops = Vec::new();
         for p in &pasts {
-            let to = past_to(body, p, budget, cx)?;
-            into = past_built(asks, opts, p, to);
-            if !into {
-                break;
-            }
-            if opts.wall_foot == WallFoot::Stop && to == PastTo::Material {
-                stops.extend(p.stop.map(|w| (p.edge, w)));
+            match past_end(body, asks, opts, p, budget, cx)? {
+                PastEnd::Plane => {}
+                PastEnd::Stopped(w) => stops.push((p.edge, w)),
+                // as a contact judged so before anything is built ([`off_into_material`]): the
+                // route into the walls is this end's
+                PastEnd::DrawsBack(across) => {
+                    let (edge, face) = (p.edge, p.face);
+                    return Err(InsertError::IntoMaterial { edge, across, face });
+                }
+                PastEnd::Elsewhere | PastEnd::Refused => {
+                    into = false;
+                    break;
+                }
             }
         }
         if into && let Some(first) = pasts.first() {
@@ -15072,9 +15917,14 @@ fn once(
         .iter()
         .all(|(_, r)| matches!(r, CornerRoute::Built(_)));
     let mut rolled = None;
+    // a rail run on past a short side edge that a curved end face's surface holds (row PF6974):
+    // the crease trim ends the round on that surface, whatever the outline is split into
+    let short = crate::free_cap::past_short_side(body, plan);
     if built
-        && let Some(overflow) = crate::crease::leaves(body, plan)
-        && two.is_none_or(|v| off_ends_at(body, plan, &overflow, v))
+        && let Some(overflow) = short.map(|s| s.overflow).or_else(|| {
+            crate::crease::leaves(body, plan)
+                .filter(|o| two.is_none_or(|v| off_ends_at(body, plan, o, v)))
+        })
     {
         // a round wider than a face all across beside one curved (NURBS) edge, rolled off
         // it (row PF1986): the analytic roll and the crease trim take straight edges only, so
@@ -15133,6 +15983,17 @@ fn once(
             // off ([`off_no_room`], row PF4500): refused by class where the trim had let a
             // rail fill its face
             let made = match crate::crease::crease(body, plan, asks, overflow, budget, cx) {
+                // no later route: carried on past its ends, the fill follows one wing's end face
+                // and hangs past the other's ([`carries_on`])
+                Err(refused @ (InsertError::Unrolled { .. } | InsertError::Crease { .. }))
+                    if let Some(s) = short =>
+                {
+                    return Err(InsertError::EndFaces {
+                        vertex: s.vertex,
+                        cause: Box::new(refused),
+                        held: true,
+                    });
+                }
                 Err(refused @ InsertError::Unrolled { .. }) => {
                     return Err(
                         off_retried(body, plan, asks, &overflow, budget, cx)?.unwrap_or(refused)
@@ -15161,6 +16022,15 @@ fn once(
     if two.is_none()
         && built
         && let Some(made) = crate::crease::meet(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // a blend wider than the bevel its edge ends on, the rail run out past it (row PF8133): the
+    // crease trim caps it where the bevel ends, decided here from the sections
+    if two.is_none()
+        && built
+        && let Some(made) = crate::crease::past_narrow(body, plan, asks, budget, cx)?
     {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
@@ -15203,6 +16073,7 @@ fn once(
         (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
             vertex,
             cause: Box::new(e),
+            held: false,
         },
         (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
             vertex,
@@ -21367,10 +22238,11 @@ impl Insert<'_> {
     /// point `p`), one function for the pin's two shared rail-end vertices:
     /// - where the end is cut by another link's Join section (row PF4403,
     ///   [`Self::joined_foot`]), the vertex at that section's foot;
-    /// - where a turn mitre's side rails share one vertex at the side edge
-    ///   ([`BlendFace::side_meet`], the pin's `RailXEdgeuse` vertex: sampled rails standing
-    ///   off the edge, row `PF1955`, or rails reaching it apart within the corner tolerance,
-    ///   row `PF4528`), that vertex, made at the crossing by the first of them.
+    /// - where a turn mitre's rails share one vertex ([`BlendFace::meet`]: at the side edge
+    ///   the pin's `RailXEdgeuse` vertex, sampled rails standing off the edge, row `PF1955`,
+    ///   or rails reaching it apart within the corner tolerance, row `PF4528`; at a split of
+    ///   the shared support, rails reaching it so, row `PF7802`), that vertex, made at the
+    ///   crossing by the first of them.
     ///
     /// The rail end's distance from it is recorded on it (as the face's sampled basis owes
     /// it), and certified once the edges are in ([`cover_ends`]); elsewhere
@@ -21388,9 +22260,7 @@ impl Insert<'_> {
         let face = f.rails().get(j).map(FaceRail::face);
         let basis = f.sampled();
         let joined = self.joined_foot(f, j, k);
-        let meet = (f.side_meet.get(k).copied().flatten())
-            .filter(|m| m.0 == j)
-            .map(|(_, x)| x);
+        let meet = f.meet.get(k).and_then(|m| m.get(j).copied().flatten());
         let Some(x) = joined.or(meet) else {
             return self.vertex_within(at, p, face, reach, apart);
         };
@@ -33051,7 +33921,7 @@ impl scx_brep::Located for InsertError {
             .concat(),
             Self::TurnRefused { vertex, why } => [vertex.loci(), why.loci()].concat(),
             Self::ViaSetback { vertex, event, .. } => [vertex.loci(), event.loci()].concat(),
-            Self::EndFaces { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
+            Self::EndFaces { vertex, cause, .. } => [vertex.loci(), cause.loci()].concat(),
             Self::Swallowed { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::OverOpening { wall, .. } => wall.loci(),
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
@@ -33741,9 +34611,11 @@ mod tests {
             .body;
         let edge: EdgeId = cube.edges().next().unwrap().id();
         let face = cube.faces().next().unwrap().id();
+        // halfway from the fit, 10, to it the ball still leaves nothing of the cube, so the fit
+        // is a limit (row PF5548); one of 15 builds past it
         let ask = BlendAsk {
             edges: vec![edge],
-            size: Size::Radius(Length::from_mm(20.0)),
+            size: Size::Radius(Length::from_mm(100.0)),
             section: Section::Circle,
         };
         let sense = Sense::Forward;
@@ -35522,6 +36394,7 @@ mod tests {
             rolled: Some(Box::new(InsertError::EndFaces {
                 vertex,
                 cause: no_edges(1),
+                held: false,
             })),
         };
         let InsertError::RailsCross {
@@ -37509,6 +38382,28 @@ mod rest_tests {
             [(1.0, 11), (3.0, 13), (7.0, 17), (9.0, 19)]
                 .map(|(t, raw)| (t, VertexId::from_raw(raw)))
         );
+    }
+}
+
+#[cfg(test)]
+mod wall_band_tests {
+    use super::{InsertError, not_on};
+    use scx_bodyq::{BodyqError, BodyqRefusal};
+
+    /// A second face whose query fails is judged, never passed over (t2's 1222cH); only a
+    /// contact read on the face excuses it.
+    #[test]
+    fn a_face_the_contact_is_not_read_on_is_judged() {
+        assert!(matches!(not_on(Ok(true)), Ok(false)));
+        assert!(matches!(not_on(Ok(false)), Ok(true)));
+        let failed = BodyqError::Refused(BodyqRefusal::NotFinite);
+        assert!(matches!(not_on(Err(failed)), Ok(true)));
+        let spent = BodyqError::Exhausted { limit: 7 };
+        assert!(matches!(not_on(Err(spent)), Err(InsertError::Exhausted(e)) if e.limit == 7));
+        assert!(matches!(
+            not_on(Err(BodyqError::Cancelled)),
+            Err(InsertError::Stopped)
+        ));
     }
 }
 

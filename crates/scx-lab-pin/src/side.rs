@@ -17,6 +17,8 @@
 //! | `extruded(frame, profile, height)` / `raised(shape, point, normal, height)` | `crate::extruded::make`: each spline's spans one curve by `sweep::join_profile_pieces`, `sweep::extrude`, capped |
 //! | `chord_round` / `curvature_round` | `blend_ordered` with `Blend::Chord` / `Blend::Curvature` |
 //! | `turned(shape, point, axis, deg)` | `Body::transform` of a copy by the turn, the matrix scx takes |
+//! | `push(shape, face, d)` | `offset::transform_face`, a move of `d` along the face's normal, no turn (one face) |
+//! | `offset_faces(shape, faces, d)` | `offset::offset_faces` |
 //! | `sheet(frame, path, width)` | `crate::sheet::make`: `sweep::extrude` of the path's curve, no caps |
 //! | `trim(sheet, tool, points)` | `trim::trim_sheet` |
 //! | `split(body, tool, point)` | `crate::sheet::split`: `trim::split_sheet` for a sheet, `split::split_body_by_sheet` for a solid, the piece at the point |
@@ -66,6 +68,7 @@ use scx_lab::case::{
     same_plane,
 };
 use scx_lab::nurbs::{Conversion, Converted};
+use scx_lab::push::{Pushed, Way};
 use scx_lab::run::{NotMade, Outcome};
 use solidcore_ops as ops;
 use solidcore_ops::Order;
@@ -843,6 +846,11 @@ fn build(
             body.transform(&m).map_err(|e| pin_error(i, &e))?;
             Ok(body)
         }
+        Some(Node::Pushed(p)) => {
+            let m = get(p.body)?;
+            pushed(case, i, p, &m)?;
+            Ok(m)
+        }
         Some(Node::Sheet(s)) => primitive(i, &IDENTITY, Names::None, || crate::sheet::make(s)),
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
@@ -915,15 +923,12 @@ fn build(
                 // SolidCraft's variable fillet on the pin (PF6354): one edge from its end
                 // nearest the start, or one law along a tangent chain from its end nearest it.
                 // The pin has no call for one law round sharp corners (`along`): its chain call
-                // is asked, and answers for itself. Nor for a law on each of several edges
-                // (`each`): its chain call would run one law on through them, another round, so
-                // it is not asked.
-                if law.each && edges.len() > 1 {
-                    return Err(NotMade {
-                        kind: "unsupported".to_string(),
-                        ..lab_refusal(i, "lab_law_on_each_edge")
-                    });
-                }
+                // is asked, and answers for itself.
+                let law = if law.each {
+                    one_chain_law(case, i, &m, &record, &order, from, &edges, law)?
+                } else {
+                    law
+                };
                 let s = law.spline();
                 match edges.as_slice() {
                     [e] => ops::fillet_variable_ordered(
@@ -1020,6 +1025,47 @@ fn set_back(record: &Record, edges: &[usize], d: f64) -> Vec<SetBack> {
             distance: d,
         })
         .collect()
+}
+
+/// The law of a round whose tangent chains each take one ([`scx_lab::law::Law::each`]), where
+/// its `edges` are one chain: the pin's calls take one law and one start, for one edge or one
+/// chain. Several chains it is not asked for (`lab_no_call_law_on_each_chain`, PF8126): no call
+/// of the application operations takes a law for each, and the chain call would run one law on
+/// through them, another round. That is the lab's refusal and says nothing of what the pin's
+/// kernel would build. The chains and their laws are those of scx's side
+/// ([`scx_lab::run::law_chains`]), read on the record opened into scx.
+#[allow(clippy::too_many_arguments)]
+fn one_chain_law<'a>(
+    case: &Case,
+    i: usize,
+    m: &Body,
+    record: &Record,
+    order: &Order,
+    from: &[Edges],
+    edges: &[usize],
+    law: &'a scx_lab::law::Law,
+) -> Result<&'a scx_lab::law::Law, NotMade> {
+    let unread = || lab_refusal(i, "lab_chain_unread");
+    let opened = open(record.clone()).map_err(|_| unread())?;
+    let ids = |edges: &[usize]| {
+        edges
+            .iter()
+            .map(|&e| opened.index.edges.get(e).copied().ok_or_else(unread))
+            .collect::<Result<Vec<_>, NotMade>>()
+    };
+    let picks = from
+        .iter()
+        .map(|sel| ids(&selected(case, i, m, record, order, sel)?))
+        .collect::<Result<Vec<_>, NotMade>>()?;
+    let chains = scx_lab::run::law_chains(&opened.body, &ids(edges)?, &picks, law)
+        .map_err(|name| lab_refusal(i, name))?;
+    match chains.as_slice() {
+        [(_, law)] => Ok(law),
+        _ => Err(NotMade {
+            kind: "unsupported".to_string(),
+            ..lab_refusal(i, "lab_no_call_law_on_each_chain")
+        }),
+    }
 }
 
 /// The positions in `body`'s native edge list of the record edges `edges` (through `order`),
@@ -1139,6 +1185,63 @@ fn joined_origins(body: &Body, pairs: &[(Origins, Origins)]) -> ops::Result<()> 
     body.attach(&order, made)
 }
 
+/// Moves the faces `p` picks of `m` ([`scx_lab::push`]): the pin's `offset_faces`, or for a
+/// direct move its `transform_face`, which takes one face.
+fn pushed(case: &Case, i: usize, p: &Pushed, m: &Body) -> Result<(), NotMade> {
+    let (record, order) = m.to_record().map_err(|e| pin_error(i, &e))?;
+    let carried = m.carried::<Origins>(&order).map_err(|e| pin_error(i, &e))?;
+    let mut faces = BTreeSet::new();
+    for &pick in &p.faces {
+        let set = case.picked(pick);
+        let of = 0..record.faces.len();
+        let taken: Vec<usize> = of.filter(|&f| picked_face(&carried, f, &set)).collect();
+        if taken.is_empty() {
+            return Err(lab_refusal(i, "lab_no_faces"));
+        }
+        faces.extend(taken);
+    }
+    let faces: Vec<usize> = faces.into_iter().collect();
+    match p.way {
+        Way::Offset => {
+            ops::offset::offset_faces(m, &order, &faces, p.by).map_err(|e| pin_error(i, &e))
+        }
+        Way::Push => {
+            let ([face], [pick]) = (faces.as_slice(), p.faces.as_slice()) else {
+                return Err(NotMade {
+                    kind: "unsupported".to_string(),
+                    ..lab_refusal(i, "lab_pin_moves_one_face")
+                });
+            };
+            let n = outward(case, *pick).ok_or_else(|| lab_refusal(i, "lab_face_has_no_normal"))?;
+            let by = n.map(|c| c * p.by);
+            ops::offset::transform_face(m, &order, *face, by, [0.0; 3], [0.0, 0.0, 1.0], 0.0)
+                .map(|_| ())
+                .map_err(|e| pin_error(i, &e))
+        }
+    }
+}
+
+/// The outward normal of a primitive's named plane face.
+fn outward(case: &Case, pick: Pick) -> Option<[f64; 3]> {
+    let Pick::Face(node, name) = pick else {
+        return None;
+    };
+    let (Node::Block { at, .. } | Node::Cylinder { at, .. }) = case.nodes.get(node)? else {
+        return None;
+    };
+    let f = scx_lab::run::frame(at)?;
+    let n = match name {
+        FaceName::PlusX => f.x().as_vec(),
+        FaceName::MinusX => -f.x().as_vec(),
+        FaceName::PlusY => f.y().as_vec(),
+        FaceName::MinusY => -f.y().as_vec(),
+        FaceName::PlusZ => f.z().as_vec(),
+        FaceName::MinusZ => -f.z().as_vec(),
+        FaceName::Side => return None,
+    };
+    Some(n.to_array())
+}
+
 /// The nodes the pin must build: the shown one and every expectation's, with their operands.
 fn needed(case: &Case) -> BTreeSet<usize> {
     let mut todo: Vec<usize> = case
@@ -1162,6 +1265,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Raised(r)) => todo.push(r.body),
             Some(Node::Shell(s)) => todo.push(s.body),
             Some(Node::Draft(d)) => todo.push(d.body),
+            Some(Node::Pushed(p)) => todo.push(p.body),
             _ => {}
         }
     }

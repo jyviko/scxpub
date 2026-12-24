@@ -141,8 +141,8 @@ fn the_end_of_a_triangular_frustum_can_reach_its_apex() {
     }
 }
 
-/// A block with a boss through its side, and the same with a bevel from the block's corner to it.
-fn post_end(cx: &mut Cx<'_>) -> (Brep, Brep) {
+/// A slab with a post in its side, before and after a chamfer that ends on the post.
+fn beside_a_post(cx: &mut Cx<'_>) -> (Brep, Brep, FaceId) {
     let slab = scx_make::block(&frame(-10., -11., -9.), [mm(20.), mm(22.), mm(18.)], cx)
         .unwrap()
         .body;
@@ -176,7 +176,8 @@ fn post_end(cx: &mut Cx<'_>) -> (Brep, Brep) {
     .body
     .compact()
     .0;
-    (stock, b)
+    let id = b.faces().find(sloped).unwrap().id();
+    (stock, b, id)
 }
 
 #[test]
@@ -184,8 +185,7 @@ fn the_rail_can_end_on_a_cylinder() {
     let d = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&d);
-    let (stock, b) = post_end(cx);
-    let id = b.faces().find(sloped).unwrap().id();
+    let (stock, b, id) = beside_a_post(cx);
     for delta in [0.5, std::f64::consts::FRAC_1_SQRT_2, 0.9] {
         for route in 0..3 {
             let out = advance(&b, id, delta, route, cx);
@@ -243,8 +243,7 @@ fn a_bevel_ending_on_a_cylinder_is_measured_at_its_ridge() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
-    let (stock, near) = post_end(cx);
-    let id = near.faces().find(sloped).unwrap().id();
+    let (stock, near, id) = beside_a_post(cx);
     let far = recharted(&near, id, f64::from(1u32 << 31));
     let want = valid(&stock, cx);
     let short = 3. / f64::from(1 << 17);
@@ -2018,4 +2017,306 @@ fn a_blocked_flip_beside_a_met_edge_stays_refused() {
     let made = direct::move_faces(&cut, &[id], Motion::Offset(mm(travel)), cx).unwrap();
     assert!((valid(&made.body, cx) - want).abs() < 1e-9);
     assert_eq!(made.body.faces().len(), cut.faces().len() - 1);
+}
+
+/// The plane through `at` with normal `n` turned by `2^-47` towards the unit vector `side`,
+/// written through an origin `out` along `side`: the same plane for every `out`.
+fn leaning(at: Point3, n: Vec3, side: Vec3, out: f64) -> Surface {
+    let lean = scx_num::fmath::powi(2., -47);
+    let o = at + side * out - n * (lean * out);
+    let to = Frame::new(o, n + side * lean, side.cross(n)).unwrap();
+    Surface::Plane(scx_surface::Plane::new(to))
+}
+
+/// A frustum whose sides meet at height 10, its lid at 6. The travel is read over the lid,
+/// so a plane that stops 6e-5 short of the tip leaves the lid wherever its origin is.
+#[test]
+fn a_replaced_end_closes_the_same_through_any_origin() {
+    let two = |n: i32| scx_num::fmath::powi(2., n);
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let p = Point3::new;
+    let b = scx_make::polyhedron(
+        &[
+            p(0., 0., 0.),
+            p(10., 0., 0.),
+            p(0., 10., 0.),
+            p(0., 0., 6.),
+            p(4., 0., 6.),
+            p(0., 4., 6.),
+        ],
+        &[
+            vec![0, 2, 1],
+            vec![3, 4, 5],
+            vec![0, 1, 4, 3],
+            vec![1, 2, 5, 4],
+            vec![2, 0, 3, 5],
+        ],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let lid = b
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z > 5.))
+        .unwrap()
+        .id();
+    for (short, faces) in [(two(-14), 5), (0., 4), (-0.25, 4)] {
+        for out in [0., two(33), -two(33)] {
+            let asked = leaning(p(0., 0., 10. - short), Vec3::Z, Vec3::X, out);
+            let made = direct::replace_faces(&b, &[(lid, asked)], cx).unwrap();
+            assert_eq!(made.body.faces().len(), faces, "{short:e} from {out:e}");
+            assert!((valid(&made.body, cx) - 500. / 3.).abs() < 1e-7);
+        }
+    }
+}
+
+/// A chamfer ending on a cylinder, replaced by a plane that stops 2e-6 short of the edge it
+/// was cut from, reaches it at its far end (`y = 11`) and so is past the rest, or passes it.
+/// Only the first may not close.
+#[test]
+fn a_replaced_bevel_reaches_its_edge_the_same_through_any_origin() {
+    let two = |n: i32| scx_num::fmath::powi(2., n);
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let (stock, b, id) = beside_a_post(cx);
+    let n = Vec3::new(-1., 0., 1.) * core::f64::consts::FRAC_1_SQRT_2;
+    let whole = valid(&stock, cx);
+    for (short, closes) in [(two(-19), false), (0., true), (-two(-19), true)] {
+        for out in [0., two(28), -two(28)] {
+            let at = Point3::new(-10., 11., 9.) - n * short;
+            let made = direct::replace_faces(&b, &[(id, leaning(at, n, Vec3::Y, out))], cx);
+            let closed = made.as_ref().is_ok_and(|m| m.body.face(id).is_none());
+            assert_eq!(closed, closes, "{short:e} from {out:e}: {:?}", made.err());
+            if let (true, Ok(made)) = (closes, made) {
+                assert_eq!(made.body.faces().len(), stock.faces().len());
+                assert!((valid(&made.body, cx) - whole).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+/// A bar over 900 long with a round end, its sharp edge along `x = -100, z = 50`, and a bevel on it
+/// 128 wide and `h` high at `y = 0`, higher by `lean` for each unit of `y`.
+fn shallow(bevel: Option<[f64; 2]>, cx: &mut Cx<'_>) -> Brep {
+    let points: Vec<_> = [0., 1100.]
+        .into_iter()
+        .flat_map(|y| {
+            let mut side = vec![[-100., 0.], [100., 0.], [100., 50.]];
+            match bevel {
+                Some([h, lean]) => {
+                    side.extend([
+                        [28. + 128. * y * lean / h, 50.],
+                        [-100., 50. - h - y * lean],
+                    ]);
+                }
+                None => side.push([-100., 50.]),
+            }
+            side.into_iter().map(move |[x, z]| Point3::new(x, y, z))
+        })
+        .collect();
+    let k = points.len() / 2;
+    let mut faces = vec![(0..k).collect::<Vec<_>>(), (k..2 * k).rev().collect()];
+    faces.extend((0..k).map(|i| {
+        let j = (i + 1) % k;
+        vec![j, i, i + k, j + k]
+    }));
+    let bar = scx_make::polyhedron(&points, &faces, cx).unwrap().body;
+    let bit = scx_make::cylinder(&frame(0., 1324., -10.), mm(400.), mm(70.), cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(&bar, &bit, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+}
+
+/// The plane asked for reaches the sharp edge at one end, `y = 0`. The bevel, 2^-15 high, or the
+/// plane leans by 2^-47. Leaning back the plane stops 7e-12 short at the other end, which is 3e-5
+/// along the wide rail: the bevel is still there. Leaning on, it is past the edge everywhere.
+#[test]
+fn a_shallow_bevel_reached_at_one_end_only_stays() {
+    let two = |n: i32| scx_num::fmath::powi(2., n);
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let sharp = shallow(None, cx);
+    let whole = valid(&sharp, cx);
+    let (h, l) = (two(-15), two(-47));
+    // The bevel's lean, the plane's own beside it, and whether all of the edge is reached.
+    for (lean, turn, closes) in [
+        (0., Some(Vec3::Y), false),
+        (0., Some(-Vec3::Y), true),
+        (l, None, false),
+        (-l, None, true),
+    ] {
+        let b = shallow(Some([h, lean]), cx);
+        let bevel = b
+            .faces()
+            .find(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let z = p.frame().z().as_vec();
+                z.x != 0. && z.z.abs() > 0.5
+            })
+            .unwrap();
+        let Surface::Plane(plane) = bevel.surface() else {
+            unreachable!()
+        };
+        let n = plane.frame().z().as_vec();
+        let n = if n.z < 0. { -n } else { n };
+        let at = Point3::new(-100., 0., 50.);
+        let asked = match turn {
+            Some(side) => leaning(at, n, side, 0.),
+            None => Surface::Plane(scx_surface::Plane::new(Frame::new(at, n, Vec3::Y).unwrap())),
+        };
+        let mut all = vec![direct::replace_faces(&b, &[(bevel.id(), asked)], cx)];
+        if turn.is_none() && !closes {
+            let by = Motion::Offset(mm(h * n.z));
+            all.push(direct::move_faces(&b, &[bevel.id()], by, cx));
+        }
+        for made in all {
+            let closed = made
+                .as_ref()
+                .is_ok_and(|m| m.body.face(bevel.id()).is_none());
+            assert_eq!(closed, closes, "{lean:e} {turn:?}: {:?}", made.err());
+            if let (true, Ok(made)) = (closes, made) {
+                assert_eq!(made.body.faces().len(), sharp.faces().len());
+                assert!((valid(&made.body, cx) - whole).abs() < 1e-5);
+            }
+        }
+    }
+}
+
+/// The shallow bar turned by 45 degrees about the y axis, its wall on `x = z` and its top on
+/// `x + z = 19 * 2^-20`, 860 wide where the bevel through the origin has not cut it yet. The top
+/// is written through a point `out` from its edge; the whole stands `far` from the origin.
+fn turned_bar(bevelled: bool, out: f64, far: f64, cx: &mut Cx<'_>) -> Brep {
+    let t = 19. * scx_num::fmath::powi(2., -20);
+    let k = scx_num::fmath::powi(2., -26);
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let top = t * c;
+    let at = |u: f64, v: f64, y: f64| Point3::new(far + (u + v) * c, y, far + (v - u) * c);
+    let mut side = vec![[0., -50.], [900., -50.], [900., top]];
+    if bevelled {
+        side.extend([[top / k, top], [0., 0.]]);
+    } else {
+        side.push([0., top]);
+    }
+    let n = side.len();
+    let points: Vec<_> = [0., 1500.]
+        .into_iter()
+        .flat_map(|y| side.iter().map(move |&[u, v]| at(u, v, y)))
+        .collect();
+    let mut faces = vec![(0..n).collect::<Vec<_>>(), (n..2 * n).rev().collect()];
+    faces.extend((0..n).map(|i| {
+        let j = (i + 1) % n;
+        vec![j, i, i + n, j + n]
+    }));
+    let bar = scx_make::polyhedron(&points, &faces, cx).unwrap().body;
+    // The supports as they are meant, not as the rounded corners give them.
+    let mut d = bar.edit();
+    for f in bar.faces() {
+        let Surface::Plane(plane) = f.surface() else {
+            unreachable!()
+        };
+        let z = plane.frame().z().as_vec();
+        let on = |p: Point3| {
+            f.uses()
+                .all(|u| (u.start().point() - p).dot(z).abs() < 1e-9)
+        };
+        let (o, m) = if z.y.abs() > 0.5 {
+            continue;
+        } else if on(at(0., 0., 0.)) && on(at(0., -50., 0.)) {
+            (Point3::new(far, 0., far), Vec3::new(1., 0., -1.))
+        } else if on(at(0., top, 0.)) && on(at(900., top, 0.)) {
+            let o = Point3::new(far + (t / 2. + out), 0., far + (t / 2. - out));
+            (o, Vec3::new(1., 0., 1.))
+        } else if on(at(0., 0., 0.)) {
+            (Point3::new(far, 0., far), Vec3::new(1. - k, 0., 1. + k))
+        } else {
+            continue;
+        };
+        let m = if m.dot(z) < 0. { -m } else { m };
+        d.face_mut(f.id()).unwrap().surface =
+            Surface::Plane(scx_surface::Plane::new(Frame::new(o, m, Vec3::Y).unwrap()));
+    }
+    for f in bar.faces() {
+        d.write_pcurves(f.id(), cx.doc).unwrap();
+    }
+    let bar = d.finish(cx.doc).unwrap().0;
+    let base = at(450., -60., 2000.);
+    let bit = Frame::new(base, Vec3::new(1., 0., 1.), Vec3::Y).unwrap();
+    let bit = scx_make::cylinder(&bit, mm(1000.), mm(80.), cx)
+        .unwrap()
+        .body;
+    scx_boolean::boolean(&bar, &bit, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body
+}
+
+/// A bevel moved to within `2^-41` of its sharp edge, which leaves `2^-15` of it along the top.
+/// The top written through a point 16384 out gives the edge's height only to 7e-13, by plain
+/// rounding on the far side of the stop. The bevel stays however the top is written. A move to
+/// the edge, or `2^-28` past it, closes it.
+#[test]
+fn a_shallow_bevel_stays_however_the_stationary_top_is_written() {
+    let two = |n: i32| scx_num::fmath::powi(2., n);
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let t = 19. * two(-20);
+    for far in [0., 4096.] {
+        let sharp = turned_bar(false, 0., far, cx);
+        let whole = valid(&sharp, cx);
+        for out in [0., 16384. - t / 2.] {
+            let b = turned_bar(true, out, far, cx);
+            let bevel = b
+                .faces()
+                .find(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    let z = p.frame().z().as_vec();
+                    (z.x - z.z).abs() > 1e-9 && (z.x + z.z).abs() > 1.
+                })
+                .unwrap();
+            let Surface::Plane(plane) = bevel.surface() else {
+                unreachable!()
+            };
+            let n = plane.frame().z().as_vec();
+            let n = if n.z < 0. { -n } else { n };
+            for (past, closes) in [(-two(-41), false), (0., true), (two(-28), true)] {
+                let by = (n.x + n.z) * t / 2. + past;
+                let to = bevel
+                    .surface()
+                    .transformed(&Affine::translation(n * by))
+                    .unwrap()
+                    .0;
+                let by = Motion::Offset(mm(by));
+                let mut all = vec![direct::move_faces(&b, &[bevel.id()], by, cx)];
+                if far == 0. {
+                    // Far out the stop is less than the asked plane's origin can hold.
+                    all.push(direct::replace_faces(&b, &[(bevel.id(), to)], cx));
+                }
+                for made in all {
+                    let closed = made
+                        .as_ref()
+                        .is_ok_and(|m| m.body.face(bevel.id()).is_none());
+                    assert_eq!(
+                        closed,
+                        closes,
+                        "{past:e}, {out} out, {far}: {:?}",
+                        made.err()
+                    );
+                    if let (true, Ok(made)) = (closes, made) {
+                        assert_eq!(made.body.faces().len(), sharp.faces().len());
+                        assert!((valid(&made.body, cx) - whole).abs() < 1e-4);
+                    }
+                }
+            }
+        }
+    }
 }

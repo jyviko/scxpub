@@ -14,7 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Curve2, Ellipse, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Debts, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -1049,7 +1049,7 @@ fn plate_with_one_backward(
     )
     .unwrap();
     let circle = Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
-    let quarter = Extent1d::new(-0.5 * std::f64::consts::PI, 0.0).unwrap();
+    let quarter = Extent1d::new(-0.5 * PI, 0.0).unwrap();
     let arc = if as_nurbs {
         Curve::Nurbs(Arc::new(circle.nurbs_over(quarter).unwrap()))
     } else {
@@ -1342,7 +1342,7 @@ fn a_split_spline_arc_joins_back_as_a_circle() {
     };
     assert!((c.radius().mm() - 1.0).abs() <= 1e-12);
     assert!(c.frame().origin().distance(Point3::new(1.0, 1.0, 0.0)) <= 1e-12);
-    assert!((interval.length() - 0.5 * std::f64::consts::PI).abs() <= 1e-12);
+    assert!((interval.length() - 0.5 * PI).abs() <= 1e-12);
     checked(&d);
 }
 
@@ -1449,6 +1449,60 @@ fn a_joint_knot_s_removal_counts_what_the_pieces_already_stood_off() {
     assert!(rec.acc.length().mm() > 3e-9, "{rec:?}");
     // a measured input makes no certificate
     assert_eq!(rec.basis, Basis::Measured);
+}
+
+/// Row PF8014: neither piece states an accuracy, and both stand `low` over the plate. The edge
+/// they join into with their joint knot out states that, whether no use has a bound, or the first
+/// piece's or the second's has a finer one: a use with none is within the resolution, not exact.
+/// Under `Proofs::Sample` twice what is seen is stated and owed, or the same proof as under
+/// `Proofs::Prove` where that twice is past the resolution.
+#[test]
+fn a_joint_knot_s_removal_counts_how_far_pieces_that_state_nothing_stand_off() {
+    let deferred = Basis::Deferred {
+        owed: Owed::PcurveEdgeGap,
+    };
+    let cases = [
+        (2e-6, Proofs::Prove, false),
+        (2e-6, Proofs::Sample, true),
+        (6e-6, Proofs::Sample, false),
+    ];
+    for (low, proofs, seen) in cases {
+        for bounded in [None, Some(0), Some(1)] {
+            let what = format!("{low} under {proofs:?}, {bounded:?} has a bound");
+            let (mut d, v, _, pieces) = nudged_pair();
+            let f = d.faces().next().unwrap().id();
+            let under = Frame::new(Point3::new(0.0, 0.0, -low), Vec3::Z, Vec3::X).unwrap();
+            d.edit_face(f, |r| {
+                r.surface = Surface::Plane(Plane::new(under));
+                for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
+                    if bounded.is_some_and(|i: usize| u.edge == pieces[i]) {
+                        u.bound = Some(stands_off(3e-9));
+                    }
+                }
+            })
+            .unwrap();
+            // the exact writer takes no curve past half the resolution off its face
+            let joined = if low > 5e-6 {
+                let mut budget = Budget::new(1 << 20);
+                d.join_curves_at_fitting(v, &doc(), proofs, &mut budget, &Stop::new())
+            } else {
+                d.join_curves_at_kept(v, &doc(), proofs, &mut BTreeMap::new())
+            };
+            let kept = joined.unwrap().survivor;
+            let rec = *d.edge(kept).unwrap().accuracy().unwrap();
+            let told = rec.acc.length().mm();
+            let least = if seen { 2.0 * low } else { low };
+            assert!((least..least + 1e-7).contains(&told), "{what}: {told}");
+            if seen {
+                assert_eq!(rec.basis, deferred, "{what}");
+            } else {
+                assert!(
+                    matches!(rec.basis, Basis::Certified(c) if c.claim == Claim::CurveOnSurfaces),
+                    "{what}: {rec:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1765,7 +1819,7 @@ fn rim_at(
 /// The one edge of `d` after its join: its curve's run, its certified record's bound (0 where
 /// it has none), and its face's use of it, which runs over the edge's own interval and lifts
 /// onto the edge.
-fn joined_rim(d: &Draft, e: EdgeId, claim: Claim) -> (Extent1d, f64) {
+fn joined_rim(d: &Draft, e: EdgeId) -> (Extent1d, f64) {
     let edge = d.edge(e).unwrap();
     let EdgeShape::Curve { curve, interval } = edge.shape().unwrap().clone() else {
         panic!("a curve");
@@ -1774,7 +1828,8 @@ fn joined_rim(d: &Draft, e: EdgeId, claim: Claim) -> (Extent1d, f64) {
         let Basis::Certified(c) = r.basis else {
             panic!("{r:?}")
         };
-        assert_eq!(c.claim, claim);
+        // the pieces were read off each face alone (row PF8176)
+        assert_eq!(c.claim, Claim::CurveOnSurfaces);
         assert_eq!(c.bound, r.acc.length());
         c.bound.mm()
     });
@@ -1825,7 +1880,7 @@ fn two_exact_arcs_on_two_records_join_with_the_whole_move_recorded() {
         assert_eq!((j.survivor, j.absorbed), (es[0], es[1]));
         assert_eq!(counts(&d), (1, 1, 1));
         assert_eq!(d.edge(es[0]).unwrap().ends(), [vs[0], vs[0]]);
-        let (interval, bound) = joined_rim(&d, es[0], Claim::CurveToIntersection);
+        let (interval, bound) = joined_rim(&d, es[0]);
         assert!((interval.length() - TAU).abs() <= 1e-15);
         let gap = 50.0 * short;
         assert!((0.99 * gap..=1.02 * gap).contains(&bound), "{bound}");
@@ -1853,7 +1908,7 @@ fn an_exact_arc_pair_moved_past_the_joints_share_keeps_its_vertex() {
     // the same arcs met to rounding join, with a record of rounding alone
     let (mut d, vs, es) = rim_of_arcs(&[(0.0, 4.0, 0.0), (4.0, 5.0, 0.5), (5.0, TAU, 0.0)]);
     d.join_curves_at(vs[1], &doc()).unwrap();
-    let (interval, bound) = joined_rim(&d, es[0], Claim::CurveToIntersection);
+    let (interval, bound) = joined_rim(&d, es[0]);
     assert!((interval.length() - 5.0).abs() <= 1e-14);
     assert!(bound < 2e-12, "{bound}");
     checked(&d);
@@ -1904,7 +1959,7 @@ fn a_gap_two_equal_far_points_hide_is_in_the_joined_edges_record() {
         assert_eq!(c0.point(i0.max()), c1.point(i1.min()));
         d.join_curves_at(vs[1], &doc()).unwrap();
         assert_eq!(counts(&d), (1, 1, 1));
-        let (interval, bound) = joined_rim(&d, es[0], Claim::CurveToIntersection);
+        let (interval, bound) = joined_rim(&d, es[0]);
         assert!((interval.length() - TAU).abs() <= 1e-15);
         assert!(
             (0.999 * gap + off..=1.01 * gap + off).contains(&bound),
@@ -1929,12 +1984,6 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
     };
     for turn in [0.0, TAU] {
         for whole in [false, true] {
-            // the run-on is read off each face alone
-            let claim = if whole {
-                Claim::CurveToIntersection
-            } else {
-                Claim::CurveOnSurfaces
-            };
             let join = |d: &mut Draft, v: VertexId| {
                 if whole {
                     d.join_curves_at(v, &doc())
@@ -1944,7 +1993,7 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
             };
             let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), None);
             join(&mut d, vs[1]).unwrap();
-            let (interval, bound) = joined_rim(&d, es[0], claim);
+            let (interval, bound) = joined_rim(&d, es[0]);
             assert!((interval.length() - 5.0).abs() < 1e-11);
             let gap = 1e3 * apart;
             assert!(
@@ -1955,7 +2004,7 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
             let off = stands_off(1e-9);
             let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), Some(&off));
             join(&mut d, vs[1]).unwrap();
-            let (_, bound) = joined_rim(&d, es[0], claim);
+            let (_, bound) = joined_rim(&d, es[0]);
             assert!(bound >= 0.999 * gap + 1e-9, "{turn}: {bound}");
 
             let (mut d, vs, _) = rim_at(origin, 1e6, &arcs(turn, apart), None);
@@ -1967,7 +2016,7 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
             // turn's own rounding is recorded
             let (mut d, vs, es) = rim_at(origin, 50.0, &arcs(turn, 0.0), None);
             join(&mut d, vs[1]).unwrap();
-            let (_, bound) = joined_rim(&d, es[0], claim);
+            let (_, bound) = joined_rim(&d, es[0]);
             assert!(
                 bound < 1e-12 && (bound == 0.0) == (turn == 0.0),
                 "{turn}: {bound}"
@@ -2205,7 +2254,7 @@ fn two_pieces_of_one_curve_join_with_what_the_unrecorded_one_stands_off() {
             let frame = Frame::new(Point3::new(1.0, 1.0, 0.0), tilt, Vec3::X).unwrap();
             let arc =
                 Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
-            let quarter = 0.5 * std::f64::consts::PI;
+            let quarter = 0.5 * PI;
             let poles = [
                 [0.0, 0.0, 0.0],
                 [0.25, 0.0, 2.0 * za],
@@ -2312,52 +2361,88 @@ fn unrecorded_pieces_of_one_curve_join_with_their_gap_and_their_distance() {
     }
 }
 
-/// Row PF7873, review 1253A: two pieces of one line along `z`, both `4e-6` off the planes `x = 0`
-/// and `y = 0` and so `4e-6 sqrt 2` off the line these meet in, state nothing and leave one
-/// rounding between them. The edge they join into states what is proved, the distance from each
-/// plane alone, whichever piece was made first; and proves nothing where a use's own bound is owed.
-#[test]
-fn a_certificate_of_two_faces_one_by_one_does_not_speak_of_where_they_meet() {
-    let off = 4e-6;
+/// How far the pieces of [`corner_line`] stand from each of its planes.
+const OFF_CORNER: f64 = 4e-6;
+
+/// Two pieces of one line along `z`, both [`OFF_CORNER`] off the planes `x = 0` and `y = 0`, one
+/// rounding between them, and the vertex they meet at. The pieces are made in `order`; the planes'
+/// faces in `sides`' order (0 for `x`, 1 for `y`), each closed by a half circle of its own from
+/// the line's far end back to its first. `bound` gives the use of a piece on a side its record.
+fn corner_line(
+    order: [usize; 2],
+    sides: [usize; 2],
+    bound: impl Fn(usize, usize) -> Option<Arc<Recorded>>,
+) -> (Draft, VertexId, [EdgeId; 2]) {
+    let off = OFF_CORNER;
     let along = |x: f64, y: f64| Curve::Line(Line::new(Point3::new(x, y, 0.0), Vec3::Z).unwrap());
     let pieces = [(0.0, 1.0), (1.0 + f64::EPSILON, 2.0)].map(|(a, b)| Extent1d::new(a, b).unwrap());
+    let turn = Extent1d::new(0.0, PI).unwrap();
+    let back = |x: f64, y: f64, normal: Vec3| {
+        let frame = Frame::new(Point3::new(x, y, 1.0), normal, Vec3::Z).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap())
+    };
+    let mut d = Draft::new();
+    let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let v = [0.0, 1.0, 2.0].map(|z| {
+        d.add_vertex(VertexRecord::new(Point3::new(off, off, z)))
+            .unwrap()
+    });
+    let mut ids = [None; 2];
+    for i in order {
+        let (curve, interval) = (along(off, off), pieces[i]);
+        let shape = EdgeShape::Curve { curve, interval };
+        ids[i] = Some(d.add_edge(EdgeGeom::new(shape, [v[i], v[i + 1]])).unwrap());
+    }
+    let ids = ids.map(Option::unwrap);
+    for side in sides {
+        let (normal, x, y) = [(Vec3::X, 0.0, off), (Vec3::Y, off, 0.0)][side];
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), normal, Vec3::Z).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let mut uses = [0, 1]
+            .map(|i| {
+                let image = pcurve(&along(x, y), pieces[i], &plane);
+                let mut u = EdgeUse::new(ids[i], Sense::Forward, image);
+                u.bound = bound(side, i);
+                u
+            })
+            .to_vec();
+        let shape = EdgeShape::Curve {
+            curve: back(off, off, normal),
+            interval: turn,
+        };
+        let closing = d.add_edge(EdgeGeom::new(shape, [v[2], v[0]])).unwrap();
+        let image = pcurve(&back(x, y, normal), turn, &plane);
+        uses.push(EdgeUse::new(closing, Sense::Forward, image));
+        let loops = vec![LoopRecord::new(uses)];
+        d.add_face(FaceRecord::new(plane, [outer, outer], loops))
+            .unwrap();
+    }
+    (d, v[1], ids)
+}
+
+/// Rows PF7873 and PF8176, review 1253A: the two pieces of [`corner_line`] state nothing, and
+/// stand `4e-6 sqrt 2` off the line the planes meet in. The edge they join into states what is
+/// proved, the distance from each plane alone, whichever piece was made first and whichever join
+/// takes them; and proves nothing where a use's own bound is owed.
+#[test]
+fn a_certificate_of_two_faces_one_by_one_does_not_speak_of_where_they_meet() {
+    let off = OFF_CORNER;
     for order in [[0, 1], [1, 0]] {
-        for owed in [false, true] {
-            let mut d = Draft::new();
-            let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-            let v = [0.0, 1.0, 2.0].map(|z| {
-                d.add_vertex(VertexRecord::new(Point3::new(off, off, z)))
-                    .unwrap()
-            });
-            let mut ids = [None; 2];
-            for i in order {
-                let (curve, interval) = (along(off, off), pieces[i]);
-                let shape = EdgeShape::Curve { curve, interval };
-                ids[i] = Some(d.add_edge(EdgeGeom::new(shape, [v[i], v[i + 1]])).unwrap());
-            }
-            let ids = ids.map(Option::unwrap);
-            for (normal, foot) in [(Vec3::X, along(0.0, off)), (Vec3::Y, along(off, 0.0))] {
-                let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), normal, Vec3::Z).unwrap();
-                let plane = Surface::Plane(Plane::new(frame));
-                let uses = [0, 1].map(|i| {
-                    let image = pcurve(&foot, pieces[i], &plane);
-                    let mut u = EdgeUse::new(ids[i], Sense::Forward, image);
-                    if owed && i == 1 {
-                        u.bound = Some(Arc::new(Recorded {
-                            basis: TRACED,
-                            ..*stands_off(1e-9)
-                        }));
-                    }
-                    u
-                });
-                let loops = vec![LoopRecord::new(uses.to_vec())];
-                d.add_face(FaceRecord::new(plane, [outer, outer], loops))
-                    .unwrap();
-            }
-            let e = d.join_edges_at(v[1], &none(), &doc()).unwrap().survivor;
+        for (owed, whole) in [(false, false), (true, false), (false, true), (true, true)] {
+            let bound = |_, i| (owed && i == 1).then(|| says(1e-9, TRACED));
+            let (mut d, v, _) = corner_line(order, [0, 1], bound);
+            let joined = if whole {
+                d.join_curves_at(v, &doc())
+            } else {
+                d.join_edges_at(v, &none(), &doc())
+            };
+            let e = joined.unwrap().survivor;
             let rec = *d.edge(e).unwrap().accuracy().unwrap();
             let told = rec.acc.length().mm();
-            assert!((off..off + 1e-7).contains(&told), "{order:?}: {told}");
+            assert!(
+                (off..off + 1e-7).contains(&told),
+                "{order:?} {whole}: {told}"
+            );
             // less than the distance from where the planes meet, so not to be claimed of it
             assert!(told < off * 2.0_f64.sqrt());
             if owed {
@@ -2368,6 +2453,80 @@ fn a_certificate_of_two_faces_one_by_one_does_not_speak_of_where_they_meet() {
                         if c.claim == Claim::CurveOnSurfaces && c.bound == rec.acc.length()),
                     "{order:?}: {rec:?}"
                 );
+            }
+        }
+    }
+}
+
+/// `mm` on `basis`.
+fn says(mm: f64, basis: Basis) -> Arc<Recorded> {
+    let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+    Arc::new(Recorded { acc, basis })
+}
+
+/// Row PF8014, review 1259L: the pieces of [`corner_line`], the first one's use on one plane on
+/// one basis, and on the other plane on another and larger than any distance measured. The edge
+/// they join into owes what both uses owe, and what the first piece's own record owes where it has
+/// one, whichever plane's face was made first and whichever join takes them. A distance seen at
+/// samples adds its own debt to an older one. No basis short of a proof gives a certificate.
+#[test]
+fn a_joined_edge_owes_what_every_use_of_its_pieces_owes() {
+    let seen = Basis::Deferred {
+        owed: Owed::PcurveEdgeGap,
+    };
+    let span = Basis::Sampled {
+        owed: Owed::TracedSpan,
+    };
+    let proved = stands_off(1e-9).basis;
+    let most = 6e-6;
+    // the bases of the uses on `x` and `y`, and what they owe
+    let uses = [
+        ([Basis::Measured, seen], vec![seen]),
+        ([TRACED, seen], vec![TRACED, seen]),
+        ([TRACED, span], vec![TRACED, span]),
+        ([proved, seen], vec![seen]),
+        ([Basis::Measured, proved], vec![]),
+        ([proved, Basis::Measured], vec![]),
+    ];
+    // the first piece's own record, and what it owes
+    let records = [
+        (None, vec![]),
+        (Some(proved), vec![]),
+        (Some(Basis::Measured), vec![]),
+        (Some(span), vec![span]),
+    ];
+    let joins = [None, Some(Proofs::Prove), Some(Proofs::Sample)];
+    for (bases, by_uses) in &uses {
+        for (record, by_record) in &records {
+            for sides in [[0, 1], [1, 0]] {
+                for join in joins {
+                    let what = format!("{bases:?}, {record:?}, {sides:?}, {join:?}");
+                    let bound = |side: usize, i: usize| {
+                        (i == 0).then(|| says([1e-9, most][side], bases[side]))
+                    };
+                    let (mut d, v, ids) = corner_line([0, 1], sides, bound);
+                    d.edge_mut(ids[0]).unwrap().accuracy = record.map(|b| says(1e-9, b));
+                    let joined = match join {
+                        None => d.join_edges_at(v, &none(), &doc()),
+                        Some(p) => d.join_curves_at_kept(v, &doc(), p, &mut BTreeMap::new()),
+                    };
+                    let e = joined.unwrap().survivor;
+                    let rec = *d.edge(e).unwrap().accuracy().unwrap();
+                    let sampled = join == Some(Proofs::Sample);
+                    let mut owes: Vec<Basis> = by_uses.iter().chain(by_record).copied().collect();
+                    if sampled {
+                        owes.push(seen);
+                    }
+                    let owes = owes
+                        .iter()
+                        .fold(Debts::default(), |all, &b| all.with(Debts::of(b)));
+                    assert_eq!(rec.basis.debts(), owes, "{what}");
+                    assert_eq!(rec.basis.proof(), None, "{what}");
+                    // twice what is seen is more than the largest use's
+                    let least = if sampled { 2.0 * OFF_CORNER } else { most };
+                    let told = rec.acc.length().mm();
+                    assert!((least..least + 1e-7).contains(&told), "{what}: {told}");
+                }
             }
         }
     }

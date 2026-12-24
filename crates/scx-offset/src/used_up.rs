@@ -19,10 +19,11 @@
 //! meets. So `t` grows at every step, no corner comes twice, and the cost is the planes times
 //! the corners passed. Where no edge goes on, the face has closed, and the planes that stand
 //! there say so: a sum of their rows, none taken less than zero times, is `t` alone
-//! ([`sum_of`]). Where no such sum is found the corner was not made out, and nothing is told.
-//! That sum is a check in floating point for the warning alone. It is no proof of closure and
-//! must not be what a face is taken off a body by: what it leaves over, up to [`SUM`], times a
-//! way along the plane that nothing here bounds, is a distance nobody has looked at.
+//! ([`sums`]). Where no such sum is found the corner was not made out, and nothing is told.
+//! That sum is a check in floating point. It is no proof of closure: what it leaves over, up to
+//! [`SUM`], times a way along the plane that nothing here bounds, is a distance nobody has
+//! looked at. So it serves the warning, and where a face is to come off a body it only picks the
+//! route ([`shut_among_planes`]); the finished body is what shows it.
 //!
 //! **Which planes.** Of a convex body all of them: the offset is the meet of the moved
 //! half-spaces. Of any other body those across the face's own edges, each on the side the
@@ -119,6 +120,65 @@ pub(crate) fn farthest(asks: &[(FaceId, Length)]) -> f64 {
 pub(crate) fn one_distance(asks: &[(FaceId, Length)], far: f64) -> bool {
     asks.iter()
         .all(|a| a.1.mm() == 0.0 || a.1.mm().abs().to_bits() == far.to_bits())
+}
+
+/// Whether the plane face `face`, among planes, is empty at the end of the move, `height` along
+/// its outward normal: its own neighbours close it, and moved they leave nothing over `height`
+/// (`crate::lens`, row `PF7962`). The first is read with the zone's slack and only finds which
+/// planes to ask; the second is read from those planes ([`top_of`]), within `tol`. Both only pick
+/// the route. What shows it is the finished body: no face the walls became may stand over
+/// `height` there, or the offset is refused (`crate::lens`, `tip_clear`). An end between two level
+/// walls closes too, but they never meet: nothing takes its place, and what lies behind it goes
+/// with it.
+// perf: for each plane face at a moved one, a walk over its own neighbours, in every offset.
+pub(crate) fn shut_among_planes(
+    body: &Brep,
+    face: Face<'_>,
+    asks: &[(FaceId, Length)],
+    height: f64,
+    tol: f64,
+) -> bool {
+    let moves = |f: FaceId| asks.iter().any(|a| a.0 == f && a.1.mm() != 0.0);
+    face.uses()
+        .flat_map(|u| u.edge().fins())
+        .any(|x| moves(x.face))
+        && closing(body, face, asks, farthest(asks), false)
+            .and_then(|(used, _)| top_of(body, face, &used.met, asks))
+            .is_some_and(|top| top <= height + tol)
+}
+
+/// The height along the plane face `face`'s outward normal up to which the planes of `met`, each
+/// moved by its ask, reach, to rounding: the least sum of their distances over the sums of
+/// their outward normals, none taken less than zero times, that are the face's ([`sums`]), all
+/// read from a corner of the face, so that where the part lies in space does not count.
+/// `None` where there is none, the planes leaving a way up without end, or where the face is not
+/// within each of them.
+fn top_of(body: &Brep, face: Face<'_>, met: &[FaceId], asks: &[(FaceId, Length)]) -> Option<f64> {
+    let zone = body.resolution().zone().mm();
+    let (_, up) = outward_plane(face)?;
+    let from = face.uses().next()?.start().point();
+    let mut rows = Vec::with_capacity(met.len());
+    let mut ends = Vec::with_capacity(met.len());
+    for &f in met {
+        let (p, m) = outward_plane(body.face(f)?)?;
+        let own = m.dot(p.to_vec());
+        if face
+            .uses()
+            .any(|u| m.dot(u.start().point().to_vec()) > own + zone)
+        {
+            return None;
+        }
+        rows.push(m);
+        ends.push(m.dot(p - from) + asks.iter().find(|a| a.0 == f).map_or(0.0, |a| a.1.mm()));
+    }
+    sums(&rows, up)
+        .map(|sum| {
+            sum.iter()
+                .filter_map(|&(i, k)| Some(ends.get(i)? * k))
+                .sum::<f64>()
+        })
+        .reduce(f64::min)
+        .map(|over| up.dot(from.to_vec()) + over)
 }
 
 /// Where `face` closes and how far the move, `far` along at its end, has gone then; `None`
@@ -224,7 +284,7 @@ fn walked(cuts: &[Cut], eps: f64, end: f64) -> Option<(Vec3, f64)> {
             .reduce(|a, b| if b.z > a.z { b } else { a });
         let Some(d) = along else {
             let rows: Vec<Vec3> = tight.iter().map(|c| c.row).collect();
-            return (q.z <= end && sum_of(&rows, Vec3::Z).is_some()).then_some((q, q.z));
+            return (q.z <= end && sums(&rows, Vec3::Z).next().is_some()).then_some((q, q.z));
         };
         let step = cuts
             .iter()
@@ -239,12 +299,12 @@ fn walked(cuts: &[Cut], eps: f64, end: f64) -> Option<(Vec3, f64)> {
     None
 }
 
-/// `to` as a sum of at most three of `rows`, none taken less than zero times: which, and how
-/// many times each. If one exists at all, one of at most three rows does. Were the sum exact,
-/// nothing on the right side of the rows (`row . x <= c`) would go farther along `to` than the
-/// same sum of the `c`; within [`SUM`] it is a numerical check, for a warning only.
-fn sum_of(rows: &[Vec3], to: Vec3) -> Option<Vec<(usize, f64)>> {
-    let shown = |sum: Vec<(usize, f64)>| {
+/// The ways to make `to` a sum of at most three of `rows`, none taken less than zero times: which,
+/// and how many times each. If any sum of them does it, one of at most three does. Were the sum
+/// exact, nothing on the right side of the rows (`row . x <= c`) would go farther along `to` than
+/// the same sum of the `c`; within [`SUM`] it is a numerical check, and no proof.
+fn sums(rows: &[Vec3], to: Vec3) -> impl Iterator<Item = Vec<(usize, f64)>> {
+    let shown = move |sum: Vec<(usize, f64)>| {
         let made = sum
             .iter()
             .filter_map(|&(i, k)| Some(*rows.get(i)? * k))
@@ -252,32 +312,25 @@ fn sum_of(rows: &[Vec3], to: Vec3) -> Option<Vec<(usize, f64)>> {
         let holds = sum.iter().all(|s| s.1 >= 0.0) && (made - to).length() <= SUM * to.length();
         holds.then_some(sum)
     };
-    let all = || rows.iter().enumerate();
-    let one = |(i, a): (usize, &Vec3)| shown(vec![(i, a.dot(to) / a.dot(*a))]);
-    let two = |((i, a), (j, b)): ((usize, &Vec3), (usize, &Vec3))| {
+    let from = move |k: usize| rows.iter().enumerate().skip(k);
+    let pairs = move || from(0).flat_map(move |a| from(a.0 + 1).map(move |b| (a, b)));
+    let one = from(0).map(move |(i, a)| vec![(i, a.dot(to) / a.dot(*a))]);
+    let two = pairs().map(move |((i, a), (j, b))| {
         let n = a.cross(*b);
         let l = n.dot(n);
-        shown(vec![
-            (i, to.cross(*b).dot(n) / l),
-            (j, a.cross(to).dot(n) / l),
-        ])
-    };
-    let pairs = || all().flat_map(|a| all().skip(a.0 + 1).map(move |b| (a, b)));
-    all()
-        .find_map(one)
-        .or_else(|| pairs().find_map(two))
-        .or_else(|| {
-            pairs().find_map(|((i, a), (j, b))| {
-                all().skip(j + 1).find_map(|(k, c)| {
-                    let det = a.cross(*b).dot(*c);
-                    shown(vec![
-                        (i, to.cross(*b).dot(*c) / det),
-                        (j, a.cross(to).dot(*c) / det),
-                        (k, a.cross(*b).dot(to) / det),
-                    ])
-                })
-            })
+        vec![(i, to.cross(*b).dot(n) / l), (j, a.cross(to).dot(n) / l)]
+    });
+    let three = pairs().flat_map(move |((i, a), (j, b))| {
+        from(j + 1).map(move |(k, c)| {
+            let det = a.cross(*b).dot(*c);
+            vec![
+                (i, to.cross(*b).dot(*c) / det),
+                (j, a.cross(to).dot(*c) / det),
+                (k, a.cross(*b).dot(to) / det),
+            ]
         })
+    });
+    one.chain(two).chain(three).filter_map(shown)
 }
 
 /// The middle of the longest line the closed face leaves at `q`, where it closed along one, or
@@ -329,7 +382,7 @@ mod tests {
         assert!((after - 1.0).abs() < 1e-12 && (at.x + 1.0).abs() < 1e-12);
         assert_eq!(walked(&[cut(x, 0.0)], 1e-9, 5.0), None);
         assert_eq!(walked(&[cut(x + t, 1.0)], 1e-9, 5.0), None);
-        let sum = sum_of(&[x + t, -x + t], t).unwrap();
+        let sum = sums(&[x + t, -x + t], t).next().unwrap();
         assert!(sum.iter().all(|s| (s.1 - 0.5).abs() < 1e-12) && sum.len() == 2);
     }
 }

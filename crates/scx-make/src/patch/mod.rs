@@ -64,13 +64,25 @@
 //! and twist. The angle between each outer side's normals and the neighbour's closed-form
 //! normal is bounded from Bernstein coefficients ([`OuterJoin`]), every piece a whole span.
 //!
-//! The face is bounded by `face` (MK15b): the Coons patch's face is `face` over the surface's
-//! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
+//! **At a cusp** (row `PF7557`), where two sides on two planes run into a corner along one line
+//! (a sharp edge that fades out into a blend's corner), the patch between them is narrow, and
+//! projected square to the planes its two inner curves can be drawn over that line, and the patch
+//! can fold. The corner is made otherwise where a square lead puts its curve's second control point
+//! past the sharp edge's bisector plane, and every curve led anew is proved to go forward to the
+//! centre; both are read from the sides before anything is built. At such a corner a middle's lead
+//! and twist are projected along the planes' bisector where square would lead them in to the edge,
+//! the twist into the narrow patch is the bilinear one of its corners, and that patch takes three
+//! quarters of its own cubic across both inner sides, not half. A side with a cusp at each end keeps
+//! the square projection and the half share, and gets the bilinear twists. Every other corner is
+//! made as one without a cusp. This is no proof that a patch does not fold: it cured the folds of
+//! the corners looked at (research 88, `PF7557`), and the Full check is what finds one. The shape
+//! jumps where a corner passes from one law to the other.
 
 mod across;
 mod bicubic;
 mod coons;
 mod curvature;
+mod dome;
 mod folds;
 mod gordon;
 mod hermite;
@@ -1000,6 +1012,7 @@ pub use bicubic::{
     cross_derivative, fit_cross_ends,
 };
 pub use coons::{coons, coons_chamfer};
+pub use dome::{LoopDome, LoopPointFn, MAX_CONTACT, dome_loop};
 pub use gordon::rings::{Seamed, is_ring, seamed, tube};
 pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,

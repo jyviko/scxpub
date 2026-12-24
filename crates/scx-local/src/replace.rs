@@ -107,6 +107,7 @@ use scx_surface::{
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::seams::ball::{Lifted, Unlaid};
 
 mod across;
 mod beside;
@@ -1431,6 +1432,7 @@ fn replace_core(
         budget: &mut budget,
         stop: cx.stop,
         calls: 0,
+        balls: BTreeMap::new(),
         carry: known.carry.take(),
         given: std::mem::take(&mut known.given),
         images: std::mem::take(&mut known.images),
@@ -1513,6 +1515,7 @@ fn replace_core(
     for m in unbuilt {
         cx.settle_mark(m, None);
     }
+    let balls = std::mem::take(&mut work.balls);
     let mut dropped_from: Vec<FaceId> = Vec::new();
     for &e in &plan.dropped {
         dropped_from.extend(
@@ -1554,7 +1557,12 @@ fn replace_core(
             lp.uses.retain(|u| !plan.dropped.contains(&u.edge));
         }
     }
-    for &e in &plan.dropped {
+    for e in plan
+        .dropped
+        .iter()
+        .filter(|e| !balls.values().any(|b| b.own.contains(e)))
+    {
+        let e = *e;
         draft.remove_edge(e).ok_or_else(|| absent(e.into()))?;
     }
     for (e, (curve, interval)) in &plan.edges {
@@ -1666,6 +1674,19 @@ fn replace_core(
         }
     }
     let mut faces = plan.faces;
+    // the balls with a rim through a pole, whose pcurves are fitted
+    let mut through = BTreeSet::new();
+    for (&g, ball) in &balls {
+        let laying =
+            crate::seams::ball::read(&draft, &[g], &ball.own, res).map_err(|why| match why {
+                Unlaid::PoleOnRim(edge) => ReplaceUnsupported::Collapsed { edge },
+                Unlaid::Rims => ReplaceUnsupported::Seam { face: g },
+            })?;
+        let fits = crate::seams::ball::write(&mut draft, g, &ball.own, laying, res);
+        if fits.map_err(LocalError::Defect)? {
+            through.insert(g);
+        }
+    }
     let mut capping = Vec::new();
     for c in &caps {
         capping.push(cap::build(&mut draft, c)?);
@@ -1713,7 +1734,7 @@ fn replace_core(
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
     for f in &faces {
-        if needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
+        if through.contains(f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
             let fitted = draft
                 .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
@@ -2319,6 +2340,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) stop: &'b Stop,
     /// The intersections made.
     pub(crate) calls: u64,
+    /// The kept balls whose seam is laid again on their moved rims ([`crate::seams::ball`]).
+    pub(crate) balls: BTreeMap<FaceId, Lifted>,
     /// The faces moved by one rigid map, if any.
     pub(crate) carry: Option<Carry>,
     /// The new curves the caller gives ([`replace_faces_given`]).
@@ -3092,6 +3115,11 @@ impl Work<'_, '_> {
         Ok(Some((o > 0.0) == (n > 0.0)))
     }
 
+    /// Whether `e` is a seam or pole edge laid again on its ball ([`Self::balls`]).
+    fn lifts(&self, e: EdgeId) -> bool {
+        self.balls.values().any(|b| b.own.contains(&e))
+    }
+
     /// The edge's two faces, the same face twice for a seam.
     pub(crate) fn fins(&self, e: EdgeId) -> Result<[FaceId; 2], LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -3187,6 +3215,24 @@ impl Work<'_, '_> {
             let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
             touched.extend(vx.edges().map(scx_brep::Edge::id));
         }
+        // A kept ball whose rims move about another axis than its own has its seam laid again
+        // when they are placed: the seam it had places nothing.
+        let zone = self.res.zone().mm();
+        for f in touched
+            .iter()
+            .filter_map(|&e| body.edge(e))
+            .flat_map(scx_brep::Edge::fins)
+        {
+            if !self.new.contains_key(&f.face)
+                && let Some(face) = body.face(f.face)
+                && !self.balls.contains_key(&f.face)
+                && let Some(own) =
+                    crate::seams::ball::lifted(body, face, |g| self.new.get(&g), zone)
+            {
+                self.balls.insert(f.face, own);
+            }
+        }
+        touched.retain(|e| !self.lifts(*e));
         // The kept NURBS surfaces round the change, continued past their domains. A new
         // surface is taken over the domain it is given: its caller states where it holds (an
         // offset's net is certified only there, research 80 `OF3n`), and a continuation
@@ -3470,6 +3516,7 @@ impl Work<'_, '_> {
         }
         self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
+        dropped.extend(self.balls.values().flat_map(|b| &b.own));
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
         }
@@ -3557,7 +3604,7 @@ impl Work<'_, '_> {
     fn lone_face(&self, v: VertexId) -> Result<Option<FaceId>, LocalError> {
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let mut one: Option<FaceId> = None;
-        for e in vx.edges() {
+        for e in vx.edges().filter(|e| !self.lifts(e.id())) {
             for f in self.around(e.id())? {
                 match one {
                     None => one = Some(f),
@@ -3583,7 +3630,9 @@ impl Work<'_, '_> {
     ) -> Result<Option<FaceId>, LocalError> {
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let at = vx.point();
-        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        let edges: Vec<EdgeId> = (vx.edges().map(scx_brep::Edge::id))
+            .filter(|e| !self.lifts(*e))
+            .collect();
         let mut poles: BTreeSet<FaceId> = BTreeSet::new();
         let mut round: BTreeSet<FaceId> = BTreeSet::new();
         for e in edges {
@@ -4723,7 +4772,9 @@ impl Work<'_, '_> {
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let old = vx.point();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
-        for e in vx.edges() {
+        // a seam laid again on its ball places nothing
+        let round: Vec<scx_brep::Edge<'_>> = vx.edges().filter(|e| !self.lifts(e.id())).collect();
+        for e in &round {
             faces.extend(self.around(e.id())?);
         }
         // Two hits as far from the old point as each other (a line cutting a circle either
@@ -4733,15 +4784,23 @@ impl Work<'_, '_> {
         // sections of an edge as near the old point as each other (row PF4827: a wall moved
         // in across a half cylinder it was tangent to meets it in two rulings, one either side
         // of the old edge), whichever of the vertex's edges is read first.
-        let prefer: Vec<Point3> = [false, true]
+        // A ball's rim whose seam is laid again goes to its face's own side first.
+        let ball = (self.balls.values().flat_map(|b| &b.sides))
+            .find(|(rim, _)| round.iter().any(|e| rim.contains(&e.id())))
+            .map(|(_, p)| *p);
+        let prefer: Vec<Point3> = ball
             .into_iter()
-            .filter_map(|middles| self.centroid(&faces, middles))
+            .chain(
+                [false, true]
+                    .into_iter()
+                    .filter_map(|m| self.centroid(&faces, m)),
+            )
             .collect();
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
         // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
         // come first, and an unchanged edge's interval and recorded accuracy ([`HeldEdge`]).
         let mut cands: Vec<Candidate> = Vec::new();
-        for e in vx.edges() {
+        for e in round {
             let id = e.id();
             let fins = self.around(id)?;
             if let Some(NewCurve::Carried(c, _) | NewCurve::Given(c)) = curves.get(&id) {
@@ -7351,6 +7410,7 @@ mod reach_extent_tests {
             budget,
             stop,
             calls: 0,
+            balls: BTreeMap::new(),
             carry: None,
             given: BTreeMap::new(),
             images: BTreeMap::new(),
@@ -7705,6 +7765,7 @@ mod reach_extent_tests {
             budget: &mut budget,
             stop: &stop,
             calls: 0,
+            balls: BTreeMap::new(),
             carry: None,
             given: BTreeMap::new(),
             images: BTreeMap::new(),

@@ -3185,33 +3185,7 @@ impl March<'_, '_> {
     fn leaves_at_once(&self, st: &State, d: Vec3) -> bool {
         [(0, 0), (0, 1), (1, 0), (1, 1)]
             .into_iter()
-            .any(|(k, axis)| {
-                let Some(low) = self.on_edge(st, k, axis) else {
-                    return false;
-                };
-                let (sd, x) = (self.side(k), Ivl::from(coord(&st.uv, k, axis)));
-                let (room, sign) = if low {
-                    (x - Ivl::from(sd.lo(axis)), -1.0)
-                } else {
-                    (Ivl::from(sd.hi(axis)) - x, 1.0)
-                };
-                let edge = Edge {
-                    k,
-                    axis,
-                    sign,
-                    room: room.hi,
-                    clear: self.uv_tol(st, k, axis),
-                };
-                way_out(
-                    [self.side(0).s, self.side(1).s],
-                    st,
-                    d,
-                    &edge,
-                    NEAR * self.tol,
-                    self.hmax,
-                )
-                .unwrap_or(false)
-            })
+            .any(|e| self.way_past([self.side(0).s, self.side(1).s], st, d, e, Start::Node))
     }
 
     /// The arcs from node `n` along `d`, the arcs `found` so far already made.
@@ -3878,7 +3852,8 @@ impl March<'_, '_> {
                     verts.push(Self::vert(&next, &nfr, sign));
                     crossed = None;
                 }
-                Some((k, axis)) => {
+                Some(edge) => {
+                    let (k, axis) = self.rim_beside(&next, &nfr, sign, edge).unwrap_or(edge);
                     let seam = self.side(k).seam.get(axis).copied().unwrap_or(false);
                     // Moved across a seam, the walk leaves by that seam again at once, short
                     // of the least step it takes inside: the tangent's uv velocity points out
@@ -3897,15 +3872,6 @@ impl March<'_, '_> {
                             end: Cut::Node(n),
                         });
                         run_start = Cut::Node(n);
-                        let sd = self.side(k);
-                        let x = coord(&next.uv, k, axis);
-                        let other = if (x - sd.lo(axis)).abs() <= (sd.hi(axis) - x).abs() {
-                            sd.hi(axis)
-                        } else {
-                            sd.lo(axis)
-                        };
-                        let mut uv = next.uv;
-                        set_coord(&mut uv, k, axis, other);
                         // At a corner of two seams the curve may leave across the other at the
                         // same point: moved across both at once, so no run of no length lies
                         // between two seam nodes. Both seams of one surface (a torus's, row
@@ -3913,9 +3879,7 @@ impl March<'_, '_> {
                         // other (two bores a resolution off meeting, seams along one line, row
                         // PF4498): one crossing, as the pin's boundary points there are one
                         // vertex.
-                        for (k2, o, x) in self.seams_beside(&next, &nfr, sign, k, axis) {
-                            set_coord(&mut uv, k2, o, x);
-                        }
+                        let uv = self.across_seam(&next, &nfr, sign, k, axis);
                         let moved = self.state(uv).ok_or_else(|| stalled(next.p, h))?;
                         let mfr = frame(&moved).ok_or_else(|| stalled(next.p, h))?;
                         verts.push(Self::vert(&moved, &mfr, sign));
@@ -4474,6 +4438,110 @@ impl March<'_, '_> {
         out
     }
 
+    /// `st`, on the seam across `axis` of surface `k`, on that seam's other side, and across every
+    /// seam beside it ([`Self::seams_beside`]).
+    fn across_seam(&self, st: &State, fr: &Frame, sign: f64, k: usize, axis: usize) -> [Point2; 2] {
+        let sd = self.side(k);
+        let x = coord(&st.uv, k, axis);
+        let other = if (x - sd.lo(axis)).abs() <= (sd.hi(axis) - x).abs() {
+            sd.hi(axis)
+        } else {
+            sd.lo(axis)
+        };
+        let mut uv = st.uv;
+        set_coord(&mut uv, k, axis, other);
+        for (k2, o, x) in self.seams_beside(st, fr, sign, k, axis) {
+            set_coord(&mut uv, k2, o, x);
+        }
+        uv
+    }
+
+    /// Where a walk reaches the seam `(k, axis)` at `st` and leaves an extent there too, across an
+    /// edge that is no seam: that edge. Which of the two a step meets first is the rounding's.
+    /// Moved across the seam, the walk stood on the other edge with no step left to take, and
+    /// stalled (row PF5548: two bevels of a slit torus, one closed on itself, the other ending
+    /// where the first's seam is).
+    ///
+    /// The tangent only proposes the edge, where it takes the curve there within the coincidence:
+    /// a curve that comes that near may turn back and run on inside. The exit itself is proved
+    /// ([`way_out`], in both proof modes): from the seam's far side, where the walk would go on,
+    /// this branch, tied to the seam's point, is out of the extent past that point's own place, and
+    /// by more than a point is on the edge within. Where that does not close, the walk goes on across the seam.
+    fn rim_beside(
+        &self,
+        st: &State,
+        fr: &Frame,
+        sign: f64,
+        (k, axis): (usize, usize),
+    ) -> Option<(usize, usize)> {
+        if !self.side(k).seam.get(axis).copied().unwrap_or(false) {
+            return None;
+        }
+        let proposed = |&(k2, o): &(usize, usize)| {
+            let (low, v) = (self.on_edge(st, k2, o)?, fr.vel.get(k2)?);
+            let (sd, x) = (self.side(k2), coord(&st.uv, k2, o));
+            let c = sign * if o == 0 { v.x } else { v.y };
+            let (out, depth) = if low {
+                (-c, x - sd.lo(o))
+            } else {
+                (c, sd.hi(o) - x)
+            };
+            // an edge the curve runs along is none it leaves by, as in [`Self::inward`]
+            (out > 1e-9 * (v.x.abs() + v.y.abs()) && depth <= out * self.tol).then_some(())
+        };
+        // perf: one chart of each surface where a curve reaches a seam and an edge at once.
+        let mut far: Option<State> = None;
+        // a face's net, where it has no knot lines of its own to read its pieces by: past the
+        // face's end its last piece is continued
+        let nets: [Option<Surface>; 2] = [0, 1].map(|k| match (self.side(k).s, &self.side(k).n) {
+            (Surface::Procedural(_), Some(n)) => Some(Surface::Nurbs(Arc::clone(n))),
+            _ => None,
+        });
+        let nets = [0, 1].map(|k: usize| {
+            nets.get(k)
+                .and_then(Option::as_ref)
+                .unwrap_or_else(|| self.side(k).s)
+        });
+        [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().find(|e| {
+            proposed(e).is_some() && {
+                if far.is_none() {
+                    far = self.state(self.across_seam(st, fr, sign, k, axis));
+                }
+                far.as_ref()
+                    .is_some_and(|far| self.way_past(nets, far, fr.t * sign, *e, Start::Curve))
+            }
+        })
+    }
+
+    /// Whether the way along `d` from `st` on the surfaces `on`, on surface `k`'s edge across `axis`,
+    /// is proved out of the extent at once ([`way_out`]).
+    fn way_past(
+        &self,
+        on: [&Surface; 2],
+        st: &State,
+        d: Vec3,
+        (k, axis): (usize, usize),
+        start: Start,
+    ) -> bool {
+        let Some(low) = self.on_edge(st, k, axis) else {
+            return false;
+        };
+        let (sd, x) = (self.side(k), Ivl::from(coord(&st.uv, k, axis)));
+        let (room, sign) = if low {
+            (x - Ivl::from(sd.lo(axis)), -1.0)
+        } else {
+            (Ivl::from(sd.hi(axis)) - x, 1.0)
+        };
+        let edge = Edge {
+            k,
+            axis,
+            sign,
+            room: room.hi,
+            clear: self.uv_tol(st, k, axis),
+        };
+        way_out(on, st, d, &edge, start, [NEAR * self.tol, self.hmax]).unwrap_or(false)
+    }
+
     /// The first extent edge `uv` is exactly on: surface, axis.
     fn on_bound(&self, uv: &[Point2; 2]) -> Option<(usize, usize)> {
         (0..2)
@@ -4862,6 +4930,15 @@ struct Edge {
     clear: f64,
 }
 
+/// What a way starts from ([`way_out`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// A crossing node: the branches meet in it, and the way is told by its direction.
+    Node,
+    /// A point of one regular curve, whose own way is asked.
+    Curve,
+}
+
 /// A surface over its tangent plane at a node, enclosed ([`chart`]).
 struct Chart {
     /// The surface's own point at the node from the frame's origin: along the plane's two axes,
@@ -4902,15 +4979,21 @@ impl Chart {
     }
 }
 
-/// Whether the branch of `sa` and `sb` that leaves the crossing node `st` along the unit `d` is
-/// out of the extent past `edge` from `near` off `st.p` on, and goes past it by `edge.clear`,
-/// proved; `None` or false where the proof does not close.
+/// Whether the branch of `sa` and `sb` that leaves the point `st` of both (a crossing node, or any
+/// point of a curve of theirs) along the unit `d` is out of the extent past `edge` from `near` off
+/// `st.p` on, and goes past it by `edge.clear`, proved; `None` or false where the proof does not
+/// close.
 ///
-/// Over the plane through `st.p` along the first surface's tangent plane, `x` along `d` and `y`
-/// across, each surface is a graph near the node ([`chart`]), and the branch is where the
-/// graphs' difference is 0. With `x0` such that every point of either surface over the disc the
-/// wedge `|y| <= t x` leaves at `x0` is within `near` of `st.p` in space ([`within`]):
-/// - up to `x0` the branch is the node's own place;
+/// Over the plane through `st.p` halfway between the surfaces' tangent planes (at a node, both of
+/// them; where the surfaces cross, however steeply, neither rises over it by more than 45
+/// degrees), `x` along `d` and `y` across, each surface is a graph near the node ([`chart`]), and
+/// the branch is where the graphs' difference is 0. With `x0` such that every point of either
+/// surface over the disc the wedge `|y| <= t x` leaves at `x0` is within `near` of `st.p` in space
+/// ([`within`]):
+/// - from a node ([`Start::Node`]), up to `x0` the branch is the node's own place;
+/// - from a point of a curve ([`Start::Curve`]), the curve through it is the one that enters the
+///   wedge at `x0` ([`tied`]): the wedge says nothing of what lies before it, and a branch the
+///   curve never joins may run there (row PF5548, t2 1259J);
 /// - from `x0` to `h` one branch runs through the wedge and nothing else does ([`one_branch`]);
 /// - the parameter's rate along every line of the wedge, enclosed over the same box, has the
 ///   branch past the edge from `x0` to `h`, and by more than `clear` at `h`.
@@ -4923,10 +5006,12 @@ fn way_out(
     st: &State,
     d: Vec3,
     edge: &Edge,
-    near: f64,
-    longest: f64,
+    start: Start,
+    [near, longest]: [f64; 2],
 ) -> Option<bool> {
-    let n = st.j[0].normal()?;
+    let (na, nb) = (st.j[0].normal()?, st.j[1].normal()?);
+    let n = if na.dot(nb) < 0.0 { na - nb } else { na + nb };
+    let n = n * n.length().recip();
     let m = n.cross(d);
     let own = st.j.get(edge.k)?;
     let out = |w: Vec2| edge.sign * if edge.axis == 0 { w.x } else { w.y };
@@ -4946,13 +5031,15 @@ fn way_out(
     let sym = |x: f64| Ivl::new(-x, x);
     let ([a11, a12, a22], [b11, b12, b22]) = (a.bend, b.bend);
     let bend = [a11 - b11, a12 - b12, a22 - b22];
-    // The wedge: under half the way round to the edge, and to where the forms turn.
+    // The wedge: under half the way round to the edge, and to where the forms turn (at a node
+    // the slopes agree; where they do not the difference turns the farther off).
     let mut t = 0.125_f64;
     if across != 0.0 {
         t = t.min(0.5 * along / across.abs());
     }
     if bend[2].mag() > 0.0 {
-        t = t.min(bend[1].mid().abs() / bend[2].mag());
+        let slopes = (a.slope[1] - b.slope[1]).mid().abs() / h;
+        t = t.min((bend[1].mid().abs() + slopes) / bend[2].mag());
     }
     let wide = (Ivl::from(1.0) + Ivl::from(t).square()).sqrt();
     // Both charts are about their own points: the wedge has to lie in each one's disc.
@@ -4965,7 +5052,11 @@ fn way_out(
         return None;
     }
     let ((za, [a1, a2]), (zb, [b1, b2])) = (a.about_origin(), b.about_origin());
-    if !one_branch(za - zb, [a1 - b1, a2 - b2], bend, t, Ivl::new(x0, h)) {
+    let (rest, slope) = (za - zb, [a1 - b1, a2 - b2]);
+    if !one_branch(rest, slope, bend, t, Ivl::new(x0, h)) {
+        return Some(false);
+    }
+    if start == Start::Curve && !tied(rest, slope, bend, (Ivl::from(t) * Ivl::from(x0)).hi, x0) {
         return Some(false);
     }
     let own = if edge.k == 0 { &a } else { &b };
@@ -4979,7 +5070,7 @@ fn way_out(
 
 /// A radius about the origin in the plane of `frame`'s first two axes over which every point of
 /// both charts is proved within `near` of the origin in space; `None` where the surfaces' own
-/// height over the disc of radius `near` is as much as `near`.
+/// height over the disc of half that radius is as much as `near`.
 fn within(charts: [&Chart; 2], near: f64, frame: [Vec3; 3]) -> Option<f64> {
     let iv = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
     let [d, m, n] = frame.map(iv);
@@ -4993,10 +5084,30 @@ fn within(charts: [&Chart; 2], near: f64, frame: [Vec3; 3]) -> Option<f64> {
         .chain(&ends)
         .fold(Ivl::from(0.0), |s, x| s + Ivl::from(x.mag()));
     let [a, b] = charts;
-    let tall = Ivl::from(a.tallest(near).max(b.tallest(near)));
-    // The height over a smaller disc is no more.
-    let left = Ivl::from(near).square() * (one - skew) - tall.square();
-    (left.lo > 0.0).then(|| left.sqrt().lo)
+    // The height over a smaller disc is no more: over the whole one for surfaces that lie along the
+    // plane, and over half of it for two that cross steeply.
+    [near, 0.5 * near].into_iter().find_map(|r| {
+        let tall = Ivl::from(a.tallest(r).max(b.tallest(r)));
+        let left = Ivl::from(near).square() * (one - skew) - tall.square();
+        (left.lo > 0.0).then(|| left.sqrt().lo.min(r))
+    })
+}
+
+/// Whether one branch of `f = 0` runs through the box `0 <= x <= x0`, `|y| <= w` from end to end
+/// and nothing else does, `f` as in [`one_branch`]: `f` has one sign on `y = w`, the other on
+/// `y = -w`, and `f_y` has one sign between, so each `x` has one root. The one at `x = 0` is the
+/// curve's own point at the origin, the one at `x0` all there is of the wedge there.
+fn tied(rest: Ivl, slope: [Ivl; 2], bend: [Ivl; 3], w: f64, x0: f64) -> bool {
+    let ([g1, g2], [f11, f12, f22], x) = (slope, bend, Ivl::new(0.0, x0));
+    let side = |y: f64| {
+        let y = Ivl::from(y);
+        let second = f11 * x.square() + f12 * x * y * Ivl::from(2.0) + f22 * y.square();
+        rest + g1 * x + g2 * y + second * Ivl::from(0.5)
+    };
+    let (up_side, low_side) = (side(w), side(-w));
+    let turn = g2 + f12 * x + f22 * Ivl::new(-w, w);
+    let one = |x: Ivl, y: Ivl| x.lo > 0.0 && y.hi < 0.0;
+    (one(up_side, low_side) || one(low_side, up_side)) && (turn.lo > 0.0 || turn.hi < 0.0)
 }
 
 /// Whether exactly one branch of `f = 0` runs through the wedge `|y| <= t x` from end to end of
@@ -5242,6 +5353,119 @@ mod node_way_tests {
         assert!(deepest < NEAR * 1e-3 && 0.1 * 0.091 > 2.0 * NEAR * 1e-3);
         let [.., down, up] = left([-0.1, 0.0, 12.0], 0.0, 1e-3);
         assert!(!down && !up);
+    }
+
+    /// The edge [`March::rim_beside`] ends a walk at that comes round the unit cylinder about
+    /// `(0, c)` to its seam, at the angle `a` from straight down, on `z = 0` over `y >= 0`. The
+    /// cylinder is its periodic net.
+    fn at_seam(c: f64, a: f64, tol: f64) -> Option<(usize, usize)> {
+        let (sn, cs) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let f = scx_num::frame::Frame::new(Point3::new(0.0, c, 0.0), z, Vec3::new(sn, -cs, 0.0));
+        let sense = scx_num::frame::Sense::Forward;
+        let wall = scx_surface::Cylinder::new(f.unwrap(), Length::from_mm(1.0), sense).unwrap();
+        let round = Extent2d::from_bounds(0.0, -1.0, core::f64::consts::TAU, 1.0).unwrap();
+        let wall = Surface::Cylinder(wall).to_nurbs(&round).unwrap();
+        let wall = Surface::Nurbs(Arc::new(wall));
+        let kv = |lo: f64, hi: f64| KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+        let corners = [(-2.0, 0.0), (-2.0, 3.0), (2.0, 0.0), (2.0, 3.0)];
+        let net = Net::new(2, 2, corners.map(|(x, y)| [x, y, 0.0]).to_vec()).unwrap();
+        let flat = NurbsSurface::new(kv(-2.0, 2.0), kv(0.0, 3.0), net, None).unwrap();
+        let flat = Surface::Nurbs(Arc::new(flat));
+        let sheet = Extent2d::from_bounds(-2.0, 0.0, 2.0, 3.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let m = March::new(
+            [&wall, &flat],
+            [&round, &sheet],
+            &[],
+            tol,
+            1e-9,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let on_seam = Point2::new(core::f64::consts::TAU, 0.0);
+        let st = m.state([on_seam, Point2::new(sn, c - cs)]).unwrap();
+        let fr = frame(&st).unwrap();
+        let sign = fr.t.dot(Vec3::new(cs, sn, 0.0)).signum();
+        m.rim_beside(&st, &fr, sign, (0, 0))
+    }
+
+    /// Row PF5548, t2 1252I: a curve whose tangent at a seam takes it over the other face's edge
+    /// within the coincidence, and that turns back at once, never over the edge or only touching
+    /// it, goes on across the seam. One that does cross the edge at the seam ends there, whichever
+    /// a hair before the other.
+    #[test]
+    fn a_walk_ends_at_an_edge_on_a_seam_only_where_the_curve_crosses_it() {
+        for tol in [1e-5, 1e-6, 1e-3] {
+            for part in [0.0, 0.125, 0.2] {
+                let c = 1.0 + part * tol * tol;
+                assert_eq!(at_seam(c, -0.5 * tol, tol), None, "{tol:e} {part}");
+            }
+            // coming down on the left, at 73, 46 and 18 degrees to the edge
+            for c in [0.3, 0.72, 0.95] {
+                for hair in [0.0, 1e-9, -1e-9] {
+                    let a = -scx_num::fmath::acos(c) + hair;
+                    let at = at_seam(c, a, tol);
+                    assert_eq!(at, Some((1, 1)), "{tol:e} {c} {hair:e}");
+                }
+            }
+        }
+    }
+
+    /// Whether the way `+x` from the origin on `z = 8 F` against `z = -8 F`,
+    /// `F = (x - a) y + x^2 / 100`, is out of `x <= room` at once.
+    fn past_asymptote(a: f64, room: f64, tol: f64, start: Start) -> bool {
+        let kv = |p: usize| {
+            let ends = [-1.0, 1.0].into_iter();
+            KnotVector::new(p, ends.flat_map(|t| vec![t; p + 1]).collect()).unwrap()
+        };
+        let [up, down] = [8.0, -8.0].map(|k| {
+            let mut pts = Vec::new();
+            for (x, x2) in [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)] {
+                for y in [-1.0, 1.0] {
+                    pts.push([x, y, k * ((x - a) * y + 0.01 * x2)]);
+                }
+            }
+            let net = Net::new(3, 2, pts).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(kv(2), kv(1), net, None).unwrap(),
+            ))
+        });
+        let e = Extent2d::from_bounds(-1.0, -1.0, room, 1.0).unwrap();
+        let whole = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let m = March::new(
+            [&up, &down],
+            [&e, &whole],
+            &[],
+            tol,
+            1e-9,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let st = m.state([Point2::new(0.0, 0.0); 2]).unwrap();
+        let d = Vec3::new(1.0, 0.0, 0.0);
+        m.way_past([&up, &down], &st, d, (0, 0), start)
+    }
+
+    /// Row PF5548, t2 1259J: `y = 0.01 x^2 / (a - x)` leaves the origin along `x` and runs up its
+    /// asymptote `x = a`, short of the edge at `2 a`. The other branch, past the asymptote, is out
+    /// of the extent all along and is no way of this one's. With the asymptote behind the origin
+    /// the curve does cross the edge.
+    #[test]
+    fn an_exit_on_a_branch_the_curve_never_joins_is_not_its_own() {
+        for tol in [1e-5, 1e-6, 1e-3] {
+            let (a, room) = (0.25 * tol, 0.5 * tol);
+            // the wedge alone does not tell them apart
+            assert!(past_asymptote(a, room, tol, Start::Node), "{tol:e}");
+            assert!(!past_asymptote(a, room, tol, Start::Curve), "{tol:e}");
+            assert!(
+                past_asymptote(-2.0 * tol, room, tol, Start::Curve),
+                "{tol:e}"
+            );
+        }
     }
 
     /// `256 x^2 + x y` and `256 x^2` over [-1, 1]^2.

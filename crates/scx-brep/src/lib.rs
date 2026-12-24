@@ -40,6 +40,7 @@ pub mod iso_face;
 mod line_piece;
 pub mod locus;
 mod made;
+mod meeting;
 pub mod need;
 pub mod op;
 mod part;
@@ -76,6 +77,7 @@ pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, U
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
+pub use meeting::{EdgeMeeting, MeetingOff};
 pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::{
     Between, ExactLoop, FitCause, FittedUse, Given, KeptUses, PROJECTED_GAP_WIDTH,

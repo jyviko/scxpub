@@ -13,6 +13,7 @@ use scx_brep::{Edge, EdgeShape};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::expansion::Expansion;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 
 fn straight(edge: Edge<'_>) -> bool {
@@ -41,18 +42,6 @@ fn over(p: Point3, (q, m): (Point3, Vec3)) -> f64 {
         .quotient(&Expansion::of(1.))
 }
 
-/// `a . (b x c)`, exact until it is read. Over a long ridge the rounding
-/// of a plain product is itself a tilt that counts.
-fn triple(a: Vec3, b: Vec3, c: Vec3) -> f64 {
-    let x = Expansion::of;
-    let minor = |p: f64, q: f64, r: f64, s: f64| x(p).mul(&x(s)).sub(&x(q).mul(&x(r)));
-    x(a.x)
-        .mul(&minor(b.y, b.z, c.y, c.z))
-        .add(&x(a.y).mul(&minor(b.z, b.x, c.z, c.x)))
-        .add(&x(a.z).mul(&minor(b.x, b.y, c.x, c.y)))
-        .quotient(&x(1.))
-}
-
 /// [`outward_plane`] with its origin moved to the foot of one of the
 /// face's own corners, so that plain arithmetic on it rounds no more
 /// than the coordinates of the body do.
@@ -61,21 +50,6 @@ fn local_plane(face: scx_brep::Face<'_>) -> Option<(Point3, Vec3)> {
     let q = face.uses().next()?.start().point();
     let foot = q - n * over(q, (p, n));
     foot.to_vec().dot(n).is_finite().then_some((foot, n))
-}
-
-/// The point of the line through `o` along the unit `axis` beside `q`,
-/// however far out along the line `o` lies.
-fn beside(o: Point3, axis: Vec3, q: Point3) -> Point3 {
-    let s = over(q, (o, axis));
-    let at = |o: f64, a: f64| {
-        Expansion::of(o)
-            .add(&Expansion::of(a).mul(&Expansion::of(s)))
-            .quotient(&Expansion::of(1.))
-    };
-    if !s.is_finite() {
-        return o;
-    }
-    Point3::new(at(o.x, axis.x), at(o.y, axis.y), at(o.z, axis.z))
 }
 
 pub(super) fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f64> {
@@ -174,10 +148,22 @@ fn closes(
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<bool> {
     let f = b.face(id)?;
+    let (o, n) = outward_plane(f)?;
+    let asked = super::rim::target(request, index, id, o, n)?;
+    let travel = asked.travel(f, o, n, tick)?;
+    // The least the plane surely travels, and which way.
+    let (least, way) = if travel.lo > 0. {
+        (travel.lo, 1.)
+    } else {
+        (-travel.hi, -1.)
+    };
+    let zone = b.resolution().zone().mm();
+    if !least.is_finite() || least <= zone || f.loops().len() != 1 {
+        return None;
+    }
     let (p, n) = local_plane(f)?;
     let d = distance(request, index, p, n)?;
-    let zone = b.resolution().zone().mm();
-    if !d.is_finite() || d.abs() <= zone || f.loops().len() != 1 {
+    if !d.is_finite() || d * way <= 0. {
         return None;
     }
     let target = match request {
@@ -189,37 +175,8 @@ fn closes(
         }
         Request::Motion(_) => None,
     };
-    // A circular end can run arbitrarily fast near a tangency.
-    // Allow only rounding in the contact calculation, capped at
-    // a millionth of the zone, not a zone of normal travel.
-    if let Some(meeting) = rail_meeting(b, id, ids, p, n) {
-        let RailMeeting { at, ends, open, .. } = &meeting;
-        let at = *at;
-        // After translation the coordinates of the two supports
-        // have already been rounded. Count only the components
-        // seen along the motion normal. A long cylinder by itself
-        // must not relax the test for a tilted plane at either end.
-        let projected = |q: Point3| q.to_vec().map(f64::abs).dot(n.map(f64::abs));
-        let scale = ends
-            .iter()
-            .map(|&(q, _)| projected(q))
-            .fold(projected(p), f64::max);
-        let rounding = (f64::EPSILON * (128. * at.abs() + 2. * scale)).min(zone * 1e-6);
-        // Without both ends of the restored ridge, the plane must stand
-        // equally far off everywhere along it.
-        let m = target.map_or(n, |t| t.frame().z().as_vec());
-        if open.is_some_and(|[u, v]| triple(m, u, v) != 0.) {
-            return Some(false);
-        }
-        // The travel is known at a single station. Along a long ridge the
-        // bevel itself, or its target, can still miss either end.
-        let plane = target.map(|t| (t.frame().origin(), m));
-        if !meeting.reached(n, d, plane, rounding) {
-            return Some(false);
-        }
-        return Some(
-            at.is_finite() && at * d > 0. && at.abs() > zone && at.abs() - d.abs() <= rounding,
-        );
+    if let Some(m) = rail_meeting(b, id, ids, p, n) {
+        return Some(m.reached(&asked, p, n, way, zone));
     }
     // A shared end can have four incident planes. Recognize it
     // before following the spokes of individual vertices.
@@ -471,116 +428,218 @@ pub(super) fn all<'a>(
     Ok(Some(remove))
 }
 
-struct RailMeeting {
-    at: f64,
-    /// Points of the restored ridge that the bevel must reach, and how
-    /// far each lies from the bevel's own plane.
-    ends: Vec<(Point3, f64)>,
-    /// The normals of the two rails, where the ridge may run on past
-    /// those points.
-    open: Option<[Vec3; 2]>,
-    /// The direction in which the caps bound the ridge, and the furthest
-    /// that rounding put one of `ends` off its cap along it.
-    slide: Option<(Vec3, f64)>,
+/// A face a rail of the bevel lies on, as it is stored.
+#[derive(Clone, Copy, Debug)]
+enum Support {
+    Plane(Point3, Vec3),
+    /// About the axis through the point, of this radius: below 0 for the wall of a hole, whose
+    /// outward normal points to the axis.
+    Round(Point3, Vec3, f64),
 }
 
-impl RailMeeting {
-    /// Whether the bevel, moved by `d` along its normal `n` or onto the
-    /// plane `target`, comes to every end of the ridge within `rounding`.
-    fn reached(&self, n: Vec3, d: f64, target: Option<(Point3, Vec3)>, rounding: f64) -> bool {
-        // Only a target tilted along the ridge sees an end off its cap.
-        let unsure = target.zip(self.slide).map_or(0., |((_, m), (axis, miss))| {
-            (over(Point3::ORIGIN + m, (Point3::ORIGIN, axis)) * miss / m.dot(n)).abs()
-        });
-        self.ends.iter().all(|&(end, travel)| {
-            let gap = target.map_or(travel - d, |(o, m)| over(end, (o, m)) / m.dot(n));
-            let short = gap * self.at.signum() + unsure;
-            short.is_finite() && short <= rounding
+fn stored(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
+}
+
+impl Support {
+    /// `(g, c)`: the step `v` from the point `off` from `p` that leads onto the support has
+    /// `g . v = c`, and `g . v = c - |v|^2 / 2` on a round one, where it is square to the axis.
+    fn step(self, p: Point3, off: Vec3) -> (Vec3<Ivl>, Ivl) {
+        match self {
+            Self::Plane(x, u) => {
+                let h = super::rim::height((x, u), p, off);
+                (stored(u), Ivl::new(-h.hi, -h.lo))
+            }
+            Self::Round(o, axis, r) => {
+                let from = |e| super::rim::height((o, e), p, off);
+                let from = Vec3::new(from(Vec3::X), from(Vec3::Y), from(Vec3::Z));
+                let axis = stored(axis);
+                let along = from.dot(axis) / axis.norm_squared();
+                let out = from - axis.map(|a| a * along);
+                let c = (Ivl::from(r).square() - out.norm_squared()) * Ivl::from(0.5);
+                (out, c)
+            }
+        }
+    }
+}
+
+/// The line two rails of a bevel meet on.
+struct Meeting<'a> {
+    /// A point of it from the bevel's own origin, and its direction, both rounded.
+    on: Vec3,
+    along: Vec3,
+    /// What the line is: where these two meet. A section is square to `across`.
+    supports: [Support; 2],
+    across: Vec3,
+    /// The faces the bevel ends on.
+    ends: [scx_brep::Face<'a>; 2],
+}
+
+impl Meeting<'_> {
+    /// How far the line stands proud of the asked plane in the section through the point `off`
+    /// from `p`, a rounded point of it. The step from there onto the two stored supports is
+    /// enclosed with it, so what rounding lost in finding the point is not lost here.
+    ///
+    /// With it, the most the line may stand proud while no more than `length` is left of either
+    /// rail. The asked plane's own slope on each support gives that: its normal may differ from
+    /// the old one by rounding, which on a shallow bevel can be most of the slope. `None` where
+    /// it does not surely lie between the two supports as a bevel. The rails left run into the
+    /// old bevel's side of the plane, `way` along the plane's normal.
+    fn over(
+        &self,
+        target: &super::rim::Target,
+        p: Point3,
+        off: Vec3,
+        length: f64,
+        way: f64,
+    ) -> Option<(Ivl, f64)> {
+        if !off.length().is_finite() {
+            return None;
+        }
+        let [(g, a), (h, b)] = self.supports.map(|s| s.step(p, off));
+        let across = stored(self.across);
+        // The step is `(a h x across + b across x g) / det`.
+        let (e, f) = (h.cross(across), across.cross(g));
+        let det = g.dot(e);
+        let (one, two) = (a / det, b / det);
+        let reach = Ivl::from(one.mag()) * e.norm() + Ivl::from(two.mag()) * f.norm();
+        let reach = reach.hi.max(1e-150);
+        // A round support bends away by the step's own square. Where that adds less than the
+        // step again, there is one within twice the length.
+        let radius = match self.supports[1] {
+            Support::Round(_, _, r) => Some(r),
+            Support::Plane(..) => None,
+        };
+        let bend = if radius.is_some() {
+            let most = (Ivl::from(reach).square() * Ivl::from(2.) / det).mag();
+            if (Ivl::from(most) * f.norm()).hi > reach {
+                return None;
+            }
+            Ivl::new(-most, most)
+        } else {
+            Ivl::from(0.)
+        };
+        let out = target.out();
+        let step = one * e.dot(out) + (two + bend) * f.dot(out);
+        let over = target.under(p, off) + step;
+        // The rails run along `f` and `e`. On a round support `e` turns with the step.
+        let (e, outward, bent) = match radius {
+            Some(r) => {
+                let near = Ivl::new(-2. * reach, 2. * reach);
+                let h = h.map(|x| x + near);
+                // Over `length` the tangent turns by this much at most, always towards the axis,
+                // so the slope loses no more. It loses nothing where that turn is surely steeper
+                // against the plane: `s cos + w sin >= s` for a turn up to 1 and `w` no less.
+                let size = Ivl::from(out.norm().hi);
+                let turn = Ivl::from(length) / Ivl::from(r.abs());
+                let loss = (turn * size).hi;
+                let steeper = h.dot(out) / h.norm() * Ivl::from(way);
+                let bent = if turn.hi <= 1. && steeper.lo >= loss {
+                    0.
+                } else {
+                    loss
+                };
+                (h.cross(across), r.signum(), bent)
+            }
+            None => (e, 1., 0.),
+        };
+        let det = g.dot(e);
+        let (on_two, on_one) = (e.dot(out), f.dot(out));
+        if (on_two / det).lo <= 0. || (on_one / det * Ivl::from(outward)).lo <= 0. {
+            return None;
+        }
+        let one = Ivl::from(on_one.mig()) / f.norm();
+        let two = Ivl::from(on_two.mig()) / e.norm() - Ivl::from(bent);
+        let most = (Ivl::from(one.lo.min(two.lo)) * Ivl::from(length)).lo;
+        over.is_finite().then_some((over, most))
+    }
+
+    /// Whether the asked plane reaches the line everywhere between the bevel's two ends. The
+    /// bevel and the plane may each lean along it within rounding, so nothing is read once for
+    /// the whole line: the plane is held against the line itself at both ends.
+    ///
+    /// What rounding leaves open counts against the bevel's going, all of it. What may be left
+    /// of the bevel is a length: half the zone along either rail, so no more than a zone from
+    /// rail to rail. A circular end can run arbitrarily fast near a tangency, so a millionth of the
+    /// zone in travel bounds it as well.
+    fn reached(
+        &self,
+        target: &super::rim::Target,
+        p: Point3,
+        n: Vec3,
+        way: f64,
+        zone: f64,
+    ) -> bool {
+        let past = |t: f64| {
+            let q = self.on + self.along * t;
+            // How far the bevel had to go here, and the most the plane can leave of it.
+            let far = q.dot(n) * way;
+            self.over(target, p, q, zone * 0.5, way)
+                .is_some_and(|(over, most)| {
+                    let left = if way > 0. { over.hi } else { -over.lo };
+                    far > zone && left <= most.min(zone * 1e-6)
+                })
+        };
+        self.ends.iter().all(|&end| {
+            crossings(p + self.on, self.along, end).is_some_and(|ts| ts.into_iter().all(past))
         })
     }
 }
 
-/// How far along the unit `e` the ridge through `c` leaves the face at one
-/// end of the bevel, whose edge with the bevel has the corners `rim`.
-/// A line along `e` meets a round face twice. The distance of such lines
-/// from the axis is convex, so between the rails and the ridge none turns
-/// tangent, and the corners tell which meeting is kept. Where they do
-/// not, both count.
-fn leaves(face: scx_brep::Face<'_>, c: Point3, e: Vec3, rim: [Point3; 2]) -> Option<[f64; 2]> {
-    let eps = 128. * f64::EPSILON;
-    // The offset of `c` from the centre `o` and the ridge's direction,
-    // both across the axis.
-    let round = |o: Point3, w: Vec3, d: Vec3, r: f64| {
+/// Where the line through `o` along the unit vector `d` crosses the surface of `face`, on
+/// either branch: the end of a rail is one of them.
+fn crossings(o: Point3, d: Vec3, face: scx_brep::Face<'_>) -> Option<[f64; 2]> {
+    let round = |to: Vec3, d: Vec3, r: f64| {
         let dd = d.dot(d);
-        let mid = -w.dot(d) / dd;
-        let near = w + d * mid;
-        let half = ((r - near.length()) * (r + near.length()) / dd).sqrt();
-        let [a, b] = rim.map(|q| (q - o).dot(d));
-        let clear = eps * r;
-        (dd > eps && half.is_finite()).then(|| {
-            if a > clear && b > clear {
-                [mid + half; 2]
-            } else if a < -clear && b < -clear {
-                [mid - half; 2]
-            } else {
-                [mid - half, mid + half]
-            }
-        })
+        let mid = -to.dot(d) / dd;
+        let off = to + d * mid;
+        let half = ((r - off.length()) * (r + off.length()) / dd).sqrt();
+        [mid - half, mid + half]
     };
-    let at = match face.surface() {
-        Surface::Plane(_) => {
-            let (z, w) = outward_plane(face)?;
-            let rate = e.dot(w);
-            if rate.abs() <= eps {
-                return None;
-            }
-            [-over(c, (z, w)) / rate; 2]
+    let ts = match face.surface() {
+        Surface::Plane(q) => {
+            let m = q.frame().z().as_vec();
+            [(q.frame().origin() - o).dot(m) / d.dot(m); 2]
         }
-        Surface::Sphere(s) => {
-            let o = s.frame().origin();
-            round(o, c - o, e, s.radius().mm())?
-        }
-        Surface::Cylinder(s) => {
-            let axis = s.frame().z().as_vec();
-            let across = |v: Vec3| v - axis * v.dot(axis);
-            let o = beside(s.frame().origin(), axis, c);
-            round(o, across(c - o), across(e), s.radius().mm())?
+        Surface::Sphere(s) => round(o - s.frame().origin(), d, s.radius().mm()),
+        Surface::Cylinder(c) => {
+            let axis = c.frame().z().as_vec();
+            let flat = |v: Vec3| v - axis * v.dot(axis);
+            round(flat(o - c.frame().origin()), flat(d), c.radius().mm())
         }
         _ => return None,
     };
-    at.iter().all(|t| t.is_finite()).then_some(at)
+    ts.iter().all(|t| t.is_finite()).then_some(ts)
 }
 
 /// A cylindrical or spherical end can give the bevel a curved boundary and curved
 /// spokes. Its two planar rails still meet on a straight line. Intersect
 /// the supports in a section normal to that line. The ordinary deletion
 /// must then certify the finite ends on the trimmed neighbouring faces.
-fn rail_meeting(
-    b: &Brep,
+fn rail_meeting<'a>(
+    b: &'a Brep,
     id: FaceId,
     ids: &BTreeMap<FaceId, usize>,
     p: Point3,
     n: Vec3,
-) -> Option<RailMeeting> {
+) -> Option<Meeting<'a>> {
     let f = b.face(id)?;
     let edges = f.loops().next()?.uses();
-    let from = f.uses().next()?.start().point();
-    let mut sides = Vec::with_capacity(4);
     if edges.len() != 4 {
         return None;
     }
     let mut rails = [None; 4];
+    let mut sides = [None; 4];
     let mut curved = false;
     let mut generator = None;
-    let zone = b.resolution().zone().mm();
-    for (i, (rail, u)) in rails.iter_mut().zip(edges).enumerate() {
+    for (i, ((rail, side), u)) in rails.iter_mut().zip(&mut sides).zip(edges).enumerate() {
         let edge = u.edge();
         let other = edge.fins().find(|a| a.face != id)?.face;
         if edge.fins().len() != 2 || ids.contains_key(&other) {
             return None;
         }
         let face = b.face(other)?;
-        sides.push((face, [u.start().point(), u.end().point()]));
+        *side = Some(face);
         match face.surface() {
             Surface::Plane(_) if straight(edge) => *rail = outward_plane(face),
             Surface::Sphere(_) => curved = true,
@@ -599,40 +658,40 @@ fn rail_meeting(
     }
     if let Some((wall, q, i)) = generator {
         rails.rotate_left(i);
-        let [None, Some(a), Some(opposite), Some(b)] = rails else {
+        sides.rotate_left(i);
+        let [None, Some((_, a)), Some(opposite), Some((_, b))] = rails else {
             return None;
         };
-        let slack = zone * 1e-6;
-        return axial_meeting(wall, q, n, opposite, [a, b], slack);
+        let ends = [sides[1]?, sides[3]?];
+        return axial_meeting(wall, q, p, n, opposite, [a, b], ends);
     }
     let [a, b, c, d] = rails;
-    let ((x, u), (y, v), first) = match (a, b, c, d) {
-        (Some(a), _, Some(c), _) => (a, c, 1),
-        (_, Some(b), _, Some(d)) => (b, d, 0),
+    let ((x, u), (y, v), ends) = match (a, b, c, d) {
+        (Some(a), _, Some(c), _) => (a, c, [sides[1]?, sides[3]?]),
+        (_, Some(b), _, Some(d)) => (b, d, [sides[0]?, sides[2]?]),
         _ => return None,
     };
-    let at = planar_meeting(p, n, (x, u), (y, v))?;
-    // The ridge beside the bevel, and where it meets the two end faces.
     let along = u.cross(v);
-    let onto = |q: Point3| {
-        q - (v.cross(along) * over(q, (x, u)) + along.cross(u) * over(q, (y, v))) / along.dot(along)
-    };
-    let ridge = onto(from);
-    let e = along / along.length();
-    let tilt = triple(n, u, v) / along.length();
-    let mut ends = vec![(ridge, at)];
-    let mut open = None;
-    for (side, rim) in sides.into_iter().skip(first).step_by(2) {
-        match leaves(side, ridge, e, rim) {
-            Some(stops) => ends.extend(stops.map(|t| (onto(ridge + e * t), at + tilt * t))),
-            None => open = Some([u, v]),
-        }
+    let vv = along.dot(along);
+    let eps = 128. * f64::EPSILON;
+    if vv <= eps || along.dot(n).abs() > eps * vv.sqrt() {
+        return None;
     }
-    Some(RailMeeting {
-        at,
+    // The moving plane must separate the two supports as a bevel.
+    let alpha = n.cross(v).dot(along) / vv;
+    let beta = u.cross(n).dot(along) / vv;
+    if alpha <= eps || beta <= eps {
+        return None;
+    }
+    let (s, t) = ((x - p).dot(u), (y - p).dot(v));
+    let on = (v.cross(along) * s + along.cross(u) * t) / vv;
+    let along = along / vv.sqrt();
+    Some(Meeting {
+        on,
+        along,
+        supports: [Support::Plane(x, u), Support::Plane(y, v)],
+        across: along,
         ends,
-        open,
-        slide: None,
     })
 }
 
@@ -838,29 +897,23 @@ fn joined(
 /// of two line-circle intersections. Keep the branch of the original
 /// rail and require the moving normal between both support normals
 /// throughout the sweep. The transverse caps stay fixed.
-///
-/// The flat rail may lean from the axis by a few rounding units. The
-/// ridge then moves round the circle along the run, in a curve. It is
-/// followed along the circle's tangent, and given up where the curve
-/// can leave that tangent by more than `slack` anywhere on the run.
-/// The rounding of far coordinates across the axis counts against the
-/// same `slack`, as the circle magnifies it.
-fn axial_meeting(
+fn axial_meeting<'a>(
     wall: scx_brep::Face<'_>,
     q: Point3,
+    p: Point3,
     n: Vec3,
     (x, u): (Point3, Vec3),
-    ends: [(Point3, Vec3); 2],
-    slack: f64,
-) -> Option<RailMeeting> {
+    square: [Vec3; 2],
+    ends: [scx_brep::Face<'a>; 2],
+) -> Option<Meeting<'a>> {
     use scx_brep::FaceSide;
     let Surface::Cylinder(c) = wall.surface() else {
         return None;
     };
     let axis = c.frame().z().as_vec();
-    let origin = beside(c.frame().origin(), axis, q);
+    let origin = c.frame().origin();
     let eps = 128. * f64::EPSILON;
-    if u.dot(axis).abs() > eps || ends.iter().any(|&(_, e)| e.cross(axis).length() > eps) {
+    if u.dot(axis).abs() > eps || square.iter().any(|e| e.cross(axis).length() > eps) {
         return None;
     }
     let solid = |side| wall.shell(side).region().is_solid();
@@ -870,7 +923,7 @@ fn axial_meeting(
         _ => return None,
     };
     let t = axis.cross(u);
-    let at = -over(origin, (x, u));
+    let at = (x - origin).dot(u);
     let r = c.radius().mm();
     let d = (r - at.abs()) * (r + at.abs());
     if d <= eps * r * r {
@@ -890,50 +943,20 @@ fn axial_meeting(
     if !between(from - axis * from.dot(axis)) || !between(to) {
         return None;
     }
-    let foot = origin + to;
-    let rail = at;
-    let at = (to - from).dot(n);
-    let tilt = over(Point3::ORIGIN + n, (Point3::ORIGIN, axis));
-    let across = t * (rail / to.dot(t));
-    let slope = over(Point3::ORIGIN + axis, (Point3::ORIGIN, u));
-    // What a rounded coordinate of this size can move a point by, in the
-    // plane of the section.
-    let size = |p: Point3| {
-        let across = |v: Vec3| (p.x * v.x).abs() + (p.y * v.y).abs() + (p.z * v.z).abs();
-        across(u) + across(t)
-    };
-    let mut reached = Vec::with_capacity(2);
-    let mut miss = 0f64;
-    for (p, w) in ends {
-        let t = -over(foot, (p, w)) / axis.dot(w);
-        let end = foot + axis * t;
-        // Not read back from `end`, whose rounding can be larger.
-        let shift = slope * t;
-        // At `a` from the axis the circle stands sqrt(r^2 - a^2) out, with
-        // the second derivative r^2 / (r^2 - a^2)^(3/2), largest furthest out.
-        let far = rail.abs() + shift.abs();
-        let least = (r - far) * (r + far);
-        let bend = shift * shift * r * r / (2. * least * least.sqrt());
-        let placed = 2. * f64::EPSILON * (size(origin) + size(foot) + size(end) + 2. * r);
-        let error = bend + placed * r / least.sqrt();
-        let lean = (across - u) * shift;
-        if least <= eps * r * r || error.is_nan() || error > slack || !between(to + lean) {
-            return None;
-        }
-        let end = end + lean;
-        // A far start can round the coordinate of a near cap away.
-        let off = (over(end, (p, w)) / axis.dot(w)).abs();
-        if !off.is_finite() {
-            return None;
-        }
-        miss = miss.max(off);
-        reached.push((end, at + tilt * t + lean.dot(n)));
-    }
-    Some(RailMeeting {
-        at,
-        ends: reached,
-        open: None,
-        slide: Some((axis, miss)),
+    // The rail lies on both supports. The plane is parallel to the axis within rounding only,
+    // and the line follows it.
+    let along = u.cross(to);
+    let along = along / along.length();
+    let on = to - from + (q - p);
+    Some(Meeting {
+        on: on - along * on.dot(along),
+        along,
+        supports: [
+            Support::Plane(x, u),
+            Support::Round(origin, axis, r * sign * c.sense().sign()),
+        ],
+        across: axis,
+        ends,
     })
 }
 
@@ -1592,129 +1615,140 @@ fn a_long_bevel_is_measured_at_both_ends_of_its_ridge() {
     }
 }
 
-/// A bevel along a cylinder's generator, against a flat rail that leans from the axis by 2e-14.
-/// Near tangency over 2e9 the ridge moves round the circle by 0.008, far from its tangent, and
-/// the tangent's answer depends on the end the walk starts at. That is given up from both ends.
-/// With no lean, or away from tangency on a shorter run, the ridge is known at both caps.
-#[test]
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
-fn a_leaning_rail_is_followed_round_a_cylinder_only_where_its_tangent_holds() {
-    use scx_brep::{Document, op::PlainCx};
-    use scx_num::{frame::Frame, units::Length};
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
-    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-    for (h, lean, plane, known) in [
-        (2e9, 2e-14, 9.9999, false),
-        (2e9, 0., 9.9999, true),
-        (1e8, 2e-14, 6., true),
-    ] {
+mod tests {
+    use scx_brep::{Brep, Document, FaceId, op::PlainCx};
+    use scx_num::{
+        frame::Frame,
+        units::Length,
+        vector3d::{Point3, Vec3},
+    };
+    use scx_surface::{Plane, Surface};
+
+    use super::super::{Request, rim};
+    use super::{Meeting, Support};
+
+    /// A pin about the z axis through y = 1000: its wall is a round end across the y axis, and a
+    /// plane face of the block beside it a flat one.
+    fn ends() -> [(Brep, FaceId); 2] {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
         let mm = Length::from_mm;
-        let b = scx_make::cylinder(&frame, mm(10.), mm(h), cx).unwrap().body;
-        let wall = b
+        let at = Frame::new(Point3::new(0., 1000., -5.), Vec3::Z, Vec3::X).unwrap();
+        let pin = scx_make::cylinder(&at, mm(100.), mm(10.), cx).unwrap().body;
+        let block = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+            .unwrap()
+            .body;
+        let wall = pin
             .faces()
             .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-            .unwrap();
-        let slack = b.resolution().zone().mm() * 1e-6;
-        let caps = [
-            (Point3::ORIGIN, -Vec3::Z),
-            (Point3::new(0., 0., h), Vec3::Z),
-        ];
-        let rail = (Point3::new(-plane, 0., 0.), Vec3::new(1., 0., -lean));
-        // The bevel y = 0.01, its generator stored from either cap.
-        for start in [0., h] {
-            let q = Point3::new(-(100f64 - 1e-4).sqrt(), 0.01, start);
-            let met = axial_meeting(wall, q, Vec3::Y, rail, caps, slack);
-            assert_eq!(met.is_some(), known, "{h} {lean} from {start}");
-            for ((_, travel), z) in met.into_iter().flat_map(|m| m.ends).zip([0., h]) {
-                let a = plane - lean * z;
-                let want = ((10. - a) * (10. + a)).sqrt() - 0.01;
-                assert!((travel - want).abs() < 2. * slack, "{travel} {want} at {z}");
+            .unwrap()
+            .id();
+        let flat = block
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y.abs() > 0.5)
+            })
+            .unwrap()
+            .id();
+        [(pin, wall), (block, flat)]
+    }
+
+    /// Whether the plane with normal `(-slope, 0, up)` that the y axis stands `short` proud of
+    /// reaches that axis, for a bevel of slope `old` it stood `deep` proud of. Both lengths below
+    /// 0: the bevel comes from the other side.
+    fn reached(
+        supports: [Support; 2],
+        up: f64,
+        [old, deep]: [f64; 2],
+        [slope, short]: [f64; 2],
+    ) -> bool {
+        let ends = ends();
+        let id = ends[0].1;
+        let p = Point3::new(0., 0., -up * deep);
+        let n = Vec3::new(-old, 0., up);
+        let at = Point3::new(0., 0., -up * short);
+        let asked = Frame::new(at, Vec3::new(-slope, 0., up), Vec3::Y).unwrap();
+        let asked = [(id, Surface::Plane(Plane::new(asked)))];
+        let target = rim::target(Request::Supports(&asked), 0, id, p, n).unwrap();
+        let meeting = Meeting {
+            on: Vec3::Z * (up * deep),
+            along: Vec3::Y,
+            supports,
+            across: Vec3::Y,
+            ends: ends.each_ref().map(|(b, id)| b.face(*id).unwrap()),
+        };
+        let zone = Document::default().resolution().zone().mm();
+        meeting.reached(&target, p, n, deep.signum(), zone)
+    }
+
+    /// What is left of a bevel 2e9 wide is read by the slope of the plane asked for. The old
+    /// one is over three times as steep, and by it one and a half zones of the top would count
+    /// as half of one.
+    #[test]
+    fn what_is_left_of_a_rail_is_read_by_the_asked_slope() {
+        let top = Support::Plane(Point3::ORIGIN, Vec3::Z);
+        let side = Support::Plane(Point3::ORIGIN, Vec3::new(-0.6, 0., 0.8));
+        for (old, asked, gone) in [
+            (2e-14, [6e-15, 9e-20], false),
+            (2e-14, [6e-15, 2e-20], true),
+            (2e-14, [2e-14, 9e-20], true),
+            (2e-14, [2e-14, 1.1e-19], false),
+            // Turned past the top it is no bevel, however far it stands out.
+            (1e-14, [-1e-15, 0.], false),
+            (1e-14, [-1e-15, -1e-6], false),
+        ] {
+            let got = reached([side, top], 1., [old, 4e-5], asked);
+            assert_eq!(got, gone, "{old:e} {asked:?}");
+        }
+    }
+
+    /// The same on a round support of radius 10 whose tangent at the line is that top. Over half
+    /// a zone it bends by up to half of the slope 1e-6. On a bar that shortens the rail for a
+    /// bevel moving out and lengthens it for one moving in, in a hole the other way round.
+    #[test]
+    fn what_is_left_of_a_round_rail_is_read_by_the_way_it_bends() {
+        let side = Support::Plane(Point3::ORIGIN, Vec3::new(-0.6, 0., 0.8));
+        let bar = Support::Round(Point3::new(0., 0., -10.), Vec3::Y, 10.);
+        let hole = Support::Round(Point3::new(0., 0., 10.), Vec3::Y, -10.);
+        for (support, way, bends_on) in [
+            (bar, 1., true),
+            (bar, -1., false),
+            (hole, 1., false),
+            (hole, -1., true),
+        ] {
+            for (slope, short, gone) in [
+                (1e-6, 2e-12, true),
+                (1e-6, 4e-12, bends_on),
+                (1e-6, 6e-12, false),
+                (1e-6, 0., true),
+                // Within half a zone the wall can bend past a plane this shallow.
+                (1e-7, 0., bends_on),
+            ] {
+                let old = [slope, way * 4e-5];
+                let got = reached([side, support], 1., old, [slope, way * short]);
+                assert_eq!(got, gone, "{support:?} {way} {slope:e} {short:e}");
             }
         }
     }
-}
 
-/// The same on an axis turned to (0.6, 0, 0.8), 2^31 long. A coordinate there is rounded by up to
-/// 2^-23, which the circle magnifies 200 times. Read from the rounded cap point the ridge was
-/// 1.2e-5 off, to either side by the sign of the quarter step. Both are given up from both ends.
-/// The same rail on a run of 64 is known.
-#[test]
-#[allow(clippy::unwrap_used)]
-fn a_rail_on_a_turned_cylinder_is_given_up_where_far_coordinates_round() {
-    use scx_brep::{Document, op::PlainCx};
-    use scx_num::{frame::Frame, units::Length};
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
-    let (axis, x) = (Vec3::new(0.6, 0., 0.8), Vec3::new(0.8, 0., -0.6));
-    let frame = Frame::new(Point3::ORIGIN, axis, x).unwrap();
-    let mm = Length::from_mm;
-    let half = f64::EPSILON / 2.;
-    let quarter = 1. / 16_777_216.;
-    let far = 2_147_483_648.;
-    let turned = Vec3::new(0.8 - half, 0., -0.6 - half);
-    for (h, r, a, u, known) in [
-        (far, 100_001.25, 1e5 - quarter, turned, false),
-        (far, 100_001.25, 1e5 + quarter, turned, false),
-        (64., 10., 6., turned, true),
-    ] {
-        let b = scx_make::cylinder(&frame, mm(r), mm(h), cx).unwrap().body;
-        let wall = b
-            .faces()
-            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-            .unwrap();
-        let slack = b.resolution().zone().mm() * 1e-6;
-        let caps = [(Point3::ORIGIN, -axis), (Point3::ORIGIN + axis * h, axis)];
-        let rail = (Point3::ORIGIN - x * a, u);
-        for start in [0., h] {
-            let q = Point3::ORIGIN - x * (r * r - 1e-4).sqrt() + Vec3::Y * 0.01 + axis * start;
-            let met = axial_meeting(wall, q, Vec3::Y, rail, caps, slack);
-            assert_eq!(met.is_some(), known, "{h} {a} from {start}");
-        }
-    }
-}
-
-/// Caps at -2^32 and 2^88: from the far cap the near one is rounded to 0, and a target tilted by
-/// 2^-47 along the ridge looked reached there while 2^-15 short. It is declined from both ends.
-/// A target parallel to the ridge does not see the rounding, and one 2^-14 further out clears it.
-#[test]
-#[allow(clippy::unwrap_used)]
-fn a_tilted_target_is_held_to_a_cap_that_a_far_start_rounds_away() {
-    use scx_brep::{Document, op::PlainCx};
-    use scx_num::{frame::Frame, units::Length};
-    let doc = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&doc);
-    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-    let mm = Length::from_mm;
-    // Only its side is asked for. The caps are given apart.
-    let b = scx_make::cylinder(&frame, mm(10.), mm(64.), cx)
-        .unwrap()
-        .body;
-    let wall = b
-        .faces()
-        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-        .unwrap();
-    let slack = b.resolution().zone().mm() * 1e-6;
-    let near = 4_294_967_296.;
-    let far = near * near * 16_777_216.;
-    let tilt = 1. / (near * 32_768.);
-    let point = |y, z| Point3::new(0., y, z);
-    let caps = [(point(0., -near), -Vec3::Z), (point(0., far), Vec3::Z)];
-    let rail = (Point3::new(-6., 0., 0.), Vec3::X);
-    for start in [-near, far] {
-        let q = Point3::new(-(100f64 - 1e-4).sqrt(), 0.01, start);
-        let met = axial_meeting(wall, q, Vec3::Y, rail, caps, slack).unwrap();
-        for (y, lean, known) in [
-            (8., -tilt, false),
-            (8., 0., true),
-            (8. + 2. * near * tilt, -tilt, true),
+    /// In a sharp wedge the asked plane can face against the round support, and then the same bar
+    /// bends the other way against it.
+    #[test]
+    fn a_plane_facing_a_bar_turns_its_bend_round() {
+        let side = Support::Plane(Point3::ORIGIN, Vec3::new(-1e-7, 0., -1.));
+        let bar = Support::Round(Point3::new(0., 0., -10.), Vec3::Y, 10.);
+        for (way, short, gone) in [
+            (1., 2e-12, true),
+            (1., 4e-12, false),
+            (-1., 4e-12, true),
+            (-1., 6e-12, false),
         ] {
-            let target = Some((point(y, 0.), Vec3::new(0., 1., lean)));
-            let reached = met.reached(Vec3::Y, 8., target, slack);
-            assert_eq!(reached, known, "{y} {lean} from {start}");
+            let old = [1e-6, way * 4e-5];
+            let got = reached([side, bar], -1., old, [1e-6, way * short]);
+            assert_eq!(got, gone, "{way} {short:e}");
         }
     }
 }

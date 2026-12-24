@@ -41,6 +41,7 @@
 //! id order, and are deterministic.
 
 use core::fmt;
+use core::ops::ControlFlow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -52,7 +53,9 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap, pcurve_edge_gap};
+use scx_surface::{
+    Aim, Bracket, GapError, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_gap_under,
+};
 
 use super::Draft;
 use super::curve_join;
@@ -559,39 +562,90 @@ pub(crate) fn larger(
 /// where neither search bounds it closer: an edge that states no accuracy is within it. Where
 /// the distance is proved to be more than `zone`, its own upper end. A figure at or under
 /// `floor` is not made finer.
+///
+/// The sample site [`BoundSite::PcurveEdgeGap`](scx_num::cert::BoundSite::PcurveEdgeGap)
+/// ([`pcurve_gap_under`], row PF8014), for each use. The Prove arm is the searches above. Under
+/// [`Proofs::Sample`] a use whose largest distance seen at the pin's samples, twice over, is
+/// within `zone` states that twice, and the basis it owes is given with the figure; any other
+/// use is searched as under Prove. No width is added to what is seen: the searches read these
+/// joins to `1e-13` or so, and the join's own move is counted beside it.
 fn off_face(
+    proofs: Proofs,
     rec: &FaceRecord,
     id: EdgeId,
-    curve: &Curve,
-    interval: &Extent1d,
+    (curve, interval): (&Curve, &Extent1d),
     floor: f64,
     zone: f64,
-) -> f64 {
-    let aim = Aim::Width(zone / 1024.0);
+) -> (f64, Option<Basis>) {
+    let surface = &rec.surface;
     let mut least = zone;
+    let mut owed = None;
     for u in rec.loops.iter().flat_map(|l| &l.uses) {
         if u.edge != id || least <= floor {
             continue;
         }
-        if let UseGeom::Pcurve { curve: pc, .. } = &u.geom {
-            let surface = &rec.surface;
-            let mut budget = gap_budget(surface, pc, curve, interval);
-            let image =
-                pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
-            least = reached(image).map_or(least, |g| least.min(g.upper()));
-            if least > floor {
-                let mut budget = gap_budget(surface, pc, curve, interval);
-                let whole =
-                    curve_surface_gap(curve, interval, surface, aim, &mut budget, &Stop::new());
-                match reached(whole) {
-                    Some(g) if g.exceeds(zone) == Some(true) => return g.upper(),
-                    Some(g) => least = least.min(g.upper()),
-                    None => {}
-                }
+        let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
+            continue;
+        };
+        let known = least;
+        let Ok(read) = pcurve_gap_under(
+            proofs,
+            (surface, pc, curve, interval),
+            Length::from_mm(zone),
+            || {
+                Ok::<_, core::convert::Infallible>(searched_off(
+                    surface,
+                    pc,
+                    (curve, interval),
+                    (known, floor, zone),
+                ))
+            },
+            |twice| ControlFlow::Continue(twice.mm()),
+        );
+        let (read, stamp) = read.into_parts();
+        match read {
+            ControlFlow::Break(past) => return (past, None),
+            ControlFlow::Continue(g) if g < least => {
+                least = g;
+                owed = stamp.into_basis();
             }
+            ControlFlow::Continue(_) => {}
         }
     }
-    least
+    (least, owed)
+}
+
+/// The Prove arm of [`off_face`] for one use, of image `pc`: the least of `known` and what the
+/// searches bound the distance by, or `Break` with its upper end where it is proved to be more
+/// than `zone`.
+fn searched_off(
+    surface: &Surface,
+    pc: &Curve2,
+    (curve, interval): (&Curve, &Extent1d),
+    (known, floor, zone): (f64, f64, f64),
+) -> ControlFlow<f64, f64> {
+    let aim = Aim::Width(zone / 1024.0);
+    let mut budget = gap_budget(surface, pc, curve, interval);
+    let image = pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
+    let least = reached(image).map_or(known, |g| known.min(g.upper()));
+    if least <= floor {
+        return ControlFlow::Continue(least);
+    }
+    let mut budget = gap_budget(surface, pc, curve, interval);
+    let whole = curve_surface_gap(curve, interval, surface, aim, &mut budget, &Stop::new());
+    match reached(whole) {
+        Some(g) if g.exceeds(zone) == Some(true) => ControlFlow::Break(g.upper()),
+        Some(g) => ControlFlow::Continue(least.min(g.upper())),
+        None => ControlFlow::Continue(least),
+    }
+}
+
+/// What two figures owe together, `None` where neither owes.
+fn both(a: Option<Basis>, b: Option<Basis>) -> Option<Basis> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.join(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// The bracket a gap search gives, met or not: each end is proved either way.
@@ -622,10 +676,10 @@ fn unproved(r: &Recorded) -> Recorded {
 /// (PF2139, PF7524), as proof of the claim given with it, which must hold of `off` as well;
 /// `None` where none did.
 ///
-/// `off` is how far their uses say the edges stand from their faces, and the basis of one that
-/// is not certified ([`Draft::stood_off`]): a blend's rail on its group's one form stands that
-/// far from the intersection before it moves (PF7072). The record counts it, and is no
-/// certificate where it is none.
+/// `off` is how far their uses say the edges stand from their faces, and the basis of those that
+/// are not certified ([`Draft::stood_off`]): a blend's rail on its group's one form stands that
+/// far from the intersection before it moves (PF7072). The record counts it and owes what they
+/// owe, whether the pair had a record or not, and is no certificate where one of them is none.
 #[allow(clippy::option_option)] // no answer, and an edge with no record
 fn moved(
     kept: Option<Arc<Recorded>>,
@@ -645,20 +699,28 @@ fn moved(
             by
         };
         let acc = Accuracy::new(Length::from_mm(sum))?;
-        let basis = owed.unwrap_or_else(|| {
-            Basis::Certified(Cert {
-                claim,
-                bound: acc.length(),
-                method,
-                reads: Reads::NONE,
-            })
-        });
-        return Some(Some(Arc::new(Recorded { acc, basis })));
+        let record = match owed {
+            Some(basis) => restated(&Recorded { acc, basis }, acc),
+            None => Recorded {
+                acc,
+                basis: Basis::Certified(Cert {
+                    claim,
+                    bound: acc.length(),
+                    method,
+                    reads: Reads::NONE,
+                }),
+            },
+        };
+        return Some(Some(Arc::new(record)));
     };
     // rounded up
     let sum = (k.acc.length().mm().max(off) + by) * (1.0 + f64::EPSILON);
     let acc = Accuracy::new(Length::from_mm(sum))?;
-    Some(Some(Arc::new(restated(&k, acc))))
+    let mut record = restated(&k, acc);
+    if let Some(owed) = owed {
+        record.basis = record.basis.join(owed);
+    }
+    Some(Some(Arc::new(record)))
 }
 
 /// `r` stating `acc` in place of its own accuracy: no longer proved, its bound written anew.
@@ -1215,7 +1277,8 @@ impl Draft {
     /// takes out of `kept` itself ([`KeptUses::forget`]). Under [`Proofs::Sample`] a joined
     /// curve standing near its face's surface has its gap measured as the pin measures it
     /// with certification off where that is well within the reach (bound site
-    /// `PcurveEdgeGap`, recorded Sampled on the use), not searched to a proof.
+    /// `PcurveEdgeGap`, recorded Sampled on the use), not searched to a proof; and so has a piece
+    /// that states no accuracy, whose distance the joined edge's record counts and then owes.
     ///
     /// # Errors
     ///
@@ -1240,7 +1303,7 @@ impl Draft {
         if let Some(e) = facing {
             self.turn_edge(e);
         }
-        let plan = match self.splice(vertex, &stars, *doc) {
+        let plan = match self.splice(vertex, &stars, *doc, proofs) {
             Ok(plan) => plan,
             Err(skip) => {
                 if let Some(b) = before {
@@ -1303,7 +1366,7 @@ impl Draft {
         if let Some(e) = self.facing_at(vertex, &stars) {
             self.turn_edge(e);
         }
-        let plan = match self.splice(vertex, &stars, *doc) {
+        let plan = match self.splice(vertex, &stars, *doc, proofs) {
             Ok(plan) => plan,
             Err(skip) => {
                 *self = backup;
@@ -1872,7 +1935,19 @@ impl Draft {
     /// the route's bound on how far the kept curve lies from the replaced ones. A pair with
     /// no recorded accuracy takes the joint knot's certified removal bound as its record
     /// when that is all that moved (PF2139); one whose join moves it otherwise is left.
-    fn splice(&self, v: VertexId, stars: &Stars, doc: Document) -> Result<JoinPlan, Skip> {
+    /// A piece that states none stands off its faces too, by its uses' records or measured, and
+    /// the joined edge's first record counts that ([`Draft::first_record`], row PF8014).
+    ///
+    /// perf: PF8014: that measure is the gap searches of [`Draft::unstated_off`], for pairs that
+    /// state nothing and are moved. On a blend's long traced rail one takes 0.05 to 0.14 s, up to
+    /// 0.7 of a small fillet; under [`Proofs::Sample`] the samples of [`off_face`] take 0.1 ms.
+    fn splice(
+        &self,
+        v: VertexId,
+        stars: &Stars,
+        doc: Document,
+        proofs: Proofs,
+    ) -> Result<JoinPlan, Skip> {
         let Pair {
             first: (first, g_first),
             second: (second, g_second),
@@ -1943,18 +2018,11 @@ impl Draft {
         if kept.is_none() && joined.grown > curve_join::JOINT * gap {
             return Err(Skip::Left(Why::Interval));
         }
+        // of each face alone, as in a run-on: no search reads where two of them meet
         let certified =
-            (joined.grown == joined.removed).then_some((Claim::CurveToIntersection, joined.method));
-        // a mark alone states no figure, and nothing here gives it one unless the join moves it
-        let kept = match kept {
-            Some(k) if joined.grown > 0.0 || k.stated().is_some() => {
-                let zone = doc.resolution().zone().mm();
-                let pair = [(first, g_first), (second, g_second)];
-                let k = self.over_unstated(k, &pair, &faces, zone);
-                Some(k.ok_or(Skip::Left(Why::Interval))?)
-            }
-            k => k,
-        };
+            (joined.grown == joined.removed).then_some((Claim::CurveOnSurfaces, joined.method));
+        let zone = doc.resolution().zone().mm();
+        let pair = [(first, g_first), (second, g_second)];
         // what the uses said the pieces stood off counts by whichever route the join moved them: a
         // joint knot's removal stated the move alone, `4.2e-13` certified on a cone rib's round for
         // a curve `2.4e-7` off its face (PF7592)
@@ -1963,8 +2031,17 @@ impl Draft {
         } else {
             (0.0, None)
         };
-        let accuracy =
-            moved(kept, joined.grown, certified, off).ok_or(Skip::Left(Why::Interval))?;
+        let accuracy = match kept {
+            // a mark alone states no figure, and nothing here gives it one unless the join moves it
+            Some(k) if joined.grown > 0.0 || k.stated().is_some() => self
+                .over_unstated(k, &pair, &faces, zone, proofs)
+                .and_then(|k| moved(Some(k), joined.grown, certified, off)),
+            None if joined.grown > 0.0 => self
+                .first_record(&pair, joined.grown, certified, off, &faces, (zone, proofs))
+                .map(Some),
+            k => Some(k),
+        }
+        .ok_or(Skip::Left(Why::Interval))?;
         let interval = joined.interval;
         let keep = first.min(second);
         let gone = first.max(second);
@@ -2000,7 +2077,8 @@ impl Draft {
     }
 
     /// How far `edges` may stand from `faces` by their uses' records: the largest bound, and the
-    /// basis of one that is not certified, if any.
+    /// basis of those that are not certified, if any, which owes what each of them owes, whichever
+    /// is the largest and whichever face comes first.
     fn stood_off(&self, edges: &[EdgeId], faces: &[FaceId]) -> (f64, Option<Basis>) {
         let records = faces
             .iter()
@@ -2011,7 +2089,7 @@ impl Draft {
             .filter_map(|u| u.bound.as_ref());
         records.fold((0.0, None), |(off, unproved), r| {
             let own = (!matches!(r.basis, Basis::Certified(_))).then_some(r.basis);
-            (r.acc.length().mm().max(off), unproved.or(own))
+            (r.acc.length().mm().max(off), both(unproved, own))
         })
     }
 
@@ -2033,28 +2111,37 @@ impl Draft {
         pieces: &[(EdgeId, &EdgeGeom)],
         faces: &[FaceId],
         zone: f64,
+        proofs: Proofs,
     ) -> Option<Arc<Recorded>> {
         let had = kept.acc.length().mm();
-        let most = self.unstated_off(had, pieces, faces, zone);
-        if most <= had {
-            return Some(kept);
+        let (most, seen) = self.unstated_off(had, pieces, faces, zone, proofs);
+        let mut record = if most <= had {
+            kept
+        } else {
+            Arc::new(restated(&kept, Accuracy::new(Length::from_mm(most))?))
+        };
+        if let Some(seen) = seen {
+            let r = Arc::make_mut(&mut record);
+            r.basis = r.basis.join(seen);
         }
-        let acc = Accuracy::new(Length::from_mm(most))?;
-        Some(Arc::new(restated(&kept, acc)))
+        Some(record)
     }
 
     /// `had`, or how far a piece of `pieces` that states no accuracy lies from `faces`' surfaces
-    /// where that is more ([`Draft::over_unstated`]).
+    /// where that is more ([`Draft::over_unstated`]), and what it owes where a distance was read
+    /// at samples under `proofs` ([`off_face`]), be it the largest or not.
     fn unstated_off(
         &self,
         had: f64,
         pieces: &[(EdgeId, &EdgeGeom)],
         faces: &[FaceId],
         zone: f64,
-    ) -> f64 {
+        proofs: Proofs,
+    ) -> (f64, Option<Basis>) {
         let mut most = had;
+        let mut owed: Option<Basis> = None;
         if had >= zone {
-            return most;
+            return (most, owed);
         }
         for &(id, g) in pieces {
             let EdgeShape::Curve { curve, interval } = &g.shape else {
@@ -2067,10 +2154,12 @@ impl Draft {
                 let Some(rec) = self.t.faces.get(*f) else {
                     continue;
                 };
-                most = most.max(off_face(rec, id, curve, interval, most, zone));
+                let (off, seen) = off_face(proofs, rec, id, (curve, interval), most, zone);
+                most = most.max(off);
+                owed = both(owed, seen);
             }
         }
-        most
+        (most, owed)
     }
 
     /// The record of the edge that `pieces`, on one curve and running on, join into, which may
@@ -2104,22 +2193,50 @@ impl Draft {
         };
         if let Some(k) = kept {
             let k = self
-                .over_unstated(k, pieces, faces, zone)
+                .over_unstated(k, pieces, faces, zone, Proofs::Prove)
                 .ok_or(Why::Interval)?;
             return moved(Some(k), by, None, (off, owed)).ok_or(Why::Interval);
         }
-        let most = self.unstated_off(off, pieces, faces, zone);
-        // the distances are from the faces one by one, which says nothing of where two of them meet
         let proved = (Claim::CurveOnSurfaces, Method::Interval);
-        let record = moved(None, by, Some(proved), (most, owed)).ok_or(Why::Interval)?;
+        self.first_record(
+            pieces,
+            by,
+            Some(proved),
+            (off, owed),
+            faces,
+            (zone, Proofs::Prove),
+        )
+        .map(Some)
+        .ok_or(Why::Interval)
+    }
+
+    /// The record of an edge joined from `pieces` that all state none, the join moving it by
+    /// `by > 0` ([`moved`]): that, and how far they stand from `faces`, by their uses' records
+    /// (`off`) or measured, whichever is more ([`Draft::unstated_off`]). No record, on an edge or
+    /// on a use, says within the resolution, not nothing (rows PF7873, PF8014). The distances are
+    /// from the faces one by one, which says nothing of where two of them meet, so `certified`
+    /// claims no more than [`Claim::CurveOnSurfaces`] (row PF8176). No certificate where no
+    /// search bounds the distance within `zone`. `None` for a move that no method `certified`, or
+    /// a distance that is no accuracy.
+    fn first_record(
+        &self,
+        pieces: &[(EdgeId, &EdgeGeom)],
+        by: f64,
+        certified: Option<(Claim, Method)>,
+        (off, owed): (f64, Option<Basis>),
+        faces: &[FaceId],
+        (zone, proofs): (f64, Proofs),
+    ) -> Option<Arc<Recorded>> {
+        certified?;
+        let (most, seen) = self.unstated_off(off, pieces, faces, zone, proofs);
+        let owed = both(owed, seen);
+        let record = moved(None, by, certified, (most, owed))??;
         // the zone is an allowance, which no search proved
-        Ok(record.map(|r| {
-            if most >= zone {
-                Arc::new(unproved(&r))
-            } else {
-                r
-            }
-        }))
+        Some(if most >= zone {
+            Arc::new(unproved(&record))
+        } else {
+            record
+        })
     }
 
     fn plan_join(

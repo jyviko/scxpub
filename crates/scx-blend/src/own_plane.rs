@@ -312,16 +312,22 @@ pub(crate) mod tests {
         Surface::Nurbs(Arc::new(net.unwrap().with_period(axis).unwrap()))
     }
 
-    /// A block's top face on a net of period 1 along `axis` whose knots start at `base`, over
+    /// The top face of a block of this `size` on a net of period 1 along `axis` whose knots start at `base`, over
     /// `[base + 0.75, base + 1 + past]` of it, `past` 0 or 1/128: the last quarter flat, so is
     /// the net's first piece, `[base, base + 1/128]`, but for `bow` at its middle, then a flat
     /// margin and the way round behind. The trims are lines with the net's own numbers, all
     /// exact.
-    pub(crate) fn passing(axis: ParamAxis, base: f64, past: f64, bow: f64) -> (Brep, FaceId) {
+    pub(crate) fn passing(
+        size: [f64; 3],
+        axis: ParamAxis,
+        base: f64,
+        past: f64,
+        bow: f64,
+    ) -> (Brep, FaceId) {
         let doc = Document::default();
-        let block = made::block(&Frame::WORLD, [mm(8.0); 3], &doc).unwrap().body;
+        let block = made::block(&Frame::WORLD, size.map(mm), &doc).unwrap().body;
         let body = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
-        let id = top(&body, 8.0);
+        let id = top(&body, size[2]);
         let f = body.face(id).unwrap();
         let (s, over) = (f.surface().clone(), f.uv_box().unwrap());
         let (x, y) = (over.x_interval(), over.y_interval());
@@ -388,7 +394,7 @@ pub(crate) mod tests {
                 let past = 1.0 / 128.0;
                 let what = format!("{axis:?} from {base}");
                 let read = |past, bow| {
-                    let (body, id) = passing(axis, base, past, bow);
+                    let (body, id) = passing([8.0; 3], axis, base, past, bow);
                     let f = body.face(id).unwrap();
                     let at = f.uses().next().unwrap().edge().start().point();
                     let own = of_net(&body, id, at, None, Vec3::Z, tol()).unwrap();

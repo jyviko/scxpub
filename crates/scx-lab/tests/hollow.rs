@@ -83,3 +83,43 @@ fn a_pick_that_means_no_face_or_two_is_refused() {
         "lab_pick_undecided",
     );
 }
+
+/// What `rest` leaves unmet in the first mode.
+fn unmet(rest: &str) -> Vec<String> {
+    let first = block(rest).into_iter().next();
+    first.map_or_default(|m| m.unmet)
+}
+
+#[test]
+fn a_body_is_held_to_its_volume_and_its_count_of_solids() {
+    let two = "let two = union(b, box(frame([40.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 10.0, 10.0, 10.0));\n\
+               show(two);\n";
+    assert_eq!(
+        unmet(&format!(
+            "{two}expect(two, #{{ volume: [5000.0, 0.01], solids: 2 }});\n\
+             expect(b, #{{ volume: [4000.0, 0.01], solids: 1 }});"
+        )),
+        Vec::<String>::new()
+    );
+    // off by more than the allowance, on the shown shape and on one before it
+    assert_eq!(
+        unmet(&format!(
+            "{two}expect(two, #{{ volume: [5000.02, 0.01], solids: 1 }});\n\
+             expect(b, #{{ volume: [3999.98, 0.01] }});"
+        ))
+        .len(),
+        3
+    );
+}
+
+#[test]
+fn an_expected_volume_needs_an_allowance() {
+    for v in ["4000.0", "[4000.0]", "[4000.0, 0.0]"] {
+        let source = format!(
+            "describe(\"block\", \"a block\");\n\
+             let b = box(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]), 20.0, 20.0, 10.0);\n\
+             expect(b, #{{ volume: {v} }});\nshow(b);"
+        );
+        assert!(load(&source, &Point::new()).is_err(), "{v}");
+    }
+}

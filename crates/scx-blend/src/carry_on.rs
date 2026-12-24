@@ -1528,6 +1528,36 @@ fn polygon(corners: &[[f64; 2]]) -> Vec<Segment> {
 }
 
 impl RunOut {
+    /// Corners the whole prism lies within: the box of its section about the edge, at both ends of
+    /// its span. The arc of a round's section is inside the box of its contact points and the
+    /// edge.
+    fn corners(&self) -> [Point3; 8] {
+        let section = match self.section {
+            Cut::Triangle(corners) => corners.to_vec(),
+            Cut::Round { t0, t1, behind, .. } => vec![t0, t1, behind[0], behind[1], behind[2]],
+        };
+        let bound = |axis: usize| {
+            let of = |c: &[f64; 2]| c.get(axis).copied().unwrap_or(0.0);
+            section
+                .iter()
+                .map(of)
+                .fold([0.0_f64; 2], |[lo, hi], x| [lo.min(x), hi.max(x)])
+        };
+        let ([x0, x1], [y0, y1], [z0, z1]) = (bound(0), bound(1), self.span);
+        let along = self.x.cross(self.y);
+        [
+            (x0, y0, z0),
+            (x1, y0, z0),
+            (x0, y1, z0),
+            (x1, y1, z0),
+            (x0, y0, z1),
+            (x1, y0, z1),
+            (x0, y1, z1),
+            (x1, y1, z1),
+        ]
+        .map(|(x, y, z)| self.origin + self.x * x + self.y * y + along * z)
+    }
+
     /// The section's loop (the pin's `Prism::of`).
     fn outline(&self) -> Vec<Segment> {
         let p = |c: [f64; 2]| Point2::new(c[0], c[1]);
@@ -1766,25 +1796,104 @@ fn solids(b: &Brep) -> usize {
 /// stands behind it (the pin's `backed_fill`). Where the part behind one of the edge's faces is a
 /// uniform prism along its normal ([`backing_slab`]), that slab moved past the face
 /// ([`slab_fill`]); else, or where that fill gives nothing, the faces moved out
-/// ([`moved_faces_fill`]).
+/// ([`moved_faces_fill`]). Which of the two parts is carried on is [`part_carried`]'s; nothing where
+/// it names none.
 fn backed(source: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
-    if let Some((slab, behind)) = backing_slab(source, p, cx)?
+    let which = part_carried(source, p, cx)?;
+    if which == Carried::Neither {
+        return Ok(None);
+    }
+    if let Some((slab, behind)) = backing_slab(source, p, which, cx)?
         && let Some(fill) = slab_fill(p, &slab, &behind, cx)?
     {
         return Ok(Some(fill));
     }
-    moved_faces_fill(source, p, cx)
+    moved_faces_fill(source, p, which, cx)
+}
+
+/// Which of the parts behind a concave edge's two faces may be carried on past it
+/// ([`part_carried`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carried {
+    /// Either, the first that is a prism: each end of the edge is on one face, or on two in one
+    /// surface.
+    Either,
+    /// The part behind this one of the edge's faces alone.
+    Behind(usize),
+    /// Neither: nothing says where the round ends.
+    Neither,
+}
+
+impl Carried {
+    fn takes(self, k: usize) -> bool {
+        match self {
+            Self::Either => true,
+            Self::Behind(j) => j == k,
+            Self::Neither => false,
+        }
+    }
+}
+
+/// The part to carry on, by one fact alone (row PF6974): at an end of the edge on two end faces,
+/// the one whose surface holds the other's whole side edge ([`crate::free_cap::holding_ends`])
+/// ends the round, and the part behind the edge's face beside it, moved past that face, ends the
+/// fill there and on what goes on from it. The part behind the other would end it on the other's,
+/// a different body. Two faces in one surface over all the fill may reach
+/// ([`crate::free_cap::one_wall`], the prism's corners) end the round alike, and either part is
+/// taken. Where neither or both hold, or the edge's two ends name different faces, no part is taken
+/// and the blend's own refusal stands.
+fn part_carried(out: &Brep, p: &RunOut, cx: &Cx<'_>) -> Result<Carried, InsertError> {
+    let Some(edge) = out.edge(p.edge) else {
+        return Ok(Carried::Neither);
+    };
+    let mut budget = cx.budget();
+    let mut found = Carried::Either;
+    let reached = p.corners();
+    for v in [edge.start(), edge.end()] {
+        let mut others: Vec<EdgeId> = v
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&e| e != p.edge)
+            .collect();
+        others.sort_unstable();
+        others.dedup();
+        let ends = crate::corner::end_faces(out, &others, p.faces).map(|(_, ends)| ends);
+        if ends.is_none_or(|ends| crate::free_cap::one_wall(out, ends, &reached)) {
+            continue;
+        }
+        let holds = match crate::free_cap::holding_ends(out, &others, p.faces, &mut budget, cx.stop)
+        {
+            Ok(h) => h,
+            Err(crate::PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::PlanError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(Carried::Neither),
+        };
+        let k = match holds {
+            Some([true, false]) => 0,
+            Some([false, true]) => 1,
+            _ => return Ok(Carried::Neither),
+        };
+        if matches!(found, Carried::Behind(other) if other != k) {
+            return Ok(Carried::Neither);
+        }
+        found = Carried::Behind(k);
+    }
+    Ok(found)
 }
 
 /// The slab of the part behind the first of the concave edge's faces that is a uniform prism
-/// along its outward normal, with the part within it (the pin's `prism_slab`): `None` where
-/// neither is, or a slab, its Boolean or its check gives nothing.
+/// along its outward normal, with the part within it (the pin's `prism_slab`), of those `which`
+/// allows: `None` where none is, or a slab, its Boolean or its check gives nothing.
 fn backing_slab(
     out: &Brep,
     p: &RunOut,
+    which: Carried,
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Slab, Brep)>, InsertError> {
-    for s in p.slabs() {
+    for (k, s) in p.slabs().into_iter().enumerate() {
+        if !which.takes(k) {
+            continue;
+        }
         let [lo, hi] = s.levels;
         // the slab's plane: the rectangle in (x, y), extruded along the normal
         let Some(slab) = prism(s.origin, s.x, s.y, polygon(&s.rect), [lo, hi], p.edge, cx)? else {
@@ -1820,11 +1929,14 @@ fn slab_fill(p: &RunOut, slab: &Slab, behind: &Brep, cx: &mut Cx<'_>) -> Step {
 }
 
 /// The air within the prism backed by each of the edge's faces moved out by the reach, the
-/// faces round it extended or trimmed to meet it, united (the pin's `moved_faces_fill` and
-/// `offset_face_at`): `None` where neither face moves or a Boolean gives nothing.
-fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
+/// faces round it extended or trimmed to meet it, united, of those `which` allows (the pin's
+/// `moved_faces_fill` and `offset_face_at`): `None` where neither face moves or a Boolean gives nothing.
+fn moved_faces_fill(out: &Brep, p: &RunOut, which: Carried, cx: &mut Cx<'_>) -> Step {
     let mut fill: Option<Brep> = None;
-    for (face, n) in p.faces.into_iter().zip(p.normals) {
+    for (k, (face, n)) in p.faces.into_iter().zip(p.normals).enumerate() {
+        if !which.takes(k) {
+            continue;
+        }
         let motion = scx_local::Motion::Translate(n * p.reach);
         let moved = scx_local::move_faces_unread(out, &[face], motion, cx);
         // where it does not move, the pin's next face (RD8, PF1205)
@@ -2749,6 +2861,79 @@ mod tests {
         (ell, p)
     }
 
+    /// The L of [`ell_run_out`] with each end split from the concave edge to the far side, in two
+    /// pieces that hold each other's side edge. As planes, or as one net split, the pieces are of
+    /// one surface and either part is carried on. With only the piece round the corner a net, they
+    /// are not known for one, nothing says which part to carry, and none is, for either order of the
+    /// edge's faces.
+    #[test]
+    fn where_both_end_faces_hold_the_others_edge_nothing_is_carried() {
+        let doc = Document::default();
+        // the end faces, across y, that reach the corner at x = 0, written as nets
+        let netted = |b: &Brep| {
+            let ends: Vec<FaceId> = b
+                .faces()
+                .filter(|f| {
+                    let mut at = f.uses().map(|u| u.start().point());
+                    f.inner_point()
+                        .is_some_and(|q| q.y < 1e-9 || q.y > 10.0 - 1e-9)
+                        && at.any(|q| q.x < 1e-9)
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(ends.len(), 2);
+            scx_bodyq::nurbs_twin_of(b, &ends).unwrap().body
+        };
+        // over x from 4, above the line from (4, 4) through (20, 2)
+        let corners = [[4.0, 4.0], [36.0, 0.0], [36.0, 40.0]];
+        let region = Region::new(polygon(&corners), Vec::new(), doc.resolution()).unwrap();
+        let (down, x) = (Vec3::new(0.0, -1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(Point3::new(0.0, 20.0, 0.0), down, x).unwrap();
+        let wedge_of = made::extrude(&region, &frame, made::Span::new(mm(0.0), mm(30.0)), &doc)
+            .unwrap()
+            .body;
+        let split = |b: &Brep| {
+            with_cx(|cx| scx_boolean::imprint(b, &wedge_of, scx_boolean::Imprint::Edges, cx))
+                .unwrap()
+                .body
+        };
+        let (ell, _) = ell_run_out();
+        for (b, want) in [
+            (split(&ell), Carried::Either),
+            (split(&netted(&ell)), Carried::Either),
+            (netted(&split(&ell)), Carried::Neither),
+        ] {
+            let e = edge_at(&b, Point3::new(4.0, 5.0, 4.0));
+            let p = with_cx(|cx| {
+                let w = wedge(&b, e, 1.0, &mut cx.budget(), cx).unwrap().unwrap();
+                one(&w, Kind::Chamfer, 1.0).unwrap()
+            });
+            // both pieces hold, on every one of the three
+            for v in b.edge(e).unwrap().ends() {
+                let mut others: Vec<EdgeId> = b
+                    .vertex(v)
+                    .unwrap()
+                    .edges()
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                others.retain(|&x| x != e);
+                others.sort_unstable();
+                others.dedup();
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let holds = crate::free_cap::holding_ends(&b, &others, p.faces, &mut budget, &stop);
+                assert_eq!(holds.unwrap(), Some([true; 2]), "{want:?}");
+            }
+            let turned = RunOut {
+                faces: [p.faces[1], p.faces[0]],
+                normals: [p.normals[1], p.normals[0]],
+                ..p
+            };
+            for p in [&p, &turned] {
+                assert_eq!(with_cx(|cx| part_carried(&b, p, cx)).unwrap(), want);
+            }
+        }
+    }
+
     /// t2's review 1222cZ: the same of a concave edge's fill by the slab behind a face. A defect
     /// making the slab, taking the part within it, moving that part (a surface's own defect,
     /// inside the move's), or making and cutting the prism ends the fill with its cause; a
@@ -2774,7 +2959,9 @@ mod tests {
             assert!(owes, "step {at}");
         }
         // the moved part itself: refused, the slab gives nothing, and the moved faces answer
-        let (slab, behind) = with_cx(|cx| backing_slab(&ell, &p, cx)).unwrap().unwrap();
+        let (slab, behind) = with_cx(|cx| backing_slab(&ell, &p, Carried::Either, cx))
+            .unwrap()
+            .unwrap();
         let [.., [defect, refusal]] = faults();
         let slabbed = |cx: &mut Cx<'_>| slab_fill(&p, &slab, &behind, cx);
         assert!(with_cx(slabbed).unwrap().is_some());
@@ -2791,7 +2978,7 @@ mod tests {
     fn a_defect_in_a_step_of_a_moved_faces_fill_is_its_answer() {
         let (ell, p) = ell_run_out();
         let e = p.edge;
-        let fill = |cx: &mut Cx<'_>| moved_faces_fill(&ell, &p, cx);
+        let fill = |cx: &mut Cx<'_>| moved_faces_fill(&ell, &p, Carried::Either, cx);
         assert!(with_cx(fill).unwrap().is_some());
         let [boolean, make, moved, _] = faults();
         // each face moved, the prism, the prism within it, the two united

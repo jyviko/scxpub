@@ -177,7 +177,7 @@ point through_9_nurbs
   expect ahead
 
 point through_10
-  note Chamfer 10: expected 20749.4388 mm3 (docs/12 truth); both refuse (scx: PF5548, the wall rail leaves the bottom circle tangentially).
+  note Chamfer 10: the wall's whole height: scx builds the truth 20749.438749 mm3 (docs/12, PF5548), the wall gone; the pin refuses (NoRoom).
   row PF5548
   mode sample
   param R 10.0
@@ -186,10 +186,10 @@ point through_10
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point through_10_nurbs
-  note NURBS twin of through_10: Chamfer 10: expected 20749.4388 mm3 (docs/12 truth); both refuse (scx: PF5548, the wall rail leaves the bottom circle tangentially).
+  note NURBS twin of through_10: Chamfer 10: the wall's whole height: scx builds the truth 20749.438749 mm3 (docs/12, PF5548), the wall gone; the pin refuses (BlendFailed).
   mode sample
   param R 10.0
   param d 10.0
@@ -197,7 +197,7 @@ point through_10_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point through_max
   note Chamfer 10 pi / 3, the foot at the round's lower end: scx builds it at 20503.402509 mm3 (a section integrator apart from the kernel; row PF6216). The pin refuses NoRoom.

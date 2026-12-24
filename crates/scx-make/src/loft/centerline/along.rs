@@ -5,7 +5,8 @@
 // path, so no sweep meets a kind it does not read; a corner at one of its knots is the
 // centerline's corner; its crossings are looked for by the curve's zero search, and each is then
 // held to its plane as the station it gives; the lengths and the frames at its knots are found
-// once; each knot span is followed as a curve of its own over a unit range, so that a span however
+// once; a flat span's frame is turned in its plane outright, where the pin integrates it first and
+// turns it only where that fails; each knot span is followed as a curve of its own over a unit range, so that a span however
 // short in the parameter has places inside it; a station is found by Newton steps on the length
 // there, and refused where they do not reach it; inside a spline, a knot's fraction gives the start
 // of what is after it to the bit (a path of lines and arcs alone may land a rounding past a joint);
@@ -18,7 +19,8 @@
 //! **Along a spline.** With `v = C'` and `a = C''`, the length from its start is the integral of
 //! `|v|`, and the rotation-minimising frame turns by `R' = [v x a / |v|^2] R` (Bishop's transport,
 //! the differential form of what [`Path`]'s pieces have in closed form). Both are integrated by
-//! the adaptive Cash-Karp step ([`scx_algo::ode`]) over one knot span at a time, so no step
+//! the adaptive Cash-Karp step ([`scx_algo::ode`]; the frame of a flat span needs none, it turns
+//! about the plane's normal with the tangent) over one knot span at a time, so no step
 //! crosses a jump of a derivative; each span is a curve of its own over `[0, 1]`, on which its
 //! point, its tangent and its frame are all read at the one parameter. The steps' errors are
 //! estimated, not bounded: a loft along one is Sampled, owed [`Owed::SpineFrame`](scx_num::cert::Owed::SpineFrame).
@@ -32,10 +34,11 @@ use scx_algo::ode::{OdeIntegrator, Quadrature};
 use scx_curve::{Curve, Property, Zero};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath::atan2;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::{Approach, NurbsCurve, Planarity};
 
 use super::super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::super::two_rails::unit;
@@ -50,6 +53,9 @@ use crate::frames::{
 /// (the pin's `SPLINE_ACCURACY`).
 #[allow(clippy::cast_precision_loss)] // a small count
 const ACCURACY: f64 = G1_TANGENTS / (16.0 * MAX_PIECES as f64);
+/// The accuracy of the frame round a bend too sharp for [`ACCURACY`]: a hundredth of what two
+/// tangents may differ by and still meet (the pin's `BENT_FRAME_ACCURACY`).
+const BENT_ACCURACY: f64 = G1_TANGENTS / 100.0;
 /// The accuracy (radians) of a spline's whole turn, which only says how many stations it gets,
 /// one a degree: no finer, for the curvature's size has a kink where the curve bends the other
 /// way, across which no step reaches [`ACCURACY`] (the pin's `TURN_ACCURACY`).
@@ -116,6 +122,8 @@ struct Spline {
     turn: f64,
     /// The lengths from its start to the knots where its tangent jumps.
     corners: Vec<f64>,
+    /// Whether a span's frame at its end owes the pin's retry.
+    retried: bool,
 }
 
 /// A knot span of a spline, a curve of its own over `[0, 1]`: the length before it from the
@@ -126,6 +134,28 @@ struct Span {
     start: f64,
     length: f64,
     turn: Rotation,
+    /// The angle the tangent has turned through before it, from the spline's start (radians).
+    bent: f64,
+    /// The normal of the plane it lies in, where it lies in one and is not straight.
+    normal: Option<UnitVec3>,
+}
+
+/// A frame's rotation, or a station with it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Carried<T> {
+    of: T,
+    /// Whether the integration was asked a second time, to [`BENT_ACCURACY`].
+    retried: bool,
+}
+
+/// A station of a centerline ([`Centerline::turned_at`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Reached {
+    pub(super) station: Station,
+    /// The angle the tangent has turned through from the start (radians), corners not included.
+    pub(super) turned: f64,
+    /// Whether its frame owes the pin's retry.
+    pub(super) retried: bool,
 }
 
 impl From<&Path> for Centerline {
@@ -265,15 +295,48 @@ impl Centerline {
         self.runs.iter().any(|r| matches!(r.of, Of::Nurbs(_)))
     }
 
-    /// The angle its tangent turns through (radians), corners not included.
-    pub(super) fn tangent_turn(&self) -> f64 {
+    /// Whether a spline's frame at a knot or its end owes the pin's retry.
+    pub(super) fn is_retried(&self) -> bool {
         self.runs
             .iter()
-            .map(|r| match &r.of {
-                Of::Path(p) => p.tangent_turn(),
-                Of::Nurbs(s) => s.turn,
-            })
-            .sum()
+            .any(|r| matches!(&r.of, Of::Nurbs(s) if s.retried))
+    }
+
+    /// The angle its tangent turns through (radians), corners not included.
+    pub(super) fn tangent_turn(&self) -> f64 {
+        self.runs.iter().map(|r| r.of.tangent_turn()).sum()
+    }
+
+    /// The station at the fraction `u` of its length ([`Centerline::at`]), and the angle its
+    /// tangent has turned through from its start to there (radians), corners not included.
+    pub(super) fn turned_at(&self, u: f64) -> Result<Reached, MakeError> {
+        let (run, f) = self.placed(u)?;
+        let before: f64 = self
+            .runs
+            .iter()
+            .take_while(|r| r.first < run.first)
+            .map(|r| r.of.tangent_turn())
+            .sum();
+        Ok(match &run.of {
+            Of::Path(p) => Reached {
+                station: self.at(u)?,
+                turned: before + p.tangent_turn_to(f),
+                retried: false,
+            },
+            Of::Nurbs(s) => {
+                let (span, t) = s.placed(f, run.first, |k| self.meets(run, k, u))?;
+                let over = span
+                    .tangent_turn(t, 1.0)
+                    .ok_or_else(|| refused(LoftRefusal::CenterlineFrame { piece: run.first }))?;
+                let Carried { of: s, retried } = span.station(t, run.first)?;
+                let turn = s.turn.after(&run.before);
+                Reached {
+                    station: Station { turn, ..s },
+                    turned: before + span.bent + over,
+                    retried,
+                }
+            }
+        })
     }
 
     /// The fractions at which its pieces meet.
@@ -305,8 +368,15 @@ impl Centerline {
         self.runs.iter().rev().find(|r| self.fraction(r, 0.0) <= u)
     }
 
-    /// The station at the fraction `u` of its length: at a joint, the start of the piece after it.
-    pub(super) fn at(&self, u: f64) -> Result<Station, MakeError> {
+    /// How the knot at the fraction `f` of `run` lies to the fraction `u` of the whole.
+    fn meets(&self, run: &Run, f: f64, u: f64) -> Ordering {
+        self.fraction(run, f)
+            .partial_cmp(&u)
+            .unwrap_or(Ordering::Greater)
+    }
+
+    /// The run at the fraction `u` of its length, and the fraction of that run there.
+    fn placed(&self, u: f64) -> Result<(&Run, f64), MakeError> {
         if !(0.0..=1.0).contains(&u) {
             return Err(FrameError::Fraction(u).into());
         }
@@ -318,17 +388,19 @@ impl Centerline {
         } else {
             ((u * self.length - run.start) / run.length).clamp(0.0, 1.0)
         };
+        Ok((run, f))
+    }
+
+    /// The station at the fraction `u` of its length: at a joint, the start of the piece after it.
+    pub(super) fn at(&self, u: f64) -> Result<Station, MakeError> {
+        let (run, f) = self.placed(u)?;
         let s = match &run.of {
             // A joint named by this centerline is that joint, not what it rounds back to.
             Of::Path(p) => {
                 let joint = p.joints().find(|&(_, at, _)| self.fraction(run, at) == u);
                 run.of.at(joint.map_or(f, |(_, at, _)| at), run.first)?
             }
-            Of::Nurbs(s) => s.at(f, run.first, |knot| {
-                self.fraction(run, knot)
-                    .partial_cmp(&u)
-                    .unwrap_or(Ordering::Greater)
-            })?,
+            Of::Nurbs(s) => s.at(f, run.first, |knot| self.meets(run, knot, u))?,
         };
         Ok(Station {
             turn: s.turn.after(&run.before),
@@ -391,6 +463,13 @@ impl Of {
         match self {
             Self::Path(p) => p.length(),
             Self::Nurbs(s) => s.length,
+        }
+    }
+
+    fn tangent_turn(&self) -> f64 {
+        match self {
+            Self::Path(p) => p.tangent_turn(),
+            Self::Nurbs(s) => s.turn,
         }
     }
 
@@ -483,8 +562,12 @@ impl Span {
         Quadrature::new(ACCURACY).integrate(0.0, to, speed).ok()
     }
 
-    /// The angle its tangent turns through, `share` its part of the whole curve's domain.
-    fn tangent_turn(&self, share: f64) -> Option<f64> {
+    /// The angle its tangent turns through over its first `to`, `share` its part of the whole
+    /// curve's domain.
+    fn tangent_turn(&self, to: f64, share: f64) -> Option<f64> {
+        if to <= 0.0 {
+            return Some(0.0);
+        }
         let rate = |s: f64| {
             let turn = self
                 .derivs(s)
@@ -497,15 +580,34 @@ impl Span {
             rate: Some(share),
             ..Quadrature::new(TURN_ACCURACY)
         }
-        .integrate(0.0, 1.0, rate)
+        .integrate(0.0, to, rate)
         .ok()
     }
 
     /// The frame's rotation from the spline's start, carried over the span's first `to`.
-    fn carried(&self, to: f64) -> Option<Rotation> {
+    fn carried(&self, to: f64) -> Option<Carried<Rotation>> {
+        let first = |of| Carried { of, retried: false };
         if to <= 0.0 {
-            return Some(self.turn);
+            return Some(first(self.turn));
         }
+        if let Some(normal) = self.normal {
+            // However it bends between, in a plane it is the turn from the one tangent to the other.
+            let (from, to) = (self.place(0.0)?.1.as_vec(), self.place(to)?.1.as_vec());
+            let angle = atan2(normal.dot(from.cross(to)), from.dot(to));
+            return Some(first(Rotation::about(normal, angle).after(&self.turn)));
+        }
+        if let Some(turn) = self.integrated(to, ACCURACY) {
+            return Some(first(turn));
+        }
+        // Owed::PinRetry (RD112): at a sharp bend [`ACCURACY`] is below what the samples' rounding
+        // leaves and the integration gives up; it is asked again for [`BENT_ACCURACY`] (the pin's
+        // `spline_at`, #37374).
+        let of = self.integrated(to, BENT_ACCURACY)?;
+        Some(Carried { of, retried: true })
+    }
+
+    /// [`Span::carried`], integrated to `accuracy`.
+    fn integrated(&self, to: f64, accuracy: f64) -> Option<Rotation> {
         let Rotation(start) = self.turn;
         // The nine numbers of the rotation less the start's: the integrator starts at zero.
         let columns = |y: &[f64; 9]| {
@@ -519,7 +621,7 @@ impl Span {
         };
         let ode = OdeIntegrator {
             scale: Some([1.0; 9]),
-            ..OdeIntegrator::new(ACCURACY, 1.0, 0.0)
+            ..OdeIntegrator::new(accuracy, 1.0, 0.0)
         };
         let made = ode
             .integrate(0.0, to, |s, y: &[f64; 9]| {
@@ -536,6 +638,20 @@ impl Span {
         let [x, _, z] = columns(&made.values);
         let frame = Frame::new(Point3::ORIGIN, z, x)?;
         Some(Rotation([*frame.x(), *frame.y(), *frame.z()]))
+    }
+
+    /// The station at `s`, its frame turned from the spline's start; `piece` for the refusals.
+    fn station(&self, s: f64, piece: usize) -> Result<Carried<Station>, MakeError> {
+        let (at, tangent) = self
+            .place(s)
+            .ok_or_else(|| refused(LoftRefusal::CenterlineStops { piece }))?;
+        let Carried { of: turn, retried } = self
+            .carried(s)
+            .ok_or_else(|| refused(LoftRefusal::CenterlineFrame { piece }))?;
+        Ok(Carried {
+            of: Station { at, tangent, turn },
+            retried,
+        })
     }
 
     /// The parameter `want` along it, to within `aim`; `None` where no step reaches it.
@@ -600,6 +716,7 @@ impl Spline {
             end: Rotation::IDENTITY,
             turn: 0.0,
             corners: Vec::new(),
+            retried: false,
         };
         for pair in knots.windows(2) {
             let &[lo, hi] = pair else { continue };
@@ -614,11 +731,22 @@ impl Spline {
             {
                 return Err(stops());
             }
+            let size = own
+                .points()
+                .iter()
+                .flatten()
+                .fold(1.0_f64, |m, x| m.max(x.abs()));
+            let normal = match own.planarity(NEAR * size) {
+                Planarity::Flat { normal, .. } => Vec3::from_array(normal).normalized(),
+                Planarity::NotFlat { .. } | Planarity::NoPlane => None,
+            };
             let mut span = Span {
                 curve: own,
                 start: made.length,
                 length: 0.0,
                 turn: made.end,
+                bent: made.turn,
+                normal,
             };
             if let Some(before) = made.spans.last() {
                 let (p, arrives) = before.place(1.0).ok_or_else(stops)?;
@@ -638,9 +766,11 @@ impl Spline {
                 return Err(unreached());
             }
             made.turn += span
-                .tangent_turn((hi - lo) / domain.length())
+                .tangent_turn(1.0, (hi - lo) / domain.length())
                 .ok_or_else(unreached)?;
-            made.end = span.carried(1.0).ok_or_else(unreached)?;
+            let end_turn = span.carried(1.0).ok_or_else(unreached)?;
+            made.end = end_turn.of;
+            made.retried |= end_turn.retried;
             made.length = end;
             made.spans.push(span);
         }
@@ -651,16 +781,15 @@ impl Spline {
         }
     }
 
-    /// The station at the fraction `f` of its length: at a knot, the start of the span after it.
-    /// `against` compares a knot's fraction of the length with the place asked for, by the
-    /// caller's own fractions: `f` may have been rounded on its way here.
-    fn at(
+    /// The span at the fraction `f` of its length and the parameter there: at a knot, the start of
+    /// the span after it. `against` compares a knot's fraction of the length with the place asked
+    /// for, by the caller's own fractions: `f` may have been rounded on its way here.
+    fn placed(
         &self,
         f: f64,
         index: usize,
         against: impl Fn(f64) -> Ordering,
-    ) -> Result<Station, MakeError> {
-        let unreached = || refused(LoftRefusal::CenterlineFrame { piece: index });
+    ) -> Result<(&Span, f64), MakeError> {
         let (after, span, meets) = self
             .spans
             .iter()
@@ -676,16 +805,20 @@ impl Spline {
         } else {
             let want = (self.length * f - span.start).clamp(0.0, span.length);
             span.parameter(want, ACCURACY * self.length)
-                .ok_or_else(unreached)?
+                .ok_or_else(|| refused(LoftRefusal::CenterlineFrame { piece: index }))?
         };
-        let (at, tangent) = span
-            .place(s)
-            .ok_or_else(|| refused(LoftRefusal::CenterlineStops { piece: index }))?;
-        Ok(Station {
-            at,
-            tangent,
-            turn: span.carried(s).ok_or_else(unreached)?,
-        })
+        Ok((span, s))
+    }
+
+    /// The station at the fraction `f` of its length ([`Spline::placed`]).
+    fn at(
+        &self,
+        f: f64,
+        index: usize,
+        against: impl Fn(f64) -> Ordering,
+    ) -> Result<Station, MakeError> {
+        let (span, s) = self.placed(f, index, against)?;
+        Ok(span.station(s, index)?.of)
     }
 
     /// The fractions of its length at which it may meet a plane ([`Centerline::plane_crossings`],
@@ -851,6 +984,70 @@ mod tests {
         let c = curve(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &points);
         let want = 2.0 * (atan(1.0) + atan(0.5));
         assert!((c.turn - want).abs() < 2e-6, "{} against {want}", c.turn);
+    }
+
+    /// Solidcore's `a_spline_s_frame_passes_a_sharp_bend_in_space`, its two cubics (#37374): the
+    /// frame arrives as a rotation that carries the first tangent to the last.
+    #[test]
+    fn a_frame_passes_a_sharp_bend_in_space() {
+        for net in [
+            [
+                [4.86, 2.14, 1.84],
+                [0.69, 8.41, 2.91],
+                [1.64, 0.56, 7.99],
+                [3.24, 8.52, 0.11],
+            ],
+            [
+                [2.07, 5.49, 3.88],
+                [1.46, 9.7, 3.0],
+                [5.48, 1.33, 6.04],
+                [3.65, 1.96, 4.33],
+            ],
+        ] {
+            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let c = NurbsCurve::new(knots, net.to_vec(), None).unwrap();
+            let res = scx_brep::Document::default().resolution();
+            let mut budget = Budget::unlimited();
+            let line = alone(Spline::of(&c, 0, res, &mut budget, &Stop::new()).unwrap());
+            let (first, last) = (line.at(0.0).unwrap(), line.at(1.0).unwrap());
+            let off = last.turn.apply(first.tangent.as_vec()) - last.tangent.as_vec();
+            assert!(off.length() < 1e-8, "{net:?}: {:?}", last.turn);
+            assert!(last.turn.defect() < 1e-8, "{net:?}: {:?}", last.turn);
+            assert!(line.is_retried());
+            for i in 1..40 {
+                let s = line.at(f64::from(i) / 40.0).unwrap();
+                let off = s.turn.apply(first.tangent.as_vec()) - s.tangent.as_vec();
+                assert!(off.length() < 1e-8, "{net:?} at {i}: {:?}", s.turn);
+            }
+        }
+    }
+
+    /// Solidcore's `a_flat_spline_s_frame_is_turned_in_its_plane` (#37374): a cubic in a tilted
+    /// plane that bends both ways and ends square to its start. Reached in its plane, its frame is
+    /// the integration's; lifted out of the plane it has no such turn.
+    #[test]
+    fn a_flat_span_is_turned_in_its_plane() {
+        let (x, y) = (Vec3::new(0.6, 0.0, 0.8), Vec3::Y);
+        let spline = |lift: f64| {
+            let flat = [(0.0, 0.0), (1.0, 1.0), (2.0, -1.0), (3.0, -2.0)];
+            let mut net = flat.map(|(a, b)| x * a + y * b);
+            net[3] += x.cross(y) * lift;
+            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let c = NurbsCurve::new(knots, net.map(|p| [p.x, p.y, p.z]).to_vec(), None).unwrap();
+            let res = scx_brep::Document::default().resolution();
+            Spline::of(&c, 0, res, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        assert!(spline(0.1).spans[0].normal.is_none());
+        let turned = spline(0.0).spans[0].clone();
+        assert!(turned.normal.is_some());
+        let carried = |to: f64| turned.carried(to).unwrap().of;
+        for to in [0.25, 0.5, 1.0] {
+            let (a, b) = (carried(to), turned.integrated(to, ACCURACY).unwrap());
+            assert!(off(&a, &b) < 1e-10, "{a:?} against {b:?}");
+        }
+        let ends = [0.0, 1.0].map(|s| turned.place(s).unwrap().1.as_vec());
+        assert!(ends[0].dot(ends[1]).abs() < 1e-14);
+        assert!((carried(1.0).apply(ends[0]) - ends[1]).length() < 1e-14);
     }
 
     /// A span is followed on the numbers the curve was given with. A line of 10 at x = 2^40 whose
