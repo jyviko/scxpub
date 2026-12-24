@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! PF7662: an end round beside a narrow flat strip that runs on smoothly into a curved side,
+//! PF7662, PF7913: an end round beside a narrow flat strip that runs on smoothly into a curved side,
 //! and an upright's round that ends on a rounded side's own contact line.
 //!
 //! **The strip plate.** An outline of the lines from `(0, 0)` to the end `x = 38 + 0.8 w`, up
@@ -14,6 +14,12 @@
 //! rounded stretch of `D` and `θ` its turning, a quarter turn (both its ends are square to the
 //! plate's sharp sides). Over `s` from 0 to `r` that is
 //! `(1 - π/4) r² L - (5/3 - π/2) r³ θ / 2`.
+//!
+//! **The bare plate** (PF7913). The strip plate with no strip, its side rounded by 2. **Truth.**
+//! With the end's chain rounded by 2 too, the same inset outline, its corner's arc about the
+//! point of the side moved in by 2 that is 2 in from the end. With the end's top edge alone, by
+//! `r`, the side moved in at each height by its own round, cut at the end moved in by the
+//! edge's. Both are summed over the height by Simpson's rule.
 //!
 //! **The two-part plate.** A plate under `z = 0` whose side is an arc of radius 25, its top
 //! edge rounded by 2, with a plate 10 high standing on all of the flat that is left. The upright
@@ -340,20 +346,166 @@ fn bare_end(b: &Brep) -> [EdgeId; 3] {
     ]
 }
 
+/// The cubic side moved in by `d`, run on straight past its corner (`t < 0`): the point at
+/// `t` and its speed along `x`.
+fn inset(t: f64, d: f64) -> ([f64; 2], f64) {
+    let [a, b, c, e] = POLES;
+    let (s, u) = (t.max(0.0), 1.0 - t.max(0.0));
+    let each = |f: &dyn Fn(usize) -> f64| [f(0), f(1)];
+    let p = each(&|i| {
+        u * u * u * a[i] + 3.0 * u * u * s * b[i] + 3.0 * u * s * s * c[i] + s * s * s * e[i]
+    });
+    let v = each(&|i| {
+        3.0 * (u * u * (b[i] - a[i]) + 2.0 * u * s * (c[i] - b[i]) + s * s * (e[i] - c[i]))
+    });
+    let w = each(&|i| 6.0 * (u * (c[i] - 2.0 * b[i] + a[i]) + s * (e[i] - 2.0 * c[i] + b[i])));
+    let h = v[0].hypot(v[1]);
+    // out of the plate: the side runs against x, the plate under it
+    let n = [v[1] / h, -v[0] / h];
+    let bend = if t < 0.0 {
+        0.0
+    } else {
+        (v[0] * w[1] - v[1] * w[0]) / (h * h * h)
+    };
+    let on = t.min(0.0);
+    (
+        [p[0] - d * n[0] + v[0] * on, p[1] - d * n[1] + v[1] * on],
+        v[0] * (1.0 - d * bend),
+    )
+}
+
+/// Simpson's rule.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let h = (b - a) / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let k = match i {
+                0 => 1.0,
+                _ if i == n => 1.0,
+                _ if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            k * f(a + h * f64::from(i))
+        })
+        .sum();
+    sum * h / 3.0
+}
+
+/// Where the inset side crosses `x`.
+fn crossing(x: f64, d: f64) -> f64 {
+    let (mut lo, mut hi) = (-0.5, 0.5);
+    for _ in 0..80 {
+        let m = 0.5 * (lo + hi);
+        if inset(m, d).0[0] > x {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    lo
+}
+
+/// The area under the inset side, from its point at `t0` back to `x = 0`.
+fn under(t0: f64, d: f64) -> f64 {
+    let f = |t: f64| {
+        let (p, vx) = inset(t, d);
+        -p[1] * vx
+    };
+    let (p, q) = (inset(t0, d).0, inset(0.0, d).0);
+    // the straight run is a trapezium
+    let run = if t0 < 0.0 {
+        0.5 * (p[0] - q[0]) * (p[1] + q[1])
+    } else {
+        0.0
+    };
+    run + simpson(f, t0.max(0.0), 1.0, 400)
+}
+
+/// How far a round of `r` moves an outline in at `h` under the top.
+fn moved_in(r: f64, h: f64) -> f64 {
+    if h >= r {
+        0.0
+    } else {
+        r - (r * r - (r - h) * (r - h)).sqrt()
+    }
+}
+
+/// The bare plate, its end's top edge rounded by `r`: at each height the plate under the side
+/// moved in by its own round, less what is past the end moved in by `r`'s.
+fn top_truth(r: f64) -> f64 {
+    let section = |h: f64| {
+        let d = moved_in(R, h);
+        under(crossing(38.0 - moved_in(r, h), d), d)
+    };
+    // over the angle of each round, where its set-in is smooth
+    let over = |a: f64, b: f64| simpson(|t| section(R * (1.0 - t.sin())) * R * t.cos(), a, b, 400);
+    // under the end's round only the side is moved in
+    let split = (1.0 - r / R).asin();
+    8.0 * under(crossing(38.0, 0.0), 0.0)
+        + if split > 0.0 { over(0.0, split) } else { 0.0 }
+        + simpson(
+            |t| section(r * (1.0 - t.sin())) * r * t.cos(),
+            0.0,
+            0.5 * PI,
+            400,
+        )
+}
+
+/// The bare plate rounded by `R` along the end's top edge, end arc and upright: the outline
+/// with its corner rounded by `R` about `(36, y)`, moved in at each height, where the corner's
+/// arc keeps its centre.
+fn chain_truth() -> f64 {
+    let t = crossing(38.0 - R, R);
+    let ([_, y], _) = inset(t, R);
+    let (on, _) = inset(t, 0.0);
+    let turn = (on[1] - y).atan2(on[0] - (38.0 - R));
+    let section = |d: f64| {
+        let r = R - d;
+        let arc = |a: f64| (y + r * a.sin()) * r * a.sin();
+        under(t, d) + simpson(arc, 0.0, turn, 200)
+    };
+    8.0 * section(0.0)
+        + simpson(
+            |a| section(R * (1.0 - a.cos())) * R * a.cos(),
+            0.0,
+            0.5 * PI,
+            400,
+        )
+}
+
+/// PF7913: with no strip the end arc's round, of the side's own radius, stands still: one ball
+/// about the point of the side round's centre curve 2 in from the end. Its great circle ends on
+/// the side's own wall, a net, which the closed form took for an edge it might cross.
 #[test]
-fn look_bare_end() {
-    let b = bare_side_rounded(Proofs::Sample);
-    let edges = bare_end(&b);
-    for r in [1.7, 1.9, 2.0] {
-        for (what, n) in [("chain", 3), ("top", 1)] {
-            match round(Proofs::Sample, &b, &edges[..n], r) {
-                Ok(o) => {
-                    let found =
-                        with_cx(Proofs::Prove, |cx| scx_check::check(&o, cx, Scope::Full)).unwrap();
-                    eprintln!("LOOK {what} {r} {:.9} {}", vol(&o), found.is_clean());
-                }
-                Err(e) => eprintln!("LOOK {what} {r} {e:?}"),
-            }
+fn a_bare_end_rounded_as_wide_as_its_side_builds() {
+    let want = chain_truth();
+    assert!((want - 10135.320652).abs() < 1e-5, "{want:.9}");
+    for proofs in MODES {
+        let b = bare_side_rounded(proofs);
+        let out = round(proofs, &b, &bare_end(&b), R).unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
+        assert_solid(&out, &format!("{proofs:?}"));
+        assert_eq!(out.faces().count(), 10, "{proofs:?}");
+        let v = vol(&out);
+        assert!(
+            (v - want).abs() < 2e-5,
+            "{proofs:?}: {v:.9} against {want:.9}"
+        );
+    }
+}
+
+/// PF7913: the end's top edge alone. Its cylinder ends on the side's round; at 2 the two are of
+/// one radius and meet in a plane curve down to the end arc's foot.
+#[test]
+fn a_bare_end_s_top_edge_alone_builds_up_to_its_side_s_radius() {
+    for proofs in MODES {
+        let b = bare_side_rounded(proofs);
+        for r in [1.0, 1.9, 2.0] {
+            let what = format!("{proofs:?}, r {r}");
+            let out =
+                round(proofs, &b, &bare_end(&b)[..1], r).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_solid(&out, &what);
+            let (v, want) = (vol(&out), top_truth(r));
+            assert!((v - want).abs() < 2e-5, "{what}: {v:.9} against {want:.9}");
         }
     }
 }
