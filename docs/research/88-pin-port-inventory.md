@@ -160577,3 +160577,10 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - Right already on main: 14073 r1#3. Undecided and right: pt-1c163c6a and pt-d60cc5d5, whose operands stand 1e-5 apart, the tolerance.
 - pin-shape: none. sampled: none new. retries: none new; the run traced on is row PT10b's.
 - perf: a run traced on may go further; a net strip reads its inside, one cell where the net is written flat.
+
+### PF8534 as built (12-24): a STEP spline with an unused control point at its end is read (PR #443, maxwxyz)
+
+- An end knot written degree + 2 times leaves the outermost control point without a basis function (solidcraft#30642). `scx_p21::part42::end_knots` leaves it out with its weight, on curves,
+  parameter curves and both directions of a surface, after every count is checked against the lists as written. `Note::UnusedControlPoints` says so in the import.
+- The pin leaves out any number of such points; scx takes one per end and refuses more, as before.
+- pin-shape: none. sampled: none. retries: none. slow-downs: none.

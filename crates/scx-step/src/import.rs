@@ -654,6 +654,16 @@ pub enum Note {
         /// The moved pcurve's certified gap, mm.
         bound: Option<f64>,
     },
+    /// A B-spline the body was read from lists control points nothing uses: its end knot is
+    /// written degree + 2 times, one more than ISO 10303-42 allows, so the outermost point (a
+    /// surface's outermost row) acts nowhere. The spline is the same one without them
+    /// ([`Reader::unused_points`](scx_p21::part42::read::Reader::unused_points)).
+    UnusedControlPoints {
+        /// The B-spline curve or surface.
+        entity: u64,
+        /// How many control points were left out.
+        count: usize,
+    },
     /// The edge's two `VERTEX_POINT`s are written at one point (their coordinates equal): the
     /// edge is closed, and both are its one vertex, under the lower entity number (the pin's
     /// `at_one_point`, as when the file writes that vertex once). A full circle or a closed

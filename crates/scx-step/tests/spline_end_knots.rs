@@ -20,7 +20,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_p21::{Exchange, parse};
-use scx_step::{BuildError, Built, ReadOptions, build, read};
+use scx_step::{BuildError, Built, Note, ReadOptions, build, read};
 
 type V = [f64; 3];
 
@@ -173,6 +173,16 @@ fn an_edge_with_an_unused_last_control_point_builds() {
     for extra in [0, 1] {
         let b = built(&block(extra)).unwrap_or_else(|e| panic!("{extra} more: {e}"));
         assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+        // The import says what it left out, once, though two faces use the edge.
+        let left: Vec<usize> = b
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::UnusedControlPoints { count, .. } => Some(*count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(left, vec![1; extra], "{:?}", b.notes);
         assert_eq!(b.body.regions().filter(|r| r.is_solid()).count(), 1);
         assert_eq!(
             (
