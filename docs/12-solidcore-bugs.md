@@ -434,6 +434,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sheared-patch-curvature-misread`](#sheared-patch-curvature-misread): on a face whose parameters lean far along it, the round's test of the face's curvature reads a wrong curvature, the block's volume is read wrong, and a round that fits is refused.
 - [`pin-raised-top-join-on-a-curvature-round-nets-refused`](#pin-raised-top-join-on-a-curvature-round-nets-refused): a rounded plate's flat top pulled up and joined, over a curvature-continuous round, is refused when the faces are NURBS.
 - [`drum-rim-six-holes-shell-wall-folds`](#drum-rim-six-holes-shell-wall-folds): a drum whose rounded rim six holes break out through is refused a shell (`WallFolds`) that builds without the rounds, and with one or two holes.
+- [`tapered-top-pushed-to-its-point-refused`](#tapered-top-pushed-to-its-point-refused): a tapered block's three- or five-sided top pushed out to where its walls meet, or past it, is refused `EdgeVanishes` by `offset_faces` and `transform_face`.
 - [`offset-refused-where-a-recess-splits-the-face`](#offset-refused-where-a-recess-splits-the-face): a face moved in until a round recess cuts it in two is refused.
 
 - [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
@@ -7592,6 +7593,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin bce254529d, all fixes on): refused at each. The ring is refused from 1.49 (from 5.96 at four times the size); the ball and the bar build there, with the right volume. At 1.51 the ball's message gives 1.5 as the limit. A bar whose flat stands off the seam's side does build when its face is moved to exactly 11, and is refused 7.8e-11 mm short of it and 0.0001 past it.
 - scx (rows PF7849, PF7899, PF7904, PF7916, PF7917): builds the whole body at the contact and past it, also on two nets proved to be one cylinder. Within the resolution of the contact it says what it left out.
 - Evidence: scx-offset `tests/direct/round.rs`, `tests/direct/bar.rs`. Seen: pin bce254529d.
+
+### `tapered-top-pushed-to-its-point-refused`
+
+**A tapered block's top pushed out to where its walls meet, or past it, is refused; just short of it, it builds.**
+- Input: an even block of 3 or of 5 walls, 5 from the axis at its foot, 6 high, the walls leaning in 1 in 2, so they meet at 10. The top moved 3.9, 4 and 9 outward.
+- Truth: the pyramid, `n 25 tan(pi/n) 10/3`: 433.012702 for 3 walls, 302.726053 for 5. At 3.9 it is less by 1e-6 of that.
+- solidcore (pin c72e97cac7, all fixes on, `offset_faces` and `transform_face`): builds 3.9 right; refuses 4 and 9 `EdgeVanishes`.
+- scx (row PF7962): builds all three, and says the top is used up, or that it stopped 4 of 9 up. With the top and bottom on nets it refuses 4 and 9 too, by name.
+- Evidence: scx-offset `tests/used_up.rs` `a_top_of_three_or_five_sides_pushed_to_and_past_its_point`. Seen: pin c72e97cac7.
 
 ### `round-to-a-creased-posts-foot-refused`
 

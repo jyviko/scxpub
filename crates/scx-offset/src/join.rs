@@ -560,7 +560,7 @@ fn joined(
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
         let made = joined(&lens.cut.body, &rest, offsetting, join, cx)?;
-        lens.inside(body, &made.done.body, cx)?;
+        lens.inside(body, &made.done, cx)?;
         return Ok(made.after(|done| lens.cut.kind().then(done)));
     }
     match join {
