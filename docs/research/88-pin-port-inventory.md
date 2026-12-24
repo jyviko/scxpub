@@ -150935,6 +150935,12 @@ both modes. The peg: 9048.358953 at 9 and 8961.165304 at 10; scx is within 5e-6,
   Work charged, main and here: cut 15 at 1.25 54,656 and 56,942 under Sample (347,858 and 349,634 under Prove), at 1.3 59,769 and 60,506 (601,188 and 601,498); cut 10 at 0.8
   the same, at 1.3 57,273 and 57,699 (246,910 and 242,835). Cut 15 at 1.5 takes 89,458 under Sample and 11.6M under Prove, where main refuses. Wall time of the whole
   build under Sample is near solidcore's (0.44 s and 0.46 s at 1.5, one run on a busy machine).
+- **No size off two balls on opposite sides of a face** (`fit.rs`, `corner_leaves_face`; 12-24). Where a rail leaves its face beside a corner, the size named is that at
+  which one ball touching all three faces there reaches the shared face's border. A concave edge's round and a convex one's stand on opposite sides of that face:
+  equal radii there are two balls. Such a pair names none now. The leaning step (-30 degrees, the plate 0.71 deep, caps 0.5) with the concave edge at 0.6 to 1.0 was told 0.5145,
+  refused at that size with the caps as asked; it built only with the caps scaled down too. solidcore's function reads such a pair as well (read, not run).
+- **hell.sc's F21** (three edges at 6.1 along the D59 chamfer, Sample) builds: 57 faces, 21.0315642 removed against the integral's 21.0315712. E136 alone is refused still, and
+  the text says that its round ends at a blended face it cannot be cut by yet, where it named "operand 1" of an internal call.
 - Tests: the case lab's `the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges` and ten points; `rails_cross`
   `the_peg_s_front_edge_and_concave_arc_rounded_together_as_high_as_the_bar_roll_over`; `trace` `a_link_is_tried_on_its_own_faces_from_its_middle_outward`; `corner`
   `a_crossing_lies_on_the_plane_to_rounding`.
