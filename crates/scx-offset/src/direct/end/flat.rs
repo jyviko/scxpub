@@ -10,9 +10,12 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use support::{Side, Wall};
 
+mod ring;
 mod support;
 
 pub(super) enum Event {
+    /// The seam joined again where the flat was.
+    Ring(Box<scx_brep::Draft>),
     /// No chord is left. Unless the plane is known to miss the wall, the
     /// segment it still cuts, no higher than the resolution anywhere.
     Gone(Option<Removed>),
@@ -192,6 +195,9 @@ pub(super) fn event(
         }
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
+            Surface::Torus(_) if moving.is_none() => {
+                return ring::restore(b, id, g, p, n, d, tick).map(|r| Event::Ring(Box::new(r)));
+            }
             Surface::Cylinder(c) => cylinder = Some(c),
             Surface::Cone(c)
                 if moving.is_none() && c.frame().z().as_vec().cross(n).length() <= EPS =>
