@@ -42,7 +42,8 @@
 //! warns that the rim was not kept ([`NotHonoured::EdgeRolledPast`]). One proved neither rolls
 //! past with that warning too under Prove, the proof owed ([`Owed::NetPlaneUntold`]); under
 //! Sample it keeps the rim where every point tried on the net is that near, decided at
-//! the site [`DecisionSite::NetOwnPlane`].
+//! the site [`DecisionSite::NetOwnPlane`]. Where the net not kept to a plane is the face the round
+//! is wider than, rolling past is refused instead (row `PF7881`, **Not taken here**).
 //!
 //! **Built** as the edge roll's ball ([`crate::on_edge`], the concave twin: the ball resting on
 //! the kept face and touching a sharp edge, recorded as [`MadeBlend::OnEdge`]): the section

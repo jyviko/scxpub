@@ -718,7 +718,7 @@ fn level(body: &Brep, f: FaceId, budget: &mut Budget) -> Step<Level> {
     }
     let Some((s @ Surface::Nurbs(net), over)) = body
         .face(f)
-        .and_then(|face| Some((face.surface(), crate::flat::patch(face)?)))
+        .and_then(|face| Some((face.surface(), crate::flat::cover(face)?)))
     else {
         return Ok(None);
     };
@@ -1098,6 +1098,24 @@ mod tests {
         draft.face_mut(f).unwrap().surface = bulged;
         let (body, _) = draft.finish(&doc).unwrap();
         assert!(level(&body, f, &mut budget).unwrap().unwrap().sag > least);
+    }
+
+    /// The level of a face that passes the cut of its closed net by less than the uv box tells
+    /// is over what lies past the cut too (row `PF7782`).
+    #[test]
+    fn a_level_is_over_a_bow_a_little_past_the_cut() {
+        let least = scx_brep::Document::default().resolution().approx().mm();
+        for base in [0.0, scx_num::fmath::powi(2.0, 34)] {
+            let sag = |bow| {
+                let (body, f) =
+                    crate::own_plane::tests::passing(ParamAxis::U, base, 1.0 / 128.0, bow);
+                let level = level(&body, f, &mut Budget::unlimited()).unwrap();
+                level.unwrap().sag
+            };
+            assert!(sag(0.0) < least, "{base}: {}", sag(0.0));
+            // the hull's height: its middle control point is four times the bow up
+            assert!(sag(1e-3) > 1e-3, "{base}: {}", sag(1e-3));
+        }
     }
 
     /// A round beside a face leaves it touched, and the faces across the part untouched.

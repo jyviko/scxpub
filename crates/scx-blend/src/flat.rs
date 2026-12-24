@@ -38,14 +38,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, UseGeom, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, VertexId,
 };
-use scx_curve::{Curve, Curve2, CurveError, Line};
+use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
-use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -372,6 +371,12 @@ pub(crate) fn patch(f: Face<'_>) -> Option<Extent2d> {
     f.uv_box().and_then(|b| clipped(f.surface(), b))
 }
 
+/// [`patch`] with nothing of the face left out at the cut of a closed net
+/// ([`Face::uv_cover`]): for a bound of the whole face.
+pub(crate) fn cover(f: Face<'_>) -> Option<Extent2d> {
+    f.uv_cover().and_then(|b| clipped(f.surface(), b))
+}
+
 /// The patch of the NURBS surface of `face` the face lies on, proved within `acc` of a plane
 /// as [`proved_plane`] proves it, for a caller that reads the plane off the patch itself.
 /// `None` where none is proved, or for another surface.
@@ -405,7 +410,7 @@ pub(crate) fn proved_patch(
 
 /// `over`, the uv box of `f` on its net `n`, with each side put on the last knot inside it
 /// where every pcurve of the face's loops is proved on the near side of that knot
-/// ([`stays`]): the face lies within its outer loop, so nothing of it is left out.
+/// ([`scx_brep::UseGeom::stays`]): the face lies within its outer loop, so nothing of it is left out.
 ///
 /// A side at the end of the net's domain is left alone (a face with no outer loop has the
 /// whole domain for its box, and its loops do not bound it), and so is a closed direction,
@@ -416,7 +421,7 @@ fn trimmed(f: Face<'_>, n: &NurbsSurface<3>, over: &Extent2d) -> Extent2d {
         let ParamDomain::Bounded(d) = d else {
             return (lo, hi);
         };
-        let on = |k: f64, above: bool| f.uses().all(|u| stays(u.geom(), axis, k, above));
+        let on = |k: f64, above: bool| f.uses().all(|u| u.geom().stays(axis, k, above));
         let inside = || n.knots(axis).iter().copied().filter(|k| lo < *k && *k < hi);
         let first = inside().next().filter(|k| d.min() < lo && on(*k, true));
         let last = inside()
@@ -427,64 +432,6 @@ fn trimmed(f: Face<'_>, n: &NurbsSurface<3>, over: &Extent2d) -> Extent2d {
     let (u0, u1) = side(ParamAxis::U, domain.u, over.x_min(), over.x_max());
     let (v0, v1) = side(ParamAxis::V, domain.v, over.y_min(), over.y_max());
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(*over)
-}
-
-/// Whether the whole of a use's image in uv is proved at `knot` or on one side of it along
-/// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
-/// control points (it lies in their hull), on the stored numbers with no rounding
-/// ([`Expansion`]); any other kind by its enclosure.
-///
-/// A rational curve is `sum N_i q_i / sum N_i w_i` of its stored homogeneous points `q_i`, so
-/// with positive weights it stays where every `q_i - knot w_i` does. Its points `P_i` do not
-/// tell: `q_i = P_i w_i` and `P_i = q_i / w_i` are rounded, and a curve whose points are all
-/// on the knot can cross it.
-fn stays(geom: &UseGeom, axis: ParamAxis, knot: f64, above: bool) -> bool {
-    let along = |x: f64, y: f64| match axis {
-        ParamAxis::U => x,
-        ParamAxis::V => y,
-    };
-    let side = |s: i32| if above { s >= 0 } else { s <= 0 };
-    let near = |x: &Expansion| side(x.sub(&Expansion::of(knot)).sign());
-    let (curve, over) = match geom {
-        UseGeom::Point(p) => return near(&Expansion::of(along(p.x, p.y))),
-        UseGeom::Pcurve { curve, interval } => (curve, *interval),
-    };
-    match curve {
-        Curve2::Line(l) => {
-            let (o, d) = (l.origin(), l.direction());
-            let (o, d) = (
-                Expansion::of(along(o.x, o.y)),
-                Expansion::of(along(d.x, d.y)),
-            );
-            [over.min(), over.max()]
-                .iter()
-                .all(|t| near(&o.add(&d.mul(&Expansion::of(*t)))))
-        }
-        Curve2::Nurbs(c)
-            if c.domain().min() <= over.min()
-                && over.max() <= c.domain().max()
-                && c.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0)) =>
-        {
-            match c.weighted_points().zip(c.weights()) {
-                None => c
-                    .points()
-                    .iter()
-                    .all(|p| near(&Expansion::of(along(p[0], p[1])))),
-                Some((q, w)) => q.iter().zip(w).all(|(q, w)| {
-                    let on = Expansion::of(knot).mul(&Expansion::of(*w));
-                    side(Expansion::of(along(q[0], q[1])).sub(&on).sign())
-                }),
-            }
-        }
-        _ => {
-            let p = curve.enclose_over(over.min(), over.max());
-            let x = match axis {
-                ParamAxis::U => p.x,
-                ParamAxis::V => p.y,
-            };
-            if above { x.lo >= knot } else { x.hi <= knot }
-        }
-    }
 }
 
 /// `b` clipped to `s`'s own domain where that is bounded; `None` where nothing is left.
@@ -1685,9 +1632,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
-    use scx_curve::Line2;
+    use scx_brep::{Document, UseGeom};
+    use scx_curve::{Curve2, Line2};
     use scx_make::Span;
     use scx_num::budget::Stop;
     use scx_num::cert::{Basis, Recorded};

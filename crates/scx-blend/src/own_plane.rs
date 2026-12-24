@@ -101,7 +101,8 @@ fn spanned(
 /// On it where the control points of the net's knot spans over the face's uv box are, by the
 /// hull property, their rounding counted; along a direction the net repeats in, over the box
 /// as the net is read there, past its cut on both sides of it
-/// ([`scx_nurbs_surface::NurbsSurface::visit_hulls_over`]). Off it only where a point proved inside the face's
+/// ([`scx_nurbs_surface::NurbsSurface::visit_hulls_over`]), however little the face passes it
+/// ([`Face::uv_cover`](scx_brep::Face::uv_cover)). Off it only where a point proved inside the face's
 /// loops is, so a net that leaves the plane outside its face is not called curved: that is
 /// [`OwnPlane::Untold`].
 ///
@@ -121,7 +122,7 @@ pub(crate) fn of_net(
         return None;
     };
     let normal = spanned(body, face, at, along, toward)?;
-    let Some(over) = f.uv_box().and_then(|b| crate::flat::clipped(s, b)) else {
+    let Some(over) = crate::flat::cover(f) else {
         let seen = false;
         return Some(OwnPlane::Untold { at, normal, seen });
     };
@@ -179,13 +180,16 @@ pub(crate) fn surface(at: Point3, normal: Vec3) -> Option<Surface> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_brep::{Document, UseGeom};
+    use scx_curve::{Curve2, Line2};
+    use scx_num::extent1d::Extent1d;
     use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_testkit::bodies::made;
@@ -201,10 +205,10 @@ mod tests {
         Length::from_mm(x)
     }
 
-    /// The face of `body` in the plane `z = 10`.
-    fn top(body: &Brep) -> FaceId {
+    /// The face of `body` in the plane at height `z`.
+    fn top(body: &Brep, z: f64) -> FaceId {
         body.faces()
-            .find(|f| (f.surface().point(f.uv_box().unwrap().mid()).z - 10.0).abs() < 1e-9)
+            .find(|f| (f.surface().point(f.uv_box().unwrap().mid()).z - z).abs() < 1e-9)
             .unwrap()
             .id()
     }
@@ -220,7 +224,7 @@ mod tests {
             .unwrap()
             .body;
         let body = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
-        let id = top(&body);
+        let id = top(&body, 10.0);
         let f = body.face(id).unwrap();
         let (s, over) = (f.surface().clone(), f.uv_box().unwrap());
         let (x, y) = (over.x_interval(), over.y_interval());
@@ -232,11 +236,7 @@ mod tests {
         // the net's pieces from the cut, in widths of the face: the half past the cut, the flat
         // margin, the way round behind, the other margin, the half before the cut
         let lines = [0.0, 0.5, 0.6, 1.4, 1.5, 2.0];
-        let mut knots = vec![lines[0]; 3];
-        knots.extend(lines[1..5].iter().flat_map(|&k| [k, k]));
-        knots.extend([lines[5]; 3]);
         let start = mid + 2.0 * w * turns;
-        let knots = knots.into_iter().map(|k| start + w * k).collect();
         let on = |k: f64, c: f64| {
             let t = if k < 1.0 {
                 mid + w * k
@@ -248,22 +248,47 @@ mod tests {
                 ParamAxis::U => Point2::new(t, q),
                 ParamAxis::V => Point2::new(q, t),
             })
-            .to_array()
         };
+        let bow = bow.map(|(half, by)| ([4, 0][half], by));
+        let net = rounded(axis, lines, lines.map(|k| start + w * k), across, on, bow);
+        let mut d = body.into_draft();
+        d.face_mut(id).unwrap().surface = net;
+        (d.finish(&doc).unwrap().0, id)
+    }
+
+    /// A net closed along `axis`, its pieces quadratic, their ends at `lines` with the knots
+    /// `knots`, its points `on` a line and a share of `across`; the third piece goes round
+    /// behind, and `bow` raises a piece at its middle by so much, its border where it was.
+    fn rounded(
+        axis: ParamAxis,
+        lines: [f64; 6],
+        knots: [f64; 6],
+        across: Extent1d,
+        on: impl Fn(f64, f64) -> Point3,
+        bow: Option<(usize, f64)>,
+    ) -> Surface {
+        let [first, inner @ .., last] = knots;
+        let mut knots = vec![first; 3];
+        knots.extend(inner.iter().flat_map(|&k| [k, k]));
+        knots.extend([last; 3]);
+        let on = |k: f64, c: f64| on(k, c).to_array();
         let mut rows: Vec<[[f64; 3]; 3]> = Vec::new();
         for (piece, ends) in lines.windows(2).enumerate() {
             let cs = [0.0, 0.5, 1.0];
             if piece == 0 {
                 rows.push(cs.map(|c| on(ends[0], c)));
             }
-            let mut middle = cs.map(|c| on(0.5 * (ends[0] + ends[1]), c));
+            let mut middle = cs.map(|c| {
+                let [a, b] = [on(ends[0], c), on(ends[1], c)];
+                [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]))
+            });
             if piece == 2 {
                 middle = middle.map(|[x, y, _]| [x, y, -30.0]);
             }
-            if let Some((half, by)) = bow
-                && piece == [4, 0][half]
+            if let Some((bowed, by)) = bow
+                && piece == bowed
             {
-                // the middle control point's share at the half's middle is a quarter
+                // the middle control point's share at the piece's middle is a quarter
                 middle[1][2] += 4.0 * by;
             }
             rows.push(middle);
@@ -284,10 +309,106 @@ mod tests {
                 NurbsSurface::new(cross, knots, Net::new(3, n, points).unwrap(), None)
             }
         };
-        let net = net.unwrap().with_period(axis).unwrap();
+        Surface::Nurbs(Arc::new(net.unwrap().with_period(axis).unwrap()))
+    }
+
+    /// A block's top face on a net of period 1 along `axis` whose knots start at `base`, over
+    /// `[base + 0.75, base + 1 + past]` of it, `past` 0 or 1/128: the last quarter flat, so is
+    /// the net's first piece, `[base, base + 1/128]`, but for `bow` at its middle, then a flat
+    /// margin and the way round behind. The trims are lines with the net's own numbers, all
+    /// exact.
+    pub(crate) fn passing(axis: ParamAxis, base: f64, past: f64, bow: f64) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let block = made::block(&Frame::WORLD, [mm(8.0); 3], &doc).unwrap().body;
+        let body = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
+        let id = top(&body, 8.0);
+        let f = body.face(id).unwrap();
+        let (s, over) = (f.surface().clone(), f.uv_box().unwrap());
+        let (x, y) = (over.x_interval(), over.y_interval());
+        let (run, across) = match axis {
+            ParamAxis::U => (x, y),
+            ParamAxis::V => (y, x),
+        };
+        let lines = [0.0, 1.0 / 128.0, 3.0 / 128.0, 0.7, 0.75 - 1.0 / 128.0, 1.0];
+        let on = |k: f64, c: f64| {
+            let from = if k < 0.5 { k + 0.25 } else { k - 0.75 };
+            let t = run.min() + run.length() * from / (0.25 + past);
+            let q = across.evaluate(c);
+            s.point(match axis {
+                ParamAxis::U => Point2::new(t, q),
+                ParamAxis::V => Point2::new(q, t),
+            })
+        };
+        let net = rounded(
+            axis,
+            lines,
+            lines.map(|k| base + k),
+            across,
+            on,
+            Some((0, bow)),
+        );
+        let end = |x: f64, e: Extent1d, to: [f64; 2]| to[usize::from(x > e.evaluate(0.5))];
         let mut d = body.into_draft();
-        d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        let face = d.face_mut(id).unwrap();
+        face.surface = net;
+        for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                panic!("a side of the face");
+            };
+            let [a, b] = [interval.min(), interval.max()].map(|t| {
+                let p = curve.point(t);
+                let to = [base + 0.75, base + 1.0 + past];
+                let same = |e: Extent1d| [e.min(), e.max()];
+                match axis {
+                    ParamAxis::U => Point2::new(end(p.x, x, to), end(p.y, y, same(y))),
+                    ParamAxis::V => Point2::new(end(p.x, x, same(x)), end(p.y, y, to)),
+                }
+            });
+            let by = interval.length();
+            let along = Vec2::new((b.x - a.x) / by, (b.y - a.y) / by);
+            let from = a - along * interval.min();
+            *curve = Curve2::Line(Line2::new(from, along).unwrap());
+        }
         (d.finish(&doc).unwrap().0, id)
+    }
+
+    /// A face that passes the cut of a closed net by less than the bar the uv box takes for a
+    /// rounding there, 0.017 on a net of period 1 with its knots from `2^34`, is read past the
+    /// cut all the same (t2 1246D: it was proved on its plane by the flat end before the cut).
+    /// One whose trims end on the cut is not read past it.
+    #[test]
+    fn a_bow_a_little_past_the_cut_is_seen_however_far_the_knots_are() {
+        let far = scx_num::fmath::powi(2.0, 34);
+        let sides = |axis, b: Extent2d| match axis {
+            ParamAxis::U => (b.x_min(), b.x_max()),
+            ParamAxis::V => (b.y_min(), b.y_max()),
+        };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for base in [0.0, far, -far] {
+                let past = 1.0 / 128.0;
+                let what = format!("{axis:?} from {base}");
+                let read = |past, bow| {
+                    let (body, id) = passing(axis, base, past, bow);
+                    let f = body.face(id).unwrap();
+                    let at = f.uses().next().unwrap().edge().start().point();
+                    let own = of_net(&body, id, at, None, Vec3::Z, tol()).unwrap();
+                    let [cut, cover] = [f.uv_box(), f.uv_cover()].map(|b| sides(axis, b.unwrap()));
+                    (own, cut.1, cover)
+                };
+                let on = |own| matches!(own, OwnPlane::On { .. });
+                let (own, cut, cover) = read(past, 1e-3);
+                assert!(!on(own), "{what}: {own:?}");
+                assert_eq!(cut == base + 1.0, base != 0.0, "{what}: the uv box's end");
+                assert!(cover.1 >= base + 1.0 + past, "{what}: {cover:?}");
+                assert!(cover.0 <= base + 0.75, "{what}: {cover:?}");
+                let (own, _, _) = read(past, 0.0);
+                assert!(on(own), "{what}, flat: {own:?}");
+                // its trims end on the cut: the bow past it is not the face's
+                let (own, cut, cover) = read(0.0, 1e-3);
+                assert!(on(own), "{what}, to the cut: {own:?}");
+                assert_eq!((cut, cover.1), (base + 1.0, base + 1.0), "{what}");
+            }
+        }
     }
 
     /// A face over the cut of a closed net is read on both sides of the cut, along either
@@ -335,7 +456,7 @@ mod tests {
             .unwrap()
             .body;
         let body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
-        let (id, at) = (top(&body), Point3::new(0.0, -5.0, 10.0));
+        let (id, at) = (top(&body, 10.0), Point3::new(0.0, -5.0, 10.0));
         let own = of_net(&body, id, at, Some(Vec3::Y), Vec3::Z, tol());
         assert!(matches!(own, Some(OwnPlane::On { .. })), "{own:?}");
     }
