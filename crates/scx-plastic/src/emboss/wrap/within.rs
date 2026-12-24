@@ -268,4 +268,41 @@ mod tests {
             }
         }
     }
+
+    /// A drift a rounding past the tolerance is told from one within it wherever the two cylinders stand: at 2^24 a
+    /// coordinate is held to 2^-28, and the drift of an axis added to one there is rounded to that. The axis leans
+    /// 1e-6 either way, so that the wall is passed on one side and not reached on the other.
+    #[test]
+    fn a_drift_past_the_tolerance_is_seen_far_from_the_origin() {
+        let at = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let rod = cylinder(&at, mm(10.0), mm(20.0), &Document::default())
+            .unwrap()
+            .body;
+        let up = (1.0 - 1e-12_f64).sqrt();
+        for x in [0.0, 16_777_216.0, -16_777_216.0] {
+            let o = Point3::new(x, 0.0, 0.0);
+            let w = Wall {
+                face: rod.faces().next().unwrap().id(),
+                o,
+                axis: Vec3::Z,
+                r: 10.0,
+                outside: true,
+                radial: Vec3::Y,
+                round: Vec3::Z.cross(Vec3::Y),
+                angles: (0.0, 0.0),
+            };
+            for lean in [1e-6, -1e-6] {
+                let axis = Vec3::new(lean, 0.0, up);
+                let off = |to: f64| apart(&w, (o, axis, 10.0), (6.0, to));
+                assert!(
+                    off(10.000_25) > 1e-5,
+                    "from {x}, {lean}: {}",
+                    off(10.000_25)
+                );
+                assert!(off(9.99) <= 1e-5, "from {x}, {lean}: {}", off(9.99));
+            }
+            assert!(apart(&w, (o, Vec3::Z, 10.0), (6.0, 9.0)) < 1e-13);
+        }
+    }
 }

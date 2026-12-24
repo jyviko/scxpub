@@ -839,6 +839,63 @@ fn sunk_round_a_window_a_profile_breaks_out_of_nothing_but_the_window() {
     }
 }
 
+/// Land that a groove a hundredth wide parts from the wall is the wall as much as land a wide one does: its outline runs
+/// beside the loop it is in and shares no edge with it, straight along the wall and across it on a slant.
+#[test]
+fn land_close_inside_a_loop_goes_with_the_wall() {
+    const W: f64 = 0.01;
+    let cut = |a: &Brep, b: &Brep| {
+        with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let ring = cut(
+        &box_of([-1.5, 9.0, 6.0], [1.5, 12.0, 9.0]),
+        &box_of([W - 1.5, 5.0, 6.0 + W], [1.5 - W, 13.0, 9.0 - W]),
+    );
+    let straight = cut(&short_rod(R), &ring);
+    // the two ends on planes z = c + 0.3 x: ellipse arcs on the wall
+    let slab = |lo: f64, hi: f64, x: f64, y: [f64; 2]| {
+        let c = [
+            [hi - 0.3 * x, -x],
+            [hi + 0.3 * x, x],
+            [lo + 0.3 * x, x],
+            [lo - 0.3 * x, -x],
+        ];
+        scx_make::extrude(
+            &polygon(&c),
+            &frame([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            scx_make::Span::new(Length::from_mm(y[0]), Length::from_mm(y[1])),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body
+    };
+    let slanted = cut(
+        &slab(6.0, 9.0, 1.5, [9.0, 12.0]),
+        &slab(6.0 + W, 9.0 - W, 1.5 - W, [5.0, 13.0]),
+    );
+    let slanted = cut(&short_rod(R), &slanted);
+    // both have the heights 3 and 3 - 2 W over every x
+    let share = (3.0 - 2.0 * W) / 3.0;
+    let open = 3.0 * arc(-1.5, 1.5) - 3.0 * share * arc(W - 1.5, 1.5 - W);
+    let held = |rr: f64| slot(-1.5, 1.5, R, rr) - share * slot(W - 1.5, 1.5 - W, R, rr);
+    for (what, body) in [("straight", straight), ("slanted", slanted)] {
+        for depth in [0.5, -0.5] {
+            let rr = R + depth;
+            let want = if depth > 0.0 {
+                wrapped(20.0 - open, R, rr)
+            } else {
+                held(rr) - wrapped(20.0, R, rr)
+            };
+            let what = format!("{what}, depth {depth}");
+            let (out, clips) = put_round(&body, &[badge()], true, depth);
+            close(volume(&out) - volume(&body), want, 1e-6, &what);
+            assert_eq!(clips.len(), 8, "{what}");
+        }
+    }
+}
+
 /// The floor of a pocket under a wall is no more of the wall, however little it leans from it: a floor of the wall's
 /// own radius about an axis 1e-4 rad off it stands 0.6 to 0.9 um under the wall, and a sink of 1 meets it. So it
 /// does with the same floor written about another point of its axis. Raised, the pocket stays open.

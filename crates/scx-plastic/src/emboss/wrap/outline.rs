@@ -800,6 +800,21 @@ mod tests {
             ),
             ("all shared", (left, right), (6.0, 9.0), &edges, Some(true)),
             ("followed", (left, right), (6.0, 9.0), &[], None),
+            // beside it all round, with no edge of its own in it
+            (
+                "near",
+                (left - 2e-5, right + 2e-5),
+                (5.999_98, 9.000_02),
+                &[],
+                Some(true),
+            ),
+            (
+                "too near",
+                (left - 1e-6, right + 1e-6),
+                (5.999_999, 9.000_001),
+                &[],
+                None,
+            ),
         ] {
             let own: BTreeSet<EdgeId> = own.iter().copied().collect();
             for turn in [0.0, 1.0, -3.0] {
