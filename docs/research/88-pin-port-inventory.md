@@ -154906,3 +154906,61 @@ One block's spline edge, 20 long, on knots of length `L` from 1e-6 to 1e9, round
   `the_unit_is_neither_longer_than_the_curve_nor_lost_in_rounding`, `a_fast_span_between_the_points_read_counts`, `a_net_thin_but_for_its_weights_is_no_curve`,
   `a_station_apart_on_the_spine_is_not_a_cut_near_in_parameter`, `a_narrow_strip_is_no_curve_wherever_it_stands`, `rounding_counts_against_a_thin_net`.
 - sampled: no new site. retries: none. Left: Prove refuses at 1e8 and 1e9 (`KnotLine`).
+
+
+## PF7503, first slice, as built (12-23)
+
+- **What.** The field path's arcs that end in a crowd on the edges where a net's pieces meet are joined to one crossing node where one is proved there.
+  Viviani's double point lies on the nets' knot lines; each piece ends its own branch at it, within a micron of the others', and `zeros::link`, which
+  pairs one arc with one arc across an edge, refused.
+- **Pin.** `trace2d::crossing` and `Emit::crossing` join each cell's branches to the cell's saddle point, and `intersect::join_arcs` ends curves at that
+  vertex by place, never pairing arcs at it. Ported as `zeros::link_at_nodes`; `link` is as it was, split into `pair` and `chains`.
+- **Proof, one in both modes.** `touch_end` proves the common tangency and its indefinite curvature. `touch_end::one_each` then reads the relative second
+  form over every knot piece in reach, adds each surface's turn at its knot lines (`corner::creased`) and the gap, and takes the join only where four chains
+  end there, one in each of the four sectors. A missing branch, a fifth or two in one sector stay refused. Each chord's bound, its port's distance from the
+  node and the port's own, goes into its branch's bound.
+- **Built now:** the ball r 2 and the post r 1 with the post a net, its knot line through the touch, beside the origin, cut and common, both modes.
+- **Still refused:** both bodies as nets, 0 and 1000 mm (the pole); the ball a net (beside the pole or the origin's whole piece); a node on
+  the other side's seam, where the field path would cut two of its branches as seam ends beside the node (a tube and a square cylinder, `cyl_torus.rs`
+  `a_square_pair_at_its_node_gap_to_rounding_is_the_general_method_s`, which the march answers).
+- Tests: `four_branches_at_a_corner_of_four_pieces_end_at_the_proved_node`, `a_node_s_branches_lie_one_in_each_sector_of_every_piece` (scx-ssi),
+  `vivianis_post_on_a_net_is_cut_through_the_touch_on_its_knot_line` (scx-boolean).
+- sampled: none new. retries: none. splits: none. slow-downs: one node proof per crowd, asked only where the pair was refused before. Timed in the 81
+  cuts of the two bodies (which of them is a net, three places of the post's seam, 0, 1000 and 16384 mm): the tangency 0.2 to 0.4 ms; `one_each` 2 ms where
+  the net is the post's or the node is refused for a seam, 38 to 45 ms where it is the ball's, whose turn at its knot lines is enclosed in pieces. A cut it
+  now builds takes 241 ms in Prove and 53 ms in Sample (196 and 43 ms to its refusal before); a ball's net still refused after it takes 345 ms for 270.
+
+
+## PF7503, second slice, as built (12-24)
+
+- **What.** A node group whose ring of squares is wider than the tolerance is taken where the rules prove its node in the ring's box, as a group that is
+  itself that wide already was (`zeros::Cell::node_arcs`, `Rules::wide_node`, row PF2513). 1000 mm out the field's rounding leaves the squares about
+  Viviani's double point 1.24e-5 mm across, within the tolerance and the floor either side, and the ring its branches are read on 1.70e-5 mm.
+- **Built now:** the post a net, its seam off the touch, 1000 mm out: cut and common, both modes. Of the 81 cuts of the first slice 36 build (33 before).
+- **Not taken:** the ball a net, seam off, 1000 mm: one piece's node comes out 2e-14 of a turn past its squares. Taking it there to the point's rounding
+  moves the refusal to the pole (PF4788's) and builds nothing: 126 pairs of the ball without its poles build either way.
+- Tests: `vivianis_node_is_read_on_a_ring_wider_than_the_tolerance` (scx-boolean), `a_node_at_a_corner_of_a_net_s_pieces_is_one_node` (scx-ssi).
+- sampled: none new. retries: none. splits: none. slow-downs: one tangency proof per ring past the tolerance, refused before.
+
+
+## PF7503, third part: what the join is proved over, as built (12-24)
+
+- **What.** Review found two ways the bounds of the first slice could miss geometry on nets other than Viviani's. Both are closed; neither had given a
+  wrong finished body.
+- **The sectors' reach** (`touch_end::Sectors`, `covers`). The uv box the second forms are read over was a guess from the partials at the node, on one side
+  of a knot line. Where the net runs slower past the line, the box stopped short of the reach and a second crossing beyond it went unread. The box is now
+  proved a chart of the surface over the whole disc of the reach in the tangent plane: the enclosed Jacobian's inverse bounds the parameter step to any place
+  of the disc, and that step must end short of every side of the box. Where it does not, the join is withheld. Each arm must run on those two charts: its
+  parameters on the net side lie in the one, its witness's foot on the other side in the other.
+- **The knot lines' jumps** (`corner::creased`, `corner::joint_jump`). A crease line is one polynomial between two knots across it, so the budget is the
+  degree for each such piece, summed; it was the degree times the largest piece. The jump is the height gradient's in the frame, `|N- x N+| / ((N- . n) (N+ . n))`,
+  not the sine of the normals' turn (0.707 for the slopes 0 and 1). `Corner`'s own bound reads the same function, so it changes with it.
+- **The chords' sag** (`zeros::join_crowd`, `node_arcs`). A cell's second partials bound a chord only inside the cell: over a knot line where the speed
+  changes the chord is off by the first order of its length. An arc now carries its cell. The node must lie in the closed cell of every arc joined to it; one
+  that is past an edge by its rounding is placed on the corner or edge they share, its step added to the bound, and any other keeps the crowd refused. A
+  ring's or a wide group's proved node is placed in its cell the same way.
+- Tests: `a_node_s_sectors_are_read_over_the_whole_reach_past_a_change_of_speed`, `a_zigzag_ridge_jumps_the_slope_once_a_piece`,
+  `a_ridge_s_jump_is_its_slopes_difference`, `a_node_past_a_knot_line_is_no_end_for_the_arcs_before_it` (scx-ssi).
+- **Still built:** every cut the first two slices gained (the post a net: seam at the axis at 0 mm, seam off the touch at 1000 mm; cut and common in Prove,
+  common in Sample), with the same volumes. Their nets run at one speed either side of the touch.
+- sampled: none new. retries: none. splits: none. slow-downs: one jet and one foot an arm per node judged, where the pair was refused before.

@@ -24,6 +24,14 @@ fn plain(c: &[f64], t: f64) -> f64 {
     w.first().copied().unwrap_or(0.0)
 }
 
+/// The cell of an arc no chord is joined to: [`link`] does not read it.
+fn nowhere() -> Extent2d {
+    let Some(e) = Extent2d::from_bounds(0.0, 0.0, 0.0, 0.0) else {
+        panic!("a point's box");
+    };
+    e
+}
+
 const SCALES: [f64; 7] = [1e-3, 1e-2, 0.1, 1.0, 10.0, 100.0, 1e3];
 
 /// Coefficients of mixed signs and magnitudes, the same on every run.
@@ -202,6 +210,7 @@ fn a_curve_links_through_a_piece_narrower_than_its_slack() {
                 sag: 0.0,
                 net: 0.0,
                 d2: 0.0,
+                cell: nowhere(),
             });
         }
         let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
@@ -268,6 +277,7 @@ fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
             sag: 0.0,
             net: 0.0,
             d2: 0.0,
+            cell: nowhere(),
         });
     }
     let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
@@ -348,6 +358,7 @@ fn a_grazed_cell_with_one_neighbour_links_the_same_in_any_order() {
                 sag: 0.0,
                 net: 0.0,
                 d2: 0.0,
+                cell: nowhere(),
             });
         }
         let chains = link(&ne, &arcs, &ports, &[]);
@@ -363,6 +374,183 @@ fn a_grazed_cell_with_one_neighbour_links_the_same_in_any_order() {
                 assert_eq!((first, last), (Some(corner), Some(left)));
             }
             other => panic!("{number} {turned}: {other:?}"),
+        }
+    }
+}
+
+/// The node at the middle of the unit square as a proof finds it, its four branches one a
+/// quadrant.
+struct Middle(Point2);
+
+impl NodeProof for Middle {
+    type Error = Infallible;
+
+    fn node(&mut self, uvs: &[Point2]) -> Result<Option<ProvedNode>, Self::Error> {
+        let uv = self.0;
+        let far = uvs.iter().map(|p| (*p - uv).length()).fold(0.0, f64::max);
+        Ok((far < 1e-6).then_some(ProvedNode { uv, far, id: 0 }))
+    }
+
+    fn placed(&self, node: &ProvedNode, uv: Point2) -> Option<ProvedNode> {
+        ((uv - node.uv).length() <= 1e-14).then_some(ProvedNode { uv, ..*node })
+    }
+
+    fn one_each(
+        &mut self,
+        node: &ProvedNode,
+        arms: &[Vec<(Point2, f64)>],
+    ) -> Result<bool, Self::Error> {
+        let mut held: Vec<[bool; 2]> = arms
+            .iter()
+            .filter_map(|a| a.last())
+            .map(|v| [v.0.x > node.uv.x, v.0.y > node.uv.y])
+            .collect();
+        held.sort_unstable();
+        Ok(held == [[false; 2], [false, true], [true, false], [true; 2]])
+    }
+}
+
+/// The chains of straight arcs from `outs`, each a cell's (its index the cell: 0 lower left,
+/// 1 upper left, 2 lower right, 3 upper right), to the middle corner of the four, where they
+/// end on the cell's horizontal edge there, the node proved at `node`; `None` where they are
+/// refused.
+fn at_the_middle(outs: &[(usize, Point2)], node: Point2) -> Option<Vec<Chain>> {
+    let top = 1_u64 << MAX_LEVEL;
+    let (mut arcs, mut ports) = (Vec::new(), BTreeMap::new());
+    for (index, &(cell, out)) in outs.iter().enumerate() {
+        let key = |horizontal, line| PortKey {
+            cell,
+            horizontal,
+            line,
+            a: 0,
+            b: top,
+            index,
+        };
+        let side = |far: bool| if far { [0.5, 1.0] } else { [0.0, 0.5] };
+        let inner = if cell % 2 == 0 { top } else { 0 };
+        let (from, to) = (key(false, if cell < 2 { 0 } else { top }), key(true, inner));
+        let middle = Point2::new(0.5, 0.5);
+        ports.insert(from, (out, 1e-9, side(cell % 2 == 1)));
+        ports.insert(to, (middle, 1e-9, side(cell >= 2)));
+        let [u0, u1] = side(cell >= 2);
+        let [v0, v1] = side(cell % 2 == 1);
+        arcs.push(ArcOut {
+            verts: vec![(out, 0.0), (middle, 1e-9)],
+            ports: [from, to],
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+            cell: Extent2d::from_bounds(u0, v0, u1, v1)?,
+        });
+    }
+    // The lower left piece's arc ends at a node square of its own beside the corner, joined to
+    // it by a chord, farther from it than either's slack.
+    if let Some(a) = arcs.first_mut() {
+        let a_cell = a.cell;
+        let own = PortKey {
+            cell: 0,
+            horizontal: false,
+            line: NODE_LINE,
+            a: 0,
+            b: 0,
+            index: 0,
+        };
+        let (beside, corner) = (Point2::new(0.5 - 2e-7, 0.5 - 2e-7), a.ports[1]);
+        ports.insert(own, (beside, 1e-7, [0.0; 2]));
+        a.ports[1] = own;
+        a.verts[1] = (beside, 1e-7);
+        arcs.push(ArcOut {
+            verts: vec![(Point2::new(0.5, 0.5), 1e-7), (beside, 1e-7)],
+            ports: [corner, own],
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+            cell: a_cell,
+        });
+    }
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?;
+    assert!(
+        link(&ne, &arcs, &ports, &[]).is_err(),
+        "paired with no node"
+    );
+    link_at_nodes(&ne, &mut arcs, &mut ports, &[], &mut Middle(node)).ok()
+}
+
+/// Two branches crossing at a corner of four pieces (row PF7503: Viviani's double point on a
+/// net's knot lines): no arc is paired across an edge, and each ends at the one node proved
+/// there. A missing branch, a fifth end, or a second end in one sector in place of the
+/// missing one stays refused.
+#[test]
+fn four_branches_at_a_corner_of_four_pieces_end_at_the_proved_node() {
+    let [ll, ul, lr, ur] = [
+        (0, Point2::new(0.0, 0.1)),
+        (1, Point2::new(0.0, 0.9)),
+        (2, Point2::new(1.0, 0.1)),
+        (3, Point2::new(1.0, 0.9)),
+    ];
+    let middle = Point2::new(0.5, 0.5);
+    let Some(chains) = at_the_middle(&[ll, ul, lr, ur], middle) else {
+        panic!("refused");
+    };
+    assert_eq!(chains.len(), 4);
+    let mut names = Vec::new();
+    for c in &chains {
+        let Some([Open::Rim, Open::Node(n)] | [Open::Node(n), Open::Rim]) = c.ends else {
+            panic!("ends {:?}", c.ends);
+        };
+        names.push(n);
+        // The chord to the node carries the port's own bound.
+        assert!(c.verts.iter().any(|v| v.1 >= 1e-9), "{:?}", c.verts);
+    }
+    assert!(names.windows(2).all(|w| w[0] == w[1]), "{names:?}");
+    let again = (0, Point2::new(0.0, 0.3));
+    assert!(
+        at_the_middle(&[ll, ul, lr], middle).is_none(),
+        "a branch missing"
+    );
+    assert!(
+        at_the_middle(&[ll, ul, lr, ur, again], middle).is_none(),
+        "a fifth"
+    );
+    assert!(
+        at_the_middle(&[ll, ul, lr, again], middle).is_none(),
+        "two in one sector"
+    );
+}
+
+/// The same four pieces on a surface that runs along `u` at 3/8 the speed below the knot
+/// `u = 1/2`: `x = u - 1/2` above it, `3 (u - 1/2) / 8` below, flat in each piece, so that no
+/// piece has a second partial. A chord from `h` below the knot to `h` above it is `5 h / 16`
+/// off the surface at its middle, which the pieces' second partials bound by nothing: a node
+/// past the knot line is no end for the slow side's arcs, and the crowd is refused. One past
+/// it by rounding is taken at the corner the four pieces share, and every chord then lies in
+/// one piece, on the surface as its bound says.
+#[test]
+fn a_node_past_a_knot_line_is_no_end_for_the_arcs_before_it() {
+    let outs = [
+        (0, Point2::new(0.0, 0.1)),
+        (1, Point2::new(0.0, 0.9)),
+        (2, Point2::new(1.0, 0.1)),
+        (3, Point2::new(1.0, 0.9)),
+    ];
+    let place = |u: f64| if u < 0.5 { 0.375 } else { 1.0 } * (u - 0.5);
+    let off = |a: f64, b: f64| (place(0.5 * (a + b)) - 0.5 * (place(a) + place(b))).abs();
+    let h = 1e-7;
+    let across = off(0.5 - h, 0.5 + h);
+    assert!((across - 5.0 * h / 16.0).abs() < 1e-15, "{across}");
+    for (du, dv) in [(h, 0.0), (-h, 0.0), (0.0, h), (h, -h)] {
+        let node = Point2::new(0.5 + du, 0.5 + dv);
+        assert!(at_the_middle(&outs, node).is_none(), "{du} {dv}");
+    }
+    let Some(chains) = at_the_middle(&outs, Point2::new(0.5 + 2e-15, 0.5 - 1e-15)) else {
+        panic!("refused");
+    };
+    assert_eq!(chains.len(), 4);
+    for c in &chains {
+        assert!(c.verts.iter().any(|v| v.0 == Point2::new(0.5, 0.5)));
+        for w in c.verts.windows(2) {
+            let sag = off(w[0].0.x, w[1].0.x);
+            assert!(sag <= c.net + 1e-16, "{sag} past {}", c.net);
         }
     }
 }
