@@ -61,6 +61,7 @@ mod lunes;
 mod outside;
 mod round_slit;
 mod slit;
+mod sphere_run;
 
 /// Where `edge` passes within `reach` of one of `poles` of `surface` (a sphere's poles or a
 /// cone's apex) inside its interval, more than `eps` in from each end, with both its ends

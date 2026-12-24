@@ -160749,3 +160749,25 @@ the face's chart where the pcurve is the curve's chart image, which is right onl
 - Tests: scx-boolean `an_edge_given_another_wall_states_how_far_it_stands_off_it` (both orders, two depths, two ends, read from the rod's axis and radius, the length and the certificate each) and
   `a_certificate_is_not_kept_for_another_wall` (each kind of record); scx-brep
   `a_record_of_another_wall_is_not_the_chart_images_gap`.
+
+## PF8246 as built (2026-12-24, area-lab-pole-import-1): a STEP sphere face's side is read from the faces beside it, wherever its poles are
+
+- The fault: a sphere face with one loop round the sphere's axis went to the pole on its loop's left (`seam_to_pole`) and no face beside it was asked, and a loop off the poles was read as the side that holds none. So the same solid
+  read differently with its sphere's frame: a ball in octants, the frame leaning and both pole octants reversed, came in closed with area 785.398 for 314.159 and no finding. The pin does the same (`bug:step-sphere-face-round-a-pole-unasked`).
+- **Runs on one sphere** (`assemble/seam/sphere_run.rs`, `settle_sphere_runs`, before the seam pass). Discs (one loop that nowhere meets itself) joined by edges only they use, looking the same way, each within the reader's allowance of the
+  first one's sphere. Shared edges run against each other, so the run has two readings; a run whose edges disagree round a cycle is left alone. A reading is ruled out where its areas are certainly more than the sphere's, or where two of
+  its discs certainly hold one point. Only where one reading is ruled out and the other is not are faces turned, each with `Note::TurnedFace`. Two discs that share all their edges are the whole sphere by topology. The areas are certified
+  sweeps about the best of seven axes, not samples.
+- **A rim beside a flat, a cylinder or a cone** (`rim_contradicted`): on a sphere every rim is asked, not only a clockwise one off the poles. A face right in itself says which side the body is. This replaces the pin's expectation that such
+  a sphere face stays the patch (#25090): a right flat under +z takes the rest of the ball, 448 pi / 3.
+- **A flat that contradicts itself** (its loop against its own normal, no right face beside the rim): the sphere's loop is believed and the flat is the face turned, one mistake explaining the file.
+- **Refused by name**: two faces of one shell on one sphere on the same side of an edge only they use, `BuildError::Folded` (`step_folded_faces`).
+- A settled face for which no seam is found is refused as waiting for one (`step_waits_seamless`), and never turned over when it is written: turned, it lay over the faces beside it and a right file was refused as folded.
+- Not changed: holed and slit faces, loose points, a lone face, tori, revolutions, spheres written as NURBS.
+- A lune PF6038 took as the narrower of two stays so: a void's shell may face either way, so its flats name no side. This holds where the lune's ends are its sphere's poles; elsewhere a right flat's word is taken.
+- `kin_overlaps` is gone from the sphere route; the run's point test takes its place.
+- **Measured.** 696 made files (a ball in octants, and cut flat, six frames): all right; before, up to 141 closed wrong bodies, some of files that contradict themselves; the pin 171 wrong and 33 refused. The 897 ways to group the
+  octants into faces, any of them reversed or with one `same_sense` wrong, a sample of 25980: 24278 read as the ball and 1702 are refused, none a wrong body. Main reads none of those 1702 right either, and over 400 as closed wrong bodies.
+- **Open.** 15 of the groupings are refused with nothing wrong in the file, as before this row: a C-shaped face, near or on a pole of its sphere, for which no seam is found.
+- Cost, instructions of reading, building and measuring one file, before and after: a ball in octants 148.0M / 147.9M, on a leaning frame 2184.5M / 2219.5M; a cut ball 50.4M / 50.5M, in halves 78.3M / 79.6M.
+- sampled: none. retries: none.
