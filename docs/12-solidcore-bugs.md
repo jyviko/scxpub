@@ -8075,3 +8075,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, read; its rule was copied and run on nets of this kind, solidcore itself was not run): with the end rows equal, or the gap along the section, folded; with the gap across it, sound. Its `seam_turns_back` wants a reversal between the two steps beside the seam and one read through the gap as well, so that passing over the gap refuses nothing more than before.
 - scx (PF8404): folded each time. The closing gap gives no direction, and the last and the first step beside it are compared as they are.
 - Row: none (scx right). Evidence: crates/scx-surface/src/health/tests.rs `a_closed_net_that_doubles_back_at_its_seam_is_flagged`.
+### `steep-leaning-gap-union-status`
+
+**solidcore fails to unite some blocks a thin leaning gap apart where the wall leans far over, and one of them in one operand order only.**
+
+- Input: a block `x >= 3 z` and a block `x <= 3 z - d` over heights 0 to 3 (the walls 72 degrees from upright), the gap 0.9 of the resolution square to the walls. The right block is 5 deep. The left one is 3 deep and stands inside that depth; or 5 deep, shifted by 2; or 6 deep and 2 high, overlapping at a corner. The union.
+- Truth: the gap is under the resolution and closes: one solid, its volume the two blocks' and the gap's.
+- solidcore (d917cbe37f, every fix on, run): `Status(1001)` for the first in both orders and for the other two with the right block first. With the left block first those two are built, 12 faces, valid. At 0.99 of the resolution it builds all of them.
+- scx (PF8382): builds all of them in both orders, 12 faces, clean under the Full check.
+- Row: none (scx right). Evidence: a probe of both programs on the same numbers; the shapes at 45 and 11 degrees, which both build, are in crates/scx-boolean/tests/leaning_gap.rs.

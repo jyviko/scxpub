@@ -2872,9 +2872,8 @@ fn joined_of(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Joined {
 
 /// Whether the surfaces of two kept faces' operand faces coincide over their uv boxes.
 ///
-/// The merge does not depend on which face is met first. For two planes the closed form
-/// (`section::plane_plane`) finds them one place where either face's box lies on the other
-/// plane (PF3191), so each box is also tested on the other plane: two planes a hair apart in
+/// The merge does not depend on which face is met first. For two planes each face's box is
+/// tested on the other's plane: two planes a hair apart in
 /// angle are one over a short face's box and apart over a long one's (PF2592, a sweep's run
 /// carried 0.008 mm past a corner of 2.3e-5 rad beside the next run's 30 mm wall, 6.9e-4 mm
 /// off at its far end), and one merged face would be written on the survivor's plane and
@@ -2893,21 +2892,12 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
         return Ok(false);
     };
     let (s0, s1, a0, a1) = (f0.surface(), f1.surface(), f0.accuracy(), f1.accuracy());
-    let coincident = |x| matches!(x, Closed::Solved(Intersection::Coincident(_)));
-    if !coincident(ops.closed_form(
-        [s0, s1],
-        [&u0, &u1],
-        a0,
-        a1,
-        crate::geom::rims([f0, f1], ops.a.resolution()),
-    )?) {
-        return Ok(false);
-    }
-    // Two planes: the closed form finds them one place where either face's box lies on the
-    // other plane, as two faces meeting are one place wherever they overlap (PF3191). A merge
-    // writes both faces on one plane, so it needs each box on the other plane (PF2592: a
-    // 0.008 mm lead wall 2.3e-5 rad off a 30 mm wall, 6.9e-4 mm apart at its far edge, stays
-    // two faces). perf: eight corner heights per pair of plane faces found coincident.
+    // Two planes: a merge writes both faces on one plane, so it needs each box on the other
+    // plane (PF2592: a 0.008 mm lead wall 2.3e-5 rad off a 30 mm wall, 6.9e-4 mm apart at its
+    // far edge, stays two faces). The closed form is not asked: it finds two planes one place
+    // only where the faces overlap (PF3191), and two that a closed gap brought together end
+    // short of each other by the width of its rim (PF8382). They share an edge of the result,
+    // which is what makes them neighbours. perf: eight corner heights per pair of plane faces.
     if let (Surface::Plane(p0), Surface::Plane(p1)) = (s0, s1) {
         // Nor may a corner move: an edge of the absorbed face goes where its other face meets the
         // survivor's plane, its height off that plane over the sine of the angle between the two,
@@ -2918,6 +2908,16 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
             && box_on(p1, &u1, p0, tol)
             && corners_stay(ops.of(k0.side), f0, p1, tol)
             && corners_stay(ops.of(k1.side), f1, p0, tol));
+    }
+    let coincident = |x| matches!(x, Closed::Solved(Intersection::Coincident(_)));
+    if !coincident(ops.closed_form(
+        [s0, s1],
+        [&u0, &u1],
+        a0,
+        a1,
+        crate::geom::rims([f0, f1], ops.a.resolution()),
+    )?) {
+        return Ok(false);
     }
     // Other kinds both ways round, so the answer does not hang on which face is met first.
     // perf: a second closed form per pair of faces met across an edge, asked only when the

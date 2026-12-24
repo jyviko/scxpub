@@ -2294,6 +2294,9 @@ fn mean(ps: &[Point3]) -> Point3 {
 /// the other face; stage 4 makes both again), and a scan of the two faces' vertices for each
 /// coincident pair.
 ///
+/// With them come the corners a leaning wall's rim holds past the reach ([`rests_on_rim`],
+/// PF8382).
+///
 /// # Errors
 ///
 /// [`BooleanError::Cancelled`] when `stop` is set; [`pair_accuracy`]'s and the closed form's
@@ -2365,7 +2368,116 @@ pub(crate) fn coincident_corners(
             }
         }
     }
+    // perf: one height per vertex of a coincident plane pair, and for those off the other's
+    // plane a few products per straight edge of its rim.
+    for (&(fa, fb), &reach) in &same {
+        for (side, f, g) in [(Side::A, fa, fb), (Side::B, fb, fa)] {
+            let (Some(mine), Some(theirs)) =
+                (touched.parts(side, f), touched.parts(side.other(), g))
+            else {
+                continue;
+            };
+            let Some(Surface::Plane(wall)) =
+                ops.of(side.other()).face(g).map(scx_brep::Face::surface)
+            else {
+                continue;
+            };
+            let (o, n) = (wall.frame().origin(), wall.frame().z());
+            for &v in &mine.vertices {
+                // A corner in the wall's own plane is past the reach of a rim only by a strip
+                // past it: flush walls, nearly every pair, end here.
+                let h = (ops.of(side).vertex(v)).map_or(0.0, |v| (v.point() - o).dot(*n));
+                if h * h <= reach * reach * 1e-12 {
+                    continue;
+                }
+                budget.charge(1)?;
+                out.extend(
+                    (theirs.edges.iter())
+                        .filter_map(|&e| rests_on_rim(ops, side, (v, f), (e, g), reach)),
+                );
+            }
+        }
+    }
     Ok(out)
+}
+
+/// PF8382: the corner `v` of the plane wall `f` of `side`, on the straight rim `e` of the other
+/// side's plane wall `g` that `f` lies along within `reach`, where the two are farther apart
+/// than the reach. Walls that lean over the faces beside them stand a gap `h` apart square to
+/// them and their rims farther, along the face beside (`h` over the sine of the angle between
+/// the two). Closing the gap brings the rims together only where the strip of wall between
+/// them, `w` wide, is itself within the reach: read apart, that strip would be a face no body
+/// holds. A wider one is a shoulder of the wall and stays. So the two are one place where
+/// - `e` parts `g` from a plane face that a plane face of `v` lies in along the whole of `e`,
+///   so both rims end at one face beside the walls;
+/// - `h` and `w`, square to `e`, are both within the reach: `v` is then within `sqrt(2)` of it
+///   from the line of `e`.
+fn rests_on_rim(
+    ops: Operands<'_>,
+    side: Side,
+    (v, f): (VertexId, FaceId),
+    (e, g): (EdgeId, FaceId),
+    reach: f64,
+) -> Option<Contact> {
+    let (own, other) = (ops.of(side), ops.of(side.other()));
+    let plane = |body: &Brep, f: FaceId| match body.face(f)?.surface() {
+        Surface::Plane(p) => Some((p.frame().origin(), Vec3::from(p.frame().z()))),
+        _ => None,
+    };
+    let (vx, ed) = (own.vertex(v)?, other.edge(e)?);
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = ed.shape()
+    else {
+        return None;
+    };
+    let (lo, hi) = (line.point(interval.min()), line.point(interval.max()));
+    let (along, p) = (hi - lo, vx.point());
+    let length = along.length();
+    let s = (p - lo).dot(along) / length;
+    // The foot, at the end itself where it is within the reach of one.
+    if !(s >= -reach && s <= length + reach) {
+        return None;
+    }
+    // Read square to the rim: how far past its end the corner stands is no strip of wall.
+    let off = p - (lo + along * (s / length));
+    let s = s.clamp(0.0, length);
+    let foot = lo + along * (s / length);
+    let (_, wall) = plane(other, g)?;
+    let h = off.dot(wall);
+    let w = (off - wall * h).length();
+    if off.length() <= reach || h.abs() > reach || w > reach {
+        return None;
+    }
+    // The face beside `g` across `e`, and one of `v`'s in its plane.
+    let beside = ed.fins().map(|fin| fin.face).find(|&x| x != g)?;
+    let (o, n) = plane(other, beside)?;
+    // Both ends of the rim, so all of it: the height over a plane is affine along a line.
+    let level = |x: FaceId| {
+        plane(own, x)
+            .is_some_and(|(q, m)| [lo, hi].iter().all(|&end| (end - q).dot(m).abs() <= reach))
+    };
+    if (p - o).dot(n).abs() > reach {
+        return None;
+    }
+    if !(vx.edges().flat_map(scx_brep::Edge::fins)).any(|fin| fin.face != f && level(fin.face)) {
+        return None;
+    }
+    let t = interval.min() + (interval.max() - interval.min()) * (s / length);
+    Some(Contact::of(
+        side,
+        Member {
+            on: On::Vertex(v),
+            point: p,
+        },
+        Member {
+            on: On::Edge { edge: e, t },
+            point: foot,
+        },
+        reach,
+        false,
+    ))
 }
 
 /// A vertex where exactly three planar faces meet: its point, and each face with its
@@ -2522,6 +2634,83 @@ mod corner_tests {
         };
         assert_eq!(joined(&recorded(false)), 0);
         assert_eq!(joined(&recorded(true)), 1);
+    }
+
+    /// PF8382 (review 1268M): a corner joins the other wall's rim only where the whole rim lies in
+    /// a face of the corner. A block beside `x = 0`, its rim at the foot of that wall 10 long, and
+    /// one 0.9 of the reach left of it whose foot starts 0.9 of the reach up and, `tilted`, climbs
+    /// as much again along the rim: its foot's plane is 1.8 of the reach off the rim's far end, no
+    /// one face beside both walls. Level, the corner is on the rim.
+    #[test]
+    fn a_corner_joins_a_rim_only_where_all_of_it_lies_in_a_face_of_the_corner() {
+        use super::rests_on_rim;
+        use crate::contact::{Member, On};
+        use crate::geom::Side;
+        use scx_num::vector2d::Point2;
+        use scx_surface::Surface;
+        use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
+
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let reach = doc.resolution().zone().mm();
+        let d = 0.9 * reach;
+        let rim = block(&Frame::WORLD, [mm(20.0), mm(10.0), mm(5.0)], &doc)
+            .unwrap()
+            .body;
+        for (tilted, joins) in [(false, true), (true, false)] {
+            // along x from -20 to -d, its outline in y and z
+            let far = if tilted { 2.0 * d } else { d };
+            let p =
+                [[0.0, d], [10.0, far], [10.0, 5.0], [0.0, 5.0]].map(|[y, z]| Point2::new(y, z));
+            let segs = (0..4)
+                .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+                .collect();
+            let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+            let on = Frame::new(Point3::new(-20.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+            let left = extrude(&region, &on, Span::new(mm(0.0), mm(20.0 - d)), &doc)
+                .unwrap()
+                .body;
+            let corner = (left.vertices())
+                .find(|v| v.point().distance(Point3::new(-d, 0.0, d)) < 1e-12)
+                .unwrap()
+                .id();
+            let foot = [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 10.0, 0.0)];
+            let edge = (rim.edges())
+                .find(|e| {
+                    foot.iter().all(|&q| {
+                        [e.start(), e.end()]
+                            .iter()
+                            .any(|v| v.point().distance(q) < 1e-12)
+                    })
+                })
+                .unwrap()
+                .id();
+            let wall = |b: &Brep, x: f64| -> FaceId {
+                b.faces()
+                    .find(|f| match f.surface() {
+                        Surface::Plane(p) => {
+                            p.frame().z().x.abs() > 0.5 && (p.frame().origin().x - x).abs() < 1e-9
+                        }
+                        _ => false,
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let at = ((corner, wall(&left, -d)), (edge, wall(&rim, 0.0)));
+            for (ops, side) in [
+                (Operands { a: &left, b: &rim }, Side::A),
+                (Operands { a: &rim, b: &left }, Side::B),
+            ] {
+                let got = rests_on_rim(ops, side, at.0, at.1, reach);
+                assert_eq!(got.is_some(), joins, "tilted {tilted} {side:?}: {got:?}");
+                let on_rim = got.is_none_or(|c| {
+                    c.members
+                        .iter()
+                        .any(|m: &Member| matches!(m.on, On::Edge { edge: e, .. } if e == edge))
+                });
+                assert!(on_rim);
+            }
+        }
     }
 }
 

@@ -160460,3 +160460,23 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
   On any edge no search proves it was 95 edges and 0.037 percent more work under Prove.
 - The pin's check asks no pair of faces.
 - sampled: none. retries: none; the finer counts are the same proof at a stated sizing, before anything is asked. slow-downs: one or two more proofs of the band on such an edge (`// perf:` in `band.rs`).
+
+## PF8381, PF8382 as built (12-24): a leaning gap under the resolution
+
+- **PF8381, minutes a union.** Two coaxial cones of one slope were one place by the difference of their radii and apart by the distance between
+  their profiles. Between the two measures the closed form gave no answer, and the general tracer took the pair. Both are the difference of the
+  radii now (`coaxial::lines`). The bodies are unchanged. scx-local: the pin's lane decides this pair in closed form too.
+  A pair snapped onto one axis is apart only where that difference clears the tolerance by the snap's move over the cosine of the half angle: a
+  cone of slope 5 turned 6e-7 rad crosses one 2e-5 wider that its snapped copy stands off.
+- **PF8382.** The gap is measured square to the wall. The rims of two leaning walls stand farther apart, along the faces beside them. scx refused
+  (`ShorterThanResolution`) where the walls were one place and the rims were not. Two parts:
+  - `points::rests_on_rim`: a corner joins the other wall's rim where the two walls are one place, both rims end at one flat face, and the strip of
+    wall between them is within the resolution. All of the rim, both ends, must lie in a face of the corner. The two are then within `sqrt(2)` of
+    the resolution square to the rim, and a corner past the rim's end by no more than the resolution along it. A gap under it alone joins no two corners: a wider strip stays, a face of the solid
+    (72 degrees at 0.9 of the resolution: ten faces, as the pin counts).
+  - Two planes are one place by their corners (`build::coincide`), not by a closed form of their distance.
+- **At exactly the resolution** a rim of one wall ends 1e-11 of it past the resolution off the other. The writer records that
+  gap (PF605), but read it 2.4e-17 short, so the full check named the edge off its face. `contact::plane_run_gap` now reads both
+  ends of the stored line as outward bounds over the plane its stored axes span, and records nothing where they are too wide to tell.
+- The gap goes with its removal record and warning, as any film.
+- Not built here: cones (one rule, square to the wall). The cut of a leaning wall exactly the resolution thick is a row of its own.
