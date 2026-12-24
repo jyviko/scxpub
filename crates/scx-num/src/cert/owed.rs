@@ -222,4 +222,5 @@ owed_kinds! {
     PartEnd = 80, "part_end", "solidcore::blend::round_into_wall::encloses", decision;
     RimBetween = 35, "rim_between", "none", pending;
     EndBallGrown = 39, "end_ball_grown", "none", pending;
+    CutInSampled = 158, "cut_in_sampled", "solidcore::offset::offset_faces::convex_on_moved", pending;
 }

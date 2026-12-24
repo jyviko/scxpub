@@ -30,6 +30,7 @@ mod direct;
 mod draft_comb_tips;
 mod draft_edge_flip;
 mod draft_gusset;
+mod draft_net_round;
 mod draft_notch;
 mod draft_passed;
 mod draft_rim;
