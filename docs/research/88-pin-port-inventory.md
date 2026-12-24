@@ -159609,7 +159609,12 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - Case: a cone pocket with a flat, the flat deleted, the small end moved in by 1. The healed cone's seam is a hyperbola, which leans across the rulings; the tool's cone has a ruling for its seam.
   Where the two cross between the caps the boolean never cut them, and the piece went on with a loop that winds: `Defect(Loops, pcurve_loop_winds)`, in 66 of 600 moves (150 turns and places, two caps, both ways).
 - Now `contact::unnamed_crossings` also asks a face's own seam against the other body's seam on the same wall, though the ends of the span are named. Before, it asked only for a span with a loose end. The view for the
-  crossing is the wall's normal at the middle of a line, or of the seam where neither is one. All 600 moves build.
+  crossing is the wall's normal at the middle of the one that is a line. All 600 moves build.
+- **Only where one is a line (`PF8517`, 12-24).** Where neither was, the view was the normal at the seam's middle. A ball's there looks along the ball at its poles. A ball and its copy turned by
+  `1e-5` about an axis through a pole, whose seams run past each other beside the other pole, were seen to cross there, and the copy's loop did not close: intersection and subtraction, built and clean
+  before `PF8138`, were refused (`pcurve_pole_needs_edge`). Such a pair is not asked now, as before `PF8138`. Eight turns `1e-6` to `1e-3`, eight axes, three operations: all 192 as before it. That
+  gives back one finding `PF8138` had cleared, the intersection at `1e-5` about the axis at 4 rad; `PF8299` clears it. Two curved seams that do cross on one ball are `PF7867`'s.
+  Test: `ball_on_its_turned_copy` (`scx-boolean`), from outside PR #401.
 - The pin builds the inward move at all six places tried; outward it refuses at two (docs/12, `healed-pocket-cap-not-raised-far-out`).
 - Test: `a_healed_pocket_s_cap_moves_where_two_seams_cross`, volumes in closed form. Sampled: none. Retries: none.
 - Work added: one curve crossing for each pair of seams that lie on one wall. Not measured.
