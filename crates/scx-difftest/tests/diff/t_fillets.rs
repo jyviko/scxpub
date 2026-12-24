@@ -3929,7 +3929,7 @@ fn a_call_lands_the_same_after_other_calls_as_alone() {
 /// vertices, edges and faces, and passes the Full check clean.
 #[test]
 fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
-    use scx_brep::op::{Proofs, decided};
+    use scx_brep::op::{Proofs, WarningKind, decided, sampled_warnings};
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
@@ -3952,6 +3952,23 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
                 found.class.name(),
                 found.list,
                 found.undecided
+            );
+            // the four corners' ribs, met by the march: their proof is still owed (row `PF8080`)
+            let ribs = sampled_warnings(&body)
+                .iter()
+                .filter(|w| {
+                    matches!(
+                        w.kind,
+                        WarningKind::Sampled {
+                            owed: Owed::RibTangentEnd
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(
+                ribs,
+                if proofs == Proofs::Sample { 0 } else { 4 },
+                "{proofs:?}"
             );
             let shape = [
                 body.vertices().count(),
