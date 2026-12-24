@@ -115,6 +115,7 @@ mod curved_upright_end;
 mod curved_wall_turn;
 mod cusp_chain;
 mod cut_bar_chamfer;
+mod cut_corner_rounds;
 mod cut_edge_warning;
 mod cylinder_cliff;
 mod cylinder_end_overflow;
