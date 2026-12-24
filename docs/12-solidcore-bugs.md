@@ -7138,7 +7138,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a 20 mm cube, two top edges at a corner rounded 2 and the upright 3, or 1; each face its plane, or the degree 1 by 1 net of the same rectangle.
 - Truth: the pair's ball rolled round the larger round takes 71.2569585754 (sections by lengths and Pappus); beside the smaller, the small ball rolled along the crease of the larger two, 37.7104358786 (its band's integral). How a face is stored does not change the solid.
 - solidcore (pin bce254529d, run): planes 71.2569585754 and 37.7182999784 (the second is `pin-tight-corner-not-a-ball`), 10 faces; nets 72.2757174878 and 38.0146905948, 15 faces, valid. Its `mixed_saddle_plan` takes plane faces only (`is_plane`).
-  The nets with the front side bowed out by 1e-3 mm, rounds 2, 2 and 3: 71.0648907657, 10 faces, valid; the same construction as above to first order in the bow gives 71.2426.
+  With one face bowed (a degree 2 net, by its middle) the fill stays where the bow is small, and past it the corner is rolled: beside the larger round right, beside the smaller one not.
+  Top bowed out 1e-3 mm: 2, 2 and 3 take 71.2477224670 (right to first order in the bow), 2, 2 and 1 take 37.8373878524 for 37.7012. Side bowed out 1e-3 mm, 2, 2 and 3: 71.2426683505 (right).
+  Bowed in by 1.5e-5 mm, 2, 2 and 3 are the fill: 72.2758357536 (top) and 72.2758788230 (side).
 - scx (PF7566, PF7638, PF7351): on nets the solid the planes give, or a refusal by name.
 - Evidence: crates/scx-blend/tests/unequal_nets.rs. Row: none (scx right). Seen: pin bce254529d.
 ### `capsule-cut-flat-wall-stops-short`
