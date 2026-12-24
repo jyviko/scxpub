@@ -3558,6 +3558,17 @@ impl Procedural {
         Ok((net, bound))
     }
 
+    /// Whether [`Self::invert`]'s foot is the net's, not polished on the definition after.
+    pub(crate) const fn foot_is_nets(&self) -> bool {
+        !matches!(
+            self.def,
+            Definition::Sweep(_)
+                | Definition::InVolume(_)
+                | Definition::Offset(_)
+                | Definition::DraftWall(_)
+        )
+    }
+
     /// The nearest point of the surface to `p`, placed against `domain` (`None`: the net's
     /// box): the net's foot, and for a sweep (whose net is not exact) that foot polished on
     /// the definition by Newton steps within the net's box, each kept only where it comes
@@ -3571,13 +3582,7 @@ impl Procedural {
         stop: &Stop,
     ) -> Result<Inversion<Point2>, SurfaceError> {
         let inv = crate::nurbs_invert::invert(&self.net, p, near, domain, budget, stop)?;
-        if !matches!(
-            self.def,
-            Definition::Sweep(_)
-                | Definition::InVolume(_)
-                | Definition::Offset(_)
-                | Definition::DraftWall(_)
-        ) {
+        if self.foot_is_nets() {
             return Ok(inv);
         }
         let start = inv.foot().at;
