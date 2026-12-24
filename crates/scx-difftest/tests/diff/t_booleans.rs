@@ -192,9 +192,11 @@ const ACCURACY: f64 = 1e-8;
 /// The relative difference of scx's volume and area from the pin's that still counts as the
 /// same result.
 const SAME: f64 = 1e-6;
-/// The work one scx Boolean may spend: deterministic, and far above what the built calls
-/// spend.
-const BUDGET: u64 = 5_000_000;
+/// The work one scx Boolean may spend: deterministic, and a limit of these tests alone (a caller
+/// who names none has none). The dearest built calls known are the form twins of
+/// `pt-732d32dfe126fca6` and `pt-990b7438a9633b61`: 5.5e6 and 5.2e6 under Prove, 6.3e6 and 6.0e6
+/// under Sample.
+const BUDGET: u64 = 10_000_000;
 /// The areas of the corpus replayed (every area holds `boolean` steps; the rig's `booleans`
 /// area is the operation's own).
 const AREAS: [&str; 19] = [
