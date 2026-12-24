@@ -159107,7 +159107,8 @@ question whether the two pieces' blends close on the shared vertex or run on).
 - Now both pieces at a joint are held to the edge's own direction there (`InverseSource::along`), at every joint of an edge that passes a pole (`PastPole`: between one and eight aims off),
   where the directions on the two sides are one to their rounding. A real corner stays one. Other edges are fitted as before.
 - Pin (d917cbe37f, the application's fixes on): right in volume and clean at the row's case.
-- The same block and ball at tilts `1e-5` to `1e-4`, seven seams, both operations, ball a net (84 cuts): see the counts below.
+- The same block and ball at tilts `1e-5` to `1e-4`, seven seams, both operations, ball a net (84 cuts): 78 clean at the closed-form volume, 48 before; 30 kept a `Sharp` trim before and
+  none does now. The other six, at `1e-5`, are refused as before.
 - `PF8194`: the union with the seam at 0 builds clean on this base without this change. With the seam 0.4 round both are still refused (`fit_pcurve_jumps`); the pin's subtraction is 3.88 mm3 off,
   its union right in volume with two `Sharp` trims. Beyond the pin.
 - Tests: `a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them` (`scx-boolean`), eight more cuts and the union at `1e-5`, closed-form volumes.
