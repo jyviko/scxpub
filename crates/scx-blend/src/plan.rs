@@ -5738,23 +5738,33 @@ fn held_to_tangent_end(
     if !held {
         return Ok(None);
     }
-    let read = |cause| match cause {
+    runs_on_tangent(body, v, e, others, budget, stop).map_err(|cause| match cause {
         TraceError::Exhausted(x) => PlanError::Exhausted(x),
         _ => PlanError::Stopped,
-    };
-    if !crate::corner::tangent_at(body, e, v, budget, stop)
-        .map_err(read)?
-        .value
-    {
+    })
+}
+
+/// The edge of `others`, open and beside a face of `e`, that `e` runs on into at `v` where the faces
+/// of both turn tangent there: the crease goes on past `v` and changes its bend.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`].
+pub(crate) fn runs_on_tangent(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, TraceError> {
+    if !crate::corner::tangent_at(body, e, v, budget, stop)?.value {
         return Ok(None);
     }
     for &o in others {
         if shares_face(body, e, o)
-            && !is_closed(body, o)?
             && continues_at(body, e, o, v)
-            && crate::corner::tangent_at(body, o, v, budget, stop)
-                .map_err(read)?
-                .value
+            && crate::corner::tangent_at(body, o, v, budget, stop)?.value
         {
             return Ok(Some(o));
         }

@@ -6399,10 +6399,11 @@ fn run<R: Reach>(
             *c = *l;
         }
     }
-    // a chamfer held up to a tangent end is capped in the plane square to the edge there; past it
-    // the wedge has turned over and holds no section
+    // a chamfer held up to a tangent end the crease runs on through is capped in the plane square to
+    // the edge there; past it the wedge has turned over and holds no section. Where the crease ends
+    // there instead (a loft's, on its end face) the chamfer runs on as at any other end
     for ((l, c), t) in lims.iter_mut().zip(&mut caps).zip([ta, tb]) {
-        if kept[usize::from(t > tm)] {
+        if kept[usize::from(t > tm)] && turns_over(body, e, t, budget, stop)? {
             (*l, *c) = (t, t);
         }
     }
@@ -9793,6 +9794,29 @@ fn own_closes(closes: &[Option<TangentClose>; 2], ends: [TraceEnd; 2]) -> Vec<Ta
             _ => None,
         })
         .collect()
+}
+
+/// Whether the crease of `e` runs on past its end at the parameter `t` into another edge, the faces
+/// of both tangent there ([`crate::plan::runs_on_tangent`]).
+fn turns_over(
+    body: &Brep,
+    e: EdgeId,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let scx_brep::EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Ok(false);
+    };
+    let v = if t > interval.mid() {
+        edge.end()
+    } else {
+        edge.start()
+    };
+    let mut others: Vec<EdgeId> = v.edges().map(scx_brep::Edge::id).collect();
+    others.retain(|&o| o != e);
+    Ok(crate::plan::runs_on_tangent(body, v.id(), e, &others, budget, stop)?.is_some())
 }
 
 /// At each of the run's ends `ts` where the faces of `e` meet tangentially, the edge's
