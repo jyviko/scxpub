@@ -1480,8 +1480,8 @@ fn an_edge_hides_no_curve_where_monotone_or_within_the_coincidence() {
 /// deep (row PF7363, review 1237B): `v = C (u - a) (b - u)`, `b` 2^-19, a fifth of the
 /// tolerance, and `a` the corner or a quarter of it. The two were dropped as one place, and no
 /// section answered. `a` a little before the corner leaves one root in the window, the curve
-/// coming in by the side beside the corner. In each reading, and at either end of the edge, the one chain is
-/// answered, from root to root and to the top between them.
+/// coming in by the side beside the corner. In each reading, and at either end of the edge, the
+/// one chain is answered, from root to root and to the top between them.
 #[test]
 fn two_roots_in_one_ends_window_keep_the_curve_between_them() {
     let b = 1.0 / f64::from(1_u32 << 19);

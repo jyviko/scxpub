@@ -3272,7 +3272,7 @@ impl<R: Rules> Cell<'_, R> {
             // the group's squares or in the graph squares that take the segment with them: the
             // group's chords state the box of both, so every point of a piece lost there is
             // within the bound of each of them.
-            let beside = self.beside(&members, nodes, read, memo);
+            let beside = Self::beside(&members, nodes, read, memo);
             let with_beside = |b: Extent3d| beside.map_or(b, |x| b.union(x));
             let mut ring_uv = None;
             let mut reached = bbox;
@@ -3489,7 +3489,6 @@ impl<R: Rules> Cell<'_, R> {
     /// proved to hide no curve ([`Memo::unproved`]), or `None` where there is none. Such a
     /// square takes the segment only where its own box is within the tolerance.
     fn beside(
-        &self,
         members: &[usize],
         nodes: &[(Square, Extent3d)],
         read: &GraphRead<'_>,
