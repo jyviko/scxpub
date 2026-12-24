@@ -231,9 +231,11 @@ impl Wall {
         for (q, m) in caps {
             let m = stored(m);
             let square = dot(self.z, m);
-            // Outward from the frame's origin, whichever way the end faces.
-            let station = dot(between(self.o, q), m).div_ulp(Ivl::from(square.mig()));
-            let lean = self.across(m).div_ulp(Ivl::from(square.mig()));
+            // Outward from the frame's origin, whichever way the end faces: below 0 where the
+            // origin lies past this end, and then the largest divisor gives the upper bound.
+            let square = Ivl::new(square.mig(), square.mag());
+            let station = dot(between(self.o, q), m).div_ulp(square);
+            let lean = self.across(m).div_ulp(square);
             long = add(long, add(station, lean));
         }
         let long = mul(long, length(self.z));
@@ -279,6 +281,36 @@ mod tests {
             let chord = 2. * (1e-5 * (22. - 1e-5_f64)).sqrt();
             assert!(area >= chord * 17. && area < chord * 17. * (1. + 1e-12));
             assert!(bound >= area * 1e-5 && bound < area * 1e-5 * (1. + 1e-12));
+        }
+    }
+
+    /// Both ends on one side of the frame's origin, the nearer one read backward: its distance
+    /// is taken away, so a divisor rounded the wrong way would leave the flat too short. The
+    /// axis is a hair over unit length, and the ends 16 apart along it to 1e-13.
+    #[test]
+    fn a_segment_is_as_long_as_the_bar_with_the_origin_past_either_end() {
+        let a = 2_f64.powi(-26);
+        let t = 2_f64.powi(-50);
+        let near = 1.875 * 2_f64.powi(30);
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let (x, z) = (Vec3::new(0., c, -c), Vec3::new(1., a, a));
+        let depth = 2_f64.powi(-17);
+        let flat = 2. * (depth * (2. - depth)).sqrt() * 16.;
+        for axis in [z, -z] {
+            let wall = Wall::new(&Frame::from_axes(Point3::ORIGIN, x, axis).unwrap(), 1.);
+            for s in [1., -1.] {
+                let caps = [
+                    (
+                        Point3::new(s * near, 0., 0.),
+                        Vec3::new(1., a - t, a - t) * -s,
+                    ),
+                    (Point3::new(s * (near + 16.), 0., 0.), z * s),
+                ];
+                let [area, bound] = wall.segment(depth.into(), x, caps);
+                assert!(area >= flat * (1. - 1e-12), "{area} {flat}");
+                assert!(area <= flat * (1. + 1e-6), "{area} {flat}");
+                assert!(bound >= flat * depth * (1. - 1e-12));
+            }
         }
     }
 }
