@@ -52,7 +52,7 @@ use scx_brep::{
 use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
+use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -2898,7 +2898,23 @@ fn turns_under(
     // The accuracy the edge will record, where its basis lets the check read a knee on it: the
     // sampled record, the trace's certificate, or a closed form's distance.
     let acc = match (&s.sampled, &s.stated) {
-        (Some(x), _) => scx_check::reads_knees(&x.basis).then(|| x.acc.length()),
+        // as the check's `reads_knees`: of several debts the leading one speaks
+        (Some(x), _) => match x.basis.lead() {
+            Basis::Certified(cert) if cert.claim == Claim::CurveToIntersection => {
+                Some(x.acc.length())
+            }
+            Basis::Decided { .. }
+            | Basis::Sampled {
+                owed: Owed::TracedSpan,
+            } => Some(x.acc.length()),
+            Basis::Measured
+            | Basis::Certified(_)
+            | Basis::Unproven(_)
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. }
+            | Basis::Several(_) => None,
+        },
         (None, Some(x)) => match x.curve {
             CurveBound::ToIntersection(d) => Some(d),
             CurveBound::ToSurfaces(_) => None,

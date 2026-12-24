@@ -702,7 +702,9 @@ mod tests {
             long: &|_| long,
             shut: &|_, [lo, hi]| hi - lo <= 1e-3,
         };
-        let out = settle(pieces, near, Some(places));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let out = settle(pieces, near, Some(places), &mut budget, &stop)
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
         let [run] = out[..] else {
             unreachable!("{out:?}")
         };
