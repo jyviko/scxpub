@@ -175,14 +175,11 @@ pub(super) fn event(
         // Silent only where the plane is known to touch the wall or miss
         // it. Anything else is material the result adds, or may add: its
         // record says so, from above.
-        Event::Gone((left.hi > 0.).then(|| {
-            let [area, bound] = wall.segment(left, to.1, [a.1, z.1]);
-            Removed {
-                how: Removal::Closed,
-                area,
-                bound,
-            }
-        }))
+        Event::Gone(if left.hi > 0. {
+            Some(closed(wall.segment(left, to.1, [a.1, z.1])?))
+        } else {
+            None
+        })
     } else {
         Event::Shorten
     })
@@ -504,19 +501,25 @@ fn lift(
         reach(b, (wall, axis), (q, m), to, -2. * zone, tick).map(|[left, _]| left)
     });
     // Silent only where the plane is known to touch the section or miss it.
-    let left = (left.hi > 0.).then(|| {
-        let [area, bound] = wall.wedge([left, full], (q, m), to.1);
-        Removed {
-            how: Removal::Closed,
-            area,
-            bound,
-        }
-    });
+    let left = if left.hi > 0. {
+        Some(closed(wall.wedge([left, full], (q, m), to.1)?))
+    } else {
+        None
+    };
     Some(if end == id {
         Event::Gone(left)
     } else {
         Event::Clear(end, clear?, left)
     })
+}
+
+/// The record of a piece left out, from the upper bounds of its area and its volume.
+fn closed([area, bound]: [f64; 2]) -> Removed {
+    Removed {
+        how: Removal::Closed,
+        area,
+        bound,
+    }
 }
 
 /// How far the end `cap` reaches past the plane `to` between the side
