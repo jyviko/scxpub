@@ -6030,11 +6030,22 @@ fn run<R: Reach>(
     let mut supports = Vec::with_capacity(2);
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
-    let seam_face = seam_crossed(body, e, reading.faces)
-        .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()))
+    let seam_cut = seam_crossed(body, e, reading.faces)
+        .map(|f| (f, lapped_along(body, e, f)))
+        .or_else(|| {
+            seam_at_joint(body, e, reading.faces, joins, asked.scale().mm())
+                .map(|(f, axis)| (f, Some(axis)))
+        })
         // or the ball at the seam's own joint stands off it (row PF8037), told before the trace
-        .or_else(|| crossings.and_then(|c| c.across_of(e, reading.faces)))
-        .or_else(|| seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()));
+        .or_else(|| {
+            crossings
+                .and_then(|c| c.across_of(e, reading.faces))
+                .map(|f| (f, None))
+        })
+        .or_else(|| {
+            seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()).map(|f| (f, None))
+        });
+    let seam_face = seam_cut.map(|c| c.0);
     let seam_near = match seam_face {
         None => seam_beside(body, e, reading.faces, d_hi, stop)?,
         Some(_) => None,
@@ -6139,7 +6150,11 @@ fn run<R: Reach>(
                 *g = Some((gap + copy) * (1.0 + f64::EPSILON));
             }
         } else if let Surface::Nurbs(n) = s
-            && let Some((axis, l)) = unroll::closed_axis(n)
+            && let Some((axis, l)) = seam_cut
+                .filter(|c| c.0 == *face_id)
+                .and_then(|c| c.1)
+                .and_then(|axis| Some((axis, unroll::closed_exactly(n, axis)?)))
+                .or_else(|| unroll::closed_axis(n))
             // the face's own seam, or a net with a period there whose rail, run on past an
             // open end, may reach the domain's end, where each piece's polynomial continued is
             // not the surface (row PF1602, pt-72731fcb); unrolled, the end is a knot line the
@@ -12060,11 +12075,12 @@ fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
 }
 
 /// The face of `faces` whose own seam meets `e` at a joined end and is crossed by `e`'s rail
-/// before the joint (row PF2742): a NURBS face with no period that closes exactly along one
-/// axis ([`unroll::closed_axis`]), whose loop holding `e` holds another edge twice (the face's
-/// cut along its closing), and that edge ends at one of `e`'s joined vertices leaning back
-/// along `e` there ([`leans_toward`] `e`, at the blend's `size`). Then the rail beside `e` on
-/// that face, standing off its edge by about `size`, meets the cut before the joint and runs
+/// before the joint (row PF2742), with the axis that seam cuts its net across: a NURBS face with
+/// no period, whose loop holding `e` holds another edge twice (the face's cut along its closing,
+/// [`cut_by`]), its net closing exactly along that axis ([`unroll::closed_exactly`]; a torus's net
+/// closes along the other too, row PF6337), and that edge ends at one of `e`'s joined vertices
+/// leaning back along `e` there ([`leans_toward`] `e`, at the blend's `size`). Then the rail beside
+/// `e` on that face, standing off its edge by about `size`, meets the cut before the joint and runs
 /// on across it to the joint's section (20176's stem foot: links 14 and 22, each on the side
 /// its end's cut leans to). The link across, which the cut leans away from, meets it past the
 /// joint, which its run does not reach. A cut square to the chain at the joint (a drum's side
@@ -12072,38 +12088,39 @@ fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
 /// joint's own section, within the zone: there is nothing to cross, and the face keeps its own
 /// surface. Topology, the surface's kind, its exact closing and the tangents at the joint
 /// only, decided before the march.
+///
+/// One cut a link: where a net's two cuts both meet `e` leaning back along it, the first in the
+/// loop is taken.
 fn seam_at_joint(
     body: &Brep,
     e: EdgeId,
     faces: [FaceId; 2],
     joins: [Option<VertexId>; 2],
     size: f64,
-) -> Option<FaceId> {
-    faces.into_iter().find(|&f| {
-        body.face(f).is_some_and(|face| {
-            let d = face.surface().domain();
-            let Surface::Nurbs(n) = face.surface() else {
-                return false;
-            };
-            d.u.period().is_none()
-                && d.v.period().is_none()
-                && unroll::closed_axis(n).is_some()
-                && face.loops().any(|lp| {
-                    let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
-                    lp.uses().any(|u| u.record().edge == e)
-                        && lp.uses().any(|u| {
-                            let x = u.record().edge;
-                            x != e
-                                && twice(x)
-                                && body.edge(x).is_some_and(|xe| {
-                                    joins.iter().flatten().any(|v| {
-                                        (*v == xe.start().id() || *v == xe.end().id())
-                                            && leans_toward(body, x, e, *v, size)
-                                    })
-                                })
-                        })
-                })
-        })
+) -> Option<(FaceId, ParamAxis)> {
+    faces.into_iter().find_map(|f| {
+        let face = body.face(f)?;
+        let d = face.surface().domain();
+        let Surface::Nurbs(n) = face.surface() else {
+            return None;
+        };
+        if d.u.period().is_some() || d.v.period().is_some() {
+            return None;
+        }
+        face.loops()
+            .filter(|lp| lp.uses().any(|u| u.record().edge == e))
+            .flat_map(|lp| lp.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .filter(|&x| x != e)
+            .find_map(|x| {
+                let axis = cut_by(face, n, x)?;
+                unroll::closed_exactly(n, axis)?;
+                let xe = body.edge(x)?;
+                let crossed = joins.iter().flatten().any(|v| {
+                    (*v == xe.start().id() || *v == xe.end().id())
+                        && leans_toward(body, x, e, *v, size)
+                });
+                crossed.then_some((f, axis))
+            })
     })
 }
 
@@ -12178,6 +12195,49 @@ fn seam_beside(
         }
     }
     Ok(None)
+}
+
+/// The axis the closed edge `e` runs once round face `f`'s net along: the one its pcurve's ends
+/// are more than half the domain apart on. `None` where that is neither or both.
+fn lapped_along(body: &Brep, e: EdgeId, f: FaceId) -> Option<ParamAxis> {
+    let face = body.face(f)?;
+    let Surface::Nurbs(n) = face.surface() else {
+        return None;
+    };
+    let ends = face
+        .uses()
+        .filter(|u| u.record().edge == e)
+        .find_map(|u| match u.geom() {
+            scx_brep::UseGeom::Pcurve { curve, interval } => {
+                Some(curve.point(interval.max()) - curve.point(interval.min()))
+            }
+            scx_brep::UseGeom::Point(_) => None,
+        })?;
+    let laps = |axis: ParamAxis, d: f64| d.abs() > 0.5 * n.knot_vector(axis).domain().length();
+    match (laps(ParamAxis::U, ends.x), laps(ParamAxis::V, ends.y)) {
+        (true, false) => Some(ParamAxis::U),
+        (false, true) => Some(ParamAxis::V),
+        _ => None,
+    }
+}
+
+/// The axis `face`'s net `n` is cut across by the edge `x` its loops hold twice: the one its two
+/// pcurves are more than half the domain apart on; `None` for an edge held once.
+fn cut_by(face: scx_brep::Face<'_>, n: &NurbsSurface<3>, x: EdgeId) -> Option<ParamAxis> {
+    let mut at = face
+        .uses()
+        .filter(|u| u.record().edge == x)
+        .filter_map(|u| match u.geom() {
+            scx_brep::UseGeom::Pcurve { curve, interval } => Some(curve.point(interval.mid())),
+            scx_brep::UseGeom::Point(_) => None,
+        });
+    let (a, b) = (at.next()?, at.next()?);
+    [(ParamAxis::U, a.x - b.x), (ParamAxis::V, a.y - b.y)]
+        .into_iter()
+        .find_map(|(axis, d)| {
+            let over = n.knot_vector(axis).domain();
+            (d.abs() > 0.5 * over.length()).then_some(axis)
+        })
 }
 
 /// The face of `faces` whose own seam ends at an end of `e` where another asked edge on that
