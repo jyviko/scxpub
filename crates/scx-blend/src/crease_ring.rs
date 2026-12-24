@@ -46,14 +46,15 @@
 //!   with a [`Dip`], the rib only to the dip's meeting on it, the dip's second piece, rail 1
 //!   between the dip's ends, its first piece and the rib back.
 //!
-//! **Certified** under [`Proofs::Prove`] and [`Proofs::Defer`]: the net's bound, the rails on it, the creases by
+//! **Certified** under [`Proofs::Prove`](scx_num::cert::Proofs::Prove) and
+//! [`Proofs::Defer`](scx_num::cert::Proofs::Defer): the net's bound, the rails on it, the creases by
 //! their certificates (each edge records its distance from the crossing of the net with the
 //! face, not from the exact round's crossing; each pcurve its residual, the round's widened by
 //! the net's gap from the round). No sampled section. Defer proves too: the crossings of the
 //! net choose the loops (which faces are cut, one arc, a seam pair, a [`Dip`], a [`Far`] cut or
 //! a refusal), and a net refined later cannot repair a loop already chosen.
 //!
-//! **Decided** under [`Proofs::Sample`]: the round is traced whole round the edge by the pin's
+//! **Decided** under [`Proofs::Sample`](scx_num::cert::Proofs::Sample): the round is traced whole round the edge by the pin's
 //! samples (row PF7140, the [`DecisionSite::SampledTrace`](scx_num::cert::DecisionSite::SampledTrace)
 //! fork every plan's trace takes) and its net is the pin's sampled fit (`sampled_span_error`)
 //! on it, and those choices rest on both. The mark is the trace's ([`Owed::SampledTrace`]).
@@ -94,7 +95,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Proofs, Reads, Recorded};
+use scx_num::cert::{Basis, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
@@ -479,11 +480,9 @@ pub(crate) fn ring(
         doc.resolution().approx(),
         budget,
         cx.stop,
-        // the trace picks the loops with the net, so Defer keeps the certified one
-        match cx.settings.proofs {
-            Proofs::Sample => Proofs::Sample,
-            Proofs::Prove | Proofs::Defer => Proofs::Prove,
-        },
+        // the trace picks the loops with the net: every fork a plan's trace takes is a decision
+        // site, opened under Sample alone, so Defer keeps the certified trace
+        cx.settings.proofs,
     )
     .map_err(InsertError::Plan)?;
     let run = match past.chains() {
@@ -2835,6 +2834,7 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::Proofs;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_surface::blend::Section;
