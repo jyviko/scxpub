@@ -116,13 +116,9 @@ fn an_edge_at_a_cones_apex_has_its_generators_normal() {
             let on = cone.normal(Point2::new(u, 0.0), [Approach::Above; 2]);
             let want: Vec3 = on.unwrap().as_vec();
             let p: Point3 = pole.point;
-            let leg = Leg {
-                at: Point2::new(u, pole.v),
-                into: [0.0, 1.0],
-                away: [0.0, 1.0],
-                face: [-1.0, 0.0],
-            };
-            let (n, error) = normal(&cone, &leg, (p, 5e-6, 5e-6), None).unwrap();
+            let up = pcurve(&[[u, pole.v], [u, pole.v + 1.0]], [0.0, 1.0]);
+            let (n, error) =
+                normal(&cone, &leg(&up, [0.0, 1.0], 1.0), (p, 5e-6, 5e-6), None).unwrap();
             assert!(
                 (n - want).length() < 1e-14 + error,
                 "{half} {u}: {n:?} {want:?}"
@@ -192,57 +188,140 @@ impl Stored {
         (self.back[0] != self.back[1]) != self.swap
     }
 
-    /// The leg of a pcurve that runs straight from `at` to `far`, its face to the side of `face`.
-    fn leg(self, at: [f64; 2], far: [f64; 2], face: [f64; 2]) -> Leg {
-        let [p, q, f] = [at, far, face].map(|x| self.point(x));
-        let away = [q[0] - p[0], q[1] - p[1]];
-        let len = away[0].hypot(away[1]);
-        let into = away.map(|x| x / len);
-        let left = [-into[1], into[0]];
-        let on_left = (f[0] - p[0]) * left[0] + (f[1] - p[1]) * left[1] > 0.0;
-        Leg {
-            at: Point2::new(p[0], p[1]),
-            into,
-            away,
-            face: if on_left { left } else { left.map(|x| -x) },
+    /// The pcurve through the poles as stored, over `range`.
+    fn pcurve(self, poles: &[[f64; 2]], range: [f64; 2]) -> Curve2 {
+        let poles: Vec<_> = poles.iter().map(|&x| self.point(x)).collect();
+        pcurve(&poles, range)
+    }
+}
+
+/// The Bezier curve through the poles, over `range`.
+fn pcurve(poles: &[[f64; 2]], [a, b]: [f64; 2]) -> Curve2 {
+    let p = poles.len() - 1;
+    let mut at = vec![a; p + 1];
+    at.resize(2 * p + 2, b);
+    Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(knots(p, &at), poles.to_vec(), None).unwrap(),
+    ))
+}
+
+/// The leg of an edge that runs along the whole of `curve` from the start of its range `[from, to]`,
+/// or from its end where `from > to`, its face to the side of `left`.
+fn leg(curve: &Curve2, [from, to]: [f64; 2], left: f64) -> Leg<'_> {
+    let (side, way) = if from < to {
+        (Approach::Above, 1.0)
+    } else {
+        (Approach::Below, -1.0)
+    };
+    let d = curve.tangent_dir(from, side).unwrap();
+    Leg {
+        curve,
+        from,
+        to,
+        at: curve.point(from),
+        into: [way * d.x, way * d.y],
+        left,
+    }
+}
+
+/// The ranges a pcurve is stored over, the second one ulp long: its middle rounds to its end.
+fn ranges() -> [[f64; 2]; 2] {
+    let e = f64::EPSILON;
+    [[0.0, 1.0], [1.0 + e, 1.0 + 2.0 * e]]
+}
+
+/// The limits of [`creased`]'s normal at its pole over the lower and the upper `u`.
+fn creased_limits() -> [Vec3; 2] {
+    [[0.0, 0.0, -1.0], [0.0, 1.0, -1.0]].map(|n| Vec3::from_array(n).normalized().unwrap().as_vec())
+}
+
+/// The normal [`creased`] is read to have at its pole by an edge whose pcurve is the Bezier curve
+/// through `poles` from the pole, its face on the left of it or not: over both [`ranges`], the
+/// curve run either way, however the net is stored. They are `want`, one for each range.
+fn reads(poles: &[[f64; 2]], on_left: bool, want: [Option<Vec3>; 2]) {
+    for stored in Stored::all() {
+        let net = Surface::Nurbs(Arc::new(stored.net(creased())));
+        // what lies on the left stays there but where the parameters are turned over
+        let left = if on_left == stored.turned() {
+            -1.0
+        } else {
+            1.0
+        };
+        for ([a, b], want) in ranges().into_iter().zip(want) {
+            let want = want.map(|n| if stored.turned() { -n } else { n });
+            let back: Vec<_> = poles.iter().rev().copied().collect();
+            for (poles, span) in [(poles, [a, b]), (&back, [b, a])] {
+                let curve = stored.pcurve(poles, [a, b]);
+                let leg = leg(&curve, span, left);
+                let got = normal(&net, &leg, (Point3::new(0.0, 0.0, 0.0), 5e-6, 5e-6), None);
+                let what = format!("{stored:?} {span:?} {poles:?}: {got:?}");
+                match (got, want) {
+                    (Some((n, error)), Some(want)) => {
+                        assert!((n - want).length() <= error + 1e-14, "{what}");
+                        assert!(error < 1e-12, "{what}");
+                    }
+                    (got, want) => assert_eq!(got.is_some(), want.is_some(), "{what}"),
+                }
+            }
         }
     }
 }
 
 /// The normal at a pole on a crease is the limit over the piece the edge comes in from, however
-/// the net is stored; along the crease, over the piece its face lies on; and where the edge stands
-/// to neither side and the two differ, there is none.
+/// the net is stored, whichever side its face is on.
 #[test]
 fn a_pole_on_a_crease_has_the_normal_of_the_edges_own_side() {
-    let (low, high) = ([0.25, 0.5], [0.75, 0.5]);
-    let [flat, steep] = [[0.0, 0.0, -1.0], [0.0, 1.0, -1.0]]
-        .map(|n| Vec3::from_array(n).normalized().unwrap().as_vec());
-    for stored in Stored::all() {
-        let net = Surface::Nurbs(Arc::new(stored.net(creased())));
-        let read = |leg: &Leg| normal(&net, leg, (Point3::new(0.0, 0.0, 0.0), 5e-6, 5e-6), None);
-        let pole = [0.5, 0.0];
-        let cases = [
-            (low, low, flat),
-            (low, high, flat),
-            (high, low, steep),
-            (high, high, steep),
-            ([0.5, 0.5], low, flat),
-            ([0.5, 0.5], high, steep),
-        ];
-        for (far, face, want) in cases {
-            let face = if far == face { [0.5, 0.5] } else { face };
-            let want = if stored.turned() { -want } else { want };
-            let (n, error) = read(&stored.leg(pole, far, face)).unwrap();
-            assert!(
-                (n - want).length() <= error + 1e-14,
-                "{stored:?} {far:?}: {n:?}"
-            );
-            assert!(error < 1e-12, "{stored:?} {far:?}: {error}");
+    let [flat, steep] = creased_limits();
+    let pole = [0.5, 0.0];
+    for on_left in [true, false] {
+        reads(&[pole, [0.25, 0.5]], on_left, [Some(flat); 2]);
+        reads(&[pole, [0.75, 0.5]], on_left, [Some(steep); 2]);
+        // it leaves to one side and goes over to the other: over one ulp it has no point between
+        // its ends to tell that by
+        reads(
+            &[pole, [0.25, 0.25], [1.0, 1.0]],
+            on_left,
+            [Some(flat), None],
+        );
+        reads(
+            &[pole, [0.75, 0.25], [0.0, 1.0]],
+            on_left,
+            [Some(steep), None],
+        );
+    }
+}
+
+/// `u - 1/2 = -3 t (1 - 2 t)^2 / 8`: the edge comes in from the lower piece and is back on the crease
+/// at its middle exactly, or by a millionth less than that. Its face
+/// says nothing of it. Over one ulp there is no point between its ends to tell that by.
+#[test]
+fn an_edge_back_on_the_crease_at_its_middle_has_its_own_side() {
+    let [flat, steep] = creased_limits();
+    for less in [0.0, f64::powi(2.0, -20)] {
+        let u = [0.5, 0.375, 0.75 - less, 0.125];
+        let poles = |u: [f64; 4]| [[u[0], 0.0], [u[1], 0.25], [u[2], 0.75], [u[3], 1.0]];
+        for on_left in [true, false] {
+            reads(&poles(u), on_left, [Some(flat), None]);
+            reads(&poles(u.map(|u| 1.0 - u)), on_left, [Some(steep), None]);
         }
-        // it leaves to one side and is on the other by its middle
-        let mut curled = stored.leg(pole, low, high);
-        curled.away = stored.leg(pole, high, low).away;
-        assert!(read(&curled).is_none(), "{stored:?}");
+    }
+}
+
+/// An edge that runs along the crease, exactly or to the tolerance all the way, has the normal of
+/// the piece its face lies on. One that does neither, here off by less than the
+/// tolerance on the one side before it crosses to the other, has none.
+#[test]
+fn an_edge_along_a_crease_has_the_normal_of_its_faces_side() {
+    let [flat, steep] = creased_limits();
+    // up the crease the lower u is on the left
+    for (on_left, want) in [(true, flat), (false, steep)] {
+        reads(&[[0.5, 0.0], [0.5, 1.0]], on_left, [Some(want); 2]);
+        for off in [1e-7, -1e-7] {
+            let wave = [[0.5, 0.0], [0.5 + off, 0.3], [0.5 - off, 0.6], [0.5, 1.0]];
+            reads(&wave, on_left, [Some(want); 2]);
+        }
+        let crosses = [[0.5, 0.0], [0.5 - 1e-7, 0.3], [0.5, 0.6], [0.75, 1.0]];
+        reads(&crosses, on_left, [None; 2]);
     }
 }
 
@@ -260,11 +339,15 @@ fn a_poles_normal_that_turns_with_the_line_in_is_not_read() {
     let net = NurbsSurface::new(bezier(), bezier(), net, None).unwrap();
     for stored in Stored::all() {
         let net = Surface::Nurbs(Arc::new(stored.net(net.clone())));
-        let read = |leg: &Leg| normal(&net, leg, (Point3::new(0.0, 0.0, 0.0), 5e-6, 5e-6), None);
-        let aslant = stored.leg([0.5, 0.0], [0.25, 0.5], [0.0, 0.0]);
-        assert!(read(&aslant).is_none(), "{stored:?}");
-        let straight = stored.leg([0.5, 0.0], [0.5, 0.5], [0.0, 0.0]);
-        assert!(read(&straight).is_some(), "{stored:?}");
+        let read =
+            |leg: &Leg<'_>| normal(&net, leg, (Point3::new(0.0, 0.0, 0.0), 5e-6, 5e-6), None);
+        let line = |far| stored.pcurve(&[[0.5, 0.0], far], [0.0, 1.0]);
+        let (aslant, straight) = (line([0.25, 0.5]), line([0.5, 0.5]));
+        assert!(read(&leg(&aslant, [0.0, 1.0], 1.0)).is_none(), "{stored:?}");
+        assert!(
+            read(&leg(&straight, [0.0, 1.0], 1.0)).is_some(),
+            "{stored:?}"
+        );
     }
 }
 
@@ -286,9 +369,9 @@ type Side = (
     bool,
 );
 
-/// The body of two sheets that share an edge from the origin to `to`: the edge's curve over
-/// `[0, 1]`, and the sheets.
-fn joined(curve: Curve, to: P, sides: Vec<Side>) -> (Brep, EdgeId) {
+/// The body of two sheets that share an edge from the origin to `to`: the edge's curve and
+/// its range, and the sheets, every other edge over `[0, 1]`.
+fn joined((curve, over): (Curve, Extent1d), to: P, sides: Vec<Side>) -> (Brep, EdgeId) {
     let doc = Document::default();
     let unit = Extent1d::new(0.0, 1.0).unwrap();
     let mut d = Draft::new();
@@ -303,24 +386,22 @@ fn joined(curve: Curve, to: P, sides: Vec<Side>) -> (Brep, EdgeId) {
         placed.push((p, id));
         id
     };
-    let mut edge = |d: &mut Draft, curve: Option<Curve>, ends: [P; 2]| {
+    let mut edge = |d: &mut Draft, curve: Option<Curve>, interval: Extent1d, ends: [P; 2]| {
         let ends = ends.map(|p| vertex(d, p));
         let shape = curve.map_or(EdgeShape::Collapsed, |curve| EdgeShape::Curve {
             curve,
-            interval: unit,
+            interval,
         });
         d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
     };
-    let e = edge(&mut d, Some(curve), [[0.0; 3], to]);
+    let e = edge(&mut d, Some(curve), over, [[0.0; 3], to]);
     for (net, pcurve, others, turned) in sides {
-        let used = |e, sense, curve| {
-            let interval = unit;
-            EdgeUse::new(e, sense, UseGeom::Pcurve { curve, interval })
-        };
-        let mut uses = vec![used(e, Sense::Forward, pcurve)];
+        let used =
+            |e, sense, curve, interval| EdgeUse::new(e, sense, UseGeom::Pcurve { curve, interval });
+        let mut uses = vec![used(e, Sense::Forward, pcurve, over)];
         for (curve, pcurve, ends) in others {
-            let e = edge(&mut d, curve, ends);
-            uses.push(used(e, Sense::Reversed, pcurve));
+            let e = edge(&mut d, curve, unit, ends);
+            uses.push(used(e, Sense::Reversed, pcurve, unit));
         }
         if turned {
             uses.reverse();
@@ -348,6 +429,7 @@ fn an_edge_into_a_creased_pole_is_tangent_by_its_own_piece() {
     let curve = |points: &[P]| Curve::Nurbs(Arc::new(bezier(points)));
     let plane = |points: &[[f64; 2]]| Curve2::Nurbs(Arc::new(bezier(points)));
     let third = 1.0 / 3.0;
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
     let to = [1.0, -0.5, -0.5];
     let corner = [1.0, 1.0, -0.5];
     for stored in Stored::all() {
@@ -402,7 +484,7 @@ fn an_edge_into_a_creased_pole_is_tangent_by_its_own_piece() {
             [2.0 * third, -third / 2.0, 0.0],
             to,
         ]);
-        let (body, e) = joined(shared, to, vec![net, next]);
+        let (body, e) = joined((shared, unit), to, vec![net, next]);
         let got = at_the_pole(&body, e, 5e-6);
         assert_eq!((got.tangent, got.held), (true, true), "{stored:?}");
     }
@@ -443,6 +525,66 @@ fn an_edges_direction_at_its_end_is_from_inside_it() {
     for t in [t0, t1] {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let got = end(&body, e, t, (tol, 5e-6), &mut budget, &stop).unwrap();
+        assert_eq!((got.tangent, got.held), (false, true), "{t}");
+    }
+}
+
+/// The same at the ends of an edge one ulp long, whose middle rounds to its upper end, with its
+/// pcurves turning there too.
+#[test]
+fn an_edge_one_ulp_long_is_read_from_inside_at_both_ends() {
+    let two = 2.0_f64.to_radians();
+    let e = f64::EPSILON;
+    let at = [
+        1.0,
+        1.0,
+        1.0 + e,
+        1.0 + 2.0 * e,
+        1.0 + 3.0 * e,
+        1.0 + 3.0 * e,
+    ];
+    let over = Extent1d::new(at[2], at[3]).unwrap();
+    let plane = |points: [[f64; 2]; 4]| {
+        let c = NurbsCurve::new(knots(1, &at), points.to_vec(), None).unwrap();
+        Curve2::Nurbs(Arc::new(c))
+    };
+    let on = |a, b| Curve2::Nurbs(Arc::new(bezier(&[a, b])));
+    let side = |a: P, b: P| Some(Curve::Nurbs(Arc::new(bezier(&[a, b]))));
+    let net = |points: [P; 4]| {
+        let k = || knots(1, &[0.0, 0.0, 1.0, 1.0]);
+        NurbsSurface::new(k(), k(), Net::new(2, 2, points.to_vec()).unwrap(), None).unwrap()
+    };
+    let (o, to) = ([0.0; 3], [10.0, 0.0, 0.0]);
+    let (p, q) = ([0.0, -10.0, 0.0], [10.0, -10.0, 0.0]);
+    let up = [0.0, 10.0 * fmath::cos(two), 10.0 * fmath::sin(two)];
+    let floor = (
+        net([p, o, q, to]),
+        plane([[0.0, 0.5], [0.0, 1.0], [1.0, 1.0], [1.0, 0.5]]),
+        vec![
+            (side(q, to), on([1.0, 0.0], [1.0, 1.0]), [q, to]),
+            (side(p, q), on([0.0, 0.0], [1.0, 0.0]), [p, q]),
+            (side(o, p), on([0.0, 1.0], [0.0, 0.0]), [o, p]),
+        ],
+        true,
+    );
+    let wall = (
+        net([o, to, o, up]),
+        plane([[0.5, 0.0], [0.0, 0.0], [0.0, 1.0], [0.5, 1.0]]),
+        vec![
+            (side(up, to), on([1.0, 1.0], [0.0, 1.0]), [up, to]),
+            (side(o, up), on([1.0, 0.0], [1.0, 1.0]), [o, up]),
+            (None, on([0.0, 0.0], [1.0, 0.0]), [o; 2]),
+        ],
+        true,
+    );
+    let turned = [[0.0, 0.0, -5.0], o, to, [10.0, 0.0, 5.0]];
+    let turned = NurbsCurve::new(knots(1, &at), turned.to_vec(), None).unwrap();
+    let shared = (Curve::Nurbs(Arc::new(turned)), over);
+    let (body, edge) = joined(shared, to, vec![floor, wall]);
+    let tol = Document::default().resolution().approx().mm();
+    for t in [over.min(), over.max()] {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = end(&body, edge, t, (tol, 5e-6), &mut budget, &stop).unwrap();
         assert_eq!((got.tangent, got.held), (false, true), "{t}");
     }
 }
