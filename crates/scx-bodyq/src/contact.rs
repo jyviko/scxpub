@@ -2340,11 +2340,11 @@ fn search_within<'a>(
     };
     // what is proved of the edges too
     let with_edges = |now: Found| -> Found {
-        let off: f64 = astray().iter().sum();
-        if off <= 0.0 {
+        let strays = astray();
+        if strays == [0.0; 2] {
             return now;
         }
-        let lower = ((now.gap.lower() - off) * (1.0 - ROUND)).max(0.0);
+        let lower = less_strays(now.gap.lower(), strays);
         let gap = Bracket::new(lower, now.gap.upper()).unwrap_or(now.gap);
         Found { gap, ..now }
     };
@@ -2574,6 +2574,17 @@ const MOST_WAITING: usize = 1 << 22;
 
 /// The width, in [`ROUND`]s of the coordinates, under which a bracket is watched ([`Held`]).
 const NEAR_ROUNDING: f64 = 1024.0;
+
+/// What is left of the lower bound `lower` for edges that may stand off by `strays` on the two sides: rounded down, 0 where
+/// they may stand off further, or without a limit.
+fn less_strays(lower: f64, [a, b]: [f64; 2]) -> f64 {
+    if !(a.is_finite() && b.is_finite()) {
+        return 0.0;
+    }
+    (Ivl::from(lower) - (Ivl::from(a) + Ivl::from(b)))
+        .lo
+        .max(0.0)
+}
 
 /// The least work between two looks at a watched bracket ([`Held`]).
 const HELD_FIRST: u64 = 4096;
@@ -3211,8 +3222,9 @@ mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
     use super::{
-        ContactError, Of, Part, Piece, Sides, Strays, arc_box, band_gap, face_reach, faces_contact,
-        part_reach, rim_box, rims, search, search_within, split, tops, whole_edge,
+        ContactError, MOST_WAITING, Of, Part, Piece, Sides, Strays, arc_box, band_gap, face_reach,
+        faces_contact, less_strays, part_reach, rim_box, rims, search, search_within, split, tops,
+        whole_edge,
     };
     use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
     use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
@@ -3384,11 +3396,11 @@ mod tests {
         }
     }
 
-    /// A search that ends for want of room before the edges are in it states no more than is proved of them: a wall of
+    /// A search that ends early, for want of room or work or stopped, states no more than is proved of the edges: a wall of
     /// radius 20 with its seam 5.5e-7 out, and a box touching the seam. The wall's own cells are 5.5e-7 from the box,
     /// which was the lower end given (rows PF8118 and PF7697 joined, PF8153).
     #[test]
-    fn a_full_heap_s_bracket_holds_the_edges_not_in_the_search() {
+    fn a_search_that_ends_early_states_no_gap_to_edges_it_has_not_searched() {
         let doc = Document::default();
         let [_, _, (_, proof)] = records();
         let inner = post(20.0);
@@ -3411,8 +3423,11 @@ mod tests {
         let EdgeShape::Curve { curve, .. } = &mut d.edge_mut(seam).unwrap().shape else {
             panic!("the seam is a line");
         };
-        let far = Point3::new(20.0 + OFF, 0.0, 0.0);
-        *curve = Curve::Line(Line::new(far, Vec3::Z).unwrap());
+        let Curve::Line(l) = &*curve else {
+            panic!("the seam is a line");
+        };
+        // (it stands at x = 20)
+        *curve = Curve::Line(Line::new(l.origin() + Vec3::X * OFF, l.direction()).unwrap());
         let uses = d.face_mut(wall).unwrap().loops.iter_mut();
         for u in uses.flat_map(|l| &mut l.uses).filter(|u| u.edge == seam) {
             u.bound = Some(Arc::new(proof));
@@ -3432,8 +3447,7 @@ mod tests {
             faces: Some(faces),
         });
         assert!(strays[0].off() >= OFF);
-        for most in [1, 2, 4] {
-            let mut budget = Budget::new(1_000_000);
+        let ask = |most: usize, work: u64, stop: &Stop| {
             let ended = search_within(
                 Some(&inner),
                 &beside,
@@ -3443,19 +3457,44 @@ mod tests {
                 &|| rims(&beside, Some(&g)),
                 strays,
                 Aim::Against(1.5 * OFF),
-                &mut budget,
-                &Stop::new(),
+                &mut Budget::new(work),
+                stop,
                 most,
             );
-            let Err(ContactError::Short {
-                reached,
-                why: Short::Exhausted(_),
-            }) = ended
-            else {
-                panic!("{most} pairs are not enough");
-            };
-            assert!(reached.gap.lower() <= 1e-13, "{most}: {:?}", reached.gap);
+            match ended {
+                Ok(found) => (found.gap, None),
+                Err(ContactError::Short { reached, why }) => (reached.gap, Some(why)),
+                Err(ContactError::Query(e)) => panic!("{most} pairs, {work} units: {e}"),
+            }
+        };
+        for most in [1, 2, 4] {
+            let (gap, why) = ask(most, 1_000_000, &Stop::new());
+            assert!(matches!(why, Some(Short::Exhausted(_))), "{most} pairs");
+            assert!(gap.lower() <= 1e-13, "{most} pairs: {gap:?}");
         }
+        for work in 0..64 {
+            let (gap, _) = ask(MOST_WAITING, work, &Stop::new());
+            assert!(gap.lower() <= 1e-13, "{work} units: {gap:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (gap, why) = ask(MOST_WAITING, 1_000_000, &stop);
+        assert!(matches!(why, Some(Short::Stopped)));
+        assert!(gap.lower() <= 1e-13, "stopped: {gap:?}");
+    }
+
+    /// Two strays whose sum rounds low: in units of 2^-20 mm, 0.5 and 0.5 + 2^-53 off a lower bound of 1 + 2^-52 leave 2^-53, and no more
+    /// is stated (t2, review 1257J). None leaves the bound to rounding, and one without a limit leaves 0.
+    #[test]
+    fn strays_are_taken_off_a_bound_rounded_down() {
+        let unit = 1.0 / 1_048_576.0;
+        let (e52, e53) = (f64::EPSILON, 0.5 * f64::EPSILON);
+        let left = less_strays((1.0 + e52) * unit, [0.5 * unit, (0.5 + e53) * unit]);
+        assert!((0.0..=e53 * unit).contains(&left), "{left:e}");
+        assert_eq!(less_strays(1.0, [0.0, f64::INFINITY]), 0.0);
+        assert_eq!(less_strays(1.0, [2.0, 0.0]), 0.0);
+        let left = less_strays(1.0, [0.25, 0.25]);
+        assert!(0.5 - 1e-14 < left && left <= 0.5, "{left}");
     }
 
     /// How far the records below stand their edges off: under the resolution, so a use may carry
