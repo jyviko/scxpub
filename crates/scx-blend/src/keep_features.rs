@@ -2050,8 +2050,9 @@ fn feature(
 /// as its other mouths: the holes it leaves in other faces, whose surfaces heal over them (row
 /// `PF7986`: a counterbore's floor and the bore under it go with its wall; the wall gone alone, its
 /// floor stood over nothing). A bore that leaves through a window's ceiling ends there: the window
-/// is no part of it. Where it reaches the support or an asked edge another way, a mouth it shares
-/// with the outline of a face, or where that is not told, its walls alone.
+/// is no part of it. Where it has an asked edge, its other mouths' too, where it
+/// reaches the support another way, a mouth it shares with the outline of a face, or where that is
+/// not told, its walls alone.
 fn to_other_mouths(
     body: &Brep,
     support: FaceId,
@@ -2059,17 +2060,20 @@ fn to_other_mouths(
     asked: &BTreeSet<scx_brep::EdgeId>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<BTreeSet<FaceId>, InsertError> {
-    // whether `e` bounds a hole in `g`; `None` where the loop does not tell, as one that runs round
-    // a ball's poles
+    // whether `e` bounds a hole in `g`; `None` where the loop does not tell
     let hole = |g: FaceId, e: scx_brep::EdgeId| {
         let face = body.face(g)?;
         let (_, l) = face
             .loops()
             .zip(&face.record().loops)
             .find(|(l, _)| l.uses().any(|u| u.edge().id() == e))?;
-        match (l.is_outer(face.surface()), face.surface()) {
-            (None, Surface::Sphere(_)) => None,
-            (outer, _) => Some(outer == Some(false)),
+        match l.is_outer(face.surface()) {
+            Some(outer) => Some(!outer),
+            // a band's end; round a ball it may as well be a hole about its pole
+            None if winds(l, face.surface()) => {
+                (!matches!(face.surface(), Surface::Sphere(_))).then_some(false)
+            }
+            None => None,
         }
     };
     let mut faces = walls.clone();
@@ -2084,14 +2088,17 @@ fn to_other_mouths(
             if rims.contains(&e.id()) {
                 continue;
             }
+            if asked.contains(&e.id()) {
+                return Ok(walls.clone());
+            }
             for g in e.fins().map(|fin| fin.face) {
                 if faces.contains(&g) {
                     continue;
                 }
-                match (g != support).then(|| hole(g, e.id())) {
-                    Some(Some(true)) => continue,
-                    Some(Some(false)) if !asked.contains(&e.id()) => {}
-                    _ => return Ok(walls.clone()),
+                match hole(g, e.id()).filter(|_| g != support) {
+                    Some(true) => continue,
+                    Some(false) => {}
+                    None => return Ok(walls.clone()),
                 }
                 faces.insert(g);
                 front.push(g);
@@ -2099,6 +2106,21 @@ fn to_other_mouths(
         }
     }
     Ok(faces)
+}
+
+/// Whether loop `l` runs round a period of `surface`, as each end of a band does: its uses' runs in uv
+/// add up to a turn, and to none round a hole or an outline.
+fn winds(l: &scx_brep::LoopRecord, surface: &Surface) -> bool {
+    let mut run = scx_num::vector2d::Vec2::new(0.0, 0.0);
+    for u in &l.uses {
+        if let scx_brep::UseGeom::Pcurve { curve, interval } = &u.geom {
+            run += (curve.point(interval.max()) - curve.point(interval.min())) * u.sense.sign();
+        }
+    }
+    let d = surface.domain();
+    [(d.u.period(), run.x), (d.v.period(), run.y)]
+        .into_iter()
+        .any(|(period, run)| period.is_some_and(|p| run.abs() > 0.5 * p))
 }
 
 /// Whether the `faces` of a cut keep inside its footprint's prism to within the zone, all the way
@@ -3995,6 +4017,137 @@ impl scx_brep::Located for KeepError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// A stepped hole from the top of a block goes with all its faces from mouth to mouth, unless an
+    /// edge of it is asked: the far mouth's, whose other face sees a hole, or one between two walls
+    /// below the floor, each of which is reached from the floor.
+    #[test]
+    fn a_stepped_hole_with_an_asked_edge_goes_by_its_walls_alone() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&at(0.0, 0.0, -20.0), [40.0, 30.0, 20.0].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        for round in [true, false] {
+            let [wide, stem] = if round {
+                [(0.5, -3.0, 4.0), (0.2, -21.0, 19.0)].map(|(r, z, h)| {
+                    scx_make::cylinder(&at(20.0, 15.0, z), mm(r), mm(h), &mut cx)
+                        .unwrap()
+                        .body
+                })
+            } else {
+                [(0.5, -3.0, 4.0), (0.2, -21.0, 19.0)].map(|(r, z, h)| {
+                    let size = [2.0 * r, 2.0 * r, h].map(mm);
+                    scx_make::block(&at(20.0 - r, 15.0 - r, z), size, &mut cx)
+                        .unwrap()
+                        .body
+                })
+            };
+            let mut b = block.clone();
+            for tool in [&wide, &stem] {
+                b = boolean(&b, tool, BooleanOp::Subtract, &mut cx)
+                    .unwrap()
+                    .body;
+            }
+            let ends = |e: &scx_brep::Edge<'_>| [e.start().point().z, e.end().point().z];
+            let inner = |e: &scx_brep::Edge<'_>| (e.start().point().x - 20.0).abs() < 1.0;
+            let level = |z: f64| -> BTreeSet<_> {
+                b.edges()
+                    .filter(|e| inner(e) && ends(e).iter().all(|x| (x - z).abs() < 1e-9))
+                    .map(scx_brep::Edge::id)
+                    .collect()
+            };
+            let (rims, exit) = (level(0.0), level(-20.0));
+            let faces_of = |edges: &BTreeSet<scx_brep::EdgeId>| -> BTreeSet<FaceId> {
+                b.edges()
+                    .filter(|e| edges.contains(&e.id()))
+                    .flat_map(|e| e.fins().map(|n| n.face).collect::<Vec<_>>())
+                    .collect()
+            };
+            let support = b
+                .faces()
+                .find(|f| {
+                    f.uses().count() > 4 && f.uses().all(|u| u.start().point().z.abs() < 1e-9)
+                })
+                .unwrap()
+                .id();
+            let mut walls = faces_of(&rims);
+            walls.remove(&support);
+            let ask = |asked: &BTreeSet<_>| {
+                let cut = (&walls, &rims);
+                to_other_mouths(
+                    &b,
+                    support,
+                    cut,
+                    asked,
+                    &mut scx_num::budget::Budget::unlimited(),
+                )
+                .unwrap()
+            };
+            let whole = ask(&BTreeSet::new());
+            assert_eq!(whole.len(), if round { 3 } else { 9 });
+            for e in &exit {
+                assert_eq!(
+                    ask(&BTreeSet::from([*e])),
+                    walls,
+                    "round {round}, far mouth"
+                );
+            }
+            let between: Vec<_> = b
+                .edges()
+                .filter(|e| inner(e) && ends(e).contains(&-20.0) && ends(e).contains(&-3.0))
+                .filter(|e| e.fins().map(|n| n.face).collect::<BTreeSet<_>>().len() == 2)
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(between.len(), if round { 0 } else { 4 });
+            for e in between {
+                assert_eq!(ask(&BTreeSet::from([e])), walls, "between two lower walls");
+            }
+        }
+    }
+
+    /// Of the loops of a bore that a smaller hole crosses, those at its two ends run round it and the
+    /// holes in its wall do not.
+    #[test]
+    fn a_band_s_end_winds_and_a_hole_in_its_wall_does_not() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let low = Frame::new(Point3::new(0.0, 0.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let mut b = scx_make::block(&low, [40.0, 30.0, 20.0].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        // its seam off the smaller hole's way, whose loop would else run along it
+        let bore = Frame::new(Point3::new(20.0, 15.0, -21.0), Vec3::Z, Vec3::Y).unwrap();
+        let across = Frame::new(Point3::new(-1.0, 15.0, -10.0), Vec3::X, Vec3::Y).unwrap();
+        for (f, r, h) in [(&bore, 0.2, 22.0), (&across, 0.1, 42.0)] {
+            let tool = scx_make::cylinder(f, mm(r), mm(h), &mut cx).unwrap().body;
+            b = boolean(&b, &tool, BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+        }
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 0.15))
+            .unwrap();
+        let mut holes = 0;
+        for (l, record) in wall.loops().zip(&wall.record().loops) {
+            let end = |z: f64| z.abs() < 1e-9 || (z + 20.0).abs() < 1e-9;
+            let at_end = l.uses().filter(|u| end(u.start().point().z)).count();
+            if at_end == 0 {
+                holes += 1;
+                assert!(!winds(record, wall.surface()));
+            } else if record.is_outer(wall.surface()).is_none() {
+                assert!(winds(record, wall.surface()));
+            }
+        }
+        assert_eq!(holes, 2);
+    }
 
     /// The block 40 x 30 x 20 under z = 0, with the outline `under`, in x from 20 and z, taken away
     /// for `half` to each side of y = 15.

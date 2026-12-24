@@ -156610,8 +156610,9 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Case: a counterbored hole through the body in a concave round's band, its wall moved over it or its foot rounded. Refused, `GapDoesNotClose`: only the
   cut's walls at its mouth were deleted, and the counterbore's floor was left over nothing.
 - Rule (`to_other_mouths`): a cut through the body is all its faces, from its mouth on the support to its other mouths, the holes it leaves in other faces,
-  curved ones too: a bore out through a window's ball ceiling ends there. A mouth that shares a face's outline is no such hole, and a loop round a ball's
-  poles does not tell: there its walls alone are deleted, as before.
+  curved ones too: a bore out through a window's ball ceiling ends there. A mouth that shares a face's outline is no such hole, and a loop
+  that neither closes in uv nor runs round a period, or that runs round a ball, does not tell: there its walls alone are deleted, as before. So they are
+  where any edge of the cut, a far mouth's too, is asked in the same step.
 - The pin (c72e97cac7): Offset Face builds the counterbore, 9194.4847487 (0.632G); its fillet refuses it (`trim_leaks`).
 - Tests: `keep_features.rs` (a counterbore, a hole wider at its foot, a countersink, a counterbore crossed by another hole, one ending in a tunnel); `offset_over_features.rs`.
   Sampled: none. Retries: none. Slow-downs: two Booleans more, as for any cut with a face outside its mouth's walls.

@@ -1092,6 +1092,40 @@ fn a_stepped_hole_through_the_body_runs_through_the_fill() {
     }
 }
 
+/// The counterbore with its far mouth rounded in the same step is refused by name, as without the
+/// rule: its walls go alone, and the edge asked for is not deleted first.
+#[test]
+fn a_counterbore_whose_far_mouth_is_asked_too_is_refused_by_name() {
+    let step = op(
+        &the_block(),
+        &block([0.0, 0.0, 20.0], [40.0, 10.0, 10.0]),
+        BooleanOp::Union,
+    );
+    let hole = |z: f64, r: f64, h: f64| cylinder([20.0, 12.0, z], UP, r, h);
+    let tool = op(
+        &hole(-1.0, 0.2, 20.0),
+        &hole(17.0, 0.5, 4.0),
+        BooleanOp::Union,
+    );
+    let b = op(&step, &tool, BooleanOp::Subtract);
+    let ask = |at: [f64; 3], r: f64| BlendAsk {
+        edges: vec![pick(&b, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [ask([20.0, 10.0, 20.0], 3.0), ask([19.8, 12.0, 0.0], 0.05)];
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let made = blend(&b, &asks, &mut plain.cx(&doc));
+    let why = made
+        .map(|m| volume_of(&m.done.body))
+        .map_err(|e| format!("{e:?}"));
+    assert!(
+        matches!(&why, Err(e) if e.contains("GapDoesNotClose")),
+        "{why:?}"
+    );
+}
+
 /// A hole through the body that leans or tapers goes straight up from its mouth through the fill,
 /// as a blind one does (PF7800, and as solidcore's Offset Face carries one): the fill over the mouth
 /// is open, whatever the walls do below it. A lean along the edge or off it by `asin 0.28`, and a cone
