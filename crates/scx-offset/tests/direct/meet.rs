@@ -471,3 +471,65 @@ fn a_chamfer_on_the_foot_of_the_flat_follows_with_both_meeting_rounds() {
         );
     });
 }
+
+/// A small round on the far end of that chamfer puts the two meeting rounds on the third
+/// layer (PR #398 with row PF7933). All four keep their sizes, there and back, as on a post cut
+/// at the new flat; the flat that is refused without the chamfer is refused by name here too.
+#[test]
+fn two_meeting_rounds_follow_as_the_third_layer() {
+    let made = |d: f64, cx: &mut Cx<'_>| {
+        let at = [11., 17., d];
+        let sharp = post(at, 0., cx);
+        let b = round(&sharp, rim_and_side(&sharp, at), 1., cx);
+        let ids = [flat(&b, Vec3::X, -d), flat(&b, Vec3::Z, 0.)];
+        let size = Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4)));
+        let edge = shared(&b, ids[0], ids[1]);
+        let (b, chamfer, [side, foot]) = put(&b, edge, (size, Section::Chord), ids, cx);
+        let end = b
+            .edges()
+            .find(|e| {
+                let on: Vec<_> = e.fins().map(|n| n.face).collect();
+                on.contains(&chamfer)
+                    && !on.contains(&side)
+                    && !on.contains(&foot)
+                    && e.start().point().y < 0.
+            })
+            .unwrap()
+            .id();
+        let size = (Size::Radius(mm(0.1)), Section::Circle);
+        let (b, _, ids) = put(&b, end, size, [side, chamfer], cx);
+        (b, ids)
+    };
+    modes(|cx| {
+        let (b, [side, chamfer]) = made(3., cx);
+        let (start, want) = (valid(&b, cx), valid(&made(3.2, cx).0, cx));
+        let (mut body, mut on) = (b, [side, chamfer]);
+        for (by, volume) in [(0.2, want), (-0.2, start)] {
+            let done = direct::prepare_with_chamfers(&body, &on[..1], &on[1..], cx)
+                .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
+                .unwrap_or_else(|e| panic!("{by}: {e:?}"));
+            let v = valid(&done.body, cx);
+            assert!((v - volume).abs() < 1e-6, "{by}: {v} {volume}");
+            for f in body.faces() {
+                assert_eq!(done.changes.faces.kept(f.id()).len(), 1, "{by}");
+            }
+            no_tool(&done.changes);
+            on = on.map(|f| done.changes.faces.kept(f)[0]);
+            body = done.body;
+        }
+        let (b, [side, chamfer]) = made(0., cx);
+        let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+            .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
+            .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                    why: scx_offset::BlendWhy::Chain,
+                    ..
+                })
+            ),
+            "{e:?}"
+        );
+    });
+}
