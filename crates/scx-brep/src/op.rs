@@ -2331,7 +2331,9 @@ pub struct Report<C> {
     pub skipped: Vec<Skipped<C>>,
     /// Accuracy raises, in entity order.
     pub raised: Vec<Raise>,
-    /// The budget used, in deterministic units.
+    /// The budget used, in deterministic units. Not a budget that suffices: a part of the
+    /// operation may be granted only its share of what is left, so the same operation given this
+    /// many units can end out of budget, or owe a proof ([`deferred`]) that this one made.
     pub work: u64,
     /// The faces used up on the way and not yet said, in the order they closed: for the
     /// operation that is made of these steps, which says them or, where the faces are of a body
