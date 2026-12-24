@@ -806,7 +806,7 @@ fn march_piece(
                     let (curve, span) = curve_of(body, seam)?;
                     let off_s = pick(own.supports(), swap);
                     let lead = scx_surface::blend::RolledOff {
-                        surface: off_s.shared().clone(),
+                        surface: super::room::led_from(off_s.shared()),
                         seam: curve.clone(),
                         span,
                         fin: crate::chain::fin_sense(body, seam, off)?,

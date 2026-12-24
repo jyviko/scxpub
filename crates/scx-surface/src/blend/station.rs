@@ -1533,8 +1533,22 @@ fn seam_crossing(
         return Some(Crossing::Own);
     };
     let x_uv = work.point_near(&lead.surface, x, lead.seed)?;
-    Some(Crossing::At(x, x_uv, s_at))
+    // row PF1992: Newton stops at a net's domain, so past it the point read is the domain's end,
+    // not the crossing: the length to it stayed 0.66 where the section's own ran out to nothing,
+    // and the foot came in from its distance 1 to 0.41 (angled_corner_block's rim). No length then
+    let p = lead.surface.jet::<0>(x_uv, ABOVE).get(0, 0)?;
+    let off = x - Point3::ORIGIN - p;
+    let aside = match lead.surface.normal(x_uv, ABOVE) {
+        Some(n) => off - n.as_vec() * off.dot(n.as_vec()),
+        None => off,
+    };
+    (aside.length() <= SEAM_OFF).then_some(Crossing::At(x, x_uv, s_at))
 }
+
+/// How far, in millimetres along the face rolled off, the point read there for the seam's may
+/// stand from it ([`seam_crossing`]): as far as a seam's curve may stand off the end of its face's
+/// domain in a sound body at the default resolution. A crossing past the domain stands farther.
+const SEAM_OFF: f64 = 1e-5;
 
 /// The seam's point of [`seam_crossing`] and the seam's parameter there, its `uv` not read:
 /// `Some(None)` for [`Crossing::Own`].

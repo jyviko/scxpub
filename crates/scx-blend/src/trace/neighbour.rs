@@ -179,7 +179,7 @@ pub(super) fn led_across(
     }
     let (curve, span) = crate::chain::curve_of(body, seam)?;
     let lead = scx_surface::blend::RolledOff {
-        surface: was.shared().clone(),
+        surface: super::room::led_from(was.shared()),
         seam: curve.clone(),
         span,
         fin: crate::chain::fin_sense(body, seam, face)?,

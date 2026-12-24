@@ -28,6 +28,8 @@
 //! extension the run's spine limit is a bound the grown domains always meet first
 //! ([`Room::caps`]), never a reach.
 
+use std::sync::Arc;
+
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::domain::ParamDomain;
@@ -38,7 +40,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
-use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, Regularity};
+use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis, Regularity};
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, RailSpan};
 
@@ -442,6 +444,36 @@ pub(crate) fn flat_past(
         Err(NurbsSurfaceError::Stopped(s)) => Err(s),
         Ok(Regularity::NotCertified) | Err(_) => Ok(None),
     }
+}
+
+/// The surface `s` a chamfer held from its edge rolls off, for the lead that measures over it
+/// ([`scx_surface::blend::RolledOff`]): a net carried on past its domain by its own end pieces'
+/// polynomials, as far as the pin grows a support's ([`SURFACE_EXTENSION`]), a periodic direction
+/// as it is. Past the edge's open end the section meets the seam past the net's end, where a
+/// point of the net itself is searched for no farther than its domain (row `PF1992`). A net that
+/// has no such continuation is given as it is: a section past its end then has no length.
+pub(crate) fn led_from(s: &Arc<Surface>) -> Arc<Surface> {
+    let Surface::Nurbs(n) = s.as_ref() else {
+        return s.clone();
+    };
+    let d = n.domain();
+    let size = d.max() - d.min();
+    let by = |axis: ParamAxis, w: f64| {
+        if n.period(axis).is_some() {
+            0.0
+        } else {
+            w * SURFACE_EXTENSION
+        }
+    };
+    let (bu, bv) = (by(ParamAxis::U, size.x), by(ParamAxis::V, size.y));
+    Extent2d::from_bounds(
+        d.min().x - bu,
+        d.min().y - bv,
+        d.max().x + bu,
+        d.max().y + bv,
+    )
+    .and_then(|to| n.extended(to).ok())
+    .map_or_else(|| s.clone(), |x| Arc::new(Surface::Nurbs(Arc::new(x))))
 }
 
 /// How far, relative to the size of its coordinates, a net that is flat may read off its
