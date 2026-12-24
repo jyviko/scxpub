@@ -9,6 +9,44 @@ fn sloped(face: &scx_brep::Face<'_>) -> bool {
     vertical > 0.1 && vertical < 0.99
 }
 
+/// `out`, a move of `lost` alone by `asked`, says one thing: the walls met at `at` after
+/// `after`. On the plane asked for the face is used up, short of it the part ends there.
+fn says(out: &Done<Moved>, lost: FaceId, at: [f64; 3], after: f64, asked: f64) {
+    let near = |x: Option<Mm>, want: f64| (x.unwrap().mm() - want).abs() < 1e-8;
+    let said = |w: &Warning| match w.kind {
+        WarningKind::FaceUsedUp {
+            at: p,
+            after: a,
+            clear,
+            others: 0,
+        } if asked - after < 1e-8 => {
+            assert_eq!(w.entity, Entity::Face(lost));
+            assert!(near(a, after) && near(clear, 0.), "{w:?}");
+            p
+        }
+        WarningKind::EndedShort {
+            at: p,
+            reached,
+            asked: a,
+            lost: l,
+            what: Ended::Part,
+        } if asked - after > 1e-8 => {
+            assert_eq!(l, Some(lost));
+            assert!(near(reached, after) && near(Some(a), asked), "{w:?}");
+            p
+        }
+        _ => panic!("{w:?}"),
+    };
+    let places: Vec<_> = out.report.warnings.iter().map(said).collect();
+    let [p] = places[..] else {
+        panic!("{:?}", out.report.warnings)
+    };
+    for (got, want) in p.iter().zip(at) {
+        assert!((got.mm() - want).abs() < 1e-7, "{p:?} is not {at:?}");
+    }
+    assert_eq!(out.report.closed, []);
+}
+
 #[test]
 fn parallel_motion_reaches_the_sharp_edge_and_stops_there() {
     let d = Document::default();
@@ -88,6 +126,14 @@ fn parallel_motion_reaches_the_sharp_edge_and_stops_there() {
             for &id in &ids {
                 assert_eq!(out.changes.faces.kept(id).is_empty(), factor >= 1.);
             }
+            // each bevel is said once, on the middle of its sharp edge (row PF7500)
+            if factor < 1. {
+                assert_eq!(out.report.warnings, []);
+            } else if let [id] = ids[..] {
+                says(&out, id, [0., -10., 10.], h, factor * h);
+            } else {
+                assert_eq!(out.report.warnings.len(), 2, "{:?}", out.report.warnings);
+            }
         }
     }
 }
@@ -137,6 +183,7 @@ fn the_end_of_a_triangular_frustum_can_reach_its_apex() {
         ] {
             assert_eq!(out.body.faces().len(), 4);
             assert!((valid(&out.body, cx) - 500. / 3.).abs() < 1e-7);
+            says(&out, lid, [0., 0., 10.], 4., dz);
         }
     }
 }

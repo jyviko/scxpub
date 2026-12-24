@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 use super::{Brep, Cx, FaceId, Motion, OffsetError, Request, Surface, Vec3};
 use crate::thin::outward_plane;
+use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{Edge, EdgeShape};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
@@ -32,7 +33,7 @@ fn closes(
     request: Request<'_>,
     index: usize,
     tick: &mut impl FnMut() -> Option<()>,
-) -> Option<bool> {
+) -> Option<(UsedUp, f64)> {
     let f = b.face(id)?;
     let (p, n) = outward_plane(f)?;
     let target = super::rim::target(request, index, id, p, n)?;
@@ -47,8 +48,28 @@ fn closes(
     if !d.is_finite() || d <= zone || f.loops().len() != 1 {
         return None;
     }
-    if let Some(m) = rail_meeting(b, id, ids, p, n) {
-        return Some(m.reached(&target, p, n, way, zone));
+    let used = |at: Point3, met: Vec<FaceId>, after: f64| {
+        let used = UsedUp {
+            face: id,
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met,
+            asked: Some(Mm::new(d * way)),
+        };
+        (used, after.min(d))
+    };
+    if let Some((m, met)) = rail_meeting(b, id, ids, p, n) {
+        let at = m.on.dot(n);
+        // The middle of its corners, carried to where the rails meet: the edge between the
+        // two is found from there.
+        let mut middle = Vec3::ZERO;
+        for u in f.uses() {
+            middle += u.start().point().to_vec();
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let middle = middle / f.uses().count() as f64 + n * at;
+        return m
+            .reached(&target, p, n, way, zone)
+            .then(|| used(middle.to_point(), met.to_vec(), at.abs()));
     }
     let moves = n * way;
     let mut ring = Vec::new();
@@ -91,10 +112,10 @@ fn closes(
         if speed > 0. {
             next_vertex = next_vertex.min(speed);
         }
-        ring.push((v.point(), r / speed));
+        ring.push((v.point(), r / speed, other));
     }
     let mut first = f64::INFINITY;
-    for (&(a, x), &(b, y)) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+    for (&(a, x, _), &(b, y, _)) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         tick()?;
         let along = b - a;
         let rate = along.dot(x - y);
@@ -109,7 +130,7 @@ fn closes(
     // spokes of an oblique cap. Before contact, bound the whole
     // straight rim by its endpoints, including both ridge ends.
     let mut ends = [None, None];
-    for (q, v) in ring {
+    for &(q, v, _) in &ring {
         tick()?;
         if d < first && v.length() * (first - d) > zone {
             return None;
@@ -123,24 +144,37 @@ fn closes(
             *ends.iter_mut().find(|x| x.is_none())? = Some(at);
         }
     }
-    Some(true)
+    let [Some(one), two] = ends else { return None };
+    let Some(two) = two else {
+        return Some(used(one, ring.iter().map(|r| r.2).collect(), first));
+    };
+    // Along a ridge the two faces meet whose edges run from one end of it to the other.
+    let end = |(q, v, _): &(Point3, Vec3, FaceId)| (*q + *v * first - one).length() <= zone;
+    let met = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .filter(|(a, b)| end(a) != end(b))
+        .map(|(a, _)| a.2)
+        .collect();
+    Some(used(one + (two - one) * 0.5, met, first))
 }
 
 /// Face IDs and replacement supports are in the same order. Index
 /// neighbours once, even when the selection contains many separate
 /// patches. A resource limit must propagate through a geometric miss.
+/// The events the patches close in, `None` where one of them does not.
 pub(super) fn all(
     body: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<bool, OffsetError> {
+) -> Result<Option<Vec<Closure>>, OffsetError> {
     if !matches!(
         request,
         Request::Motion(Motion::Translate(_) | Motion::Offset(_)) | Request::Supports(_)
     ) {
-        return Ok(false);
+        return Ok(None);
     }
     let mut ids = BTreeSet::new();
     let mut tick = || {
@@ -154,6 +188,7 @@ pub(super) fn all(
             ids.insert(id);
         }
     }
+    let mut gone = Vec::with_capacity(faces.len());
     for (index, &id) in faces.iter().enumerate() {
         tick()?;
         let mut status = Ok(());
@@ -162,11 +197,13 @@ pub(super) fn all(
             status.as_ref().ok().copied()
         });
         status?;
-        if closed != Some(true) {
-            return Ok(false);
-        }
+        let Some(closed) = closed else {
+            return Ok(None);
+        };
+        gone.push(closed);
     }
-    Ok(!faces.is_empty())
+    let zone = body.resolution().zone().mm();
+    Ok((!gone.is_empty()).then(|| Closure::events(body, gone, zone)))
 }
 
 /// A face a rail of the bevel lies on, as it is stored.
@@ -357,13 +394,14 @@ fn crossings(o: Point3, d: Vec3, face: scx_brep::Face<'_>) -> Option<[f64; 2]> {
 /// spokes. Its two planar rails still meet on a straight line. Intersect
 /// the supports in a section normal to that line. The ordinary deletion
 /// must then certify the finite ends on the trimmed neighbouring faces.
+/// With the line, the two faces that meet.
 fn rail_meeting<'a>(
     b: &'a Brep,
     id: FaceId,
     ids: &BTreeSet<FaceId>,
     p: Point3,
     n: Vec3,
-) -> Option<Meeting<'a>> {
+) -> Option<(Meeting<'a>, [FaceId; 2])> {
     let f = b.face(id)?;
     let edges = f.loops().next()?.uses();
     if edges.len() != 4 {
@@ -403,13 +441,19 @@ fn rail_meeting<'a>(
         let [None, Some((_, a)), Some(opposite), Some((_, b))] = rails else {
             return None;
         };
-        let ends = [sides[1]?, sides[3]?];
-        return axial_meeting(wall, q, p, n, opposite, [a, b], ends);
+        let [round, one, across, two] = sides;
+        let met = [round?.id(), across?.id()];
+        let ends = [one?, two?];
+        return Some((
+            axial_meeting(wall, q, p, n, opposite, [a, b], ends)?,
+            met,
+        ));
     }
     let [a, b, c, d] = rails;
-    let ((x, u), (y, v), ends) = match (a, b, c, d) {
-        (Some(a), _, Some(c), _) => (a, c, [sides[1]?, sides[3]?]),
-        (_, Some(b), _, Some(d)) => (b, d, [sides[0]?, sides[2]?]),
+    let [fa, fb, fc, fd] = sides;
+    let ((x, u), (y, v), met, ends) = match (a, b, c, d) {
+        (Some(a), _, Some(c), _) => (a, c, [fa?, fc?], [fb?, fd?]),
+        (_, Some(b), _, Some(d)) => (b, d, [fb?, fd?], [fa?, fc?]),
         _ => return None,
     };
     let along = u.cross(v);
@@ -427,13 +471,14 @@ fn rail_meeting<'a>(
     let (s, t) = ((x - p).dot(u), (y - p).dot(v));
     let on = (v.cross(along) * s + along.cross(u) * t) / vv;
     let along = along / vv.sqrt();
-    Some(Meeting {
+    let line = Meeting {
         on,
         along,
         supports: [Support::Plane(x, u), Support::Plane(y, v)],
         across: along,
         ends,
-    })
+    };
+    Some((line, met.map(|f| f.id())))
 }
 
 /// A bevel running along the generator of a cylinder meets a plane

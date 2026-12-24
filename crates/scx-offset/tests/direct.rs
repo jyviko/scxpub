@@ -3,10 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use scx_blend::{BlendAsk, Size};
 use scx_brep::{
-    Brep, Changes, Document, EdgeId, FaceId, Origin,
-    op::{Cx, PlainCx, Scratch},
+    Brep, Changes, Document, EdgeId, Entity, FaceId, Origin,
+    op::{Cx, Done, Ended, Mm, PlainCx, Scratch, Warning, WarningKind},
 };
-use scx_local::Motion;
+use scx_local::{Motion, Moved};
 use scx_num::{
     budget::{Budget, Stop},
     frame::Frame,
