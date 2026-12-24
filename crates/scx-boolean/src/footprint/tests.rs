@@ -205,35 +205,46 @@ fn film(a: &Brep, b: &Brep, heights: [f64; 2], area: f64) -> f64 {
     film_volume(Operands { a, b }, faces, &shared, None)
 }
 
-/// t2's flat wall (1238D): a post 9e-6 over a plate, one side flaring by 10000 toward it and
-/// trimmed 1e-8 higher. It is trimmed over 1e-4 of the plate, and run on to it over 0.09: the gap
-/// holds the post's foot and that wedge, whichever of the two is asked first.
+/// t2's flat wall (1238D): it flares by 10000 toward the plane from 9e-6 over it, trimmed 1e-8 high
+/// and 0.1 long. Its trim shows the plane 1e-5, and what it runs on over to the plane 0.009. No body
+/// has a face so low, so it is asked alone, in the box of a plate of 2 by 1.
 #[test]
 fn a_flat_wall_that_flares_is_read_past_its_trim() {
-    let (g, wide, lean) = (9e-6, 0.1, 10_000.0);
+    let (g, lean, long) = (9e-6, 10_000.0, 0.1);
+    let on = Surface::Plane(Plane::new(Frame::WORLD));
+    let n = Vec3::new(1.0, 0.0, lean);
+    let at = Point3::new(0.0, 0.0, g);
+    let wall = Frame::new(at, n * (1.0 / n.length()), Vec3::Y).unwrap();
+    let wall = Surface::Plane(Plane::new(wall));
+    let all = over([-1.0, 0.0, -1e-4], [1.0, 1.0, 1e-4]);
+    let got = run_on(&on, &wall, &all, 2e-5);
+    assert!(got >= lean * g * long, "{got}");
+}
+
+/// The same in the gap under a post, its side flaring by 1000 and trimmed 4e-5 high, whichever
+/// of the two faces is asked first.
+#[test]
+fn a_gap_under_a_flaring_post_holds_the_wedge_past_its_wall() {
+    let (g, wide, lean, rise) = (9e-6, 0.1, 1000.0, 4e-5);
     let post = prism(
         &[
             [0.0, g],
             [wide, g],
             [wide, 5.0],
-            [1e-4, 5.0],
-            [1e-4, g + 1e-4 / lean],
+            [lean * rise, 5.0],
+            [lean * rise, g + rise],
         ],
         wide,
     );
     let plate = prism(&[[-1.0, -5.0], [1.0, -5.0], [1.0, 0.0], [-1.0, 0.0]], 1.0);
     let foot = wide * wide;
     let gone = foot * g + 0.5 * lean * g * g * wide;
-    // The wall alone, over what the two can hold between them.
     for (what, got) in [
         ("post", film(&post, &plate, [g, 0.0], foot)),
         ("plate", film(&plate, &post, [0.0, g], foot)),
     ] {
-        // No more than all of the plate, twice as thick as the zone.
-        assert!(
-            got >= gone && got <= 2.0 * 2.0 * 1e-5,
-            "{what}: {got} {gone}"
-        );
+        // No more than twice all of the plate, the zone thick.
+        assert!(got >= gone && got <= 4.0 * 1e-5, "{what}: {got} {gone}");
     }
 }
 

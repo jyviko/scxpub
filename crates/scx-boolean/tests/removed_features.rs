@@ -338,8 +338,9 @@ fn a_film_that_ends_in_an_acute_corner_is_bounded_over_its_whole_footprint() {
             &done,
             Removal::Opened,
             gone * (1.0 - 1e-9),
-            // The triangle's area is read as its box's, twice its own.
-            2.0 * (zone / g).max(1.0) * (1.0 + 1e-4),
+            // The triangle's area is read as its box's, twice its own; and its wall over all of
+            // the plate's underside, 78 across: 4 zones high at 0.25, 8e-4 of the box's 2.5 at most.
+            2.0 * (zone / g).max(1.0) * (1.0 + 4e-4),
             &format!("wedge {g}"),
         );
     }
@@ -390,12 +391,12 @@ fn a_film_between_round_walls_is_bounded_over_its_whole_footprint() {
 }
 
 /// PF7541 (t2 1238D) in the whole operation: a post whose side flares toward the plate it stands
-/// just over, trimmed 1e-4 along it. Run on to the plate that side takes the gap `lean g` farther,
-/// up to 0.09, nearly the post's own width. The records hold the gap under the foot and that wedge, and what
+/// just over, trimmed 4e-5 high. Run on to the plate that side takes the gap `lean g` farther,
+/// up to 0.009. The records hold the gap under the foot and that wedge, and what
 /// the result gained, whichever operand comes first.
 #[test]
 fn a_gap_under_a_flaring_post_is_recorded_past_its_wall() {
-    let (g, wide) = (9e-6, 0.1);
+    let (g, wide, rise) = (9e-6, 0.1, 4e-5);
     let side = Frame::new(
         Point3::new(0.0, wide, 0.0),
         Vec3::new(0.0, -1.0, 0.0),
@@ -403,14 +404,14 @@ fn a_gap_under_a_flaring_post_is_recorded_past_its_wall() {
     )
     .unwrap();
     let plate = boxed([-1.0, -1.0, -5.0], [2.0, 2.0, 5.0]);
-    for lean in [1.0, 100.0, 10_000.0] {
+    for lean in [1.0, 100.0, 1000.0] {
         let post = prism(
             &[
                 [0.0, g],
                 [wide, g],
                 [wide, 5.0],
-                [1e-4, 5.0],
-                [1e-4, g + 1e-4 / lean],
+                [lean * rise, 5.0],
+                [lean * rise, g + rise],
             ],
             &side,
             [0.0, wide],
@@ -422,7 +423,6 @@ fn a_gap_under_a_flaring_post_is_recorded_past_its_wall() {
             let removed = done.body.removed();
             let bound: f64 = removed.iter().map(|r| r.bound).sum();
             let gained = volume(&done.body) - apart;
-            println!("{lean} {what}: gained {gained} gone {gone} {removed:?}");
             assert!(
                 bound >= gone && bound >= gained,
                 "{lean} {what}: {bound} {gone} {gained}"
