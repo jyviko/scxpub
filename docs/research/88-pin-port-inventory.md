@@ -154020,8 +154020,11 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 - `sole_foot`'s own intervals of where a piece ends (the third landing of PF7134) are gone: the piece's `lo` and `hi` are where its net ends.
 - The other users of `halved` (`certificate::circle`, `kind`, `tilt`) bound their pieces without the parameters, which only place a witness: unchanged.
 - That gap can be as wide as the distance itself, so it does not decide a tie at a domain's side: a foot outside a domain is given as the domain's own point only where that is as
-  near to the width the search was run to and the rounding of the two evaluated points (`tie_allowance`). With the gap in its place a foot 1/16 off at `u = 0.8` was given as a point
-  of `[0, 25/32]` 5/64 off (`a_wide_gap_moves_no_foot_into_a_domain`); a side that is one point is still held (`a_foot_on_a_collapsed_side_is_held_in_a_domain_beside_a_short_span`).
+  near to the width the search was run to, or is proved the same point (`same_point`: the two lie on an iso-line whose control points are one point as numbers). With the gap in its
+  place a foot 1/16 off at `u = 0.8` was given as a point of `[0, 25/32]` 5/64 off (`a_wide_gap_moves_no_foot_into_a_domain`). A bound of the evaluations' rounding is no tie either:
+  on a unit square 2^30 from the origin it is 2.3e-5, more than the 2^-16 to a domain that starts there (`a_net_far_out_moves_no_foot_into_a_domain`). A side that is one point is
+  still held (`a_foot_on_a_collapsed_side_is_held_in_a_domain_beside_a_short_span`).
+- The warm start may settle which of several tied feet is found; what is certified is the distance, not the place.
 - `Surface::invert` answers over the floating point `uv`s, and says so; a caller that needs a bound over all of the surface reads the gap of `Surface::invert_gapped`, or asks
   `Surface::all_farther_than`.
 - sampled: none. retries: none. splits: none. No pin function was ported.

@@ -665,8 +665,9 @@ impl Surface {
     /// patches ([`crate::nurbs_invert`]): the nearest of the points at floating point `uv`s,
     /// to a gap of `1e-12` of the control net's size plus the distance, or to the rounding of
     /// the net's own coefficients where that is more; charged to `budget` and polled against
-    /// `stop`. `near` is a warm start for it (the analytic arms ignore it), which changes only
-    /// the work, not the foot's place beyond that gap.
+    /// `stop`. `near` is a warm start for it (the analytic arms ignore it). It changes the work, and
+    /// may change which of several feet as near to within that gap is found: the guarantee is of
+    /// the foot's distance, and says nothing of how far those feet are from one another.
     ///
     /// The gap is not one of the continuous surface: over a knot span with no floating point
     /// value inside, the surface between the span's two edges is at no `uv` this could return,
@@ -675,7 +676,7 @@ impl Surface {
     /// points too, or [`Self::all_farther_than`], which then proves nothing.
     ///
     /// A foot outside `domain` is given as the domain's own point, inside, only where that is
-    /// as near to the gap and the rounding of the two points (a side that is one point).
+    /// as near to within the `1e-12` above, or is proved the same point (a side that is one).
     ///
     /// # Errors
     ///

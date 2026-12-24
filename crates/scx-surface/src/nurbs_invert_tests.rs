@@ -843,6 +843,50 @@ fn a_wide_gap_moves_no_foot_into_a_domain() {
     }
 }
 
+/// Row PF7831 (review 1242Y): a foot at the corner of a unit square, 2^-16 from the domain, is
+/// outside it wherever the square lies. Every number is dyadic and every evaluation exact, but a
+/// bound of the evaluations' rounding at a coordinate of 2^30 is more than 2^-16.
+#[test]
+fn a_net_far_out_moves_no_foot_into_a_domain() {
+    let stop = Stop::new();
+    let far = f64::from(1_u32 << 30);
+    let off = 1.0 / 65536.0;
+    for [x, y, z] in [[0.0; 3], [0.0, 0.0, far], [far; 3]] {
+        for back in [false, true] {
+            let what = format!("at {x} {y} {z}, back {back}");
+            let mut rows = [0.0, 1.0].map(|u| [[x + u, y, z], [x + u, y + 1.0, z]]);
+            let mut ends = [0.0, 1.0];
+            let mut kept = [off, 1.0];
+            if back {
+                rows.reverse();
+                ends = [-1.0, 0.0];
+                kept = [-1.0, -off];
+            }
+            let along = KnotVector::new(1, vec![ends[0], ends[0], ends[1], ends[1]]).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(2, 2, rows.as_flattened().to_vec()).unwrap();
+            let s = crate::Surface::from(NurbsSurface::new(along, across, net, None).unwrap());
+            let domain = Extent2d::from_bounds(kept[0], 0.0, kept[1], 1.0).unwrap();
+            let p = Point3::new(x, y, z);
+            let start = if back { -off } else { off };
+            let held = (s.point(Point2::new(start, 0.0)) - p).length();
+            assert_eq!(held.to_bits(), off.to_bits(), "{what}: {held}");
+            let budget = &mut Budget::unlimited();
+            let inv = s.invert(p, None, Some(&domain), budget, &stop).unwrap();
+            let (same, _) = s
+                .invert_gapped(p, None, Some(&domain), budget, &stop)
+                .unwrap()
+                .unwrap();
+            for inv in [inv, same] {
+                assert!(!inv.is_inside(), "{what}: {inv:?}");
+                let foot = inv.into_foot();
+                assert!(foot.distance < 1e-12, "{what}: {foot:?}");
+                assert!(foot.at.x.abs() < 1e-12, "{what}: {foot:?}");
+            }
+        }
+    }
+}
+
 /// A side that is one point, 1/16 from the query, is a tie for every parameter along it: a foot
 /// found there past a domain that holds part of the side is inside, at the same distance, near
 /// the origin and where the coordinates' rounding is past the search's relative gap. A span one

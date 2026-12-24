@@ -100,7 +100,6 @@ use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs_surface::About;
 use scx_nurbs_surface::patch_tree::{PatchBox, PatchTree};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -159,6 +158,10 @@ pub(crate) fn invert(
 /// was closed at its rounding ([`Piece::rounding`]) or had no floating point parameter to halve
 /// it at ([`Piece::collapses`]).
 ///
+/// `near` starts a Newton run, so it may settle which of several feet as near to within the gap
+/// is found. What is certified is the foot's distance; the gap does not bound how far the feet
+/// are from one another.
+///
 /// `wide` is a gap the caller has use for (finite, not negative): the search certifies the
 /// larger of it and its own relative `eps`, and so ends as soon as no region may beat the
 /// incumbent by more than that. A caller that reads the distance only to within some width
@@ -192,45 +195,37 @@ pub(crate) fn invert_gapped(
         invert::invert(Closest::One(foot), Periods::NONE, domain, point_at),
         n,
         domain,
-        tie_allowance(n, eps),
+        eps,
         point_at,
     );
-    // A foot held in the domain may be farther than the search's by up to the allowance: the
-    // gap stated is the held foot's own (row PF7015).
+    // A foot held in the domain may be farther than the search's by up to `eps`, or by the
+    // rounding of the two: the gap stated is the held foot's own (row PF7015).
     let over = inv.into_foot().distance - foot.distance;
     Ok((inv, if over > 0.0 { up(gap + up(over)) } else { gap }))
 }
 
-/// How much farther than the foot a point of the domain may be and still tie with it
-/// ([`held_in_domain`]): the width `eps` the search was run to, and the rounding of the two
-/// evaluated points. Not the gap it certified: that also holds what lies between two
-/// neighbouring parameters, and a piece closed at its rounding, and says how near a point may
-/// be that the search could not exclude, not that two points it has are as near (row PF7831).
-fn tie_allowance(n: &NurbsSurface<3>, eps: f64) -> f64 {
-    let size = n.patch_tree().nodes().first().map_or(0.0, |root| {
-        let b = &root.bounds.bbox;
-        b.lo.iter()
-            .chain(&b.hi)
-            .fold(0.0_f64, |m, x| m.max(x.abs()))
-    });
-    // A curve of the `v` degree over points each a curve of the `u` degree.
-    let (u, v) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
-    eps + 2.0 * point_rounding(u.degree() + v.degree() + 2, size)
-}
-
 /// `inv`, but a foot outside `domain` whose place clamped into the domain (and the surface's
-/// own) is as near to the query, within `tie` ([`tie_allowance`]), is that clamped foot,
-/// inside: the domain holds a nearest point. A collapsed side of the surface is one point
-/// for every parameter along it, so a foot found there at a parameter past a face's domain
-/// is the same point as one within it (the pin's near-singularity step kept in the caller's
-/// domain, `SurfPtSolveStepper::step`, #25890, by its clamp; the pin's local re-solve within
-/// the overlap is not needed, the foot being the certified global nearest already). Any
-/// other foot outside is left as it is.
+/// own) is as near to the query is that clamped foot, inside: the domain holds a nearest
+/// point. It is as near where one of two things holds (row PF7831):
+///
+/// - its distance is the foot's to within `eps`, the width the search was run to;
+/// - it is the foot's own point ([`same_point`]), whatever the two evaluations round to.
+///
+/// Neither the gap the search certified nor a bound of the evaluations' rounding widens the
+/// first: the one says how near a point may be that the search could not exclude, the other
+/// how far off an evaluation may be at the net's largest coordinate, and neither that these
+/// two points are as near. Any other foot outside is left as it is.
+///
+/// A collapsed side of the surface is one point for every parameter along it, so a foot
+/// found there at a parameter past a face's domain is the same point as one within it (the
+/// pin's near-singularity step kept in the caller's domain, `SurfPtSolveStepper::step`,
+/// #25890, by its clamp; the pin's local re-solve within the overlap is not needed, the foot
+/// being the certified global nearest already).
 fn held_in_domain(
     inv: Inversion<Point2>,
     n: &NurbsSurface<3>,
     domain: Option<&Extent2d>,
-    tie: f64,
+    eps: f64,
     point_at: impl Fn(Point2) -> invert::Foot<Point2>,
 ) -> Inversion<Point2> {
     let (Inversion::Outside(f), Some(d)) = (&inv, domain) else {
@@ -240,11 +235,20 @@ fn held_in_domain(
         return inv;
     };
     let held = point_at(within.clamp_point(f.at));
-    if held.distance <= f.distance + tie {
+    if held.distance <= f.distance + eps || same_point(n, f.at, held.at) {
         Inversion::Inside(held)
     } else {
         inv
     }
+}
+
+/// Whether the points of `n` at `a` and at `b` are proved one point: the two lie on one
+/// iso-line that is one point as numbers ([`NurbsSurface::one_point_exactly`]). `false`
+/// proves nothing.
+#[allow(clippy::float_cmp)] // one iso-line is one value of the parameter across it
+fn same_point(n: &NurbsSurface<3>, a: Point2, b: Point2) -> bool {
+    (a.x == b.x && n.one_point_exactly(ParamAxis::V, a.x))
+        || (a.y == b.y && n.one_point_exactly(ParamAxis::U, a.y))
 }
 
 /// A foot of `p` on `n` as the pin's global point solve finds it, sampled: its guesses and
