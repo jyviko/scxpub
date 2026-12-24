@@ -153473,3 +153473,25 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
 - sampled: none. retries: none. No pin function was ported.
 - **Cost**, a debug build, 12 operations deep past any lens (M instructions, before and after, on the branch's earlier base, without the 12-24 rule for the pieces of the rim): chamfered rods against longer plain ones 1,358.05 and
   1,358.13; two chamfered 680.85 and 680.94; plain rods 205.68 and 205.78 (+0.05%). The thin lenses themselves were not measured, nor the pin.
+
+
+
+## PF7646 as built (2026-12-24, area-lab-cone-turn-1): whole rulings beside a cone's and a cylinder's critical sweep
+
+- **Before:** a slender cone (radii 0.5 to 0.05 over 9) and a rod of radius 0.5 inside it along their common ruling, the rod turned about the ruling by 1e-6 to 3e-5, was refused only after a sweep of up to 2.3 million
+  boxes in `Survey::critical_roots`: 30 s to 155 s an operation at 4.714e-6 and under. The two walls' normals are nearly parallel along the whole ruling and parallel nowhere on it. The solve excludes a
+  box there once it is as narrow as the offset between the rulings, `r w`, and halves the ruling itself down to that too.
+- **Now** (`general/loops.rs`, `Survey::swept`, `Survey::apart_by_rulings`): a sweep past its trial that has taken `SWEEP` (16,384) boxes stands still while the pair, a cone or a cylinder on either side, is halved across the
+  rulings alone, in at most `RULINGS` (1,024) boxes, each holding the rulings whole. A box is dropped where one of the normals' two equations excludes 0 at one height of each piece (`S_u x S_v` and `S_u` are a radius times a vector of
+  the angle, and no radius is 0 over a graph, so what is not 0 at one height is 0 at none), or where the offset square to the ruling does over the whole box; both by outward interval arithmetic, as they are and by the mean value form
+  (`solve::apart_by`, taken out of `apart_along`). Every box dropped proves that the pair has no critical point. Otherwise nothing is concluded and the sweep goes on from the box where it stood.
+- **How many boxes:** 423 at 3e-5, 517 at 3e-6, 627 at 1e-6: about 25 for each halving of the offset.
+- **Not taken:** the edges before the sweep. An edge that refuses may be one that main never reaches, where the sweep stalls and the pair is halved, so answers could change.
+- **Route:** the pin has no search for critical points: it solves each leaf pair once from its middles (`find_interior_curves_from_node_pairs`). Nothing to port.
+- **Checked:** the cone-rod grid of row `PF3990` (4 cones, 2 sides, 3 rod lengths, 11 turns, 4 operations) without its 32 slow cases: 1,024 answers the same as before under Sample and under Prove. The 32 (the slender
+  pair, 1e-6 to 3e-5, either way) refuse as before, the same under both: 0.4 s to 1 s of one core each, on a loaded machine 1.2 s to 6.4 s under Sample.
+- **Cost where it does not help:** at most 1,024 boxes on a sweep already past 16,384. Over the grid the instructions are within what two runs of one binary differ by, since an operation races its threads: Sample -0.6 %, and the twelve
+  costliest cases under Prove, twice each, +0.6 % (one binary's two sums 8 % apart).
+- **Left:** the refusals themselves (turned rods, row `PF3990`).
+- slow-downs: none measured beyond that spread.
+- sampled: none. retries: none. splits: none.
