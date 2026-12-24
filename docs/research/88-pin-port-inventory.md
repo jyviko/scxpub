@@ -155213,3 +155213,48 @@ A saved blend face is a plain net; scx's own blend evaluates as a net too, with 
   it (`4.8e-8` for `2.3e-8`, `3.0e-6` for `2.4e-7`). So no test on a finished body shows the change.
 - Test: `scx-brep` `heal.rs` `a_joint_knot_s_removal_counts_what_the_pieces_already_stood_off`, on a bound put on the uses by hand.
 - sampled: none. retries: none. slow-downs: none (one pass over the two edges' uses, at a join that moves the curve).
+## PF7781 as built (12-24): the notch side's chamfered lower edge rounded on nets
+
+- Lost with PF6955, PF6552 (09d0dc82d1): the seven form twins of the pin test
+  `a_round_on_a_notch_sides_chamfered_lower_edge_alone_builds_or_names_the_largest_radius` refuse `geom_end_plane` on it. On its
+  parent 7c3860b835 two are held and five are cut by both end faces, the area 0.033 to 0.045 mm2 off.
+- PF6955 gave the net ends the plane body's choice, the squarer end face (the back wall), and built the cap on that face's tangent
+  plane. The cap's proof failed: a spoke across a support is asked to stay clear of the support's other edges, by their boxes, or
+  by their lines only where the support is a plane and the cap is a plane end face's. The side chamfer's slanted edge with
+  the block's outer chamfer, (-2.4, 20, 23) to (-6.4, 16, 25), has a box that holds the spoke.
+- `beside` (free_cap.rs) reads a net lying along a plane (`near_plane`) by lines too, with four tolerances for the net, the spoke
+  and the edge; `triangle` asks it wherever the faces are read within their edges (`bounded`). A net farther from a plane, or an
+  edge that is no line, is read by its box as before.
+- The seven are held, volume and area. Tests: `a_round_on_a_notch_sides_chamfered_lower_edge_is_the_same_on_nets` (both sides, four
+  radii, Sample and Prove, promotion on and off), `a_spoke_across_a_net_is_read_against_the_lines_of_its_edges`.
+- On the nets of `chamfered_notch` the cap is a face of its own, one face and one edge more than the plane body's, whose cap is part
+  of the back wall: a net is not continued past its domain (PF6955). The twin harness reports equal counts on the pin's recorded
+  bodies; why they differ in this is not looked into. Promotion on or off gives the same: by reading, `crowded_nets`, by which
+  the planes would be taken instead, leaves out an end whose two end faces share an edge.
+- sampled: none new. retries: none.
+
+## PF7662 slice 2 and PF7781 as corrected (12-24): a cap is proved over all of its region, against all of an edge
+
+- **Case.** A plate standing on the flat top of a rounded one: a round of its end's upright gave no answer in 45 s where the lower round's faces are nets, and where they are a torus it was built on the torus carried on,
+  below the flat it stands on (radius 0.5: 0.073439274 mm3 taken for 0.073435062).
+- **The ledge.** PF6133 and PF6272 asked a line for the ledge's side edge. Here it is the lower round's contact line, a curve in the flat top. It may now be a curve proved to stay in the end's tangent plane over the cap's reach (`stays_on`); a line is taken first, as before.
+- **The region.** A cap was proved over the triangle of its vertex and feet, and a spoke along a curve bows out of it: by 0.0053 mm at radius 2 on the arc of 23. A bore opening in that lens was not seen.
+  Such a cap, a ledge's or a crowded end's, is now proved over the hull of its spokes' curves (`Footprint`): each curve by chords it is proved to stray from by at most half the tolerance (`Bow`), that stray taken off what a face is allowed at a side.
+  Every face near the hull, the end's own faces among them, is read over cells by its enclosures along the plane's normal and into the hull's nearest side, rounded outward. The reach of the ledge's reads holds the hull too.
+  A cap not proved so is refused by its end face (`EndPlane`). A cap whose curved support is cut by its plane is read by the same curve it is drawn with. Two caps of one turn with such a spoke are refused.
+- **The edges beside a spoke** (PF7781, corrected). A spoke across a support was held off the chord of an edge's vertices. It is now held off the edge's curve by its control points, and its vertices, grown by the edge's, the vertices' and the use's records, on planes and nets alike.
+  A net's spoke is given the two tolerances of its section, and only where that section is proved a line to the tolerance; on any other
+  net the spoke is held off nothing, and the cap refused.
+- **Every record, by the box too** (second correction). The edge's box, grown by its own record, still passed a spoke whose edge's use
+  or end vertex states a wider one: an edge 4 tolerances off with its trim 3.5 nearer was clear. One test (`Across`) now holds the curve and both
+  vertices, grown by the largest of their records and by the use's past it, off the spoke with its section's stray, along the three coordinates
+  and two directions of the support's plane, rounded outward. A record not given is the resolution at an edge or a vertex, rounding at a use.
+- **Which plane** (second correction). The plane square to the edge stands for the ledge's tangent plane where the two are within the tolerance over
+  the whole cap: read at the points of its spokes' curves with their stray (`within`), no longer at the feet alone.
+- **Truth.** The corner between a line, an arc and the round's arc, times the height: uprights of 0.5, 1 and 2 within 1e-6 mm3, Full clean, Prove and Sample.
+- **Tests.** scx-blend `strip_beside_round` (the upright; a blind bore of radius 0.001 opening in the lens refused, one beside the end harmless); `free_cap::tests::a_bore_in_the_lens_of_a_curved_spoke_leaves_the_cap_unproved`,
+  `a_spoke_across_a_plane_is_read_against_the_whole_of_an_edge`, `a_spoke_across_a_net_is_read_against_the_lines_of_its_edges`,
+  `a_spoke_is_held_off_an_edge_by_its_use_s_and_its_vertices_records`, `a_plane_level_at_the_feet_leans_off_a_curved_spoke_s_middle`.
+- **Not built.** A spoke bowed into the triangle: the hull holds it, its own support then stands in it, and the end is refused.
+
+sampled: none new. retries: none. pin-shape: none.
