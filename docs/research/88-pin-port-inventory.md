@@ -153878,6 +153878,90 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   1 and by 0.01 degrees refuted at `cos = (cos k + t^2) / (1 + t^2)`; a rim across a generator's double knot proved to the curvature.
 - sampled: none in the proof itself; `hidden_join` still checks the curvature at stations and owes `TangentSampled` for it. retries: none. forgone: none. Not reached: the other surfaces held by a definition alone (`Unsupported` as before).
 
+## PF7021 as built (2026-12-22): a chamfer that starts between the other rod's ends, in a thin lens
+
+Extends the one decision of "PF6645 as built" (`scx_boolean::own_crossing::OwnCrossings`). One rod ends in a chamfer, the other runs
+on past it. The lens of the two walls then goes on past the rim, between the chamfer and the other wall. It closes in one curve from one of the
+walls' lines to the other, unless that wall ends before it does or a flare widens it: then two curves run on from the lines to that end.
+- `Walls::beyond` takes a rim between the other wall's ends, by more than the reach. The chamfer must leave the rim's level for good, as before.
+  The rim's corners, off the lines, are apart from the other wall. The chamfer's own edges are not: they cross that wall where the curve does.
+- **At exactly the resolution** the chamfer and the wall overlap by no more than the tolerance all over the lens, and the closed form
+  (`quadric::parallel_walls`) answered a touch. The walls were decided to cross, so the pair is told so (`analytic::ThinLens::Closing`,
+  `OwnCrossings::close_the_lens`) and goes to the general intersector.
+- Read as before: chamfers of both walls at one level (PF7022), and a rim within the reach of the other wall's end but not at it.
+
+**Probed** beside main e278afb188: cones 5 to 4 over 1, 5 to 2 over 0.3, 5 to 4.5 over 2; two spans, four seam placings, three
+operations, both orders. Right is the closed form's volume to the tolerance (1e-8 mm3, or 1e-7 of a common part) and a clean contract.
+| depth | operations | main right | now right | pin right |
+|---|---|---|---|---|
+| 1e-5 | 144 | 28 | 144 | 0 |
+| 1.2e-5 | 144 | 114 | 144 | 91 |
+| 2e-5 | 144 | 132 | 144 | 135 |
+| 1e-4 | 144 | 140 | 144 | 144 |
+| 1e-3 | 144 | 144 | 144 | 144 |
+
+The pin is 4ea5c83307 with every upstream fix on. None that main has right is lost. 2,160 operations with
+chamfers at one level (both sets of placings) are right or wrong as on main.
+- **52 of the 720 volumes are not resolved.** The value is the closed form's to the tolerance, but `scx_mass` states an error past it
+  (up to 4.9e-6 mm3): a thin face along the closing curve is not read finely. They are 44 of the plain rod less the chamfered one, and
+  8 common parts. With `over` a plain rod from -30 to 50 and `stag` one from -10 to 50, by seam angles (rad, chamfered then plain):
+  - 1e-5, (1e-3, -5e-4): 5 to 4 over (less); 5 to 4 stag (less); 5 to 2 over (less); 5 to 2 stag (less)
+  - 1.2e-5, (0e0, 1e0): 5 to 4 over (less); 5 to 4 stag (less); 5 to 2 over (less); 5 to 2 stag (less)
+  - 1.2e-5, (1e-3, -5e-4): 5 to 4 over (common, chamfered first, common, plain first); 5 to 4 stag (common, chamfered first, common, plain first); 5 to 2 over (common, chamfered first, common, plain first, less); 5 to 2 stag (common, chamfered first, common, plain first, less)
+  - 2e-5, (1e0, 1e0): 5 to 4 over (less); 5 to 4 stag (less); 5 to 2 over (less); 5 to 2 stag (less)
+  - 2e-5, (1e-3, -5e-4): 5 to 4 over (less); 5 to 4 stag (less); 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-5, (1e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-5, (0e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-5, (1e0, 5e-4): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1.2e-5, (1e0, 5e-4): 5 to 2 over (less); 5 to 2 stag (less)
+  - 2e-5, (0e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
+  - 2e-5, (1e0, 5e-4): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-4, (1e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-4, (0e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-4, (1e-3, -5e-4): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-3, (1e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-3, (0e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-3, (1e0, 5e-4): 5 to 2 over (less); 5 to 2 stag (less)
+  - 1e-3, (1e-3, -5e-4): 5 to 2 over (less); 5 to 2 stag (less)
+- **24 results name a part taken out** (a warning): the common part and the plain rod less the chamfered one, at 1e-5 and 1.2e-5 with the
+  seams at (1e-3, -5e-4). A corner of the chamfer's cut between its seam and the rim is narrower than the resolution there.
+- **Seams near the crossing lines.** Eight more placings, at 0.5 to 1.1 of the lens's half angle, 1,440 operations: main 790 right, now 1,440, none
+  lost. 140 of their volumes are not resolved, in the sense above.
+- **The Full check** finds nothing against any of the 720 or the 1,440 once PF7236 (its own section) is in. Before it, it named a false `FacesCross` on
+  14 and 58 of them, all with the chamfer 5 to 4.5 over 2. It stays undecided on 66 and 166, most of them sunk by exactly the resolution.
+- **Four unions that main has Full clean had that finding** (sunk 1.2e-5, chamfered rod first, seams at (1e-3, -5e-4) and at 0.9 of the half
+  angle, both spans). Checked apart from the kernel: chamfer and wall share only `x = (D^2 + R^2 - 25) / (2 D)`, `y^2 = R^2 - x^2`, `R = 5 - h / 4`,
+  `D = 10 - depth`, `h` from 0 to `4 depth`. The closing edges lie on it to 2.8e-10 at most, meet end to end, and end on the walls' lines to 2.4e-12. On a grid
+  of 77,000 points round the lens each of the three faces covers every point it has outside the other rod once and none inside it. Same for the other two chamfers and
+  1e-5 to 2e-5 (36 bodies).
+- **What changed on those four against main.** Seams at (1e-3, -5e-4): main took out a corner of the chamfer's cut and named it; the cut is whole
+  now, its shortest edge 2.5e-3, so there is nothing to name. Seam at 0.9: main closed the last 7.7e-4 of the curve on the rim's own circle, 9.1e-6 off the chamfer's
+  crossing, a wall record of that size on the face; now that piece is on the curve too. The staggered one had its bottom arc cut at that seam (15 edges), now it is not (14).
+- **Two walls that cross do not say that their lens closes** on the pair past the rim. The pair is only told to intersect, and its section is clipped to
+  both faces. Probed on 6,336 operations: a plain rod that ends at 0.25 to 3 times the height the lens would close at, and flares (5 to 6 over 1, 5 to 8 over 0.3, 5 to 5.5
+  over 2) with the plain rod ending on, at and past them. Right in volume, valid, and with nothing found by the Full check: main 2,818, now 4,445.
+- **One place for the chamfer's own edge** (`own_crossing::Leaving`, 12-23). Before it, 24 unions that main has right and clean were flagged, all sunk 1.2e-5 with the plain
+  rod ending at 1 or 1.1 times the height the lens closes at. The edge starts at the corner on its rim, crosses the plain rod's wall, and passes that rod's top edge, all within some microns:
+  - 5 to 4 over 1 (16, `EdgesOverlap`): the corner (height 0), the crossing (4e-6 or 7e-6) and the top edge (1.2e-5) went to one vertex, through the crossing in the middle, though corner and
+    top edge stand 1.3e-5 apart. The crossing is now one place, decided from the closed form before anything merges: its own where it is within reach of the wall's end and the corner is not,
+    else the corner. At the end and not at the nearer of the two: past the crossing the wall between the closing curve and the top edge is thinner than the resolution all the way, and
+    joined to the corner that strip stayed in the body (8 unions the check could not decide).
+  - 5 to 4.5 over 2 (8, `VertexNotManifold`): the edge crosses the wall 2.4e-5 below or more and passes the top edge 5e-6 beside it. They do not meet there; no point is made of them.
+  That holds for the pieces of the rim at that end alone (12-24): the wall's own seam, or its other rim, is no part of it. A chamfer's edge that crosses the wall on that
+  wall's seam meets the seam, in both readings of the pair (each edge against the face the other bounds) and both orders. Before, one of the two readings gave nothing;
+  no finished body was lost by it (1,920 operations with aligned seams, on main 3d3daf602f: main 1,086 right, now 1,741, none lost).
+- **Against main now**, by volume, contract and no finding, and by a clean Full check: none lost of 10,656 (the 6,336, the 1,440 and 2,880 more near the crossing lines).
+- **What stays without a body or a right one** (PF7400), by volume and validity 1,881: 1,408 errors (362 refusals by name, 1,046 defects of the operation) and 473 bodies outside the tolerance, by 5.7e-6 mm3 at most, 467 of them with
+  a part named as taken out. All with a chamfer but 4: those are thin common parts at a flare, refused by name.
+  Four of the 473 have the right volume on main in a body with an edge of four fins; here they are valid and 5.2e-8 mm3 off (5 to 4.5 over 2, sunk 1e-5, the rod ending at 0.9 of the closing).
+  34 bodies are flagged, all of them on main too (46 there).
+- **Tests.** `seam_in_lens::the_lens_closes_past_a_45_degree_chamfer`, `_a_flat_chamfer`, `_a_steep_chamfer`: the 720 and the seam at 0.9, 900 operations, the Full
+  check on all but the deeper unions. What a row may leave open, take out or measure coarsely is named for that row; no finding is allowed. `a_lens_past_a_rim_ends_where_the_other_wall_or_the_flare_does`;
+  `a_rod_that_ends_where_the_lens_closes_joins_clean` (the 24);
+  scx-ssi `quadrics::a_chamfer_past_a_rim_that_closes_a_lens_is_no_touch`.
+- sampled: none. retries: none. No pin function was ported.
+- **Cost**, a debug build, 12 operations deep past any lens (M instructions, before and after, on the branch's earlier base, without the 12-24 rule for the pieces of the rim): chamfered rods against longer plain ones 1,358.05 and
+  1,358.13; two chamfered 680.85 and 680.94; plain rods 205.68 and 205.78 (+0.05%). The thin lenses themselves were not measured, nor the pin.
 ## PF7383 landing 1 as built (12-23): no arc is asked of a crossing node where the way leaves the extent at once
 
 - Case: the case lab's `spindles` with `bodies` `axes` (from PR #315's report, written anew): three spindles 40 long and 10 across on x, y and z, their
@@ -155944,3 +156028,19 @@ sampled: none new. retries: none.
   slot united 236 997 and 237 040 with the seam over the slot (the pin 4 651 123), refused at 91 560 and built at 239 567 with it on the plate (4 673 519);
   over the plate's end refused at 49 131 and built at 55 606 (2 352 845); a rod touching at its near end, subtracted 2 001 and 2 002 (14 997); clear at its
   middle 1 775 and 1 965 (17 735); the cone `1e-7` clear 11 553 and 1 980.
+
+## PF7021 again (2026-12-24): two crossings beside a side's corners are not dropped together
+
+- **What failed.** With PF7317 in, the Full check left three thin lenses of `a_lens_past_a_rim_ends_where_the_other_wall_or_the_flare_does` undecided (`FacesCross`, `AtAllowance`).
+  The bodies are the same to the bit with and without it: only the check's trace of the chamfer and the wall differs.
+- **The clean answer before was not proved.** On the strip beside the faces' shared edge the two surfaces cross in two short arcs. `critical_test` took a corner of the strip
+  for the field's least point, though the field falls on from it, and answered one touch, or on the third body nothing. PF7317 ended that.
+- **The trace after it was wrong** (`zeros.rs`, `Cell::crossings`). A root within a quarter of the tolerance of a segment's end was counted only where the ends' signs asked for one more.
+  A side crossed once beside each corner has ends of one sign, so both roots were dropped, and the square's two crossings of the opposite side were joined to each other along it. The curve is
+  past the square there: at `y = 0` of the first body the strip's rim is 1.6e-5 off the wall. The two true arcs were lost.
+- **Now** both are kept where the field just past each window is proved, past four times its rounding, of the other sign than the end beside it. Each is taken where a single
+  crossing in a window was already (at its own place at a corner of the extent, or where the end's sign is sure). One rule for every segment, no tolerance changed.
+- **Not covered:** a field between the windows within its rounding is read as before.
+- **Test:** `a_graph_that_crosses_a_side_beside_both_its_corners_is_two_arcs`, a parabola across the unit square in its eight turns and signs, against its closed form.
+
+sampled: none. retries: none. slow-downs: two evaluations of a segment's polynomial, only where the count already agrees with the signs. pin-shape: none. splits: none.
