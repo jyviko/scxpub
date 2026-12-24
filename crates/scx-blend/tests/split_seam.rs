@@ -876,3 +876,36 @@ fn a_seam_of_a_plain_post_keeps_its_place() {
         assert!(stands, "{seam}: the seam's foot moved");
     }
 }
+
+/// The seam on the ruling the round's rail only touches, where it turns back (row `PF7082`): it ends at
+/// the touch, half way up the cut, as from there to the rim it would have a loop on each side. Within
+/// 1e-8 degrees of that ruling on the round's side the rail crosses it twice, closer than 1e-3 to the touch.
+#[test]
+fn a_seam_the_round_s_rail_only_touches_ends_there() {
+    for (cross, count) in [(&PLAIN, (6, 12, 8)), (&RING, (18, 39, 26))] {
+        for r in [1.45, 2.0] {
+            let far = vol(&crossed(cross, 180.0, r).unwrap());
+            let turn = fmath::acos(-r / (10.0 - r)).to_degrees();
+            for (seam, off) in [0.0, 1e-13, 1e-12, 1e-11, 1e-10, 1e-8]
+                .into_iter()
+                .flat_map(|d| [(turn - d, d), (360.0 - turn + d, d)])
+            {
+                let out = crossed(cross, seam, r)
+                    .unwrap_or_else(|e| panic!("{r}, {seam} ({off} in): {e}"));
+                let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+                assert!(report.list.is_empty(), "{r}, {seam}: {:?}", report.list);
+                let v = vol(&out);
+                assert!((v - far).abs() <= 2e-5, "{r}, {seam}: {v}, truth {far}");
+                let got = (
+                    out.faces().count(),
+                    out.edges().count(),
+                    out.vertices().count(),
+                );
+                assert_eq!(got, count, "{r}, {seam}");
+                let heights = heights_of(&out);
+                let top = heights.last().unwrap()[1];
+                assert!((top - 15.0).abs() < 1e-3, "{r}, {seam}: {heights:?}");
+            }
+        }
+    }
+}
