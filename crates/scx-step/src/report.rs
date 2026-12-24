@@ -2,6 +2,7 @@
 //! What a read says besides the bodies: the protocol, the units it was told to assume, the
 //! bodies it skipped, and (from SP2) the accuracy raises it made to enclosed gaps.
 
+use scx_p21::EndsEarly;
 use scx_p21::protocol::{Declared, Doubt};
 use scx_p21::units::Units;
 
@@ -144,6 +145,10 @@ pub enum ImportWarning {
         /// Why.
         why: MappedFault,
     },
+    /// The file has no end and only its whole records were read, as the caller asked
+    /// ([`scx_p21::ParseOptions::cut_off`]): bodies, placements and units may be missing that
+    /// nothing read names. Always the first warning.
+    EndsEarly(EndsEarly),
     /// The tree placed [`MAX_PLACED`](crate::MAX_PLACED) bodies; the rest are left out.
     BodiesLeftOut {
         /// The limit met.
@@ -245,6 +250,7 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "mapped item #{item}: left out: its placement is not finite"
             ),
+            Self::EndsEarly(early) => early.fmt(f),
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }

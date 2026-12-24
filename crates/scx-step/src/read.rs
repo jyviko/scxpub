@@ -206,12 +206,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let products = product::read_assuming(ex, opts.assume_units)?;
     let mut bodies = Vec::new();
     let mut skipped = Vec::new();
-    let mut warnings: Vec<ImportWarning> = declared
-        .doubt
-        .iter()
-        .cloned()
-        .map(ImportWarning::Protocol)
-        .collect();
+    let early = ex.ends_early.map(ImportWarning::EndsEarly);
+    let doubts = declared.doubt.iter().cloned().map(ImportWarning::Protocol);
+    let mut warnings: Vec<ImportWarning> = early.into_iter().chain(doubts).collect();
     let mut assumed = Vec::new();
     let mut seen = BTreeSet::new();
     let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {

@@ -25,7 +25,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::units::Units;
 use scx_p21::{EndsEarly, Exchange, P21Error, ParseOptions, Refusal, Unwatched, parse, parse_as};
 use scx_step::write::{Body, WriteOptions, write_bodies};
-use scx_step::{Import, ReadOptions, SolidOrSheet, import};
+use scx_step::{Import, ImportWarning, ReadOptions, SolidOrSheet, import};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -151,6 +151,11 @@ fn a_plate_without_its_last_two_lines_is_whole() {
     );
     let got = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     assert_whole(&got, PLATE, "plate");
+    // The import says it too: a caller that reads only the report hears of it.
+    assert_eq!(
+        got.read.report.warnings,
+        [ImportWarning::EndsEarly(ex.ends_early.unwrap())]
+    );
     assert!((PLATE.1 - 9317.257).abs() < 1e-3);
 }
 
