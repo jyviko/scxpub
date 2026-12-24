@@ -1974,7 +1974,8 @@ fn turned_inside(
     let normal = match s {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => {
             let (uv, ..) = surface_foot(face, side, p - w, budget, stop)?;
-            s.normal(uv, [Approach::Above; 2]).map(|n| n.as_vec())
+            s.normal(uv, [Approach::Above; 2])
+                .map(scx_num::math::UnitVec3::as_vec)
         }
         Surface::Nurbs(n) => match (scx_surface::net_normal(n), face.uv_box()) {
             (Some(m), Some(uv)) if flat_within(n, m, own) => s
