@@ -160756,10 +160756,14 @@ A direct move read cylinders, tori and stored blends as rounds, and a net only u
 moved face cut it, or the gap did not close. The body was the exact plain cut, but not what a user expects of a round.
 
 - With geometry promotion on (the default) `blends::found` reads a net under a turn as it does under an offset (`sampled`), and the round is made again at its size.
-  Drafts use the same reading. The notch's bottom moved by -0.125, r 1: 6676.283185307, as with a cylinder; before 6676.956173480.
-- With promotion off nothing changes: the net is the face it is, it stays and is cut (6676.956173480 has a closed form, in the test).
+  A draft uses the same reading and the same check (`blends::turned`), on each body it tries to draft. The notch's bottom moved by -0.125, r 1: 6676.283185307, as with a cylinder; before 6676.956173480.
+- With promotion off a direct move changes nothing in the 1,216 moves surveyed (nets with a second blend at the round's end, all else at default): the net is the face it is, it stays and is cut (6676.956173480 has a closed form, in the test).
 - Refused by name: `BlendWhy::Unread` for a net that runs on smoothly into the moved face and into another one that is not smooth with it, but is not read as a round of one radius
   (its net goes on past the face, a chain, another section); `BlendWhy::Chain` for a net round that ends on what may be a second blend (a cone, torus, net or stored blend).
-- Two nets of one wall that a flat all but touches are no round and its support: `sampled` asks that the two supports are not smooth with each other.
+  The surface kind alone decides, so a plain cone or net wall at the round's end is refused too.
+- Limit: `smooth_between` proves tangency along a shared edge and is false for two faces with none, even in one plane. So the middle one of three smooth net strips of one
+  wall can raise `Unread` though it is no round.
+- Two nets of one wall that a flat all but touches are no round and its support: `sampled` asks that the two supports are not smooth with each other. An ordinary offset asks
+  it too, whatever the promotion setting.
 
 sampled: `Owed::FilletRibs` at the existing site (`blends::rebuild`), now also reached under a turn. retries: none.

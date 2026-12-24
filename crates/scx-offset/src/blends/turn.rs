@@ -42,8 +42,11 @@ pub(crate) fn prepare_turn(
 /// ([`BlendWhy::Unread`]). Where they are, the net and the other are pieces of one wall that
 /// the moved face all but touches: a flat just inside a bar.
 ///
+/// Two faces with no shared edge are never read as smooth, so the middle one of three smooth
+/// strips of one wall is refused too, though it is no round.
+///
 /// perf: the tangency proofs of each net beside a moved face that is not carried.
-fn all_read(
+pub(super) fn all_read(
     body: &Brep,
     faces: &[FaceId],
     carried: &[Carried],

@@ -6,6 +6,7 @@ use super::*;
 use scx_blend::Chamfer;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Proofs;
+use scx_num::cert::{Basis, Owed};
 use scx_num::extent2d::Extent2d;
 use scx_offset::{BlendWhy, OffsetError, OffsetUnsupported};
 
@@ -383,6 +384,11 @@ fn a_chamfer_between_two_rounds_of_its_size_follows_the_wall() {
 /// `b` with each curved face on the net of its surface, over the face's own box widened by
 /// `past` of its length on every side.
 fn on_nets(b: &Brep, past: f64, cx: &Cx<'_>) -> Brep {
+    on_nets_by(b, |_| past, cx)
+}
+
+/// [`on_nets`] with its own `past` for each face.
+fn on_nets_by(b: &Brep, past: impl Fn(FaceId) -> f64, cx: &Cx<'_>) -> Brep {
     let mut draft = b.edit();
     for f in b
         .faces()
@@ -390,6 +396,7 @@ fn on_nets(b: &Brep, past: f64, cx: &Cx<'_>) -> Brep {
     {
         let over = f.uv_box().unwrap();
         let (u, v) = (over.x_interval(), over.y_interval());
+        let past = past(f.id());
         let (a, h) = (u.length() * past, v.length() * past);
         let over =
             Extent2d::from_bounds(u.min() - a, v.min() - h, u.max() + a, v.max() + h).unwrap();
@@ -565,6 +572,109 @@ fn a_round_on_a_net_with_a_chamfer_on_its_end_is_refused_by_name() {
                         );
                     }
                 }
+            }
+        }
+    });
+}
+
+/// `wall` drafted by `angle` about its line at the height `at`, pulled along Z.
+fn drafted(
+    b: &Brep,
+    wall: FaceId,
+    at: f64,
+    angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), OffsetError> {
+    let neutral = scx_surface::Plane::new(frame(0., 0., at));
+    let pull = Vec3::Z.normalized().unwrap();
+    scx_offset::draft_faces(b, &[wall], &neutral, pull, angle, cx).map(|d| (d.body, d.changes))
+}
+
+/// The wall beside a round on a net drafted about its line on the far cap: the round follows
+/// as the cylinder does, and owes the proof of its ribs.
+#[test]
+fn a_round_on_a_net_follows_its_drafted_wall() {
+    in_both(|cx| {
+        for step in [false, true] {
+            let (b, round, faces, _) = rounded_corner(step, cx);
+            let net = on_nets(&b, 0., cx);
+            for angle in [0.05, -0.05] {
+                let want = drafted(&b, faces[1].0, 20., angle, cx).unwrap();
+                let got = drafted(&net, faces[1].0, 20., angle, cx).unwrap();
+                let volumes = [valid(&got.0, cx), valid(&want.0, cx)];
+                assert!(
+                    (volumes[0] - volumes[1]).abs() < 1e-6,
+                    "{step} {angle}: {volumes:?}"
+                );
+                // The wall did turn: 12 or 8 wide, by the tangent of the angle.
+                assert!((volumes[0] - valid(&b, cx)).abs() > 10.);
+                assert_eq!(got.0.faces().len(), net.faces().len());
+                let kept = got.1.faces.kept(round);
+                assert_eq!(kept.len(), 1);
+                let made = got.0.face(kept[0]).unwrap();
+                assert!(made.uses().any(|u| u.edge().accuracy().is_some_and(|a| {
+                    matches!(
+                        a.basis,
+                        Basis::Sampled {
+                            owed: Owed::FilletRibs
+                        }
+                    )
+                })));
+            }
+        }
+    });
+}
+
+/// A draft names the net round it cannot read, alone or beside one it can on the wall's other
+/// edge. Without the check 7 of these 12 drafts gave a body that passes the full check: the
+/// step's wall with two rounds, leaning in by 0.05, gave 2995.015 for 5047.940.
+#[test]
+fn a_draft_beside_a_round_on_a_net_that_is_not_read_is_refused_by_name() {
+    in_both(|cx| {
+        for step in [false, true] {
+            let (b, round, faces, _) = rounded_corner(step, cx);
+            let wall = faces[1].0;
+            let top = plane(&b, Vec3::Z, Point3::new(1., 1., 20.));
+            let first = (Size::Radius(mm(1.)), Section::Circle);
+            let (two, second, [low, side]) =
+                put(&b, shared(&b, wall, top), first, [round, wall], cx);
+            let both = on_nets(&two, 0., cx);
+            let cases = [
+                (on_nets(&b, 0.1, cx), wall, round),
+                (
+                    on_nets_by(&two, |f| if f == low { 0.1 } else { 0. }, cx),
+                    side,
+                    low,
+                ),
+                (
+                    on_nets_by(&two, |f| if f == second { 0.1 } else { 0. }, cx),
+                    side,
+                    second,
+                ),
+            ];
+            for angle in [0.05, -0.05] {
+                for (i, (body, wall, unread)) in cases.iter().enumerate() {
+                    let made = drafted(body, *wall, 20., angle, cx);
+                    assert!(
+                        matches!(
+                            made,
+                            Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                                face,
+                                why: BlendWhy::Unread
+                            })) if face == *unread
+                        ),
+                        "{step} {angle} {i}: {:?}",
+                        made.map(|m| valid(&m.0, cx))
+                    );
+                }
+                // Both read: both follow, as two cylinders do.
+                let want = drafted(&two, side, 20., angle, cx).unwrap();
+                let got = drafted(&both, side, 20., angle, cx).unwrap();
+                let volumes = [valid(&got.0, cx), valid(&want.0, cx)];
+                assert!(
+                    (volumes[0] - volumes[1]).abs() < 1e-6,
+                    "{step} {angle}: {volumes:?}"
+                );
             }
         }
     });

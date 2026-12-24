@@ -1741,6 +1741,22 @@ fn carried_through(
     done.map(Some)
 }
 
+/// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round
+/// beside them that is not read is refused by name, as in a direct move ([`turn::all_read`]):
+/// the draft would leave it where it stands, or follow with the read ones alone.
+fn turned(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Vec<Carried>, OffsetError> {
+    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
+    let picks = (Picks::Not, &BTreeSet::new());
+    let mut budget = cx.budget();
+    let carried = cx.metered(&mut budget, |cx| {
+        found(body, &asks, Moves::Turned, picks, cx)
+    })?;
+    if cx.promotes() {
+        cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
+    }
+    Ok(carried)
+}
+
 /// `body` with the faces `faces` turned by `turn` (a draft onto new surfaces), the blends on
 /// them following as they follow an offset (module docs, [`Moves::Turned`]): taken off, the
 /// faces turned, each blend made again on its supports' new edge at its recorded size and
@@ -1751,14 +1767,7 @@ pub(crate) fn turned_with_blends<K>(
     cx: &mut Cx<'_>,
     turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Option<Done<K>>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    let carried = found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?;
+    let carried = turned(body, faces, cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
@@ -1775,17 +1784,10 @@ pub(crate) fn turned_blends(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?
-    .into_iter()
-    .map(|c| c.face)
-    .collect())
+    Ok(turned(body, faces, cx)?
+        .into_iter()
+        .map(|c| c.face)
+        .collect())
 }
 
 /// A blend that follows a draft: its face, its supports and a constant round's radius
@@ -1801,23 +1803,16 @@ pub(crate) fn turned_rounds(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<TurnedRound>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?
-    .into_iter()
-    .map(|c| {
-        let r = match (&c.section, &c.size) {
-            (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
-            _ => None,
-        };
-        (c.face, c.supports, r)
-    })
-    .collect())
+    Ok(turned(body, faces, cx)?
+        .into_iter()
+        .map(|c| {
+            let r = match (&c.section, &c.size) {
+                (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
+                _ => None,
+            };
+            (c.face, c.supports, r)
+        })
+        .collect())
 }
 
 /// The blends `carried` taken off `body`, the rest moved by `step` (`None`: nothing else
