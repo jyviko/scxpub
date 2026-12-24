@@ -1001,12 +1001,13 @@ mod tests {
         for (v, height) in [(base, 0.0), (base + 60.0, 60.0)] {
             let unit = Extent1d::new(0.0, 1.0).unwrap();
             let line = Line2::through(Point2::new(2.0, v), Point2::new(8.0, v)).unwrap();
-            for (curve, run) in [
-                (segment([2.0, v], [8.0, v]), unit),
-                (Curve2::Line(line), Extent1d::new(0.0, 6.0).unwrap()),
-            ] {
-                let image = Image::new(&c, &net, &curve, run);
-                assert!(image.all(|[_, h]| h[0] >= height - 1e-6 && h[1] <= height + 1e-6));
+            for curve in [segment([2.0, v], [8.0, v]), Curve2::Line(line)] {
+                let image = Image::new(&c, &net, &curve, unit);
+                assert!(
+                    image.all(|[_, h]| h[0] >= height - 1e-6 && h[1] <= height + 1e-6),
+                    "{curve:?}: {:?}",
+                    image.whole
+                );
             }
         }
     }
