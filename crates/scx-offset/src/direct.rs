@@ -54,7 +54,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::{
     Brep, Entity, FaceId, Origin, Origins,
-    op::{Cx, Done},
+    op::{Closure, Cx, Done},
 };
 use scx_local::{LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
 use scx_num::{math::Affine, units::Length, vector3d::Vec3};
@@ -88,13 +88,16 @@ mod window;
 /// Invalid picks and unsupported changes are refused. A blend that cannot
 /// be rebuilt at its size, an undecidable intersection, cancellation and
 /// exhaustion are reported to the caller.
+///
+/// A face used up on the way, and an end asked for that is not reached, is said once for each
+/// event (`FaceUsedUp`, `EndedShort`, row `PF7500`).
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    edit(body, faces, Request::Motion(by), cx)
+    edit(body, faces, Request::Motion(by), cx).map(|done| done.say_used_up(body, faces))
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -134,7 +137,7 @@ pub fn replace_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let ids: Vec<_> = with.iter().map(|(id, _)| *id).collect();
-    edit(body, &ids, Request::Supports(with), cx)
+    edit(body, &ids, Request::Supports(with), cx).map(|done| done.say_used_up(body, &ids))
 }
 
 #[derive(Clone, Copy)]
@@ -594,6 +597,10 @@ impl Prepared<'_> {
                 None => step(self.body, cx),
             }
         })
+        .map(|done| {
+            let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
+            done.say_used_up(self.body, &picked)
+        })
     }
 }
 
@@ -654,7 +661,8 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
-    if !closes && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
+    if closes.is_none()
+        && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
     {
         // Account for both searches and closing the old land once.
         healed.report = scx_brep::op::Report {
@@ -662,13 +670,13 @@ fn bare(
             ..healed.report
         };
         let moved = cx.metered(&mut budget, |cx| {
-            construct(&healed.body, faces, request, false, cx)
+            construct(&healed.body, faces, request, None, cx)
         })?;
         return Ok(healed.then(moved));
     }
     let scan = budget.used();
     let mut made = cx.metered(&mut budget, |cx| {
-        construct(body, faces, request, closes, cx)
+        construct(body, faces, request, closes.as_deref(), cx)
     })?;
     made.report = made.report.plus_work(scan);
     Ok(made)
@@ -678,10 +686,10 @@ fn construct(
     body: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
-    closes: bool,
+    closes: Option<&[Closure]>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    if closes {
+    if let Some(closed) = closes {
         let mut budget = cx.budget();
         let mut made = stage(
             cx,
@@ -699,6 +707,7 @@ fn construct(
         // covers planning, fitting and the final crossing check.
         made.report = scx_brep::op::Report {
             work: budget.used(),
+            closed: closed.to_vec(),
             ..made.report
         };
         return Ok(made.kind());
@@ -1161,7 +1170,11 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     assert!(recess > strip);
     // Before both, the search for a vanishing patch declines it.
     let mut unmetered = scx_num::budget::Budget::unlimited();
-    assert!(!vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered).unwrap());
+    assert!(
+        vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
+            .unwrap()
+            .is_none()
+    );
     let prior = scan.charged();
     assert!(prior > recess);
     let mut edit = PlainCx::new();
@@ -1241,7 +1254,11 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     let request = Request::Motion(by);
     let mut scan = PlainCx::new();
     let mut unmetered = scx_num::budget::Budget::unlimited();
-    assert!(!vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered).unwrap());
+    assert!(
+        vanish::all(&cut, &[id], request, &mut scan.cx(&doc), &mut unmetered)
+            .unwrap()
+            .is_none()
+    );
     let strip = step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();

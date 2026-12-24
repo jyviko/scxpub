@@ -34,7 +34,8 @@
 //! costs a prism and a Boolean, three to four times what its own route
 //! took where that built the body.
 use super::shoulder::{
-    Levels, Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, pieces, prism,
+    Levels, Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, passed, pieces,
+    prism,
 };
 use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
@@ -328,9 +329,11 @@ pub(crate) fn past_flush(
             before.then(after)
         });
     }
-    let Some(made) = made else {
+    let Some(mut made) = made else {
         return Ok(None);
     };
+    let ends: Vec<_> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    made.report.closed = passed(b, &ends, &made);
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     Ok(Some(made))
 }

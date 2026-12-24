@@ -5,12 +5,13 @@
 //! as it would on the post with a sharp end, however far: also past the
 //! cylinder's own far end (row PF7789).
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
+use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{EdgeId, EdgeShape, Face};
 use scx_curve::Circle;
 use scx_num::expansion::Expansion;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 const EPS: f64 = 64. * f64::EPSILON;
 
@@ -187,7 +188,9 @@ fn other_end<'a>(
 
 /// The lands the caps pass.
 struct Passed {
-    lands: BTreeSet<FaceId>,
+    /// Each with where it closed, on the parallel its cap and the cylinder behind it then
+    /// share, and how far along its normal the cap had gone.
+    lands: BTreeMap<FaceId, (UsedUp, f64)>,
     /// Whether a cap reaches the far end of the cylinder behind its land,
     /// or that end is no circle to read it by.
     beyond: bool,
@@ -199,7 +202,7 @@ fn passed(
     request: Request<'_>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Passed> {
-    let mut gone = BTreeSet::new();
+    let mut gone = BTreeMap::new();
     let mut beyond = false;
     for (i, &id) in faces.iter().enumerate() {
         tick()?;
@@ -265,7 +268,14 @@ fn passed(
                 let left = target.above(stop);
                 !left.is_finite() || left.lo <= zone
             });
-            gone.insert(other);
+            let at = q + ring.frame().x().as_vec() * ring.radius().mm();
+            let used = UsedUp {
+                face: other,
+                at: [at.x, at.y, at.z].map(Mm::new),
+                met: vec![id, wall.id()],
+                asked: None,
+            };
+            gone.entry(other).or_insert((used, reach));
         }
     }
     (!gone.is_empty()).then_some(Passed {
@@ -300,8 +310,9 @@ pub(super) fn heal(
     if beyond && !gone.beyond {
         return Ok(None);
     }
-    let ids: Vec<_> = gone.lands.into_iter().collect();
-    let healed = super::stage(
+    let gone = gone.lands;
+    let ids: Vec<_> = gone.keys().copied().collect();
+    let mut healed = super::stage(
         cx,
         budget,
         |cx| {
@@ -321,5 +332,7 @@ pub(super) fn heal(
         }
     }
     cx.metered(budget, |cx| crate::join::gate(&healed.body, cx))?;
+    let zone = body.resolution().zone().mm();
+    healed.report.closed = Closure::events(body, gone.into_values().collect(), zone);
     Ok(Some(healed.kind()))
 }

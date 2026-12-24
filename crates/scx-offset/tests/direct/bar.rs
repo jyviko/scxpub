@@ -1718,7 +1718,7 @@ fn a_distant_plane_origin_does_not_erase_the_last_chord() {
             out.report
                 .warnings
                 .iter()
-                .any(|w| matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. }))
+                .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
         );
         assert_eq!(out.body.faces().len(), bar.faces().len());
         valid(&out.body, cx);
