@@ -825,6 +825,28 @@ fn end_weights_apart_past_rounding_are_refused() {
     ));
 }
 
+/// The gap at the cut of a net that repeats (row `PF7262`): nothing for end rows equal to the
+/// bit; with a weight of one end apart by 1e-6, the derived bound of 2e-6 on rows 1 tall, and no
+/// less than the ends are apart, along either axis.
+#[test]
+fn the_gap_at_a_cut_bounds_how_far_its_ends_are_apart() {
+    assert_eq!(cylinder_top_weight(1.0).cut_gap(ParamAxis::U), Some(0.0));
+    let c = cylinder_top_weight(1.0 + 1e-6);
+    let gap = c.cut_gap(ParamAxis::U).unwrap();
+    assert!((2.0e-6..2.1e-6).contains(&gap), "{gap}");
+    assert_eq!(c.swapped().cut_gap(ParamAxis::V), Some(gap));
+    let most = (0..=100)
+        .map(|i| {
+            let v = f64::from(i) / 100.0;
+            let [p, q] = [0.0, 1.0].map(|u| {
+                Vec3::from_array(c.point([u, v], [scx_nurbs::Approach::Above; 2]).unwrap())
+            });
+            (p - q).length()
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(0.0 < most && most <= gap, "{most} {gap}");
+}
+
 /// The cylinder with its u knots scaled to `[a, b]` (`a + t (b - a)` for the circle's `t`).
 fn cylinder_over(a: f64, b: f64) -> NurbsSurface<3> {
     let (rows, ws) = cylinder_rows(2.0);

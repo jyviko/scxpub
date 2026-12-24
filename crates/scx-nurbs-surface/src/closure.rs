@@ -510,37 +510,66 @@ pub fn closed_exactly_axis(s: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
 /// `C - D = sum a_i (P_i - Q_i) + sum (a_i - b_i) (Q_i - Q_0)`, of length at most
 /// `max |P_i - Q_i| + 2 e / (1 - e) max |Q_i - Q_0|`. Every step is rounded outward.
 fn weights_apart_within(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64], tol: f64) -> bool {
+    weights_apart(p, w, q, v).is_some_and(|bound| bound <= tol)
+}
+
+/// The bound [`weights_apart_within`] holds to its `tol`, finite; `None` where the weights are not
+/// all positive, or one is apart from its twin by its whole size.
+fn weights_apart(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64]) -> Option<f64> {
     if w.len() != p.len() || v.len() != q.len() || p.len() != q.len() {
-        return false;
+        return None;
     }
     if !w.iter().chain(v).all(|&x| x.is_finite() && x > 0.0) {
-        return false;
+        return None;
     }
-    let apart = |a: &[f64; 3], b: &[f64; 3]| {
-        let ([ax, ay, az], [bx, by, bz]) = (*a, *b);
-        let d = |s: f64, t: f64| Ivl::from(s) - Ivl::from(t);
-        let (x, y, z) = (d(ax, bx), d(ay, by), d(az, bz));
-        round_up((x * x + y * y + z * z).sqrt().hi)
-    };
     let mut e = 0.0_f64;
     for (&a, &b) in w.iter().zip(v) {
         let r = (Ivl::from(b) - Ivl::from(a)) / Ivl::from(a);
         e = e.max(r.mag());
     }
     if e.is_nan() || e >= 1.0 {
-        return false;
+        return None;
     }
-    let Some(q0) = q.first() else {
-        return false;
-    };
-    let gap = p
-        .iter()
-        .zip(q)
-        .fold(0.0_f64, |m, (a, b)| m.max(apart(a, b)));
+    let q0 = q.first()?;
+    let gap = most_apart(p, q);
     let reach = q.iter().fold(0.0_f64, |m, b| m.max(apart(b, q0)));
     let f = Ivl::from(2.0) * Ivl::from(e) / (Ivl::from(1.0) - Ivl::from(e));
     let bound = Ivl::from(gap) + f * Ivl::from(reach);
-    bound.is_finite() && bound.hi <= tol
+    bound.is_finite().then_some(bound.hi)
+}
+
+/// The distance between two points, rounded up.
+fn apart(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    let ([ax, ay, az], [bx, by, bz]) = (*a, *b);
+    let d = |s: f64, t: f64| Ivl::from(s) - Ivl::from(t);
+    let (x, y, z) = (d(ax, bx), d(ay, by), d(az, bz));
+    round_up((x * x + y * y + z * z).sqrt().hi)
+}
+
+/// The most two rows of points are apart, point by point, rounded up; nothing for equal rows.
+fn most_apart(p: &[[f64; 3]], q: &[[f64; 3]]) -> f64 {
+    p.iter()
+        .zip(q)
+        .filter(|(a, b)| a != b)
+        .fold(0.0_f64, |m, (a, b)| m.max(apart(a, b)))
+}
+
+/// The first and the last row of `net` across `axis`.
+fn end_rows<P: Copy>(net: &Net<P>, axis: ParamAxis) -> Option<[Vec<P>; 2]> {
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let row = |last: bool| -> Option<Vec<P>> {
+        match axis {
+            ParamAxis::U => {
+                let i = if last { rows.checked_sub(1)? } else { 0 };
+                (0..cols).map(|j| net.get(i, j).copied()).collect()
+            }
+            ParamAxis::V => {
+                let j = if last { cols.checked_sub(1)? } else { 0 };
+                (0..rows).map(|i| net.get(i, j).copied()).collect()
+            }
+        }
+    };
+    Some([row(false)?, row(true)?])
 }
 
 /// The rounding scale [`NurbsSurface::with_period`] proves a closure to: `1000 EFF_ZERO (1 +
@@ -876,6 +905,34 @@ impl NurbsSurface<3> {
             ParamAxis::V => [over, along],
         };
         (slopes, twist)
+    }
+
+    /// The most the surface at one end of `axis` is from the surface at the other, at every
+    /// parameter across, rounded up: the step a line takes at the cut of a net that repeats
+    /// there. The proof of a period ([`NurbsSurface::with_period`],
+    /// [`NurbsSurface::with_stated_period`]) allows such a gap, which no partial counts. Nothing
+    /// for end rows equal to the bit.
+    ///
+    /// `None` where the knots are not clamped (the rows are not the ends then) or the weights
+    /// are too far apart for a bound ([`ends_within`]'s, with the weights in it).
+    #[must_use]
+    pub fn cut_gap(&self, axis: ParamAxis) -> Option<f64> {
+        if !self.knot_vector(axis).is_clamped() {
+            return None;
+        }
+        let [p, q] = end_rows(self.points(), axis)?;
+        let gap = match self.weights() {
+            None => most_apart(&p, &q),
+            Some(w) => {
+                let [w, v] = end_rows(w, axis)?;
+                if w == v {
+                    most_apart(&p, &q)
+                } else {
+                    weights_apart(&p, &w, &q, &v)?
+                }
+            }
+        };
+        gap.is_finite().then_some(gap)
     }
 
     /// The largest distance between the points of the first and last rows across `axis`.

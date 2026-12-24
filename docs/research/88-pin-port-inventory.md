@@ -153367,14 +153367,20 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   - The way (`Surface::within_reach`, scx-surface) runs along `u` and then `v`, cut at the knots and arc breaks: on each piece its width times
     an upper bound of the partial, in outward intervals. It stops at the piece that takes it over the bounds. What is not proved short is a
     step apart: a partial with no enclosure, or one that holds zero.
+  - A net's period is proved with a gap allowed between its ends (1e-5 mm on a net 10 m out), and no partial counts the step there (review 1237W).
+    Where the way crosses the cut, or an end of it is on the cut, the most the ends are apart is counted too (`NurbsSurface::cut_gap`, the bound
+    of the period's own proof, weights included; nothing for end rows equal to the bit). The two parameters are taken into the net's domain as its
+    evaluation takes them, and the pieces are measured there.
   - The speed at one place does not tell (review 1235A): a net that winds round a unit square with a side of 1e-6 in it is slow at both
     uses, and the square lies between them. Nor does a chord, for the laps lie on each other.
   - The 1e-7 is a length of the parameters. A seam is told from it by the half wrap in a domain of any width; a net that winds more than
-    once in a domain of a few 1e-7 is not.
+    once in a domain of a few 1e-7 is not. Uses within it are asked for no way.
 - `scx-brep` `pcurve.rs` `Seams::meet`, every loop on a closed net with no period: an end past the seam by no more than its own budget is put
   on the seam, and the moved use proved against its edge over its whole interval as before. An end 1.03e-6 mm past, with 3.07e-5 allowed,
   refused the last cut of 5.5 rounded 1 with the leaning bore's seam at 45 degrees.
 - Both read bounds already recorded; no tolerance is raised. sampled: none. retries: none.
 - Tests: scx-brep `two_fits_of_one_image_are_in_one_window`, `a_seam_crossing_is_not_one_window`,
   `a_turn_between_two_slow_places_is_seen`, `the_way_between_two_uses_is_counted_piece_by_piece`, `a_seam_of_a_narrow_domain_is_not_one_window`,
+  `the_gap_where_a_nets_copies_meet_is_part_of_the_way` (gaps of 0, 5e-6 and, by a stated period, 5e-5; both orders; scx-nurbs-surface
+  `the_gap_at_a_cut_bounds_how_far_its_ends_are_apart`),
   `a_rim_that_starts_past_a_closed_nets_seam_is_put_on_it_within_its_reach`.

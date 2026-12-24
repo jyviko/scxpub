@@ -147,6 +147,15 @@ impl Surface {
     /// rounded up. A short path says the two parameters are one place of the surface, which a
     /// short chord does not: a surface that closes or winds passes one point many times.
     ///
+    /// A net's period is proved with a gap allowed between its two ends, so a line across the
+    /// cut steps there, and the partials on either side say nothing of the step. The path then
+    /// has a straight bridge at the cut, counted at the most the ends are apart
+    /// ([`NurbsSurface::cut_gap`]): nothing where they meet to the bit. An end of the path on the
+    /// cut counts it too, as the surface there is read from either side. Parameters are taken
+    /// into the net's domain as its evaluation takes them, so whole periods between `p` and `q`
+    /// are no way. Elsewhere the pieces meet: a net or a profile curve has no inner knot of more
+    /// than its degree, and the arcs of a turn meet as the circle's.
+    ///
     /// `false` is no proof of a long way. It is also the answer where a partial has no
     /// enclosure, or one that holds zero (a pole's line of parameters is one point, however
     /// far apart they are).
@@ -171,10 +180,34 @@ impl Surface {
             return Some(gone);
         }
         let exact = self.exact();
-        let mut cuts = exact.piece_breaks(axis, lo, hi)?;
-        cuts.push(hi);
-        let (mut from, mut sum) = (lo, Ivl::from(gone));
-        for to in cuts {
+        let mut sum = Ivl::from(gone);
+        let (stretches, at) = match &*exact {
+            Self::Nurbs(n) => {
+                let (own, bridges) = own_stretches(n, axis, lo, hi);
+                if bridges > 0 {
+                    sum = sum + Ivl::from(bridges as f64) * Ivl::from(n.cut_gap(axis)?);
+                }
+                let across = match axis {
+                    ParamAxis::U => ParamAxis::V,
+                    ParamAxis::V => ParamAxis::U,
+                };
+                (own, n.home(across, at, Approach::Above).0)
+            }
+            _ => ([(lo, hi), (hi, hi)], at),
+        };
+        let mut pieces = Vec::new();
+        for (from, to) in stretches {
+            if from == to {
+                continue;
+            }
+            let mut start = from;
+            for cut in exact.piece_breaks(axis, from, to)? {
+                pieces.push((start, cut));
+                start = cut;
+            }
+            pieces.push((start, to));
+        }
+        for (from, to) in pieces {
             let corner = |x: f64| match axis {
                 ParamAxis::U => Point2::new(x, at),
                 ParamAxis::V => Point2::new(at, x),
@@ -195,9 +228,8 @@ impl Surface {
             if sum.hi.is_nan() || sum.hi > most {
                 return None;
             }
-            from = to;
         }
-        Some(sum.hi)
+        (sum.hi <= most).then_some(sum.hi)
     }
 
     /// Certified boxes of the pieces of `uv`: a NURBS surface's cut at its knot lines (each
@@ -562,6 +594,25 @@ impl Surface {
 
 /// A part's ends in one parameter.
 type Span = (f64, f64);
+
+/// The stretches of `n`'s own domain that join its lines at `lo` and `hi` of `axis`, each taken
+/// into the domain as evaluation takes it, and how many times the way passes the cut or an end
+/// of it is on the cut. The shorter way round, by the parameter: inside the domain, or out over
+/// both its ends. Either is a way between the two lines, so a rounding in the choice only makes
+/// it longer. The second stretch is of no width where there is one.
+fn own_stretches(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> ([Span; 2], usize) {
+    let sides = |t: f64| [Approach::Above, Approach::Below].map(|side| n.home(axis, t, side).0);
+    let ([x, below], [above, y]) = (sides(lo), sides(hi));
+    let on_cut = usize::from(x != below) + usize::from(above != y);
+    let (first, last) = (x.min(y), x.max(y));
+    match n.period(axis) {
+        Some(p) if last - first > 0.5 * p => {
+            let (a, b) = n.knot_vector(axis).ends();
+            ([(a, first), (last, b)], on_cut + 1)
+        }
+        _ => ([(first, last), (last, last)], on_cut),
+    }
+}
 
 /// The componentwise hull of two interval vectors.
 fn vec_hull(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {

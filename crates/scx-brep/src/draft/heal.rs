@@ -2515,7 +2515,7 @@ mod tests {
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_surface::{Cylinder, Surface};
 
     use super::{link, run_on, step_between};
@@ -2702,6 +2702,62 @@ mod tests {
         let way = 0.5e-6 + 2e-6 * (1.0 - 1e-6);
         assert!(in_one_window(&net, 0.5, 0.5 + 2e-6, 0.501 * way));
         assert!(!in_one_window(&net, 0.5, 0.5 + 2e-6, 0.499 * way));
+    }
+
+    /// The prism round a square of side 1 far out, its last corner `gap` short of its first: the
+    /// domain is `0..5`, so a net that repeats steps by the gap where its copies meet.
+    fn gapped(gap: f64) -> NurbsSurface<3> {
+        let y = 1e4;
+        let path = [
+            [0.0, y],
+            [1.0, y],
+            [1.0, y + 1.0],
+            [-1.0, y + 1.0],
+            [-1.0, y],
+            [-gap, y],
+        ];
+        match prism(&path) {
+            Surface::Nurbs(n) => NurbsSurface::clone(&n),
+            _ => unreachable!(),
+        }
+    }
+
+    /// The gap a period's proof allows where the copies of a net meet is part of the way across
+    /// it (review 1237W), whichever way the uses are given: 8e-6 of the parameter on each side
+    /// and the gap between, by bounds either side of their sum. The partials alone come to
+    /// 1.6e-5. A net closed to the bit has no gap to count, and one whose period is only stated
+    /// has the larger one its record allows.
+    #[test]
+    fn the_gap_where_a_nets_copies_meet_is_part_of_the_way() {
+        let own = |n: NurbsSurface<3>| n.with_period(ParamAxis::U).unwrap();
+        let stated = |n: NurbsSurface<3>| {
+            assert!(n.clone().with_period(ParamAxis::U).is_err());
+            n.with_stated_period(ParamAxis::U).unwrap()
+        };
+        let nets = [
+            (0.0, own(gapped(0.0))),
+            (5e-6, own(gapped(5e-6))),
+            (5e-5, stated(gapped(5e-5))),
+        ];
+        let half = 8e-6;
+        for (gap, net) in nets {
+            let net = Surface::Nurbs(Arc::new(net));
+            // Across the cut, at each of its copies; then to it from below and from above.
+            for (u, apart) in [
+                (5.0 - half, 2.0 * half),
+                (-half, 2.0 * half),
+                (10.0 - half, 2.0 * half),
+                (5.0 - half, half),
+                (5.0, half),
+                (0.0, half),
+            ] {
+                let way = apart + gap;
+                assert!(in_one_window(&net, u, apart, 0.505 * way), "{gap} {u}");
+                assert!(!in_one_window(&net, u, apart, 0.495 * way), "{gap} {u}");
+            }
+            // Clear of the cut the gap is not on the way.
+            assert!(in_one_window(&net, 5.0 - 3.0 * half, half, 0.505 * half));
+        }
     }
 
     /// A closed net over a domain narrower than the parameters' own tolerance: its two ends are
