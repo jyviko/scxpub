@@ -1666,17 +1666,17 @@ fn replace_core(
     }
     let mut faces = plan.faces;
     // the balls with a rim through a pole, whose pcurves are fitted
-    let mut through = BTreeSet::new();
+    let mut through = BTreeMap::new();
     for (&g, ball) in &balls {
-        let zone = res.zone().mm();
         let laying =
             crate::seams::ball::read(&draft, &[g], &ball.own, res).map_err(|why| match why {
                 Unlaid::PoleOnRim(edge) => ReplaceUnsupported::Collapsed { edge },
                 Unlaid::Rims => ReplaceUnsupported::Seam { face: g },
             })?;
-        let fits = crate::seams::ball::write(&mut draft, g, &ball.own, laying, zone);
-        if fits.map_err(LocalError::Defect)? {
-            through.insert(g);
+        let on_rim = crate::seams::ball::write(&mut draft, g, &ball.own, laying, res)
+            .map_err(LocalError::Defect)?;
+        if !on_rim.is_empty() {
+            through.insert(g, on_rim);
         }
     }
     let mut capping = Vec::new();
@@ -1726,9 +1726,10 @@ fn replace_core(
     // they are fitted (FT6). Every other face's are exact, as before.
     let mut raised = Vec::new();
     for f in &faces {
-        if through.contains(f) || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
-            let fitted = draft
-                .write_pcurves_fitting(*f, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
+        let on_rim = through.get(f).map(Vec::as_slice);
+        if on_rim.is_some() || needs_fit(body, *f, (&plan.edges, &fresh), &wide) {
+            let on_rim = on_rim.unwrap_or_default();
+            let fitted = crate::seams::ball::fitted(&mut draft, *f, on_rim, cx, &mut budget)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
                     Ok(()) => LocalDefect::Pcurves(e).into(),

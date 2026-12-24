@@ -230,11 +230,11 @@ fn a_pole_is_on_a_rim_only_where_the_rim_can_be_cut_at_it() {
                 // a place `off` from the rim, over it where the ball is cut away or under it
                 let a = atan2(rim, height) + side * off / 5.0;
                 let z = Vec3::new(0.0, sin(a), cos(a));
-                // nearer than a check tells a rim from a pole it passes, it is on neither side
+                // nearer than a check tells a rim from a pole it passes, it is on it
                 let right = match beside(&b.edit(), &uses, &of, z, res) {
-                    Some(Beside::On) => off < 5e-6,
-                    None => off > 5e-6 && off < 1e-5,
+                    Some(Beside::On) => off < 1e-5,
                     Some(Beside::Off { held }) => off > 1e-5 && held == (side > 0.0),
+                    None => false,
                 };
                 assert!(right, "rim {rim}, {off} to {side}");
             }

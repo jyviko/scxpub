@@ -23,10 +23,11 @@ use std::collections::BTreeSet;
 use scx_brep::op::Cx;
 use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom, VertexRecord};
 use scx_brep::{
-    Absent, Brep, Changes, Draft, EdgeId, Entity, Face, FaceId, SplitError, VertexId,
-    least_pole_reach,
+    Absent, Brep, Changes, Draft, EdgeId, Entity, Face, FaceId, FitCause, FittedUse, Given,
+    PcurveWriteError, SplitError, VertexId, least_pole_reach,
 };
 use scx_curve::{Circle, Curve};
+use scx_num::budget::Budget;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{acos, atan2, cos, sin};
@@ -35,7 +36,7 @@ use scx_num::tol::rounding_of_copies;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Sphere, Surface};
+use scx_surface::{PcurveAim, Sphere, Surface, spline_pcurve};
 
 use crate::error::{LocalDefect, LocalError};
 
@@ -330,12 +331,12 @@ pub fn ball_run_on(
     flats: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, LocalError> {
-    let zone = cx.doc.resolution().zone().mm();
+    let res = cx.doc.resolution();
     let Some(own) = own_with(body, dome, flats) else {
         return Ok(None);
     };
     let mut draft = body.edit();
-    let Ok(laying) = read(&draft, &[dome], &own, cx.doc.resolution()) else {
+    let Ok(laying) = read(&draft, &[dome], &own, res) else {
         return Ok(None);
     };
     let edit = || -> Result<(), LocalDefect> {
@@ -346,14 +347,14 @@ pub fn ball_run_on(
             }
             draft.remove_face(f).ok_or_else(|| absent(f.into()))?;
         }
-        let fits = write(&mut draft, dome, &own, laying, zone)?;
+        let on_rim = write(&mut draft, dome, &own, laying, res)?;
         // A corner of the flats goes with them. Where anything else ends at it, `finish` refuses.
         for v in corners {
             if draft.vertex(v).is_some() && !on(&draft, dome, v) {
                 draft.remove_vertex(v).ok_or_else(|| absent(v.into()))?;
             }
         }
-        pcurves(&mut draft, dome, fits, cx)
+        pcurves(&mut draft, dome, &on_rim, cx)
     };
     let made = edit().and_then(|()| {
         let made = draft.finish(cx.doc);
@@ -368,17 +369,100 @@ pub fn ball_run_on(
     })
 }
 
-/// Writes the pcurves of ball `g` as [`write`] says: fitted where `fits`, else in closed form.
-fn pcurves(draft: &mut Draft, g: FaceId, fits: bool, cx: &Cx<'_>) -> Result<(), LocalDefect> {
-    if fits {
-        let (proofs, mut budget) = (cx.settings.proofs, cx.budget());
-        draft
-            .write_pcurves_fitting(g, cx.doc, proofs, &mut budget, cx.stop)
-            .map(|_| ())
-    } else {
+/// Writes the pcurves of ball `g`: fitted where a pole is `on_rim` ([`write`]), else in closed form.
+fn pcurves(draft: &mut Draft, g: FaceId, on_rim: &[OnRim], cx: &Cx<'_>) -> Result<(), LocalDefect> {
+    if on_rim.is_empty() {
         draft.write_pcurves(g, cx.doc)
+    } else {
+        fitted(draft, g, on_rim, cx, &mut cx.budget()).map(|_| ())
     }
     .map_err(LocalDefect::Pcurves)
+}
+
+/// Writes the pcurves of ball `g`, whose rim runs through the poles `on_rim`.
+///
+/// A rim cut at a pole passes it by up to a zone. Followed to the letter it goes round the pole there
+/// in no length at all, and its pcurve turns sharply before it stops short of the pole's line. So the
+/// arcs are fitted to the circle beside theirs that runs through the pole itself, and ends on that
+/// line. The writer measures each pcurve against its own arc and records the gap.
+///
+/// Through both poles the rim is a meridian, or as near to one, which the writer has in closed form.
+// perf: one gap search per arc more than a fit of the arc itself, for a ball with one pole on its rim.
+pub(crate) fn fitted(
+    draft: &mut Draft,
+    g: FaceId,
+    on_rim: &[OnRim],
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Vec<FittedUse>, PcurveWriteError> {
+    let given = match on_rim {
+        [one] => through(draft, g, one, cx, budget)?,
+        _ => Vec::new(),
+    };
+    draft.write_pcurves_fitting_given(g, &given, cx.doc, cx.settings.proofs, budget, cx.stop)
+}
+
+/// The pcurves on ball `g` of the circle through the pole `on` beside each of its rim's arcs.
+fn through(
+    draft: &Draft,
+    g: FaceId,
+    on: &OnRim,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Vec<Given>, PcurveWriteError> {
+    let gone = |entity: Entity| PcurveWriteError::Absent(Absent { entity });
+    let face = draft.face(g).ok_or_else(|| gone(g.into()))?;
+    let vertex = (draft.vertex(on.vertex)).ok_or_else(|| gone(on.vertex.into()))?;
+    let (Surface::Sphere(ball), res) = (face.surface(), cx.doc.resolution()) else {
+        return Ok(Vec::new());
+    };
+    let mut given = Vec::new();
+    for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+        let edge = u.edge;
+        let arc = draft.edge(edge).ok_or_else(|| gone(edge.into()))?;
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = &arc.geometry().shape
+        else {
+            continue;
+        };
+        let beside = beside_through(c, ball.frame().origin(), vertex.point(), on.pole);
+        let fit = beside.ok_or(FitCause::NotFinite).and_then(|beside| {
+            // the writer allows the pole's own distance, a zone, on top of the fit's
+            let aim = PcurveAim::within(res.zone().mm() / 4.0).with_proofs(cx.settings.proofs);
+            let (curve, on) = (Curve::Circle(beside), face.surface());
+            spline_pcurve(&curve, on, *interval, aim, res, budget, cx.stop)
+                .map_err(|e| FitCause::from_fit(&e))
+        });
+        given.push(Given {
+            edge,
+            sense: u.sense,
+            pcurve: fit
+                .map_err(|cause| PcurveWriteError::Fit { edge, cause })?
+                .curve(),
+            interval: *interval,
+            bound: None,
+        });
+    }
+    Ok(given)
+}
+
+/// The circle on the ball about `centre` beside its circle `c`, in a plane as `c`'s, that is at `pole`
+/// where `c` is at `v`, `v` on `c` and near the pole.
+fn beside_through(c: &Circle, centre: Point3, v: Point3, pole: Point3) -> Option<Circle> {
+    let z = c.frame().z().as_vec();
+    let o = centre + z * (pole - centre).dot(z);
+    let (from, to) = (v - c.frame().origin(), pole - o);
+    let turn = atan2(from.cross(to).dot(z), from.dot(to));
+    let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+    let frame = Frame::new(o, z, x * cos(turn) + y * sin(turn))?;
+    Circle::new(
+        frame,
+        scx_num::units::Length::from_mm(to.length()),
+        c.sense(),
+    )
+    .ok()
 }
 
 /// The faces `pieces` of `draft` made the first of them (row `PF7876`): the ball's part that their
@@ -397,20 +481,20 @@ pub fn ball_in_one(
     pieces: &BTreeSet<FaceId>,
     cx: &Cx<'_>,
 ) -> Result<bool, LocalError> {
-    let zone = cx.doc.resolution().zone().mm();
+    let res = cx.doc.resolution();
     let faces: Vec<FaceId> = pieces.iter().copied().collect();
     let (Some(own), Some(&g)) = (between(draft, pieces), faces.first()) else {
         return Ok(false);
     };
-    let Ok(laying) = read(draft, &faces, &own, cx.doc.resolution()) else {
+    let Ok(laying) = read(draft, &faces, &own, res) else {
         return Ok(false);
     };
     let edit = || -> Result<(), LocalDefect> {
         for &f in faces.iter().filter(|&&f| f != g) {
             draft.merge_face(f, g).ok_or_else(|| absent(f.into()))?;
         }
-        let fits = write(draft, g, &own, laying, zone)?;
-        pcurves(draft, g, fits, cx)
+        let on_rim = write(draft, g, &own, laying, res)?;
+        pcurves(draft, g, &on_rim, cx)
     };
     edit()
         .map(|()| true)
@@ -626,7 +710,7 @@ pub(crate) fn read(
                 if a.min(core::f64::consts::PI - a) * ball.r <= least_pole_reach(res) {
                     return Err(Unlaid::PoleOnRim(edge));
                 }
-                let place = place_at(draft, &rim.uses, ball.seam(a), zone);
+                let place = place_at(draft, &rim.uses, ball.seam(a), ALLOWANCE * zone);
                 place.ok().flatten().ok_or(Unlaid::Rims)?;
             }
         }
@@ -642,13 +726,22 @@ enum Beside {
     Off { held: bool },
 }
 
+/// How far off a rim a pole of `ball` is still on it: the zone, within which a body's check takes a
+/// use that passes a pole as through it. A latitude read off a height loses a factor `r / d` at `d`
+/// from the pole, so the check's reading of a rim one zone off is out by the copies' rounding times
+/// that.
+fn on_pole(ball: &Ball, res: Resolution) -> f64 {
+    let zone = res.zone().mm();
+    let size = (Point3::ORIGIN - ball.centre).length() + ball.r;
+    zone + rounding_of_copies(size).mm() * ball.r / zone
+}
+
 /// Where the pole of `ball` in the direction `z` is to the rim `uses`; `None` where that is not told.
 ///
-/// On the rim is within the allowance of [`vertex_at`] of a vertex of it or of a point on one of its
-/// arcs, measured to the circle itself: the pole's height over the circle's plane is less by the
-/// sine of the rim's angle from its axis, much less for a small rim. Off it, the side is read on the ball,
-/// `r (phi - theta)`, with `phi` the rim's angle from its axis and `theta` the pole's. It is told where
-/// it is more than the zone, within which a body's check takes a use that passes a pole as through it,
+/// On the rim is within [`on_pole`] of a vertex of it or of a point on one of its arcs, measured to the
+/// circle itself: the pole's height over the circle's plane is less by the sine of the rim's angle from
+/// its axis, much less for a small rim. Off it, the side is read on the ball, `r (phi - theta)`, with
+/// `phi` the rim's angle from its axis and `theta` the pole's. It is told where it is more than that
 /// and than the arc's recorded accuracy, and is the same for every arc; and where no vertex of the rim
 /// is within [`least_pole_reach`], where the check takes a use's end as at the pole.
 fn beside(
@@ -658,9 +751,9 @@ fn beside(
     z: Vec3,
     res: Resolution,
 ) -> Option<Beside> {
-    let zone = res.zone().mm();
+    let on = on_pole(ball, res);
     let pole = ball.centre + z * ball.r;
-    if place_at(draft, uses, pole, zone).ok()?.is_some() {
+    if place_at(draft, uses, pole, on).ok()?.is_some() {
         return Some(Beside::On);
     }
     let mut side = None;
@@ -682,13 +775,7 @@ fn beside(
         let phi = atan2(c.radius().mm(), (c.frame().origin() - ball.centre).dot(n));
         let past = ball.r * (phi - atan2(z.cross(n).length(), z.dot(n)));
         let accuracy = geom.accuracy.as_ref().and_then(|a| a.stated());
-        // A latitude read off a height loses a factor `r / d` at `d` from the pole, so a check's
-        // reading of a rim one zone off is out by the copies' rounding times that.
-        let size = (Point3::ORIGIN - ball.centre).length() + ball.r;
-        let rounding = rounding_of_copies(size).mm() * ball.r / zone;
-        let told = accuracy
-            .map_or(0.0_f64, |a| a.length().mm())
-            .max(zone + rounding);
+        let told = accuracy.map_or(on, |a| a.length().mm().max(on));
         let held = past > 0.0;
         if past.abs() <= told || *side.get_or_insert(held) != held {
             return None;
@@ -722,16 +809,25 @@ fn stops(rims: &[Rim], ends: [End; 2]) -> Option<Vec<Stop>> {
     Some(stops)
 }
 
+/// A pole on a rim.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OnRim {
+    /// The rim's vertex there.
+    vertex: VertexId,
+    /// The pole itself.
+    pole: Point3,
+}
+
 /// Lays the seam that [`read`] gave on ball `g` in `draft`, the edges `own` taken out. The pcurves
-/// are left to the caller: `true` where a rim runs through one pole, whose arcs there have no closed
-/// form and are fitted (one through both is a meridian).
+/// are left to the caller, with the poles on the face's rim, whose arcs have no closed form there
+/// ([`fitted`]).
 pub(crate) fn write(
     draft: &mut Draft,
     g: FaceId,
     own: &BTreeSet<EdgeId>,
     laying: Laying,
-    zone: f64,
-) -> Result<bool, LocalDefect> {
+    res: Resolution,
+) -> Result<Vec<OnRim>, LocalDefect> {
     let Laying { ball, rims, seam } = laying;
     let loops = rims.into_iter().map(|r| LoopRecord::new(r.uses)).collect();
     draft
@@ -739,19 +835,28 @@ pub(crate) fn write(
         .ok_or_else(|| absent(g.into()))?;
     remove(draft, own)?;
     match seam {
-        Seam::Without(poles) => {
-            for &a in &poles {
-                pole_on_rim(draft, g, ball.seam(a), zone)?;
-            }
-            Ok(poles.len() == 1)
+        Seam::Without(poles) => (poles.iter())
+            .map(|&a| {
+                let pole = ball.seam(a);
+                let vertex = pole_on_rim(draft, g, pole, on_pole(&ball, res))?;
+                Ok(OnRim { vertex, pole })
+            })
+            .collect(),
+        Seam::Stops(stops) => {
+            lay_between(draft, g, &ball, &stops, res.zone().mm()).map(|()| Vec::new())
         }
-        Seam::Stops(stops) => lay_between(draft, g, &ball, &stops, zone).map(|()| false),
     }
 }
 
-/// Puts a pole edge at `p`, a pole of ball `g` on its one rim, between the rim's arcs there.
-fn pole_on_rim(draft: &mut Draft, g: FaceId, p: Point3, zone: f64) -> Result<(), LocalDefect> {
-    let v = vertex_at(draft, g, p, zone)?;
+/// Puts a pole edge at `p`, a pole of ball `g` on its one rim to `within`, between the rim's arcs
+/// there. The vertex.
+fn pole_on_rim(
+    draft: &mut Draft,
+    g: FaceId,
+    p: Point3,
+    within: f64,
+) -> Result<VertexId, LocalDefect> {
+    let v = vertex_at(draft, g, p, within)?;
     let mut at = None;
     let face = draft.face(g).ok_or_else(|| absent(g.into()))?;
     for (l, lp) in face.record().loops.iter().enumerate() {
@@ -769,7 +874,7 @@ fn pole_on_rim(draft: &mut Draft, g: FaceId, p: Point3, zone: f64) -> Result<(),
         .edit_face(g, |rec| {
             let lp = rec.loops.get_mut(l)?;
             lp.uses.insert(i, EdgeUse::new(pole, Sense::Forward, here));
-            Some(())
+            Some(v)
         })
         .flatten()
         .ok_or_else(|| absent(g.into()))
@@ -816,11 +921,11 @@ fn lay_between(
     let mut at: Vec<[VertexId; 2]> = Vec::new();
     for &(a, b, rim) in stops {
         at.push(if rim.is_some() {
-            let v = vertex_at(draft, g, ball.seam(a), zone)?;
+            let v = vertex_at(draft, g, ball.seam(a), ALLOWANCE * zone)?;
             let w = if a == b {
                 v
             } else {
-                vertex_at(draft, g, ball.seam(b), zone)?
+                vertex_at(draft, g, ball.seam(b), ALLOWANCE * zone)?
             };
             [v, w]
         } else {
@@ -899,7 +1004,7 @@ fn lay_between(
         .ok_or_else(|| absent(g.into()))
 }
 
-/// How far from a rim's vertex or arc a place is still on it, in zones.
+/// How far from a rim's vertex or arc a stop of the seam is still on it, in zones.
 const ALLOWANCE: f64 = 0.5;
 
 /// A place on a rim.
@@ -911,19 +1016,19 @@ enum Place {
 }
 
 /// The place at `p` of the rims `uses`: a vertex that stands there, else the point of the nearest
-/// arc, each within [`ALLOWANCE`]. `None` where they do not come so near.
+/// arc, each to `within`. `None` where they do not come so near.
 fn place_at<'u>(
     draft: &Draft,
     uses: impl IntoIterator<Item = &'u EdgeUse>,
     p: Point3,
-    zone: f64,
+    within: f64,
 ) -> Result<Option<Place>, LocalDefect> {
     let mut near: Option<(f64, EdgeId, f64)> = None;
     for u in uses {
         let edge = draft.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
         for v in edge.geometry().ends {
             let vertex = draft.vertex(v).ok_or_else(|| absent(v.into()))?;
-            if (vertex.point() - p).length() <= ALLOWANCE * zone {
+            if (vertex.point() - p).length() <= within {
                 return Ok(Some(Place::Vertex(v)));
             }
         }
@@ -945,16 +1050,21 @@ fn place_at<'u>(
         }
     }
     Ok(near
-        .filter(|(off, ..)| *off <= ALLOWANCE * zone)
+        .filter(|(off, ..)| *off <= within)
         .map(|(_, e, t)| Place::Inside(e, t)))
 }
 
 /// The vertex of face `g`'s rims at `p`: one that stands there, or a rim's arc cut at it.
-fn vertex_at(draft: &mut Draft, g: FaceId, p: Point3, zone: f64) -> Result<VertexId, LocalDefect> {
+fn vertex_at(
+    draft: &mut Draft,
+    g: FaceId,
+    p: Point3,
+    within: f64,
+) -> Result<VertexId, LocalDefect> {
     let face = draft.face(g).ok_or_else(|| absent(g.into()))?;
     let uses = face.record().loops.iter().flat_map(|l| &l.uses);
     // the rims were read to run through `p`
-    let place = place_at(draft, uses, p, zone)?.ok_or(LocalDefect::Boundary)?;
+    let place = place_at(draft, uses, p, within)?.ok_or(LocalDefect::Boundary)?;
     let (edge, t) = match place {
         Place::Vertex(v) => return Ok(v),
         Place::Inside(edge, t) => (edge, t),
