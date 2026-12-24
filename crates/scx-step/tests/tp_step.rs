@@ -11288,22 +11288,33 @@ fn edges_off_their_face_are_told_with_their_gap() {
         );
         w.s =
             w.s.replace(&format!("#{wall}={old};"), &format!("#{wall}={new};"));
-        let s = try_built(&w.file_in(&[solid], 1e-5, false))
-            .unwrap_or_else(|e| panic!("{off}: {e} ({})", e.name()));
+        let got = try_built(&w.file_in(&[solid], 1e-5, false));
+        // Past a thousandth of the body's size (17.3 mm across) no accuracy covers the gap
+        // (PF1659): refused, the gap named. The pin reads the body and notes the gap.
+        if off > 0.0174 {
+            assert!(
+                matches!(got, Err(BuildError::GapPastBody { gap, .. })
+                    if (off - 1e-12..off + 1e-5).contains(&gap)),
+                "{off}: {}",
+                told(&got)
+            );
+            continue;
+        }
+        let s = got.unwrap_or_else(|e| panic!("{off}: {e} ({})", e.name()));
         // The wall's plane and its edges are `off` apart, so its 100 mm² leave that much open.
         assert!((vol(&s) - 1000.0).abs() < 101.0 * off, "{}", vol(&s));
-        let mut told: Vec<f64> = s
+        let mut gaps: Vec<f64> = s
             .raised
             .iter()
             .filter(|r| r.gap == GapKind::EdgeToFace)
             .map(|r| r.after)
             .collect();
-        told.sort_by(f64::total_cmp);
-        assert_eq!(told.len(), 4, "{off}: {:?}", s.raised);
+        gaps.sort_by(f64::total_cmp);
+        assert_eq!(gaps.len(), 4, "{off}: {:?}", s.raised);
         // The gap (the plane's place rounds), enclosed to half the document's zone.
         assert!(
-            told.iter().all(|g| (off - 1e-12..off + 1e-5).contains(g)),
-            "{off}: {told:?}"
+            gaps.iter().all(|g| (off - 1e-12..off + 1e-5).contains(g)),
+            "{off}: {gaps:?}"
         );
     }
 }
