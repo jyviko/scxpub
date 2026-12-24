@@ -19,7 +19,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use scx_boolean::{BooleanOp, NoItems, boolean, boolean_all};
-use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Done, NoTrace, Removal, Removed, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
@@ -234,9 +234,23 @@ fn a_tilted_top_within_the_zone_opens_the_film_and_records_it() {
 /// more than `most` times it.
 #[track_caller]
 fn covers(done: &Done<NoItems>, how: Removal, gone: f64, most: f64, tag: &str) {
-    let [r] = done.body.removed() else {
-        panic!("{tag}: removed {:?}", done.body.removed());
+    covers_after(done, &[], how, gone, most, tag);
+}
+
+/// [`covers`], where the operands' own records, `before`, come first and are carried as they are.
+fn covers_after(
+    done: &Done<NoItems>,
+    before: &[Removed],
+    how: Removal,
+    gone: f64,
+    most: f64,
+    tag: &str,
+) {
+    let removed = done.body.removed();
+    let Some((r, carried)) = removed.split_last() else {
+        panic!("{tag}: removed {removed:?}");
     };
+    assert_eq!(carried, before, "{tag}");
     assert_eq!(r.how, how, "{tag}");
     assert!(
         r.bound >= gone && r.bound <= gone * most,
@@ -625,13 +639,40 @@ fn a_rod_that_gains_length_across_a_film_is_recorded_whole() {
     assert!(counted > 2.925e-7, "{counted}");
     let below = boxed([-10.0, -10.0, -5.0], [120.0, 20.0, 5.0]);
     let plate = boxed([-10.0, -10.0, -5.0], [120.0, 20.0, 5.0 + top]);
-    // Its foot, thinner than the resolution, is trimmed off first.
-    let foot = run(&rod, &below, BooleanOp::Subtract).body;
-    for (body, tag) in [(&rod, "whole"), (&foot, "trimmed")] {
+    // First a trim at zero. The rod's foot below it, 1e-8 deep at x = 0 and gone at x = 0.1, is
+    // thinner than the resolution: it stays on the rod, a void filled, and the trimmed rod's own
+    // record says so (PF7624). At depth `d` a unit rod is `2 (2 d)^(1/2)` wide and
+    // `(4 / 3) 2^(1/2) d^(3/2)` in section, to parts in 1e-8; both are integrated here over the
+    // foot's length `l`, with `d = a (l - x)`. The record may take the deepest width over the
+    // whole rod, and the resolution for the depth.
+    let trimmed = run(&rod, &below, BooleanOp::Subtract);
+    assert_eq!(trimmed.body.faces().count(), 3, "the foot stays");
+    let (l, zone) = (0.1_f64, Document::default().resolution().zone().mm());
+    let shadow = 4.0 / 3.0 * (2.0 * a).sqrt() * l.powf(1.5);
+    let foot = 8.0 / 15.0 * 2.0_f64.sqrt() * a.powf(1.5) * l.powf(2.5);
+    let widest = 2.0 * (2.0 * a * l).sqrt() * 100.0;
+    let [own] = trimmed.body.removed() else {
+        panic!("foot: removed {:?}", trimmed.body.removed());
+    };
+    assert_eq!(own.how, Removal::Closed, "foot");
+    assert!(
+        own.area >= shadow && own.area <= widest * 1.001,
+        "foot: area {} against {shadow} to {widest}",
+        own.area
+    );
+    assert!(
+        own.bound >= foot && own.bound <= widest * zone * 1.001,
+        "foot: bound {} against {foot}",
+        own.bound
+    );
+    // Then the film, from each: its own record once, after what the operand already carries.
+    let trims: [(_, &[Removed], _); 2] =
+        [(&rod, &[], "whole"), (&trimmed.body, &[*own], "trimmed")];
+    for (body, before, tag) in trims {
         let gone = nothing_left(body, &plate, BooleanOp::Intersect);
-        covers(&gone, Removal::Opened, counted, 40.0, tag);
+        covers_after(&gone, before, Removal::Opened, counted, 40.0, tag);
         let left = run(body, &plate, BooleanOp::Subtract);
         assert_eq!(left.body.faces().count(), 3, "{tag}");
-        covers(&left, Removal::Closed, counted, 40.0, tag);
+        covers_after(&left, before, Removal::Closed, counted, 40.0, tag);
     }
 }
