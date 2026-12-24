@@ -156008,7 +156008,6 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
 
-
 ## PF7883 as built (2026-12-24, area-lab-radial-order-1): the normal of a drafted conic wall, enclosed
 
 - **Before:** the Full check left the order of the faces undecided, `RadialOrder` with `Why::Enclosure`, at every seam and rim beside a wall drafted from a conic: 7 of the 18 edges of the tapered oval alone, more on the join. Volumes right.
@@ -159373,3 +159372,32 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   corner 10 zones off its edges' ends, gone or kept, of three and four walls, under a block 5 zones over those ends, refused.
 - The pin's answer where the arm does meet the tip: docs/12 `delete-top-under-an-arm-its-tip-meets-overlaps`.
 - Sampled: none. Retries: none. Slow-downs: one box more for each plane face whose box meets such a heal's; not measured.
+
+## PF7932 as built (2026-12-24)
+
+A post with its upright edge rounded first and its rim second: lowering the top gave a wrong body
+without a word (522.5965921 for 522.3286475; flat -8, radius 0.3).
+
+- **Cause.** `analytic_rail` (scx-blend) laid the rim's rail through the trace's own foot, up to
+  1e-6 off, so scx-offset did not read the face as a round and moved the top as if it were none.
+- **Rail.** A marched round's rail goes through the ball's own contact (`geom::foot`), where that
+  lies within the reach the rail is held to; else the traced foot, as before.
+- **Reading.** A cylinder or torus between two faces at an angle whose rails are proved within
+  `zone / radius` of tangent, but not closely enough to read, is refused by name
+  (`BlendWhy::NotTangent`), never moved as an ordinary face.
+- **A rail that touches an edge** (`runout::crossing`, row PT10b) ends at the least of its side from
+  the edge. That least is now read at the ball's contact where available and within reach, else at
+  the traced foot. On the traced foot it stood 5.5e-6 off the
+  touch to either side, and the two ends of a round that closes on one point passed each other by
+  more than the zone (`16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5`, Sample).
+  One function of that point gives the bracket, the least, the roots and the judged distance.
+  Where the edge is a line of the support's own parameters (row PF7381) the side is read in them, at
+  that point's parameters too: one step along the tangent plane from the foot's own, never a
+  nearest-point search, which could cross a thin part's tip.
+- **The touch parts the top.** There the drum's top and the boss's are two discs meeting at a point,
+  and one face for both is a body the full check names (`VertexNotManifold`). A face whose loop the
+  round makes pass a vertex twice is split there (`scx_local::split_lobes`), where the faces round
+  that vertex are not connected; at a seam's end they are. Where they still are not afterwards, the blend is refused by name and place
+  (`InsertError::Pinched`); a disconnected link elsewhere is not looked for.
+- **Open** (row PF8264). The same part with the boss's wall one closed face is refused, before this
+  row too.

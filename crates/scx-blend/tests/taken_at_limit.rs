@@ -319,8 +319,9 @@ fn strip_corner(b: &Brep) -> [f64; 2] {
 fn a_ring_beside_a_curved_side_is_never_moved_to_its_limit() {
     let curved = |r: f64| 24.0 - (576.0 - 48.0 * r).sqrt();
     let mut wrong = Vec::new();
-    // (the last strip of the first kind, 1.8e-5 wide, comes back with two vertices in one place, as
-    // before: here it is only not moved)
+    // (the last strip of the first kind, 1.8e-5 wide, has a short side that closes on one vertex,
+    // where the faces round it are not connected, `VertexNotManifold`: such a body is refused by
+    // name, row PF7932)
     for (ends, size, sound) in [
         (true, 9.0, true),
         (true, 10.0 - 3e-5, true),
@@ -332,6 +333,7 @@ fn a_ring_beside_a_curved_side_is_never_moved_to_its_limit() {
         let top = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
         let what = format!("ends curved {ends}, {size}");
         match round(&b, &top, size) {
+            Err(InsertError::Pinched { .. }) if !sound => {}
             Err(e) => wrong.push(format!("{what}: refused: {e:.260}")),
             Ok(o) => {
                 let want = if ends {
@@ -343,7 +345,7 @@ fn a_ring_beside_a_curved_side_is_never_moved_to_its_limit() {
                 let off = (at[0] - want[0]).abs().max((at[1] - want[1]).abs());
                 let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
                 println!("{what}: {at:?}, clean {}", report.is_clean());
-                if off > 1e-7 || (sound && !report.is_clean()) {
+                if off > 1e-7 || !report.is_clean() {
                     wrong.push(format!("{what}: {at:?}, not {want:?}; {report:.200?}"));
                 }
             }

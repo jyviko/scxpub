@@ -11541,6 +11541,20 @@ impl Ctx<'_> {
     }
 }
 
+/// Where the round of `run` stands on its support `s` at `t`: a marched round's ball's own contact
+/// there (row PF7932: the trace's foot, up to 1e-6 off, would tilt the round along the whole rail),
+/// where available and within `reach` of the traced foot; else the traced foot.
+pub(crate) fn foot(run: &Run, s: &Support, t: f64, reach: f64) -> Point3 {
+    let traced = s.surface().point(s.rail().point(t));
+    if run.closed().is_some() {
+        return traced;
+    }
+    run.exact()
+        .and_then(|round| crate::closed::contact(run.blend(), round, s.surface(), traced))
+        .filter(|p| p.distance(traced) <= reach)
+        .unwrap_or(traced)
+}
+
 /// The rail on support `s` of an analytic round over `over`: the spine moved rigidly through the traced foot
 /// at the run's middle (a line along a line, a coaxial circle along a circle), where it
 /// stands within the traced rail's bound plus `tol` of the traced rail at [`CHECKS`]
@@ -11548,6 +11562,7 @@ impl Ctx<'_> {
 pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Curve> {
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
+    let reach = run.bound() + tol;
     // a plane chamfer's rail on a plane support lies where the two planes meet (row PF3825):
     // the traced foot is taken onto that line, so the rail lies on both planes to rounding
     // whatever the trace's own accuracy (a sampled trace's foot stands ~1e-10 off, which a
@@ -11558,9 +11573,8 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
             || at(t0),
             |line| line.point(line.direction().dot(at(t0) - line.origin())),
         ),
-        _ => at(t0),
+        _ => foot(run, s, t0, reach),
     };
-    let reach = run.bound() + tol;
     let holds = |curve: &Curve| {
         (0..CHECKS).all(|k| {
             let t = over.min() + over.length() * k as f64 / (CHECKS - 1) as f64;
