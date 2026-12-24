@@ -5376,7 +5376,7 @@ mod tests {
             laps(&vec![own; n], b(0.0, 0.0, length, 1.0), asked, turn).len()
         };
         assert_eq!(copies(1, 2.0), 1);
-        for length in [2.0_f64.next_up(), 1e6, 2.0_f64.powi(54), 1e300] {
+        for length in [2.0_f64.next_up(), 1e6, 1e16, 1e300] {
             assert_eq!(copies(1, length), 0, "{length}");
             let tube = Strip::Tube(vec![own], [0.0; 2], [None; 2]);
             assert!(tube.laps(b(0.0, 0.0, length, 1.0), asked, turn).is_empty());
