@@ -627,7 +627,9 @@ pub struct BlendOptions {
 
 /// What a convex blend does where its band, from the edge to its contact or setback line on a
 /// face it rolls on, reaches the foot of a wall standing on that face (row `PF5612`, Brett D69
-/// 12-18). One setting for rounds and chamfers of every section.
+/// 12-18). One setting for rounds and chamfers of every section. In either, a blend whose edge
+/// ends on a wall runs as far as the wall really stands: where the wall turns back from its own
+/// plane the blend ends on the corner, never on the plane short of it (row `PF6593`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WallFoot {

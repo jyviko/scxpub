@@ -175,7 +175,7 @@ use scx_brep::{
 use scx_curve::{Circle, Curve, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -2316,6 +2316,7 @@ fn cut_rounds(
                     flats.plane(body, f, r.chain, budget, cx)?;
                 }
             }
+            let ahead = ends_on_wall(body, plan, asks, r, v, budget, cx)?;
             let cut: Cut = loop {
                 // an end face written as a NURBS surface is read (`flat`) when a cut first
                 // asks for it, and the cut tried again
@@ -2324,7 +2325,7 @@ fn cut_rounds(
                     plan,
                     &rounds,
                     r,
-                    v,
+                    (v, ahead),
                     &flats,
                     &tangents,
                     held.as_ref(),
@@ -4935,14 +4936,172 @@ fn smooth_edge(
     Ok(None)
 }
 
-/// The plane cutting `r`'s region at its end vertex `v` (module docs).
+/// Whether the straight round `r` of one size ends at `v` on a planar wall its edge runs into with both its
+/// rails coming to the wall's plane: each on its face, that face's boundary included, or carried on
+/// past `v` in the line of the edge between its face and the wall ([`runs_into`]). It ends on that
+/// plane whichever way the trace read the end: a contact on the far edge of its face, or a blend
+/// deeper down the other face than its edge's side is long, is not traced to the wall (row PF7818).
+/// Not where a rail leaves its face on the way, over a wall between the edge's ends: that blend is
+/// not on its faces, and stays refused (row PF4948). Nor where another chain of the plan blends an
+/// edge of one of its faces: two rounds that use up the face between them on a floor meet in one
+/// edge there, which their own route writes (rows PF5201, PF7192). Nor where the contact leaves a
+/// strip of its face the ask keeps ([`strip_stays`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF7818: at an end on a wall not traced to run out, up to four points read in the faces
+fn ends_on_wall(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    r: &Round,
+    v: VertexId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let end = CornerKind::End(EndKind::OnEndFace);
+    let straight = r.turned.is_none() && r.taper.is_none();
+    if !straight || plan.corner(v).map(crate::Corner::kind) != Some(end) {
+        return Ok(false);
+    }
+    let Some(x) = body.vertex(v) else {
+        return Ok(false);
+    };
+    let mut es: Vec<EdgeId> = x.edges().map(scx_brep::Edge::id).collect();
+    es.sort_unstable();
+    es.dedup();
+    let Some((g, n)) =
+        end_face(body, r.edge, &es).and_then(|g| Some((g, crate::runout::outward(body, g)?)))
+    else {
+        return Ok(false);
+    };
+    let (d, at) = (at_end(r, v).0, x.point());
+    if n.dot(d).partial_cmp(&(SMOOTH * n.length() * d.length()))
+        != Some(std::cmp::Ordering::Greater)
+    {
+        return Ok(false);
+    }
+    let shares = |f: FaceId| {
+        body.face(f).is_some_and(|f| {
+            f.uses().any(|u| {
+                plan.chains().iter().enumerate().any(|(c, other)| {
+                    c != r.chain
+                        && other
+                            .chain()
+                            .links()
+                            .iter()
+                            .any(|l| l.covers(u.record().edge))
+                })
+            })
+        })
+    };
+    if r.faces.into_iter().any(shares) {
+        return Ok(false);
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    let (Some(run), Some(edge)) = (unit(d), body.edge(r.edge)) else {
+        return Ok(false);
+    };
+    let (a, b) = (edge.start().point(), edge.end().point());
+    let length = (b - a).length();
+    // the trace starts at the edge's middle, so a rail not on its face all along is off it there or
+    // is found to leave it between the edge's ends
+    let between = |o: &Overflow| match o {
+        Overflow::Leaves { chain, leave, .. } if *chain == r.chain => {
+            let along = (leave.point - at).dot(run);
+            along > tol && along < length - tol
+        }
+        _ => false,
+    };
+    if plan.overflows().iter().any(between) {
+        return Ok(false);
+    }
+    let on = |face, q, budget: &mut Budget| match scx_bodyq::face_contains(
+        body, face, q, budget, cx.stop,
+    ) {
+        Ok(on) => Ok(on),
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(InsertError::Stopped),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(InsertError::Exhausted(Exhausted { limit }))
+        }
+        Err(_) => Ok(false),
+    };
+    let middle = a + (b - a) * 0.5;
+    for (k, (face, foot)) in r.faces.into_iter().zip(r.feet).enumerate() {
+        if !on(face, middle + foot, budget)?
+            || strip_stays(body, asks, r, (face, middle + foot), budget, cx)?
+        {
+            return Ok(false);
+        }
+        if runs_into(body, r, k, &es, at, (g, n), tol) {
+            continue;
+        }
+        let (o, rd) = r.rail(k);
+        let q = o + rd * (n.dot(at - o) / n.dot(rd));
+        if !on(face, q, budget)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `r`'s contact at `foot` on `face`, at its edge's middle, leaves a strip there beside
+/// another edge of the face that the size asked keeps ([`crate::asked_rail::stands`], row PF6447),
+/// though it is no wider than two zones: the trim's Booleans would close it, and split that edge.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn strip_stays(
+    body: &Brep,
+    asks: &[BlendAsk],
+    r: &Round,
+    (face, foot): (FaceId, Point3),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    use crate::asked_rail::{Asked, Built, stands};
+    let (Some(ask), Some(f)) = (asks.get(r.ask), body.face(face)) else {
+        return Ok(false);
+    };
+    let reach = 2.0 * cx.doc.resolution().zone().mm();
+    for g in f.uses().map(|u| u.record().edge).filter(|g| *g != r.edge) {
+        let Some(e) = body.edge(g) else { continue };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        if !near_segment(foot, e.start().point(), e.end().point(), reach) {
+            continue;
+        }
+        let (at, beside) = ((r.edge, face), (curve, *interval));
+        match stands(
+            body,
+            at,
+            &ask.size,
+            Built::Foot(foot),
+            beside,
+            budget,
+            cx.stop,
+        ) {
+            Ok(Some(Asked::Past | Asked::Open(_))) => return Ok(true),
+            Ok(Some(Asked::Within) | None) => {}
+            Err(crate::flat::Halt::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::flat::Halt::Stopped) => return Err(InsertError::Stopped),
+        }
+    }
+    Ok(false)
+}
+
+/// The plane cutting `r`'s region at its end vertex `v` (module docs), `ahead` where it ends
+/// there on a wall ([`ends_on_wall`]).
 #[allow(clippy::too_many_arguments)]
 fn end_cut(
     body: &Brep,
     plan: &Plan,
     rounds: &[Round],
     r: &Round,
-    v: VertexId,
+    (v, ahead): (VertexId, bool),
     flats: &Flats,
     tangents: &[(FaceId, Vec3)],
     held: Option<&(FaceId, Surface, f64)>,
@@ -5166,7 +5325,7 @@ fn end_cut(
             {
                 return Err(RollWhy::NotPlane { face: *g });
             }
-            let into = kind == EndKind::RunsOut
+            let into = (kind == EndKind::RunsOut || ahead)
                 && r.turned.is_none()
                 && p.is_some_and(|p| {
                     let n: Vec3 = p.frame().z().into();
