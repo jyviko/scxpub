@@ -20,7 +20,9 @@
 //! - each wall's edge has rulings across from it over its whole length, with nothing of the face's
 //!   boundary between, and the two ways add up to the round there. What an edge covers is the
 //!   stretch between the heights its use ends at, each checked against its line's own end and
-//!   the gap taken off, never an enclosure of its pcurve, which can reach well past them; enclosures only say where the boundary may stand between;
+//!   the gap taken off, never an enclosure of its pcurve, which can reach well past them;
+//!   enclosures only say where the boundary may stand between, and what they leave open stands in
+//!   the way;
 //! - each of those, where its wall moves, is such an edge itself, so both walls end square or
 //!   neither does;
 //! - a wall across that moves otherwise than a tangent plane moved in (a curved one, a plane that
@@ -30,8 +32,10 @@
 //!
 //! **A round held as a net** (row `PF7518`; a round stretched along its axis is written as one) is
 //! read as its cylinder where [`recognize_kinds`] proves every point of the face's box within the
-//! zone of one, a certified bound; no other net is read as a round. Its edges are read from their
-//! own curves and accuracies, as its uv is not the cylinder's. The open pieces of one cylinder
+//! zone of one, a certified bound; no other net is read as a round. Its rulings are read from their
+//! edges' lines, as its uv is not the cylinder's. Where its boundary runs is read from each use's
+//! image on the net ([`Image`]), never from the edge's stored curve: a trim may stand off that by
+//! all the accuracy the edge states. The open pieces of one cylinder
 //! are one round, whatever each is held as.
 
 use core::f64::consts::{PI, TAU};
@@ -39,12 +43,15 @@ use core::f64::consts::{PI, TAU};
 use std::collections::BTreeSet;
 
 use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, Use, UseGeom};
-use scx_curve::{Curve, Curve2};
+use scx_curve::Curve2;
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
-use scx_num::fmath::{acos, atan2, cos};
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath::{acos, atan2, cos, sin};
 use scx_num::frame::Sense;
-use scx_num::vector3d::{Point3, sqrt};
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::{Cylinder, RecognizeKinds, Surface, recognize_kinds};
 
 use super::flip::plane;
@@ -66,7 +73,7 @@ enum Way {
 }
 
 /// One ruling that bounds a round's face.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Ruling {
     /// The face across it, and its ends as the edge runs.
     wall: FaceId,
@@ -75,8 +82,8 @@ struct Ruling {
     angle: f64,
     grows: bool,
     stretch: Stretch,
-    /// A box that holds its pcurve: angles, and along the axis.
-    hull: [[f64; 2]; 2],
+    /// Where its use runs.
+    trace: Trace,
     way: Way,
 }
 
@@ -168,12 +175,16 @@ fn stated(e: &Edge<'_>) -> f64 {
         .max(of(e.end().accuracy()))
 }
 
-/// `p` about the axis of `c`: its angle, its place along the axis and its distance from it.
+/// `p` about the axis of `c`: its angle, its height `v` on `c` and its distance from the axis.
 fn about(c: &Cylinder, p: Point3) -> (f64, f64, f64) {
     let f = c.frame();
     let q = p - f.origin();
     let (x, y) = (q.dot(*f.x()), q.dot(*f.y()));
-    (atan2(y, x), q.dot(*f.z()), sqrt(x * x + y * y))
+    (
+        atan2(y, x),
+        q.dot(*f.z()) * c.sense().sign(),
+        sqrt(x * x + y * y),
+    )
 }
 
 /// [`ruling`] for a use `u` of a face not held as the cylinder `c` itself but proved on it: read
@@ -229,73 +240,154 @@ fn ruling_by_line(
     })
 }
 
-/// A box (angles about the axis of `c`, stretch along it) that holds the curve of the edge `e`,
-/// its angles widened by the accuracy it states: a line's or a NURBS curve's from its control
-/// points, whose hull holds it and which the axis sees within the angle they span; any other's,
-/// and one that may go half round, over a whole turn. Unbounded where nothing is known.
-fn edge_box(c: &Cylinder, e: &Edge<'_>) -> [[f64; 2]; 2] {
-    let all = [f64::NEG_INFINITY, f64::INFINITY];
-    let turn = [0.0, TAU];
-    let points: Vec<Point3> = match (e.shape(), line_ends(e)) {
-        (_, Some(ends)) => ends.to_vec(),
-        (
-            EdgeShape::Curve {
-                curve: Curve::Nurbs(n),
-                interval,
-            },
-            _,
-        ) if n.domain().min() <= interval.min()
-            && interval.max() <= n.domain().max()
-            && n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) =>
-        {
-            n.points()
-                .iter()
-                .map(|p| Point3::new(p[0], p[1], p[2]))
-                .collect()
-        }
-        // A circle, as far along the axis as it leans.
-        (
-            EdgeShape::Curve {
-                curve: Curve::Circle(k),
-                ..
-            },
-            _,
-        ) => {
-            let at = about(c, k.frame().origin()).1;
-            let tilt = k.frame().z().cross(*c.frame().z()).length() * k.radius().mm();
-            return [turn, [at - tilt, at + tilt]];
-        }
-        _ => return [turn, all],
-    };
-    let slop = stated(e);
-    let (mut angles, mut over) = ([0.0_f64; 2], [f64::INFINITY, f64::NEG_INFINITY]);
-    let mut first = None;
-    let mut near = f64::INFINITY;
-    for p in points {
-        let (a, h, r) = about(c, p);
-        let from = *first.get_or_insert(a);
-        let by = (a - from + PI).rem_euclid(TAU) - PI;
-        angles = [angles[0].min(by), angles[1].max(by)];
-        over = [over[0].min(h), over[1].max(h)];
-        near = near.min(r);
-    }
-    let Some(from) = first else {
-        return [turn, all];
-    };
-    let wide = slop / c.radius().mm();
-    if angles[1] - angles[0] >= PI - 1e-6 || near <= slop {
-        return [turn, over];
-    }
-    [[from + angles[0] - wide, from + angles[1] + wide], over]
+/// Where a piece of the boundary runs: angles about the axis, and heights along it.
+type Seen = [[f64; 2]; 2];
+
+/// A use's image, for proving where it does not run.
+#[derive(Debug, Clone)]
+enum Trace {
+    /// A box that holds it: the pcurve's own, on the cylinder itself.
+    Held(Seen),
+    /// A use of a face proved on the cylinder but not held as it.
+    Image(Box<Image>),
 }
 
-/// An open round's boundary: its rulings, and each other edge's box (angles, stretch along the
-/// axis).
+impl Trace {
+    /// Whether boxes that hold it, pieces of it where it takes them, all pass `clear`. What cannot
+    /// be enclosed does not.
+    fn all(&self, clear: impl Fn(Seen) -> bool) -> bool {
+        match self {
+            Self::Held(seen) => clear(*seen),
+            Self::Image(image) => image.all(clear),
+        }
+    }
+}
+
+/// How often a use is halved to show that it keeps clear: pieces of a 256th of it.
+const HALVINGS: u32 = 8;
+
+/// The image of a use's pcurve on its face's surface, seen from the axis of `c`: the boundary the
+/// face has, whatever its edge's stored curve and stated accuracy are.
+#[derive(Debug, Clone)]
+struct Image {
+    c: Cylinder,
+    surface: Surface,
+    curve: Curve2,
+    run: [f64; 2],
+    /// [`Image::boxes`] over the whole run.
+    whole: Option<Vec<Seen>>,
+}
+
+impl Image {
+    fn new(c: &Cylinder, surface: &Surface, curve: &Curve2, run: Extent1d) -> Self {
+        let mut image = Self {
+            c: *c,
+            surface: surface.clone(),
+            curve: curve.clone(),
+            run: [run.min(), run.max()],
+            whole: None,
+        };
+        image.whole = image.boxes(image.run);
+        image
+    }
+
+    // perf: a use that does run between two walls is halved down to one such piece, 17 boxes at
+    // most; one that only skirts them, 511 at most.
+    fn all(&self, clear: impl Fn(Seen) -> bool) -> bool {
+        let clear = |boxes: &[Seen]| boxes.iter().all(|&seen| clear(seen));
+        if self.whole.as_deref().is_some_and(clear) {
+            return true;
+        }
+        let halves = |[a, b]: [f64; 2]| {
+            let mid = 0.5 * (a + b);
+            [[mid, b], [a, mid]]
+        };
+        let mut left: Vec<_> = halves(self.run).map(|run| (run, 1)).to_vec();
+        while let Some((run, depth)) = left.pop() {
+            if self.boxes(run).as_deref().is_some_and(clear) {
+                continue;
+            }
+            if depth == HALVINGS {
+                return false;
+            }
+            left.extend(halves(run).map(|run| (run, depth + 1)));
+        }
+        true
+    }
+
+    /// Boxes that together hold the image of the pcurve over `run`: the surface enclosed over a
+    /// box of the pcurve, a net by the control points of its patches there, which on a round's rim
+    /// and rulings are no wider than the image. `None` where it cannot be enclosed.
+    fn boxes(&self, [a, b]: [f64; 2]) -> Option<Vec<Seen>> {
+        let near = self.curve.enclose_boxed_over(a, b);
+        let Surface::Nurbs(net) = &self.surface else {
+            let uv = Extent2d::from_bounds(near.x.lo, near.y.lo, near.x.hi, near.y.hi)?;
+            let seen = self.seen(uv.mid(), |along| self.surface.range_along(along, uv))?;
+            return Some(vec![seen]);
+        };
+        let domain = net.domain();
+        // Wider than the rounding of a patch's cut at a parameter, so that the cut patches hold the
+        // box, and one that only touches the wider box holds nothing of it.
+        let over = |x: Ivl, [lo, hi]: [f64; 2]| {
+            let pad = lo.abs().max(hi.abs()).max(hi - lo) * CUT;
+            (x.lo >= lo - pad && x.hi <= hi + pad)
+                .then(|| [(x.lo - pad).max(lo), (x.hi + pad).min(hi)])
+        };
+        let u = over(near.x, [domain.x_min(), domain.x_max()])?;
+        let v = over(near.y, [domain.y_min(), domain.y_max()])?;
+        let uv = Extent2d::from_bounds(u[0], v[0], u[1], v[1])?;
+        let boxes = self
+            .surface
+            .bezier_patches_over(&uv)?
+            .iter()
+            .filter_map(|patch| patch.clipped(&uv))
+            .map(|patch| {
+                let hull = patch.hull()?;
+                self.seen(hull.uv().mid(), |along| Some(hull.range_along(along)))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!boxes.is_empty()).then_some(boxes)
+    }
+
+    /// The box, seen from the axis, of a part of the surface about its point at `mid`, `range` an
+    /// enclosure of the part along a direction. Its angles are those of the rectangle it lies in
+    /// across the axis, the least distance out to the side it is seen from below; where that
+    /// is none, all of them.
+    fn seen(&self, mid: Point2, range: impl Fn(Vec3) -> Option<Ivl>) -> Option<Seen> {
+        let f = self.c.frame();
+        let (o, x, y) = (f.origin(), f.x().as_vec(), f.y().as_vec());
+        let from = |along: Vec3| {
+            let foot = [(along.x, o.x), (along.y, o.y), (along.z, o.z)]
+                .map(|(a, o)| Ivl::from(a) * Ivl::from(o));
+            let r = range(along)? - (foot[0] + foot[1] + foot[2]);
+            r.is_finite().then_some(r)
+        };
+        let height = from(f.z().as_vec() * self.c.sense().sign())?;
+        let turn = about(&self.c, self.surface.point(mid)).0;
+        let (sin, cos) = (sin(turn), cos(turn));
+        let (out, side) = (from(x * cos + y * sin)?, from(y * cos - x * sin)?);
+        let turns = if out.lo > 0.0 {
+            let lo = atan2(side.lo, if side.lo < 0.0 { out.lo } else { out.hi });
+            let hi = atan2(side.hi, if side.hi > 0.0 { out.lo } else { out.hi });
+            // The rounding of the two directions and of the angles themselves, each a few units.
+            let wide = 32.0 * f64::EPSILON;
+            [turn + lo - wide, turn + hi + wide]
+        } else {
+            [0.0, TAU]
+        };
+        Some([turns, [height.lo, height.hi]])
+    }
+}
+
+/// The part of a net's parameters a box is widened by before the net is cut to it.
+const CUT: f64 = 4096.0 * f64::EPSILON;
+
+/// An open round's boundary: its rulings, and where each other edge runs.
 struct Round {
     radius: f64,
     tol: f64,
     rulings: Vec<Ruling>,
-    others: Vec<[[f64; 2]; 2]>,
+    others: Vec<Trace>,
 }
 
 impl Round {
@@ -319,20 +411,21 @@ impl Round {
                     return None;
                 };
                 let ends = line_ends(&e);
-                let (hull, run) = if own {
+                let (trace, run) = if own {
                     let near = curve.enclose_boxed_over(interval.min(), interval.max());
                     let turn = [arcs.angle(near.x.lo), arcs.angle(near.x.hi)];
                     let run = ends.and_then(|ends| {
                         ruling(c, ends, (curve, *interval, u.sense()), stated(&e), work.tol)
                     });
-                    ([turn, [near.y.lo, near.y.hi]], run)
+                    (Trace::Held([turn, [near.y.lo, near.y.hi]]), run)
                 } else {
                     let run =
                         ends.and_then(|ends| ruling_by_line(c, face.surface(), &u, ends, work.tol));
-                    (edge_box(c, &e), run)
+                    let image = Image::new(c, face.surface(), curve, *interval);
+                    (Trace::Image(Box::new(image)), run)
                 };
                 let (Some(ends), Some(run), None) = (ends, run, across.next()) else {
-                    others.push(hull);
+                    others.push(trace);
                     continue;
                 };
                 rulings.push(Ruling {
@@ -341,7 +434,7 @@ impl Round {
                     angle: run.angle,
                     grows: run.grows,
                     stretch: run.stretch,
-                    hull,
+                    trace,
                     way: way(work, c, wall, ends),
                 });
             }
@@ -390,20 +483,17 @@ impl Round {
                     && sqrt((d * d + e * e - 2.0 * d * e * c).max(0.0)) > self.tol
             }
         };
-        let clear = |turn: [f64; 2], over: [f64; 2]| {
+        let clear = |[turn, over]: Seen| {
             let start = Self::into(p, if p.grows { turn[0] } else { turn[1] });
             let end = start + (turn[1] - turn[0]);
             over[1] <= along[0] + self.tol
                 || over[0] >= along[1] - self.tol
                 || (start >= between - slack || end <= slack) && end - TAU <= slack
         };
+        // The two rulings' own uses too: each keeps to its line, or bounds the face elsewhere.
         passed
-            && self.others.iter().all(|&[turn, over]| clear(turn, over))
-            && self
-                .rulings
-                .iter()
-                .enumerate()
-                .all(|(k, x)| k == i || k == j || clear(x.hull[0], x.hull[1]))
+            && self.others.iter().all(|x| x.all(clear))
+            && self.rulings.iter().all(|x| x.trace.all(clear))
     }
 
     /// Which of the rulings' walls, moved in, end square because the walls across have passed
@@ -627,8 +717,6 @@ mod tests {
     use scx_curve::Line2;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
-    use scx_num::vector2d::Point2;
-    use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
@@ -687,7 +775,7 @@ mod tests {
                 angle: run.angle,
                 grows: run.grows,
                 stretch: run.stretch,
-                hull: [[run.angle; 2], [hull.lo, hull.hi]],
+                trace: Trace::Held([[run.angle; 2], [hull.lo, hull.hi]]),
                 way,
             }
         };
@@ -705,7 +793,7 @@ mod tests {
             radius: 5.0,
             tol: 1e-6,
             rulings,
-            others: vec![[turn, [0.0; 2]], [turn, [30.0; 2]]],
+            others: [0.0, 30.0].map(|at| Trace::Held([turn, [at; 2]])).to_vec(),
         };
         let on = round.passing();
         [on[0], on[1]]
@@ -760,5 +848,69 @@ mod tests {
         }
         let slant = Line2::through(Point2::new(1.0, 10.0), Point2::new(1.1, 20.0)).unwrap();
         assert!(!read([at(1.0, 10.0), at(1.0, 20.0)], &Curve2::Line(slant)));
+    }
+
+    /// The image of a pcurve on a net, seen from a leaning axis: every point of it lies in one of
+    /// the boxes at every halving, on a rim and on a ruling the boxes are no wider than the image,
+    /// and a bow of 2e-6 shows, along the axis or about it.
+    #[test]
+    fn a_use_is_seen_where_its_image_runs() {
+        let frame = Frame::new(
+            Point3::new(3.0, -7.0, 11.0),
+            Vec3::new(0.3, -0.5, 0.8),
+            Vec3::new(1.0, 0.2, 0.1),
+        )
+        .unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let c = Cylinder::new(frame, Length::from_mm(5.0), sense).unwrap();
+            let over = Extent2d::from_bounds(1.0, 0.0, 9.0, 60.0).unwrap();
+            let net = Surface::Nurbs(Arc::new(c.to_nurbs(&over).unwrap()));
+            // the poles of a quadratic, and the most its boxes may span: mm about and along the axis
+            let cases = [
+                ([[1.0, 0.0], [5.0, 0.0], [9.0, 0.0]], [9.0, 1e-9]),
+                ([[1.0, 0.0], [5.0, 4e-6], [9.0, 0.0]], [9.0, 4.1e-6]),
+                ([[2.0, 0.0], [2.0, 30.0], [2.0, 60.0]], [1e-9, 60.1]),
+                (
+                    [[2.0, 0.0], [2.0 + 4e-6, 30.0], [2.0, 60.0]],
+                    [4.1e-6, 60.1],
+                ),
+                ([[2.0, 5.0], [3.0, 50.0], [8.0, 20.0]], [9.0, 60.1]),
+            ];
+            for (poles, most) in cases {
+                let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+                let curve = NurbsCurve::<2>::new(knots, poles.to_vec(), None).unwrap();
+                let curve = Curve2::Nurbs(Arc::new(curve));
+                let image = Image::new(&c, &net, &curve, Extent1d::new(0.0, 1.0).unwrap());
+                for pieces in [1, 2, 8, 64] {
+                    for k in 0..pieces {
+                        let at = |s: f64| (f64::from(k) + s) / f64::from(pieces);
+                        let boxes = image.boxes([at(0.0), at(1.0)]).unwrap();
+                        for s in 0..=10 {
+                            let p = net.point(curve.point(at(f64::from(s) / 10.0)));
+                            let (turn, height, _) = about(&c, p);
+                            assert!(
+                                boxes.iter().any(|[a, h]| {
+                                    let past = (turn - a[0] + 1e-12).rem_euclid(TAU);
+                                    past <= a[1] - a[0] + 2e-12
+                                        && h[0] - 1e-11 <= height
+                                        && height <= h[1] + 1e-11
+                                }),
+                                "{poles:?} {sense:?}: {turn} {height} in none of {boxes:?}"
+                            );
+                        }
+                        for [a, h] in boxes {
+                            assert!((a[1] - a[0]) * 5.0 <= most[0], "{poles:?}: {a:?}");
+                            assert!(h[1] - h[0] <= most[1], "{poles:?}: {h:?}");
+                        }
+                    }
+                }
+            }
+            // Off the net nothing is known, and nothing is shown clear.
+            let past = Curve2::Line(
+                Line2::through(Point2::new(1.0, 50.0), Point2::new(1.0, 70.0)).unwrap(),
+            );
+            let image = Image::new(&c, &net, &past, Extent1d::new(0.0, 20.0).unwrap());
+            assert!(!image.all(|_| true));
+        }
     }
 }

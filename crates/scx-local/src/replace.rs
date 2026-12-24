@@ -7009,7 +7009,9 @@ mod reach_extent_tests {
     use scx_brep::op::PlainCx;
     use scx_num::error::ErrorKind;
     use scx_num::frame::Frame;
+    use scx_num::vector2d::Vec2;
     use scx_num::vector3d::Vec3;
+    use scx_nurbs::KnotVector;
 
     /// Cartesian planes can face either way and their origins need not lie
     /// inside the point box. Compare to the individual feet bit for bit.
@@ -7205,12 +7207,9 @@ mod reach_extent_tests {
         work.steps(&BTreeSet::from([r.ring])).unwrap().len()
     }
 
-    /// A 16 x 14 bar, 30 long, one corner rounded 5, a shell's open face: its two walls beside the
-    /// round, moved in 2, pass each other and each end square. With either's step lost, the wall
-    /// left without one is refused at its edge, not run on to the round; the bar stretched to
-    /// twice its length, its round a net, as well (rows PF7356, PF7518).
-    #[test]
-    fn a_wall_passed_on_a_round_without_its_step_is_refused() {
+    /// A 16 x 14 bar, 30 long, one corner rounded 5, and the same bar stretched to twice its length,
+    /// its round a net.
+    fn round_bars() -> [Brep; 2] {
         use scx_planar::Segment;
         let p = Point2::new;
         let doc = Document::default();
@@ -7231,41 +7230,57 @@ mod reach_extent_tests {
         let twice = Affine::from_axes(Vec3::X, Vec3::Y, Vec3::Z * 2.0, Point3::ORIGIN);
         long.transform(&twice, &doc).unwrap();
         let long = long.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        [bar, long]
+    }
+
+    /// The round of one of [`round_bars`], the walls beside it moved in 2, and the edges between them.
+    fn walls_in(body: &Brep, net: bool) -> (FaceId, BTreeMap<FaceId, Surface>, BTreeSet<EdgeId>) {
+        let round = |s: &Surface| match s {
+            Surface::Cylinder(_) => !net,
+            Surface::Nurbs(_) => net,
+            _ => false,
+        };
+        let open = body.faces().find(|f| round(f.surface())).unwrap().id();
+        // the walls x = 16 and y = 14, moved in 2
+        let new: BTreeMap<FaceId, Surface> = body
+            .faces()
+            .filter_map(|f| {
+                let Surface::Plane(s) = f.surface() else {
+                    return None;
+                };
+                let (o, n) = (s.frame().origin(), s.frame().z().as_vec());
+                let by = if n.x.abs() > 0.5 && (o.x - 16.0).abs() < 1e-9 {
+                    -Vec3::X
+                } else if n.y.abs() > 0.5 && (o.y - 14.0).abs() < 1e-9 {
+                    -Vec3::Y
+                } else {
+                    return None;
+                };
+                let moved = Frame::new(o + by * 2.0, n, s.frame().x().as_vec()).unwrap();
+                Some((f.id(), Surface::Plane(scx_surface::Plane::new(moved))))
+            })
+            .collect();
+        assert_eq!(new.len(), 2);
+        let changed: BTreeSet<EdgeId> = body
+            .edges()
+            .filter(|e| {
+                e.fins().any(|fin| fin.face == open)
+                    && e.fins().any(|fin| new.contains_key(&fin.face))
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        (open, new, changed)
+    }
+
+    /// A 16 x 14 bar, 30 long, one corner rounded 5, a shell's open face: its two walls beside the
+    /// round, moved in 2, pass each other and each end square. With either's step lost, the wall
+    /// left without one is refused at its edge, not run on to the round; the bar stretched to
+    /// twice its length, its round a net, as well (rows PF7356, PF7518).
+    #[test]
+    fn a_wall_passed_on_a_round_without_its_step_is_refused() {
+        let [bar, long] = round_bars();
         for (body, net) in [(&bar, false), (&long, true)] {
-            let round = |s: &Surface| match s {
-                Surface::Cylinder(_) => !net,
-                Surface::Nurbs(_) => net,
-                _ => false,
-            };
-            let open = body.faces().find(|f| round(f.surface())).unwrap().id();
-            // the walls x = 16 and y = 14, moved in 2
-            let new: BTreeMap<FaceId, Surface> = body
-                .faces()
-                .filter_map(|f| {
-                    let Surface::Plane(s) = f.surface() else {
-                        return None;
-                    };
-                    let (o, n) = (s.frame().origin(), s.frame().z().as_vec());
-                    let by = if n.x.abs() > 0.5 && (o.x - 16.0).abs() < 1e-9 {
-                        -Vec3::X
-                    } else if n.y.abs() > 0.5 && (o.y - 14.0).abs() < 1e-9 {
-                        -Vec3::Y
-                    } else {
-                        return None;
-                    };
-                    let moved = Frame::new(o + by * 2.0, n, s.frame().x().as_vec()).unwrap();
-                    Some((f.id(), Surface::Plane(scx_surface::Plane::new(moved))))
-                })
-                .collect();
-            assert_eq!(new.len(), 2);
-            let changed: BTreeSet<EdgeId> = body
-                .edges()
-                .filter(|e| {
-                    e.fins().any(|fin| fin.face == open)
-                        && e.fins().any(|fin| new.contains_key(&fin.face))
-                })
-                .map(scx_brep::Edge::id)
-                .collect();
+            let (open, new, changed) = walls_in(body, net);
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let mut work = beside_open(body, new, open, &mut budget, &stop);
             work.widen(open).unwrap();
@@ -7292,6 +7307,85 @@ mod reach_extent_tests {
                     "net {net}, step {lost} lost: {refused:?}"
                 );
             }
+        }
+    }
+
+    /// The net bar of [`round_bars`] with the trim of its round's rim at height 0 a quadratic, held
+    /// by the pole `up` above the rim at its middle, and the rim, a circle square to the axis,
+    /// stating `states`.
+    fn rim_bowed(long: &Brep, open: FaceId, up: f64, states: f64) -> Brep {
+        let doc = Document::default();
+        let face = long.face(open).unwrap();
+        let surface = face.surface().clone();
+        let mut draft = long.edit();
+        let mut rims = Vec::new();
+        for l in &mut draft.face_mut(open).unwrap().loops {
+            for u in &mut l.uses {
+                let scx_brep::UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("a use with no pcurve");
+                };
+                let [a, mid, b] =
+                    [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+                if [a, b].iter().any(|&p| surface.point(p).z.abs() > 1e-9) {
+                    continue;
+                }
+                // up the net, along whichever parameter that is
+                let step = 1e-3;
+                let (along, rise) = [Vec2::new(step, 0.0), Vec2::new(0.0, step)]
+                    .into_iter()
+                    .flat_map(|d| [d, d * -1.0])
+                    .map(|d| (d, surface.point(mid + d).z / step))
+                    .max_by(|x, y| x.1.total_cmp(&y.1))
+                    .unwrap();
+                let pole = mid + along * (up / (step * rise));
+                let (lo, hi) = (interval.min(), interval.max());
+                let knots = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap();
+                let poles = [a, pole, b].map(|p| [p.x, p.y]).to_vec();
+                u.geom = scx_brep::UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(Arc::new(
+                        NurbsCurve::<2>::new(knots, poles, None).unwrap(),
+                    )),
+                    interval: *interval,
+                };
+                rims.push(u.edge);
+            }
+        }
+        let [rim] = rims[..] else {
+            panic!("one rim at height 0: {rims:?}");
+        };
+        let geom = draft.edge_mut(rim).unwrap();
+        let EdgeShape::Curve {
+            curve: Curve::Circle(k),
+            ..
+        } = &geom.shape
+        else {
+            panic!("the rim is a circle: {:?}", geom.shape);
+        };
+        assert!(k.frame().z().cross(Vec3::Z).length() == 0.0 && k.frame().origin().z == 0.0);
+        geom.accuracy = Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(states)).unwrap(),
+            basis: Basis::Measured,
+        }));
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// What stands between two walls on an open net is the net's own trim, not the circle its edge
+    /// is stored as: bowed up by twice the tolerance over a rim at height 0, within what the
+    /// edge states, it stands in the walls' way and neither ends square. With the trim on the
+    /// circle the same loose statement is in nobody's way (row PF7518).
+    #[test]
+    fn a_trim_bowed_off_its_circle_stands_between_the_walls() {
+        let [_, long] = round_bars();
+        let (open, new, changed) = walls_in(&long, true);
+        let tol = Document::default().resolution().xsect().mm();
+        for (up, want) in [(0.0, 2), (4.0 * tol, 0)] {
+            let body = rim_bowed(&long, open, up, 8.0 * tol);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut work = beside_open(&body, new.clone(), open, &mut budget, &stop);
+            work.widen(open).unwrap();
+            work.read_open_rounds(&changed).unwrap();
+            assert_eq!(work.rounds.len(), 1);
+            assert_eq!(work.steps(&changed).unwrap().len(), want, "pole {up} up");
         }
     }
 
