@@ -158072,13 +158072,16 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   grown to the size: each ball from the one before, halving a step that jumps, turns past 60 degrees or changes the sign of `(m0 x m1) . n` (a fold).
   - A foot that stops on a closed net's own seam is searched for again from the other end of the domain (20176-fillet-stem-foot; a capped foot past a bent wall).
   - The march must come to the far end's ball, solved in its plane. Its last centre within a step of the plane is an end only where the supports are
-    tangent at the edge there. Else the end is undecided: `TraceError::EndBall`, which names no size.
+    tangent at the edge there. A plane that holds no ball at all gives no spine, and the edge's own march decides (a ball that rolls over before the
+    edge's end: r 1.9 beside an earlier round of 2). Else the end is undecided: `TraceError::EndBall`, which names no size.
   - The growth is sampled. A run on a spine with a grown end, or on a section a seam's joint is cut in, owes `EndBallGrown` (39) in both modes. Its
     stations are proved as before; that they are the edge's branch is what is owed. A ball given by a section that was not grown owes nothing.
   - Recorded rows: 34 fillet cases and `ladder_021_round_runs_on_into_the_earlier_round` build under Prove, Sample or both with this debt first; the 34
     cases' volumes are main's in every digit printed. `pt-416c88890bc0b66b`'s line says `MISSED` only because a sampled build is judged to 1e-6 of
     the pin and a proved one is not: its volume 2392.929625 is what main built and recorded as `differs=1e-5`, and the 1.5e-6 is the pin's own answer, which
     moved by that much at repin-c17 (docs/80). `pt-2ed1184276428415` is refused under Prove at 3.9704410, the pin's answer, where its march stalled before.
+- **A piece with no width** (`geom.rs`). A roll-on piece whose rails leave no width is refused as `RollOn`, by its seam and the face past it: where a crossing stands within
+  rounding of the join, the last bit decides whether the ball's foot starts on that face (`unequal_nets`, bow -1e-2).
 - **The size named.** `corner_leaves_face` sizes a corner of two rounds where their balls agree. Two links on the same two faces are one ball,
   which agrees everywhere, so the first boundary point read was named (0.1136, 0, 4.45). Such a pair is no corner and names nothing.
 - **Pin route** (#34223). `seam_inside_band` asks in closed form whether a cylinder's seam lies in the band and turns the seam away. Not ported:
