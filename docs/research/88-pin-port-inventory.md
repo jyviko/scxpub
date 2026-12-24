@@ -154545,3 +154545,13 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   `a_floor_moved_past_the_underside_takes_nothing_off_below_it` (SolidCraft saw 57130 for 57200).
 - Tests: scx-local `tests/sc_b36_through.rs`, scx-offset `tests/flat_through.rs`, scx-step `tests/write.rs` and `tests/write/pmi.rs`.
 - sampled: none. retries: none. slow-downs: a flat face moved beside a face that reaches into its way pays the space and one Boolean.
+
+## PF7887 as built (2026-12-24): a ring a hair wide on a face has a point inside it
+
+- The case (the pin's #36984): a hole 2e-5 to 1e-4 inside a face's round edge at a radius of 12200. The Boolean refused `Defect(Classify)`: a point inside the ring was
+  looked for between chords of its two circles, 4096 to a circle at the most, which stand up to 3.6e-3 off them.
+- `scx_brep::inner`: from the second sampling density on, a scan line's crossing is read on the edge's image in uv, halved between the two samples about it, not on
+  their chord. The middle of the run is still proved by the face's own test. The first density, which answers nearly every face, is as it was.
+- `scx_check::loops`: two circles whose radii differ by more than the distance between their centres do not meet. The search by halving parted no such pair of rims at
+  that radius and told `LoopsCross` undecided (`Ceiling`), at 1e-4 too.
+- sampled: none. retries: none new (the densities are main's). splits: none. No pin function was ported.
