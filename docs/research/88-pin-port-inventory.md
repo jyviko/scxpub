@@ -155488,3 +155488,29 @@ well, were still refused as a thin wall.
   chord and by its arc, which main also gets right.
 
 sampled: none. retries: none. slow-downs: one division a piece, and four split products a point where the weights at a joint differ; not measured.
+
+### PF7005 as built, the coincidence proof's part (2026-12-24)
+
+- A Boolean asks of every pair of nets whether they are one surface (`scx_nurbs_surface::coincide`). For unlike nets the answer
+  cost up to 90 % of a cut: each pair built the eight dihedral maps of its domains exactly, then compared exact points, before the
+  enclosures that settle nearly all of them were read.
+- Now the corners and a few enclosed points are read before a dihedral map is built (`Deferred::Dihedral` keeps its turns, and it
+  is built only if a later map certifies), and `raw_map_probes_apart` is read before `raw_map_has_point_mismatch`. Both defer the
+  map, so their order changes no answer. Two enclosures with any gap are a proof; the pin's `tol` between them is no longer asked.
+- `scx_num::rational`: an integer of up to 128 bits is held in place, a longer one in `u64` limbs. The pin's are vectors of `u32`.
+- The proof is still exact in both modes, with the same maps in the same order and the same budget; nothing is sampled.
+- Operation alone, both bodies nets, millions of instructions, release, one host (the pin's round: another host, 2026-12-24):
+
+| case | Sample before | now | pin | Prove before | now | pin |
+|---|---|---|---|---|---|---|
+| box less a box | 1240 | 81 | 99 | 1238 | 79 | 102 |
+| boss over an edge | 999 | 69 | 254 | 1647 | 717 | 356 |
+| box less a cylinder | 578 | 413 | 152 | 636 | 472 | 200 |
+| cylinder less a crossing one | 2603 | 2347 | 259 | 3513 | 3259 | 45111 |
+| ball of 6 on a cylinder's wall | 4382 | 4014 | 317 | 25847 | 25469 | 545 |
+| round of 5 on a wedge | 224 | 224 | not run | 455 | 455 | not run |
+| round of 12 past its side | 2017 | 1244 | 214 | 2126 | 1353 | not run |
+
+- What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
+  the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
+- sampled: none. retries: none. slow-downs: none measured.
