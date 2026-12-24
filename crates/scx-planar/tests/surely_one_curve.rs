@@ -183,6 +183,21 @@ fn a_stretch_that_enlarges_the_turn_makes_an_edge() {
     assert!(!by(1.0, 0.0), "a section of no area");
 }
 
+/// Ends three quarters of the resolution apart meet as drawn, but not in a section that doubles
+/// the gap: the turn and the curvatures say nothing of it.
+#[test]
+fn a_stretch_that_opens_the_gap_makes_an_edge() {
+    let zone = Resolution::default().zone().mm();
+    let into = Segment::line(p(-1.0, 0.0), p(0.0, 0.0));
+    let on = Segment::line(p(0.75 * zone, 0.0), p(1.0, 0.0));
+    let by = |x: f64, y: f64| {
+        let axes = [Vec3::X * x, Vec3::Y * y];
+        surely_one_curve(&into, &on, Resolution::default(), &[axes])
+    };
+    assert!(by(1.0, 1.0) && by(1.0, 2.0));
+    assert!(!by(2.0, 1.0));
+}
+
 /// Arcs that go round their circle twice join smoothly at every joint, but are no region's loop:
 /// a sweep that makes one circle of a loop's arcs never meets a second lap.
 #[test]

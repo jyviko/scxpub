@@ -245,9 +245,9 @@ impl Walk<'_> {
 }
 
 /// Whether rail `k` of `run` leaves its support's face on the end face's surface `e` at the
-/// run's end (`last` or first), within the body's approximation: the round then does end on
-/// that face, so no smaller size is its limit there, whatever the balls of the walk come to
-/// (row `PF7381`: beside a wall that holds both sides of a thin part, the ball nearest the
+/// run's end (`last` or first), within the body's approximation. The surface is read untrimmed,
+/// so this does not show that the round ends on that face; it only withholds the size limit the
+/// balls of the walk come to, which then says nothing of the round (row `PF7381`: beside a wall that holds both sides of a thin part, the ball nearest the
 /// walk's point touches the other side, and named 1.13 for a round that ends at 2.42).
 fn ends_on(
     body: &Brep,

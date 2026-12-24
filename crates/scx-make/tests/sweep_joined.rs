@@ -27,11 +27,12 @@ use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{
     Made, Orientation, Path, PathFrame, Piece, Rail, RailFit, Rails, Shape, SweepFaces, Wall,
-    sweep, sweep_joined, sweep_open_joined,
+    merged_straight, sweep, sweep_joined, sweep_open_joined,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Polycurve, Region, Segment};
@@ -860,4 +861,72 @@ fn collinear_lines_kept_parallel_round_a_corner_name_one_wall() {
     clean(&w.body, Class::Solid);
     one_wall(&w, &[0, 1]);
     close(volume(&w.body), 60.0 * 30.0, 1e-9);
+}
+
+/// The lines through `at` and back to its first point.
+fn polygon(at: &[Point2]) -> Region {
+    let n = at.len();
+    region(
+        (0..n)
+            .map(|i| Segment::line(at[i], at[(i + 1) % n]))
+            .collect(),
+    )
+}
+
+/// `r`'s outer loop with what is one line or one circle made one, unasked; as given where
+/// nothing is.
+fn unasked(r: &Region) -> Vec<Segment> {
+    let merged = merged_straight(r, &[], true).unwrap();
+    merged.map_or_else(
+        || r.outer().segments().to_vec(),
+        |m| m.region.outer().segments().to_vec(),
+    )
+}
+
+/// 128 lines `2^-28 i (i - 128)` deep, each pair of neighbours straight to `2^-28`, the whole run
+/// `2^-16` (more than the resolution) off its chord: no line of it is dropped, near the origin or
+/// far from it. Cut on one line exactly, the same side is one line.
+#[test]
+fn a_shallow_run_of_lines_is_not_its_chord() {
+    let side = |far: f64, deep: f64| {
+        let mut at: Vec<Point2> = (0..=128)
+            .map(f64::from)
+            .map(|i| p(far + 16.0 * i, deep * i * (i - 128.0)))
+            .collect();
+        at.extend([p(far + 2048.0, 16.0), p(far, 16.0)]);
+        polygon(&at)
+    };
+    let sag = 1.0 / f64::from(1_u32 << 28);
+    assert!(64.0 * 64.0 * sag > doc().resolution().zone().mm());
+    for far in [0.0, f64::from(1_u32 << 19)] {
+        assert_eq!(unasked(&side(far, sag)).len(), 131, "at {far}");
+        assert_eq!(unasked(&side(far, 0.0)).len(), 4, "at {far}");
+    }
+}
+
+/// Eight arcs about one centre round a half circle, each ending `1.3e-14` farther out than it
+/// starts: any two are of one circle to rounding, all eight are not. Every end lies on the
+/// circle its arc is made of, to the bound for one pair.
+#[test]
+fn arcs_that_drift_off_the_first_ones_circle_are_not_one_arc() {
+    let half = |drift: f64| {
+        let on = |i: u32| {
+            let r = 1.0 + drift * f64::from(i);
+            let (sin, cos) = fmath::sin_cos(FRAC_PI_4 * 0.5 * f64::from(i));
+            p(r * cos, r * sin)
+        };
+        let mut segs: Vec<Segment> = (0..8)
+            .map(|i| Segment::arc(p(0.0, 0.0), on(i), on(i + 1), Sense::Forward))
+            .collect();
+        segs.push(Segment::line(on(8), on(0)));
+        region(segs)
+    };
+    assert_eq!(unasked(&half(0.0)).len(), 2);
+    let kept = unasked(&half(1.3e-14));
+    assert!(kept.len() > 2, "{kept:?}");
+    let origin = p(0.0, 0.0);
+    for s in kept.iter().filter(|s| matches!(s, Segment::Arc { .. })) {
+        let off = s.end().distance(origin) - s.start().distance(origin);
+        assert!(off.abs() <= 3e-14, "{s:?}");
+    }
 }

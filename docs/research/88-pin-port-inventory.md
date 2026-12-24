@@ -157914,11 +157914,11 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 ## PF7381 as built (12-23): smooth pieces of a profile sweep to one wall
 
 - Case: a circle in two arcs, or a closed curve in several cubics, swept by a rail, a twist or an end scale, or along a free-form path. Each piece made a wall; the pin's skin makes one.
-- Which joints go: `scx_planar::surely_one_curve`. Over the whole of the enclosures the turn is at most 1e-9, the curvatures agree within the pin's G2 gap, and both sides have a speed one way,
+- Which joints go: `scx_planar::surely_one_curve`. Over the whole of the enclosures the turn is at most 1e-9, the curvatures agree within the pin's G2 gap, both sides have a speed one way and the ends meet within the resolution,
   in every section the sweep places (a stretch enlarges a turn). Any other joint keeps its edge, with no warning.
 - The pin parts a wall by its continuity in the parameter, so by the handles' lengths too: a joint of tangents alone goes when they are equal. That rule is not taken. A corner is an edge in
   both. A closed profile with one corner can still be one wall, its seam at the corner: scx puts it there, the pin where the pieces' order happens to (else it makes two walls).
-- Pieces of one line, or arcs of one circle, are one segment first (`sweep/merged.rs`), so they keep a plane, a cone or a cylinder. Every piece names the wall.
+- Pieces of one line exactly (`orient2d`), or arcs that all lie on the first one's circle to rounding, are one segment first (`sweep/merged.rs`; judged pair by pair, a long shallow run went onto its chord), so they keep a plane, a cone or a cylinder. Every piece names the wall.
 - `scx_make::joined_in_sections` decides the joints for the skin, the procedural walls and `scx_paths`. A joint the caller asks for is read under a law too, by the extrusion's rule
   (`one_wall_across`, 0.5 degrees), which promises less. A loop joined all round keeps its first joint: the seam is at the drawn start.
 - An open chain's run on the skin is one wall, along a helix too, which was refused by name (`JoinedRoute::Skin`, gone).
@@ -157926,9 +157926,9 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - sampled: no new site (PathSkin 37: smoothness is read at the stations). retries: none.
 - The blend (`scx-blend`). One wall round a thin part holds both sides of its tip, so the nearest point of the wall is not the ball's foot there: past some radius it lies on the other side. The screw
   blade of `screw_blade_runout` lost rounds main built (r 2 to 2.42), and r 1 where the wall runs unbroken round the tip. Beside a swept wall (`trace/sheet_foot.rs`): the first ball, and the ball at each end
-  of the centre curve, is grown from the edge in 8 steps; each centre is solved with both feet at once from the last feet (`sheet_foot::centre`). A run-out rail's side of an edge along a line of its
-  support is read in the support's parameters (`runout::side`). A rail that leaves its face on the end face's surface is not judged to pass over that face (`over_end::ends_on`): it named 1.13 for r 2.42.
-- Not cured by the wall's generator: a conic wall and a skin failed alike.
+  of the centre curve, is grown from the edge in 8 steps (they seed a solve and certify nothing: the station is proved as before); each centre is solved with both feet at once from the last feet (`sheet_foot::centre`). A run-out rail's side of an edge along a line of its
+  support is read in the support's parameters (`runout::side`). No size is named by a rail that leaves its face on the end face's untrimmed surface (`over_end::ends_on`): it named 1.13 for r 2.42.
+- Procedural sweeps only: a NURBS wall round a tip keeps the nearest point. Not cured by the wall's generator: a conic wall and a skin failed alike.
 - At r 2.5, past the far edge (2.44323), the refusal is now that the rail lies off the bore all along (`blend_unrolled`), not a station's; still no size (row PF5557).
 
 ## PF7131 as built (12-23): a leaning disc sized by a rail

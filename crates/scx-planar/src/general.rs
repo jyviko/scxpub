@@ -1431,7 +1431,7 @@ pub fn one_wall_over_cut(a: &Segment, b: &Segment) -> bool {
 /// Whether one curve surely runs on across the joint from `a`'s end to `b`'s start (PF7381),
 /// for pieces no caller drew as one curve. Read on the profile carried by each linear map of
 /// `carried` (the images in space of its plane's axes, a sweep's sections; none for the profile
-/// as it is), as a stretch enlarges a small turn. In each, over the whole of the enclosures:
+/// as it is), as a stretch enlarges a small turn or gap. In each, over the whole of the enclosures:
 ///
 /// - the ends meet within `res` and both sides have a speed;
 /// - the tangents point one way, the sine of their turn at most [`SMOOTH`] (`1e-9`);
@@ -1442,14 +1442,14 @@ pub fn one_wall_over_cut(a: &Segment, b: &Segment) -> bool {
 #[must_use]
 pub fn surely_one_curve(a: &Segment, b: &Segment, res: Resolution, carried: &[[Vec3; 2]]) -> bool {
     let zone = Iv::exact(res.zone().mm());
-    let gap = IP::exact(a.end()).sub(IP::exact(b.start())).norm2();
-    if greater(gap, zone.sq()) != Verdict::No {
-        return false;
-    }
+    let gap = IP::exact(a.end()).sub(IP::exact(b.start()));
     let (Some(from), Some(to)) = (end_derivatives(a, true), end_derivatives(b, false)) else {
         return false;
     };
     let smooth = |map: &dyn Fn(IP) -> IP| {
+        if greater(map(gap).norm2(), zone.sq()) != Verdict::No {
+            return false;
+        }
         let ([ta, sa], [tb, sb]) = (from.map(map), to.map(map));
         let (la, lb) = (ta.norm2().sqrt(), tb.norm2().sqrt());
         if la.pos() != Verdict::Yes || lb.pos() != Verdict::Yes {

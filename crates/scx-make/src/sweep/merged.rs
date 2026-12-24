@@ -9,6 +9,8 @@
 use core::f64::consts::TAU;
 
 use scx_brep::FaceId;
+use scx_num::frame::Sense;
+use scx_num::predicates::orient2d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_planar::{Region, STRAIGHT_ULPS, Segment, surely_one_curve};
@@ -35,7 +37,7 @@ pub(super) struct Merged {
 /// pinch stays (the pinch is a vertex of more than one loop there).
 ///
 /// With `own` (a sweep whose law shapes its sections, PF7381) also the lines of one line and the
-/// arcs of one circle ([`one_support`]), asked or not: a run of arcs is one arc, or the circle
+/// arcs of one circle ([`one_support`]), asked or not, the whole run on one: a run of arcs is one arc, or the circle
 /// from its first one's start where they go all the way round.
 pub(super) fn merged(
     profile: &Region,
@@ -62,17 +64,23 @@ pub(super) fn merged(
             stored.to_vec()
         };
         let asked = |i: usize| joins.get(k).and_then(|l| l.get(i)).copied() == Some(true);
-        let merges = |i: usize| {
-            n > 1
-                && given
-                    .get((i + n - 1) % n)
-                    .zip(given.get(i))
-                    .is_some_and(|(a, b)| {
-                        (asked(i) && continues_straight(a, b) && !pinches.contains(&b.start()))
-                            || (own && one_support(a, b, res))
-                    })
+        let before = |i: usize| {
+            given
+                .get((i + n - 1) % n)
+                .zip(given.get(i))
+                .filter(|_| n > 1)
         };
-        if let Some(circle) = whole_circle(&given).filter(|_| own && (0..n).all(merges)) {
+        let asked_on = |i: usize| {
+            before(i).is_some_and(|(a, b)| {
+                asked(i) && continues_straight(a, b) && !pinches.contains(&b.start())
+            })
+        };
+        let merges = |i: usize| {
+            asked_on(i) || (own && before(i).is_some_and(|(a, b)| one_support(a, b, res)))
+        };
+        if let Some(circle) =
+            whole_circle(&given, res).filter(|_| own && (0..n).all(|i| !asked_on(i) && merges(i)))
+        {
             loops.push(vec![circle]);
             new_joins.push(vec![false]);
             from.push(vec![0; n]);
@@ -84,10 +92,21 @@ pub(super) fn merged(
         let mut segs: Vec<Segment> = Vec::with_capacity(n);
         let mut lj = Vec::with_capacity(n);
         let mut map = vec![0; n];
+        // the circle of the run's arcs so far
+        let mut round: Option<Round> = None;
         for j in 0..n {
             let i = (start + j) % n;
             let Some(&s) = given.get(i) else { continue };
-            if j > 0 && merges(i) {
+            // neighbours alike in pairs can drift from the first one, so what nobody asked for is
+            // held against the whole run: the line made of it so far, or its first arc's circle
+            let with = round.and_then(|r| r.with(&s, res));
+            let goes_on = asked_on(i)
+                || match s {
+                    Segment::Line { .. } => segs.last().is_some_and(|run| one_line(run, &s)),
+                    _ => with.is_some(),
+                };
+            if j > 0 && merges(i) && goes_on {
+                round = with;
                 if let Some(last) = segs.last_mut() {
                     *last = match *last {
                         Segment::Arc {
@@ -101,6 +120,7 @@ pub(super) fn merged(
                 }
                 any = true;
             } else {
+                round = Round::of(&s, res);
                 segs.push(s);
                 lj.push(asked(i));
             }
@@ -132,56 +152,88 @@ pub(super) fn merged(
 }
 
 /// Whether `b` surely runs on from `a` ([`surely_one_curve`]) on the very same line or circle, so
-/// the two are one line or one arc: a line's far ends on one line through the joint, or arcs
-/// about one centre, one way, of one radius, each to [`STRAIGHT_ULPS`] roundings of the largest
-/// coordinate (as [`Segment::exact_form`] reads a line). Lines and arcs that only meet smoothly
-/// are not. A region's loop does not cross itself, so its arcs lap no part of their circle twice.
+/// the two are one line ([`one_line`]) or one arc ([`Round`]). Lines and arcs that only meet
+/// smoothly are not. A region's loop does not cross itself, so its arcs lap no part of their
+/// circle twice.
 fn one_support(a: &Segment, b: &Segment, res: Resolution) -> bool {
-    let size = |at: &[Point2]| {
-        at.iter()
-            .fold(1.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()))
-    };
-    let rounding =
-        |at: &[Point2]| (STRAIGHT_ULPS * f64::EPSILON * size(at)).min(res.zone().mm() * 1e-3);
-    let one = match (*a, *b) {
-        (Segment::Line { start, end }, Segment::Line { start: on, end: to }) => {
-            let (far, chord) = (rounding(&[start, end, on, to]), to - start);
-            let off = |q: Point2| {
-                let v = q - start;
-                (chord.x * v.y - chord.y * v.x).abs() <= far * chord.length()
-            };
-            off(end) && off(on)
-        }
-        (
-            Segment::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            },
-            Segment::Arc {
-                centre: other,
-                start: on,
-                end: to,
-                sense: way,
-            },
-        ) => {
-            let far = rounding(&[centre, start, end, on, to]);
-            let radius = start.distance(centre);
-            centre == other
-                && sense == way
-                && [end, on, to]
-                    .iter()
-                    .all(|q| (q.distance(centre) - radius).abs() <= far)
-        }
-        _ => false,
-    };
+    let one = one_line(a, b) || Round::of(a, res).and_then(|r| r.with(b, res)).is_some();
     one && surely_one_curve(a, b, res, &[])
 }
 
-/// The circle the arcs of a loop make from the first one's start, where they turn once round;
-/// `None` for any other loop.
-fn whole_circle(arcs: &[Segment]) -> Option<Segment> {
+/// Whether two lines lie on one line exactly, all four ends. Being exact, it holds for a whole
+/// run where it holds for each pair: a tolerance here, however small, adds up along a run of
+/// many short lines, whose one chord then misses them by far more. Lines alike but for rounding
+/// keep their pieces, and join as pieces do ([`skin`](super::skin)).
+fn one_line(a: &Segment, b: &Segment) -> bool {
+    let (Segment::Line { start, end }, Segment::Line { start: on, end: to }) = (*a, *b) else {
+        return false;
+    };
+    start != end && [on, to].iter().all(|&q| orient2d(start, end, q).is_eq())
+}
+
+/// The circle of a run of arcs, about the first one's centre through its start.
+#[derive(Clone, Copy)]
+struct Round {
+    centre: Point2,
+    sense: Sense,
+    radius: f64,
+    /// The largest coordinate of the run's points, and the farthest of them off the circle.
+    size: f64,
+    off: f64,
+}
+
+impl Round {
+    /// The run of the one arc `s`; `None` for another segment, or an arc whose end is off its own
+    /// circle ([`Self::holds`]).
+    fn of(s: &Segment, res: Resolution) -> Option<Self> {
+        let Segment::Arc {
+            centre,
+            start,
+            sense,
+            ..
+        } = *s
+        else {
+            return None;
+        };
+        let first = Self {
+            centre,
+            sense,
+            radius: start.distance(centre),
+            size: centre.x.abs().max(centre.y.abs()).max(1.0),
+            off: 0.0,
+        };
+        first.with(s, res)
+    }
+
+    /// The run with the arc `s` after it, where that is about the same centre, the same way, and
+    /// every end of the run is on the circle.
+    fn with(mut self, s: &Segment, res: Resolution) -> Option<Self> {
+        let Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } = *s
+        else {
+            return None;
+        };
+        for q in [start, end] {
+            self.size = self.size.max(q.x.abs()).max(q.y.abs());
+            self.off = self.off.max((q.distance(self.centre) - self.radius).abs());
+        }
+        (centre == self.centre && sense == self.sense && self.holds(res)).then_some(self)
+    }
+
+    /// Whether every end is on the circle to [`STRAIGHT_ULPS`] roundings of the largest
+    /// coordinate, and a thousandth of the zone.
+    fn holds(&self, res: Resolution) -> bool {
+        self.off <= (STRAIGHT_ULPS * f64::EPSILON * self.size).min(res.zone().mm() * 1e-3)
+    }
+}
+
+/// The circle the arcs of a loop make from the first one's start, where all of them are on it
+/// ([`Round`]) and turn once round; `None` for any other loop.
+fn whole_circle(arcs: &[Segment], res: Resolution) -> Option<Segment> {
     let &Segment::Arc {
         centre,
         start,
@@ -191,6 +243,8 @@ fn whole_circle(arcs: &[Segment]) -> Option<Segment> {
     else {
         return None;
     };
+    let first = Round::of(arcs.first()?, res)?;
+    arcs.iter().try_fold(first, |r, s| r.with(s, res))?;
     let turned: f64 = arcs.iter().map(|s| turn_of(s, sense)).sum();
     let seam = (start - centre).normalized()?;
     // a sum of whole turns but for rounding: the circle once, or not
@@ -199,7 +253,7 @@ fn whole_circle(arcs: &[Segment]) -> Option<Segment> {
 }
 
 /// The angle the arc `s` turns, from 0 to a whole turn; NaN for another segment.
-fn turn_of(s: &Segment, way: scx_num::frame::Sense) -> f64 {
+fn turn_of(s: &Segment, way: Sense) -> f64 {
     let Segment::Arc {
         centre,
         start,
