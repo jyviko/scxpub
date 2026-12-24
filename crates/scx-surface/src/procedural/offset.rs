@@ -899,15 +899,30 @@ impl Offset {
         crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
     }
 
-    /// Whether its first partials are shown to be continuous inside its domain: a NURBS base
-    /// with no step in its partials to order 2 at a knot there, or an analytic one. A
-    /// procedural base's knots are not read, so it is not shown.
+    /// Whether its first partials are proved continuous inside its domain, wherever its normal
+    /// is enclosed: an analytic base, or a net twice differentiable by its knots alone. Every
+    /// knot line strictly inside is read, however near an end ([`joints`] skips those, and
+    /// decides by rounding), and none may be where one copy of a closed net meets the next. A
+    /// procedural base's own joins are not read, so it is not shown.
     pub(crate) fn shown_smooth(&self) -> bool {
-        let src = Source::new(self.def(), self.over);
-        !matches!(self.base, Surface::Procedural(_))
-            && [ParamAxis::U, ParamAxis::V]
-                .into_iter()
-                .all(|axis| src.kinks(axis).is_empty())
+        let n = match &self.base {
+            Surface::Procedural(_) => return false,
+            Surface::Nurbs(n) => n,
+            _ => return true,
+        };
+        let [fu, fv] = self.flip;
+        [
+            (ParamAxis::U, self.over.x_interval(), fu),
+            (ParamAxis::V, self.over.y_interval(), fv),
+        ]
+        .into_iter()
+        .all(|(axis, along, flip)| {
+            let along = if flip { along.negated() } else { along };
+            let k = n.knot_vector(axis);
+            let (a, b) = k.ends();
+            n.knot_lines(axis, along.min(), along.max())
+                .all(|l| l.own != a && l.own != b && l.times + 2 <= k.degree())
+        })
     }
 
     /// [`Offset::defining_jet`] of a net base's offset, for

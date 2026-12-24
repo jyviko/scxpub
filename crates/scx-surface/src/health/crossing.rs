@@ -39,7 +39,7 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use super::Flaw;
 use super::seam::Seam;
-use crate::procedural::Offset;
+use crate::procedural::{Offset, OffsetProof};
 use scx_nurbs_surface::closure::{Tol, closes};
 
 /// The deepest split of the domain each way (`2^MAX_DEPTH` boxes a side).
@@ -444,8 +444,12 @@ impl Slopes {
 /// (module docs): each pair of boxes cleared by the definition, or bounded by the seam's gap
 /// ([`Seam`]). A pair across the ends of the other direction is only ever apart. `None` where
 /// anything is left at the floor, whether or not a crossing is found in it, or the search is
-/// cut short.
+/// cut short; and for a deferred net ([`OffsetProof::Deferred`]), whose bound is an estimate:
+/// two pieces of the net farther apart than it says nothing of the definition's.
 pub(super) fn beside_sides(o: &Offset, axis: ParamAxis, tol: f64) -> Option<[f64; 2]> {
+    if matches!(o.proof(), OffsetProof::Deferred { .. }) {
+        return None;
+    }
     let mut seam = Seam::new(o, axis)?;
     let net = Net::new(o.net(), tol);
     let reach = 2.0 * o.bound();
