@@ -122,8 +122,8 @@ fn the_band_between_the_rounds_splits_where_it_pinches() {
 
 /// The lower rim chamfered 1 and held to it leaves the torus a band 0.0054 wide at the cube faces'
 /// middles, so the junction's round of 0.1 starts off it, on the chamfer: refused by name until a
-/// concave round goes on over a held chamfer. With the chamfer held at one station only the band was
-/// wider, and the round was built on that wrong chamfer.
+/// concave round goes on over a held chamfer (row PF8170). With the chamfer held at one station
+/// only the band was wider, and the round was built on that wrong chamfer.
 #[test]
 fn a_junction_round_wider_than_the_band_a_held_chamfer_leaves_is_refused_by_name() {
     let (m, _) = build(&[
