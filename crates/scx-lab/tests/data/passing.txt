@@ -1,3 +1,8 @@
+doubt acid_4_bored_cube pair
+doubt concave_square_loft design
+doubt concave_square_loft design_base
+doubt concave_square_loft design_base_nurbs
+doubt concave_square_loft design_nurbs
 doubt concave_square_loft leave_first
 doubt concave_square_loft leave_first_nurbs
 doubt concave_square_loft seams_base
@@ -39,6 +44,8 @@ doubt ramp_pinched_round design
 doubt ramp_pinched_round design_nurbs
 doubt ramp_pinched_round r2
 doubt ramp_pinched_round r2_nurbs
+doubt ramp_pinched_round r6
+doubt ramp_pinched_round r6_nurbs
 doubt sphere_box edges_all_285_nurbs
 doubt sphere_box edges_all_seam_15_nurbs
 doubt sphere_box edges_all_seam_20_nurbs
@@ -47,6 +54,8 @@ doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
 doubt torus_box_corner one_curve_1_nurbs
 doubt torus_groove_rim after_rim_chamfer_0_1
+doubt two_cylinders seam_beside_corner_15_nurbs
+doubt two_cylinders seam_beside_corner_16_nurbs
 doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_1_half_torus bare_nurbs
