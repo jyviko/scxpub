@@ -2331,7 +2331,11 @@ pub(crate) fn coincident_corners(
             continue;
         };
         let (sa, sb) = (face_a.surface(), face_b.surface());
-        if !matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_))) {
+        let kinds = (sa, sb);
+        if !matches!(
+            kinds,
+            (Surface::Plane(_), Surface::Plane(_)) | (Surface::Cone(_), Surface::Cone(_))
+        ) {
             continue;
         }
         let (Some(ua), Some(ub)) = (face_a.uv_box(), face_b.uv_box()) else {
@@ -2410,17 +2414,20 @@ pub(crate) fn coincident_corners(
     Ok(out)
 }
 
-/// PF8382: the corner `v` of the plane wall `f` of `side`, on the straight rim `e` of the other
-/// side's plane wall `g` that `f` lies along within `reach`, where the two are farther apart
-/// than the reach. Walls that lean over the faces beside them stand a gap `h` apart square to
-/// them and their rims farther, along the face beside (`h` over the sine of the angle between
-/// the two). Closing the gap brings the rims together only where the strip of wall between
-/// them, `w` wide, is itself within the reach: read apart, that strip would be a face no body
-/// holds. A wider one is a shoulder of the wall and stays. So the two are one place where
+/// PF8382: the corner `v` of the wall `f` of `side`, on the rim `e` of the other side's wall `g`
+/// that `f` lies along within `reach`, where the two are farther apart than the reach: two plane
+/// walls and a straight rim, or two cone walls and a round one. Walls that lean over the faces
+/// beside them stand a gap `h` apart square to them and their rims farther, along the face beside
+/// (`h` over the sine of the angle between the two). Closing the gap brings the rims together
+/// only where the strip of wall between them, `w` wide, is itself within the reach: read apart,
+/// that strip would be a face no body holds. A wider one is a shoulder of the wall and stays. So
+/// the two are one place where
 /// - `e` parts `g` from a plane face that a plane face of `v` lies in along the whole of `e`,
 ///   so both rims end at one face beside the walls;
-/// - `h` and `w`, square to `e`, are both within the reach: `v` is then within `sqrt(2)` of it
-///   from the line of `e`.
+/// - `h` and `w` are both within the reach: `v` is then within `sqrt(2)` of it from `e`.
+///
+/// Both are read at `v`'s foot on `e`, square to `e`: on a round rim in the half-plane of the
+/// cone's axis through `v`, where the wall is straight.
 fn rests_on_rim(
     ops: Operands<'_>,
     side: Side,
@@ -2434,26 +2441,23 @@ fn rests_on_rim(
         _ => None,
     };
     let (vx, ed) = (own.vertex(v)?, other.edge(e)?);
-    let EdgeShape::Curve {
-        curve: Curve::Line(line),
-        interval,
-    } = ed.shape()
-    else {
+    let p = vx.point();
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return None;
     };
-    let (lo, hi) = (line.point(interval.min()), line.point(interval.max()));
-    let (along, p) = (hi - lo, vx.point());
-    let length = along.length();
-    let s = (p - lo).dot(along) / length;
-    // The foot, at the end itself where it is within the reach of one.
-    if !(s >= -reach && s <= length + reach) {
-        return None;
-    }
-    // Read square to the rim: how far past its end the corner stands is no strip of wall.
-    let off = p - (lo + along * (s / length));
-    let s = s.clamp(0.0, length);
-    let foot = lo + along * (s / length);
-    let (_, wall) = plane(other, g)?;
+    let (foot, t) = rim_foot(curve, interval, p, reach)?;
+    let off = p - foot;
+    let wall = match other.face(g)?.surface() {
+        Surface::Plane(w) => Vec3::from(w.frame().z()),
+        Surface::Cone(w) => {
+            // Its radius climbs by `slope` along `z`.
+            let z = w.frame().z().as_vec() * w.sense().sign();
+            let from = foot - w.frame().origin();
+            let out = *(from - z * from.dot(z)).normalized()?;
+            *(out - z * w.slope()).normalized()?
+        }
+        _ => return None,
+    };
     let h = off.dot(wall);
     let w = (off - wall * h).length();
     if off.length() <= reach || h.abs() > reach || w > reach {
@@ -2462,10 +2466,8 @@ fn rests_on_rim(
     // The face beside `g` across `e`, and one of `v`'s in its plane.
     let beside = ed.fins().map(|fin| fin.face).find(|&x| x != g)?;
     let (o, n) = plane(other, beside)?;
-    // Both ends of the rim, so all of it: the height over a plane is affine along a line.
     let level = |x: FaceId| {
-        plane(own, x)
-            .is_some_and(|(q, m)| [lo, hi].iter().all(|&end| (end - q).dot(m).abs() <= reach))
+        plane(own, x).is_some_and(|at| rim_off(curve, interval, at).is_some_and(|d| d <= reach))
     };
     if (p - o).dot(n).abs() > reach {
         return None;
@@ -2473,7 +2475,6 @@ fn rests_on_rim(
     if !(vx.edges().flat_map(scx_brep::Edge::fins)).any(|fin| fin.face != f && level(fin.face)) {
         return None;
     }
-    let t = interval.min() + (interval.max() - interval.min()) * (s / length);
     Some(Contact::of(
         side,
         Member {
@@ -2487,6 +2488,50 @@ fn rests_on_rim(
         reach,
         false,
     ))
+}
+
+/// The foot of `p` on a straight or a round rim, at the rim's end itself where it is past it by
+/// no more than `reach`, with its parameter; `None` past an end by more, or for any other curve.
+fn rim_foot(curve: &Curve, interval: &Extent1d, p: Point3, reach: f64) -> Option<(Point3, f64)> {
+    match curve {
+        Curve::Line(line) => {
+            let (lo, hi) = (line.point(interval.min()), line.point(interval.max()));
+            let along = hi - lo;
+            let length = along.length();
+            let s = (p - lo).dot(along) / length;
+            if !(s >= -reach && s <= length + reach) {
+                return None;
+            }
+            let s = s.clamp(0.0, length);
+            let t = interval.min() + (interval.max() - interval.min()) * (s / length);
+            Some((lo + along * (s / length), t))
+        }
+        Curve::Circle(ring) => {
+            let r = ring.radius().mm();
+            let at = ring.invert(p, Some(interval)).into_foot().at;
+            let t = at.clamp(interval.min(), interval.max());
+            // Past an end the foot is the end, `p` off it along the rim by its turn.
+            ((at - t).abs() * r <= reach).then(|| (ring.point(t), t))
+        }
+        _ => None,
+    }
+}
+
+/// The most a straight rim stands off the plane through `q` square to `m`, at an end, as the
+/// height over a plane is affine along it; or a round one's whole circle, its centre's height and
+/// its radius times the sine between the planes. `None` for any other curve.
+fn rim_off(curve: &Curve, interval: &Extent1d, (q, m): (Point3, Vec3)) -> Option<f64> {
+    let off = |p: Point3| (p - q).dot(m).abs();
+    match curve {
+        Curve::Line(line) => {
+            Some(off(line.point(interval.min())).max(off(line.point(interval.max()))))
+        }
+        Curve::Circle(ring) => {
+            let f = ring.frame();
+            Some(off(f.origin()) + ring.radius().mm() * f.z().cross(m).length())
+        }
+        _ => None,
+    }
 }
 
 /// A vertex where exactly three planar faces meet: its point, and each face with its
