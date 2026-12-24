@@ -128,6 +128,7 @@ mod hull;
 mod intersect;
 mod invert;
 mod iso;
+mod match_side;
 mod meet;
 mod meet_curvature;
 mod net_crossing;
@@ -241,6 +242,7 @@ pub use intersect::{
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
+pub use match_side::{MatchSideError, match_side};
 pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};

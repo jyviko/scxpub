@@ -71,6 +71,7 @@ mod across;
 mod bicubic;
 mod coons;
 mod curvature;
+mod dome;
 mod folds;
 mod gordon;
 mod hermite;
@@ -997,6 +998,7 @@ pub use bicubic::{
     cross_derivative, fit_cross_ends,
 };
 pub use coons::{coons, coons_chamfer};
+pub use dome::{LoopDome, LoopPointFn, MAX_CONTACT, dome_loop};
 pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
     gordon_across, loft_curves,
