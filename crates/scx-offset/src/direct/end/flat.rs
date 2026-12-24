@@ -143,7 +143,7 @@ pub(super) fn event(
     // chord that goes last still stands. All of the enclosure is within
     // it: where the rounding reaches past, the flat stays.
     let gone = d > 0. && left.hi <= zone;
-    if !change && !gone {
+    if !change && !gone && !shared_tip(b, id, tick)? {
         return lift(b, id, up, d, (&wall, to), round, tick);
     }
     // Other flats must miss the entire swept segment. A point cut
@@ -183,6 +183,42 @@ pub(super) fn event(
     } else {
         Event::Shorten
     })
+}
+
+/// At first contact a fixed chord can end in a single vertex
+/// shared by both patches of the wall. Retrimming only one patch
+/// would read the other end of its trim as a self touch. Section
+/// the cylinder instead, even when the moving chord still fits.
+fn shared_tip(b: &Brep, id: FaceId, tick: &mut dyn FnMut() -> Option<()>) -> Option<bool> {
+    for u in b.face(id)?.uses() {
+        tick()?;
+        let wall = b.face(u.edge().fins().find(|f| f.face != id)?.face)?;
+        if !matches!(wall.surface(), Surface::Cylinder(_)) {
+            continue;
+        }
+        for side in wall.uses() {
+            tick()?;
+            let edge = side.edge();
+            for v in [edge.start(), edge.end()] {
+                if v.edges().take(5).count() != 4 {
+                    continue;
+                }
+                // A four-way corner where several planes meet a
+                // single patch does not split the cylindrical wall.
+                let mut neighbours = v.edges().flat_map(|e| e.fins().map(|f| f.face));
+                if !neighbours.clone().any(|f| f == id)
+                    && neighbours.any(|f| {
+                        f != wall.id()
+                            && b.face(f)
+                                .is_some_and(|g| matches!(g.surface(), Surface::Cylinder(_)))
+                    })
+                {
+                    return Some(true);
+                }
+            }
+        }
+    }
+    Some(false)
 }
 
 /// A plane crossing a vertex or an extremum on a rim cannot in
@@ -232,7 +268,7 @@ fn inward(
             hit |= h < -zone && h - d >= -round;
         }
     }
-    if !hit || !kept {
+    if !kept || (!hit && !shared_tip(b, id, tick)?) {
         return None;
     }
     convex(b, tick)

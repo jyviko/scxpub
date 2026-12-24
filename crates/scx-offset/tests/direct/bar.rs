@@ -989,3 +989,221 @@ fn a_cap_passes_every_event_of_a_tapering_rim() {
         }
     });
 }
+
+#[test]
+fn a_flat_loses_the_same_chords_far_from_the_origin() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let s = scx_num::fmath::sin(0.05);
+    let (bar, id) = bar(s, cx);
+    let limit = 11. * (1. - s * s).sqrt() - 10.5;
+    let first = limit - 8.5 * s;
+    let last = limit + 8.5 * s;
+    let mut draft = bar.edit();
+    let shift = Vec3::new(1e6, -3.5e5, 1.1e6);
+    draft.transform(&Affine::translation(shift), &doc).unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    for d in [
+        first,
+        last - 0.01,
+        last - 2e-5,
+        last - 1.1e-5,
+        last,
+        last + 0.01,
+    ] {
+        let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx).unwrap();
+        let kept = made.changes.faces.kept(id);
+        assert_eq!(kept.len(), usize::from(d < last));
+        // Volume alone cannot distinguish a very short chord from contact.
+        for &flat in &kept {
+            let face = made.body.face(flat).unwrap();
+            if d > first {
+                assert_eq!(face.uses().count(), 2);
+            }
+            for side in face.uses() {
+                let edge = side.edge();
+                for point in [edge.start().point(), edge.end().point()] {
+                    assert!((point.x - shift.x + 11.5 + d).abs() < 1e-9);
+                }
+            }
+        }
+        assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-6);
+        no_tool(&made.changes);
+    }
+}
+
+#[test]
+fn the_other_flat_can_move_after_the_first_chord_shrinks_to_a_point() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for s in [0.04_f64, -0.04] {
+        let (b, id) = bar(s, cx);
+        let first = 11. * (1. - s * s).sqrt() - 10.5 - 8.5 * s.abs();
+        let cut = direct::move_faces(&b, &[id], Motion::Offset(mm(first)), cx)
+            .unwrap()
+            .body
+            .compact()
+            .0;
+        let side = cut
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y.abs() > 0.99))
+            .unwrap()
+            .id();
+        for d in [-0.125, 0.125] {
+            let moved = direct::move_faces(&cut, &[side], Motion::Offset(mm(d)), cx).unwrap();
+            let want = volume(s, first) + volume(0., d) - volume(0., 0.);
+            assert!((valid(&moved.body, cx) - want).abs() < 1e-6);
+            assert_eq!(moved.changes.faces.kept(side).len(), 1);
+            no_tool(&moved.changes);
+        }
+    }
+}
+
+/// The distance to the last support can be shorter than the
+/// zone even while the segment height and both rails are resolved.
+#[test]
+fn a_short_chord_stays_on_the_asked_plane_until_contact() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for s in [-0.04_f64, 0.04] {
+        let (b, id) = bar(s, cx);
+        let last = 11. * (1. - s * s).sqrt() - 10.5 + 8.5 * s.abs();
+        for gap in [0.00004, 0.00002, 0.000011] {
+            let d = last - gap;
+            let target = b
+                .face(id)
+                .unwrap()
+                .surface()
+                .transformed(&Affine::translation(Vec3::new(-d, 0.3 * d, 0.)))
+                .unwrap()
+                .0;
+            let made = direct::replace_faces(&b, &[(id, target.clone())], cx).unwrap();
+            no_tool(&made.changes);
+            let kept = made.changes.faces.kept(id);
+            let [flat] = kept.as_slice() else {
+                panic!("expected one surviving flat")
+            };
+            let piece = made.body.face(*flat).unwrap();
+            assert_eq!(piece.surface(), &target);
+            assert_eq!(piece.uses().count(), 2);
+            let c = (1. - s * s).sqrt();
+            let width = 2. * ((gap / c) * (22. - gap / c)).sqrt();
+            let chord = piece
+                .uses()
+                .find(|u| {
+                    matches!(
+                        u.edge().shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: scx_curve::Curve::Line(_),
+                            ..
+                        }
+                    )
+                })
+                .unwrap()
+                .edge();
+            assert!((chord.start().point().distance(chord.end().point()) - width).abs() < 1e-8);
+            assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-6);
+            for by in [gap, gap + 0.01, -0.2] {
+                let next =
+                    direct::move_faces(&made.body, &[*flat], Motion::Offset(mm(by)), cx).unwrap();
+                no_tool(&next.changes);
+                assert_eq!(next.changes.faces.kept(*flat).is_empty(), by >= gap);
+                assert!((valid(&next.body, cx) - volume(s, d + by)).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+/// PF7713. Where a plane's origin lies on the plane says nothing about how much of the bar it
+/// still cuts: two resolutions short of tangency the flat stays, however far off that origin is.
+#[test]
+fn a_flat_anchored_far_along_itself_stays_until_tangency() {
+    in_both(|cx| {
+        let (b, id) = bar(0., cx);
+        let x = b.face(id).unwrap().surface();
+        let target = x
+            .transformed(&Affine::translation(Vec3::new(-0.25, 1e9, 0.)))
+            .unwrap()
+            .0;
+        let set = direct::replace_faces(&b, &[(id, target)], cx).unwrap();
+        let kept = set.changes.faces.kept(id);
+        for (left, stays) in [(2e-5, true), (0., false)] {
+            let step = Motion::Offset(mm(0.25 - left));
+            let made = direct::move_faces(&set.body, &[kept[0]], step, cx).unwrap();
+            assert_eq!(!made.changes.faces.kept(kept[0]).is_empty(), stays);
+            assert!((valid(&made.body, cx) - volume(0., 0.5 - left)).abs() < 1e-6);
+        }
+    });
+}
+
+/// A flat moved to an explicit plane that stops within half a resolution of the place where its
+/// first chord goes. The section keeps an edge there that lies on the plane within the resolution
+/// only, and the face still takes the plane asked for, frame and all.
+#[test]
+fn a_flat_takes_the_plane_asked_for_beside_its_first_chord_point() {
+    in_both(|cx| {
+        for s in [-0.04, 0.01, 0.04] {
+            let (b, id) = bar(s, cx);
+            let first = 11. * (1. - s * s).sqrt() - 10.5 - 8.5 * f64::abs(s);
+            for left in [5e-6, 4.8e-6, 4.6e-6] {
+                let d = first - left;
+                let target = b
+                    .face(id)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(-Vec3::X * d))
+                    .unwrap()
+                    .0;
+                let made = direct::replace_faces(&b, &[(id, target.clone())], cx).unwrap();
+                let kept = made.changes.faces.kept(id);
+                assert_eq!(made.body.face(kept[0]).unwrap().surface(), &target);
+                assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-7);
+            }
+        }
+    });
+}
+
+/// PF7713. A stroke shorter than the resolution can take the last of a flat. What it leaves,
+/// 7e-6 high along the whole post, is recorded whichever way the wall's axis is stored.
+#[test]
+fn a_last_stroke_under_the_resolution_records_what_it_leaves() {
+    in_both(|cx| {
+        for down in [false, true] {
+            let side = (Point3::new(0.6, 0., 0.), Vec3::new(1., 1., 0.));
+            let (b, ..) = oblique(down, side, cx);
+            let id = b
+                .faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.5)
+                })
+                .unwrap()
+                .id();
+            let last = 1. - 0.6 / 2_f64.sqrt();
+            let near =
+                direct::move_faces(&b, &[id], Motion::Offset(mm(last - 1.5e-5)), cx).unwrap();
+            let kept = near.changes.faces.kept(id);
+            let [face] = kept[..] else {
+                panic!("{down}: {kept:?}")
+            };
+            assert!(near.body.removed().is_empty());
+            let end =
+                direct::move_faces(&near.body, &[face], Motion::Offset(mm(8e-6)), cx).unwrap();
+            assert!(end.changes.faces.kept(face).is_empty());
+            let [r] = end.body.removed() else {
+                panic!("{down}: {:?}", end.body.removed())
+            };
+            let depth: f64 = 7e-6;
+            let area = 10. * 2. * (depth * (2. - depth)).sqrt();
+            // A circular segment fills 2/3 of its rectangle, and a little more.
+            assert!(
+                r.area >= area * (1. - 1e-6) && r.area <= area * (1. + 1e-6),
+                "{down}: {r:?}"
+            );
+            assert!(r.bound >= area * depth * 2. / 3. && r.bound <= area * depth * (1. + 1e-6));
+            assert!((valid(&end.body, cx) - 10. * std::f64::consts::PI).abs() < 1e-8);
+        }
+    });
+}
