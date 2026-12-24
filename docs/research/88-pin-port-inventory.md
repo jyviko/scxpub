@@ -160488,6 +160488,14 @@ coefficients, are now no less than how far the cut coefficients lie from the sur
 is not twice that rounding is none. That size alone is too coarse for every piece: beside a touch it is up to 58 times what
 the cut lost, and it left a loft hinged at a touch undecided.
 
+**A piece on another copy** (t2, 1265F). Past a closed net's domain a piece is cut from the window its ends are taken back to, and it
+bears the ends asked for. That shift rounds, and with it the parameter: a knot at 1/16 + 2^-53 is 17/16 on the next copy, and on a
+steep span 2^-20 wide the piece lay 5.8e-11 off a bound under 1e-13 (1.5e-5 at 2^-38). `restricted_from` (scx-surface) now names the
+window, `Net::of` reads the stored numbers there, and `strayed` adds how far the surface moves over the two windows' distance, measured
+exactly and bounded over every whole span it reaches. An exact shift adds nothing. Where a knot is crossed the surface is no one
+polynomial over the piece, and no bound of its coefficients is stated, so no slopes are proved from it. Where the distance reaches past the
+domain's end there is no net.
+
 **Nothing found between two parameters** (`net::grain`). In the same control the wall's places at neighbouring parameters
 stand 6.1e-5 mm apart, with the sheet between two of them. No parameter names the crossing, so the trace found nothing and said so.
 Where the survey leaves pairs, the trace finds nothing, and the next parameter of a net side can stand farther off than the

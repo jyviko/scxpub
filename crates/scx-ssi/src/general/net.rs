@@ -11,11 +11,13 @@
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::certified::gamma;
+use scx_num::expansion::Expansion;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, cmax};
 use scx_nurbs_surface::bezier::{Patch, patches_within};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{Surface, restricted_from};
 
 /// The rational Bernstein form of a surface over one piece: `x(s, t) = H(s, t) / W(s, t)` on
 /// the unit square, `(s, t)` mapped affinely onto `uv` (`s` along u).
@@ -27,7 +29,8 @@ pub(crate) struct Net {
     pub(crate) w: Bernstein2,
     /// A bound of `|H / W - S|` at every uv of the piece, `S` the surface's own point.
     pub(crate) delta: f64,
-    /// A bound of the distance of each coefficient of `h` and of `w` from the surface's own.
+    /// A bound of the distance of each coefficient of `h` and of `w` from the surface's own;
+    /// infinite where the surface is not one polynomial over the piece ([`strayed`]).
     pub(crate) err: [f64; 2],
 }
 
@@ -50,6 +53,10 @@ impl Net {
     /// read, `max|H|` and `max W` are taken over the stored coefficients of the spans `uv` meets
     /// too ([`stored_size`]), and `None` is given where that rounding is not under half the least
     /// weight: the net's weights then say nothing of the surface's.
+    ///
+    /// Past the domain of a closed net the piece is another copy's: it is cut from the window its
+    /// ends are taken back to, and that rounds. Its point at a parameter is then the surface's a
+    /// little beside it, and the way between counts too ([`strayed`]).
     /// perf: one reading of the spans `uv` meets for each net cut from a NURBS surface.
     pub(crate) fn of(s: &Surface, uv: &Extent2d) -> Option<Self> {
         let n = s.to_nurbs(uv).ok()?;
@@ -105,9 +112,13 @@ impl Net {
         let here = sized(h_max, w_max)?;
         let (delta, err) = match s {
             Surface::Nurbs(own) => {
-                let (h_own, w_own) = stored_size(own, uv);
+                // The window of the surface's own knots the net was cut from, and what the net's
+                // parameters lying off it by a rounding adds.
+                let from = restricted_from(own, uv)?;
+                let (stray, strays) = strayed(own, uv, &from)?;
+                let (h_own, w_own) = stored_size(own, &from);
                 let most = sized(h_max.max(h_own), w_max.max(w_own));
-                let read = cut_error(own, uv, (p, q), &hs, &ws).map(|([eh, ew], least)| {
+                let read = cut_error(own, &from, (p, q), &hs, &ws).map(|([eh, ew], least)| {
                     let off = up(root * (eh + reach * ew));
                     (up(off / least), [eh, ew])
                 });
@@ -118,7 +129,13 @@ impl Net {
                     (read, most) => read.or(most)?,
                 };
                 let (hd, [hh, hw]) = here;
-                (hd.max(d), [hh.max(eh), hw.max(ew)])
+                let most = (hd.max(d), [hh.max(eh), hw.max(ew)]);
+                if stray == 0.0 && strays == [0.0; 2] {
+                    most
+                } else {
+                    let ((d, [eh, ew]), [sh, sw]) = (most, strays);
+                    (up(d + stray), [up(eh + sh), up(ew + sw)])
+                }
             }
             _ => here,
         };
@@ -181,30 +198,47 @@ pub(super) fn grain(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<f64> {
     let last = [last(uv.x_min(), uv.x_max()), last(uv.y_min(), uv.y_max())];
     let have = n.domain();
     let spans = if uv.is_contained_by(&have, 0.0) {
-        let whole = |axis: ParamAxis, lo: f64, hi: f64, [min, max]: [f64; 2]| {
-            let t = n.knots(axis);
-            let below = t.iter().copied().filter(|x| *x <= lo).fold(min, f64::max);
-            let above = t.iter().copied().filter(|x| *x >= hi).fold(max, f64::min);
-            [below, above]
-        };
-        let [a, b] = whole(
-            ParamAxis::U,
-            uv.x_min(),
-            uv.x_max(),
-            [have.x_min(), have.x_max()],
-        );
-        let [c, d] = whole(
-            ParamAxis::V,
-            uv.y_min(),
-            uv.y_max(),
-            [have.y_min(), have.y_max()],
-        );
-        Extent2d::from_bounds(a, c, b, d)?
+        spans_about(n, uv)?
     } else {
         have
     };
-    let mut most = 0.0_f64;
-    for held in Held::over(n, &spans)? {
+    way(n, &spans, last).map(|(point, _)| point)
+}
+
+/// The least rectangle of whole knot spans of `n` that holds `uv`, a window of its domain.
+fn spans_about(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Extent2d> {
+    let have = n.domain();
+    let whole = |axis: ParamAxis, lo: f64, hi: f64, [min, max]: [f64; 2]| {
+        let t = n.knots(axis);
+        let below = t.iter().copied().filter(|x| *x <= lo).fold(min, f64::max);
+        let above = t.iter().copied().filter(|x| *x >= hi).fold(max, f64::min);
+        [below, above]
+    };
+    let [a, b] = whole(
+        ParamAxis::U,
+        uv.x_min(),
+        uv.x_max(),
+        [have.x_min(), have.x_max()],
+    );
+    let [c, d] = whole(
+        ParamAxis::V,
+        uv.y_min(),
+        uv.y_max(),
+        [have.y_min(), have.y_max()],
+    );
+    Extent2d::from_bounds(a, c, b, d)
+}
+
+/// How far at most a place of `n` over `spans`, whole knot spans, moves where its parameters move by
+/// `by` along u and v within them: the point, and each coordinate of `w P` and `w`. Within one span
+/// the last two bound as well how far a coefficient of a piece moves with the piece's ends: it is the
+/// polynomial's polar form at the ends, `p` along u and `q` along v, and one of them moved by `by`
+/// changes it by at most `by` times the largest difference of neighbours over the span's width.
+/// `None` where the net cannot be read ([`Held::over`]).
+#[allow(clippy::cast_precision_loss)]
+fn way(n: &NurbsSurface<3>, spans: &Extent2d, by: [f64; 2]) -> Option<(f64, [f64; 2])> {
+    let (mut most, mut parts) = (0.0_f64, [0.0_f64; 2]);
+    for held in Held::over(n, spans)? {
         let (p, q) = held.degrees;
         let c = held
             .net
@@ -221,10 +255,13 @@ pub(super) fn grain(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<f64> {
             least = least.min(w.lo);
             far = far.max(size(h) / w.lo);
         }
-        let mut step = 0.0;
-        let ways = [(p, q + 1), (q, 1)].into_iter().zip(last).zip(held.widths);
-        for (((degree, stride), last), width) in ways {
-            let mut turn = 0.0_f64;
+        let (mut step, mut each) = (0.0, [0.0_f64; 2]);
+        let ways = [(p, q + 1), (q, 1)].into_iter().zip(by).zip(held.widths);
+        for (((degree, stride), by), width) in ways {
+            if by == 0.0 {
+                continue;
+            }
+            let (mut turn, mut turns) = (0.0_f64, [0.0_f64; 2]);
             for (k, (h, w)) in about.iter().enumerate() {
                 // the neighbour along the axis; along v a row's last has none
                 if stride == 1 && (k + 1) % (q + 1) == 0 {
@@ -233,13 +270,79 @@ pub(super) fn grain(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<f64> {
                 if let Some((g, v)) = about.get(k + stride) {
                     let d = [g[0] - h[0], g[1] - h[1], g[2] - h[2]];
                     turn = turn.max(size(&d) + far * (*v - *w).mag());
+                    if let (Some((a, _)), Some((b, _))) =
+                        (held.net.get(k), held.net.get(k + stride))
+                    {
+                        for (a, b) in a.iter().zip(b) {
+                            turns[0] = turns[0].max((*b - *a).mag());
+                        }
+                    }
+                    turns[1] = turns[1].max((*v - *w).mag());
                 }
             }
-            step += last * (degree as f64) * turn / (least * width.lo);
+            step += by * (degree as f64) * turn / (least * width.lo);
+            for (each, turn) in each.iter_mut().zip(turns) {
+                *each += by * (degree as f64) * turn / width.lo;
+            }
         }
-        most = most.max(up(up(step)));
+        // the new bound first: one that is no number is kept
+        most = cmax(up(up(step)), most);
+        for (part, each) in parts.iter_mut().zip(each) {
+            *part = cmax(up(up(each)), *part);
+        }
     }
-    most.is_finite().then_some(most)
+    (most.is_finite() && parts.iter().all(|x| x.is_finite())).then_some((most, parts))
+}
+
+/// How far a net cut from the window `from` of `n` and read over `uv` lies from the surface over
+/// `uv`, beside what the cut rounds ([`way`]'s bounds): 0 where the two windows are exactly a whole
+/// number of periods apart (row PF7345). The two maps of the piece onto the domain are affine, so
+/// they are farthest apart at an end of it, and the way between them may cross a knot: it is
+/// bounded over every whole span it reaches. The surface is then no one polynomial over the piece,
+/// and nothing bounds the coefficients: infinite. `None` where it reaches past the domain, or a
+/// knot where the surface may part.
+fn strayed(n: &NurbsSurface<3>, uv: &Extent2d, from: &Extent2d) -> Option<(f64, [f64; 2])> {
+    if from == uv {
+        return Some((0.0, [0.0; 2]));
+    }
+    // Along one axis, how far the ends lie apart at most, and the stretch between the two maps.
+    let along = |axis: ParamAxis, want: Extent1d, got: Extent1d| -> Option<(f64, [f64; 2])> {
+        if want == got {
+            return Some((0.0, [got.min(), got.max()]));
+        }
+        let period = n.period(axis)?;
+        let turns = ((want.min() - got.min()) / period).round();
+        let shift = Expansion::of(turns).mul(&Expansion::of(period));
+        let off = |want: f64, got: f64| Expansion::difference(want, got).sub(&shift).enclosure();
+        let (lo, hi) = (off(want.min(), got.min()), off(want.max(), got.max()));
+        // A knot at the window's own end is crossed by any step past it.
+        let below = |x: f64, by: f64| if by < 0.0 { (x + by).next_down() } else { x };
+        let start = below(got.min(), lo.lo);
+        let end = -below(-got.max(), -hi.hi);
+        Some((lo.mag().max(hi.mag()), [start, end]))
+    };
+    let (du, [a, b]) = along(ParamAxis::U, uv.x_interval(), from.x_interval())?;
+    let (dv, [c, d]) = along(ParamAxis::V, uv.y_interval(), from.y_interval())?;
+    if du == 0.0 && dv == 0.0 {
+        return Some((0.0, [0.0; 2]));
+    }
+    let reach = Extent2d::from_bounds(a, c, b, d)?;
+    if !reach.is_contained_by(&n.domain(), 0.0) {
+        return None;
+    }
+    let mut crossed = false;
+    for (axis, lo, hi) in [(ParamAxis::U, a, b), (ParamAxis::V, c, d)] {
+        for (x, times) in n.knot_vector(axis).breakpoints() {
+            if lo < x && x < hi {
+                if times > n.degree(axis) {
+                    return None;
+                }
+                crossed = true;
+            }
+        }
+    }
+    let (point, parts) = way(n, &spans_about(n, &reach)?, [du, dv])?;
+    Some((point, if crossed { [f64::INFINITY; 2] } else { parts }))
 }
 
 /// The largest stored `|w P|` and `w` of `n` over the spans `uv` meets, over all of it where `uv`
