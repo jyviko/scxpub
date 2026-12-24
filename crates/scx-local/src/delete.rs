@@ -9728,6 +9728,8 @@ fn cone_joins(
         let Some(Surface::Cone(s)) = draft.face(a).map(scx_brep::Face::surface) else {
             continue;
         };
+        // An axial section's transverse axis runs along the cone's: the same direction but for
+        // the rounding of the two frames. Only the order of the merges hangs on this.
         if s.frame()
             .z()
             .as_vec()
@@ -10087,6 +10089,7 @@ fn apply(
         let regions = crate::remove::Regions::merged(body, &plan.opened);
         crate::remove::reshell_draft(&mut draft, &regions)?;
     }
+    // perf: one face merge for each flat but one of a cone's closed ring, ahead of the heal's own.
     if plan.kept.len() > 1 {
         for edge in cone_joins(&draft, &plan.kept, |f| find(&root, f)) {
             cx.stop.check().map_err(|_| LocalError::Stopped)?;
@@ -10113,6 +10116,7 @@ fn apply(
     // their pcurves, at the ends of removed cuts. A rim can depend on
     // its opposite closing first. Revisit deferred joints on that seam
     // after the other joins, without running a second body heal.
+    // perf: each deferred joint is looked at once more, and no joint a third time.
     let mut pending = BTreeSet::new();
     for left in healed.left {
         if let scx_brep::Left {
@@ -10218,6 +10222,47 @@ fn anchored(
         .unwrap_or(interval)
 }
 
+/// Whether circle edge `e` bounds `face` with a whole rim: alone, or with one more arc of the
+/// same circle, the two meeting at one of the `pending` joints. Those passed the heal's strict
+/// link test and wait for their pcurves alone, so the two arcs are one circle in space already.
+fn whole_rim(
+    draft: &Draft,
+    e: scx_brep::Edge<'_, scx_brep::Drafting<'_>>,
+    face: FaceId,
+    protected: &BTreeSet<EdgeId>,
+    pending: &BTreeSet<VertexId>,
+) -> bool {
+    let circle = |e: &scx_brep::Edge<'_, scx_brep::Drafting<'_>>| match e.shape() {
+        Some(EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        }) if e.fins().any(|f| f.face == face) => Some(*c),
+        _ => None,
+    };
+    let ends =
+        |e: &scx_brep::Edge<'_, scx_brep::Drafting<'_>>| Some((e.start()?.id(), e.end()?.id()));
+    let (Some(c), Some((from, to))) = (circle(&e), ends(&e)) else {
+        return false;
+    };
+    if from == to {
+        return true;
+    }
+    [from, to].iter().filter(|v| pending.contains(v)).any(|&v| {
+        let Some(mid) = draft.vertex(v) else {
+            return false;
+        };
+        let mut around = mid.edges();
+        let (Some(j), Some(k), None) = (around.next(), around.next(), around.next()) else {
+            return false;
+        };
+        let other = if j.id() == e.id() { k } else { j };
+        !protected.contains(&e.id())
+            && !protected.contains(&other.id())
+            && ends(&other) == Some((to, from))
+            && circle(&other).is_some_and(|q| q == c)
+    })
+}
+
 /// A cut can leave the retained half of a conic with its original pcurve
 /// and the extended half with a newly projected one. Translation alone can
 /// make their chart coordinates differ in the last bits. Only consider
@@ -10263,24 +10308,9 @@ fn can_rewrite_joint(
                 )
                 || !a.fins().any(|f| f.face == x.face)
                 || !matches!(draft.face(x.face)?.surface(), Surface::Cone(_))
-                || !opposite.edges().any(|e| {
-                    let Some(a) = e.start() else {return false;};
-                    let Some(b) = e.end() else {return false;};
-                    if !matches!(e.shape(),Some(EdgeShape::Curve{curve: Curve::Circle(_),..})) || !e.fins().any(|f| f.face==x.face) {return false;}
-                    if a.id()==b.id(){return true;}
-                    // Two arcs may themselves be waiting on this rim. The
-                    // common vertex must have passed the same link test.
-                    let mid=if a.id()==opposite.id(){b}else{a};
-                    if !pending.contains(&mid.id()){return false;}
-                    let mut around=mid.edges();
-                    let (Some(j),Some(k),None)=(around.next(),around.next(),around.next()) else{return false};
-                    let other=if j.id()==e.id(){k}else{j};
-                    !protected.contains(&j.id()) && !protected.contains(&k.id()) &&
-                    other.fins().any(|f|f.face==x.face) &&
-                    other.start().map(scx_brep::Vertex::id)==Some(b.id()) &&
-                    other.end().map(scx_brep::Vertex::id)==Some(a.id()) &&
-                    matches!((e.shape(),other.shape()), (Some(EdgeShape::Curve{curve:p,..}),Some(EdgeShape::Curve{curve:q,..})) if p==q)
-                })
+                || !opposite
+                    .edges()
+                    .any(|e| whole_rim(draft, e, x.face, protected, pending))
             {
                 return None;
             }
