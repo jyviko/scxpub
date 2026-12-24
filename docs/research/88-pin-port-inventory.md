@@ -161567,8 +161567,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   that is a net or a swept curve, `closed::crossings` holds the rail off the whole edge by boxes, which no rail that ends on
   it can pass. At a join its own edge (out of the join's vertex, the chain's next link beside the face
   across: `accounts_for`) is let end the rail: over four rooms from the limit every tangent of the rail and every tangent of the edge near it are proved
-  30 degrees or more apart, so they meet at the limit alone and the rail does not come back (`leaves_once`), and the rest of
-  the edge is held off by boxes. At any other end, and off any other edge, the whole rail is held off as before (review 1259Y).
+  30 degrees or more apart, so they meet once at most (`leaves_once`), and the limit's gap to the edge over the sine of their
+  lean bounds how far in: no farther than the tolerance and what the two curves are off (`meets_within`,
+  review 1262K). The rest of the edge is held off by boxes. At any other end, and off any other edge, the whole rail is held off as before (review 1259Y).
 - **The chain at 2 under Prove.** The side's round is there a net to 6e-8 of the canal it stands for, and the whole of a closed form's
   bound was held to a thousandth of the tolerance, a limit for rounding. That distance now counts as `Closed::fit`, geometry, as a
   mitre's closing piece does: it is in the run's bound, up to half the tolerance (asked before a mitre adds its own piece's fit). The
@@ -161600,6 +161601,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   beside a fitted side the check calls that edge's poles too close (`InnerPoles`) at 1.99. Both were refused before.
 - sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: a pair of nets reads one face's bending
   at the edge's middle.
-- Tests: scx-blend `strip_beside_round.rs`, the `a_bare_end` tests; `closed.rs` `a_rail_leaves_its_join_s_edge_once` (an edge that
+- Tests: scx-blend `strip_beside_round.rs`, the `a_bare_end` tests; `closed.rs` `a_rail_crosses_its_join_s_edge_no_farther_in_than_the_tolerance`, `a_rail_leaves_its_join_s_edge_once` (an edge that
   comes back, the least lean), `a_second_trim_near_a_join_is_read_over_the_whole_rail`, `a_join_is_its_own_edge_s`; `still/net_reach.rs`;
   `plan.rs` `an_edge_between_two_faces_is_taken_only_where_there_is_one`; the lab case `spline_plate`, its option `end`.
