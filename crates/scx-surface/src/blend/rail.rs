@@ -2285,6 +2285,9 @@ impl Blend {
         side: Approach,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<Option<[f64; 4]>, E> {
+        if !self.held_along() {
+            return self.sampled_dx_by_breaks(t, x, side, near).map(Some);
+        }
         let d = SAMPLED_STEP * (1.0 + t.abs());
         let turn = |from: f64, to: f64| self.turning_knot_between(from, to);
         let one_sided = if turn(t.next_down(), t.next_up()).is_some() {
@@ -2303,6 +2306,49 @@ impl Blend {
         Ok(Some(core::array::from_fn(|i| {
             (at4(hi, i) - at4(lo, i)) / (2.0 * d)
         })))
+    }
+
+    /// [`Blend::sampled_dx`] of any blend but a chamfer held along its sections: where a spine knot
+    /// the feet turn at lies within two steps, one-sided on the piece `t` lies on (at the knot,
+    /// `side`'s), by the rule the net's knots follow there ([`breaks::one_sided`], row PF4398). Kept
+    /// as it was before the held chamfers (row `PF1992`), so their rule changes no round.
+    fn sampled_dx_by_breaks<E>(
+        &self,
+        t: f64,
+        x: [f64; 4],
+        side: Approach,
+        near: impl Fn(f64) -> Result<[f64; 4], E>,
+    ) -> Result<[f64; 4], E> {
+        let d = SAMPLED_STEP * (1.0 + t.abs());
+        // which way the difference reads: +1 above a turning knot (or at it from above),
+        // -1 below it, none (central) away from one
+        let one_sided = self
+            .turning_knot_between(t - 2.0 * d, t + 2.0 * d)
+            .map(|k| {
+                if t > k || (t == k && side == Approach::Above) {
+                    1.0
+                } else {
+                    -1.0
+                }
+            });
+        let Some(s) = one_sided else {
+            let (lo, hi) = (near(t - d)?, near(t + d)?);
+            return Ok(core::array::from_fn(|i| {
+                (at4(hi, i) - at4(lo, i)) / (2.0 * d)
+            }));
+        };
+        let combine = |rows: &[(&[f64; 4], f64)], h: f64| -> [f64; 4] {
+            core::array::from_fn(|i| rows.iter().map(|(r, c)| c * at4(**r, i)).sum::<f64>() / h)
+        };
+        // as the net's knots (row PF4398): the piece's own side, of the first order where
+        // the farther feet are not found, the other side's where its own are not
+        let side_of = |s: f64| {
+            near(t + s * d).map(|n| {
+                let far = near(t + 2.0 * s * d).ok();
+                breaks::one_sided(&x, &n, far.as_ref(), s * d, combine)
+            })
+        };
+        side_of(s).or_else(|e| side_of(-s).map_err(|_| e))
     }
 
     /// The feet's derivative at `t` (feet `x` there) read on `side` alone, by the difference of

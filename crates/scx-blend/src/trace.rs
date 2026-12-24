@@ -6293,10 +6293,12 @@ fn run<R: Reach>(
     // section may stand past its end, and the pin solves that end's ball on the section's
     // plane on its supports, extended by the same reach (WR-609); the run is cut back where
     // its rails cross the plane (`Run::cut_at`)
-    // row PF1992: a flat B-spline support is carried on as far as the trace is sized for the
-    // crossing, as the plane it lies on is
+    // row PF1992: a flat B-spline support of a chamfer held at its distances is carried on as far as
+    // the trace is sized for the crossing, as the plane it lies on is. A round keeps the pin's half
+    // domain, on which its net and its corners are built
+    let carried = asked.held_law(section);
     for (slot, crossing) in tracer.flat_past.iter_mut().zip(to_crossing) {
-        if crossing > 0.0 {
+        if carried && crossing > 0.0 {
             let by = search_reach(reach, crossing);
             for (d, s) in slot.iter_mut().zip(tracer.blend.whole_supports()) {
                 *d = room::flat_past(s.surface(), by, stop).map_err(|_| TraceError::Stopped)?;
