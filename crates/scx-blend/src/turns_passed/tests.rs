@@ -190,6 +190,33 @@ fn a_meeting_is_two_points_within_the_room() {
     assert_eq!(read(1.001), Meeting::Near);
 }
 
+/// t2 1259N: a strip `2^-44` short of a turn whose two ends stand exactly the room apart in height, and
+/// `2^-44` aside. Its nearest points are farther apart than the room by less than its last bit, which
+/// the rounded sum of squares loses, so it was said to lap. Neither is shown, whichever way it is read;
+/// with the room a thousandth more, the ends themselves show it.
+#[test]
+fn ends_the_room_apart_to_the_last_bit_are_not_said_to_lap() {
+    let end = 1.0 - scx_num::fmath::powi(2.0, -44);
+    let up = |t: f64, w: f64| w * ((t - 0.25) / 0.5).clamp(0.0, 1.0);
+    // below the first quarter's height and above the last's, the one rail's own at both ends
+    let off = |t: f64| {
+        if t < 0.25 {
+            -t * (0.25 - t)
+        } else if t > 0.75 {
+            (t - 0.75) * (end - t)
+        } else {
+            0.01 * (t - 0.25) * (0.75 - t)
+        }
+    };
+    for (w, want) in [(WITHIN, Lap::Open), (0.999 * WITHIN, Lap::Shown)] {
+        let low = |t: f64| up(t, w);
+        let high = |t: f64| up(t, w) + off(t);
+        each_way([&low, &high], end, &[], |rails, what| {
+            assert_eq!(lap(rails), Some(want), "{w} {what}");
+        });
+    }
+}
+
 /// A strip short of a turn is apart from itself, its tips 0.1 from each other round the tube; with
 /// its tips on each other it laps, and one that comes back to its start without going round does
 /// not.

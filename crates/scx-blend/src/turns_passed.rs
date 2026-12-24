@@ -209,8 +209,18 @@ fn laps(
     let ends = |r: &FaceRail| [r.over.min(), r.over.max()];
     // the two crossings on each other a turn apart
     let [w0, w1] = ends(a).map(|t| along(a, axis, t));
-    if a.end_point(0).distance(a.end_point(1)) <= within {
-        return Ok(((w1 - w0).abs() > 0.5 * l).then_some(Lap::Shown));
+    // said only of two points enclosed (t2 1259N): a sum of squares that rounds down onto the room
+    // is no meeting. Where the enclosures leave either open the search below reads the ends as any
+    // other pair of points
+    let [e0, e1] = ends(a).map(|t| Stretch::new(a, [t, t], Some((axis, 0.0))));
+    if farthest(e0.at, e1.at) <= within {
+        let on = e1.along - e0.along;
+        if on.lo > 0.5 * l || on.hi < -0.5 * l {
+            return Ok(Some(Lap::Shown));
+        }
+        if on.lo >= -0.5 * l && on.hi <= 0.5 * l {
+            return Ok(None);
+        }
     }
     // the other face's rail may be read a whole number of turns off this one's: from the end the
     // two share
@@ -323,6 +333,13 @@ impl Stretch {
     }
 }
 
+/// The farthest apart two points in these boxes can stand, never below it.
+fn farthest(x: Point3<Ivl>, y: Point3<Ivl>) -> f64 {
+    let d = [x.x - y.x, x.y - y.y, x.z - y.z].map(Ivl::mag);
+    // each step rounded by at most half an ulp
+    d.iter().map(|d| d * d).sum::<f64>().sqrt() * (1.0 + 8.0 * f64::EPSILON)
+}
+
 /// Whether two rails come within `within` of each other anywhere over their runs; `on` counts
 /// only points that stand half a turn or more apart along the face. The runs are halved until
 /// each pair of pieces is proved apart by the boxes that enclose them, or a pair near enough has two
@@ -369,10 +386,7 @@ fn meet(
             }
             // boxes that near may still hold pieces that stand clear (t2 1257M point 3): a meeting is
             // two points, the farthest their enclosures allow
-            let [x, y] = [p.middle(a), q.middle(b)];
-            let d = [x.x - y.x, x.y - y.y, x.z - y.z].map(Ivl::mag);
-            let far = d.iter().map(|d| d * d).sum::<f64>().sqrt() * (1.0 + 8.0 * f64::EPSILON);
-            if far <= within {
+            if farthest(p.middle(a), q.middle(b)) <= within {
                 return Ok(Meeting::Met);
             }
             if longest <= FINEST * within {
