@@ -159367,6 +159367,6 @@ The NURBS twin of the body above was refused as too large where its plain body b
   that side, to the proved bound of their own rounding, no sampling and no tolerance. Any of the four sides. The net is not read as a
   sphere. The rule only leaves a section unjudged, as on the exact sphere, so it can add no refusal.
 - **A real cut beside a pole is still found**: a bridge over a slot with the pole in the middle of its top, on the sphere and on its net, in
-  both modes, the same size named (`a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too`).
+  both modes, refused at 5 and not at 3 (`a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too`).
 - Tests: `the_nurbs_twin_s_round_is_not_judged_by_a_ball_past_its_pole`, `a_point_past_a_net_s_pole_is_past_the_sphere_s`, and the control.
   sampled: none new (`BandCutSections` covers the sections left unjudged, as before). retries: none. pin-shape: none.
