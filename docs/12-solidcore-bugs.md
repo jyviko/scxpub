@@ -404,6 +404,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slight-twist-crossing-answered-as-a-touch`](#slight-twist-crossing-answered-as-a-touch): a flat patch and a net twisting 1e-4 about its side cross along a millimetre, and the intersector gives one corner point.
 - [`sheared-patch-curvature-misread`](#sheared-patch-curvature-misread): on a face whose parameters lean far along it, the round's test of the face's curvature reads a wrong curvature, the block's volume is read wrong, and a round that fits is refused.
 - [`pin-raised-top-join-on-a-curvature-round-nets-refused`](#pin-raised-top-join-on-a-curvature-round-nets-refused): a rounded plate's flat top pulled up and joined, over a curvature-continuous round, is refused when the faces are NURBS.
+- [`drum-rim-six-holes-shell-wall-folds`](#drum-rim-six-holes-shell-wall-folds): a drum whose rounded rim six holes break out through is refused a shell (`WallFolds`) that builds without the rounds, and with one or two holes.
 
 ## Wrong solids
 
@@ -7179,3 +7180,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (row PF7372): builds the hole opened into the round at every place, Full clean. Until then it built the first 0.0636 mm3 short at most places and refused at the others.
 - Evidence: crates/scx-blend/tests/consumed.rs `a_mouth_touching_a_rim_round_s_contact_opens_at_every_turn`, `a_mouth_touching_a_straight_round_s_contact_opens_at_every_turn`.
 - Row: none for the refusal (scx right). Seen: pin 6fc7c8262c.
+
+### `drum-rim-six-holes-shell-wall-folds`
+
+**A drum whose rounded rim six holes break out through is refused a shell as folding; with fewer holes, or without the rounds, it builds.**
+- Input: a drum r 35, 50 high, six holes r 5 from z = 30 up, their axes on a circle r 32 at 0, 60, ... 300 degrees, each broken out through the side. The rim and the holes' edges at the top rounded 0.5. Shelled 2 inward, open at the bottom.
+- Truth: 30678.29704. The outside volume is the rounded input's, as measured, not derived. The cavity is derived: the wall is wider than the rounds, so it is that of the drum with sharp edges, r 33 up to z = 48 less six holes grown to r 7 from z = 28 up: `pi 33^2 48 - 6 * 20 * lens(33, 7, 32)`, `lens` the area two circles share.
+- solidcore (pin bce254529d, all fixes on): `WallFolds { largest: 1.46e-23 }` at (-20.446, -28.407, 30). Without the rounds it builds, 30698.146723; rounded with one hole 28615.565130, with two 29025.187852. Those three agree with the same sum.
+- scx (row PF7688): builds it in both modes, to 1e-9 of that sum.
+- Evidence: scx-offset `tests/rim_through_holes.rs`. Seen: pin bce254529d.

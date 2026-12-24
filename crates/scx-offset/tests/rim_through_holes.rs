@@ -238,7 +238,8 @@ fn stretches_that_would_cross_are_refused() {
 /// The acid test's cone: r 100 to 40 over 200, holes r 5 from z = 150 round r 32, the side
 /// drafted to 18 degrees, the rim and the holes' edges at the top rounded 0.5. The cavity is
 /// that of the body with sharp edges, whose own shell's volume is derived apart from both
-/// kernels (202872.719, six holes).
+/// kernels (202872.719, six holes). The figure for one hole is scx's own measurement from
+/// before the row, not an outside value.
 #[test]
 fn a_drafted_cone_rounded_through_six_holes_shells() {
     let own = fmath::atan(0.3);

@@ -22,14 +22,15 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, Plan, RING_PIECES, anchored, arc_between, keeps_out, misses_boxes, net_apart,
-    outside_trim, planning, surface_pieces, within,
+    Band, Distances, Plan, RING_PIECES, Stretch, anchored, arc_between, keeps_out, misses_boxes,
+    nearest_run, net_apart, outside_trim, planning, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -1499,4 +1500,87 @@ fn a_new_arc_starts_at_the_old_ones_end_only_within_the_vertex_s_reach() {
     assert_eq!(end(&with(1.5e-5, None), &stays, &curve, t), t);
     assert_eq!(end(&with(1.5e-5, Some(2e-5)), &stays, &curve, t), 1.0);
     assert_eq!(end(&with(0.5e-5, None), &stays, &curve, 1.0 + 0.5e-6), 1.0);
+}
+
+/// The circle of radius 10 about the origin as an exact closed net clamped at the angle `cut`,
+/// over `[0, 1]`: no period, its start and end one point.
+fn clamped_circle(cut: f64) -> Curve {
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for k in 0..8 {
+        let (r, w) = if k % 2 == 0 {
+            (10.0, 1.0)
+        } else {
+            (10.0 / half, half)
+        };
+        let a = cut + f64::from(k) * core::f64::consts::FRAC_PI_4;
+        points.push([r * fmath::cos(a), r * fmath::sin(a), 0.0]);
+        weights.push(w);
+    }
+    points.push(points[0]);
+    weights.push(1.0);
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    let knots = KnotVector::new(2, knots).unwrap();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points, Some(weights)).unwrap(),
+    ))
+}
+
+/// A stretch of two fifths of a closed section, from .8 to .2 of a turn, holds the one from .85
+/// to .95 and shares nothing with the one from .4 to .6, wherever the section is cut and
+/// whichever way it and the edges run. Two that share an end are apart on a circle; a net's
+/// section may cross itself for all its parameters say, so there it is not shown.
+#[test]
+fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
+    let doc = Document::default();
+    let made = scx_make::cylinder(&upright(), mm(10.0), mm(4.0), &mut PlainCx::new().cx(&doc));
+    let body = made.unwrap().body;
+    let face = body.faces().next().unwrap().id();
+    let res = doc.resolution();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut work = planning(
+        &body,
+        (res, res.xsect().mm()),
+        &mut budget,
+        &stop,
+        Distances::Automatic,
+    );
+    // in turns, from a direction off the axes
+    let angle = |t: f64| 0.3 + t * core::f64::consts::TAU;
+    let on = |t: f64| {
+        let a = angle(t);
+        Point3::new(10.0 * fmath::cos(a), 10.0 * fmath::sin(a), 0.0)
+    };
+    let circle = Curve::Circle(Circle::new(upright(), mm(10.0), Sense::Forward).unwrap());
+    let mut sections = vec![circle];
+    // the cut in the long stretch, in the one inside it, in the one across, and in none
+    sections.extend([0.0, 0.9, 0.5, 0.3].map(|t| clamped_circle(angle(t))));
+    let (long, inside, across, next) = ([0.8, 1.2], [0.85, 0.95], [0.4, 0.6], [0.2, 0.3]);
+    for c in sections.iter().flat_map(|c| [c.clone(), c.reversed()]) {
+        let conic = matches!(c, Curve::Circle(_));
+        for turned in [false, true] {
+            let mut stretch = |[a, b]: [f64; 2]| {
+                let (from, to) = if turned {
+                    (on(b), on(a))
+                } else {
+                    (on(a), on(b))
+                };
+                let middle = on(0.5 * (a + b));
+                let (run, against) = nearest_run(&mut work, &c, from, to, &[middle])
+                    .unwrap()
+                    .unwrap();
+                let edge = run.build(&mut work).unwrap().unwrap();
+                assert!(edge.0.point(edge.1.mid()).distance(middle) < 1.0);
+                let ends = if against { [to, from] } else { [from, to] };
+                Stretch::of(&mut work, face, &c, edge, ends).unwrap()
+            };
+            let [l, i, a, n] = [long, inside, across, next].map(&mut stretch);
+            for (s, o, want) in [(&l, &i, false), (&l, &a, true), (&l, &n, conic)] {
+                assert_eq!(s.clear_of(o, &work.held).unwrap(), want, "{c:?} {turned}");
+                assert_eq!(o.clear_of(s, &work.held).unwrap(), want, "{c:?} {turned}");
+            }
+        }
+    }
 }

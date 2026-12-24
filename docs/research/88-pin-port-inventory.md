@@ -153487,12 +153487,18 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
   of radius `r` lies in its supports' corner, where no ball of the wall's radius `t >= r` inside the body reaches, so the body with its
   rounds and the body without them have one offset by `t` (`crates/scx-offset/src/drop.rs`).
 - **Here** (`band`, closed form, scx-local `delete.rs`): a side may take several stretches, and its own seam inside a stretch is a spoke
-  there, run on along its line to the top like any other; it is not moved. The new edges of one side are shown to share no more than their
-  ends over their whole length: on one section curve by their parameter ranges, on two by their boxes (`Stretch`). The top's new loop is
-  read as a region once built. What is not shown is refused by the name the gap had.
+  there, run on along its line to the top like any other; it is not moved. The top must be a plane, so that its new loop is read as a region
+  once built: two different sides may cross on a curved one, and there a side in several stretches is refused as before. The new edges of one
+  side are shown to share no more than their ends over their whole length (`Stretch`). On one section curve the parameters each really runs
+  over, two intervals through the cut of a closed one, may not overlap; that is enough on a line or a conic. On a net's section, or on two
+  sections, their boxes must be apart too. What is not shown is refused by the name the gap had.
 - **Open: walls that are nets.** The drum with its walls alone made nets shells without its rounds (one hole and two) and is refused with
   them: `NotEnclosed` where a hole's seam lies inside the rim, and with two holes; a loop open by one turn of the wall (`LoopOpen`) with
   one hole whose seam lies outside. Cause not found. With every face a net, two holes: `MixedLoops`, and `FacesUndecided` without rounds.
+- **Open.** Two stretches of a net's section that share an end (the net's own seam between them) are not shown apart, so refused.
+- **References.** The cone with six holes is held to a volume derived apart from both kernels. The one-hole figure, 185939.656849, is what scx
+  itself measured before this row, not an outside value. The pin refuses the six-hole rounded drum (docs/12 `drum-rim-six-holes-shell-wall-folds`).
 - **Open.** Two holes that run into each other lose their rounds, but their shell is refused `EndsPassed`, with or without rounds.
-- tests: `crates/scx-offset/tests/rim_through_holes.rs`, both modes. sampled: none new. retries: none. slow-downs: a side met more than
+- tests: `crates/scx-offset/tests/rim_through_holes.rs`, both modes; `stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over`
+  (scx-local `delete/tests.rs`). sampled: none new. retries: none. slow-downs: a side met more than
   once has each pair of its new edges compared.
