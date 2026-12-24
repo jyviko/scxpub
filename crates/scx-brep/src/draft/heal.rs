@@ -676,10 +676,10 @@ fn unproved(r: &Recorded) -> Recorded {
 /// (PF2139, PF7524), as proof of the claim given with it, which must hold of `off` as well;
 /// `None` where none did.
 ///
-/// `off` is how far their uses say the edges stand from their faces, and the basis of one that
-/// is not certified ([`Draft::stood_off`]): a blend's rail on its group's one form stands that
-/// far from the intersection before it moves (PF7072). The record counts it, and is no
-/// certificate where it is none.
+/// `off` is how far their uses say the edges stand from their faces, and the basis of those that
+/// are not certified ([`Draft::stood_off`]): a blend's rail on its group's one form stands that
+/// far from the intersection before it moves (PF7072). The record counts it and owes what they
+/// owe, whether the pair had a record or not, and is no certificate where one of them is none.
 #[allow(clippy::option_option)] // no answer, and an edge with no record
 fn moved(
     kept: Option<Arc<Recorded>>,
@@ -699,20 +699,28 @@ fn moved(
             by
         };
         let acc = Accuracy::new(Length::from_mm(sum))?;
-        let basis = owed.unwrap_or_else(|| {
-            Basis::Certified(Cert {
-                claim,
-                bound: acc.length(),
-                method,
-                reads: Reads::NONE,
-            })
-        });
-        return Some(Some(Arc::new(Recorded { acc, basis })));
+        let record = match owed {
+            Some(basis) => restated(&Recorded { acc, basis }, acc),
+            None => Recorded {
+                acc,
+                basis: Basis::Certified(Cert {
+                    claim,
+                    bound: acc.length(),
+                    method,
+                    reads: Reads::NONE,
+                }),
+            },
+        };
+        return Some(Some(Arc::new(record)));
     };
     // rounded up
     let sum = (k.acc.length().mm().max(off) + by) * (1.0 + f64::EPSILON);
     let acc = Accuracy::new(Length::from_mm(sum))?;
-    Some(Some(Arc::new(restated(&k, acc))))
+    let mut record = restated(&k, acc);
+    if let Some(owed) = owed {
+        record.basis = record.basis.join(owed);
+    }
+    Some(Some(Arc::new(record)))
 }
 
 /// `r` stating `acc` in place of its own accuracy: no longer proved, its bound written anew.
@@ -2069,7 +2077,8 @@ impl Draft {
     }
 
     /// How far `edges` may stand from `faces` by their uses' records: the largest bound, and the
-    /// basis of one that is not certified, if any.
+    /// basis of those that are not certified, if any, which owes what each of them owes, whichever
+    /// is the largest and whichever face comes first.
     fn stood_off(&self, edges: &[EdgeId], faces: &[FaceId]) -> (f64, Option<Basis>) {
         let records = faces
             .iter()
@@ -2080,7 +2089,7 @@ impl Draft {
             .filter_map(|u| u.bound.as_ref());
         records.fold((0.0, None), |(off, unproved), r| {
             let own = (!matches!(r.basis, Basis::Certified(_))).then_some(r.basis);
-            (r.acc.length().mm().max(off), unproved.or(own))
+            (r.acc.length().mm().max(off), both(unproved, own))
         })
     }
 

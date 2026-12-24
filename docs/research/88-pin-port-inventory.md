@@ -157026,13 +157026,16 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
 - **Figures** (the seven progress corpora, both arms run on every join that measures): 342 joins under Sample. The searches took 1112 ms, the samples
   5.6 ms. The two agree to the decade where a piece stands off by `1e-10` or more. Below that the sampled figure is up to `3.3e-11`
   under the search's upper end, which is a bound's width and not a distance found; no least width is added.
+- **What the uses owe** (review 1259L): the record kept the basis of the first use that is not certified, so what it owed hung on the order of the
+  faces, and a pair that had a record dropped it. Now every use's debts are joined and carried on, with the pair's own record and without one,
+  beside what a sampled distance owes. A use that is only measured still leaves no certificate.
 - **What share the search was**: up to 71 % of a small fillet (48 of 68 ms), 30 % of a socket rim's beside a channel, 17 % of a tube joint's.
   Two callers in the Blend hold nearly all of it. `made_merge::across_shared_nets` (761 ms, 15 joins, the largest shares) hands on its
   proofs and so takes the samples. `insert::once_routed` joins a side edge to its continuation by `join_curves_at`, which has no proofs and
   always proves: its 316 ms in 25 joins, up to 17 % of a tube joint's fillet, stay under Sample too.
 - tests: `crates/scx-brep/tests/heal.rs`, `a_joint_knot_s_removal_counts_how_far_pieces_that_state_nothing_stand_off` (no use bound, the first
   piece's, the second's; Prove, Sample, and Sample past the resolution), `a_certificate_of_two_faces_one_by_one_does_not_speak_of_where_they_meet`
-  (now both joins). sampled: `off_face`, `PcurveEdgeGap`, prove and sample. retries: none. slow-downs: under Prove 0.05 to 0.13 s a
+  (now both joins), `a_joined_edge_owes_what_every_use_of_its_pieces_owes`. sampled: `off_face`, `PcurveEdgeGap`, prove and sample. retries: none. slow-downs: under Prove 0.05 to 0.13 s a
   join on long traced rails (1486 ms over 376 joins, part of it there before, by PF7512).
 
 ## PF6547 as built (2026-12-23): a sheet stitched onto edges a solid's faces already share
