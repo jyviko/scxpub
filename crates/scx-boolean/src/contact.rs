@@ -42,7 +42,7 @@ use scx_surface::{
     intersect_curve_ranged, read_as,
 };
 
-use crate::ball_ring::{Ring, on_edge, seam_dip};
+use crate::ball_ring::{Ring, SeamAtPlane, on_edge, seam_at_plane, seam_ball, seam_dip};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
@@ -4264,6 +4264,28 @@ fn ef(
     }
 }
 
+/// [`seam_ball`] for a net: the ball the one face on both sides of `ed` is proved to be, and how
+/// far off it the net may be, in mm. `None` where the operation does not promote (row `PF6194`):
+/// the general intersector's answer stands.
+// perf: the net is read here again, not from the operation's readings, once per touch.
+fn net_ball(
+    ops: Operands<'_>,
+    side: Side,
+    ed: Edge<'_>,
+    promotes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Sphere, f64)>, BooleanError> {
+    let mut own = ed.fins().map(|fin| fin.face);
+    let (Some(f), Some(g), None) = (own.next(), own.next(), own.next()) else {
+        return Ok(None);
+    };
+    match ops.of(side).face(f) {
+        Some(face) if f == g => Readings::promoting(promotes).ball(ops, side, face, budget, stop),
+        _ => Ok(None),
+    }
+}
+
 /// The contacts and spans of an edge of `side` against a face of the other: where a fact
 /// covers the pair, read through [`curve_on_surface`] (the same hits; a stated fact the
 /// edge leaves is refused).
@@ -4343,6 +4365,7 @@ fn on_face(
         (s, g, uv_box)
     };
     let is_read = reading.is_some();
+    let promotes = sampling.promotes;
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
     let own = || own_edge(ops.of(fside), parts, curve, interval, reach);
@@ -4433,29 +4456,57 @@ fn on_face(
     // PF6889: a seam of a ball crosses another ball where the two balls' one circle does, twice,
     // though it dips no deeper between than the reach (a lens exactly the resolution deep), where
     // the intersector gives the dip as one touch.
-    if let (Curve::Circle(c), Surface::Sphere(s)) = (curve, &*surface)
-        && let [CurveSurfaceHit::Point { t, .. }] = hits[..]
-        && let Some(dip) = seam_dip(
-            ops.of(side),
-            ed,
-            c,
-            s,
-            t,
-            (reach, ops.a.resolution().zone().mm()),
-        )
-    {
-        let slack = reach / c.radius().mm();
-        hits = dip
-            .into_iter()
-            .filter_map(|t| on_edge(t, *interval, slack))
-            .map(|t| {
-                let point = curve.point(t);
+    // PF8530: against a plane it meets the plane where the circle the plane cuts the ball in does,
+    // though the seam dips no deeper than the reach: a touch only where the two are that near.
+    // perf: one kind match per edge and face; the circle's closed form for a ball's seam with one
+    // touch on a plane, and the reading of its face where that is a net.
+    let zone = ops.a.resolution().zone().mm();
+    let met = match (curve, &*surface, &hits[..]) {
+        (Curve::Circle(c), Surface::Sphere(s), &[CurveSurfaceHit::Point { t, .. }]) => {
+            seam_dip(ops.of(side), ed, c, s, t, (reach, zone))
+                .map(|dip| (c, SeamAtPlane::Crosses(dip)))
+        }
+        (
+            Curve::Circle(c),
+            Surface::Plane(p),
+            &[
                 CurveSurfaceHit::Point {
                     t,
-                    uv: s.invert(point, Some(&over)).foot().at,
+                    contact: HitContact::Tangent,
+                    ..
+                },
+            ],
+        ) => match seam_ball(ops.of(side), ed) {
+            Some(k) => Some((*k, 0.0)),
+            None => net_ball(ops, side, ed, promotes, budget, stop)?,
+        }
+        .and_then(|(k, off)| seam_at_plane((&k, off), c, (p, gap), t, reach))
+        .map(|met| (c, met)),
+        _ => None,
+    };
+    if let Some((c, met)) = met {
+        let slack = reach / c.radius().mm();
+        let dip = match met {
+            SeamAtPlane::Crosses(dip) => Some(dip),
+            SeamAtPlane::Apart => None,
+        };
+        hits = dip
+            .into_iter()
+            .flatten()
+            .filter_map(|t| on_edge(t, *interval, slack))
+            .filter_map(|t| {
+                let point = curve.point(t);
+                let uv = match &*surface {
+                    Surface::Sphere(s) => s.invert(point, Some(&over)).foot().at,
+                    Surface::Plane(p) => p.invert(point, Some(&over)).foot().at,
+                    _ => return None,
+                };
+                Some(CurveSurfaceHit::Point {
+                    t,
+                    uv,
                     point,
-                    contact: scx_surface::Contact::Crossing,
-                }
+                    contact: HitContact::Crossing,
+                })
             })
             .collect();
     }

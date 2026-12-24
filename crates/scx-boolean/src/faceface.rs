@@ -82,7 +82,7 @@ use scx_surface::{
     curve_surface_gap, one_period, read_as,
 };
 
-use crate::ball_ring::seam_dip;
+use crate::ball_ring::{SeamAtPlane, seam_at_plane, seam_ball, seam_dip};
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
@@ -12326,8 +12326,10 @@ pub(crate) fn dip_closed(
 /// PF6889: [`inside_between_crossings`] for a ball's seam `ed` of `side`, on the curve `e`,
 /// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
 /// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
+/// PF8530: the same against a plane `s` ([`seam_at_plane`]).
 /// `false` for any other edge or surface: an edge that bounds its faces is read as before.
-// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball.
+// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball or a
+// plane.
 fn seam_inside(
     ops: Operands<'_>,
     (side, ed): (Side, Edge<'_>),
@@ -12336,11 +12338,23 @@ fn seam_inside(
     s: &Surface,
     reach: f64,
 ) -> bool {
-    let (Curve::Circle(c), Surface::Sphere(k)) = (e, s) else {
+    let Curve::Circle(c) = e else {
         return false;
     };
-    let read = (reach, ops.a.resolution().zone().mm());
-    seam_dip(ops.of(side), ed, c, k, t.mid(), read).is_some_and(|dip| {
+    let dip = match s {
+        Surface::Sphere(k) => {
+            let read = (reach, ops.a.resolution().zone().mm());
+            seam_dip(ops.of(side), ed, c, k, t.mid(), read)
+        }
+        Surface::Plane(p) => seam_ball(ops.of(side), ed)
+            .and_then(|k| seam_at_plane((k, 0.0), c, (p, 0.0), t.mid(), reach))
+            .and_then(|met| match met {
+                SeamAtPlane::Crosses(dip) => Some(dip),
+                SeamAtPlane::Apart => None,
+            }),
+        _ => None,
+    };
+    dip.is_some_and(|dip| {
         let slack = reach / c.radius().mm();
         dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
     })

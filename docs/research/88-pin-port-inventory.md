@@ -161400,3 +161400,29 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+||||||| parent of 002ed79666 (PF8530: a ball's seam meets a plane where the plane's circle does)
+## PF8530 as built (2026-12-24)
+
+A ball of radius 11 less one flat at 9.5 ended in `Defect(Build)` where the flat's rim ran past the ball's seam by 1.0 to 1.98
+resolutions, measured along the ball. The seam then dips through the flat's plane by 0.5 to 1 resolution, so the reader of a curve
+against a surface gave the dip as one tangent hit. The one vertex made there, midway between the seam and the plane, stood farther
+from the rim than the resolution, and the draft did not close. The same ball as a net was refused by name.
+- **What is asked now.** The ball is smooth across its seam, so between the seam and the rim lies a piece of the ball as wide as the
+  rim runs past the seam, however shallow the dip. `ball_ring::seam_at_plane` takes the circle the plane cuts the ball in
+  (`Ring::cut`, in intervals) and how far it runs past the seam's plane: over the coincidence the seam has its two crossings, short of
+  the seam by more than that it meets the plane nowhere, between the two it is the touch it was. The rule PF6889 has for two balls.
+- **Who reads it.** `contact::on_face`, on a lone tangent hit of a ball's seam on a plane, and `faceface::seam_inside`, so that the
+  seam between its two crossings is no stretch lying on the plane. A net proved to be a ball (`Readings::ball`) is asked as that ball.
+- **Two readings that have to agree** (review 1273U). The section is the ball's, the seam's curve is stored apart from it: the
+  stored circle is asked in intervals whether it meets the plane at two places farther apart than the coincidence, or nowhere
+  (`met_by`). A circle 1e-6 inside its ball misses a plane the section passes the seam at by 2e-5. Where the two differ nothing is
+  told and the general intersector's hit stands. What a net may be off its ball, or a plane off the one read, goes through the
+  section's radius, which a plane at a small angle to the ball widens. Roots that a far turn's parameters cannot place within the
+  coincidence and keep apart are not told either (`lifted`, review 1275G; the two balls' rule of PF6889 takes its roots through it too). With geometry promotion off a net is not read as a ball.
+- **The other side.** A rim that stops short of the seam by 1.0 to 1.98 resolutions had a vertex on it though the two do not meet. It
+  has none now: one rule both ways.
+- `scx-local`'s delete of a flat whose gap holds the seam (PF8300) took a touch up to twice the resolution, where the cut then took
+  one; it now asks the coincidence as the cut does.
+- Not covered: a seam of a ring, or of any wall but a ball, against a plane.
+- Tests: `scx-boolean` `seam_at_rim`; `scx-local` `a_seam_that_touches_the_other_flat_s_rim_in_the_gap_is_cut_as_by_that_flat_alone`, four depths more.
+- sampled: none. retries: none. No pin function was ported.
