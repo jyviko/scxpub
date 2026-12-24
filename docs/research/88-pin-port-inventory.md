@@ -157417,10 +157417,12 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 
 ## PF8089 as built (2026-12-24, area-lab-pr382-land-1): a point's distance from a spline far from the origin
 
-- Outside PR #382 (voki6), both commits taken unchanged. `Nearest::at` (scx-surface `gap.rs`) read the curve at a point with the basis
+- Outside PR #382 (voki6), its three commits taken unchanged. `Nearest::at` (scx-surface `gap.rs`) read the curve at a point with the basis
   summed in world coordinates, so the enclosure of one point was as wide as the roundings of the curve's distance from the origin, and
   halving never narrowed it. `NurbsCurve::point_enclosed_at` sums about the piece's first control point, coordinate by coordinate where
   that is the smaller. The piece bound is as before.
+- On a weighted curve it sums `N w (P - o)` from the control points themselves, as the piece's jet does, not from the stored `w P`, which are
+  rounded: a point and the piece bound it is set against are then of one curve.
 - It is read only where `point_curve_gap` is asked for a width under `point_floor` at the point's scale (`1e-12 (1 + scale)`). Allowance
   questions (`Aim::Decide`), curve pairs and coarser widths read the curve as before. Both reads enclose the truth; they differ in width.
 - Why not everywhere: a pillar rounded G2 at 9.999995 keeps a strip 1e-5 wide, the resolution itself. The blend cannot show it is within
