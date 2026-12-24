@@ -1605,7 +1605,7 @@ fn cap_separation_never_passes_a_plane_that_crosses_the_cap() {
     assert!(crossed > 1000 && passed > 180, "{crossed} {passed}");
 }
 
-/// Two flats 0.04 clear of each other on a ball are apart, but not where the rim of the one
+/// Two flats 0.04 clear of each other on a ball, off its seam, are apart, but not where the rim of the one
 /// deleted states 0.05: its cap may start that much lower.
 #[test]
 fn a_cap_starts_as_low_as_its_rim_states() {
@@ -1618,7 +1618,7 @@ fn a_cap_starts_as_low_as_its_rim_states() {
         .body;
     for corner in [
         Point3::new(-20.0, -20.0, 8.0),
-        Point3::new(6.2, -20.0, -20.0),
+        Point3::new(-46.2, -20.0, -20.0),
     ] {
         let at = Frame::new(corner, Vec3::Z, Vec3::X).unwrap();
         let tool = scx_make::block(&at, [mm(40.0); 3], &mut PlainCx::new().cx(&doc)).unwrap();
