@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`faces_alike`] at points on an end of a net's domain: a point a rounding off its foot is
-//! on the net and is read; a point that stands off the end is not.
+//! on the net and is read; a point that stands off the end is not; one where the net closes at
+//! an angle, or where the new net ends on it, does not decide against the others.
 
 use super::*;
 use scx_nurbs::KnotVector;
@@ -18,7 +19,7 @@ fn square(x0: f64, z: f64) -> Surface {
     Surface::from(NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap())
 }
 
-fn alike(old: &Surface, new: &Surface, points: [Point3; 4]) -> Option<bool> {
+fn alike(old: &Surface, new: &Surface, points: impl IntoIterator<Item = Point3>) -> Option<bool> {
     let zone = Resolution::DEFAULT.zone();
     faces_alike(
         old,
@@ -63,4 +64,53 @@ fn a_corner_that_stands_off_the_end_of_the_new_net_is_not_read() {
         Point3::new(0.0, 1.0, 0.0),
     ];
     assert_eq!(alike(&old, &new, corners), None);
+}
+
+/// The wall over the `x, z` polyline `profile`, from `y` 0 to 1, a line of the net to each leg.
+fn wall(profile: &[[f64; 2]]) -> Surface {
+    let last = profile.len() - 1;
+    let mut along = vec![0.0];
+    along.extend((0..=last).map(|i| i as f64));
+    along.push(last as f64);
+    let points = profile
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let net = Net::new(profile.len(), 2, points).unwrap();
+    let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    Surface::from(NurbsSurface::new(KnotVector::new(1, along).unwrap(), across, net, None).unwrap())
+}
+
+/// The new net runs 0.67 under the face, on past it, and its margin turns back over itself to
+/// end 5e-6 beside the face's right corners: on them, within the zone. That end faces down; the
+/// part under the face faces up as the face does, and the left corners say so.
+#[test]
+fn a_margin_folded_back_to_a_corner_does_not_decide() {
+    let old = square(0.0, 0.0);
+    let new = wall(&[[0.0, -0.67], [1.0, -0.67], [1.3, -0.3], [1.0 + 5e-6, 0.0]]);
+    let corners = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+    let corners = corners.map(|[x, y]| Point3::new(x, y, 0.0));
+    assert_eq!(alike(&old, &new, corners), Some(true));
+    let (turned, _) = new.reversed(ParamAxis::U);
+    assert_eq!(alike(&old, &turned, corners), Some(false));
+}
+
+/// A drop: its wall closes on its tip at an angle, so a vertex there has two normals, and the
+/// nearest of the old wall's two ends need not go with the nearest of the new wall's. The far
+/// side's middle tells.
+#[test]
+fn the_tip_of_a_drop_does_not_decide() {
+    let drop = [[0.0, 0.0], [10.0, -2.0], [10.0, 2.0], [0.0, 0.0]];
+    let old = wall(&drop);
+    // each side moved out by 1: the lower down, the upper up, the end to the right
+    let s = 1.0 / 26f64.sqrt();
+    let (nx, nz) = (-s, 5.0 * s);
+    let new = wall(&[[nx, -nz], [11.0, -2.2 - nz], [11.0, 2.2 + nz], [nx, nz]]);
+    let h = 1.0e-13;
+    for side in [-h, h] {
+        let points = [Point3::new(0.0, 0.0, side), Point3::new(10.0, 1.0, 0.0)];
+        assert_eq!(alike(&old, &new, points), Some(true), "{side}");
+        let (turned, _) = new.reversed(ParamAxis::U);
+        assert_eq!(alike(&old, &turned, points), Some(false), "{side}");
+    }
 }
