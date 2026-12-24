@@ -1330,7 +1330,7 @@ fn selected(
         m.draft.note_removed(Removed {
             how: film.how,
             area: film.area,
-            bound: film.area * ops.a.resolution().zone().mm(),
+            bound: film.volume,
         });
         filmed.insert(film.faces);
     }
@@ -1390,7 +1390,7 @@ fn selected(
             m.draft.note_removed(Removed {
                 how: Removal::Closed,
                 area: dent.area,
-                bound: dent.area * zone,
+                bound: dent.volume,
             });
         }
     }

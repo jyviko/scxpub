@@ -3543,6 +3543,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: the floor was not picked, so it stays. With both picked the two agree.
 - Row: none (scx differs on purpose). Evidence: scx-local `tests/sc_b36_through.rs` `deleting_the_wall_alone_keeps_the_holes_floor`. Seen: pin 6fc7c8262c.
 
+### `moved-hole-keeps-swallowed-hollow`
+
+**A hole's wall moved over a hollow in the material leaves the hollow's shell standing in the hole, and its volume is counted extra.**
+
+- Input: a plate 60 x 50 x 20 with a hole of radius 5 through it at (20, 25) and a ball-shaped hollow of radius 1.5 at (20, 33, 10); the wall moved 8 along y (`transform_face`).
+- Truth: the hollow lies wholly in the moved hole: the plate less one hole, 60000 - 500 pi = 58429.203673, 7 faces.
+- solidcore (pin 6fc7c8262c, run through solidcraft-kernel-solidcore, fixes on, certified and fast alike): 58443.340840, 8 faces, reported as a manifold solid. The ball's 4.5 pi is counted as if it were material. The same wall grown 7 by `offset_faces` is right; a floor and wall offset past a hollow, and a flat on a ball moved past one, are refused.
+- scx (PF7269): the hollow goes with the space round it, in all four, at the closed forms.
+- Row: PF7269. Evidence: scx-offset `tests/swallowed_hollow.rs` `a_hollow_a_holes_wall_passes_is_gone`. Seen: pin 6fc7c8262c.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.

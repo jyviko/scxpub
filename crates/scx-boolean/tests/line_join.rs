@@ -1681,7 +1681,7 @@ fn three_pins_in_a_row_united_first_then_their_block_close_both_crevices() {
 #[test]
 fn an_operand_taken_apart_carries_its_records_once() {
     let doc = Document::default();
-    let r = 0.07;
+    let (r, pi) = (0.07, core::f64::consts::PI);
     let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
     let s = slab([1.0, -0.5, -0.5], [1.0, 1.0, 0.1], doc);
     let x = in_turn(&[
@@ -1693,16 +1693,31 @@ fn an_operand_taken_apart_carries_its_records_once() {
     let a = union(&x, &p3);
     assert_eq!(a.regions().filter(|r| r.is_solid()).count(), 2);
     let turn = in_turn(&[&x, &blk, &p3]);
-    let bound = |b: &Brep| b.removed().iter().map(|r| r.bound).sum::<f64>();
+    // The areas: a record's bound counts what the walls beside its film add, and which walls are
+    // beside it goes with the order (PF7541), a pin touching the film's rod along its rim or not.
+    let area = |b: &Brep| b.removed().iter().map(|r| r.area).sum::<f64>();
+    let zone = doc.resolution().zone().mm();
     for (what, body) in [("A u blk", union(&a, &blk)), ("blk u A", union(&blk, &a))] {
         assert_joined(&body, volume(&turn), what);
         assert_eq!(body.removed().len(), turn.removed().len(), "{what}");
         assert!(
-            (bound(&body) - bound(&turn)).abs() <= 1e-3 * bound(&turn),
-            "{what}: bound {} against {}",
-            bound(&body),
-            bound(&turn)
+            (area(&body) - area(&turn)).abs() <= 1e-3 * area(&turn),
+            "{what}: area {} against {}",
+            area(&body),
+            area(&turn)
         );
+        // A film between two touching pins has the other pin for a wall, read over all of the pins
+        // above the small block, z -0.4 to 0.16: on each side an arc within 8 zones of touching, the
+        // two no longer than `pi (8 zone r)^(1/2)`. Past that only the zones' share of the radius.
+        let beside = pi * (8.0 * zone * r).sqrt() * 0.56;
+        for gone in body.removed().iter().chain(turn.removed()) {
+            let least = gone.area * zone;
+            let most = (least + beside * zone) * (1.0 + 16.0 * zone / r);
+            assert!(
+                gone.bound >= least && gone.bound <= most,
+                "{what}: {gone:?}, at most {most}"
+            );
+        }
     }
 }
 

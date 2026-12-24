@@ -223,6 +223,7 @@ mod split_pocket;
 mod step_fillet;
 mod step_frames;
 mod step_landing;
+mod swallowed_hollow;
 mod swept_bar_shell;
 mod tab_rounds_past_bore;
 mod tetrahedron_grown;
