@@ -158210,3 +158210,39 @@ sampled: none new. retries: none. slow-downs: not measured.
   heights (through the void, through its floor and lid, on its floor), by a sheet, with one bore and two, its NURBS twin, two voids of
   which one is cut, voids joined by a removed plug, a hollow lump in a cut void, a hollow lump that touches the removed one.
 - Sampled: none. Retries: none. Slow-downs: none expected (one flood in place of one walk a region); not measured.
+
+## PF7997 as built (12-24)
+
+`scx_ssi::general::ball_box` sizes a uv box from the first partials at one point, doubled. On a net whose
+parameters slow down beside that point, what lies within the reach runs on past the box. PF7109's stated
+node missed a bump that way. The other users, each asked whether it must hold a whole region:
+
+| user | must it | now |
+|---|---|---|
+| `height_hessian`, read by `rim_curves` (`bent`, `across_bend`, `crossing_reach`) | yes: the bend is stated over a disc | `cover::chart_box` |
+| `scx-boolean` `seam_strip::ball_uv` | yes: the least crossing angle over a ball | `cover::ball_cover` |
+| `scx-check` `cross/corner::chart_box` | yes: a face's part of a ball | `cover::ball_cover` within the face's box |
+| `scx-check` `cross/corner::spent` | no: each cell kept is proved in the ball by its own image | as it was |
+| `scx-blend` `mixed/three_two` `continued` | no: a window for a trace; a branch cut short is refused | as it was |
+| `scx-ssi` `march::chart` | it proves its own reach over the box | as it was |
+
+- `chart_box` widens the box until no straight way over the disc can leave it, by the rates of the
+  parameters over the box. Sides are rounded outward and the reach is compared with the stored sides.
+- `ball_cover` asks for no chart. A way on the surface within the reach leaves the box over a side only, so
+  each side is proved past the ball by enclosures of the surface over parts of it, or moved out. On a
+  plane and a cylinder the first box is shown past it in closed form (`cover::plain`), asked of the box
+  as the caller's own box cuts it: a cylinder's whole turn cut on one side is no whole turn.
+- The point the ball is about is rounded. `image_slack`, how far the surface's own point may stand from
+  it, is added to the reach in `ball_cover` and where `cross/corner` prunes cells by the ball.
+- Both hold the part of the surface joined to the point within the reach. Another part that comes back
+  within the reach from farther off is not held, as before.
+- So the seam's strip states its angle for the part the section runs on. On a plane, cylinder, cone,
+  sphere or torus there is no other in a ball about one of its points. On any other surface the ball is
+  read from the section's own pcurve, whose stated distance must be within the radius read
+  (`Wall::traced`, `Wall::foot`), and not from the nearest point, which may be on another part. The
+  pcurve's exact point there is enclosed and must be in the box (`Wall::on_trace`): its rounding may be
+  on another part. A section with no pcurve there, or one not proved in the box, proves no strip.
+- Where no box is proved the caller refuses, or stays undecided, as it does without a bend or a normal.
+- Tests: `general::cover::tests`, `seam_strip::tests`, and
+  `cross::corner::tests::a_ball_s_part_of_a_face_holds_a_ridge_where_the_parameters_slow_down`, all on
+  `scx_testkit::data::slowed_net`. They call the functions; no whole operation is known that shows it.
