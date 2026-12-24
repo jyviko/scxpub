@@ -16689,6 +16689,7 @@ mod kept_at_touch_tests {
             point: Point3::new(xs[i], y[i], 0.0),
             uv: [Point2::new(xs[i], y[i].max(0.0)); 2],
             kind: NodeKind::Tangent,
+            owed: None,
         };
         met.nodes = vec![node(0), node(3)];
         met.branches = vec![Branch {
