@@ -5676,3 +5676,60 @@ fn a_pocket_opens_exact_rim_contacts() {
         }
     }
 }
+
+#[test]
+fn a_pocket_stays_open_at_a_bore_that_consumes_the_whole_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let tool = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let far = channel_wall(&b, Vec3::X, 30.);
+    let plan = direct::prepare(&b, &[old], cx).unwrap();
+    let mut volume = None;
+    for d in [5.5, 6., 8.] {
+        let result = plan.apply(Motion::Offset(mm(-d)), cx).unwrap();
+        let v = valid(&result.body, cx);
+        assert!((v - *volume.get_or_insert(v)).abs() < 1e-7);
+        assert!(result.changes.faces.kept(old).is_empty());
+        assert_eq!(result.changes.faces.kept(far), [far]);
+        no_tool(&result.changes);
+    }
+    // A fixed extrusion cuts the stock beyond the bore too.
+    let cutter = scx_make::block(&frame(14., 7., 0.), [mm(18.), mm(6.), mm(5.)], cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&b, &cutter, scx_boolean::BooleanOp::Subtract, cx).unwrap();
+    assert!(valid(&cut.body, cx) < volume.unwrap() - 100.);
+}
+
+#[test]
+fn a_pocket_does_not_return_a_pinched_vertex_at_the_end_of_a_cone() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let cone = scx_make::cone(&frame(22., 10., -1.), [mm(0.8), mm(2.2)], mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &cone, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let plan = direct::prepare(&b, &[old], cx).unwrap();
+    for d in [6.999, 7., 7.001] {
+        let result = plan.apply(Motion::Offset(mm(-d)), cx);
+        if (d - 7.).abs() < f64::EPSILON && result.is_err() {
+            continue;
+        }
+        let out = result.unwrap();
+        valid(&out.body, cx);
+        no_tool(&out.changes);
+    }
+}
