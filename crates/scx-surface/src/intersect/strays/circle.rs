@@ -263,7 +263,9 @@ impl Turns {
             if t > last && !events.iter().any(|e| here(e) && e.kind != Kind::Probe) {
                 continue;
             }
-            let near = x.near.ok_or(SurfaceError::Undecided { t: t.min(last) })?;
+            let near = x
+                .near
+                .ok_or_else(|| SurfaceError::Undecided { t: t.min(last) })?;
             for e in events.iter_mut().filter(|e| here(e)) {
                 read(e, near)?;
             }

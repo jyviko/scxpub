@@ -1294,14 +1294,16 @@ fn on_thin(big: f64, circle: &Curve, [lo, long]: [f64; 2], back: Sense) -> Vec<(
 fn a_crossing_is_given_only_where_a_parameter_of_the_arc_reaches_it() {
     let mm = Length::from_mm;
     let mut told = [0; 2];
+    let mut size = 0.5;
     for k in 0..=44 {
+        size *= 2.0;
         for (sign, sense) in [
             (1.0, Sense::Forward),
             (1.0, Sense::Reversed),
             (-1.0, Sense::Forward),
             (-1.0, Sense::Reversed),
         ] {
-            let t0 = sign * f64::from(k).exp2();
+            let t0 = sign * size;
             for before in [0.0, 1.0 / 32.0, 1.0 / 16.0 - 1.0 / 1024.0] {
                 // The place's angle about the circle's centre from X towards Z is `lean +- t`, and the wall is
                 // at 120 degrees: half a step past a parameter of the arc, at `2^42`.
