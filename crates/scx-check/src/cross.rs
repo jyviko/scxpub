@@ -12,7 +12,7 @@
 //! (a crease or a smooth joint) meet along it; a fold whose bends part separates at second
 //! order; a fold whose bends tie is [`Undecided::FacesTangent`], and the pair is not
 //! searched, unless the closed forms prove the faces one surface ("Tied folds on one
-//! surface"). A tangent joint (a blend on its support) is so decided from the edge alone.
+//! surface") or a net shows them parting ("A slow parting at higher order"). A tangent joint (a blend on its support) is so decided from the edge alone.
 //! An edge of more fins (a sheet standing on a solid's edge) is read on the pair's own two
 //! fins (row `PF1963`): how two faces leave an edge is theirs alone, so a crease or smooth
 //! joint there is classified and banded as on a two-fin edge. A pair whose two fins there do
@@ -523,7 +523,18 @@
 //! than it: a box thinner than its reach, whose wide faces a heal brought onto one edge),
 //! there is no side to tell: the pair is read by the coincident rule above, as it was
 //! before the faces shared the edge, and the tie is no [`Undecided::FacesTangent`]. Any
-//! other tied pair, a NURBS face's included, stays [`Undecided::FacesTangent`].
+//! other tied pair stays [`Undecided::FacesTangent`], unless a net shows the two parting
+//! (below).
+//!
+//! **A slow parting at higher order** (row `PF7486`). A plane and a NURBS face that leaves it
+//! with its bend along it too (a cubic spline wall past the last span that lies in the plane,
+//! `c s^3` from it) tie by their bends, and yet part: over the net from the shared
+//! edge through its first span that goes on past a cut's rounding, the height is within the
+//! rounding of the coordinates over one stretch from the edge and of one strict sign past
+//! it, so the face is off the plane there
+//! ([`side::leaves_slowly`]). Such an edge is read as one whose bends part: a slow joint, the
+//! pair searched. As stored on the axes the bends tie at exactly 0; turned, the rounding of a
+//! bend had parted them.
 //!
 //! **Flat faces as their planes** (row `PF2832`). Two faces that each lie in a plane and
 //! continue each other across a smooth joint (a swept bar's flat side and its bend's flat
@@ -2294,6 +2305,12 @@ fn pair<'n, 'b: 'n>(
                 }
             }
             Some(Fold::Parted) => {
+                slow = true;
+                slow_edges.push(e);
+            }
+            // Bends that tie part at a higher order where the net shows it (module doc, "A slow
+            // parting at higher order").
+            Some(Fold::Tied) if side::leaves_slowly([a, b], [ea, eb], edge, zone) => {
                 slow = true;
                 slow_edges.push(e);
             }

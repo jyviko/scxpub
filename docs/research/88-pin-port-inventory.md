@@ -157284,3 +157284,39 @@ five turns, the one for an open round or one open chain of one radius (`seam_pie
 - Not touched: the turns `off_near_ends`, `off_short_pieces`, `off_crowded_ends`, `off_split_seams` with `seam_touch`, `off_mitre_tips`,
   `off_seam_splits`, and the Boolean's `seam_off` (PF5460). At 280 degrees (the user's report) it is the Boolean that moves the seam,
   to 190 degrees, before the round starts. So this landing does not change that report's case, and does not answer it: row PF8106 does.
+## PF7486 as built (2026-12-23): a spline wall flush with a plane over whole spans, leaving it with equal curvature
+
+- Two plates refused or undecided before: a cubic side in the tool's plane over part of its length, and one going through that plane with a short flat
+  piece. The pin's own fix (its #36480) tries a refused operation again with the other reading of the contact. scx has no second try: the stored heights
+  say which spans are in the plane and to which side the next one leaves, before anything is cut. Four places read that wrongly:
+  1. `scx_ssi` `extruded/parallel.rs`, `leaves`: a sweep in the plane as stored over whole spans ends at its knot, however slowly it leaves, when all
+     of the height past the knot is proved to one side. Before, only a departure steeper than 2 degrees was taken. The pin's `past_end` proves the same.
+  2. `scx_surface` `intersect/nurbs_curve.rs`, `in_plane`: a span whose heights are within the rounding of the coordinates is in the plane, and an
+     event past its knot is dropped only where the whole curve from the knot to it is within that rounding. This is what a turned copy needs.
+  3. `scx_check` `cross/side.rs`, `leaves_slowly`: the wall and the flat part at the knot although both bends are 0 there, proved by the net. Before,
+     the pair stayed undecided. The net is read from where the edge is, through the first span that goes on past a cut's rounding: a span 1e-10 wide
+     may be as long as the next, and a crossing in it is no parting. On a periodic
+     axis an edge that may stand past the net's end is left undecided: that piece is the span at the other end.
+  1 to 3 share `scx_surface::parting`: a small coefficient proves nothing (heights 0, 0, -d, 3 d dip and cross halfway), so the height itself is enclosed
+  up to the departure and of one strict sign past it, each comparison rounded against it and each height that of the weighted point as stored; the rounding does not grow with a slide along the plane (the pin takes 1e-12 of the size).
+  4. `scx_bodyq` `side.rs`, `Local::hidden`: a side along a tangent piece is read only past what the rounding of a net's points can make of its bend. In
+     turned copies a bend of 1e-16 or a slope of 1e-14 seeded a side, and the piece got two answers.
+- Tests: `spline_side_flush` (three plates, all operations and orders, as drawn and turned, Prove and Sample, against exact areas, Full check);
+  `a_tangential_departure_ends_the_strip_at_its_knot` (it declined before); `a_wall_leaving_a_floor_with_equal_curvature_reads_no_side`;
+  `a_cubic_flat_on_a_plane_over_one_span_overlaps_it_from_knot_to_knot`; a dip and a crossing past the strip, with the origin at 0 and 1e9:
+  `a_cubic_that_dips_past_its_flat_span_keeps_its_crossing`, `a_wall_that_dips_past_its_strip_and_crosses_back_loses_no_crossing`,
+  `a_wall_that_crosses_back_does_not_leave_its_floor`, `a_narrow_first_span_is_read_with_the_next`, `a_side_past_a_closed_nets_seam_is_not_read`; the arithmetic:
+  `a_height_past_the_rounding_by_a_part_of_an_ulp_is_not_within_it`, `a_weighted_height_is_of_the_point_as_stored`. Run on the pin, all three plates build with the exact volumes, as drawn and turned.
+- sampled: none new. retries: none. slow-downs: one pass over the net for each sample of a tangent piece on a NURBS face, and for each edge of a NURBS face
+  and a plane whose bends tie. The Full check of a turned result is dear: 570M instructions (one end) and 853M (both ends down), against 7M and 6M as drawn;
+  the cause was not looked for, and main has no figure, since it refused these cuts. pin-shape: none.
+- Cost of the cut alone, millions of instructions, one run each, as drawn / turned (the pin on another machine than scx, so read the ratio as rough; measured
+  before the net was read from the edge on and the comparisons rounded outward):
+
+  | cut | pin | scx Sample | scx Prove |
+  |---|---|---|---|
+  | one end | 110.5 / 175.0 | 16.9 / 23.2 | 16.1 / 22.3 |
+  | through | 192.7 / 536.7 | 19.6 / 26.7 | 18.8 / 25.9 |
+  | both ends down | 205.5 / 1069.3 | 20.1 / 28.3 | 19.2 / 27.3 |
+
+  On the same plates with the box 0.5 higher, which main builds, op and check are within 0.1% of main's.

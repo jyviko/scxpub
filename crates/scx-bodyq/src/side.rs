@@ -25,10 +25,11 @@
 //!   past what the point's distance from either surface can turn the normals by.
 //! - **A tangency** ([`Contact::Tangent`], SS4's one tangent piece where the surfaces part by
 //!   no more than the tolerance): the sign of `b` on both sides. A sample decides when `b`
-//!   is clear of rounding against the two curvatures; when it is not, the surfaces agree to
-//!   second order across the curve and no side is read. Where the point is one of two crossings
-//!   the tangency stands for and a face ends before the surfaces part by coincidence past the
-//!   other, that side is not clear, and the other one is.
+//!   is clear of rounding against the two curvatures, and of what the rounding of a NURBS
+//!   surface's stored points can make of its second derivatives ([`Local::hidden`]); when it
+//!   is not, the surfaces agree to second order across the curve and no side is read. Where
+//!   the point is one of two crossings the tangency stands for and a face ends before the
+//!   surfaces part by coincidence past the other, that side is not clear, and the other one is.
 //!
 //! Samples are taken at the span's middle, then its quarters, then its eighths (at most 7,
 //! as BO2's); the first that decides answers. None deciding is
@@ -45,10 +46,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::Contact;
 use scx_surface::Surface;
 
@@ -296,6 +299,56 @@ impl Local {
         let [alpha, beta] = self.in_partials(t);
         alpha * alpha * self.l + 2.0 * alpha * beta * self.m + beta * beta * self.nn
     }
+
+    /// How large `II(t, t)` of a surface that is flat along `t` may read by rounding alone: 0
+    /// for a closed form, whose curvature is a stored number. A NURBS surface's second
+    /// derivatives are sums of its points by the basis's, whose absolute values sum to at most
+    /// `4 p (p - 1) / h^2` over a span of width `h` (`2 p / h` for a first derivative, twice
+    /// the degree over the least knot difference at each step), so points known to a rounding
+    /// `r` leave `r` times that. Where the span past a flat one leaves a plane with equal
+    /// curvature, turned off the axes, `b` is all of this kind (PF7486: 1e-16 to either side,
+    /// which seeded a plate's wall inside the box it leaves).
+    // perf: one pass over a net's points per sample of a tangent curve on a NURBS face.
+    fn hidden(&self, s: &Surface, t: Vec3) -> f64 {
+        let Surface::Nurbs(n) = s else { return 0.0 };
+        let size = n
+            .points()
+            .rows()
+            .flatten()
+            .flatten()
+            .fold(0.0_f64, |m, x| m.max(x.abs()));
+        let uneven = n.weights().map_or(1.0, |w| {
+            let (lo, hi) = w
+                .rows()
+                .flatten()
+                .fold((f64::INFINITY, 0.0_f64), |(lo, hi), &w| {
+                    (lo.min(w), hi.max(w))
+                });
+            hi / lo
+        });
+        let r = rounding_of_copies(size).mm() * uneven;
+        // The sums of the basis's first and second derivatives, in absolute value.
+        let sums = |axis: ParamAxis, x: f64| {
+            let p = n.degree(axis);
+            let k = n.knots(axis);
+            let above = k
+                .partition_point(|&k| k <= x)
+                .min(k.len().saturating_sub(p + 1))
+                .max(p + 1);
+            let h = match (above.checked_sub(1).and_then(|i| k.get(i)), k.get(above)) {
+                (Some(a), Some(b)) if b > a => b - a,
+                _ => return (f64::INFINITY, f64::INFINITY),
+            };
+            #[expect(clippy::cast_precision_loss, reason = "a degree")]
+            let p = p as f64;
+            (2.0 * p / h, 4.0 * p * (p - 1.0).max(0.0) / (h * h))
+        };
+        let ((u1, u2), (v1, v2)) = (sums(ParamAxis::U, self.at.x), sums(ParamAxis::V, self.at.y));
+        let (tu, tv) = (t.dot(self.su), t.dot(self.sv));
+        let alpha = ((self.g * tu - self.f * tv) / self.det).abs();
+        let beta = ((self.e * tv - self.f * tu) / self.det).abs();
+        r * (alpha * alpha * u2 + 2.0 * alpha * beta * u1 * v1 + beta * beta * v2)
+    }
 }
 
 /// How far into the domain a pole's form is read, in uv (a quarter turn per unit on the
@@ -363,38 +416,50 @@ pub(crate) fn sides_on(
         let curvature = kf.abs() + kg.abs();
         // The point lies within `c` of both surfaces, which turns each normal by up to its
         // curvature times `c`: past that, and parting by more than `c` before meeting again,
-        // the surfaces cross.
-        let clear = a.abs() > curvature * c && a * a > 4.0 * b.abs() * c;
-        match along.contact {
-            // PF1743: a piece stage 4 labels tangent (a crossing within the pin's 2 degrees)
-            // that clearly crosses at the sample is read as the crossing it is.
-            Contact::Transversal | Contact::Tangent if clear => {
-                let left = side_of(a > 0.0);
-                return Ok(Some(Read {
-                    sides: [left, left.other()],
-                    clear: [true; 2],
-                }));
+        // the surfaces cross. Each bend may be `hidden` larger than it reads.
+        let clear = |hidden: f64| {
+            a.abs() > (curvature + 2.0 * hidden) * c && a * a > 4.0 * (b.abs() + hidden) * c
+        };
+        let crossing = || {
+            let left = side_of(a > 0.0);
+            Read {
+                sides: [left, left.other()],
+                clear: [true; 2],
             }
-            Contact::Transversal => {}
+        };
+        match along.contact {
+            Contact::Transversal => {
+                if clear(0.0) {
+                    return Ok(Some(crossing()));
+                }
+            }
             Contact::Tangent => {
+                let hidden = 0.5 * (lf.hidden(f.surface, w) + lg.hidden(g.surface, wg));
+                // PF1743: a piece stage 4 labels tangent (a crossing within the pin's 2
+                // degrees) that clearly crosses at the sample is read as the crossing it is. A
+                // slope of rounding alone (1e-14) is one only against a bend read as exactly
+                // none, which `hidden` stops (PF7486).
+                if clear(hidden) {
+                    return Ok(Some(crossing()));
+                }
                 // PF7411: a sample past what the point's error turns the normals by is one
                 // crossing of two that part by no more than `c` between them. Towards the
                 // second the side is `b`'s only past it, where the surfaces part by `c`: where a
                 // face ends before that (a spline wall whose rim is the second crossing) that
                 // side is not clear. Away from it the surfaces part at once, `b`'s way.
-                let mut clear = [true; 2];
+                let mut sure = [true; 2];
                 if a.abs() > curvature * c && b != 0.0 {
                     let past = -0.5 * a / b * (1.0 + (1.0 + 4.0 * b.abs() * c / (a * a)).sqrt());
                     if !f.runs_on(&lf, w * past) || !g.runs_on(&lg, wg * past) {
                         // `w` points to the left
-                        clear = [past < 0.0, past > 0.0];
+                        sure = [past < 0.0, past > 0.0];
                     }
                 }
-                if b.abs() > ROUNDING * curvature {
+                if b.abs() > ROUNDING * curvature + hidden {
                     let both = side_of(b > 0.0);
                     return Ok(Some(Read {
                         sides: [both; 2],
-                        clear,
+                        clear: sure,
                     }));
                 }
             }
