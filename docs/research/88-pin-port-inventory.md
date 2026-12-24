@@ -156646,3 +156646,18 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   `shell-ball-notch-ceiling-gone-refused`).
 - Not built: a NURBS skin and bore (refused as before; the pin builds the notch alone so, 4407.812021 at 0.6 and 1523.751411 at 0.2).
 - Tests: `scx-offset/tests/acid_shells.rs`. Sampled: none. Retries: none.
+
+
+## PF7796 as built (2026-12-24): an arc away from its circle's near touch of the axis turns as drawn
+
+- Case: an arc whose circle misses touching a revolve's axis by up to the resolution, either way, was turned on the horn torus of the mean radius. Turned all round it was
+  refused (`Winds`) where its end was on the axis beside the touch, and elsewhere the whole wall moved by up to half the miss: 3.9e-5 mm3 of a radius of 5 turned by 1, at 4e-6.
+- The pin (c72e97cac7) turns the arc's own spline, exactly, by 1 and all round: 5 and 0.05 of radius, 0, 4e-6 and 9e-6 short or past, ends 0, 3e-6, 9e-6 and 3e-5 off.
+- Now (`pieces_of`): an arc that does not hold its circle's point nearest the axis never takes the horn torus for a miss. Short of the axis it is the ring torus of its own circle; past it,
+  or with an end put on the axis, it is the revolution of the arc itself, as a spindle torus's outer arc is. So PF3400's `Lens` switch, which asked for that from one caller, is gone.
+- An arc that holds the touch, and a whole circle, still turn on the horn torus and record the move: what is left out is a hole thinner than the resolution. The pin builds these too, exactly, where
+  the circle is short of the axis, and refuses a whole circle past it. Open: such an arc that ends 3e-5 off the axis just past the touch, its circle 9e-6 short, is refused (`NeedsFit`).
+- An arc turned as itself goes through its drawn ends; ends that miss its circle are recorded (`As::Itself`).
+- Tests: `an_arc_by_a_near_touch_of_the_axis_turns_as_drawn_away_from_it`, `an_arc_away_from_a_near_touch_records_what_moves`, and the whole turns that
+  `a_curved_end_put_on_the_axis_records_what_a_revolve_moves` had to leave out.
+- sampled: none. retries: none. splits: one removed (`Lens`). slow-downs: not measured; the arc's own revolution in place of a horn torus cost PF3400 about twice the op.

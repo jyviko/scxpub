@@ -71,8 +71,9 @@ fn moment(loop_: &[Segment]) -> f64 {
 }
 
 /// The profiles with a curved side whose end stands `e` from the axis, closed by lines square to
-/// it or far from it, which move nothing. Those named `4e-6` or `3e-6` have a circle that misses
-/// touching the axis, or a centre that misses standing on it, by that: they are put there too.
+/// it or far from it, which move nothing. Those named `4e-6` have a circle that misses touching the
+/// axis by that, away from the arc; `sphere+3e-6` a centre that misses standing on it, and is put
+/// there too.
 fn profiles(e: f64) -> Vec<(&'static str, Vec<Segment>, Vec<bool>)> {
     let fwd = Sense::Forward;
     // the arc about `(cr, 4)` of radius `r` from its end below the centre to `b`, over the base
@@ -177,9 +178,13 @@ fn profiles(e: f64) -> Vec<(&'static str, Vec<Segment>, Vec<bool>)> {
 }
 
 fn measured(b: &Brep) -> Mass {
-    let spec = MassSpec::new(RelAccuracy::new(1e-13).unwrap()).with_about(Point3::ORIGIN);
+    measured_to(1e-13, b).unwrap()
+}
+
+fn measured_to(accuracy: f64, b: &Brep) -> Result<Mass, scx_mass::MassError> {
+    let spec = MassSpec::new(RelAccuracy::new(accuracy).unwrap()).with_about(Point3::ORIGIN);
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-    mass(b, &spec, &mut Scratch::new(), budget, stop).unwrap()
+    mass(b, &spec, &mut Scratch::new(), budget, stop)
 }
 
 /// The warnings of features left out that `made` gives.
@@ -202,7 +207,9 @@ fn fault(name: &str, e: f64, body: &Brep, warned: usize, truth: f64) -> Option<S
     let full =
         scx_check::check(body, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
     let clean = full.list.is_empty() && full.undecided.is_empty();
-    let moved = (e > 0.0 && e <= 1e-5) || name.contains("e-6");
+    // the arcs of the circles that miss touching the axis do not come by the touch: turned as
+    // drawn (PF7796)
+    let moved = (e > 0.0 && e <= 1e-5) || name == "sphere+3e-6";
     let n = body.removed().len();
     // the horn's end past the resolution is a rounded square root, so its radius is not proved to be
     // the centre's distance: its circle may be recorded as moved, by no more than rounding
@@ -236,12 +243,6 @@ fn a_curved_end_put_on_the_axis_records_what_a_revolve_moves() {
                 (Turn::Partial { from: 0.0, to: 1.0 }, 1.0),
                 (Turn::Full, core::f64::consts::TAU),
             ] {
-                // turned all round, a circle not drawn touching the axis where its arc ends is
-                // refused, before this row too (`PcurveError::Winds`)
-                let misses = name.contains("4e-6") || (name == "horn" && e > 0.0 && e <= 1e-5);
-                if turn == Turn::Full && misses {
-                    continue;
-                }
                 let m = revolve_joined(
                     &region,
                     core::slice::from_ref(&join),
@@ -315,25 +316,26 @@ fn a_curved_end_put_on_a_bends_axis_records_what_the_sweep_moves() {
 }
 
 /// Half discs about `(10, 0)`, right of `x = 10`, whose arc ends at `10 - low` below the centre and
-/// `10 + high` above: far from the axis both, and whether the arc is moved, its circle made to touch
-/// the axis. The arc drawn is that of the mean radius. Where that is 10 and the two are not, nothing
-/// moves, and a record is allowed for want of a proof.
+/// `10 + high` above: far from the axis both, and whether a record is due. The arc drawn is that of
+/// the mean radius. Where that is 10 and the two are not, nothing moves, and a record is allowed for
+/// want of a proof. Where it is more, the circle crosses the axis away from the arc: the wall is the
+/// arc's own, which goes through ends that miss its circle, and that is recorded. Where it is less,
+/// the wall is the circle's ring torus.
 const HALVES: [(&str, f64, f64, Option<bool>); 7] = [
     ("touching", 0.0, 0.0, Some(false)),
     // the reviewer's: 10 lies between the radii, and their mean is 10.000002
     ("between", 1e-6, 5e-6, Some(true)),
-    ("between, short", 5e-6, 1e-6, Some(true)),
+    ("between, short", 5e-6, 1e-6, Some(false)),
     ("one end's", 0.0, 4e-6, Some(true)),
     ("the other's", -4e-6, 0.0, Some(true)),
     ("the mean's", 4e-6, 4e-6, None),
-    // the mean 9.9999725 is short by more than the resolution: a ring, not made to touch
     ("clear", 3e-5, -2.5e-5, Some(false)),
 ];
 
-/// An arc whose circle nearly touches the axis records its move however its two ends' radii stand
+/// An arc whose circle nearly touches the axis away from it says what moves however its two ends' radii stand
 /// about the distance to it: revolved, and in a bend, by itself and with a slab past the axis.
 #[test]
-fn an_arc_away_from_the_axis_made_to_touch_it_records_what_moves() {
+fn an_arc_away_from_a_near_touch_records_what_moves() {
     let arc = Piece::Arc {
         centre: Point3::ORIGIN,
         axis: plain().y(),
@@ -373,9 +375,7 @@ fn an_arc_away_from_the_axis_made_to_touch_it_records_what_moves() {
                     && full.undecided.is_empty()
                     && off <= m.removed + slack
                     && removal_warnings(warnings) == n
-                    && moves.is_none_or(|moves| {
-                        n == usize::from(moves) && (!moves || off > 1e-5 && m.removed < 300.0 * off)
-                    });
+                    && moves.is_none_or(|moves| n == usize::from(moves) && m.removed < 0.02);
                 if !ok {
                     faults.push(format!(
                         "{how} {name}: off {off:e}, records {n} {:e}, slack {slack:e}, {:?}\n",
@@ -400,6 +400,139 @@ fn an_arc_away_from_the_axis_made_to_touch_it_records_what_moves() {
             .unwrap_or_else(|x| panic!("{name} past {past}: {x:?}"));
             let how = if past { "swept past" } else { "swept" };
             ask(how, &m.body, &m.faces.warnings);
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.concat());
+}
+
+/// Arcs of circles that miss touching the axis by up to a little more than the resolution, either
+/// way, turned by 1 and all round (`PF7796`). One that does not come by the place its circle is
+/// nearest the axis at turns as drawn: exact, but for an end put on the axis, which is recorded. One
+/// that does come by it, and a whole circle, is made to touch the axis there and says what that
+/// moves. Past the touch, what is left of the arc up to an end on the axis lies on the axis. A touch
+/// turned all round is one point where two sheets of the wall meet, which the check says.
+///
+/// Not asked: an arc that ends 3e-5 off the axis just past the touch, whose circle is 9e-6 short of
+/// it (refused, `NeedsFit`), and the measure of that end's sliver (`StepControl`).
+#[test]
+fn an_arc_by_a_near_touch_of_the_axis_turns_as_drawn_away_from_it() {
+    let mut faults = Vec::new();
+    for big in [5.0, 0.05] {
+        for gap in [0.0, 4e-6, 9e-6, -4e-6, -9e-6] {
+            let r = big - gap;
+            let c = pt(big, 4.0);
+            let (top, foot) = (pt(big, 4.0 + r), pt(big, 4.0 - r));
+            let mut asked = vec![
+                (
+                    "round it".to_owned(),
+                    vec![
+                        Segment::arc(c, top, foot, Sense::Forward),
+                        Segment::line(foot, top),
+                    ],
+                    gap != 0.0,
+                ),
+                // the quarter far from the axis
+                (
+                    "far".to_owned(),
+                    vec![
+                        Segment::arc(c, pt(big + r, 4.0), top, Sense::Forward),
+                        Segment::line(top, c),
+                        Segment::line(c, pt(big + r, 4.0)),
+                    ],
+                    false,
+                ),
+            ];
+            if gap >= 0.0 {
+                let circle = Segment::circle(c, r, Sense::Forward);
+                asked.push(("whole".to_owned(), vec![circle], gap != 0.0));
+            }
+            for e in [0.0, 3e-6, 9e-6, 3e-5] {
+                let h2 = r * r - (big - e) * (big - e);
+                if h2 <= 0.0 {
+                    continue;
+                }
+                let h = h2.sqrt();
+                // up from the end to the top, and round by the nearest place to the foot
+                let (up, down) = (pt(e, 4.0 + h), pt(big, 4.0 + h));
+                asked.push((
+                    format!("from {e:e}"),
+                    vec![
+                        Segment::arc(c, up, top, Sense::Reversed),
+                        Segment::line(top, down),
+                        Segment::line(down, up),
+                    ],
+                    e > 0.0 && e < 1e-5,
+                ));
+                // a circle past the axis: the arc itself is past it between, as the pin refuses
+                if gap >= 0.0 && e < 1e-5 {
+                    asked.push((
+                        format!("past {e:e}"),
+                        vec![
+                            Segment::arc(c, up, foot, Sense::Forward),
+                            Segment::line(foot, down),
+                            Segment::line(down, up),
+                        ],
+                        gap != 0.0 || e > 0.0,
+                    ));
+                }
+            }
+            for (name, segs, moved) in asked {
+                let truth = moment(&segs);
+                let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+                for (turn, angle) in [
+                    (Turn::Partial { from: 0.0, to: 1.0 }, 1.0),
+                    (Turn::Full, core::f64::consts::TAU),
+                ] {
+                    let what = format!("{name} R {big} short {gap:e} by {angle:.1}");
+                    let cx = &mut PlainCx::new();
+                    let made = revolve_joined(&region, &[], &plain(), turn, &mut cx.cx(&doc()));
+                    let m = match made {
+                        Ok(m) => m,
+                        Err(x) => {
+                            faults.push(format!("{what}: {x:?}\n"));
+                            continue;
+                        }
+                    };
+                    let n = m.body.removed().len();
+                    let warned = removal_warnings(&m.warnings());
+                    let mass = match measured_to(1e-11, &m.body) {
+                        Ok(mass) => mass,
+                        Err(x) => {
+                            faults.push(format!("{what}: measured {x:?}\n"));
+                            continue;
+                        }
+                    };
+                    let off = (mass.volume - angle * truth).abs();
+                    // the moment's own rounding besides
+                    let slack = mass.error.volume + 1e-13 * angle * big * big * big;
+                    let full = scx_check::check(
+                        &m.body,
+                        &mut PlainCx::new().cx(&doc()),
+                        scx_check::Scope::Full,
+                    )
+                    .unwrap();
+                    let by_touch = ["round", "past", "whole"]
+                        .iter()
+                        .any(|k| name.starts_with(k));
+                    let pinched = usize::from(by_touch && turn == Turn::Full);
+                    let clean = full.undecided.is_empty()
+                        && full.list.len() == pinched
+                        && (full.list.iter())
+                            .all(|x| format!("{x:?}").starts_with("VertexNotManifold"));
+                    // a circle that touches but for the rounding of its arc's ends may be recorded
+                    let rounded = gap == 0.0 && !moved && n == 1 && mass.removed < 1e-10;
+                    if !clean
+                        || !(n == usize::from(moved) || rounded)
+                        || warned != n
+                        || off > mass.removed + slack
+                    {
+                        faults.push(format!(
+                            "{what}: off {off:e}, records {n} {:e}, slack {slack:e}, {:?}\n",
+                            mass.removed, full.list
+                        ));
+                    }
+                }
+            }
         }
     }
     assert!(faults.is_empty(), "{}", faults.concat());

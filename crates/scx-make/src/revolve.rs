@@ -15,7 +15,9 @@
 //!   cone however low; an arc revolves to a sphere when its centre is on the axis, a ring
 //!   torus when its circle stays off the axis, and a horn torus when its circle touches the
 //!   axis. An arc whose circle crosses the axis outside the arc (a spindle torus's outer
-//!   part) revolves to the exact procedural revolution of the arc, as an ellipse arc does.
+//!   part), or that ends on the axis beside the touch, revolves to the exact procedural
+//!   revolution of the arc, as an ellipse arc does. A circle that misses touching the axis by
+//!   up to the resolution is made to touch it only where the arc comes by that place.
 //!   An ellipse arc revolves to the exact procedural revolution of the ellipse itself: a
 //!   spheroid when the ellipse is about an axis of its own (its centre on the axis and a
 //!   semi-axis along it), otherwise a general surface of revolution; every edge is a line
@@ -212,12 +214,12 @@ pub fn revolve_joined(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
-    revolve_joined_lens(
+    revolve_joined_noted(
         region,
         joins,
         frame,
         turn,
-        (ArcRuns::AsGiven, Lens::Horn),
+        ArcRuns::AsGiven,
         Notes::Made,
         cx,
     )
@@ -240,30 +242,8 @@ pub fn revolve_arcs_joined(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
-    revolve_joined_lens(
-        region,
-        joins,
-        frame,
-        turn,
-        (ArcRuns::Join, Lens::Horn),
-        Notes::Made,
-        cx,
-    )
-    .map(|(made, _)| made)
-}
-
-/// How an arc whose circle crosses the axis by less than the zone, and that meets the axis
-/// only at its ends (it does not hold the circle's point nearest the axis, past it), turns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Lens {
-    /// As the horn torus between (the circle's centre and radius moved by half the
-    /// crossing, as the pin): every revolve but the one below. A caller may read the horn
-    /// downstream (an offset round's rim tube grown by its radius, in scx-offset).
-    Horn,
-    /// As the spindle torus's outer arc, exact, as one crossing by more: a lone bend's side
-    /// on the path's side whose circle's lens past the axis was cut off and gone (PF3400,
-    /// `sweep::bent::lens_cut`), so that no wall moves.
-    Exact,
+    revolve_joined_noted(region, joins, frame, turn, ArcRuns::Join, Notes::Made, cx)
+        .map(|(made, _)| made)
 }
 
 /// Whose numbers say what the walls leave out or fill (PF7446, PF7684).
@@ -300,15 +280,14 @@ impl Notes<'_> {
     }
 }
 
-/// [`revolve_joined`], arcs crossing the axis by less than the zone turned as `lens` says. With
-/// it, what the walls of curved sides leave out that the body does not say, for the caller to
+/// [`revolve_joined`], and what the walls of curved sides leave out that the body does not say, for the caller to
 /// ([`Notes::Caller`]); nothing where the body says it.
-pub(crate) fn revolve_joined_lens(
+pub(crate) fn revolve_joined_noted(
     region: &Region,
     joins: &[Vec<bool>],
     frame: &Frame,
     turn: Turn,
-    (arcs, lens): (ArcRuns, Lens),
+    arcs: ArcRuns,
     notes: Notes<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<(Made<RevolveFaces>, Vec<Removed>), MakeError> {
@@ -322,7 +301,7 @@ pub(crate) fn revolve_joined_lens(
         frame,
         turn,
         false,
-        (arcs, lens, notes),
+        (arcs, notes),
         *doc,
     )
     .map_err(|e| crate::pieces::error_of_region(e, region))?;
@@ -396,7 +375,7 @@ fn region_sheet(
         frame,
         turn,
         false,
-        (arcs, Lens::Horn, Notes::Made),
+        (arcs, Notes::Made),
         *doc,
     )
     .map_err(|e| crate::pieces::error_of_region(e, region))?;
@@ -436,7 +415,7 @@ pub fn revolve_open(
         frame,
         turn,
         false,
-        (ArcRuns::Join, Lens::Horn, Notes::Made),
+        (ArcRuns::Join, Notes::Made),
         *doc,
     )
     .map_err(|e| crate::pieces::error_of_chain(e, profile))?;
@@ -516,7 +495,7 @@ pub(crate) fn revolve_cavity<'d>(
         frame,
         Turn::Full,
         true,
-        (ArcRuns::Join, Lens::Horn, Notes::Made),
+        (ArcRuns::Join, Notes::Made),
         doc,
     )
     .map_err(|e| crate::pieces::error_of_region(e, region))?;
@@ -735,7 +714,7 @@ impl Plan {
         frame: &Frame,
         turn: Turn,
         cavity: bool,
-        (arcs, lens, notes): (ArcRuns, Lens, Notes<'_>),
+        (arcs, notes): (ArcRuns, Notes<'_>),
         doc: Document,
     ) -> Result<Self, MakeError> {
         if profile.resolution != doc.resolution() {
@@ -807,12 +786,7 @@ impl Plan {
         // Each run of arcs of one circle turns as that circle's one wall (the pin's
         // `join_profile_arcs`, #18538); a run whose joined arc would split at an axis touch,
         // or not revolve, turns as its arcs.
-        let how = Reading {
-            side,
-            lens,
-            zone,
-            notes,
-        };
+        let how = Reading { side, zone, notes };
         let mut pieces = Vec::with_capacity(loops.len());
         let mut shared = Vec::with_capacity(loops.len());
         let mut splines = Vec::new();
@@ -1244,9 +1218,19 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
 /// How a profile's segments are read into the half-plane of `side`.
 struct Reading<'a> {
     side: f64,
-    lens: Lens,
     zone: f64,
     notes: Notes<'a>,
+}
+
+/// How the wall of an arc follows its circle.
+#[derive(Debug, Clone, Copy)]
+enum As {
+    /// It is the circle's, wherever the arc's ends stand.
+    Circle,
+    /// It is the arc's own, which goes through its ends: off the circle where they are.
+    Itself,
+    /// Its circle was made to touch the axis: its centre's distance `at` and its `radius` before.
+    Horn { at: f64, radius: f64 },
 }
 
 impl Reading<'_> {
@@ -1272,16 +1256,15 @@ impl Reading<'_> {
     }
 
     /// What turning the arc `s` about `c` of `radius`, over `sweep` from `ends[0]` to `ends[1]`,
-    /// moves (PF7684): its ends or its centre put on the axis, and its circle made to touch the
-    /// axis, `was` its centre's distance and its radius before that (`None` where it was left as
-    /// it is). `drawn` are the profile's segments it is made of. `None` where nothing moved,
+    /// moves (PF7684): its ends or its centre put on the axis, and what `turned` says of its
+    /// circle. `drawn` are the profile's segments it is made of. `None` where nothing moved,
     /// proved.
     fn arc_slid(
         &self,
         (s, drawn): (&Segment, &[Segment]),
         (c, radius, sweep): (Rh, f64, f64),
         ends: [Rh; 2],
-        was: Option<(f64, f64)>,
+        turned: As,
     ) -> Option<Slid> {
         let (centre, ends_off) = match *s {
             Segment::Arc {
@@ -1292,26 +1275,34 @@ impl Reading<'_> {
         };
         let centre_off = self.off(centre);
         let still = centre_off == 0.0 && ends_off == [0.0; 2];
-        if still && was.is_none_or(|(_, radius)| self.touches(centre, radius, drawn)) {
-            return None;
-        }
         // the ends of the arcs joined into this one need not be on its circle
         let miss = drawn.iter().filter(|d| matches!(d, Segment::Arc { .. }));
         let miss = miss
             .flat_map(|d| [d.start(), d.end()])
             .map(|p| (self.rh(p).distance(c) - radius).abs())
             .fold(0.0, f64::max);
-        let turned = Turned {
+        let kept = match turned {
+            As::Itself => miss <= gamma(16) * (c.r.abs() + c.h.abs() + radius),
+            As::Circle => true,
+            As::Horn { radius, .. } => self.touches(centre, radius, drawn),
+        };
+        if still && kept {
+            return None;
+        }
+        let slid = Turned {
             centre: (c.r, c.h),
             radius,
             sweep,
             ends: ends.map(|p| (p.r, p.h)),
             centre_off,
             ends_off,
-            tangent: was.map_or(0.0, |(r, _)| (c.r - r).abs()),
+            tangent: match turned {
+                As::Horn { at, .. } => (c.r - at).abs(),
+                As::Circle | As::Itself => 0.0,
+            },
             miss,
         };
-        Some(turned.slid())
+        Some(slid.slid())
     }
 
     /// Whether the circle about `centre` of `radius` that the arcs `drawn` make was drawn touching
@@ -1340,9 +1331,7 @@ fn pieces_of(
     how: &Reading<'_>,
     out: &mut Vec<Piece>,
 ) -> Result<(), MakeError> {
-    let &Reading {
-        side, lens, zone, ..
-    } = how;
+    let &Reading { side, zone, .. } = how;
     let rh = |p: Point2| how.rh(p);
     // A mirror turns an arc's sense in the half-plane.
     let ccw_of = |sense: Sense| (sense == Sense::Forward) == (side > 0.0);
@@ -1384,64 +1373,70 @@ fn pieces_of(
             let ccw = ccw_of(sense);
             let c = rh(centre);
             let radius = 0.5 * (a.distance(c) + b.distance(c));
-            // Asked [`Lens::Exact`], an arc whose circle crosses the axis by less than the
-            // zone, past the rounding of the magnitudes it is made of (`gamma_8`, as the
-            // sweep's walls read a circle on the axis), that meets the axis only at its ends
-            // (it does not hold the circle's point nearest the axis, past it): the horn torus
-            // between would move the whole wall by up to half the crossing, so its wall is the
-            // spindle torus's outer arc, exact, as one crossing by more (PF3400).
-            let crosses = radius - c.r > gamma(8) * (c.r.abs() + c.h.abs() + radius);
+            // The circle as drawn, before an end was put on the axis, and whether the arc holds
+            // that circle's point nearest the axis inside it.
+            let drawn_at = |p: Point2| Rh {
+                r: side * p.x,
+                h: p.y,
+            };
+            let (from, to) = (drawn_at(start), drawn_at(end));
+            let circle = 0.5 * (from.distance(c) + to.distance(c));
+            let (first, last) = if ccw { (from, to) } else { (to, from) };
+            let round = ccw_sweep(first.minus(c), last.minus(c));
             let holds_near = {
-                let (first, last) = if ccw { (a, b) } else { (b, a) };
                 let (fr, fh) = first.minus(c);
-                within(
-                    PI,
-                    fmath::atan2(fh, fr),
-                    ccw_sweep(first.minus(c), last.minus(c)),
-                )
+                within(PI, fmath::atan2(fh, fr), round)
             };
-            let kind = match arc_kind(c, radius, zone, at) {
-                Ok((_, _, Kind::Torus { horn: true }))
-                    if lens == Lens::Exact && crosses && !holds_near =>
-                {
-                    Err(MakeError::Unsupported(Unsupported::SpindleTorus { at }))
-                }
-                other => other,
+            // A spindle torus's outer arc, or one that ends on the axis beside the place its
+            // circle comes nearest it: the exact revolution of the arc itself, as an ellipse
+            // arc's (both semi-axes its radius). `None` where it meets the axis other than by
+            // crossing it at an end.
+            let turned_itself = || {
+                let (sr, sh) = from.minus(c);
+                let phi0 = fmath::atan2(sh, sr);
+                let phi = [phi0, if ccw { phi0 + round } else { phi0 - round }];
+                let (ax, bx) = ((circle, 0.0), (0.0, circle));
+                (!touches_axis(c, ax, bx, phi, [a, b], zone)).then(|| Piece {
+                    at,
+                    part: Part::Whole,
+                    a,
+                    b,
+                    shape: Shape::Ellipse {
+                        c,
+                        a: ax,
+                        b: bx,
+                        phi,
+                    },
+                    kind: Kind::Ellipse,
+                    slid: how.arc_slid((s, drawn), (c, circle, round), [a, b], As::Itself),
+                })
             };
-            let was = (c.r, radius);
-            let (c, radius, kind) = match kind {
-                // A spindle torus's outer arc: the exact revolution of the arc itself, as
-                // an ellipse arc's (both semi-axes its radius), when it meets the axis only
-                // by crossing it at an end.
-                Err(MakeError::Unsupported(Unsupported::SpindleTorus { .. })) => {
-                    let (sr, sh) = (a.r - c.r, a.h - c.h);
-                    let (er, eh) = (b.r - c.r, b.h - c.h);
-                    let (first, last) = if ccw {
-                        ((sr, sh), (er, eh))
+            let was = As::Horn { at: c.r, radius };
+            // How far short of the axis the circle stops, and whether that is more than the
+            // rounding of the magnitudes it is made of.
+            let short = c.r - circle;
+            let apart = short.abs() > gamma(8) * (c.r.abs() + c.h.abs() + circle);
+            let on_axis = a.r == 0.0 || b.r == 0.0;
+            let (c, radius, kind) = match arc_kind(c, radius, zone, at) {
+                // The arc does not come by the place its circle nearly touches the axis at, so
+                // the wall is the arc's own and no horn torus, which would move all of it by up
+                // to half of what the circle misses the axis by (PF3400, PF7796).
+                Ok((_, _, Kind::Torus { horn: true })) if !holds_near && (apart || on_axis) => {
+                    if short > 0.0 && apart && !on_axis {
+                        (c, circle, Kind::Torus { horn: false })
+                    } else if let Some(piece) = turned_itself() {
+                        out.push(piece);
+                        return Ok(());
                     } else {
-                        ((er, eh), (sr, sh))
-                    };
-                    let sweep = ccw_sweep(first, last);
-                    let from = fmath::atan2(sh, sr);
-                    let phi = [from, if ccw { from + sweep } else { from - sweep }];
-                    let (ax, bx) = ((radius, 0.0), (0.0, radius));
-                    if touches_axis(c, ax, bx, phi, [a, b], zone) {
-                        return Err(MakeError::Unsupported(Unsupported::EllipseTouch { at }));
+                        // its end on the axis is where the circle nearly touches it
+                        arc_kind(c, radius, zone, at)?
                     }
-                    out.push(Piece {
-                        at,
-                        part: Part::Whole,
-                        a,
-                        b,
-                        shape: Shape::Ellipse {
-                            c,
-                            a: ax,
-                            b: bx,
-                            phi,
-                        },
-                        kind: Kind::Ellipse,
-                        slid: how.arc_slid((s, drawn), (c, radius, sweep), [a, b], None),
-                    });
+                }
+                Err(MakeError::Unsupported(Unsupported::SpindleTorus { .. })) => {
+                    out.push(
+                        turned_itself()
+                            .ok_or(MakeError::Unsupported(Unsupported::EllipseTouch { at }))?,
+                    );
                     return Ok(());
                 }
                 made => made?,
@@ -1451,13 +1446,16 @@ fn pieces_of(
                 ccw_sweep(first.minus(c), last.minus(c))
             };
             let touch = Rh { r: 0.0, h: c.h };
-            let was = (kind == Kind::Torus { horn: true }).then_some(was);
-            let slid = how.arc_slid((s, drawn), (c, radius, sweep_of(a, b)), [a, b], was);
-            let inside = kind == Kind::Torus { horn: true } && a.r != 0.0 && b.r != 0.0 && {
-                let first = if ccw { a } else { b };
-                let (fr, fh) = first.minus(c);
-                within(PI, fmath::atan2(fh, fr), sweep_of(a, b))
+            let turned = if kind == (Kind::Torus { horn: true }) {
+                was
+            } else {
+                As::Circle
             };
+            let slid = how.arc_slid((s, drawn), (c, radius, sweep_of(a, b)), [a, b], turned);
+            // Past the touch an end on the axis stands beside it: what runs there is within the
+            // resolution of the axis all along, and lies on it.
+            let clear = |p: Rh| p.r != 0.0 || (p.h - c.h).abs() > zone;
+            let inside = kind == Kind::Torus { horn: true } && holds_near && clear(a) && clear(b);
             let arc = |p: Rh, q: Rh| Shape::Arc {
                 c,
                 radius,
@@ -1465,15 +1463,22 @@ fn pieces_of(
                 sweep: sweep_of(p, q),
             };
             if inside {
+                let mut slid = slid;
+                let split = a.r != 0.0 && b.r != 0.0;
                 for (k, (p, q)) in [(a, touch), (touch, b)].into_iter().enumerate() {
+                    let gone = p.r == 0.0 && q.r == 0.0;
                     out.push(Piece {
                         at,
-                        part: Part::Of(k),
+                        part: if split { Part::Of(k) } else { Part::Whole },
                         a: p,
                         b: q,
-                        shape: arc(p, q),
-                        kind,
-                        slid: slid.filter(|_| k == 0),
+                        shape: if gone {
+                            Shape::Line { given: [0.0; 2] }
+                        } else {
+                            arc(p, q)
+                        },
+                        kind: if gone { Kind::OnAxis } else { kind },
+                        slid: slid.take(),
                     });
                 }
             } else {
@@ -1494,7 +1499,10 @@ fn pieces_of(
             seam,
             sense,
         } => {
-            let was = (rh(centre).r, radius);
+            let was = As::Horn {
+                at: rh(centre).r,
+                radius,
+            };
             let (c, radius, kind) = arc_kind(rh(centre), radius, zone, at)?;
             // The seam where the region puts it (a mirror turns its `x`), or at the touch
             // of a horn torus.
@@ -1527,7 +1535,11 @@ fn pieces_of(
                     (s, drawn),
                     (c, radius, TAU),
                     [seam; 2],
-                    (kind == Kind::Torus { horn: true }).then_some(was),
+                    if kind == (Kind::Torus { horn: true }) {
+                        was
+                    } else {
+                        As::Circle
+                    },
                 ),
             });
         }
