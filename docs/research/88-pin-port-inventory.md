@@ -155121,3 +155121,23 @@ A saved blend face is a plain net; scx's own blend evaluates as a net too, with 
 - **Open**: one place is looked for. Where a side goes through the patch several times in one contact range, one of the places is the start.
 - **Open**: h = 0 with c = 0.05 is refused in both modes; the pin gives the side as Coincident and a Tangent curve.
 - sampled: `passed` reads the ways at steps, in the sides' search, whose answers owe `BoundaryCurve` or `InteriorStart` as before. retries: none. slow-downs: one enclosure of the two nets for every point found; up to about 40 feet for a point that stands off the patch, and about 50 more and a pcurve where the side passes it; an enclosure of the partials for each piece of the pcurve that may leave the patch's extent. Not measured.
+
+
+
+## PF7886 as built, first landing (2026-12-24): a crossing beside a corner both bodies have is that corner
+
+- The case (the pin's #36782, solidcraft#31189): two bodies share a corner within the resolution, a side of one runs along a side of the other from it, and the next
+  side leaves at an angle `θ` of 5.6 to 25 degrees. That side crosses the shared edge at the corner's gap over `sin θ`, up to 3.9e-5 from the corner. Read as a second
+  place it cut two of the three edges there and not the third: `Defect(Piece)`.
+- `corner_crossing::without_corner_crossings`, before the contacts are merged, leaves such a crossing out. The proof is the pin's: two lines through the corner meet once,
+  and the edge crossed is one edge with the other body's line. "Runs along" is read from the contacts: both straight, together at the corner, and the far end of the
+  shorter one on the other; the crossing must lie within that length. Without such a side the crossing stays.
+- `build::coincide` made the two walls along the shared edge one face (they stand 3.5e-6 to 8e-6 apart). The corner beside the shallow side then moved by its height off the
+  kept plane over `sin θ`, past the resolution, and the full check found the two walls crossing. `corners_stay` keeps two planes apart where an edge with another plane
+  face would move farther than the tolerance along that face. A plane face across the edge that lies on the kept plane whole (its uv box, not its vertices) makes no corner there;
+  the merge may take it along, so its own corners are held to the same. A half disc that leans off its diameter has both vertices on the plane and is not held. Scope: plane
+  neighbours only; a corner beside a curved face is not looked at. The pin never joins these two faces; the wedge cases have its twelve.
+- `ProtoTopologyManager::crossing_at_shared_corner -> scx_boolean::corner_crossing (partial: flush faces)`; `flush_faces -> not ported`.
+- Not built yet: the same corner where the two bodies overlap in height (the pin's cut and common part with flush caps, refused by its own ops call and asserted by its app
+  test). There the two walls cross in a line beside the corner too, not only the edges.
+- sampled: none. retries: none. splits: none.

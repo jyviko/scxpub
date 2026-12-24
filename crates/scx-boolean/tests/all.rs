@@ -167,6 +167,7 @@ mod seam_start;
 mod seam_vertex_ball;
 mod section;
 mod section_regions;
+mod shared_corner;
 mod sheet_operands;
 mod shifted_corner;
 mod slanted_cap_lens;
