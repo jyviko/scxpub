@@ -329,7 +329,9 @@ fn sheet_with_a_rise([near, high]: [f64; 2], wide: f64) -> (Surface, Extent2d, L
 /// A touch is one only where no second line leaves it, over a short span of one wall too. The
 /// line runs 2e-5 or 1e-3 beside the touch and leaves it to 0.05 away and back over 0.27 of its
 /// 20 of height, the walls 4e-5 apart between: past the fits' errors and past the coincidence.
-/// None of 65 even heights is in that span. Without the rise the same nets touch whole.
+/// None of 65 even heights is in that span. Without the rise the same nets touch whole. Alone the
+/// touch is only where no line runs beside it at all: 2e-5 is past the coincidence across, though
+/// the walls between are far within it.
 #[test]
 fn a_line_that_leaves_the_touch_over_a_short_span_is_seen() {
     let mm = Length::from_mm;
@@ -340,13 +342,15 @@ fn a_line_that_leaves_the_touch_over_a_short_span_is_seen() {
     for wide in [10.0, 0.12] {
         let flat = |z: f64| [[0.0, 0.0, z], [0.5 * wide, 0.0, z], [wide, 0.0, z]];
         let b = ruled(2, &flat(0.0), &flat(HIGH));
-        for near in [2e-5, 1e-3] {
+        for near in [0.0, 2e-5, 1e-3] {
             for (high, whole) in [(near, true), (0.05, false)] {
+                let alone = near == 0.0 && whole;
                 let a = sheet_with_a_rise([near, high], wide);
                 for [p, q] in [[&a, &b], [&b, &a]] {
                     for band in [Some(2e-6), None] {
                         let got = first_touch_is_whole([&p.0, &q.0], [&p.1, &q.1], acc, res, band);
-                        assert_eq!(got, Some(whole), "{wide} {near:e} {high} {band:?}");
+                        let want = Some([whole, alone]);
+                        assert_eq!(got, want, "{wide} {near:e} {high} {band:?}");
                     }
                 }
             }
