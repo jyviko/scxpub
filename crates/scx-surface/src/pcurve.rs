@@ -949,7 +949,9 @@ pub fn pcurve_standing(
 }
 
 /// That `curve` over `over` stands within `tol` of `surface` at the samples `ts` (`points` the
-/// curve's there), and a circle or an ellipse over a plane everywhere ([`conic_crest`]).
+/// curve's there), and a circle or an ellipse over a plane also at the computed crests between
+/// them ([`conic_crest`]), allowing the rounding of reading them there. A pass is no gap
+/// certificate.
 ///
 /// # Errors
 ///
