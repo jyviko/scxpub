@@ -15,7 +15,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{Cylinder, Extrusion, Plane, Procedural, Surface};
+use scx_surface::{Cone, Cylinder, Extrusion, Plane, Procedural, Surface};
 
 use crate::analytic::{NearRuling, near_rulings};
 
@@ -127,4 +127,18 @@ fn a_wall_clear_of_the_plane_or_near_it_at_a_spot_has_no_stretch() {
     assert!(near_rulings(&s, &half, &floor(), TOL).is_empty());
     let end = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
     assert!(near_rulings(&s, &whole, &end, TOL).is_empty());
+}
+
+/// None for a cone standing on the plane, read on its net: its rulings are no translates of one
+/// another, so the net is no extrusion, though it is of degree one along them (a loft between two
+/// circles; the survey of PF7300 found contacts said at such rims).
+#[test]
+fn a_cones_net_is_no_sweep() {
+    let f = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+    let k = Cone::new(f, Length::from_mm(25.0), 0.98, Sense::Forward).unwrap();
+    let s = Surface::Cone(k);
+    let turn = s.domain().u.period().unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, turn, 10.0).unwrap();
+    let net = Surface::Nurbs(Arc::new(s.to_nurbs(&over).unwrap()));
+    assert!(near_rulings(&net, &over, &floor(), TOL).is_empty());
 }
