@@ -399,6 +399,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 - [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
 
+- [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
+
 ## Wrong solids
 
 ### `pin-torus-box-corner-folded-round`
@@ -7086,3 +7088,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0711cd35e3, the application's fixes on, run): raised 5 and 10 it builds 10500 and 12000; raised 15 both `transform_face` and `offset_faces` refuse, "an edge of its offset closes to nothing".
 - scx (PF7508): 13500 by `scx_offset::direct::move_faces` and `offset_faces`. `scx_local::move_faces` refuses it too for now (PF7500).
 - Row: none. Evidence: crates/scx-offset/tests/direct.rs `a_tread_raised_past_the_upper_top_leaves_it`.
+### `rods-on-nearly-one-axis-refused`
+
+**solidcore refuses to join, cut or intersect two rods crossing on nearly one axis, or gives a body that fails its own check.**
+- Input (row PF7179): two rods 20 long crossing at their middles, of radius 3 and `3 + dr`, each axis leaning L from z, their leans turned 45 degrees.
+- Truth (rays from the common centre, integrated outside both kernels): at L 4.5e-5 and `dr` 1e-7 the union is 565.508600978 and the common part 565.464792013; at L 1e-5 and `dr` 1e-9, 565.491545551 and 565.481810118. The full table is `TRUTH` in the test below.
+- solidcore (pin 6fc7c8262c, every fix on, about the origin and at x 2000, the same at both): at L 4.5e-5 refuses all three operations at `dr` 1e-7 and 1e-5 (`Status(1001)`, `NotSolid`); at L 1e-5 refuses all at every `dr` tried, 0 to 1e-3. At L 4.5e-4 and `dr` 1e-5 the union and the difference have the right volume and fail its own check 8 and 4 times ("Face has partially Coincident Edges"). From L 4.5e-4 up it is right everywhere else.
+- scx (PF7179): builds every one at the truth's volume: `crates/scx-boolean/tests/near_axes.rs`.
+- Row: none for the pin (scx right). Seen: pin 6fc7c8262c.
