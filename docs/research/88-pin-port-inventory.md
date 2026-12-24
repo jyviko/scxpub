@@ -156198,3 +156198,18 @@ where a space's box comes on another face; such a move and a curved face's pay t
 - The pin c72e97cac7 builds the law 2 to 3 to 2 straight, 0.53 mm^3 off (docs/12 `variable-round-law-by-parameter-speed`), and refuses the other two.
 - Tests: `tests/law_chain.rs` `a_law_along_a_chain_whose_rim_runs_on_ends_square_to_it`, `a_law_on_a_line_whose_rim_runs_on_round_arcs_ends_square_to_it`; the lab's `chain_runs_on_*` points.
 - sampled: none added. retries: none. slow-downs: none for a round of one size; these cases were refused before. splits: none.
+
+## PF7800 as built (12-24), #37586: a shell's side walls run on to an open round of two radii
+
+- Case: solidcore's test of #37586, a prism's sharp upright edge rounded by a law and shelled open at the round. A constant round and a law of equal ends were
+  built, the walls running on to the round; a law of two radii was refused (`EdgeVanishes`, `LoopCrossesItself`).
+- Rule (ruled 12-24): each side wall keeps its inner plane until it meets the round, the same for one radius and for a law.
+- Cause: the plane moved in meets the round on both sides of the ruling it was tangent to. On a cylinder cut square the two are as near the old corner as
+  each other and the tie went to the round's side. On the cone of a law they are not, and the nearer was taken, off the face.
+  `replace/beside.rs` reads the side the round stands on, up front; the hits on the other side give way.
+  Only at a ruling the wall is tangent along: half the width of the old cut there is within the tolerance, however long the ruling. A plane that crossed the
+  round there keeps the ordinary order (`chord_moved.rs`, a cylinder and a cone, 0.005 and 5 high).
+- Differs from the pin, docs/12 `shell-walls-square-at-a-law-round`.
+- Closed form: the ball leaves a cone; its section across the edge is an ellipse, the corner's area closed, the height by Simpson's rule.
+- Tests: `shell_opened_at_law_round.rs`: nine shells, both modes, and walls that meet before the round over part of its height, refused by name (`EndsPassed`).
+  Sampled: none. Retries: none. Slow-downs: none.
