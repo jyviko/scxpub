@@ -156714,3 +156714,47 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - All of it is read at the stations; between them the skin is the loft's (PathSkin), and nothing here bounds it.
 - The curvature reach of an arc or a helix is not read for rails (`clear_of_axes`), leaning or not, as before. Nor does the free-form route of `scx_paths` ask the rule above.
 - sampled: no new site (PathSkin 37). retries: none. slow-downs: none known, not measured; a profile square to the path takes one comparison of its axes a station.
+
+## PF7796 as built (2026-12-24): an arc away from its circle's near touch of the axis turns as drawn
+
+- Case: an arc whose circle misses touching a revolve's axis by up to the resolution, either way, was turned on the horn torus of the mean radius. Turned all round it was
+  refused (`Winds`) where its end was on the axis beside the touch, and elsewhere the whole wall moved by up to half the miss: 3.9e-5 mm3 of a radius of 5 turned by 1, at 4e-6.
+- The pin (c72e97cac7) turns the arc's own spline, exactly, by 1 and all round: 5 and 0.05 of radius, 0, 4e-6 and 9e-6 short or past, ends 0, 3e-6, 9e-6 and 3e-5 off.
+- Now (`pieces_of`): an arc that does not hold its circle's point nearest the axis keeps its own circle where the miss is resolved (more than the rounding of its numbers), but for an end
+  put on the axis. Short of the axis it is the ring torus of its own circle; past it, or with an end put on the axis, it is the revolution of the arc itself, as a spindle torus's outer arc
+  is. So PF3400's `Lens` switch, which asked for that from one caller, is gone. One fallback is left: an arc that would turn as itself but is near tangent to the axis at its end there
+  (`touches_axis`) still takes the horn torus.
+- An arc that holds the touch, and a whole circle, still turn on the horn torus and record the move: what is left out is a hole thinner than the resolution. The pin builds these too, exactly, where
+  the circle is short of the axis, and refuses a whole circle past it. Open: such an arc that ends 3e-5 off the axis just past the touch, its circle 9e-6 short, is refused (`NeedsFit`).
+- An arc turned as itself goes through its drawn ends; ends that miss its circle are recorded (`As::Itself`).
+- Where an arc that holds the touch has an end put on the axis beside it, the wall stops at the touch, and the circle keeps its drawn radius. The mean with the moved end took all of the
+  wall off the circle by half of the end's distance: 4.2e-5 mm3 all round, for a radius of 5 and an end 3e-6 off.
+- Turned all round, such a wall has no pinch. Between the end and the touch the hollow is thinner than the resolution and is filled, so the touch is the tip of one sheet, and the flat side
+  crosses the axis a height of its own above it (5.5e-3 there), inside its face. A wall that leaves the touch both ways, or whose end is at the touch, does pinch, and the check says so.
+  The test asks the places the body has on the axis as well as the findings.
+- Tests: `an_arc_by_a_near_touch_of_the_axis_turns_as_drawn_away_from_it`, `an_arc_away_from_a_near_touch_records_what_moves`, and the whole turns that
+  `a_curved_end_put_on_the_axis_records_what_a_revolve_moves` had to leave out.
+- sampled: none. retries: none. splits: one removed (`Lens`). slow-downs: not measured; the arc's own revolution in place of a horn torus cost PF3400 about twice the op.
+
+## PF7797 as built (2026-12-24): a parallel round a pole past the resolution is no dog-leg
+
+- Case: an arc centred on the axis that ends just past the resolution from it (1.1e-5 off, radius 4), turned by 1 or all round, was refused (`NeedsFit`). The pin builds it
+  turned all round, exactly, and refuses it turned by 1.
+- Cause: the rim its end turns stands within the pole rules' budget of the sphere's pole (the use's bound and the edge's reach, 2e-5), so its ends were read as arriving at the pole, and
+  its turning `u` as a dog-leg there. No fitted curve was asked for, so it was refused.
+- Now (`check/geometry.rs`, `pole_check`): a use at a fixed `v` farther than the resolution from the pole stays off it, as a use that only passes the pole within the budget does already (PF2707).
+  The writer asks the same rule (`dog_legs`). One nearer than the resolution is refused as before. A line's height is read at its samples; any other curve at one height at all of them
+  is asked as a pass is, all along it (`pole_pass`).
+- Tests: `a_parallel_round_a_pole_past_the_resolution_is_no_dog_leg`, and the ends 1.1e-5 off in the tests of `revolve_end_on_axis.rs`, revolved both ways and swept.
+- sampled: none. retries: none. splits: none. slow-downs: a comparison of nine numbers for a use that ends by a pole.
+
+## PF7798 as built (2026-12-24): a sphere whose arc is centred beside the axis goes through the arc's ends
+
+- Case: an arc centred up to the resolution past the axis (3e-6, radius 4) with a side tangent to it at its end built a body whose sphere and cylinder crossed (`FacesCross`, 1.5e-6 deep over
+  3.5e-3). Only the centre was put on the axis, so the sphere of the arc's mean radius missed both its ends by half of that and stood past the side.
+- Now (`Rh::through`): where the ends stand at distinct heights and the centre is off the axis by more than rounding, the sphere's centre is the point of the axis as far from one end as from
+  the other, so the sphere goes through both ends. Otherwise the centre is only put on the axis, as before. Going through the ends does not prove the sphere clear of every side that
+  joins it there: for the tangent sides the tests ask, on either side of the axis, the Full check finds nothing.
+- The volume moves as much as before (1.37e-5 mm3 turned by 1) and is recorded. The pin's volume is off by the same, unsaid, and its own check says nothing.
+- Tests: `sphere-3e-6` and `sphere+3e-6` in the tests of `revolve_end_on_axis.rs`, at every end asked, revolved both ways and swept.
+- sampled: none. retries: none. splits: none. slow-downs: none.
