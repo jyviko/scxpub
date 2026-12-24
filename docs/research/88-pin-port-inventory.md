@@ -157445,3 +157445,19 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   proof of the gap for each edge with a mark or an estimate that comes near it. A read of every use's record once a search and body, and
   all the edges of a side against the other where the faces alone do not settle the aim for them. A trim whose gap is wider than the answer asked for, and that is
   no circle, closes only as its stretches shrink: it can end `Short` where the stored edge did not, with a bracket that holds.
+
+## PF8153 as built (12-24, area-lab-contact-edge-1): a wall read with its edges off it is as near as its edges
+
+- A cylinder wall of radius 2 read from a file with its rims and seam at 2.0005 was proved 5e-4 from a box touching its seam, and
+  `contact` answered no at 1e-5: an aim against an allowance was settled by the faces' cells, which do not hold such edges. PF7697's rule for edges that
+  stand out past their faces cures it.
+- Added here: where the aim is a width under what the edges may stand off (`trim::stray`), no search of the faces alone can meet it, so the edges join
+  at the start. Before, they waited for the faces to close, which a net does slowly: a net wall with its edges at 1.9995 beside a box touching the seam from
+  inside ran out of 100000 units, and takes 21.
+- A vertex stored off the end of its edge's curve is read at the curve's end, as before (PF6524); both ends of a bracket agree there.
+- Cost of a yes/no at 1e-5, in units: a cylinder wall 21 where it touches and 0 at a gap of 1e-3; a net wall with its edges outside the same, one with
+  its edges inside up to 8500.
+- Tests: `contact_off_edges.rs` in scx-bodyq (edges outside and inside, cylinder and net, both orders, four aims, four gaps, brackets of budgets up to
+  800 units; the whole post by `contact`), and `wall_edges_off.rs` in scx-step (the wall as read).
+- sampled: none. retries: none. slow-downs: a side with an edge whose gap has no proof has all its edges searched from the start for any width;
+  the copes, the hollow shells and a rod past a cone take the same test times to 3%.

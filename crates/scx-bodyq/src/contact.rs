@@ -2348,6 +2348,18 @@ fn search_within<'a>(
         let gap = Bracket::new(lower, now.gap.upper()).unwrap_or(now.gap);
         Found { gap, ..now }
     };
+    // perf: a width under what the edges may stand off is never met by the faces alone, whose cells close slowly on
+    // a net, so the edges come in at once (row PF8153)
+    if let Aim::Width(w) = aim
+        && astray().iter().sum::<f64>() > w
+    {
+        for (i, off) in astray().into_iter().enumerate() {
+            let boxed = off > 0.0 && if i == 0 { edges_a() } else { edges_b() }.is_some();
+            if boxed && let Some(f) = aside.get_mut(i) {
+                *f = true;
+            }
+        }
+    }
     if let Err(e) = add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget) {
         // the rims not yet queued bound nothing: the queue's least is no bound of the whole, and
         // an empty queue is no missing boundary
