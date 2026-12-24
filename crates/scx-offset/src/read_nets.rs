@@ -34,10 +34,16 @@ use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Entity, FaceId};
 use scx_num::cert::Owed;
 use scx_num::units::Length;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Definition, Motion, NetProof, Procedural, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Gated, Passed};
+
+/// The nearest two breaks of a net may lie for its offset to be fitted, over the size of its
+/// parameters: a few hundred roundings.
+const NEAREST_BREAKS: f64 = 1e-13;
 
 /// A body with procedural faces put on their nets, and what to put back.
 pub(crate) struct Read {
@@ -62,6 +68,14 @@ fn fitted(p: &Procedural) -> bool {
         },
         _ => true,
     }
+}
+
+/// Whether two breaks of `knots` lie within a rounding of each other: the offset of a net is
+/// fitted with a span between every two of them, and there is no point between these.
+fn breaks_too_near(knots: &KnotVector) -> bool {
+    let (lo, hi) = knots.ends();
+    let least = NEAREST_BREAKS * (hi - lo).max(lo.abs()).max(hi.abs());
+    (knots.knots().windows(2)).any(|w| matches!(w, [a, b] if a < b && b - a < least))
 }
 
 /// The asked faces and their neighbours on procedural surfaces other than blends, put on
@@ -121,6 +135,13 @@ pub(crate) fn read(
         let Some((net, _)) = window.and_then(|uv| p.net_over(&uv)) else {
             return Ok(None);
         };
+        if estimated
+            && [ParamAxis::U, ParamAxis::V]
+                .iter()
+                .any(|&a| breaks_too_near(net.knot_vector(a)))
+        {
+            return Ok(None);
+        }
         nets.push((f, Surface::Nurbs(Arc::clone(net)), estimated || fitted(p)));
     }
     if nets.is_empty() {
