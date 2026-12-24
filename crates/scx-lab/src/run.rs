@@ -34,12 +34,14 @@
 //! No clock: a run reports the work its context charged, the same on every machine; the
 //! command line times a run around it.
 
+mod seams;
 mod smooth;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, SetBack, Size, WallFoot, blend_with,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, MixedChamfers, SetBack, Size, WallFoot,
+    blend_with,
 };
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Warning, WarningKind};
@@ -893,6 +895,8 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                     Some(Foot::CutUnder) => WallFoot::CutUnder,
                 },
                 setbacks: setback.map_or_else(Vec::new, |d| set_back(&m.body, &edges, d)),
+                // as a new design asks it, and as solidcore builds it (row PF7424)
+                mixed_chamfers: MixedChamfers::Flat,
                 ..BlendOptions::default()
             };
             let (size, section, asked) = match (kind, law) {
@@ -1905,6 +1909,9 @@ fn report_on(
                     .unmet
                     .push(format!("{n}: {got} {what}, expected {w}"));
             }
+        }
+        if let Some(why) = e.seams.and_then(|w| seams::unmet(&m.body, w, stop)) {
+            report.unmet.push(format!("{n}: {why}"));
         }
         if let Some(rails) = &e.rails
             && let Some(Node::Blend { law: Some(law), .. }) = case.nodes.get(n)

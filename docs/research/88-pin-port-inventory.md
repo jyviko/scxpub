@@ -149707,7 +149707,11 @@ Tests and evidence only; no kernel code.
 - Open: under Prove the cone off the whole, unsplit circle is refused as before (`EdgeSurface`), and the cut's Full check leaves pairs
   undecided. A cone moved 3e-6 aside, its circle within the resolution of the loft's and not on it, is refused as before
   (`AfterFoot`) and the pin builds it (Intersect 6151107.197766221); 1e-5 aside both refuse, 3e-5 aside both build.
-- sampled: no new site; `refit_keeping`'s ends owe `Owed::TangentContact`, as before. retries: none. splits: none. No pin function's state changes.
+- sampled: no new site. A kept end's direction is sampled and `refit_keeping` returns it owing `Owed::TangentContact`, as before. Two arms of
+  `Found::traced` (`faceface.rs`) call it and record it differently: the refit of a loose branch, under either mode, keeps `TangentContact` on the
+  edge; the Sample arm that rewrites a branch already within the bar as the pin's Hermite spans (`pin_form`) records the march's decision
+  (`Basis::Decided`, `Owed::MarchCert`) at the refit's deviation, and the kept end is under that debt. retries: none. splits: none. No pin
+  function's state changes.
 
 ## PF7103 as built (2026-12-23): an open conic's NURBS form from its parameters
 
@@ -151549,6 +151553,7 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   By the numbers alone: `a_rise_under_the_places_rounding_is_recorded_by_a_revolve` and `_by_a_sweep`,
   `a_tip_under_the_places_rounding_is_recorded_by_a_revolve`, `a_side_drawn_square_to_a_bends_axis_records_nothing_in_any_frame`.
 - sampled: none. retries: none. splits: none added. solidcore bugs: the one above.
+
 ## PF7364 as built (12-23): what is reported of a station is a distance, whatever the spine's speed
 
 - The station's plane is square to the spine's derivative `D`, and its row in the solver's system, `(F - c) . D`, is a distance times
@@ -152559,6 +152564,44 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
 - slow-downs: a product per piece where one product was halved; a joint decided whole costs what it did.
 - sampled: none. retries: none. pin-shape: none.
 
+## PF6851 as built (12-24): every recorded form-twin call answers for itself, and a wrong size needs its row
+
+- The pass runs only on branches with `form-twin` in the name, so its count files (last blessed 12-16) were compared with nothing
+  that was merged. It is run once with each repin cycle (every 8 hours), not on merge gates, for its cost.
+- **A twin measured at the wrong size fails unless a `# differs PFnnnn: key...` line of the count file names its row**, whatever is
+  recorded of the call: a refusal or an undecided pair, which `differs` outranks; an earlier wrong size; or no line. An invalid twin
+  says when its size is off as well, and needs its row too. Where an invalid twin gets as far as being measured, a measurement that fails (of either body) beside a clean base lands `invalid unmeasured`,
+  not `differs`. Where the base itself fails Full its measure refuses too, and the call lands `held unmeasured`: eleven records say so (ten
+  Booleans, one fillet). Neither line gives leave for a later measured miss.
+- **A stop past the time limit does not hide a wrong size.** The limit's flag used to replace any outcome with `stopped`, also one
+  set during the measurement or after it, so a measured miss could land at rank 0, pass and be written down. It now keeps its outcome and
+  rank, with the limit said after it (`settled`). A call stopped with no wrong size measured is `stopped` as before.
+- **The rewrite is refused the same calls** (`rewritten`). It used to return before the comparison, so a wrong size could be written
+  down unseen and be its own excuse from then on.
+- The calls named and the calls recorded at a wrong size are the same calls: a unit test on the files, run by every branch, so a call
+  that is right again loses its name.
+- Both count files are written from a whole pass of 3789 calls on main 3d3daf602f. PF7566's and PF7719's slices landed after it, so the next
+  pass may find calls of theirs higher than recorded. A recorded call that lands lower keeps its line, so
+  the pass is red on it until its row is done: the 63 Booleans of PF7719, `pt-8d024e2f5657e09f#0` (PF7563), and the two of PF7781 (`pt-0306bd48717f6a96#0`, `pt-d88191b2839ef5f6#0`). Not recorded, so
+  red too: `20176-..-r1-998#8` (PF7567). Lines that landed higher are raised, but for `pt-bdd8623b76c434cb#0`: it is held after 237 s of the 300 s limit, so it keeps `stopped`.
+- 73 calls are named: 58 fillets (PF6008, PF6876, PF6877, PF7566, PF7576, PF7720, PF7782, PF7785) and 15 Booleans (PF4788, PF7786). The twins of
+  PF7379 are held and have no name. Five that built at a wrong area now refuse (PF7781), and one at a wrong volume (PF7783); they are recorded so.
+- The pass compared only the calls that gave a line, so one whose input was gone or whose base run no longer built left without a
+  word. Now every shard checks that each recorded key is an input of the pass, and answers for the recorded calls among the inputs
+  it was given, before any is skipped. A call may give no line only when `form_twin_retired.txt` names it with its row and reason; it
+  keeps its count line, and leaves that file when it gives a line again. On a merge gate no keys may be chosen and nothing is blessed.
+- Retired: `pt-6f3a7fc59b261c24#0`. Its base, the open shaft's chamfer of 0.977417, is refused `blend_too_large` since PF2971. The pin
+  builds 2079.133556 there because the shaft's seam splits the edge at its peak; with the seam turned off the edge both refuse it
+  (docs/12 `chamfer-wedge-at-link-middle`, second input).
+- tests: `a_recorded_call_without_an_input_fails`, `a_recorded_call_that_gives_no_line_fails_in_its_shard`,
+  `a_retired_call_may_give_no_line_and_does_not_come_back_unseen`, `a_lower_line_or_a_new_failure_is_worse`,
+  `the_shards_cover_every_input_once`, `a_wrong_size_needs_its_row_whatever_was_recorded`,
+  `a_late_stop_keeps_a_measured_wrong_size`, `a_judged_call_stopped_late_keeps_its_wrong_size`,
+  `a_named_row_is_for_its_own_call`, `a_rewrite_keeps_every_recorded_call`, `a_merge_gate_neither_chooses_keys_nor_blesses`, `the_count_and_retired_files_read`.
+- Not guarded: face and edge counts of a held call, a change of cause within one rank, and improvements, which the
+  pass accepts without writing them down.
+- sampled: none. retries: none. slow-downs: none; the pass keeps its ten runners, on branches that ask for it.
+
 
 ## PF7023 as built (2026-12-22): a curved edge leaving a corner beside a face is cut where it crosses the face
 
@@ -153036,6 +153079,58 @@ test of each open plane face, not measured on other shells.
 - **Scope**: only an answer that is empty or of touches alone, after the sides' reading failed. **Not covered**: an answer that has a curve but misses another start is still taken (row PF7637). Where the sides and the fitted form both answer with touches alone, the two are not compared. A point whose kind cannot be decided leaves no start.
 - Tests: scx-ssi `general/tests/rim_lost.rs`, `general/tests/rim_contact.rs`, `general/rims/rise.rs` `reach_tests`. sampled: none added. retries: none. pin-shape: none.
 - Cost, not measured: a pair the sides give no answer for has its points classified again, and one next to a stretch pays a pcurve and up to some hundreds of enclosures; a pair whose fitted form gives touches alone pays the sides' reading.
+
+## PF7632 as built (12-23, area-window-raise-1): a window inside a profile on a partial wall stays open
+
+- The exact wrap (`emboss_cylinder`) found a profile on a partial wall by one point of it and never asked whether a window lay inside it.
+  Raised it built across the window; sunk it was refused, since the window's own space counted as breaking out of the body. The pin
+  (bce254529d) answers the same way, and its raised body fails its own check (docs/12 `emboss-wrap-covers-a-window-in-the-wall`).
+- `outline::lies` now says which loops of the face lie inside the profile (`Lies::On { turn, round }`), and is `Unknown` where a loop is told
+  to be neither in nor out.
+- Raised, such a profile is bent past both ends of the slab over the wall and met with it. The slab is the one `emboss` cuts its pieces
+  from (`slab::slab`), so an opening goes on the same way in both routes: square to the wall. It is made once, and only for such a profile.
+- Sunk, the tool is the whole profile as before. What it holds outside the body may be bounded by the wall and by the faces at the sides of
+  the windows it is drawn round, read from the Boolean's lineage; any other face of the body there is still `Meets`. So a profile sunk deeper
+  than a pocket is refused at the pocket's floor, as before and as at the pin.
+- Each face at the window's sides is named by a `ProfileClipped`, as in `emboss`.
+- A loop inside a profile is not always a window (`wrap/within.rs`). The face across each of its edges says which: it falls away from the wall
+  (`convex_along` convex, proved along the whole edge) at an opening, and rises from it (concave) at the foot of something standing. An edge that is
+  neither, a tangent one, is `Unsettled`. Only a window's sides may bound what a sunk profile holds outside the body.
+- Sunk round a boss, the profile is bent past both ends of the slab over the wall and met with it, as raised round a window; the slab has its windows
+  closed (`slab::slab`, `shut`) and leaves out the bosses. So the land under a boss's foot stays, square to the wall, and a window beside it is still cut
+  with its own sides. The boss's sides are named by `ProfileClipped`. Before, on main too, the cut ran under the boss and cut it off the body.
+- Refused up front as `Meets`: raised round a boss (as before, by a Boolean); sunk round a boss and a window that share a rim.
+- Other faces of the wall inside a profile, a printed patch or the land in a groove or a hollow boss, are the wall: raised and sunk with it, and a printed
+  outline names nothing.
+- Such a face is the wall only where that is bounded and proved (area-lab-window-raise-5). `apart`: the centre's offset at either end of the
+  face's own length along its axis, and the radius's difference with what the lean takes off it, added; within the tolerance or it is no wall. The
+  offset is convex along the axis, so the ends bound it, and it does not depend on which point of the axis or which way along it the cylinder is written
+  with. Before, the axes were compared at one origin with a dot product above `1 - 1e-8`: a pocket's floor leaning 1e-4 rad, 0.6 to 0.9 um under the
+  wall, passed for wall. The bound is rounded up, in intervals from the difference of the two origins, so a drift a rounding past the tolerance is seen
+  far from the origin too; the length is the box of the face's own trims in uv, whose height is the length along the axis (against it on a reversed cylinder, whose `v` runs down its frame's z), so nothing is searched.
+  What is not proved within the tolerance is a floor. `outline::inside`: every edge of it, whole, is a side of the loop the profile is drawn round or inside that loop, in boxes halved until
+  each is clear of the loop or within the tolerance of it. The profile's boundary is proved clear of the loop by the same tolerance, so it is clear of the
+  face. An edge on both sides of the loop, or one that follows it unshared, is `Unsettled`. An edge shared with the
+  loop says which side the face is on only where the two are all it bounds. A floor that is no wall bounds the sink: `Meets`.
+- Unchanged: a profile across a window's side is `CrossesEdge`.
+- Tests (`emboss_wrap`): one window in a rod, a tube, a bore and with slanted ends, raised and sunk, on two turns, each against its closed
+  volume, clean under the full check and open at three depths; two windows, one of them in the profile's own hole; a pocket shallower
+  than the depth and a thin tube.
+  A boss alone and beside a window, on a rod, a tube and in a bore, on two turns: one lump, closed volume, solid under the foot, eight or four sides
+  named; beside a shallow pocket, a thin tube's window, or a window on the same rim, `Meets`. A printed patch, a groove round land, a hollow boss.
+  A pocket's floor of the wall's radius leaning 1e-4 rad under it, written three ways: sunk by 1 `Meets`, raised by 1 the closed volume. Land parted from the
+  wall by a groove 0.01 wide, straight, raised and
+  sunk by 0.5, and slanted, sunk: closed volumes (raised over slanted land the slab's offset is refused, at any width of groove). Units: `apart` at the origin and 2^24 from it, either lean;
+  `apart`
+  against sampled points of leaning, offset cylinders; `inside` on a printed patch in, beside, across and along a loop.
+  Reversed cylinders (area-lab-window-raise-8): `same_wall` on one leaning patch written forward and, mirrored, reversed, past the zone and within it;
+  and a leaning pocket's floor on a mirrored rod, sunk `Meets`, raised the closed volume, as on the rod itself.
+- Not done: more of the wall that lies where the sketch touches it is still `AmbiguousWall`, as at the pin.
+- sampled: none new. retries: none. slow-downs: a raised profile round a window makes the slab and one more Boolean (not measured: main's
+  answer there was wrong); every profile on a partial wall asks where one point of each loop lies.
+  Sunk round a boss, the same slab and Boolean. Round any loop, each edge of it is asked how it turns, and each edge of another face on the
+  wall's cylinder is placed against each loop the profile is drawn round.
+
 ## PF7319 as built (12-23): the plan's reads at a chain's end are proofs in Prove
 
 The plan reads where a rail crosses a smooth seam near its chain's end, and decides whether the cap cuts the rail, the ball rolls on, or
@@ -153463,90 +153558,6 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 
   solidcore's blend alone on the same nets (instructions:u, release, one core, up to its first volume read, less the same run without the
   blend): 8.50G for 5.5 rounded 1 and 8.64G for 5.9 rounded 0.5. So Sample costs 1.2 and 1.4 times solidcore's.
-## PF7021 as built (2026-12-22): a chamfer that starts between the other rod's ends, in a thin lens
-
-Extends the one decision of "PF6645 as built" (`scx_boolean::own_crossing::OwnCrossings`). One rod ends in a chamfer, the other runs
-on past it. The lens of the two walls then goes on past the rim, between the chamfer and the other wall. It closes in one curve from one of the
-walls' lines to the other, unless that wall ends before it does or a flare widens it: then two curves run on from the lines to that end.
-- `Walls::beyond` takes a rim between the other wall's ends, by more than the reach. The chamfer must leave the rim's level for good, as before.
-  The rim's corners, off the lines, are apart from the other wall. The chamfer's own edges are not: they cross that wall where the curve does.
-- **At exactly the resolution** the chamfer and the wall overlap by no more than the tolerance all over the lens, and the closed form
-  (`quadric::parallel_walls`) answered a touch. The walls were decided to cross, so the pair is told so (`analytic::ThinLens::Closing`,
-  `OwnCrossings::close_the_lens`) and goes to the general intersector.
-- Read as before: chamfers of both walls at one level (PF7022), and a rim within the reach of the other wall's end but not at it.
-
-**Probed** beside main e278afb188: cones 5 to 4 over 1, 5 to 2 over 0.3, 5 to 4.5 over 2; two spans, four seam placings, three
-operations, both orders. Right is the closed form's volume to the tolerance (1e-8 mm3, or 1e-7 of a common part) and a clean contract.
-| depth | operations | main right | now right | pin right |
-|---|---|---|---|---|
-| 1e-5 | 144 | 28 | 144 | 0 |
-| 1.2e-5 | 144 | 114 | 144 | 91 |
-| 2e-5 | 144 | 132 | 144 | 135 |
-| 1e-4 | 144 | 140 | 144 | 144 |
-| 1e-3 | 144 | 144 | 144 | 144 |
-
-The pin is 4ea5c83307 with every upstream fix on. None that main has right is lost. 2,160 operations with
-chamfers at one level (both sets of placings) are right or wrong as on main.
-- **52 of the 720 volumes are not resolved.** The value is the closed form's to the tolerance, but `scx_mass` states an error past it
-  (up to 4.9e-6 mm3): a thin face along the closing curve is not read finely. They are 44 of the plain rod less the chamfered one, and
-  8 common parts. With `over` a plain rod from -30 to 50 and `stag` one from -10 to 50, by seam angles (rad, chamfered then plain):
-  - 1e-5, (1e-3, -5e-4): 5 to 4 over (less); 5 to 4 stag (less); 5 to 2 over (less); 5 to 2 stag (less)
-  - 1.2e-5, (0e0, 1e0): 5 to 4 over (less); 5 to 4 stag (less); 5 to 2 over (less); 5 to 2 stag (less)
-  - 1.2e-5, (1e-3, -5e-4): 5 to 4 over (common, chamfered first, common, plain first); 5 to 4 stag (common, chamfered first, common, plain first); 5 to 2 over (common, chamfered first, common, plain first, less); 5 to 2 stag (common, chamfered first, common, plain first, less)
-  - 2e-5, (1e0, 1e0): 5 to 4 over (less); 5 to 4 stag (less); 5 to 2 over (less); 5 to 2 stag (less)
-  - 2e-5, (1e-3, -5e-4): 5 to 4 over (less); 5 to 4 stag (less); 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-5, (1e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-5, (0e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-5, (1e0, 5e-4): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1.2e-5, (1e0, 5e-4): 5 to 2 over (less); 5 to 2 stag (less)
-  - 2e-5, (0e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
-  - 2e-5, (1e0, 5e-4): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-4, (1e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-4, (0e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-4, (1e-3, -5e-4): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-3, (1e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-3, (0e0, 1e0): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-3, (1e0, 5e-4): 5 to 2 over (less); 5 to 2 stag (less)
-  - 1e-3, (1e-3, -5e-4): 5 to 2 over (less); 5 to 2 stag (less)
-- **24 results name a part taken out** (a warning): the common part and the plain rod less the chamfered one, at 1e-5 and 1.2e-5 with the
-  seams at (1e-3, -5e-4). A corner of the chamfer's cut between its seam and the rim is narrower than the resolution there.
-- **Seams near the crossing lines.** Eight more placings, at 0.5 to 1.1 of the lens's half angle, 1,440 operations: main 790 right, now 1,440, none
-  lost. 140 of their volumes are not resolved, in the sense above.
-- **The Full check** finds nothing against any of the 720 or the 1,440 once PF7236 (its own section) is in. Before it, it named a false `FacesCross` on
-  14 and 58 of them, all with the chamfer 5 to 4.5 over 2. It stays undecided on 66 and 166, most of them sunk by exactly the resolution.
-- **Four unions that main has Full clean had that finding** (sunk 1.2e-5, chamfered rod first, seams at (1e-3, -5e-4) and at 0.9 of the half
-  angle, both spans). Checked apart from the kernel: chamfer and wall share only `x = (D^2 + R^2 - 25) / (2 D)`, `y^2 = R^2 - x^2`, `R = 5 - h / 4`,
-  `D = 10 - depth`, `h` from 0 to `4 depth`. The closing edges lie on it to 2.8e-10 at most, meet end to end, and end on the walls' lines to 2.4e-12. On a grid
-  of 77,000 points round the lens each of the three faces covers every point it has outside the other rod once and none inside it. Same for the other two chamfers and
-  1e-5 to 2e-5 (36 bodies).
-- **What changed on those four against main.** Seams at (1e-3, -5e-4): main took out a corner of the chamfer's cut and named it; the cut is whole
-  now, its shortest edge 2.5e-3, so there is nothing to name. Seam at 0.9: main closed the last 7.7e-4 of the curve on the rim's own circle, 9.1e-6 off the chamfer's
-  crossing, a wall record of that size on the face; now that piece is on the curve too. The staggered one had its bottom arc cut at that seam (15 edges), now it is not (14).
-- **Two walls that cross do not say that their lens closes** on the pair past the rim. The pair is only told to intersect, and its section is clipped to
-  both faces. Probed on 6,336 operations: a plain rod that ends at 0.25 to 3 times the height the lens would close at, and flares (5 to 6 over 1, 5 to 8 over 0.3, 5 to 5.5
-  over 2) with the plain rod ending on, at and past them. Right in volume, valid, and with nothing found by the Full check: main 2,818, now 4,445.
-- **One place for the chamfer's own edge** (`own_crossing::Leaving`, 12-23). Before it, 24 unions that main has right and clean were flagged, all sunk 1.2e-5 with the plain
-  rod ending at 1 or 1.1 times the height the lens closes at. The edge starts at the corner on its rim, crosses the plain rod's wall, and passes that rod's top edge, all within some microns:
-  - 5 to 4 over 1 (16, `EdgesOverlap`): the corner (height 0), the crossing (4e-6 or 7e-6) and the top edge (1.2e-5) went to one vertex, through the crossing in the middle, though corner and
-    top edge stand 1.3e-5 apart. The crossing is now one place, decided from the closed form before anything merges: its own where it is within reach of the wall's end and the corner is not,
-    else the corner. At the end and not at the nearer of the two: past the crossing the wall between the closing curve and the top edge is thinner than the resolution all the way, and
-    joined to the corner that strip stayed in the body (8 unions the check could not decide).
-  - 5 to 4.5 over 2 (8, `VertexNotManifold`): the edge crosses the wall 2.4e-5 below or more and passes the top edge 5e-6 beside it. They do not meet there; no point is made of them.
-  That holds for the pieces of the rim at that end alone (12-24): the wall's own seam, or its other rim, is no part of it. A chamfer's edge that crosses the wall on that
-  wall's seam meets the seam, in both readings of the pair (each edge against the face the other bounds) and both orders. Before, one of the two readings gave nothing;
-  no finished body was lost by it (1,920 operations with aligned seams, on main 3d3daf602f: main 1,086 right, now 1,741, none lost).
-- **Against main now**, by volume, contract and no finding, and by a clean Full check: none lost of 10,656 (the 6,336, the 1,440 and 2,880 more near the crossing lines).
-- **What stays without a body or a right one** (PF7400), by volume and validity 1,881: 1,408 errors (362 refusals by name, 1,046 defects of the operation) and 473 bodies outside the tolerance, by 5.7e-6 mm3 at most, 467 of them with
-  a part named as taken out. All with a chamfer but 4: those are thin common parts at a flare, refused by name.
-  Four of the 473 have the right volume on main in a body with an edge of four fins; here they are valid and 5.2e-8 mm3 off (5 to 4.5 over 2, sunk 1e-5, the rod ending at 0.9 of the closing).
-  34 bodies are flagged, all of them on main too (46 there).
-- **Tests.** `seam_in_lens::the_lens_closes_past_a_45_degree_chamfer`, `_a_flat_chamfer`, `_a_steep_chamfer`: the 720 and the seam at 0.9, 900 operations, the Full
-  check on all but the deeper unions. What a row may leave open, take out or measure coarsely is named for that row; no finding is allowed. `a_lens_past_a_rim_ends_where_the_other_wall_or_the_flare_does`;
-  `a_rod_that_ends_where_the_lens_closes_joins_clean` (the 24);
-  scx-ssi `quadrics::a_chamfer_past_a_rim_that_closes_a_lens_is_no_touch`.
-- sampled: none. retries: none. No pin function was ported.
-- **Cost**, a debug build, 12 operations deep past any lens (M instructions, before and after, on the branch's earlier base, without the 12-24 rule for the pieces of the rim): chamfered rods against longer plain ones 1,358.05 and
-  1,358.13; two chamfered 680.85 and 680.94; plain rods 205.68 and 205.78 (+0.05%). The thin lenses themselves were not measured, nor the pin.
 ## PF7383 landing 1 as built (12-23): no arc is asked of a crossing node where the way leaves the extent at once
 
 - Case: the case lab's `spindles` with `bodies` `axes` (from PR #315's report, written anew): three spindles 40 long and 10 across on x, y and z, their
@@ -153571,3 +153582,477 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
   `axes_seams_at_crossings` and `axes_seams_30_60_90`.
 - Still open, landing 2: at some seams the sampled curve-surface search misses a crossing of a spindle's seam (`axes_seams_30_60_45`, Sample only).
 - sampled: none. retries: none. pin-shape: none, the pin has no such march. splits: none. solidcore bugs: none.
+
+## PF7392, PF7453 as built (12-23): two sides apart within the resolution, and the touch between them
+
+A cone tapered off a loft's round end, its axis `3e-6` beside the loft's, was refused (`AfterFoot`, `Imprint(Trace)`), and took 17 to 20 s to
+say so. The pin builds all three operations. Four things were wrong, all beside the touches of the two walls on their shared circle.
+
+- **Sampled spans in the strip** (`March::sampled_span`). Under Prove a span with both ends in a crossing stretch's coincidence strip is
+  proved against the two walls. The Sample arm had no such case: it asked for the distance to the crossing, a residual over the walls'
+  angle, which has no bound at a touch, so each span was halved down to the resolution. One branch had 7,765 knots, all but some 30 of
+  them in its last 0.1 mm. Sample now reads such a span against the walls too, as the pin's `test_span_accuracy` does everywhere.
+- **The way an arc arrives** (`March::along_end`). The end's direction at a touch was chosen by the exit's own tangent, a cross product of
+  normals that changes sign through the touch. An exit `6e-8` off it read backwards, and the arc's end turned round by 180 degrees (a kink
+  on the edge: Sharp, CurveShape). It is now the way from the arc's last vertex.
+- **The node's bar** (`sampled::onto`). A node on a shared side is kept as the end within `tol`, the pin's bar in `shared_boundary_end`, not
+  within the bar of a solved end (`tol / 16`): the sides are apart by up to the coincidence, and the node stands off both by that.
+- **An arc that turns aside at the touch** (`March::passed_touch`, Sample only). The section then passes beside the touch and runs on along
+  the shared circle. Inside the strip the circle stands for it, so it ends at the touch. Left to run on, the cut has a definite RadialOrder
+  on the circle. Only an arc that still runs at the touch within the pin's span turn (20 degrees) as it enters the strip: one that has
+  turned before is a crossing of its own. Under Prove arcs go on as before.
+  - Which touch: the search steps out from the arc's first vertex in the strip to both sides of it, and both touches of the first step that holds one
+    are judged. The nearer that fits ends the arc; where the vertex can be told from neither (both within the walls' band there) the arc goes on.
+    The first version took the lower side's touch and judged that one alone, so the answer followed the direction the side is written in.
+  - Where the walls' lean is exactly zero at a parameter the search reads, that is the touch as it stands: at the start, at a step
+    (or the side's end a step is clamped to), or halfway. A zero at the lower end of a bracket used to be thrown away by the halving,
+    which ran to the other end, where no touch is: an arc could be cut where it came into the strip.
+  - A touch within the last step of the exit is left to the exit's own search, by the side's speed at the exit (it was the speed at the entry).
+  - The cut owes `Owed::RimStripWidth` itself. The Boolean adds that debt only for a sliver with an area, and `Pair::strip` gives none where the two
+    sides are one within rounding.
+  - The exit it is asked at has no seed. Since PF6772 such an arc is refused as stalled unless the march is from the pin's start points; this rule
+    comes first, and an arc it does not take meets that refusal as any other.
+
+Common, joined and cut at `3e-6`, Sample: 6151107.197766223, 16601016.134121317, 7139719.201002815; quadrature 6151107.197766218,
+16601016.134121321, 7139719.201002816; Full clean, nothing undecided. One operation takes 1.2 to 2.2 s (wall, one run each, loaded machine).
+
+Offsets, Sample: `1e-6`, `3e-6` clean. `5e-6` builds at the volume, two RadialOrder pairs of the cut undecided (`Precision`). `7e-6` and `1e-5`
+are still refused (`Pcurve`), and `1.5e-5` and `2e-5` build with four edges recorded only within 0.06 to 0.08 mm (WideEdge): row PF7452. There the circles are no
+shared side any more (no span lies in a strip), so none of the above applies. Under Prove the whole circle is refused as before (`EdgeSurface`).
+
+- Tests: `tapered_join::a_cone_beside_the_lofts_circle_within_the_resolution_*` (common, cut),
+  `rod_into_thread::a_rod_moved_back_past_the_crossings_uncertainty_builds_sampled`, `an_end_at_a_node_the_sides_stand_apart_at_is_the_node`;
+  `march::strip_tests`: two touches in one step with the side written both ways, 19.9 and 20.1 degrees, and the last step's speed,
+  and a touch exactly at the side's end, on a step and halfway.
+- sampled: no new kind; `Owed::RimStripWidth` (`passed_touch`, `sampled_span`), `Owed::TangentContact` (the node's end). retries: none.
+
+## PF7421 as built (2026-12-23): a blend that ends on an arc that turned back
+
+- Input: solidcraft#33590's plate, 35 x 10 x 25, its left side the arc of 225 degrees through (0, 0), (-7.5, 5) and (0, 10); its bottom
+  side blended. The arc leaves the corner outward, so the blend ends on the arc's cylinder carried on past the corner, inside the plate.
+- As found (main, Prove and Sample): right below 2.25. From there a chamfer took the bulge below y = 0 with it, a sound body 19.4 too small
+  at 2.26, 452.0 at 9.9; a round was refused (BL7n). The NURBS twin was refused from 2.26. The pin at 0711cd35e3 is right at every size.
+- Cause: the trace runs three sizes past the corner (WR-609). Short of the arc's far side the end is read as a run-out, and is right. Long
+  enough to reach that side, the leave onto the arc there was taken as the end. So the size at which the body went wrong was the trace's length.
+- Fix: `runout::turned_away`. A leave past the corner onto the cylinder's far side is no end: the rail runs out, and its end is its crossing with
+  the cylinder carried on from the corner (the pin's `rail_crossing_nearest`, `fillet_geom/p4.rs`; its gate `ends_on_the_closed_face` and
+  `a_rail_passes_over_the_closed_face`, `fillet_corner/topology/nx1_end/reach.rs`). The answer no longer depends on how far the trace runs. WR-609
+  itself is as it was.
+- Family (`runout::near_branch`): a straight edge between two planes, one size all along, ending on a cylinder, whose curved edge with the rail's
+  support leaves the corner away from the rail; a net counts where it is proved the plane, or the cylinder over its surface carried on too. There
+  the crossing is certain: as the size grows the rail moves parallel to itself, the inside of a cylinder is convex, so every line between the first
+  and the last crosses it twice, in and out, and the two never change places. Closed form, no scan. Every other end (a spline, a cone, a curved
+  support, a varying size) is as on main.
+- `runout::crossing`: in that family such a crossing lies on the side edge's curve carried on past the corner even where it is nearer the edge's far
+  end (sizes from 5 here, past half the open turn); it was read as past the far end and refused.
+- `Insert::past_last_arc`: an end face written as a NURBS cylinder is grown by its last arc's own polynomial, while the side edge's pcurve (an
+  angle on quarter arcs) goes on to a further arc: 6.1e-4 apart at size 3, 0.30 at 5, and 2.2e-8 a ten-thousandth of a radian past the arc. A use
+  that leaves the surface's own domain is fitted on the grown surface over its whole interval, its bound recorded; again where its other end moves.
+  Only the side edge and end face `turned_away` decided: elsewhere the case lab's half-round nose tilted 5 degrees
+  (`cylinder_out_of_nowhere`, `drafted_f2_3_nurbs` and `drafted_f2_9_nurbs`) would then be built on the continued cylinder, 134035.376
+  where 134035.450 is true and 133723.206 where 133729.368 is. Both stay refused (PF6136, PF6137).
+- D120: the end chosen here is what `Follow` means. For new rounds the tangent extension goes before it (PF6136), on this plate and the nose alike.
+- At exactly 2.25 the trace stops on the arc's far side itself; `runout::crossing` took that stop as the end. In the family it now picks its
+  search window once, before it reads anything (`runout::search`, `Branch::window`): from the middle of the chord the cylinder cuts of the
+  rail to as far the other side of the end's own crossing. Where the trace stopped plays no part, a run that does not hold that crossing is
+  a miss, and the crossing found is checked to be on its side. (First built by moving the stop and reading again, which could move it by nothing:
+  a lobe leaning two ways has the two crossings 3 before and 3 behind the corner at size 1.)
+- With the window a round of 0.49 ends on a cylinder of radius 10.5 whose top line stands 0.5 over the picked edge (`run_out`,
+  `a_rail_passing_over_its_end_face_is_refused_naming_the_round_that_fits`); main refused it. So the refusal of a round of 2 there names 0.49
+  (PF3343 names a size only where it builds). 0.5, whose rail touches the top line, is refused.
+  The pin (bce254529d) builds 0.49 too, 5.297487839 added in both, and names the same 0.49000000000062294 for a round of 2.
+- Open, as on main: an arc a few degrees over a half turn (r 5.01) reads as running on smoothly from the edge and the blend ends square,
+  as the pin's does below 10 degrees (PF7778, a choice of shape);
+  a chamfer of 9 on the nose tilted 5 degrees is wrong: its rail passes the nose and leaves over the block's bottom (PF7728).
+- Open, refused as on main: a net whose end is run past its first arc where the trace does not reach the far side (`past_last_arc` is not asked).
+- Open: the NURBS twin from 7 up is refused as on main (BL7n); two blends of 5 each on this plate, which touch in a line, are refused (the
+  pin refuses too, "no room").
+- Differs from the pin on purpose: a round of 10, tangent to the plate's far side, builds the truth 706.930276 (the pin: no room), as before;
+  two blends of 5.2 build (the pin: too large).
+- From #35872 only its lone chamfers are taken here, the upright held to D59 (docs/12 `chamfer-section-chord-setback`).
+- Tests: `scx-blend` `pin_c28_arc_ends`.
+- sampled: no new site. retries: none. splits: none.
+
+### PF7687 as built (2026-12-24): a round on a wall whose offset is creased moves in place
+
+- The case: a block with a closed spline outline, its rim rounded 3, its side drafted 3 degrees, hollowed. The drafted wall is a
+  quintic net once differentiable at the outline's old joints. The net fitted to its offset has a knot of its degree's multiplicity
+  at each (`joints`, the pin's `offset_knots`), and its two sides' tangent planes stand about 1e-6 apart there. The round rolled
+  again on that net stepped at a crease by more than the rail's tolerance, or its station there did not settle.
+- The rule (`blends::crosses_crease`): a constant circle asked with both its supports is moved in place (`Route::Moved`) where its
+  rail runs over a line of a support across which the support's offset is only continuous (`Offset::creased`: the fit's own decision,
+  read from the wall's knots before anything is fitted). Asked once, up front, the same in Prove and Sample; nothing is tried first.
+  Every other round takes the route it took.
+- The pin moves a round in place on every wall whose offset is no B-spline (`procedural_offset`, `replace_implicit_offsets`), so on
+  a smooth spline wall too. There scx makes the round again on the offset walls, as before.
+- sampled: `Owed::MovedRound`, in both modes. retries: none.
+
+## PF6397 as built (2026-12-23): a slanted cap inside the lens its rod is left out over
+
+- Case: two rods of radius 5 sunk `d` under the resolution, one ending in a cap at `s` degrees between the other's ends. The
+  walls are one touch, but the cap meets the other wall up to `d / cos s` inside its own rim. From `d / cos s = 1e-5` that
+  section was kept, with ends nothing else met: `Defect(Trace)`. A square cap never showed it.
+- Boolean (`faceface::along_a_touch`): a kept piece runs along an edge of the cap where the edge ends at a tangent merged point
+  (or closes at it), the edge's other wall is within the pair's reach of the whole piece (a certified gap), and the closed form
+  reads the two walls as a touch and nothing else. The edge stands for it, as for any piece that lies along one.
+  The walls are asked over a box that holds the whole piece (`scx_surface::grown_to_hold`, new: `grown_by`, the whole of a sphere, or
+  none where a box cannot grow). Asked over the wall's own box, a face cut before in its own plane, or over a ball's pole, was taken
+  for a touch where the tool crosses it past that box: 23 tests of split faces and turned blends caught it.
+  The piece must also come back to the rim, each end a merged point on that edge or past it through the rim's own wall: a groove's round lying a hair off a wedge's face
+  touches it all along too, and the sliver beside it is real (`t_booleans`, the grooved target's wedges).
+- `leaves_over` counts an open end as past the wall only where the curve is proved on opposite sides of the wall there and at a place on
+  the piece: the merged point's foot where the piece holds it (in the piece's own turn), else the piece's end nearer it. Both open ends are
+  read against that one place, so each has its own crossing. The foot on the whole curve told a crossing off the piece (review 1239L). Each
+  place's height over the wall, enclosed from the wall's own origin (`guard::height_over_wall`: a plane, cylinder or ball, how far out of round its
+  stored axes leave it counted in), is past the wall's accuracy. An end whose height is not told is on neither side, and the piece is kept; so is one
+  at any other wall. A foot's rounding is not read: at a radius of 1e6 it gave a line that stays outside all along two sides (review 1235Q).
+- Check (`cross/necked.rs`): the two rods left whole overlap by `d`, and the cap's pair with the other wall was scored by its
+  distance from the rim in the cap's plane, so the union read `FacesCross`. A stretch is the walls' touch, not a crossing, only where
+  all of this holds: the cap is flat and its wall a plane, cylinder or ball; the stretch starts within `D` of a vertex the faces
+  share; it stays beside one connected run of rim edges leaving that vertex, short of the run's far end; it is proved within
+  the allowance of the rim's own wall; the two walls only touch. `D` is the allowance over the sine of the cap's angle to its wall,
+  less the wall's turn over the stretch: the lens's depth in the cap's plane. The module doc has the derivation. What is left is
+  scored as before; the same body at half the resolution is still found to cross.
+- The first form of that rule took a stretch by its far end's foot and the untrimmed wall alone: it forgave a rim that broke off and
+  came back, another rod at the wall's far side, and any shape of cap. Each is now a test of `cross::necked`.
+- The pin answers the same up to 45 degrees; past it its union fails (docs/12, `parallel-cylinders-zone-overlap-two-lumps`).
+- Sweep: slopes 0, 5, 17, 45, 73, 85, three headings, seams on and off the touch, seven overlaps 1e-6 to 1.1e-5, three operations,
+  both orders, 3,024 cases against the closed form and the Full check: 2,280 right before, 2,776 now. The other 248 are all at
+  1.0000001e-5: exact, with the check undecided at its allowance, as before and as for a square cap.
+- Open: with the plain rod's own seam on the line the rods touch along, a cap of 45 degrees or more still fails under the resolution in
+  some arrangements (one solid for two, `Defect(Build)`, `Unsupported(Nesting)`). A second sweep that put the seam there
+  found them, the same cases before and after the check's rule was narrowed. The pin's volume is right in 55 of those 74.
+- Tests: `scx-boolean/tests/slanted_cap_lens.rs` (3), `cross::necked` (4), `faceface::leaves_over_tests` (4). Sampled: none.
+  Retries: none.
+- Work added: per kept piece with a tangent merged point on an edge, one certified gap and one closed form; in the check, only for a
+  pair found to cross.
+
+## PF7662 slice 1 as built (12-24): an end round beside a narrow strip
+
+- **Case.** A plate whose curved side runs on smoothly into a flat strip narrower than the ball, the side's top edge rounded: a round of the end beside the strip was refused `StandsStill`.
+- **Cause.** `closed::clears_boundary` held the rail off the edge beside it by one box of each whole curve. On a strip that leans to the coordinates the boxes of the end's arc and of the strip's far edge overlap.
+  **Built.** The boxes of the two curves' pieces, halved along the longer curve until apart, the edge's vertices as points; at most 4096 pairs are read, each charged to the call's budget with its stop heard, and an edge not proved clear is read as near, as before.
+- **Budget.** `missed_side_cap` read under an unlimited budget and a stop of its own. It now spends the call's budget and hears its stop, and hands both up. The default budget is unlimited, so an end that comes to it can take as long as before.
+- **Truth.** Strip plate, all radii `r`: `(1 - pi/4) r^2 L - (5/3 - pi/2) r^3 theta / 2` taken by the rounds, `L` the rounded stretch and `theta` its turning. Strips 6, 1.8, 1.2 and 1.05 wide at radius 2 are within 2e-5 mm3, Full clean, Prove and Sample. The ball needs a strip of 1.0 there; 0.9 is refused.
+- **Tests.** scx-blend `strip_beside_round`; `closed::tests::a_rail_is_held_off_a_leaning_edge_within_a_hard_count`; `corner::missed_side_halts`.
+- **Not built.** A strip 1.001 wide (4096 pairs do not part the curves; the pin builds it). An upright that ends on a curved contact line: slice 2.
+
+sampled: none new. retries: none. pin-shape: none.
+## PF7730 as built (12-24): a drafted wall moved more than once has a record
+
+- **Fault.** A drafted wall's record is its definition and its whole placement; the reader fits the unplaced wall and maps that net once. Two ways a
+  wall in memory was not that: (a) a second move mapped a net already mapped; (b) a placed wall run on past its range was fitted where it lay (every generator
+  but a polynomial NURBS one, whose ruled net was already mapped). Where the last bits differed the body was refused (`NoRecord`, `draft_wall`). By (b) a body moved
+  only once was refused after a round that runs a wall on: a slab overhanging a leaning ellipse, the hollow edge between them filled.
+- **Fix** (scx-surface `procedural.rs`). A placed drafted wall holds its unplaced surface (`Rebuilt::Placed`, as a path sweep does); a move maps that net once by
+  the whole placement (`placed_wall`), `Procedural::new` of a placed wall fits it unplaced and maps it, and `reversed` reverses the held surface with the wall: a
+  reversed definition fitted afresh can differ from the net reversed. The record's code and format are unchanged. A wall moved once has the bits it had.
+- The bound grows by one map's norm, not one a move. Moves that come back to the identity give the wall as made.
+- **Memory**: one more surface a moved drafted wall, 544 bytes beside its net. A leaning ellipse's half: 406 points, about 11 KB; a spline piece's: 100 points,
+  about 3 KB. The net is shared with the body moved while that lives.
+- **Operations** whose results on a wall moved twice were refused and now read back: rounds along a rim and up a side, a drafted boss slid along a plate
+  (`direct::move_faces`), linear and circular patterns of a drafted tool. Outsets of the solid stored before too: their faces are nets.
+- **Not built, before or after**: a turn of drafted faces by `move_faces` (`Rotate`, `TurnThenShift`): scx-local refuses a procedural face, scx-offset gives no body.
+- Tests: scx-record `draft.rs` (twice, three times, saved between, reversed before or between, there and back, run on, an older file's bits); scx-rig
+  `moved_draft_walls.rs` (the operations, under Prove and Sample, volumes against closed forms where there is one).
+- sampled: none. retries: none. slow-downs: reversing a moved drafted wall reverses two nets, not one; not measured.
+## PF7688 as built (2026-12-24): a rim's rounds come off through several broken-out holes
+
+- **The case.** Acid test 7, stage 6: a cone drafted to 18 degrees, six holes broken out through its rim, the rim and the holes' edges at
+  the top rounded 0.5, shelled 2 with the bottom open. Refused `GapDoesNotClose`, `NotEnclosed`; without the rounds, or with one hole
+  whose seam lies outside the rim, it built.
+- **Why.** The wall is over the rounds' radius, so they are taken off the cavity's source (`drop`) and `delete_faces` closes the gap as a
+  band between the top and the sides. The band took each side once, and no edge off the gap inside a side's stretch. Here the cone is met
+  in six stretches, and five holes' own seams end inside their walls' stretches.
+- **The pin** takes no round off. `do_extended_offset` offsets every face as itself and mates the neighbours of a collapsed face across it
+  (`edgeuse_across_collapsed_face`, `mate_edges_across_with_marked`): the two rails become one edge. The cavity is the same body: a round
+  of radius `r` lies in its supports' corner, where no ball of the wall's radius `t >= r` inside the body reaches, so the body with its
+  rounds and the body without them have one offset by `t` (`crates/scx-offset/src/drop.rs`).
+- **Here** (`band`, closed form, scx-local `delete.rs`): a side may take several stretches, and its own seam inside a stretch is a spoke
+  there, run on along its line to the top like any other; it is not moved. The top must be a plane, so that its new loop is read as a region
+  once built: two different sides may cross on a curved one, and there a side in several stretches is refused as before. The new edges of one
+  side are shown to share no more than their ends over their whole length (`Stretch`). On one section curve the parameters each really runs
+  over, two intervals through the cut of a closed one, may not overlap; that is enough on a line or a conic. On a net's section, or on two
+  sections, their boxes must be apart too. What is not shown is refused by the name the gap had.
+- **Open: walls that are nets.** The drum with its walls alone made nets shells without its rounds (one hole and two) and is refused with
+  them: `NotEnclosed` where a hole's seam lies inside the rim, and with two holes; a loop open by one turn of the wall (`LoopOpen`) with
+  one hole whose seam lies outside. Cause not found. With every face a net, two holes: `MixedLoops`, and `FacesUndecided` without rounds.
+- **Open.** Two stretches of a net's section that share an end (the net's own seam between them) are not shown apart, so refused.
+- **References.** The cone with six holes is held to a volume derived apart from both kernels. The one-hole figure, 185939.656849, is what scx
+  itself measured before this row, not an outside value. The pin refuses the six-hole rounded drum (docs/12 `drum-rim-six-holes-shell-wall-folds`).
+- **Open.** Two holes that run into each other lose their rounds, but their shell is refused `EndsPassed`, with or without rounds.
+- tests: `crates/scx-offset/tests/rim_through_holes.rs`, both modes; `stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over`
+  (scx-local `delete/tests.rs`). sampled: none new. retries: none. slow-downs: a side met more than
+  once has each pair of its new edges compared.
+## PF7646 as built (2026-12-24, area-lab-cone-turn-1): whole rulings beside a cone's and a cylinder's critical sweep
+
+- **Before:** a slender cone (radii 0.5 to 0.05 over 9) and a rod of radius 0.5 inside it along their common ruling, the rod turned about the ruling by 1e-6 to 3e-5, was refused only after a sweep of up to 2.3 million
+  boxes in `Survey::critical_roots`: 30 s to 155 s an operation at 4.714e-6 and under. The two walls' normals are nearly parallel along the whole ruling and parallel nowhere on it. The solve excludes a
+  box there once it is as narrow as the offset between the rulings, `r w`, and halves the ruling itself down to that too.
+- **Now** (`general/loops.rs`, `Survey::swept`, `Survey::apart_by_rulings`): a sweep past its trial that has taken `SWEEP` (16,384) boxes stands still while the pair, a cone or a cylinder on either side, is halved across the
+  rulings alone, in at most `RULINGS` (1,024) boxes, each holding the rulings whole. A box is dropped where one of the normals' two equations excludes 0 at one height of each piece (`S_u x S_v` and `S_u` are a radius times a vector of
+  the angle, and no radius is 0 over a graph, so what is not 0 at one height is 0 at none), or where the offset square to the ruling does over the whole box; both by outward interval arithmetic, as they are and by the mean value form
+  (`solve::apart_by`, taken out of `apart_along`). Every box dropped proves that the pair has no critical point. Otherwise nothing is concluded and the sweep goes on from the box where it stood.
+- **How many boxes:** 423 at 3e-5, 517 at 3e-6, 627 at 1e-6: about 25 for each halving of the offset.
+- **Not taken:** the edges before the sweep. An edge that refuses may be one that main never reaches, where the sweep stalls and the pair is halved, so answers could change.
+- **Route:** the pin has no search for critical points: it solves each leaf pair once from its middles (`find_interior_curves_from_node_pairs`). Nothing to port.
+- **Checked:** the cone-rod grid of row `PF3990` (4 cones, 2 sides, 3 rod lengths, 11 turns, 4 operations) without its 32 slow cases: 1,024 answers the same as before under Sample and under Prove. The 32 (the slender
+  pair, 1e-6 to 3e-5, either way) refuse as before, the same under both: 0.4 s to 1 s of one core each, on a loaded machine 1.2 s to 6.4 s under Sample.
+- **Cost where it does not help:** at most 1,024 boxes on a sweep already past 16,384. Over the grid the instructions are within what two runs of one binary differ by, since an operation races its threads: Sample -0.6 %, and the twelve
+  costliest cases under Prove, twice each, +0.6 % (one binary's two sums 8 % apart).
+- **Left:** the refusals themselves (turned rods, row `PF3990`).
+- slow-downs: none measured beyond that spread.
+- sampled: none. retries: none. splits: none.
+## PF3349 and PF7323 as built (12-23): `blend_between` breaks at the chains' corners, and starts where it is picked
+
+- `scx_make::ChainLine` (sheet_blend/chain.rs) reads an edge chain by arc length: its corners, a point's place on it, the pieces of its edges between two
+  points, and the frames of a run. A joint is a corner by the sweeps' own rule (`is_smooth_joint`, over the chain's length).
+- `bridge::blend_between` cuts both chains at every corner of either and builds one open blend a run. Corners pair in order at the least summed distance. One with
+  no partner stands against the same share of the way between its paired neighbours, where the faces meet smoothly on that side (`BetweenFace::ends`).
+- Two neighbours share the frame at a corner, so the edge between them is one curve. It leaves in both edges' support planes: their crossing, or the mitre where
+  they are one. Its bend and change of bend are those of the two support faces' crossing. Between corners the direction and the free part of the bend run evenly
+  in arc length to the edge's own; every direction in the tangent plane repeats the support face to the order held.
+- A corner with no such direction, or with tangent faces of different curvature at G2 and G3, is `BridgeError::ChainCorner`, which names its edges.
+- The faces cover each chain once. A point standing against a corner is put on its chain's vertex within the zone of it, unless a cut beside it would be put on
+  the same one: then each keeps its own place. Before anything is fitted `once_round` measures every cut from the first, the way the blend runs: they rise by
+  more than the zone, and end a lap on. A face with no run on one chain is `BridgeError::ShortRun`, with the place and the length; equal ends mean the
+  whole way round for the sole cut of a ring only. (On the first build a bevel of 0.00014 mm of a 40 mm square took the whole of a circle of radius 1.)
+- The pairing of `n` corners against `m` takes `n m` steps a turn of the order (the running least of the row before), and `n` where the counts are equal, as
+  they then pair one to one. It is charged to the budget and asks the stop first (`BridgeError::Exhausted`, `Stopped`).
+- With no corner on either chain the blend is one face, as before. A picked ring starts at the picked point's foot (PF7323), or at a vertex within the zone of
+  it. Where only one ring turns corners the faces end at those, and the picks say which point of the smooth ring goes with which of the other. The second
+  ring's unpicked start is moved between its stations to the least summed distance, as the pin's `pair_with` does. The pairing is decided once, not at every
+  refinement.
+- The support is one face for the whole chain where it holds enough of the direction, else a face an edge (the pin's `support_faces`): a solid box's rim now
+  blends upwards from its walls, where it was refused.
+- `boundary_gap` also cuts a row's spans beside its chain's vertices: a chain of several edges could not be decided unless a station stood at each vertex.
+- Differs from the pin on purpose: `bug:blend-between-strays-at-corners`.
+- Not done: a corner inside one edge's curve is not read; a ring of lines and arcs stays one cubic, whose gap at the jumps of curvature falls only as the square
+  of the stations' spacing.
+- Cost, five blends of two whole circles at 41 stations, main against this (instructions, Prove): radius 100 to 100, 70.65 G to 70.81 G (+0.2%); 25 to 15,
+  26.94 G to 27.22 G (+1.0%), for moving the second ring's start. Nearly all of either is the certified gap.
+- sampled: none. retries: none (the refinement by the certified gap, SD393, is as it was, now a face at a time).
+## PF7851, PF7854, PF7871 as built (2026-12-24)
+
+A flat deleted where a taper's wall meets itself in a point, and beside another flat on a turned ball. PRs #352, #353, #354 by voki6, on #342.
+
+- **A taper's flat that just touches the small rim** (`fuse_tip`): the wall's two parts meet at one vertex, so asking where their one surface meets
+  itself found nothing. The larger rim's arc is restored as the four-run fuse does, and the small rim's two arcs are joined. Chosen up front from
+  the runs (one kept junction, both far arcs at it on one other cap, one cone surface); where it does not apply the older closures go on as before.
+- **Its 64 epsilon** (caps square to the axis) only decides whether this closure is tried. The arcs are the body's own circles. A cap leaning by that much
+  puts the longer arc 1.4e-14 of the radius off the wall: 1.4e-9 at 1e5.
+- **The small cap is part of the closure** (#354): its box meets the patch at the touching point, and after a scale that refused the delete.
+- **A cone's rim closes whole** where the seam runs to the other rim, already whole: 3 faces, 3 edges, 2 vertices, as made. On a cylinder it still stays in two arcs.
+- **Two flats on a ball** (`apart_on_ball`): the cap and the other plane are apart where the sum of their distances from the centre exceeds
+  the ball's reach along the sum of their normals; exact, and strict. The normals are the stored x and y axes' cross product: with the stored z, a frame
+  leaning by seven roundings let a crossing plane pass (first seen at a ball of 1e9, the plane's origin 1000 radii off). The band also holds what the two faces' rims state. A rim cut by the
+  ball's seam is not taken.
+- **Sweep** (tapers 11 to 10 and 12 to 5, as solids and holes; flats 0 to 1e-2 either side of the rim, upright and leaning; one to three, in three orders;
+  both modes; scaled, turned, moved): nothing that built before is refused or worse, about 5,200 sequences more run to their end.
+- **Left open.** One flat alone that touches the rim, a ball's flat across its seam, and a touching flat that meets its neighbour are refused before and after;
+  solidcore builds all three. Two flats deleted at once within 2e-6 of the rim end in `FaceWraps` where they were refused by name; solidcore refuses them.
+- Pin: no function ported; it gives the same volumes with more edges. sampled: none. retries: none.
+
+## PF7642 as built (12-23): a piece within the coincidence is coincident only where it is not proved to lean
+
+**Cause.** The field path took a whole piece within the coincidence (half the resolution, 5e-6 mm at 1e-5) of the other
+sheet as coincident on distance alone (`FieldRules::screen`). A piece smaller than the resolution is that near at any angle:
+two strips of a pleated loft at 88.6 degrees (booleans `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6`,
+four asks) were one coincident region. `coincide::lies_on` had the same test: a strip whose sides stand between half the
+coincidence and the whole of it off the other sheet is not affine to it, went there, and came back as a region in both faces.
+
+**Rule.** `field::leans`, asked in both places after the distance: the piece's normals lie in a proved cone, and every
+gradient of the form over the piece's box is proved farther from that cone, and from its reverse, than `PARALLEL_ANGLE_RAD`
+(0.5 degrees, the constant two directions are read as parallel within). Such a piece is not coincident and is traced as any
+other. Not proved to lean: coincident, as before.
+
+**Just under the angle.** A piece at 0.49 degrees in a window within the coincidence stays coincident; at 0.51 it is the
+crossing it holds. Under the angle that is right to the resolution: the sheets are nowhere more than the coincidence
+apart over the piece. A flat piece past the angle and wider across the lean than 230 coincidences (1.1e-3 mm) leaves the coincidence and
+never reached the test, so no larger piece changes its answer.
+
+**Pin** (bce254529d, all fixes on). Bilinear squares at 1 to 90 degrees in windows 2e-6 wide: coincident in neither of its two
+intersectors. At 0.1 degrees the older one says coincident, solidcore-ssi a crossing. The loft's asks: `bug:tiny-crossing-of-two-strips-lost`.
+
+**A round that builds now, with one pair undecided.** scx-blend `a_side_edge_whose_fold_changes_sign_is_not_smooth`, the round
+0.3 at 60 degrees: main refuses it (`RibNeedsGeneral`), and it now builds. It removes 6.065074 mm3 (closed form without the twist
+6.065116), it is one solid, and no finding is definite. The Full check leaves its two walls undecided (`SsiRefused`, unresolved over 7.5e-6 at
+(1.5e-5, -2.907, 1.208)), so it is NOT a clean body. The walls are a plane and a bilinear net that run on into each other within
+1e-5 rad over their whole width, and the fold passes through zero at that place. The check's ask is the same, and refused the
+same, with `leans` and without it. For the untouched prism and for the chamfer the check asks only a short piece beside the edge
+and is clean; for the round it asks both walls whole. The test holds the volume, no finding, and that one pair: undecided under
+Prove, both faces listed as owing `CrossPairs` under Sample.
+
+**Not told here.** Main answers one coincident region of a tiny window in up to nine pieces; that is as it was.
+
+**Tests** (`general/tests/tiny_windows.rs`, all six red on main): `sheets_that_cross_at_an_angle_in_a_small_window_are_no_coincident_piece`,
+`a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing`, `half_a_degree_tells_a_piece_from_a_crossing`,
+`sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece`, `sheets_that_lie_together_in_a_small_window_are_coincident`,
+`a_loft_s_strips_beside_a_pleat_are_no_coincident_piece`.
+## PF7881 as built (2026-12-24): a round beside a curved net does not pass a far edge that is to be kept
+
+- What was wrong: a lone constant round on a straight edge, wider than a side face that is a curved net, rolled past the face's far edge
+  under `EdgeOverflow::KeepEdges`, the default, as under `RollPast`. A block 40 x 20 x 10 with its side bowed out by 0.05, round 12:
+  6747.180549 under both; the ball that touches the far edge leaves 6835.492745. Built since PF6003, which reads a net wall's bent section;
+  refused before it.
+- `outline::curved_side`, asked where `outline::keep` takes nothing: such a round, wider than a face up to a convex far edge parallel to
+  the round's, that face a net not proved a plane, is refused, `RollWhy::FarEdge` naming that edge, or `TooLarge` with the size
+  that fits where one is found. `RollPast` builds as before.
+- Truth, in `tests/curved_side_edge.rs`: a disc on the top pushed against the side's profile, no kernel code.
+- Not taken: a flat face passed beside a curved support still rolls past under both settings, as before PF6003 and as in the pin
+  (`a_round_on_a_traced_wall_takes_the_true_corner`, r 2: 118.379448). A net proved a plane still rolls past by default (row PF7157); a law, a chamfer and several edges do so on planes too.
+- Open, another fault (row PF7920): over a side creased outward by 22.6 degrees, rounds of 5.5 and 6 are built 45.15 and 91.75 mm3 too large under both
+  settings, before PF6003 too. The ball rolls on the half beside the edge and cuts into the other. The Full check names that crease on the block itself.
+- sampled: none. retries: none. slow-downs: one proof of a net as a plane on a lone round wider than that net. No pin function
+  was ported.
+
+## PF4788 as built, the Full check of a net at its pole (2026-12-24)
+
+- **Symptom.** A cylinder (r 50, h 40) less a NURBS ball centred on its wall, the ball's seam 0.3 across the wall, under Prove: cut at its closed volume, and the Full check
+  leaves the cylinder against the net undecided. So does a ball of radius 0.5 with its seam a thousandth off tangent.
+- **Cause.** Since `PF6664` the Boolean keeps a ball's net whose pole is one point by rounding only, so the check intersects the net with the wall, where it had a sphere. The
+  face's uv box ends at the shared edge's own direction at the pole, so the curve leaves the pole at the box's corner, and the field path refuses the piece
+  (`Unresolved` over an octant).
+- **Now.** Where no band holds the pair's shared edges, a net whose loop passes an end of one across a collapsed side is asked over its whole domain along that side, and out
+  to the side itself, where the trim's pcurve may stop a rounding short (`corner::round_poles`; `cross` module doc, "Round a net's pole"). The box holds the one asked before,
+  so no common point is lost, and what is found past the trim is scored as any point off a face is. A pole both faces collapse to stays as it was.
+  Where the pole's end of the face's box was cut off before the ask (a narrow end, `PF1811`, or a rim strip), it stays cut off: the face scores within the allowance there, so nothing
+  is asked at the pole. A first form put it back, and the hinged loft below paid 1.74 times for its checks.
+  A face whose own box runs the whole side keeps its range along it, less the rim strips, and only goes out to it: asked to its rims, the wall of a loft between two circles that
+  touch at a point is refused against its cap (`a_loft_between_circles_touching_the_hinge_is_cut_at_the_touch`, scx-make, holds it).
+- Not cured here: with the seam tangent the uncut cylinder still comes back from the Boolean, or it refuses. That is the rest of the row.
+- Tests: `ball_on_wall` (scx-boolean): both cases above, the first under Sample too, and the exact ball, against the volume by quadrature of the closed lens area
+  and a clean Full check that decides every pair.
+- Cost of the Full check, G user instructions, release, one core, one count each, the same binary with the rule off and on. The pin was not measured: this check is ours.
+
+  | body | off | on | on / off |
+  |---|---|---|---|
+  | post less net ball on its wall, seam 0.3 | 60.32, undecided | 66.31, decided | 1.10 |
+  | slab less net ball, axis in the top | 30.75, undecided | 35.73, decided | 1.16 |
+  | slab and net dome, axis in the top | 31.62 | 31.64 | 1.00 |
+  | half a net ball, cut through its axis | 18.82 | 18.80 | 1.00 |
+  | quarter of a net ball | 20.85 | 20.84 | 1.00 |
+  | the hinged loft test, 18 lofts and their checks (test build) | 312.58 | 312.57 (545.39 in the first form) | 1.00 |
+- Tried and not taken: going round only past the end the shared edge leaves at, and only to the net's next knot or half way to it. Same answers, 1% cheaper at best (65.70 and 34.97 on the first two bodies).
+- sampled: none. retries: none. slow-downs: the two bodies above that were undecided, 1.10 and 1.16 times (`// perf:` in `cross.rs`).
+## PF7424 as built (12-23, area-lab-flat-corner-1): one flat face closes the corner of a filling and a cutting chamfer
+
+Brett D127: for new designs, where a filling (concave) and a cutting (convex) chamfer made in one operation meet at a corner whose third
+edge stays sharp, one flat face closes the corner where it fits. Saved designs, and chamfers made one after another, keep the corner they have.
+
+- **The option.** `BlendOptions::mixed_chamfers: MixedChamfers`, `FillFirst` (the default: the corner as before) or `Flat`.
+- **The pin.** `FilletCornerKind::ThreeByTwoMixed` with `chamfer` set (`fillet_corner/p3.rs`, `faces_off_the_common_one_are_planes`): the plane
+  of the corner's three vertices, where the two faces beside the sharp edge are planes. No rule on angle or room. Its pillar test has the third
+  edge an inside edge, and closes it the same way; so does scx.
+- **The corner.** `mixed::chamfer_pair`: the plane through the crossing of the two rails on the shared face and the two points where the side
+  rails meet the sharp edge's line. The shared face may be a cylinder. NURBS faces proved planes (`proved_plane`) are put on their planes
+  first, only where the operation promotes geometry (`Cx::promotes`); with promotion off they stay, and beside the sharp edge they count as
+  curved: the default's corner or its refusal, with the warning. Planes take the flat face either way.
+- **Where it fits** is read from the closed-form rails and the edges of the three faces before anything is built. Where it does not, the
+  corner is the default's, or its refusal, with the warning `NotHonoured::FlatChamferCorner { why }` on the vertex: `SharpEdgeBends`, `NoRoom`,
+  `Varying`, `Passes`, `Shape`. No second shape is tried after a failure. The room is read by crossing the three faces' other edges with the
+  corner's plane inside the straight triangle grown by two tolerances: no least distance to the made face is bounded, and the finish and the
+  interference check stand. Of several crossings of two rails the nearest is taken, not proved the only one.
+- **Groups.** Mixed corners joined by blended edges are made in two passes together. Where one of them is not flat, none is, each with the
+  warning `Passes`; so is a pair of which one chamfer goes first (`overflow_first`).
+- **Splits.** Splits of one surface on the chamfers' faces are taken out before anything is read (`own_splits::beside`), its pieces put on
+  one record first: a floor drawn in three pieces takes the undivided floor's corner. Such a split is not in the result either.
+- **Sides.** The corner's plane may meet its neighbours at any angle, so its outward side is worked out from the solid's angle at the sharp
+  edge and stated (`SidesFrom::Stated`), not read from normals that agree.
+- **Volumes.** With a right angle, cut `a` and fill `b`, the flat face holds `a (a + b)^2 / 6` less than the default. #3456: 7987.5 against
+  7988.166667.
+- **On a cylinder** (the hollow quarter, both 0.5) the corner gains 2.286151763, its closed form; the pin gains 2.286113084, since it sets
+  the upright's chamfer out straight across (docs/12 `chamfer-section-chord-setback`). The plane cuts the cone in an ellipse nearly a parabola,
+  its centre hundreds of metres off, whose points round to 4e-10 mm: that body's volume is had to 1e-10, not to 1e-11.
+- **Who asks for it.** The pin comparisons (`scx_rig::blend::asks`, `t_blend_replay`) and the case lab. A recorded SolidCraft call without
+  the option is replayed with the default.
+- pin-shape: the pin's plane, with the room and the splits decided up front. sampled: none. retries: none.
+- perf: with the default nothing more is read. Asked, one reading of each corner of two chamfers, and a second when it is built.
+- Tests: `chamfer_pair_corner`; `sc_d4_blend` `a_slot_foot_and_the_upright_edge_at_its_floor_s_end_are_chamfered_together` asked flat too.
+## PF7768 as built (12-24, prism-edge-1): every top edge of a many-sided prism but one
+
+Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges chamfered 0.25. Built before PF7628, refused since (`GeomError::RunOut`).
+
+- **The body that was lost was wrong.** It measured 36091.3719 with 104 faces. The prism less the half-spaces is 36091.331276, found by clipping the base and again
+  slice by slice, and has 101. The three extra faces are stubs. solidcore refuses the case.
+- **Cause 1, the broken run.** The two chamfers beside the edge left meet across it, so the later one leaves the run and goes in a second pass. It then also meets its
+  old neighbour of the run at their shared corner, which PF7628 did not tell the passes. A turn of less than 10 degrees (more than 36 equal sides) read as a smooth
+  end there, and its cap left a stub. A band wider than the lone edge times the sine of the turn left the second pass no edge, on any number of sides (12 by 6.83).
+  `crossing_ends::passes` now names both ends of such a corner, and counts what the earlier band takes of the later edge towards `covered`.
+- **Cause 2, the rail.** `runout::run_on` does not trace a rail on past a vertex where an unpicked edge continues the picked one within 10 degrees, as that is the smooth
+  vertex's End. At an end that meets another chamfer there is no such End, and the rail stopped short of its side edge. It is now told (`closed::Rims::meets`).
+  Two picks beside one side show it alone.
+- **Truth.** The closed form of the ruled solid; Prove and Sample give the same volumes. Right / wrong / refused:
+
+| | 746f5d1fb3 | main | here | solidcore |
+|---|---|---|---|---|
+| 172 regular prisms, 6 to 100 sides, one or more edges left | 71 / 82 / 19 | 79 / 13 / 80 | 152 / 1 / 19 | 69 / 36 / 67 |
+| 600 random prisms, 6 to 30 sides, one to three edges left | 439 / 101 / 60 | 499 / 18 / 83 | 593 / 6 / 1 | 442 / 76 / 82 |
+| 90 wavering rims, 25 to 40 sides, each second or third edge left | 9 / 81 / 0 | 48 / 0 / 42 | 67 / 0 / 23 | 5 / 34 / 51 |
+
+  The table is for the edges picked in order round the rim; in reverse, main 619 / 42 / 201 and here 809 / 6 / 47 over all 862. In either order nothing right on
+  main is wrong or refused here. The 7 wrong are not this row's. Six (0.001 to 0.62 over) come from a free smooth end: its last two edges picked
+  alone, where nothing meets, are over by the same amount on main, since the closed form has no corner there. The seventh is the half-spaces' volume exactly, where the
+  closed form expects a cap. main gives the same volume in six and refuses one.
+- **Nothing right was lost.** All 42 rims refused since PF7628 were wrong before it, 2.1 to 134 mm3 over. 19 of them build here, right.
+- **Left**, refused by name, never built wrong:
+  - 23 of the rims (`Unrolled`: a rail leaves its end face). They were 2.5 to 98 mm3 over before PF7628; solidcore builds 18 of them, 5.8 to 41.5 over, and refuses 5.
+    Why these and not others is not traced: the band's reach alone does not tell them apart.
+  - 20 of the prisms (`BandsCross` 18, `Unrolled` 2), a band passing two sides at turns under 10 degrees. main refuses 15 and gives 5 wrong by about 1e-4 with a
+    sliver face; solidcore refuses all 20. For `BandsCross`, read and not traced: such a run is one tangent chain, which `insert::crossing_in_turns` does not split.
+- **Order of the picks.** 11 of the 862 are right in one order and not in the other (main 88): 10 refused in one (`Unrolled`), one builds both ways, 0.153 mm3 apart: the half-spaces, or with a free end's cap. An
+  example is 32 corners, each second edge, 0.8, r 0.08. Not traced; a row of its own.
+- Rounds are not planned by this and give the bodies they gave. NURBS twins do not reach the planner, as before.
+- **Cost**, op only, instructions, Prove / Sample: 30 sides by 0.782, main 194.6M / 139.4M, here 194.4M / 139.2M, solidcore 679M; the row's case 436M / 298M
+  (main refuses at 357M / 223M).
+- Tests: `tests/crossing_passes.rs`: four that build, in both orders and modes (the 50-sided prism, two picks beside one side, a covered edge, 18 of the 19 rims; the other is refused in reverse), and one that holds 5 of the 23 refusals by name, in one order under the default settings.
+## PF7795 as built (12-24): a torus and a parallel cylinder a hair off tangent are cut by their closed form
+
+- **The case.** `24512-round-end-misses-tangency-by-1e-4-rad#5`: a round of 0.6 along an arc of 10 ends where the arc misses
+  tangency with a cylinder of 42 by 4e-8. The crossing turns there in a knee of radius 6e-5. Under Sample the general
+  intersector cut its curves at the knee or marched through it by whether a square about the point was resolved, which the
+  last digits of the extents decided: two boxes 4e-10 apart gave a cut and a march, and the marched curve read the knee's
+  radius a tenth off (8.07e-5 where it is 7.34e-5), so the body failed the check on one and passed on the other.
+- **Change.** `tube::tangent` answers for parallel axes whose cylinder's circle comes within the approximation tolerance of one
+  of the torus's equators (`near_level`), as it did for a node or a touch: the closed form goes first, in both modes.
+  Decided from the two surfaces alone. Both routes were there before; only which goes first changed. The tolerance is
+  the one `walks` already reads an equator missed by. Past it the general method goes first, as before.
+- The curves are the closed form's cubics through points of the section itself, no node put in its place: each states its
+  distance from both walls, proved span by span over its whole length.
+- A cylinder given as a net has no closed form and keeps the general method: at 4e-8 off tangent it is refused under Prove
+  (`Unresolved`) and traced under Sample, before and after this row.
+- Tests (scx-ssi `tube.rs`): `a_near_tangent_pair_is_cut_alike_whatever_its_box_s_last_digits` (4e-8 and nine tenths of
+  the tolerance, both sides of tangency, both modes, three boxes, both orders, two frames; fails without the change),
+  `a_pair_past_the_resolution_of_tangency_is_still_traced`, `a_near_tangent_net_twin_stands_on_both_walls`.
+- **Bodies that change**, of the 1,327 Boolean pin-test calls and the 2,108 other Boolean and fillet rows compared with main
+  in both modes. 24512#5: V 30342.424126, its closed form 30342.424125792, as before the change. Four half rings of 1.8/0.6
+  with a boss of 0.07 beside them (`pt-22b6c54426851c00`, `pt-4b7e94e88c3e9631`, `pt-a4dc1789043a69bb`, `pt-fa8591741137dd18`,
+  all `#0`): V 6.397658784, as before and as the two volumes added give (`pi^2 1.8 0.6^2 + pi 0.07^2 0.14`); under Sample they
+  no longer owe `TraceMargin`. The rounds of 51/2 beside 55 and of 8.8/0.8 beside 30 ask the closed form first too; it
+  does not meet its bar there and the general method answers as before.
+- sampled: none added; under Sample these curves are proved ones now. retries: none. splits: none; one section, two ways of
+  computing it.
+- slow-downs: under Sample these pairs' curves are heavier: 1,934 knots each at 4e-8, where the sampled march made 122 and 138 (or
+  142 with the two walls swapped), so what reads the edge after pays for them. Under Prove they are lighter (the proved
+  march made 4,307 and 4,349). Time not measured. Fewer spans from the closed form is BL15s-perf's open item.
+
+## PF7862 as built (12-24): a round goes back on every piece of a face the move cut in two
+
+- The pin's #38016 (solidcraft#37597). A box's top front edge is rounded and a bore runs from front to back under it; the top moved down
+  into the bore is cut in two by the groove it opens. The round came back on one side alone, the other edge stayed sharp, and the full
+  check found nothing: 7.6 mm3 too much for a round of 1, top at 11.
+- Cause: `blends::made_between` finds the edges a round goes back on from its two supports in the moved body. A cut face keeps its id on
+  one piece, and only that piece was read. Now every piece of the recorded split (`changes.faces.split_of`) is. A face moved whole is read
+  as before, so nothing else changes its edges.
+- Two unlike rounds between the same two faces, one of them cut: refused `NoEdge`, as before. `own_piece` needs one piece for each round,
+  and a piece that ends on the groove is not told as either's.
+- The pin's own change is another one, not ported: its rounds end at the groove, and where they do not go back so a second try runs them
+  on past it (`run_on_past_gaps`, a retry). scx ends each piece at the groove at once and needs no second try.
+- Checked against the volume by hand (the box less the round and the bores, and what they share): one and two bores, seams at 0, 30, 90, 150 and
+  270 degrees, tops at 11 and 11.44, rounds of 1, 1.5 and 3, 40 parts, Full clean; seven of them are kept as the test. The pin at c72e97cac7 gives
+  the same 40 volumes.
+- On nets (the bore's wall, the planes, or every face): refused `TopologyChanges` naming the top and the bore, as before, in both modes and
+  with forms promoted or not. The refusal comes before any round goes back.
+- Tests: `round_on_split_top` (the pin's `a_rounded_top_moved_down_into_a_bore_keeps_its_round`, two bores added, the nets).
+
+sampled: none. retries: none.

@@ -39,6 +39,7 @@ this audit is the measurement Brett asked for.
 | family | site | flag on |
 |---|---|---|
 | blend flat (BL60, PF835, run-out/run-on flats, crease NotPlane, slab_is_prism) | scx-blend flat.rs `Flats::plane` | a NURBS face is not read as a plane: nothing is flattened; `corner_flats`, `run_out_flats`, `run_on_flats` add nothing, so the first route's refusal stands (setback `NotPlanar`, turn/cliff Unsupported, `GeomError::RunOut`/`RibTrace`, crease `RollWhy::NotPlane`); `run_on` runs on the body as given; `slab_is_prism` false |
+| the flat corner of a filling and a cutting chamfer (PF7424) | scx-blend insert.rs `blend_metered` (`mixed::chamfer_pair::on_planes`) | the walls keep their nets and count as curved beside the sharp edge: the corner made unless `MixedChamfers::Flat` is asked, or its refusal, with the warning `FlatChamferCorner { SharpEdgeBends }` on the vertex. Planes take the flat face either way |
 | round into wall | scx-blend round_into_wall.rs `wall_of` (`net_is_extrusion`) | a NURBS wall is not a column: carried cone where `carry`, else the `WallFoot::Stop` refusal stands. Note: scx stores the pin's SurfOfExtrusion wall as a NURBS net, so this also turns off the only route for a genuine NURBS extrusion wall (the elliptic boss) |
 | boolean result pass (PF4669 `CopyAndAddAnalytics`) | scx-boolean build.rs `build` -> analytics.rs `add` | result faces keep their nets |
 | boolean flat-NURBS merge (PF687) | scx-boolean build.rs `merge` (`Plane::holds(net)`) | the edge between a flat net and the other operand's plane stays; faces stay apart |

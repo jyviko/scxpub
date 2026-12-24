@@ -76,7 +76,8 @@
 //!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
 //!   (each kernel's own default when not given);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, smooth, reduced})`, `show(shape)`,
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, seams, rails, smooth, reduced})`, `show(shape)`,
+//!   `seams` how many edges lie inside one smooth surface, proved G2, every other one a crease ([`crate::case::Expect::seams`]),
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
 //!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `smooth` a free corner's tangency gate
 //!   `#{ near: [x, y, z], within: mm, angle: degrees }` ([`crate::case::SmoothNear`]), `reduced` why the shape is held to
@@ -329,7 +330,7 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 "clean" => e.clean = true,
                 other => return fail(format!("expect check: {other} is not \"clean\"")),
             },
-            "faces" | "edges" | "vertices" => {
+            "faces" | "edges" | "vertices" | "seams" => {
                 let n = v
                     .as_int()
                     .ok()
@@ -338,6 +339,7 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 match k.as_str() {
                     "faces" => e.faces = Some(n),
                     "edges" => e.edges = Some(n),
+                    "seams" => e.seams = Some(n),
                     _ => e.vertices = Some(n),
                 }
             }
