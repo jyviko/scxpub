@@ -409,15 +409,17 @@ pub struct BlendFace {
     /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
     /// vertex records it.
     pub(crate) ends_owed: [[Option<(Owed, f64)>; 2]; 2],
-    /// Per end, where a turn mitre's side rail ends on the one vertex both rounds' side rails
-    /// share at the side edge (row `PF1955`; the pin's `RailXEdgeuse` corner vertex, made by
-    /// topology and placed at the rails' crossing with the side edge,
-    /// `calc_rail_int_edgeuse`): that rail's index and the crossing. Set for sampled rails,
-    /// whose ends stand off the edge within their bounds, and for the second link's side rail
-    /// where the two reach the edge apart within the pin's corner tolerance (row `PF4528`,
-    /// the crossing then the first's) ([`crate::turn::net_mitre`]); insert makes the vertex
-    /// there and records each rail end's distance on it.
-    pub(crate) side_meet: [Option<(usize, Point3)>; 2],
+    /// Per end and rail, where a turn mitre's rail ends on the one vertex both rounds' rails
+    /// share there: the vertex's place. On the side edge (row `PF1955`; the pin's
+    /// `RailXEdgeuse` corner vertex, made by topology and placed at the rails' crossing with
+    /// the side edge, `calc_rail_int_edgeuse`), set for sampled side rails, whose ends stand
+    /// off the edge within their bounds, and for the second link's side rail where the two
+    /// reach the edge apart within the pin's corner tolerance (row `PF4528`, the crossing then
+    /// the first's); on a split of the shared support, for the second link's shared rail at a
+    /// slight turn, whose rib ends on the first's (row `PF7802`)
+    /// ([`crate::turn::net_mitre`]). Insert makes the vertex there and records each rail
+    /// end's distance on it.
+    pub(crate) meet: [[Option<Point3>; 2]; 2],
     /// Whether the face's parameter runs against its edge's own (row `PF2489`): a group's
     /// member read backwards on the joined spine its shared net is built on, its ends then in
     /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
@@ -7110,7 +7112,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
@@ -7236,7 +7238,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
@@ -11410,7 +11412,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,

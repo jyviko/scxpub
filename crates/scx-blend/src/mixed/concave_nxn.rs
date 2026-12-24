@@ -3256,7 +3256,7 @@ mod tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,

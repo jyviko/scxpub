@@ -1353,6 +1353,7 @@ pub(crate) fn net_mitre(
     // mm out, so the continued net's certified foot was only to a relative gap of that
     // size, the rib's pcurve jumped and the mitre was refused). The others, the
     // intersector over the nets continued past their rails and ends, as before.
+    let mut slight = false;
     let Retried {
         value:
             Mitre {
@@ -1413,7 +1414,8 @@ pub(crate) fn net_mitre(
         };
         // a slight turn just where the shared support bends: the line on both rounds (row
         // PF7802, the pin's `line_on_both_fillets`), chosen from the faces, no trace before it
-        if slight::applies(&nets, [fa, fb], budget, stop)? {
+        slight = slight::applies(&nets, [fa, fb], budget, stop)?;
+        if slight {
             slight::mitre(&nets, [fa, fb], reach, res, budget, stop)?
         } else {
             // a leaning pair on the pin's route, the pin's two-point trace first; the others,
@@ -1450,7 +1452,10 @@ pub(crate) fn net_mitre(
     // the pin's one side vertex at the side edge (`RailXEdgeuse`): sampled side rails end
     // on it at their crossing `x`, each within its bound; certified ones end there already,
     // but where they reach the edge apart within the corner tolerance (`one_vertex`)
-    let side_meet = on_edge && (fa.sampled.is_some() || fb.sampled.is_some());
+    let sampled_side = on_edge && (fa.sampled.is_some() || fb.sampled.is_some());
+    // row PF7802: at a slight turn the rib ends on the first's shared rail, and the second's
+    // reaches the split up to the corner tolerance from there
+    let split_x = slight.then(|| a0.curve.point(ts_a[0]));
     for (at, shared_first, ts, on_blend) in [(a, sh_a, ts_a, on_a), (b, sh_b, ts_b, on_b)] {
         let f = all
             .get_mut(at.0)
@@ -1472,9 +1477,16 @@ pub(crate) fn net_mitre(
         }
         // the second link's side rail ending on the first's crossing (row PF4528, certified
         // or sampled), or a sampled side rail standing off the edge (row PF1955)
-        let meets = (one_vertex && at == b) || (side_meet && f.sampled.is_some());
-        if meets && let Some(m) = f.side_meet.get_mut(at.2) {
-            *m = Some((usize::from(shared_first), x));
+        let on_side = (one_vertex && at == b) || (sampled_side && f.sampled.is_some());
+        if let Some(meet) = f.meet.get_mut(at.2) {
+            let [m0, m1] = meet;
+            let (shared, side) = if shared_first { (m0, m1) } else { (m1, m0) };
+            if on_side {
+                *side = Some(x);
+            }
+            if at == b && split_x.is_some() {
+                *shared = split_x;
+            }
         }
         if let Some(e) = f.ends.get_mut(at.2) {
             *e = FaceEnd::Rounded {
@@ -7271,7 +7283,7 @@ mod tee_tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
@@ -8116,7 +8128,7 @@ mod generator_tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
