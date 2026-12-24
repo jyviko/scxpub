@@ -157073,3 +157073,24 @@ off the origin; the search told a bracket out of reach only at 32 roundings, 1.6
   seven pieces in place: before PF6845 8.03, main 8.07, here 8.08, the pin 13.91; turned and moved: main 17.61, here 12.43, the pin
   refuses it (`closed-pipe-refused-once-moved`, docs/12).
 - sampled: none new. retries: none new; PF7859's stays.
+
+## PF8051 as built (2026-12-24, area-lab-patch-beside-1): faces beside a face that disagree with it settle nothing
+
+- The case (the pin's #35252): a STEP face on a torus or a sphere whose loop is written the wrong way round says it is the outside of that loop. A face of its kind beside it confirmed that, whichever way the two ran the edge
+  they share. A tube of radii 8 and 5 bent through two quarter circles, its walls in half-tube faces and one inner loop reversed, came in closed with 26351.844 mm3 for 11547.437 mm3, no finding.
+- `assemble/seam/beside.rs` `patch_beside`, the pin's rule: a neighbour that runs a shared edge the same way settles nothing, whatever else lies beside the face. A face of the same kind confirms only where the whole run of such faces
+  agrees with every face beside it (`kin_agree`, here `Neighbours::runs_of_kin`, read once for each run).
+- **Order.** The seam pass turns rims, adds seams and splits bands as it goes, so what a face's neighbours said depended on which came first. They are now read once before the pass, with the rims it would turn (a cone band's, a contradicted sphere rim)
+  turned first. Test: `a_ball_cut_flat_in_two_faces_reads_the_same_in_every_order_of_its_faces`; the bent tubes are each read in three orders.
+- **Turned over.** A face in a run that disagrees, its loops clockwise, is turned over when it is written whether or not the file marks its bound as the outer one. Before, only a marked one was; an unmarked one was refused
+  (`LoopOrientation`), which the pin builds.
+- **Beyond the pin.** Two faces that meet on one torus or sphere are not both the rest of it: a ring or a ball in patches with every loop reversed is the ring or the ball (`bug:step-ring-in-patches-all-reversed-seven-fold`).
+  On a sphere that is said only where one end of an axis is certainly on both faces (`kin_overlaps`): a face and all the rest of its ball have none in common, however their sides are cut into edges (t2 1252T;
+  `a_ball_less_a_rectangle_is_all_the_rest_however_its_sides_are_cut`). On a torus the two are each the torus less discs, which always meet; one torus is told by a bound rounded up, the same whichever is asked first.
+- A face that is right beside a reversed one is not confirmed either: nothing says which of the two is wrong. The ball is then refused, as in the pin (`the_rest_of_a_ball_beside_a_reversed_patch_is_never_another_body`).
+- **Open**: a loop round a pole of its sphere goes to the pole its own way round names, as before, and asks no face beside it. A ball in octants on a leaning frame, one that holds a pole reversed, is refused or comes in as a closed
+  body with too much area. The pin fails on the same files.
+- Changed on purpose: a cylinder with more than two rims round it is read as the file has it, and says nothing of a rim beside it, where before it did if it stood earlier in the file than the face it settled. The pin's answer too.
+- Tests: `tests/bent_tube.rs`, the pin's `a_tube_bent_through_two_torus_faces_...` and `a_rod_bent_through_three_to_five_torus_faces_...`, the same with half-tube faces, and a closed ring; `tp_step.rs` `a_ball_in_eight_patches_...`.
+  All closed forms. The pin's `faces_left_out_of_the_shells_...` needs no port: flat voids are left out before the assembly (`without_flat_voids`). Its saved-design test is SolidCraft's own.
+- sampled: none. retries: none. slow-downs: the neighbours are read once for each body with a face on a sphere, a torus or a revolution; a cone band with no seam has its loops lifted twice. Not measured. splits: none.
