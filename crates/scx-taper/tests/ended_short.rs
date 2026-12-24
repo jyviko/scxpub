@@ -314,6 +314,65 @@ fn walls_from_a_part_back_to_itself_are_an_end() {
     one(&said(&made), [20.0, 2.0, h], h, 10.0, Ended::Arm);
 }
 
+/// Two 20 x 20 pads, a neck 4 wide between them, and off its middle an arm 4 wide that
+/// carries a closed frame of 4 wide bars, 24 x 24 outside. Neck, arm and frame close
+/// together at 2 / tan 20. The neck splits the end; the arm and its frame end, once, shown on
+/// the arm's ridge, (35, 10) to (35, 34).
+#[test]
+fn an_arm_that_carries_a_frame_is_one_end() {
+    let outer = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 8.0],
+        [50.0, 8.0],
+        [50.0, 0.0],
+        [70.0, 0.0],
+        [70.0, 20.0],
+        [50.0, 20.0],
+        [50.0, 12.0],
+        [37.0, 12.0],
+        [37.0, 32.0],
+        [47.0, 32.0],
+        [47.0, 56.0],
+        [23.0, 56.0],
+        [23.0, 32.0],
+        [33.0, 32.0],
+        [33.0, 12.0],
+        [20.0, 12.0],
+        [20.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let hole = [[27.0, 36.0], [43.0, 36.0], [43.0, 52.0], [27.0, 52.0]];
+    let made = taper(&outer, &[&hole], [0.0, 10.0], 20.0);
+    let h = 2.0 / tan20();
+    assert_eq!(made.faces.ends.len(), 2);
+    one(&said(&made), [35.0, 22.0, h], h, 10.0, Ended::Arm);
+}
+
+/// Two bridges 4 wide between the pads, a hole between them: both close at 2 / tan 20 and
+/// each leads from one pad to the other, so the end splits and nothing ends.
+#[test]
+fn two_bridges_are_no_end() {
+    let outer = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 3.0],
+        [50.0, 3.0],
+        [50.0, 0.0],
+        [70.0, 0.0],
+        [70.0, 20.0],
+        [50.0, 20.0],
+        [50.0, 17.0],
+        [20.0, 17.0],
+        [20.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let hole = [[20.0, 7.0], [50.0, 7.0], [50.0, 13.0], [20.0, 13.0]];
+    let made = taper(&outer, &[&hole], [0.0, 10.0], 20.0);
+    assert_eq!(made.faces.ends.len(), 2);
+    assert_eq!(said(&made), []);
+}
+
 /// A 4 x 4 hole through a disc of radius 20 drafted outward: the disc's ring has no joint,
 /// and the vertex named is still the hole's point, x and y too.
 #[test]

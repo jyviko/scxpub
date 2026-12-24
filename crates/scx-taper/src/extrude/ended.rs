@@ -472,18 +472,25 @@ mod tests {
             .collect()
     }
 
-    /// The places of the one ring `below` under the outer loops `above`, whose segments go on
+    /// The places of the rings `below` under the outer loops `above`, whose segments go on
     /// from every piece whose carrier they share: the pieces are found by their middles.
-    fn ended(below: &[Segment], above: &[Vec<Segment>]) -> Vec<Point2> {
+    fn ended(below: &[Vec<Segment>], above: &[Vec<Segment>]) -> Vec<Point2> {
         let of: Vec<Vec<Vec<PlanRef>>> = above
             .iter()
             .map(|l| {
                 l.iter()
                     .map(|s| {
                         let mid = s.point_at(0.5);
-                        (0..below.len())
-                            .filter(|&k| below.get(k).is_some_and(|b| stands_on(b, mid, TOL)))
-                            .map(|piece| PlanRef { ring: 0, piece })
+                        below
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(ring, l)| {
+                                l.iter()
+                                    .enumerate()
+                                    .map(move |(piece, b)| (PlanRef { ring, piece }, b))
+                            })
+                            .filter(|(_, b)| stands_on(b, mid, TOL))
+                            .map(|(of, _)| of)
                             .collect()
                     })
                     .collect()
@@ -502,7 +509,7 @@ mod tests {
                 })
             })
             .collect();
-        places(&[below.to_vec()], &[], &next, true, TOL)
+        places(below, &[], &next, true, TOL)
             .iter()
             .map(|s| s.at)
             .collect()
@@ -531,11 +538,11 @@ mod tests {
             [18., 18.],
             [2., 18.],
         ];
-        assert_eq!(ended(&poly(&neck), &pads), []);
+        assert_eq!(ended(&[poly(&neck)], &pads), []);
         // the same neck with an arm from its middle, (30, 10) to (30, 4)
         let mut armed = neck.to_vec();
         armed.splice(3..3, [[30., 10.], [30., 4.], [30., 10.]]);
-        assert_eq!(ended(&poly(&armed), &pads), [at(30., 7.)]);
+        assert_eq!(ended(&[poly(&armed)], &pads), [at(30., 7.)]);
     }
 
     /// Two arms off one neck are two places; off the pads themselves, two too.
@@ -565,9 +572,88 @@ mod tests {
             [10., 10.],
             [0., 10.],
         ];
-        let mut got = ended(&poly(&below), &pads);
+        let mut got = ended(&[poly(&below)], &pads);
         got.sort_by(|a, b| a.x.total_cmp(&b.x));
         assert_eq!(got, [at(15., 3.), at(25., 3.), at(44., 5.)]);
+    }
+
+    /// A neck with an arm from its middle, (20, 5) to (20, 12), that carries a closed frame:
+    /// no end of it is loose, yet nothing beyond (20, 5) leads to a pad. One place, shown on
+    /// the arm, its longest run. The frame's inside is a hole of the section.
+    #[test]
+    fn an_arm_that_ends_in_a_closed_frame_is_one_place() {
+        let pads = [square(0., 10., 0., 10.), square(30., 40., 0., 10.)];
+        let outer = [
+            [0., 0.],
+            [10., 0.],
+            [10., 5.],
+            [30., 5.],
+            [30., 0.],
+            [40., 0.],
+            [40., 10.],
+            [30., 10.],
+            [30., 5.],
+            [20., 5.],
+            [20., 12.],
+            [23., 12.],
+            [23., 18.],
+            [17., 18.],
+            [17., 12.],
+            [20., 12.],
+            [20., 5.],
+            [10., 5.],
+            [10., 10.],
+            [0., 10.],
+        ];
+        let hole = [[17., 12.], [17., 18.], [23., 18.], [23., 12.]];
+        assert_eq!(ended(&[poly(&outer), poly(&hole)], &pads), [at(20., 8.5)]);
+    }
+
+    /// Two bridges between two pads, and one that parts round a hole and joins again: every
+    /// run leads from the one pad to the other.
+    #[test]
+    fn bridges_with_a_hole_between_them_are_quiet() {
+        let pads = [square(0., 10., 0., 10.), square(30., 40., 0., 10.)];
+        let two = [
+            [0., 0.],
+            [10., 0.],
+            [10., 3.],
+            [30., 3.],
+            [30., 0.],
+            [40., 0.],
+            [40., 10.],
+            [30., 10.],
+            [30., 7.],
+            [10., 7.],
+            [10., 10.],
+            [0., 10.],
+        ];
+        let between = [[10., 3.], [10., 7.], [30., 7.], [30., 3.]];
+        assert_eq!(ended(&[poly(&two), poly(&between)], &pads), []);
+        let parted = [
+            [0., 0.],
+            [10., 0.],
+            [10., 5.],
+            [15., 5.],
+            [15., 2.],
+            [25., 2.],
+            [25., 5.],
+            [30., 5.],
+            [30., 0.],
+            [40., 0.],
+            [40., 10.],
+            [30., 10.],
+            [30., 5.],
+            [25., 5.],
+            [25., 8.],
+            [15., 8.],
+            [15., 5.],
+            [10., 5.],
+            [10., 10.],
+            [0., 10.],
+        ];
+        let inside = [[15., 2.], [15., 8.], [25., 8.], [25., 2.]];
+        assert_eq!(ended(&[poly(&parted), poly(&inside)], &pads), []);
     }
 
     /// An arc of 300 degrees whose first 90 and last 60 go on: the 150 between end, their
@@ -579,7 +665,7 @@ mod tests {
             at(10.0 * fmath::cos(a), 10.0 * fmath::sin(a))
         };
         let arc = |a: f64, b: f64| Segment::arc(at(0., 0.), p(a), p(b), Sense::Forward);
-        let below = [
+        let below = vec![
             arc(0., 300.),
             Segment::line(p(300.), at(0., 0.)),
             Segment::line(at(0., 0.), p(0.)),
@@ -592,7 +678,7 @@ mod tests {
             Segment::line(p(300.), at(0., 0.)),
             Segment::line(at(0., 0.), p(0.)),
         ]];
-        let got = ended(&below, &above);
+        let got = ended(&[below], &above);
         let [q] = got[..] else {
             panic!("one place: {got:?}")
         };
