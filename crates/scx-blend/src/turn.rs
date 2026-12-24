@@ -2245,7 +2245,7 @@ fn traced_or_marched(
     } else {
         certified_first(n, reach, res, budget, stop)?
     };
-    match off_its_turn(n, &found.value) {
+    match off_its_turn(n, &found.value, res) {
         Some(edge) => Err(CornerError::OffItsTurn { edge }),
         None => Ok(found),
     }
@@ -2255,9 +2255,11 @@ fn traced_or_marched(
 /// net run on more than once round a closed rim passes one place in space twice, so a mitre read on
 /// the far pass meets both nets and the rails all the same, and the face's loop would run from one
 /// pass to the other. [`in_spines_turn`] leaves one pass to search where it finds the turn; this
-/// reads what came of it. The two ends are one place to the fit, or a whole turn apart, and no net
-/// is run on to four turns.
-fn off_its_turn(n: &Nets<'_>, m: &Mitre) -> Option<EdgeId> {
+/// reads what came of it: an end of the mitre at a rail's own point, to the zone `res` gives, but
+/// more than a quarter of the net from it along `u` (no net is run on to four turns). A rail's
+/// point the mitre ends nowhere near is no such pass: a side-face turn's side rail may meet the
+/// side face elsewhere.
+fn off_its_turn(n: &Nets<'_>, m: &Mitre, res: Resolution) -> Option<EdgeId> {
     let nets = n.s.iter().zip(&n.d).zip(&n.rails).zip(&n.edges);
     nets.zip(m.on.iter().zip(&m.ts))
         .find_map(|((((s, d), rails), &edge), (on, ts))| {
@@ -2265,10 +2267,12 @@ fn off_its_turn(n: &Nets<'_>, m: &Mitre) -> Option<EdgeId> {
                 return None;
             }
             let most = 0.25 * d.x_interval().length();
-            let ends = [m.over.min(), m.over.max()].map(|t| on.point(t).x);
+            let ends = [m.over.min(), m.over.max()].map(|t| on.point(t));
             let off = rails.iter().zip(ts).any(|(rail, &t)| {
-                let at = rail.on_blend.point(t).x;
-                ends.iter().all(|end| (end - at).abs() > most)
+                let at = rail.on_blend.point(t);
+                let place = s.point(at);
+                let here = |end: &Point2| (s.point(*end) - place).length() <= res.zone().mm();
+                ends.iter().all(|end| (end.x - at.x).abs() > most) && ends.iter().any(here)
             });
             off.then_some(edge)
         })
