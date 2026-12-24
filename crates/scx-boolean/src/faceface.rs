@@ -2898,18 +2898,7 @@ fn turns_under(
     // The accuracy the edge will record, where its basis lets the check read a knee on it: the
     // sampled record, the trace's certificate, or a closed form's distance.
     let acc = match (&s.sampled, &s.stated) {
-        (Some(x), _) => match x.basis {
-            Basis::Decided { .. }
-            | Basis::Sampled {
-                owed: Owed::TracedSpan,
-            } => Some(x.acc.length()),
-            Basis::Measured
-            | Basis::Certified(_)
-            | Basis::Unproven(_)
-            | Basis::Stated
-            | Basis::Sampled { .. }
-            | Basis::Deferred { .. } => None,
-        },
+        (Some(x), _) => scx_check::reads_knees(&x.basis).then(|| x.acc.length()),
         (None, Some(x)) => match x.curve {
             CurveBound::ToIntersection(d) => Some(d),
             CurveBound::ToSurfaces(_) => None,
