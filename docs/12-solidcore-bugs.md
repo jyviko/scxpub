@@ -41,6 +41,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-opening-turns-on-its-split`](#round-opening-turns-on-its-split): a block shelled open at a rounded edge is refused, or given one of two bodies, by where the round's face is split.
 - [`elliptic-round-opening-cut-square`](#elliptic-round-opening-cut-square): a thin shell open at a round held as a net that is not quite a cylinder has its walls cut square instead of run on to the round, so it is up to 8.2 per cent too small.
 - [`capsule-cut-flat-wall-stops-short`](#capsule-cut-flat-wall-stops-short): the wall under a dome cut off flat, both open, ends at the tangent circle for a low cut and at the outside for a high one.
+- [`wall-moved-under-a-turned-ball-leaves-a-ledge`](#wall-moved-under-a-turned-ball-leaves-a-ledge): the wall under a round end moved inward runs on up to the ball or stops at a ledge, by where the ball's poles and seam are.
 - [`symmetric-thicken-past-a-bend-loses-the-bend`](#symmetric-thicken-past-a-bend-loses-the-bend): a bent sheet thickened symmetrically, its axis's side past the bend's radius, loses the bend's outer round when the thickness is given along the sheet's normal; given against it, the solid is right.
 - [`flat-cap-corner-filled`](#flat-cap-corner-filled): two cap rounds that meet over a rounded concave edge on a flat cap are joined by a filled patch, not by the ball rolling on round the edge, so the body is up to 0.456 mm3 off.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
@@ -7454,6 +7455,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pins 0711cd35e3 and bce254529d; c72e97cac7 the same at 12, 13.501 and 14 with the ball leaning): 106π for cuts from 10.5 to 13.1, the wall ending at the tangent circle; 124π for cuts from 13.5. The body gains 18π somewhere between. A wall of 2 does the same: 178π for cuts up to 14, 220.67π at 14.5. Its test `a_split_dome_cut_off_below_the_crossing_is_bridged_as_a_whole_one` asserts 106π at 12.
 - scx: the closed form at every height, wherever the ball's seam and poles are and in how many faces the dome is (rows PF7214 and PF7666; Brett, D126, 2026-12-23).
 - Evidence: `crates/scx-offset/tests/capsule_wall.rs`.
+### `wall-moved-under-a-turned-ball-leaves-a-ledge`
+
+**Offsetting the wall of a round-ended rod inward gives another solid, or none, when only the ball's parameterisation is turned.**
+- Input: a cylinder of radius 5 and height 10 united with a ball of 5 at its top, the wall alone offset by -1. The ball's axis stands along the rod's, or leans from it; its seam is turned about its axis.
+- Truth: the rod of radius 4 runs up to the ball at z = 13 and the ball is left over it, 225.333333π (16 · 13 + 250/3 - 66), as solidcore builds it with the ball upright.
+- solidcore (pin c72e97cac7): 225.333333π upright. Leaning by 0.4 and 1.2, the seam not turned, it refuses (`EdgeVanishes`). Leaning by acos((3 + d) / 5), d from -8e-6 to 8e-6, it refuses with the seam not turned, and with it turned by 0.6131 it builds 243.333334π, no check failing: the rod stops at z = 10 under the whole half ball, with a flat ledge 1 wide.
+- scx: 225.333333π at each (row PF7666).
+- Evidence: `crates/scx-offset/tests/capsule_wall.rs`, `a_wall_moved_under_a_ball_runs_on_to_it_wherever_its_poles_are` and `a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it`.
 ### `slight-twist-crossing-answered-as-a-touch`
 
 **Two patches that cross along about a millimetre at a very small angle are answered with one touching point at the corner where the curve starts.**

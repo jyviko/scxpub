@@ -656,7 +656,7 @@ fn beside(draft: &Draft, uses: &[EdgeUse], ball: &Ball, z: Vec3, zone: f64) -> O
         let phi = atan2(c.radius().mm(), (c.frame().origin() - ball.centre).dot(n));
         let past = ball.r * (phi - atan2(z.cross(n).length(), z.dot(n)));
         let accuracy = geom.accuracy.as_ref().and_then(|a| a.stated());
-        let told = accuracy.map_or(0.0, |a| a.mm()).max(ALLOWANCE * zone);
+        let told = accuracy.map_or(0.0_f64, |a| a.length().mm()).max(ALLOWANCE * zone);
         let held = past > 0.0;
         if past.abs() <= told || *side.get_or_insert(held) != held {
             return None;

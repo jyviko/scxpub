@@ -56,7 +56,7 @@ fn opened(body: &Brep) -> Brep {
         .filter(|f| matches!(f.surface(), Surface::Plane(_)))
         .map(Face::id)
         .collect();
-    with_cx(|cx| crate::remove_faces(body, &flats, cx).unwrap().body)
+    with_cx(|cx| crate::remove_faces(body, &flats, cx).unwrap().done.body)
 }
 
 /// The ball's faces of `body` parted by the plane through `at` square to `n`.
@@ -181,7 +181,7 @@ fn a_moved_wall_leaves_a_free_rim_of_the_ball() {
             .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 2.0))
             .map(Face::id)
             .collect();
-        crate::remove_faces(&holed, &inside, cx).unwrap().body
+        crate::remove_faces(&holed, &inside, cx).unwrap().done.body
     });
     for (what, b) in [("strip", strip), ("holed", holed)] {
         let (wall, dome) = (
