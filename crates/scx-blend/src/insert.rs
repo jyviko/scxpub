@@ -1033,8 +1033,8 @@ pub enum InsertError {
     },
     /// The blend is wider than the opening its edge ends on, so it runs on over the opening
     /// into the edge's other piece, which was not picked (row `PF8589`). Only the picked
-    /// piece is blended (Brett D133), and there is no end for it here: the plane square to
-    /// the edge at its end touches the opening's wall along a line inside the blend.
+    /// piece may be blended (Brett D133); between planes the blend ends square at the pick's end
+    /// ([`crate::carry_on`]), and elsewhere, as here, no such end is built.
     RunsIntoUnpicked {
         /// The picked edge.
         edge: EdgeId,
@@ -1873,7 +1873,7 @@ impl fmt::Display for InsertError {
             Self::RunsIntoUnpicked { .. } => write!(
                 f,
                 "the blend is wider than the opening its edge ends on and runs on into an edge \
-                 past it that is not picked: pick that edge too, or ask for a smaller size"
+                 past it that is not picked; an end at the opening is not built here"
             ),
             Self::OverOpening { cause, .. } => write!(
                 f,

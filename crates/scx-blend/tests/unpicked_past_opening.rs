@@ -1,0 +1,167 @@
+// Written for solidcorex. Apache-2.0.
+//! An opening parts one edge into pieces, and a blend wider than the opening is asked of one
+//! piece: the others stay sharp (row PF8589, Brett D133). The route that fills the opening,
+//! blends and cuts it again ([`scx_blend`]'s `past_opening`, row PF6211) saw the pieces as one
+//! edge on the filled part and blended them all.
+//!
+//! And a round of a low step that ends exactly on the face of a post standing on the step (row
+//! PF8588), which a tester's build made 0.0956 mm3 too small.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+
+use crate::sc::b5::{chamfer_ask, round_ask};
+use crate::sc::{block, common, cut, edge_at, frame, mm, sound, union, vol, with_cx};
+
+type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
+
+const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+
+fn blended(
+    b: &Brep,
+    at: &[[f64; 3]],
+    ask: Ask,
+    size: f64,
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let edges = at.iter().map(|p| edge_at(b, *p)).collect();
+    scx_blend::blend_with(
+        b,
+        &[ask(edges, size)],
+        &BlendOptions::default(),
+        &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+    )
+}
+
+/// The bore's radius; it opens on the edge from x = 30 - `BORE` to 30 + `BORE`.
+const BORE: f64 = 0.602;
+
+/// The bore, its wall's seam `seam` round from x.
+fn bore(seam: f64) -> Brep {
+    let (s, c) = (
+        fmath::sin(20.0_f64.to_radians()),
+        fmath::cos(20.0_f64.to_radians()),
+    );
+    let (sin, cos) = (fmath::sin(seam), fmath::cos(seam));
+    let f = frame(
+        [30.0, -20.0 * c, 20.0 + 20.0 * s],
+        [0.0, c, -s],
+        [cos, sin * s, sin * c],
+    );
+    with_cx(|cx| scx_make::cylinder(&f, mm(BORE), mm(80.0), cx).unwrap().body)
+}
+
+/// What a blend of `size` takes off a square corner, by the length.
+fn section(round: bool, size: f64) -> f64 {
+    size * size * if round { 1.0 - PI / 4.0 } else { 0.5 }
+}
+
+/// A block 60 x 30 x 20 with a bore through the middle of its top front edge, leaning 20
+/// degrees: two pieces, each 30 - 0.602 long. A blend wide enough to swallow the bore's mouth
+/// (from `BORE / sin 20` = 1.760 on) takes the picked piece's prism, ending square at its end,
+/// where the bore only touches it. Either piece, rounds and chamfers.
+#[test]
+fn a_blend_wider_than_the_bore_takes_only_the_picked_piece() {
+    let mut wrong = Vec::new();
+    for (seam, size) in [(0.0, 1.8), (0.0, 2.5), (-0.6131, 1.8)] {
+        let body = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &bore(seam));
+        let whole = vol(&body);
+        for (proofs, x) in MODES.into_iter().flat_map(|p| [(p, 14.7), (p, 45.3)]) {
+            for (round, ask) in [(true, round_ask as Ask), (false, chamfer_ask as Ask)] {
+                let case = format!("{proofs:?} round {round} {size} at {x}, seam {seam}");
+                let done = blended(&body, &[[x, 0.0, 20.0]], ask, size, proofs)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                sound(&case, &done.done.body);
+                let took = whole - vol(&done.done.body);
+                let expected = section(round, size) * (30.0 - BORE);
+                if (took - expected).abs() > 1e-6 {
+                    wrong.push(format!("{case}: took {took}, not {expected}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Both pieces picked: the blend runs over the bore, the blended block less the bore.
+#[test]
+fn both_pieces_picked_are_blended_over_the_bore() {
+    let plain = block([0.0; 3], [60.0, 30.0, 20.0]);
+    let body = cut(&plain, &bore(0.0));
+    for proofs in MODES {
+        let whole = blended(&plain, &[[14.7, 0.0, 20.0]], round_ask, 1.8, proofs).unwrap();
+        let truth = vol(&cut(&whole.done.body, &bore(0.0)));
+        let picks = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
+        let done = blended(&body, &picks, round_ask, 1.8, proofs).unwrap();
+        sound(&format!("{proofs:?}"), &done.done.body);
+        let v = vol(&done.done.body);
+        assert!((v - truth).abs() < 1e-6, "{proofs:?}: {v}, not {truth}");
+    }
+}
+
+/// The same bore through the edge of a half rod, between its flat top and its round side: no
+/// square end is built beside a curved face, so the round that would run into the other piece is
+/// refused, naming both pieces.
+#[test]
+fn a_round_that_would_run_into_an_unpicked_piece_is_refused_by_name() {
+    // the bar's seam at its bottom, away from the edge
+    let f = frame([0.0, 30.0, 20.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+    let round_bar = with_cx(|cx| scx_make::cylinder(&f, mm(30.0), mm(60.0), cx).unwrap().body);
+    let rod = common(&round_bar, &block([-1.0, -1.0, -20.0], [62.0, 62.0, 40.0]));
+    let body = cut(&rod, &bore(0.0));
+    let [picked, other] = [14.7, 45.3].map(|x| edge_at(&body, [x, 0.0, 20.0]));
+    for proofs in MODES {
+        match blended(&body, &[[14.7, 0.0, 20.0]], round_ask, 1.8, proofs) {
+            Err(InsertError::RunsIntoUnpicked { edge, unpicked, .. }) => {
+                assert_eq!((edge, unpicked), (picked, other), "{proofs:?}");
+            }
+            Err(e) => panic!("{proofs:?}: {e:?}"),
+            Ok(done) => panic!("{proofs:?}: built {}", vol(&done.done.body)),
+        }
+    }
+}
+
+/// A step 0.2 high, its edge at x = 10, a post 0.4 square standing on it with its near face at
+/// x = 9.5. A round wider than the step is high is cut by the floor at its foot: by the length
+/// it takes `h r` less the arc's area over the floor. At 0.5 its contact line lies on the post's
+/// face; the post stands whole beside it at each size (at 0.501 the round passes under it by
+/// 0.001, less than 1e-9 mm3).
+#[test]
+fn a_round_that_ends_on_a_post_s_face_is_the_round_beside_it() {
+    let h = 0.2;
+    let mut body = union(
+        &block([0.0; 3], [20.0, 10.0, 20.0]),
+        &block([0.0, 0.0, 20.0], [10.0, 10.0, h]),
+    );
+    body = union(&body, &block([9.1, 5.0, 20.0 + h], [0.4, 0.4, 3.0]));
+    let whole = 4000.0 + 20.0 + 0.48;
+    let mut wrong = Vec::new();
+    for proofs in MODES {
+        for r in [0.3, 0.49, 0.5, 0.501] {
+            let done = blended(&body, &[[10.0, 2.0, 20.0 + h]], round_ask, r, proofs)
+                .unwrap_or_else(|e| panic!("{proofs:?} {r}: {e:?}"));
+            sound(&format!("{proofs:?}"), &done.done.body);
+            // the integral of sqrt(r^2 - u^2) from r - h to r
+            let u = r - h;
+            let arc =
+                0.5 * (r * r * PI / 2.0 - u * (r * r - u * u).sqrt() - r * r * fmath::asin(u / r));
+            let truth = whole - 10.0 * (h * r - arc);
+            let v = vol(&done.done.body);
+            if (v - truth).abs() > 1e-6 {
+                wrong.push(format!("{proofs:?} {r}: {v}, not {truth}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
