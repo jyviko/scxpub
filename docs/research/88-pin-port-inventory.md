@@ -154754,3 +154754,20 @@ whose seam the window had cut a new seam.
 - solidcore refuses every closing (docs/12 `plane-moved-past-a-round-recess-refused`).
 
 sampled: none. retries: none.
+
+## PF7592 as built (2026-12-24): a joint knot's removal counts what the pieces stood off
+
+- `Draft::join_curves_at`: two edges with no accuracy joined by taking out the joint knot stated the removal alone, certified. The record now adds
+  what their uses say they stood off their faces, as an interval's join did (PF7072). PF7512's `over_unstated` reads a pair one
+  of which states a figure. An edge without a record is not
+  proved exact, only within the resolution, and so is a use without a bound. Open (row PF8014): where neither piece nor any use states a figure the record is still
+  the removal alone; where only one piece's use has a bound the record counts that one, and nothing for the other piece.
+- **Bodies that reach it.** The full run with an assertion there: the three forms of the pin tests' cone rib with its end round, the
+  drafted peg's rounds, a coil groove's rim chamfered on a sphere, and cases of the fillets, pin tests and rig corpora. At the join, main's figure against the joined
+  curve's distance from its face: the rib `4.2e-13` and `2.42e-7` proved; the coil `5.1e-13` and `5.2e-7` sampled, `1.15e-6` at most. The uses say
+  `2.50e-7` and `9.96e-6`, so the record now holds it. The peg's was right to a rounding (`2.9e-13`, `3.0e-13` sampled).
+- The false figure was read by the steps after the join. In the finished rib and peg no edge that states under `1e-8` is proved further from a face than
+  twice its figure, on main as here. Nor in the finished coil chamfer on main's code: 34 uses read at 65 points, the three edges that state a figure lie within
+  it (`4.8e-8` for `2.3e-8`, `3.0e-6` for `2.4e-7`). So no test on a finished body shows the change.
+- Test: `scx-brep` `heal.rs` `a_joint_knot_s_removal_counts_what_the_pieces_already_stood_off`, on a bound put on the uses by hand.
+- sampled: none. retries: none. slow-downs: none (one pass over the two edges' uses, at a join that moves the curve).
