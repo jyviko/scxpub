@@ -821,6 +821,8 @@ fn joined(
 /// ridge then moves round the circle along the run, in a curve. It is
 /// followed along the circle's tangent, and given up where the curve
 /// can leave that tangent by more than `slack` anywhere on the run.
+/// The rounding of far coordinates across the axis counts against the
+/// same `slack`, as the circle magnifies it.
 fn axial_meeting(
     wall: scx_brep::Face<'_>,
     q: Point3,
@@ -871,18 +873,28 @@ fn axial_meeting(
     let at = (to - from).dot(n);
     let tilt = over(Point3::ORIGIN + n, (Point3::ORIGIN, axis));
     let across = t * (rail / to.dot(t));
+    let slope = over(Point3::ORIGIN + axis, (Point3::ORIGIN, u));
+    // What a rounded coordinate of this size can move a point by, in the
+    // plane of the section.
+    let size = |p: Point3| {
+        let across = |v: Vec3| (p.x * v.x).abs() + (p.y * v.y).abs() + (p.z * v.z).abs();
+        across(u) + across(t)
+    };
     let mut reached = Vec::with_capacity(2);
     for (p, w) in ends {
         let t = -over(foot, (p, w)) / axis.dot(w);
         let end = foot + axis * t;
-        let shift = over(end, (x, u));
+        // Not read back from `end`, whose rounding can be larger.
+        let shift = slope * t;
         // At `a` from the axis the circle stands sqrt(r^2 - a^2) out, with
         // the second derivative r^2 / (r^2 - a^2)^(3/2), largest furthest out.
         let far = rail.abs() + shift.abs();
         let least = (r - far) * (r + far);
         let bend = shift * shift * r * r / (2. * least * least.sqrt());
+        let placed = 2. * f64::EPSILON * (size(origin) + size(foot) + size(end) + 2. * r);
+        let error = bend + placed * r / least.sqrt();
         let lean = (across - u) * shift;
-        if least <= eps * r * r || bend.is_nan() || bend > slack || !between(to + lean) {
+        if least <= eps * r * r || error.is_nan() || error > slack || !between(to + lean) {
             return None;
         }
         reached.push((end + lean, at + tilt * t + lean.dot(n)));
@@ -1589,6 +1601,46 @@ fn a_leaning_rail_is_followed_round_a_cylinder_only_where_its_tangent_holds() {
                 let want = ((10. - a) * (10. + a)).sqrt() - 0.01;
                 assert!((travel - want).abs() < 2. * slack, "{travel} {want} at {z}");
             }
+        }
+    }
+}
+
+/// The same on an axis turned to (0.6, 0, 0.8), 2^31 long. A coordinate there is rounded by up to
+/// 2^-23, which the circle magnifies 200 times. Read from the rounded cap point the ridge was
+/// 1.2e-5 off, to either side by the sign of the quarter step. Both are given up from both ends.
+/// The same rail on a run of 64 is known.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_rail_on_a_turned_cylinder_is_given_up_where_far_coordinates_round() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{frame::Frame, units::Length};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (axis, x) = (Vec3::new(0.6, 0., 0.8), Vec3::new(0.8, 0., -0.6));
+    let frame = Frame::new(Point3::ORIGIN, axis, x).unwrap();
+    let mm = Length::from_mm;
+    let half = f64::EPSILON / 2.;
+    let quarter = 2f64.powi(-24);
+    let far = 2f64.powi(31);
+    let turned = Vec3::new(0.8 - half, 0., -0.6 - half);
+    for (h, r, a, u, known) in [
+        (far, 100_001.25, 1e5 - quarter, turned, false),
+        (far, 100_001.25, 1e5 + quarter, turned, false),
+        (64., 10., 6., turned, true),
+    ] {
+        let b = scx_make::cylinder(&frame, mm(r), mm(h), cx).unwrap().body;
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let slack = b.resolution().zone().mm() * 1e-6;
+        let caps = [(Point3::ORIGIN, -axis), (Point3::ORIGIN + axis * h, axis)];
+        let rail = (Point3::ORIGIN - x * a, u);
+        for start in [0., h] {
+            let q = Point3::ORIGIN - x * (r * r - 1e-4).sqrt() + Vec3::Y * 0.01 + axis * start;
+            let met = axial_meeting(wall, q, Vec3::Y, rail, caps, slack);
+            assert_eq!(met.is_some(), known, "{h} {a} from {start}");
         }
     }
 }
