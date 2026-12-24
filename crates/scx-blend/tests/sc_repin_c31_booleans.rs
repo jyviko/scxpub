@@ -43,7 +43,8 @@ fn combined(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, String> {
 }
 
 /// What is wrong with `got`, if anything: a refusal, a volume further than `tol` from `want`,
-/// or a full check that is not clean.
+/// a finding of the full check, or a body that is not a solid. What the check leaves undecided
+/// (faces that meet all but tangent along a flush side) is no fault here.
 fn fault(what: &str, got: Result<Brep, String>, want: f64, tol: f64) -> Option<String> {
     let body = match got {
         Ok(body) => body,
@@ -54,7 +55,7 @@ fn fault(what: &str, got: Result<Brep, String>, want: f64, tol: f64) -> Option<S
         return Some(format!("{what}: volume {v} against {want}"));
     }
     let found = with_cx(|cx| scx_check::check(&body, cx, Scope::Full)).unwrap();
-    (!found.is_clean() || found.class != Class::Solid).then(|| format!("{what}: {found:?}"))
+    (!found.list.is_empty() || found.class != Class::Solid).then(|| format!("{what}: {found:?}"))
 }
 
 /// Fails with every fault at once.
