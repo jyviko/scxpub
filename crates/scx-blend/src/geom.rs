@@ -9929,13 +9929,12 @@ impl Ctx<'_> {
                     },
                 })),
             };
-            let stands = match piece.walls {
-                None => piece.stands,
-                Some(_) => {
-                    let on = self.use_gap(surface, &on_blend, &piece.curve, over, f, budget)?;
-                    let end = self.use_gap(fs, &on_face, &piece.curve, over, f, budget)?;
-                    Some(on.max(end))
-                }
+            let stands = if piece.walls.is_none() {
+                piece.stands
+            } else {
+                let on = self.use_gap(surface, &on_blend, &piece.curve, over, f, budget)?;
+                let end = self.use_gap(fs, &on_face, &piece.curve, over, f, budget)?;
+                Some(on.max(end))
             };
             return Ok(Rib {
                 curve: piece.curve,
