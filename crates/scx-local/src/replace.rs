@@ -6210,7 +6210,25 @@ impl Work<'_, '_> {
             let by_faces = if closed {
                 None
             } else {
-                self.run_against_faces(&faces, (old.point(old_ivl.min()), old_dir), (p0, dir))?
+                let at = (old.point(old_ivl.min()), old_dir);
+                let same = self.run_against_faces(&faces, at, (p0, dir))?;
+                if same.is_none() && matches!(faces[..], [a, b] if a != b) {
+                    // The faces touch at the start (a round's wall where a ball blend on the
+                    // round's end leaves it): the same is read at the edge's end. Comparing
+                    // the runs alone took the crossing on the far side there (row PF8456).
+                    // perf: such an edge's end is inverted twice.
+                    let t = self
+                        .feet
+                        .invert(&curve, p1, None, self.budget, self.stop)?
+                        .foot()
+                        .at;
+                    let ran = old.jet::<1>(old_ivl.max(), Approach::Below).d[0];
+                    let runs = curve.jet::<1>(t, Approach::Below).d[0];
+                    let at = (old.point(old_ivl.max()), ran);
+                    self.run_against_faces(&faces, at, (p1, runs))?
+                } else {
+                    same
+                }
             };
             let turn = if let Some(same) = by_faces.or(round) {
                 !same
