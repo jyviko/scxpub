@@ -156498,3 +156498,26 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   one with a wall under it, and the guards have no bound for a straight edge on a ball. The pin builds nearly all of these.
 - sampled: none. retries: none. slow-downs: one closed form per plane of an edge that dips into a ball between two crossings, not
   measured.
+## PF7868 as built (2026-12-24): a line of a fitted surface says how far it lies from the face
+
+- `iso_pieces`, `iso_through` and `iso_grid` answered `Unsupported(Nurbs)` on a face whose surface has no exact NURBS image: a
+  sweep, an offset, an in-volume image, a drafted wall. They now give the row of the net fitted to it.
+- `IsoPiece::fit` says how far that row lies from the face's own line at the same parameter, on what basis: the net's own record
+  (`Procedural::row_record`) with the rounding of the knot insertion added (below). Certified; `Basis::Unproven` with the certificate
+  reached where the fit stopped past its aim; `Basis::Deferred { OffsetFit }` for an offset fitted without its proof, whose number is an
+  estimate and bounds nothing. `None` on every line that is exact: those are what they were.
+- The estimate is passed on as stated and not proved here: a line drawn for display should not pay for it.
+  `scx_surface::pcurve_net_proof` proves it along the line, and `pcurve_edge_gap` proves by itself (PF7877).
+- A line that runs over the end of a net that closes comes in two pieces, cut there: one row holds one period. Each piece is
+  read where the net has it, whole periods back from where it was asked (`IsoPiece::interval` is the net's, `span` the face's). A box of
+  `read_stated` is moved by the periods nearest its low end, so it finds no net for one that starts in the upper half of another turn.
+- What a line is moved by to be read on the net is stated with it: the turns are taken off in one rounding of `x - k q`, an end within
+  1e-9 of a period past the net's is put on it, and the parameters' change times the partials enclosed there is added to `fit`. Past 8e-9
+  of the net's size, where the line needs more than 64 rows (64 turns from inside one need 65), or where a turn is not told from the next, it is refused
+  (review 1247G).
+- The insertion's rounding is enclosed from the row as it came out: the exact homogeneous row by the basis in intervals, set
+  against the stored one point by point with the weights' own error in it. No count of roundings bounds it: a share lost to `1 - a`
+  is as large as the ratio of the weights makes it, 6.1e-5 mm for poles 11 and 10 of weights 2^40 and 1 a double before the end
+  (review 1250Z). `NurbsSurface::iso` itself is unchanged, so a row of an exact net (`fit: None`) can still lose such a share unsaid.
+- Still unsupported: a net with no finite bound, and a line the net does not cover.
+- sampled: none added; `Owed::OffsetFit` is stated in one more place. retries: none. slow-downs: none: these lines were refused.
