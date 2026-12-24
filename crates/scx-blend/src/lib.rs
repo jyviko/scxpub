@@ -85,6 +85,7 @@ mod blended_fans;
 mod capped_foot;
 mod carried;
 mod carried_down;
+mod carried_end;
 mod carry_on;
 mod chain;
 mod chamfer_section;

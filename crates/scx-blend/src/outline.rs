@@ -44,6 +44,11 @@
 //! Sample it keeps the rim where every point tried on the net is that near, decided at
 //! the site [`DecisionSite::NetOwnPlane`]. Where the net not kept to a plane is the face the round
 //! is wider than, rolling past is refused instead (row `PF7881`, **Not taken here**).
+//! What the nets stand off those planes is counted (row `PF7157`): of the round's two faces
+//! together, and of the end that moves the round's end the more. An edge made that states a figure
+//! states that with it ([`crate::carried_end::restated`]); one that states none lies within the zone,
+//! and nets together farther than the zone refuse the round, naming the far edge
+//! ([`RollWhy::FarEdge`]).
 //!
 //! **Built** as the edge roll's ball ([`crate::on_edge`], the concave twin: the ball resting on
 //! the kept face and touching a sharp edge, recorded as [`MadeBlend::OnEdge`]): the section
@@ -367,6 +372,11 @@ fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
 /// Edge `e`'s line and the span of its ends along it: an exact line, or a curve proved one
 /// within [`CURVE_TOL`] ([`crate::flat::line_of`]).
 fn line_edge(body: &Brep, e: EdgeId) -> Option<(Line, [Point3; 2])> {
+    line_edge_within(body, e, CURVE_TOL)
+}
+
+/// [`line_edge`] within `tol`: for the edges of a face that itself is read as its plane within it.
+fn line_edge_within(body: &Brep, e: EdgeId, tol: f64) -> Option<(Line, [Point3; 2])> {
     let ed = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return None;
@@ -375,7 +385,7 @@ fn line_edge(body: &Brep, e: EdgeId) -> Option<(Line, [Point3; 2])> {
     if let Curve::Line(l) = curve {
         return Some((*l, ends));
     }
-    let (o, du) = crate::flat::line_of(curve, *interval, CURVE_TOL)?;
+    let (o, du) = crate::flat::line_of(curve, *interval, tol)?;
     Some((Line::new(o, du).ok()?, ends))
 }
 
@@ -520,7 +530,7 @@ fn contact_on_face(
         if x == e {
             continue;
         }
-        let Some((l, [p, q])) = line_edge(body, x) else {
+        let Some((l, [p, q])) = line_edge_within(body, x, tol) else {
             return false;
         };
         // an edge square to the line only cuts the round where the face does: the round is
@@ -1163,6 +1173,17 @@ pub(crate) fn keep(
         return Ok(None);
     };
     let (done, changes, rounds, round) = built;
+    // what the Boolean states of the edges it made is of the planes the faces were read as
+    let done = if t.carried > 0.0 {
+        crate::carried_end::restated(done, &changes, t.carried, None, *cx.doc).ok_or(
+            InsertError::KeptEdge {
+                chain: 0,
+                cause: CreaseError::NoRound,
+            },
+        )?
+    } else {
+        done
+    };
     // a region that opened other air (a closed hollow, or past a sealed cavity's walls):
     // refused as the room check refuses a round built on its faces (row PF5554)
     if let Some(refused) = crate::room::opened(body, (body, None), (e, 0), Some(r), &done, &changes)
@@ -1340,12 +1361,22 @@ struct Setup {
     lines: [Line2; 2],
     offsets: [f64; 2],
     cylinder: [Option<f64>; 2],
+    /// How far the two faces' own nets are from the planes the region is swept on, together;
+    /// infinite where one is not enclosed.
+    read: f64,
     c2: Point2,
     ends3: [Point3; 2],
     rims: [Vec<Point2>; 2],
     /// The nets among the round's two faces and its ends, each with how it stands to the plane
     /// its own corners span, which the section is read on (row `PF7782`).
     nets: Vec<(FaceId, OwnPlane)>,
+}
+
+/// [`crate::carried_end::departs`] of `face`, infinite where its net is not enclosed.
+fn stands_off(body: &Brep, face: FaceId, at: Point3, n: Vec3) -> f64 {
+    let f = body.face(face);
+    f.and_then(|f| crate::carried_end::departs(f, at, n))
+        .unwrap_or(f64::INFINITY)
 }
 
 /// The section of the round of radius `r` on convex edge `e` where the outline reads one
@@ -1516,6 +1547,7 @@ fn setup(
     }; 2];
     let mut offsets = [0.0; 2];
     let mut cylinder = [None, None];
+    let mut off_own: f64 = 0.0;
     for (k, ((face, n), side)) in rd.faces.iter().zip(rd.n).zip(sides).enumerate() {
         let Some(s) = body.face(*face).map(scx_brep::Face::surface) else {
             return Ok(None);
@@ -1546,6 +1578,12 @@ fn setup(
         let Some(n2) = Vec2::new(n2.x, n2.y).normalized().map(|x| *x) else {
             return Ok(None);
         };
+        // a net's own distance is from the plane the region is swept on, along the edge
+        // (row PF7157)
+        if let Spine::Straight { .. } = spine {
+            let (x, y): (Vec3, Vec3) = (sect.frame.x().into(), sect.frame.y().into());
+            off_own += stands_off(body, *face, sect.lift(p), x * n2.x + y * n2.y);
+        }
         let d = side.sign() * r;
         if let (Some(l), Some(o)) = (lines.get_mut(k), offsets.get_mut(k)) {
             *l = Line2 {
@@ -1586,6 +1624,7 @@ fn setup(
         lines,
         offsets,
         cylinder,
+        read: off_own,
         c2,
         ends3,
         rims,
@@ -1600,7 +1639,9 @@ fn setup(
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// [`RollWhy::FarEdge`] naming the rim where the ball is decided along a straight edge and the nets
+/// among its faces and ends are together farther from their planes than the body's resolution;
+/// a spent budget or a stop.
 #[allow(clippy::too_many_lines)]
 fn touch(
     body: &Brep,
@@ -1626,6 +1667,7 @@ fn touch(
         lines,
         offsets,
         cylinder,
+        read,
         c2,
         ends3,
         rims,
@@ -1745,7 +1787,7 @@ fn touch(
             stop,
         )?;
     }
-    let (length, cuts, swept) = match spine {
+    let (length, cuts, swept, ended) = match spine {
         Spine::Straight { du } => {
             let length = (ends3[1] - ends3[0]).dot(du);
             if length.is_nan() || length <= tol {
@@ -1755,6 +1797,7 @@ fn touch(
                 return Ok(None);
             };
             let mut cuts: Vec<(EndCut, f64)> = Vec::new();
+            let mut ended: f64 = 0.0;
             for ((g, at), ledge) in ends.iter().zip(ends3).zip(ledges) {
                 let cut = match ledge {
                     Some((o, n)) => crate::on_edge::plane_cut(o, n),
@@ -1765,6 +1808,13 @@ fn touch(
                 let Some(cut) = cut else {
                     return Ok(None);
                 };
+                // an end net cut by its plane: the round's crossing of it moves along the edge
+                // (row PF7157)
+                if let Some((at, n)) = ledge
+                    && nets.iter().any(|(f, _)| f == g)
+                {
+                    ended = ended.max(stands_off(body, *g, at, n) / n.dot(du).abs());
+                }
                 cuts.push((cut, (at - ends3[0]).dot(du)));
             }
             let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
@@ -1776,7 +1826,7 @@ fn touch(
             let Some(swept) = crate::on_edge::swept_past(&cuts, du, v, tol) else {
                 return Ok(None);
             };
-            (length, cuts, swept)
+            (length, cuts, swept, ended)
         }
         Spine::Turned { .. } => (
             0.0,
@@ -1785,6 +1835,7 @@ fn touch(
                 reach: 0.0,
                 past: 0.0,
             },
+            0.0,
         ),
     };
     if nets
@@ -1792,6 +1843,18 @@ fn touch(
         .any(|(_, own)| matches!(own, OwnPlane::Off { .. }))
     {
         return Ok(Some(Taken::Past(e)));
+    }
+    // the ball is decided on the planes and touches `far`: nets together too far from those to
+    // build it on leave it unbuilt, and it is not rolled past that rim instead (row PF7157)
+    let carried = read + ended;
+    if carried > tol {
+        return match plan.overflows() {
+            [overflow] => Err(InsertError::Unrolled {
+                overflow: Box::new(*overflow),
+                why: RollWhy::FarEdge { edge: far },
+            }),
+            _ => Ok(None),
+        };
     }
     // a net kept is rested on as the plane its corners span, which holds it
     let own = nets.iter().find(|(f, _)| *f == kept).map(|(_, own)| own);
@@ -1807,6 +1870,7 @@ fn touch(
         kept,
         kept_as,
         promoted: false,
+        carried,
         off,
         onto,
         far,
@@ -1874,6 +1938,7 @@ fn rolled(
         lines,
         offsets: _,
         cylinder,
+        read: _,
         c2,
         ends3: _,
         rims,
@@ -1995,6 +2060,7 @@ fn rolled(
         kept,
         kept_as,
         promoted: false,
+        carried: 0.0,
         off,
         onto,
         far,
