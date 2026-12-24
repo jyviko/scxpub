@@ -2200,6 +2200,25 @@ unit) as equal and counts it as a new defect class, `unknown_base`, appended to 
 as the pin's default, which is 1 for both mm and rad). The pin corpus has no such unit, so the
 count is 0 as the others are.
 
+### 23.7 Units with no size record (scx#292, 12-24)
+
+The rest of the same guess: a length or plane angle unit with neither an `SI_UNIT` nor a
+`CONVERSION_BASED_UNIT` record that reads (a record name scx does not know, a
+`CONTEXT_DEPENDENT_UNIT`, no record at all), and a conversion of such a unit, still took factor 1.
+A 20 x 30 x 10 block in metres whose `SI_UNIT` was spelled another way came in as 6000 mm³ with an
+empty report. `unit_factor` now returns `None` for these too, so the context says `Missing` and the
+import is refused with `NoUnits` or read in the units the caller assumes, which the report names.
+Refused rather than read with a warning, as §23.6 has it for an unknown base: the size is not known,
+and no guess of it is better than another. Kind `Other` keeps its factor, also through a conversion.
+
+An uncertainty whose unit is a plane angle (or any other kind) that does not read is left out, as
+one that reads is; it was taken for a length once its unit had no factor.
+
+difftest: `unknown_base` excused a unit the pin reads as 1, which a conversion of one is not (25.4 for
+an inch of it), nor what is read in it. The comparison now gives such a unit the pin's 1 mm or 1 rad
+and compares all that follows from it: unit, context, geometry and product. Of two different units
+the geometry takes the last, as the pin does. `p21_units_of_no_stated_size` has the cases.
+
 ## 20. SU7 as built (11-27)
 
 `scx_surface::recognize` and `scx_surface::recognize_written`, in `crates/scx-surface/src/recognize.rs`
