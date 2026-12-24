@@ -4514,6 +4514,44 @@ mod tests {
         }
     }
 
+    /// Row `PF7781`: a spoke across a flat net from its corner is clear of the slanted edge opposite,
+    /// whose box holds it, up to that edge and four tolerances short of it; never where it reaches or
+    /// crosses the edge, nor on a net bowed off its plane by more than the tolerance.
+    #[test]
+    fn a_spoke_across_a_net_is_read_against_the_lines_of_its_edges() {
+        for (bow, flat) in [(0.0, true), (1.0, false)] {
+            let net = patch(2, 2, |i, j| {
+                let lift = if (i, j) == (1, 1) { bow } else { 0.0 };
+                [5.0 * i as f64, lift, 5.0 * j as f64]
+            });
+            let body = trimmed(&net, &[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], &[]);
+            let f = body.faces().next().expect("face");
+            let slanted = body
+                .edges()
+                .find(|g| {
+                    let [a, b] = [g.start().point(), g.end().point()];
+                    (a.x - b.x).abs() > 1.0 && (a.z - b.z).abs() > 1.0
+                })
+                .expect("the slanted edge");
+            let tol = body.resolution().approx().mm();
+            // the edge is x + z = 10
+            for (short, clear) in [
+                (3.0, true),
+                (5.0 * tol, true),
+                (2.0 * tol, false),
+                (-1.0, false),
+            ] {
+                let k = 5.0 - short * core::f64::consts::FRAC_1_SQRT_2;
+                let spoke = [Point3::new(0.0, 0.0, 0.0), Point3::new(k, 0.0, k)];
+                assert_eq!(
+                    beside(f, spoke, slanted, tol),
+                    clear && flat,
+                    "bow {bow}, {short} short of the edge"
+                );
+            }
+        }
+    }
+
     /// Row `PF6955`: a net that folds over in its own plane reaches past its edges, onto the triangle
     /// here though every edge is off it and winds about it no time: not read by its edges.
     #[test]

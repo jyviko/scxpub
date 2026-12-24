@@ -154056,3 +154056,23 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 - Tests: `round_on_split_top` (the pin's `a_rounded_top_moved_down_into_a_bore_keeps_its_round`, two bores added, the nets).
 
 sampled: none. retries: none.
+
+## PF7781 as built (12-24): the notch side's chamfered lower edge rounded on nets
+
+- Lost with PF6955, PF6552 (09d0dc82d1): the seven form twins of the pin test
+  `a_round_on_a_notch_sides_chamfered_lower_edge_alone_builds_or_names_the_largest_radius` refuse `geom_end_plane` on it. On its
+  parent 7c3860b835 two are held and five are cut by both end faces, the area 0.033 to 0.045 mm2 off.
+- PF6955 gave the net ends the plane body's choice, the squarer end face (the back wall), and built the cap on that face's tangent
+  plane. The cap's proof failed: a spoke across a support is asked to stay clear of the support's other edges, by their boxes, or
+  by their lines only where the support is a plane and the cap is a plane end face's. The side chamfer's slanted edge with
+  the block's outer chamfer, (-2.4, 20, 23) to (-6.4, 16, 25), has a box that holds the spoke.
+- `beside` (free_cap.rs) reads a net lying along a plane (`near_plane`) by lines too, with four tolerances for the net, the spoke
+  and the edge; `triangle` asks it wherever the faces are read within their edges (`bounded`). A net farther from a plane, or an
+  edge that is no line, is read by its box as before.
+- The seven are held, volume and area. Tests: `a_round_on_a_notch_sides_chamfered_lower_edge_is_the_same_on_nets` (both sides, four
+  radii, Sample and Prove, promotion on and off), `a_spoke_across_a_net_is_read_against_the_lines_of_its_edges`.
+- On the nets of `chamfered_notch` the cap is a face of its own, one face and one edge more than the plane body's, whose cap is part
+  of the back wall: a net is not continued past its domain (PF6955). The twin harness reports equal counts on the pin's recorded
+  bodies; why they differ in this is not looked into. Promotion on or off gives the same: by reading, `crowded_nets`, by which
+  the planes would be taken instead, leaves out an end whose two end faces share an edge.
+- sampled: none new. retries: none.

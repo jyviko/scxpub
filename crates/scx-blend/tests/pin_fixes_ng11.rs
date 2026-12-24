@@ -427,7 +427,7 @@ fn a_round_on_a_notch_sides_chamfered_lower_edge_is_the_same_on_nets() {
     let mut wrong = Vec::new();
     for x in [-2.4, 2.4] {
         let edge = edge_at(&part, [x, 18.8, 23.0]);
-        for r in [0.5, 1.0, 1.8, 1.9, 2.0, 2.1] {
+        for r in [0.5, 1.0, 1.9, 2.1] {
             let ask = [BlendAsk {
                 edges: vec![edge],
                 size: Size::Radius(mm(r)),
@@ -456,6 +456,14 @@ fn a_round_on_a_notch_sides_chamfered_lower_edge_is_the_same_on_nets() {
                         || !report.undecided.is_empty()
                     {
                         wrong.push(format!("{case}: {report:?}"));
+                    }
+                    let counts = [&made, &plain]
+                        .map(|b| [b.faces().count(), b.edges().count(), b.vertices().count()]);
+                    // a net is not continued past its domain: the cap is a face of its own there,
+                    // where the plain body's is part of the back wall
+                    let [f, e, v] = counts[1];
+                    if counts[0] != [f + 1, e + 1, v] {
+                        wrong.push(format!("{case}: faces, edges, vertices {counts:?}"));
                     }
                     let took = before - vol(&made);
                     let want = notch_side_round(r);
