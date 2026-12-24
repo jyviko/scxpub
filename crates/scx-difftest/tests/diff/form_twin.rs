@@ -904,10 +904,9 @@ fn a_judged_call_stopped_late_keeps_its_wrong_size() {
     };
     let base = cylinder(12.0);
     let judged = |twin: Result<f64, String>| {
-        let calls = std::cell::Cell::new(0);
+        let on_base = AtomicBool::new(true);
         let run = |_: &[Brep], stop: &Stop| {
-            calls.set(calls.get() + 1);
-            if calls.get() == 1 {
+            if on_base.swap(false, Ordering::Relaxed) {
                 return Ok(base.clone());
             }
             stop.set();
