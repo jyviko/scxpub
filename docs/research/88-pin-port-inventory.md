@@ -163425,3 +163425,27 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+
+## PF8448 as built (12-24): the sampled curve-surface search starts from the pin's leaves, and a solve may leave its leaf
+
+- Fault (Sample): three spindles with seams at 1, 2 and 3 degrees were refused in the first union (`pcurve_loop_winds`). The seeded
+  search started one solve per pair of a whole Bezier patch and a piece of the curve, from their middles; a seam coming in a quarter of
+  the patch from its middle was not found.
+- Ported: the pin's surface leaves (`cache_tolerances`, `test_against_tolerances`, `subdivide_to_tolerances` to scx-surface
+  `nurbs_hits/leaves.rs`), made once a patch and kept with the surface's hulls.
+- **Departs from the pin**: the pin holds a local solve in its leaf and the leaf's piece of the curve. scx starts it there and lets it end
+  anywhere on the patch and on the piece the curve came to it with (`Search::local_pair`, `room`). Why: held in the leaf, the seam of a
+  spindle leaning 0.1 or 0.3 mm loses its crossing with the other near the middle, 6e-4 from a corner of four leaves; the two lab points
+  `one_tilt_0_1` and `one_tilt_0_3` were then refused. The pin's own search loses it as well (docs/12
+  `edge-crossing-beside-a-corner-of-leaves-missed`); its union has the vertex from elsewhere, not traced. So its `nearby_intersection`, its
+  iso step at inner C0 sides and its iso/curve solve, all parts of that search, are not what was missing, and stay unported.
+- A root is still kept only within the tolerance, and roots within it of each other are one, by the rules that were there. Prove is unchanged.
+- One spindle on another, leaning 0.1, 0.2, 0.3, 0.5 and 1 mm, turned 20, 45, 77, 90 and 135 degrees: all 25 joined under Sample, 4 faces,
+  no finding, each volume Prove's within 5e-14 of it (relative).
+- The pin's solve also turns to the closest pair's equations where it stalls within half a degree of the tangent plane
+  (`CsIntersectEnfo::evaluate`, `do_minimize`); scx has no such step, and no case here needs one.
+- Seams 1, 2, 3 in the second union need PF7507's walk over a seam.
+- Tests: scx-surface `a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves` (42 leans and turns against the certified search
+  and the geometry; red with the solves held in their leaves), `a_flat_patch_is_one_leaf`, `a_quarter_tube_is_halved_round_and_never_along`;
+  scx-make `spindles_join_where_a_seam_comes_in_far_from_a_patchs_middle`. sampled: none new (`Owed::CurveSurfaceSeeds`). retries: none.
