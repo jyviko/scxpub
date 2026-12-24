@@ -24,7 +24,7 @@ use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_offset::{OffsetSheetsError, offset_sheets};
-use scx_surface::{Flaw, Surface, crossings_beside};
+use scx_surface::{Flaw, Surface, crossings_beside, procedural_health};
 
 const STATIONS: usize = 41;
 const R: f64 = 8.0;
@@ -221,17 +221,103 @@ fn a_crossing_past_the_seams_accuracy_is_named() {
         );
     }
     assert!(crossings_beside(p, ParamAxis::V).is_none());
-    let crosses = |b: &Brep| {
-        full(b).list.iter().any(|f| {
-            matches!(
-                f,
-                Finding::SurfaceFlaw {
-                    flaw: Flaw::SelfIntersecting { .. },
-                    ..
-                }
-            )
-        })
-    };
-    assert!(!crosses(&seam_stating(&made, 1.25 * half)));
-    assert!(crosses(&seam_stating(&made, 0.95 * half)));
+    assert!(!named_crossing(&seam_stating(&made, 1.25 * half)));
+    assert!(named_crossing(&seam_stating(&made, 0.95 * half)));
+}
+
+/// Whether Full names a crossing of a face's surface with itself.
+fn named_crossing(b: &Brep) -> bool {
+    full(b).list.iter().any(|f| {
+        matches!(
+            f,
+            Finding::SurfaceFlaw {
+                flaw: Flaw::SelfIntersecting { .. },
+                ..
+            }
+        )
+    })
+}
+
+/// How far the tangents at the dumbbell's seam rise, over 2 along: they turn by 1.4e-3.
+const TILT: f64 = 1.4e-3;
+
+/// How far the dumbbell is moved inward.
+const INWARD: f64 = 0.1;
+
+/// A dumbbell whose waist is `waist` either side of the middle, straight up by 1: a cubic with
+/// even knots, its outline from the bottom up the right side and back. Two lobes, no bend of it
+/// tighter than 0.5, and a slight corner at the bottom, where it starts and ends, that laps
+/// when it is moved inward.
+fn dumbbell(waist: f64) -> Brep {
+    // the waist is the middle of the span on the points (3, -1.5), (w, -0.8), (w, 0.8), (3, 1.5):
+    // 1/48 of each outer one and 23/48 of each inner one
+    let w = (waist - 0.125) * 24.0 / 23.0;
+    let outline = [
+        [0.0, -4.0],
+        [2.0, -4.0 + TILT],
+        [3.0, -3.0],
+        [3.0, -1.5],
+        [w, -0.8],
+        [w, 0.8],
+        [3.0, 1.5],
+        [3.0, 3.0],
+        [1.5, 4.0],
+        [-1.5, 4.0],
+        [-3.0, 3.0],
+        [-3.0, 1.5],
+        [-w, 0.8],
+        [-w, -0.8],
+        [-3.0, -1.5],
+        [-3.0, -3.0],
+        [-2.0, -4.0 + TILT],
+        [0.0, -4.0],
+    ];
+    let n = outline.len();
+    let inner = (1..n - 3).map(|k| k as f64 / (n - 3) as f64);
+    let round: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
+    let net = outline
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let s = NurbsSurface::new(
+        KnotVector::new(3, round).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(n, 2, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    let doc = Document::default();
+    scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The crossing at the seam is the seam edge's; a second place where the sheet meets itself is
+/// not, and keeps the finding. The same dumbbell moved inward by the same distance, its seam
+/// lapping alike, only its waist narrower: with the waist's sides left 0.4 or 0.1 apart the
+/// seam's crossing is all there is, and is held; with them 2e-6 apart, or through each other,
+/// it is named.
+#[test]
+fn a_held_seam_clears_no_other_near_overlap() {
+    for (left, named) in [(0.2, false), (0.05, false), (1e-6, true), (-0.05, true)] {
+        let what = format!("half the waist left: {left}");
+        let b = dumbbell(INWARD + left);
+        let at = b.faces().next().unwrap().surface();
+        let at = at.point(Point2::new(3.5 / 15.0, 0.5));
+        assert!((at.x - INWARD - left).abs() < 1e-12, "{what}: {at:?}");
+        // the outline runs anticlockwise: its normal, along by up, is outward
+        let made = offset(&b, -INWARD, 1e-2).unwrap();
+        assert_eq!(made.edges().count(), 3, "{what}: the seam is one edge");
+        let Surface::Procedural(p) = made.faces().next().unwrap().surface() else {
+            panic!("an offset of a net is procedural")
+        };
+        let crosses = |f: &Flaw| matches!(f, Flaw::SelfIntersecting { .. });
+        assert!(procedural_health(p).flaws.iter().any(crosses), "{what}");
+        assert_eq!(crossings_beside(p, ParamAxis::U).is_none(), named, "{what}");
+        assert_eq!(named_crossing(&made), named, "{what}");
+        if !named {
+            let report = full(&made);
+            assert!(report.list.is_empty(), "{what}: {report:?}");
+        }
+    }
 }

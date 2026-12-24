@@ -154595,7 +154595,7 @@ projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a 
   `narrow_kerf` in both modes, a `2e-5` kerf in a rod that was `Defect(LooseSection)`.
 - sampled: none. retries: none. The pin was not asked; the truth is the closed form.
 
-## PF7493 as built (12-24, far-corner-1, bridge-seam-2): a bridge between two imported rims, offset
+## PF7493 as built (12-24, far-corner-1, bridge-seam-2, bridge-seam-3): a bridge between two imported rims, offset
 
 A sheet that is one B-spline face, a cubic through 41 stations round each of two rims of radius 8, was refused by any offset ("no exact pcurves on
 the offset surface", `LoopOpen`). The lower rim's half circles end 1e-6 apart; whole circles were refused the same, so the gap plays no part.
@@ -154614,11 +154614,22 @@ the offset surface", `LoopOpen`). The lower rim's half circles end 1e-6 apart; w
   both sides are proved within that reach; a crossing where every crossing is: `scx_surface::crossings_beside` clears every pair of boxes of the surface, or bounds the crossings
   in it beside the seam by the mean value theorem on the definition (`health/seam.rs`: the depths into the two sides add up to at most their lap, and each is about half of it by the sides'
   angle). No flag and no seam left out: what is not proved keeps its finding. Only offset surfaces are read so.
-- **Left open.** Where the caller's tolerance is under the gap, an inward offset is an open sheet; an outward one would run through itself, and is refused,
-  `OffsetSheetsError::SidesCross`.
+- **What clears a pair there (review 1244J).** The search that finds the crossing (`self_crossing`) asks whether the fitted net is one to one, and reads two ends within the
+  tolerance as one. Neither says anything of the offset itself, so the pass that answers the finding (`beside_sides`) takes neither: a pair is apart by the net's bound, or one to one
+  by the definition's own partials over one box of the domain, in which it is shown smooth; a pair across the seam goes to the gap between the sides; one across the other direction's
+  ends is only ever apart. A box left at the floor, against itself too, keeps the finding. All of it is outward rounded.
+- **What it needs (review 1249K).** The net's bound proved: a net fitted by the sampled rule (`OffsetProof::Deferred`) states an estimate, so its crossings are not bounded and the
+  finding stays (`offset_sheets` always proves its fit). The base smooth by its knots (`Offset::shown_smooth`): every knot line strictly inside the domain, however near an end, leaves
+  two continuous derivatives, and none is where one copy of a closed base meets the next. The fit's own choice of kinks skips both and is no proof.
+- **Not claimed.** The local fold check (`Offset::new`, no curvature radius under the distance) is separate: it says the sheet does not fold at a point, not that two places
+  of it do not meet. The search finds crossings; one cut short (`Walk::Short`) or ending with none is no proof there is none.
+- **Left open.** Where the caller's tolerance is under the gap, an inward offset is an open sheet; an outward one is refused where the search finds its sides crossing,
+  `OffsetSheetsError::SidesCross`. An open sheet given is not certified clear of itself.
 - **Pin.** `surfaces.rs` `offset_faces_sewn` moves each face alone and stitches at `max(tolerance, body's)`; `offset_surface_rail` and `edit_glue_edges` keep the uv
   curves. The same shape; that the gap is certified first is ours. On this net (pin bce254529d, `solidcore_ops::offset::offset_sheet`): 0.001 is built and its check names the
   sides' overlap (`SmSurface` test 6); 0.008, 0.012, 0.02 and 1 are refused; -0.02 is `bug:bridge-offset-inward-broken-loop`.
 - **Tests.** `offset_bridge_seam.rs`: +-0.001 to +-0.2 and 1 at 0.01 (one seam edge that records `d` times the turn), -1 at 1e-3 (open, four edges), 1 at 1e-3 (refused by
   name), all clean under Full, areas `10 (2 pi (8 + d) - d turn)`; the bound on the crossing against half the lap, and the one sheet with its seam stating a quarter over that half and 5 % under it.
+  A dumbbell moved inward by 0.1 laps at its seam: clean with the waist's sides left 0.4 or 0.1 apart, named with them 2e-6 apart or through each other, the seam's own bound the same in all four. `health/procedural.rs`: a loop whose
+  end steps back 5e-7 past its start, both tangents along it, is bounded by the step, not cleared.
 - sampled: none. retries: none, the seam is decided before the sheet is written. splits: none.

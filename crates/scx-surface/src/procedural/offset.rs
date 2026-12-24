@@ -899,13 +899,15 @@ impl Offset {
         crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
     }
 
-    /// Whether its first partials step inside its domain (the base only once differentiable
-    /// across a knot there).
-    pub(crate) fn has_kinks(&self) -> bool {
+    /// Whether its first partials are shown to be continuous inside its domain: a NURBS base
+    /// with no step in its partials to order 2 at a knot there, or an analytic one. A
+    /// procedural base's knots are not read, so it is not shown.
+    pub(crate) fn shown_smooth(&self) -> bool {
         let src = Source::new(self.def(), self.over);
-        [ParamAxis::U, ParamAxis::V]
-            .into_iter()
-            .any(|axis| !src.kinks(axis).is_empty())
+        !matches!(self.base, Surface::Procedural(_))
+            && [ParamAxis::U, ParamAxis::V]
+                .into_iter()
+                .all(|axis| src.kinks(axis).is_empty())
     }
 
     /// [`Offset::defining_jet`] of a net base's offset, for

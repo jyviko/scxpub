@@ -366,8 +366,8 @@ fn absent() -> OffsetSheetsError {
 /// - [`OffsetSheetsError::NeedsEdgeCurves`] and [`OffsetSheetsError::Edge`] (Unsupported)
 ///   for a face or edge this step does not carry yet;
 /// - [`OffsetSheetsError::Pcurves`] where an image does not lie on its surface;
-/// - [`OffsetSheetsError::SidesCross`] where a seam the offset opens past `aim` has sides that
-///   cross each other;
+/// - [`OffsetSheetsError::SidesCross`] where a seam the offset opens past `aim` has sides
+///   found to cross each other (a sheet given open is not proved clear of itself);
 /// - [`OffsetSheetsError::Stitch`] for the stitch's refusals, budget and stop;
 /// - [`OffsetSheetsError::Defect`] for the operation's own fault.
 pub fn offset_sheets(
@@ -450,6 +450,9 @@ pub fn offset_sheets(
 /// open and its surface crosses itself: the two sides of a corner across the seam, moved to its
 /// far side, pass each other (row PF7493). Joined, the crossing lies within the seam edge's
 /// accuracy; open, nothing holds it and the sheet runs through itself. The pin gives that sheet.
+///
+/// A crossing found is refused. None found is no proof that the open sheet is clear of itself:
+/// the search may miss one or be cut short, and the sheet is then given.
 // perf: one search of the surface for a crossing, only where a seam is left open
 fn uncrossed(
     body: &Brep,

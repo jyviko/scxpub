@@ -185,9 +185,9 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-    use super::{Flaw, procedural_health, tangent};
+    use super::{Flaw, crossings_beside, procedural_health, tangent};
     use crate::Surface;
     use crate::procedural::{Extrusion, InVolume, Offset, Procedural, Revolution};
     use crate::volume_map::{Bend, VolumeMap};
@@ -332,6 +332,33 @@ mod tests {
             let p = Procedural::new(offset(&base, d)).unwrap();
             let h = procedural_health(&p);
             assert!(h.is_healthy(), "{d}: {h:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_back_within_the_closure_tolerance_is_bounded() {
+        // the rounded square loop ending 5e-7 past its start, along the tangent both ends
+        // have: closed within the search's tolerance, its partials one to one across the
+        // seam, and its two ends run over each other by the step
+        const STEP: f64 = 5e-7;
+        let base = extruded(&[
+            [2.0, 0.0],
+            [2.0, 2.0],
+            [-2.0, 2.0],
+            [-2.0, -2.0],
+            [2.0, -2.0],
+            [2.0, STEP],
+        ]);
+        for d in [0.3, -0.3] {
+            let p = Procedural::new(offset(&base, d)).unwrap();
+            // the crossing lies half the step from each side; the bound is the step at most
+            let depths = crossings_beside(&p, ParamAxis::U).unwrap();
+            for depth in depths {
+                assert!(
+                    (0.499 * STEP..1.01 * STEP).contains(&depth),
+                    "{d}: {depths:?}"
+                );
+            }
         }
     }
 

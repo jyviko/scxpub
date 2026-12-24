@@ -71,15 +71,16 @@ enum Crossings {
 }
 
 impl<'o> Seam<'o> {
-    /// The sides of `axis` of the offset's domain; `None` where its first partials step
-    /// inside the domain, which the gap's enclosure does not take.
+    /// The sides of `axis` of the offset's domain; `None` where the offset is not shown smooth
+    /// inside the domain ([`Offset::shown_smooth`]), which the gap's enclosure and the mean value
+    /// over a box both need.
     pub(super) fn new(offset: &'o Offset, axis: ParamAxis) -> Option<Self> {
         let over = offset.over();
         let sides = match axis {
             ParamAxis::U => [over.x_min(), over.x_max()],
             ParamAxis::V => [over.y_min(), over.y_max()],
         };
-        (!offset.has_kinks()).then_some(Self {
+        offset.shown_smooth().then_some(Self {
             offset,
             axis,
             sides,
