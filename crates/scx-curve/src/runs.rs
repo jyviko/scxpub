@@ -43,7 +43,7 @@
 //! |---|---|
 //! | `curves_meet_at_most_once`'s cone test and `subdivision_parts` | [`Curve::proved_places`]: the tangent cones of the pieces left part |
 //! | `conic_parts` (an ellipse, or its parallel projection, against a B-spline): the Bezier coefficients of `w² G` along the other strictly increase or decrease in turn | a circle or ellipse against any curve: `G`'s slope along it enclosed |
-//! | `touch_is_alone` (a line or degree 1 span against a B-spline or Hermite cubic): `g`'s second derivative coefficients at least `κ > 0` | a line (or a curve that is one) against any curve: `g''` enclosed, and `g` bounded below by its tangents |
+//! | `touch_is_alone` (a line or degree 1 span against a B-spline or Hermite cubic): `g`'s second derivative coefficients at least `κ > 0` | a line (or a curve that is one) against any curve: `g''` enclosed, and `g` bounded below by its tangent where it is least |
 //! | `touch_is_alone`'s run within the meeting zero no longer than the tolerance | not needed: [`Curve::meetings`] gives a place's contact as one point, and an overlap shorter than a place is one point |
 //! | none: the pin's search finds a touch of two conics (its `global_curve_intersect`), unproved | [`Curve::one_touch`]: `G`'s second derivative and its value along the other enclosed |
 //! | `touch_is_alone` refuses a curve not C1 inside its stretch | a corner is refused only where the function peaks there past the bound |
@@ -108,67 +108,57 @@ impl Curve {
         let Some((centre, x, y, sx, sy)) = self.conic_axes() else {
             return false;
         };
-        // 2ρ − ρ², at most the whole way to the centre
+        // within the reach: 2ρ − ρ², ρ over the greater axis, at most the whole way to the
+        // centre; past it: 2ρ + ρ², ρ over the lesser
+        let two = Ivl::from(2.0);
         let rho = Ivl::from((reach / sx.max(sy)).min(1.0));
-        let eps = Ivl::from(2.0).mul_ulp(rho).sub_ulp(rho.mul_ulp(rho)).lo;
-        if !(eps > 0.0) {
+        let within = two.mul_ulp(rho).sub_ulp(rho.mul_ulp(rho)).lo;
+        let rho = Ivl::from(reach).div_ulp(Ivl::from(sx.min(sy)));
+        let past = two.mul_ulp(rho).add_ulp(rho.mul_ulp(rho)).hi;
+        if !(within > 0.0 && past.is_finite()) {
             return false;
         }
         let (s2x, s2y) = (
             Ivl::from(sx).mul_ulp(Ivl::from(sx)),
             Ivl::from(sy).mul_ulp(Ivl::from(sy)),
         );
-        // G and G'' / 2 over a piece: G = (r·X)² / a² + (r·Y)² / b² − 1, r = x − c;
-        // G'' / 2 = ((x′·X)² + (r·X)(x″·X)) / a² + ((x′·Y)² + (r·Y)(x″·Y)) / b²
-        let both = |t: Ivl| {
+        // G'' / 2 over a piece, r = x − c:
+        // ((x′·X)² + (r·X)(x″·X)) / a² + ((x′·Y)² + (r·Y)(x″·Y)) / b²
+        let bend = |t: Ivl| {
             let j = other.enclose_derivs_over::<2>(t);
             let r = less(j.point, centre);
             let [v, w] = j.d;
-            let g = |axis: Vec3, s2: Ivl| {
-                let ra = dot(r, axis);
-                ra.mul_ulp(ra).div_ulp(s2)
-            };
-            let bend = |axis: Vec3, s2: Ivl| {
+            let part = |axis: Vec3, s2: Ivl| {
                 let va = dot(v, axis);
                 va.mul_ulp(va)
                     .add_ulp(dot(r, axis).mul_ulp(dot(w, axis)))
                     .div_ulp(s2)
             };
-            (
-                g(x, s2x).add_ulp(g(y, s2y)).sub_ulp(Ivl::from(1.0)),
-                bend(x, s2x).add_ulp(bend(y, s2y)),
-            )
+            part(x, s2x).add_ulp(part(y, s2y))
         };
-        // G and G' / 2 at a corner
-        let at = |j: &CurveJet<1, Ivl>| {
+        let concave = if all_pieces(a, b, &|t| bend(t).lo > 0.0) {
+            false
+        } else if all_pieces(a, b, &|t| bend(t).hi < 0.0) {
+            true
+        } else {
+            return false;
+        };
+        // G = (r·X)² / a² + (r·Y)² / b² − 1 and G', upside down where G is concave
+        let read = |j: &CurveJet<1, Ivl>| {
             let r = less(j.point, centre);
             let [v] = j.d;
             let part = |axis: Vec3, s2: Ivl| {
                 let ra = dot(r, axis);
                 (
                     ra.mul_ulp(ra).div_ulp(s2),
-                    ra.mul_ulp(dot(v, axis)).div_ulp(s2),
+                    two.mul_ulp(ra.mul_ulp(dot(v, axis))).div_ulp(s2),
                 )
             };
             let ((gx, dx), (gy, dy)) = (part(x, s2x), part(y, s2y));
-            (gx.add_ulp(gy).sub_ulp(Ivl::from(1.0)), dx.add_ulp(dy))
+            let (g, slope) = (gx.add_ulp(gy).sub_ulp(Ivl::from(1.0)), dx.add_ulp(dy));
+            if concave { (-g, -slope) } else { (g, slope) }
         };
-        let convex = all_pieces(a, b, &|t| {
-            let (g, bend) = both(t);
-            bend.lo > 0.0 && g.lo >= -eps
-        });
-        if convex {
-            return peaks(other, &corners(other, a, b), eps, &at) != Peaks::Past;
-        }
-        let concave = all_pieces(a, b, &|t| {
-            let (g, bend) = both(t);
-            bend.hi < 0.0 && g.hi <= eps
-        });
-        let turned = |j: &CurveJet<1, Ivl>| {
-            let (g, slope) = at(j);
-            (-g, -slope)
-        };
-        concave && peaks(other, &corners(other, a, b), eps, &turned) != Peaks::Past
+        one_dip(other, [a, b], within, past, &read)
     }
 
     /// A circle's or an ellipse's centre, unit axes and semi-axes.
@@ -223,27 +213,49 @@ fn bends_off(line: &Line, other: &Curve, [a, b]: [f64; 2], reach: f64) -> bool {
     if !(within > 0.0) {
         return false;
     }
-    let cuts = corners(other, a, b);
-    let peaks = peaks(other, &cuts, within, &read);
+    one_dip(other, [a, b], within, past, &read)
+}
+
+/// Whether the points of `curve` over `[a, b]` at which a function is within its bound lie in
+/// one run (module docs). `read` gives its value and slope, convex between the corners of
+/// `curve`; at most `within` in size is within the bound, more than `past` is past it.
+fn one_dip(
+    curve: &Curve,
+    [a, b]: [f64; 2],
+    within: f64,
+    past: f64,
+    read: &dyn Fn(&CurveJet<1, Ivl>) -> (Ivl, Ivl),
+) -> bool {
+    let cuts = corners(curve, a, b);
+    let peaks = peaks(curve, &cuts, within, read);
     if peaks == Peaks::Past {
         return false;
     }
-    let value = |t: f64| read(&other.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above)).0;
-    if peaks == Peaks::None && (value(a).hi < -past || value(b).hi < -past) {
+    let at = |t: f64| read(&curve.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above));
+    if peaks == Peaks::None && (at(a).0.hi < -past || at(b).0.hi < -past) {
         return true;
     }
-    // perf: `g` between corners lies above its tangents, so points alone bound it below, to
-    // second order in the pieces' length; its enclosure over a piece is as wide as the piece
     let mut from = a;
     for to in cuts.into_iter().chain([b]) {
-        let above = all_pieces(from, to, &|t| {
-            let m = t.lo + (t.hi - t.lo) / 2.0;
-            let half = (Ivl::from(t.hi) - Ivl::from(m)).hull(Ivl::from(m) - Ivl::from(t.lo));
-            let (g, slope) = read(&other.jet_over::<Ivl, 1>(Ivl::from(m), Approach::Above));
-            let fall = Ivl::from(slope.mag()).mul_ulp(half);
-            g.sub_ulp(fall).lo >= -within
-        });
-        if !above {
+        // the slope grows from `from` to `to`: close in on where it is nought, and bound the
+        // function below by its tangent there (`lo` is never `to`, whose slope from above is
+        // the next stretch's)
+        let (mut lo, mut hi) = (from, to);
+        loop {
+            let mid = lo + (hi - lo) / 2.0;
+            if !(lo < mid && mid < hi) {
+                break;
+            }
+            if at(mid).1.mid() < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (value, slope) = at(lo);
+        let reach = (Ivl::from(to) - Ivl::from(lo)).hull(Ivl::from(lo) - Ivl::from(from));
+        let fall = Ivl::from(slope.mag()).mul_ulp(reach);
+        if !(value.sub_ulp(fall).lo >= -within) {
             return false;
         }
         from = to;
