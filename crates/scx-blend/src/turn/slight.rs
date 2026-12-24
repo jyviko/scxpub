@@ -14,13 +14,13 @@
 //! and proved within the tolerance on both.
 //!
 //! Differences from the pin. It tries this after its trace has failed; here the faces decide it
-//! ([`applies`]) and nothing is tried before or after. It joins the ends by a straight trim on
+//! ([`turns`]) and nothing is tried before or after. It joins the ends by a straight trim on
 //! the round; here the round is cut by the plane through both ends that holds the support's
 //! normal, which is the mitre of two rounds along straight edges on a plane, and a circle or an
 //! ellipse on a cylinder.
 
-use scx_brep::Brep;
-use scx_curve::Curve;
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
@@ -28,56 +28,96 @@ use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_num::{Accuracy, Resolution};
 use scx_nurbs::Approach;
+use scx_surface::blend::ExactRound;
 use scx_surface::{
-    CurveKind, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Plane, Surface, SurfaceKind,
+    CurveKind, PcurveAim, PcurveError, PcurveFitError, Plane, Surface, SurfaceKind, circle_row_gap,
     fit_pcurve,
 };
 
 use super::{
-    Mitre, Nets, Retried, corner_tol, crossing, curve_foot, on_one, rail_foot, side_cut,
-    touches_support,
+    Mitre, Nets, Retried, beside, corner_tol, crossing, curve_foot, foot_at, lift_upper, net_of,
+    on_one, rail_foot, side_cut,
 };
-use crate::BlendFace;
 use crate::corner::CornerError;
+use crate::{BlendFace, Run};
 
-/// Whether the turn of `n` is [`mitre`]'s, read off the faces: two rounds of one radius `r`,
-/// their shared rails on the two sides of a split of the support where it changes surface, at
-/// a turn `a` so slight that the rails reach the split closer than the pin's corner tolerance
-/// ([`corner_tol`]): `r (1 / cos a - 1)` apart at most. Two rounds on one surface, split or not,
-/// have one intersection curve there, and at a greater turn the rounds part fast enough for
-/// the trace.
-pub(super) fn applies(
-    n: &Nets<'_>,
-    [fa, fb]: [&BlendFace; 2],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, CornerError> {
-    let [[a0, _], [b0, _]] = n.rails;
-    if a0.face == b0.face
-        || on_one(n.body, a0.face, b0.face)
-        || !(touches_support(fa) && touches_support(fb))
-    {
-        return Ok(false);
-    }
-    let Some(r) = n.radius else {
-        return Ok(false);
-    };
-    let mut along = Vec::with_capacity(2);
-    for rail in [a0, b0] {
-        let (t, _) = rail_foot(rail, n.x, budget, stop)?;
-        along.push(rail.curve.jet::<1>(t, Approach::Above).d[0].normalized());
-    }
-    let [Some(u), Some(w)] = along[..] else {
-        return Ok(false);
-    };
-    let cos = u.dot(*w).abs();
-    Ok(r * (1.0 - cos) <= corner_tol(n.body, n.edges) * cos)
+/// Whether the rib of the turn at `v` of rounds `[a, b]`, traced as `runs`, is [`mitre`]'s, across
+/// the edge `split` of the support they share. Read by the plan before any corner is solved, off
+/// the faces and the traces:
+///
+/// - two rounds of one constant radius `r` and a circle's section, at least one of them a net
+///   (two analytic ones have their own mitre), their shared rails on the two sides of `split`,
+///   where the support changes surface: on one surface, split or not, two rounds have one
+///   intersection curve there;
+/// - their side rails leaving at one point, as [`super::closes`] reads it;
+/// - a turn `a` of the two edges so slight that `r (1 / cos a - 1)`, the most the rails then reach
+///   a split across them apart, is within the pin's corner tolerance ([`corner_tol`]). At a
+///   greater turn the rounds part fast enough for the trace.
+pub(crate) fn turns(
+    body: &Brep,
+    v: VertexId,
+    split: EdgeId,
+    edges: [EdgeId; 2],
+    runs: [&Run; 2],
+) -> bool {
+    turns_at(body, v, split, edges, runs).unwrap_or(false)
 }
 
-/// The rib of a turn [`applies`] takes, from the shared rails' crossing to the side point:
+/// [`turns`]; `None` where something it reads is not there.
+fn turns_at(
+    body: &Brep,
+    v: VertexId,
+    split: EdgeId,
+    edges: [EdgeId; 2],
+    runs: [&Run; 2],
+) -> Option<bool> {
+    let [ra, rb] = runs.map(|run| super::circle_of(run.blend()));
+    let (ra, rb) = (ra?, rb?);
+    // one radius asked for both, not two near each other
+    let one = ra.to_bits() == rb.to_bits();
+    let exact = runs.map(Run::exact);
+    let round = |e: &Option<ExactRound>| {
+        matches!(
+            e,
+            None | Some(ExactRound::Cylinder(_) | ExactRound::Torus(_))
+        )
+    };
+    if !one || !exact.iter().all(round) || exact.iter().all(Option::is_some) {
+        return Some(false);
+    }
+    let sides: Vec<FaceId> = body.edge(split)?.fins().map(|f| f.face).collect();
+    let mut slots = [0; 2];
+    for (slot, run) in slots.iter_mut().zip(runs) {
+        *slot = run.faces().iter().position(|f| sides.contains(f))?;
+    }
+    let [ja, jb] = slots;
+    let [run_a, run_b] = runs;
+    let (fa, fb) = (*run_a.faces().get(ja)?, *run_b.faces().get(jb)?);
+    if fa == fb || on_one(body, fa, fb) {
+        return Some(false);
+    }
+    let at = body.vertex(v)?.point();
+    let tol = body.resolution().approx().mm();
+    let bound = |run: &Run| run.reaching(tol, run.bound());
+    let reach = 4.0 * tol + bound(run_a).max(bound(run_b));
+    let pa = foot_at(body, run_a, 1 - ja, v, at)?;
+    let pb = foot_at(body, run_b, 1 - jb, v, at)?;
+    let [a, b] = edges;
+    let u = crate::runout::leaving(body, a, v)?;
+    let w = crate::runout::leaving(body, b, v)?;
+    let cos = -u.dot(w);
+    Some(
+        (pa - pb).length() <= reach
+            && cos > 0.0
+            && ra * (1.0 - cos) <= corner_tol(body, edges) * cos,
+    )
+}
+
+/// The rib of a turn [`turns`] takes, from the shared rails' crossing to the side point:
 /// the cut of one round, the analytic one where there is one, by the plane through both ends
 /// along the support's normal, its pcurves on both rounds within the pin's corner tolerance
-/// ([`corner_tol`]), proved span by span; how far it stands off them past the zone is recorded.
+/// ([`corner_tol`]), proved span by span. How far it stands off the two rounds as their faces
+/// keep them ([`off_stored`]) is always recorded.
 ///
 /// # Errors
 ///
@@ -112,14 +152,12 @@ pub(super) fn mitre(
     }
     let over = shorter(&cut, tx, tc).ok_or(CornerError::Shape)?;
     // the pin proves the line within its corner tolerance: here within the approximation
-    // tolerance, or as far as the rails stand apart where that is more; a bound past the zone
-    // is recorded
+    // tolerance, or as far as the rails stand apart where that is more
     let aim = PcurveAim::within(res.approx().mm().max(gap));
     let on = |s: &Surface, budget: &mut Budget| match fit_pcurve(
         &cut, s, over, aim, res, budget, stop,
     ) {
-        Ok(PcurveFit::Exact(on)) => Ok((on, 0.0)),
-        Ok(PcurveFit::Fitted(f)) => Ok((f.curve(), f.bound)),
+        Ok(fit) => Ok(fit.curve()),
         Err(PcurveFitError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
         Err(PcurveFitError::Stopped) => Err(CornerError::Stopped),
         Err(_) => Err(CornerError::Pcurve(PcurveError::NoClosedForm {
@@ -127,8 +165,11 @@ pub(super) fn mitre(
             surface: SurfaceKind::of(s),
         })),
     };
-    let ((on_a, off_a), (on_b, off_b)) = (on(n.s[0], budget)?, on(n.s[1], budget)?);
-    let off = off_a.max(off_b);
+    let (on_a, on_b) = (on(n.s[0], budget)?, on(n.s[1], budget)?);
+    let mut off = 0.0_f64;
+    for (f, pc) in faces.into_iter().zip([&on_a, &on_b]) {
+        off = off.max(off_stored(f, pc, &cut, over, res, budget, stop)?);
+    }
     let mut foot = |rail, p| rail_foot(rail, p, budget, stop).map(|(t, _)| t);
     let ts = [
         [foot(a0, c)?, foot(a1, n.x)?],
@@ -141,10 +182,51 @@ pub(super) fn mitre(
             on: [on_a, on_b],
             ts,
             sampled: None,
-            stands: (off > res.zone().mm()).then(|| Length::from_mm(off)),
+            stands: Some(Length::from_mm(off)),
         },
         retried: owed,
     })
+}
+
+/// How far `curve` stands off round `f` as its face keeps it, at most, proved over all of `over`.
+/// The rib is fitted on the nets carried on past the rounds ([`super::beyond`]), which no face
+/// keeps, and a closed form may be of a curve only near it ([`scx_surface::Standing::Near`]), so
+/// neither a fit's own bound nor an exact form's name is that distance.
+///
+/// # Errors
+///
+/// [`CornerError::Pcurve`] where no finite bound is proved; [`CornerError::NotNet`],
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`].
+// perf: one certified gap for each of the rib's two uses, after its fit
+fn off_stored(
+    f: &BlendFace,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, CornerError> {
+    let stored = match &f.exact {
+        Some(_) => f.surface.clone(),
+        None => net_of(f)?.0,
+    };
+    if let Some(gap) = circle_row_gap(curve, pc, &stored, over, res) {
+        return Ok(gap.mm());
+    }
+    // a net and its curve by the origin, where neither's rounding grows with their place
+    let (stored, curve, moved) =
+        beside(&stored, curve, over).unwrap_or_else(|| (stored, curve.clone(), 0.0));
+    let upper = lift_upper(&stored, pc, &curve, over, res, budget, stop)?;
+    let upper = (upper + moved) * (1.0 + f64::EPSILON);
+    if upper.is_finite() {
+        Ok(upper)
+    } else {
+        Err(CornerError::Pcurve(PcurveError::NoClosedForm {
+            curve: CurveKind::of(&curve),
+            surface: SurfaceKind::of(&stored),
+        }))
+    }
 }
 
 /// The plane through the shared rails' crossing `c` and the side point that holds the

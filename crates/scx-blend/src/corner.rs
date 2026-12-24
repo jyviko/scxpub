@@ -8115,6 +8115,7 @@ pub(crate) fn mitre(
 ) -> Result<Option<Owed>, CornerError> {
     // row PF5210: the smooth splits of the support the two rounds share, read as one support
     let seams = plan.corner(v).map_or(&[][..], Corner::turn_seams);
+    let slight = plan.corner(v).is_some_and(Corner::slight);
     let at = ends_at(all, v);
     let [a, b] = at.as_slice() else {
         return Err(CornerError::Faces);
@@ -8193,6 +8194,7 @@ pub(crate) fn mitre(
             seams,
             [a, b],
             (reach, within),
+            slight,
             res,
             budget,
             stop,
@@ -8224,6 +8226,7 @@ pub(crate) fn mitre(
                 seams,
                 [a, b],
                 (reach, reach),
+                slight,
                 res,
                 budget,
                 stop,

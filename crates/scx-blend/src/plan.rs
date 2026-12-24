@@ -224,6 +224,10 @@ pub struct Corner {
     /// is mitred across the one sharp edge, and the seam is re-ended where the rails meet it.
     /// Kept as a side edge where it is the only one (a teardrop prism's tip: the crease itself).
     turn_seams: Vec<EdgeId>,
+    /// At a [`CornerKind::Turn`] across one of [`Corner::turn_seams`]: whether its rib is the
+    /// line on both rounds ([`crate::turn::slight`], row `PF7802`). Decided once, here, as the
+    /// two rounds' rails may then reach the split as far apart as the pin's corner tolerance.
+    slight: bool,
     /// At an [`EndKind::OnEndFace`] end of one round: an edge not asked continues the round's
     /// tangentially along one of its faces, the round run on past the vertex running out of
     /// the part there ([`runs_on_past`]; [`at_smooth`] took every one that keeps it): the
@@ -275,6 +279,11 @@ impl Corner {
     /// [`Corner::others`] (the field's docs): re-ended with them.
     pub(crate) fn turn_seams(&self) -> &[EdgeId] {
         &self.turn_seams
+    }
+
+    /// Whether the turn is [`crate::turn::slight`]'s (the field's docs).
+    pub(crate) const fn slight(&self) -> bool {
+        self.slight
     }
 
     /// Whether the side edge of `support` at an end between two end faces bends as the
@@ -4705,6 +4714,7 @@ fn plan_body(
                         sides: None,
                         short_seams: Vec::new(),
                         turn_seams: Vec::new(),
+                        slight: false,
                         runs_out: false,
                         hold: None,
                     });
@@ -5000,19 +5010,27 @@ fn corner_at(
     // cross it apart, or one does not reach it, the split stays a side edge and the turn is
     // stepped there (rows PF528, PF962, PF1192: the pin splits the vertex).
     let (mut turn_seams, mut rest) = (Vec::new(), Vec::with_capacity(others.len()));
+    let mut slight = false;
     for o in others {
-        if kind == CornerKind::Turn
-            && (shared_seam(body, o, &blended)
-                || (split_support(body, o, &blended)
-                    && rails_cross_once(body, v, o, &blended, ctx)?
-                    && character(body, o, size, budget, stop)? == Character::Smooth))
+        let split = kind == CornerKind::Turn && split_support(body, o, &blended);
+        let at_once = if split {
+            rails_cross_once(body, v, o, &blended, ctx)?
+        } else {
+            None
+        };
+        if kind == CornerKind::Turn && shared_seam(body, o, &blended) {
+            turn_seams.push(o);
+        } else if let Some(line) = at_once
+            && character(body, o, size, budget, stop)? == Character::Smooth
         {
+            slight |= line;
             turn_seams.push(o);
         } else {
             rest.push(o);
         }
     }
     let others = rest;
+    slight &= !others.is_empty();
     let (turn_seams, others) = if others.is_empty() {
         (Vec::new(), turn_seams)
     } else {
@@ -5046,6 +5064,7 @@ fn corner_at(
             sides,
             short_seams,
             turn_seams,
+            slight,
             runs_out: runs_out && kind == CornerKind::End(EndKind::OnEndFace),
             hold,
         },
@@ -6047,17 +6066,22 @@ fn split_support(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
 /// point need no adjustment, the turn's mitre takes them there; apart, the pin splits the
 /// vertex, a stepped turn). Each round's crossing is its traced rail's leave across `o` at
 /// its run's end at `v`; a round with none there does not cross it.
+///
+/// Two rounds whose rib is the line on both ([`crate::turn::slight::turns`], row `PF7802`) reach
+/// the split `r (1 / cos a - 1)` apart at a turn `a`: one point to the pin up to its corner
+/// tolerance ([`crate::turn::corner_tol`]), and to that rib alone. `None` where they do not
+/// cross it at one point, else whether the rib is that line.
 fn rails_cross_once(
     body: &Brep,
     v: VertexId,
     o: EdgeId,
     blended: &[EdgeId],
     ctx: &Ctx<'_>,
-) -> Result<bool, PlanError> {
+) -> Result<Option<bool>, PlanError> {
     let &[a, b] = blended else {
-        return Ok(false);
+        return Ok(None);
     };
-    let crossing = |e: EdgeId| -> Result<Option<Leave>, PlanError> {
+    let crossing = |e: EdgeId| -> Result<Option<(&Run, Leave)>, PlanError> {
         for planned in ctx.chains {
             let Some(trace) = planned.trace() else {
                 continue;
@@ -6071,28 +6095,23 @@ fn rails_cross_once(
                     .iter()
                     .find(|l| l.edge() == o && ev.get(l.end()) == Some(&v))
                 {
-                    return Ok(Some(*l));
+                    return Ok(Some((run, *l)));
                 }
             }
         }
         Ok(None)
     };
-    let (Some(la), Some(lb)) = (crossing(a)?, crossing(b)?) else {
-        return Ok(false);
+    let (Some((ra, la)), Some((rb, lb))) = (crossing(a)?, crossing(b)?) else {
+        return Ok(None);
     };
     let apart = (la.on_edge() - lb.on_edge()).length();
-    // two rounds at a slight turn `a` of the walls below reach the split `r (1 / cos a - 1)`
-    // apart: one point to the pin up to its corner tolerance (row `PF7802`)
-    let round = |e: EdgeId| {
-        let ask = ctx.ask_of.get(&e).and_then(|&i| ctx.asks.get(i));
-        ask.is_some_and(|k| matches!(k.size, Size::Radius(_)) && k.section == Section::Circle)
-    };
-    let within = if round(a) && round(b) {
+    let line = crate::turn::slight::turns(body, v, o, [a, b], [ra, rb]);
+    let within = if line {
         ctx.tolerance.max(crate::turn::corner_tol(body, [a, b]))
     } else {
         ctx.tolerance
     };
-    Ok(apart <= within + la.gap() + lb.gap())
+    Ok((apart <= within + la.gap() + lb.gap()).then_some(line))
 }
 
 fn is_closed(body: &Brep, e: EdgeId) -> Result<bool, PlanError> {

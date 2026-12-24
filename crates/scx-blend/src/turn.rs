@@ -70,7 +70,7 @@ use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 mod closing;
 mod rail_x;
 mod sampled;
-mod slight;
+pub(crate) mod slight;
 
 /// The traced run of edge `e`.
 fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
@@ -512,7 +512,7 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
 /// upright round beside a torus round, row `PF1144`). So too where that support runs on
 /// smoothly from the one round's face into the other's at the turn (row `PF7802`, pin #37495:
 /// a flat top running on into a round just where the wall below turns), as two nets there
-/// ([`closes`]), their side rails leaving at one point; apart, no route takes it.
+/// ([`closes`]), where the rib is the line on both rounds ([`slight`]).
 pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
@@ -523,22 +523,10 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
         [None, Some(e)] if round(&e) => corner.blended().first(),
         _ => return false,
     };
-    (s.shared[0] == s.shared[1] || (s.close && split_between(body, corner, s.shared)))
+    (s.shared[0] == s.shared[1] || (s.close && corner.slight()))
         && net
             .and_then(|e| run_of(plan, *e))
             .is_some_and(|r| r.blend().section() == Section::Circle)
-}
-
-/// Whether `f` and `g` are the two faces of one of `corner`'s smooth splits
-/// ([`Corner::turn_seams`]): one support to the turn's two rounds, whose rails cross the split
-/// at one point.
-fn split_between(body: &Brep, corner: &Corner, [f, g]: [FaceId; 2]) -> bool {
-    corner.turn_seams().iter().any(|&x| {
-        body.edge(x).is_some_and(|x| {
-            let on = |face: FaceId| x.fins().any(|fin| fin.face == face);
-            f != g && on(f) && on(g)
-        })
-    })
 }
 
 /// The surface the general intersector reads for a net face (its net, which the face
@@ -1214,25 +1202,39 @@ fn form_stands(
         })
     };
     let (net, curve, moved) = beside(net, curve, over).ok_or_else(unproved)?;
-    let aim = Aim::Width(scx_surface::NEAR * res.approx().mm());
-    let upper = match pcurve_edge_gap(&net, pc, &curve, &over, aim, budget, stop) {
-        Ok(b) => b.upper(),
-        Err(GapError::Undecided {
-            why: Short::Exhausted(e),
-            ..
-        }) => return Err(CornerError::Exhausted(e)),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => return Err(CornerError::Stopped),
-        Err(GapError::Undecided { reached, .. }) => reached.upper(),
-        Err(_) => f64::INFINITY,
-    };
+    let upper = lift_upper(&net, pc, &curve, over, res, budget, stop)?;
     let upper = (upper + moved) * (1.0 + f64::EPSILON);
     if !upper.is_finite() {
         return Err(unproved());
     }
     Ok(Length::from_mm(upper))
+}
+
+/// How far `curve` stands from the image of `pc` on `surface` at most, searched over `over` to
+/// [`scx_surface::NEAR`] of the tolerance; infinite where no bound is proved.
+fn lift_upper(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, CornerError> {
+    let aim = Aim::Width(scx_surface::NEAR * res.approx().mm());
+    match pcurve_edge_gap(surface, pc, curve, &over, aim, budget, stop) {
+        Ok(b) => Ok(b.upper()),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => Err(CornerError::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(CornerError::Stopped),
+        Err(GapError::Undecided { reached, .. }) => Ok(reached.upper()),
+        Err(_) => Ok(f64::INFINITY),
+    }
 }
 
 /// The NURBS surface `net` and `curve`, a line or a spline, moved together so that the curve's
@@ -1276,7 +1278,7 @@ fn beside(net: &Surface, curve: &Curve, over: Extent1d) -> Option<(Surface, Curv
 ///
 /// `within` is how far apart the side rails' ends may stand and still close: `reach`, or the
 /// pin's corner tolerance ([`corner_tol`]) for two nets on one plane support (row
-/// `PF4528`).
+/// `PF4528`). `line` where the plan reads the turn as [`slight`]'s ([`Corner::slight`]).
 ///
 /// # Errors
 ///
@@ -1294,6 +1296,7 @@ pub(crate) fn net_mitre(
     seams: &[EdgeId],
     [a, b]: [At; 2],
     (reach, within): (f64, f64),
+    line: bool,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -1353,7 +1356,6 @@ pub(crate) fn net_mitre(
     // mm out, so the continued net's certified foot was only to a relative gap of that
     // size, the rib's pcurve jumped and the mitre was refused). The others, the
     // intersector over the nets continued past their rails and ends, as before.
-    let mut slight = false;
     let Retried {
         value:
             Mitre {
@@ -1413,9 +1415,8 @@ pub(crate) fn net_mitre(
             edges: [fa.sole(), fb.sole()],
         };
         // a slight turn just where the shared support bends: the line on both rounds (row
-        // PF7802, the pin's `line_on_both_fillets`), chosen from the faces, no trace before it
-        slight = slight::applies(&nets, [fa, fb], budget, stop)?;
-        if slight {
+        // PF7802, the pin's `line_on_both_fillets`), chosen by the plan, no trace before it
+        if line {
             slight::mitre(&nets, [fa, fb], reach, res, budget, stop)?
         } else {
             // a leaning pair on the pin's route, the pin's two-point trace first; the others,
@@ -1455,7 +1456,7 @@ pub(crate) fn net_mitre(
     let sampled_side = on_edge && (fa.sampled.is_some() || fb.sampled.is_some());
     // row PF7802: at a slight turn the rib ends on the first's shared rail, and the second's
     // reaches the split up to the corner tolerance from there
-    let split_x = slight.then(|| a0.curve.point(ts_a[0]));
+    let split_x = line.then(|| a0.curve.point(ts_a[0]));
     for (at, shared_first, ts, on_blend) in [(a, sh_a, ts_a, on_a), (b, sh_b, ts_b, on_b)] {
         let f = all
             .get_mut(at.0)
@@ -2408,9 +2409,10 @@ struct Mitre {
     on: [Curve2; 2],
     ts: [[f64; 2]; 2],
     sampled: Option<Arc<Recorded>>,
-    /// How far the rib's pcurves stand off it where that is past the zone: a two-point
-    /// trace ended on the pin's X between nets that part there (row PF4598), both of the
-    /// rib's uses recording it ([`Rib::stands`](crate::geom::Rib)).
+    /// How far the rib's pcurves stand off it, both of the rib's uses recording it
+    /// ([`Rib::stands`](crate::geom::Rib)): of a two-point trace ended on the pin's X between
+    /// nets that part there, where that is past the zone (row PF4598); of a slight turn's line
+    /// ([`slight::mitre`], row PF7802), always.
     stands: Option<Length>,
 }
 
