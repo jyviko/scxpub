@@ -7,12 +7,14 @@
 //! An analytic kind's image keeps the kind's uv (its quarter arcs are the kind's own
 //! parameter, research 63 D13) and differs from the kind only by the rounding of its control
 //! data; a NURBS surface's is its restriction to the piece, by knot insertion, which rounds
-//! each control point by a few convex combinations. `delta` bounds both (see [`Net::of`]).
+//! each control point by a few convex combinations of the surface's own. `delta` bounds both (see [`Net::of`]).
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
-use scx_nurbs_surface::ParamAxis;
+use scx_num::interval::{Ivl, cmax};
+use scx_nurbs_surface::bezier::{Patch, patches_within};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 /// The rational Bernstein form of a surface over one piece: `x(s, t) = H(s, t) / W(s, t)` on
@@ -98,6 +100,83 @@ impl Net {
             out = out.mul(&w).ok()?;
         }
         Some(out)
+    }
+}
+
+/// One Bezier patch of a net's own polynomials, each homogeneous coefficient enclosed: read from
+/// the stored `w P` and `w`, never from a net already cut, whose own size says nothing of what
+/// cancelled when it was made (row PF7345).
+pub(super) struct Held {
+    /// The degrees `(p, q)` along u and v.
+    pub(super) degrees: (usize, usize),
+    /// The widths of its uv rectangle.
+    pub(super) widths: [Ivl; 2],
+    /// The enclosed `w P` and `w`, index `i (q + 1) + j`; every `w` is positive.
+    pub(super) net: Vec<([Ivl; 3], Ivl)>,
+}
+
+impl Held {
+    fn of(p: &Patch, rational: bool) -> Option<Self> {
+        let (m, n) = p.degrees;
+        if m == 0 || n == 0 || p.net.len() != (m + 1) * (n + 1) {
+            return None;
+        }
+        let net = p.net.iter().map(|([x, y, z, w], [ex, ey, ez, ew])| {
+            let held = |v: &f64, e: &f64| Ivl::from(*v) + Ivl::new(-*e, *e);
+            // the weight of a net without any is 1 however it is cut
+            let w = if rational {
+                held(w, ew)
+            } else {
+                Ivl::from(1.0)
+            };
+            let h = [held(x, ex), held(y, ey), held(z, ez)];
+            (w.lo > 0.0 && w.is_finite() && h.iter().all(|x| x.is_finite())).then_some((h, w))
+        });
+        Some(Self {
+            degrees: p.degrees,
+            widths: [
+                Ivl::from(p.hi.x) - Ivl::from(p.lo.x),
+                Ivl::from(p.hi.y) - Ivl::from(p.lo.y),
+            ],
+            net: net.collect::<Option<_>>()?,
+        })
+    }
+
+    /// The patches of `n` over `uv`, which may reach past an end of a closed net's domain by less
+    /// than a period: what lies past is read a period back, over no less than its stretch there.
+    /// `None` where a weight is not proved positive or a patch cannot be read.
+    pub(super) fn over(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Vec<Self>> {
+        let have = n.domain();
+        let ways = |lo: f64, hi: f64, min: f64, max: f64| -> Option<Vec<[f64; 2]>> {
+            if min <= lo && hi <= max {
+                return Some(vec![[lo, hi]]);
+            }
+            let period = Ivl::from(max) - Ivl::from(min);
+            if (Ivl::from(min) - Ivl::from(lo)).hi >= period.lo
+                || (Ivl::from(hi) - Ivl::from(max)).hi >= period.lo
+            {
+                return None;
+            }
+            let back = |k: f64| {
+                let by = period * Ivl::from(k);
+                let a = (Ivl::from(lo) + by).lo.max(min);
+                let b = (Ivl::from(hi) + by).hi.min(max);
+                (a < b).then_some([a, b])
+            };
+            Some([-1.0, 0.0, 1.0].into_iter().filter_map(back).collect())
+        };
+        let us = ways(uv.x_min(), uv.x_max(), have.x_min(), have.x_max())?;
+        let vs = ways(uv.y_min(), uv.y_max(), have.y_min(), have.y_max())?;
+        let rational = n.weights().is_some();
+        let mut out = Vec::new();
+        for [a, b] in us {
+            for &[c, d] in &vs {
+                for p in patches_within(n, &Extent2d::from_bounds(a, c, b, d)?)? {
+                    out.push(Self::of(&p, rational)?);
+                }
+            }
+        }
+        (!out.is_empty()).then_some(out)
     }
 }
 
