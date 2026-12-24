@@ -19,8 +19,8 @@
 //! does not prove is sampled ([`Meetings::owed`]).
 //!
 //! Steps 2 and 3 are found, not proved, except where no overlap is found and in every place
-//! left one curve is proved to come near the other in one run ([`Curve::one_run`], the
-//! pin's WR-647 touch and conic certificates, or [`Curve::one_touch`] at a conic's touch):
+//! left one curve is proved to come near the other in one run ([`Curve::one_run`] and
+//! [`Curve::one_touch`], the pin's WR-647 conic and touch certificates, a conic's touch too):
 //! each place then holds one meeting. Two ways
 //! they can be wrong are known: an overlap could part by more than the reach between two
 //! samples, and a run within the reach that no break of either curve bounds (a touch, or two
@@ -100,7 +100,7 @@ pub struct Meetings {
     pub meets: Vec<Meeting>,
     /// Whether these are proved to be all of them. `false` when the curves run together, or
     /// touch or cross at a small angle where neither is proved to come near the other in one
-    /// run ([`Curve::one_run`]): they were then searched for.
+    /// run ([`Curve::one_run`], [`Curve::one_touch`]): they were then searched for.
     pub proved: bool,
     /// What an overlap owes, `None` when every overlap is proved to keep both curves within
     /// the reach of each other along a path pairing their points ([`Curve::proved_along`]).
@@ -774,7 +774,7 @@ impl Search<'_, '_> {
         }
         // hulls that part everywhere prove that there is no meeting; without overlaps,
         // places where one curve is proved to come near the other in one run hold one
-        // meeting each (`Curve::one_run`, or at a touch of a conic `Curve::one_touch`)
+        // meeting each (`Curve::one_run`, or at a touch `Curve::one_touch`)
         let sure = overlaps.is_empty()
             && places.iter().all(|at| {
                 a.one_run(b, at[1])

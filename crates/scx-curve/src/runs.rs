@@ -4,25 +4,37 @@
 //! the places [`Curve::proved_places`] cannot settle (a touch, a crossing at a small angle).
 //!
 //! A function of the other curve's parameter that every point near this curve keeps small
-//! proves it: where the function is strictly monotone over the range, or strictly convex,
-//! the parameters at which it is within any bound form one interval, so the points within
-//! any distance of this curve do too.
+//! proves it: where the function is strictly monotone over the range, the parameters at which
+//! it is within any bound form one interval, so the points within any distance of this curve
+//! do too; where it is strictly convex, they do for a bound it does not dip below.
 //!
 //! - **A conic.** A point within `d` of an ellipse with semi-axes `a`, `b` about `c` (axes
 //!   `X`, `Y`) has `|G| ≤ 2ρ + ρ²`, `ρ = d / min(a, b)`, where `G(x) = ((x − c)·X / a)² +
 //!   ((x − c)·Y / b)² − 1` (the cylinder through the ellipse). The other curve meets it in one
 //!   run where `G` along it is strictly monotone.
-//! - **A line.** A point within `d` of the line through `q` has `|g| ≤ d`, where `g(u) = n·(x(u)
-//!   − q)` for a unit `n` square to the line. The other curve meets it in one run where `g`
-//!   is strictly convex or concave along it; `n` is taken along the part of its second
-//!   derivative across the line at the middle of the range, where a touch bends away.
+//! - **A line** ([`Curve::one_touch`]). A point within `d` of the line through `q` has `|g| ≤ d`,
+//!   where `g(u) = n·(x(u) − q)` for a unit `n` square to the line, taken along the part of the
+//!   other curve's second derivative across the line at the middle of the range, where a touch
+//!   bends away. Where `g` is strictly convex the points with `g ≤ d` are one run. Those with
+//!   `|g| ≤ d` are the same run where `g` is never below `−d`, and one run too where `g` is
+//!   already below `−d` at an end of the range (a crossing at a small angle). Elsewhere `g` dips
+//!   through the line and comes back: two meetings.
+//! - **A touch of a conic** ([`Curve::one_touch`]). Where the other curve touches the conic, `G`
+//!   along it is not monotone, but it is strictly convex (or concave) with a least (greatest)
+//!   value: one run in the same way where `G` is never below `−ε` (never above `ε`), `ε = 2ρ −
+//!   ρ²`, `ρ = d / max(a, b)`: a point of the plane with `|G| ≤ ε` is within `d` of the conic.
 //!
-//! - **A touch of a conic.** Where the other curve touches the conic, `G` along it is not
-//!   monotone, but it is strictly convex (or concave) with a least (greatest) value: when `G`
-//!   along it is strictly convex and at least `−ε` over the range, `ε = 2ρ + ρ²` for the reach
-//!   `d` asked ([`Curve::one_touch`]), the points with `|G| ≤ ε` are those with `G ≤ ε`, one
-//!   interval; strictly concave and at most `ε` the same. Unlike the two above, this holds for
-//!   that reach and any smaller one, not for any distance.
+//! Unlike a conic's monotone `G`, the last two hold for the reach `d` asked, not for any
+//! distance.
+//!
+//! **Corners.** The sign of a second derivative says nothing at a knot repeated as often as the
+//! degree, where the slope may jump: a function convex on both sides of it is not convex across
+//! it where the slope goes from rising to falling, and two bowls with a peak between them are
+//! two touches (row PF8438). A largest value between two points of one run would be at such a
+//! peak, so the runs either side are one where the function there is still within the bound, as
+//! at a joint of a circle held as a NURBS curve that a line touches: its slopes there are nought
+//! to the rounding, and so is the function. Elsewhere such a peak is refused. A monotone
+//! function needs no such care: it is continuous, and its slope keeps its sign on both sides.
 //!
 //! The slope or the second derivative is enclosed over the range, cut into 1, 2, 4, … equal
 //! pieces up to [`MAX_SLOPE_PIECES`], and must keep one strict sign over all of them.
@@ -31,51 +43,39 @@
 //! |---|---|
 //! | `curves_meet_at_most_once`'s cone test and `subdivision_parts` | [`Curve::proved_places`]: the tangent cones of the pieces left part |
 //! | `conic_parts` (an ellipse, or its parallel projection, against a B-spline): the Bezier coefficients of `w² G` along the other strictly increase or decrease in turn | a circle or ellipse against any curve: `G`'s slope along it enclosed |
-//! | `touch_is_alone` (a line or degree 1 span against a B-spline or Hermite cubic): `g`'s second derivative coefficients at least `κ > 0` | a line (or a curve that is one) against any curve: `g''` enclosed |
+//! | `touch_is_alone` (a line or degree 1 span against a B-spline or Hermite cubic): `g`'s second derivative coefficients at least `κ > 0` | a line (or a curve that is one) against any curve: `g''` enclosed, and `g` bounded below by its tangents |
 //! | `touch_is_alone`'s run within the meeting zero no longer than the tolerance | not needed: [`Curve::meetings`] gives a place's contact as one point, and an overlap shorter than a place is one point |
 //! | none: the pin's search finds a touch of two conics (its `global_curve_intersect`), unproved | [`Curve::one_touch`]: `G`'s second derivative and its value along the other enclosed |
+//! | `touch_is_alone` refuses a curve not C1 inside its stretch | a corner is refused only where the function peaks there past the bound |
 //! | `StretchSpline`, the rounding sums | interval enclosures of the derivatives (`Curve::enclose_derivs_over`) |
 
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 
-use crate::Curve;
+use crate::{Curve, CurveJet, Line};
 
 /// The most pieces a range is cut into (the pin's `MAX_SLOPE_PIECES`, bounded work).
 const MAX_SLOPE_PIECES: u32 = 64;
 
 impl Curve {
-    /// Whether the points of `other` over `other_over` within any one distance of this curve
-    /// are proved to lie in one run of `other`'s parameter (module docs): this curve a circle
-    /// or an ellipse along whose quadratic `other` moves monotonically, or a line from which
-    /// `other` bends away all along. `false` proves nothing.
+    /// Whether the points of `other` over `other_over` within any one distance of this curve,
+    /// a circle or an ellipse, are proved to lie in one run of `other`'s parameter: `other`
+    /// moves monotonically along its quadratic (module docs). `false` proves nothing, as for a
+    /// curve of another kind.
     #[must_use]
     pub fn one_run(&self, other: &Self, other_over: Extent1d) -> bool {
         let (a, b) = (other_over.min(), other_over.max());
         if !(a.is_finite() && b.is_finite() && a < b) {
             return false;
         }
-        let sign = |f: &dyn Fn(Ivl) -> Option<Ivl>| one_sign(a, b, f);
-        if let Some(line) = self.as_line() {
-            let mid = other.jet::<2>(a + (b - a) / 2.0, scx_nurbs::Approach::Above);
-            let d = line.direction();
-            let [_, bend] = mid.d;
-            let across = bend - d * (bend.dot(d) / d.dot(d));
-            let n = across * (1.0 / across.length());
-            if !(n.is_finite() && n.length() > 0.0) {
-                return false;
-            }
-            return sign(&|t| {
-                let [_, x2] = other.enclose_derivs_over::<2>(t).d;
-                Some(dot(x2, n))
-            });
-        }
         let Some((centre, x, y, sx, sy)) = self.conic_axes() else {
             return false;
         };
         // G' = 2 ((x − c)·X (x′·X) / a² + (x − c)·Y (x′·Y) / b²), the 2 left out
-        sign(&|t| {
+        one_sign(a, b, &|t| {
             let j = other.enclose_derivs_over::<1>(t);
             let r = less(j.point, centre);
             let [v] = j.d;
@@ -89,26 +89,28 @@ impl Curve {
 }
 
 impl Curve {
-    /// Whether the points of `other` over `other_over` within `reach` of this curve, a circle
-    /// or an ellipse, are proved to lie in one run of `other`'s parameter where `other`
-    /// touches it (module docs): `G` along `other` strictly convex and never below `−ε`, or
-    /// strictly concave and never above `ε`, `ε = 2ρ + ρ²`, `ρ = reach / min(a, b)`. `false`
-    /// proves nothing, as for a curve of another kind or a `reach` not above zero.
+    /// Whether the points of `other` over `other_over` within `reach` of this curve, a line, a
+    /// circle or an ellipse, are proved to lie in one run of `other`'s parameter where `other`
+    /// touches it (module docs): its offset from the line, or the conic's quadratic along it,
+    /// bends one way, does not pass the bound on the side it bends from, and has no peak at a
+    /// corner of `other` past the bound. `false` proves nothing, as for a curve of another kind
+    /// or a `reach` not above zero.
     #[must_use]
     pub fn one_touch(&self, other: &Self, other_over: Extent1d, reach: f64) -> bool {
         let (a, b) = (other_over.min(), other_over.max());
         if !(a.is_finite() && b.is_finite() && a < b && reach > 0.0 && reach.is_finite()) {
             return false;
         }
+        if let Some(line) = self.as_line() {
+            return bends_off(&line, other, [a, b], reach);
+        }
         let Some((centre, x, y, sx, sy)) = self.conic_axes() else {
             return false;
         };
-        let rho = reach / sx.min(sy);
-        let eps = Ivl::from(2.0)
-            .mul_ulp(Ivl::from(rho))
-            .add_ulp(Ivl::from(rho).mul_ulp(Ivl::from(rho)))
-            .hi;
-        if !eps.is_finite() {
+        // 2ρ − ρ², at most the whole way to the centre
+        let rho = Ivl::from((reach / sx.max(sy)).min(1.0));
+        let eps = Ivl::from(2.0).mul_ulp(rho).sub_ulp(rho.mul_ulp(rho)).lo;
+        if !(eps > 0.0) {
             return false;
         }
         let (s2x, s2y) = (
@@ -136,15 +138,36 @@ impl Curve {
                 bend(x, s2x).add_ulp(bend(y, s2y)),
             )
         };
+        // G and G' / 2 at a corner
+        let at = |j: &CurveJet<1, Ivl>| {
+            let r = less(j.point, centre);
+            let [v] = j.d;
+            let part = |axis: Vec3, s2: Ivl| {
+                let ra = dot(r, axis);
+                (
+                    ra.mul_ulp(ra).div_ulp(s2),
+                    ra.mul_ulp(dot(v, axis)).div_ulp(s2),
+                )
+            };
+            let ((gx, dx), (gy, dy)) = (part(x, s2x), part(y, s2y));
+            (gx.add_ulp(gy).sub_ulp(Ivl::from(1.0)), dx.add_ulp(dy))
+        };
         let convex = all_pieces(a, b, &|t| {
             let (g, bend) = both(t);
             bend.lo > 0.0 && g.lo >= -eps
         });
-        convex
-            || all_pieces(a, b, &|t| {
-                let (g, bend) = both(t);
-                bend.hi < 0.0 && g.hi <= eps
-            })
+        if convex {
+            return peaks(other, &corners(other, a, b), eps, &at) != Peaks::Past;
+        }
+        let concave = all_pieces(a, b, &|t| {
+            let (g, bend) = both(t);
+            bend.hi < 0.0 && g.hi <= eps
+        });
+        let turned = |j: &CurveJet<1, Ivl>| {
+            let (g, slope) = at(j);
+            (-g, -slope)
+        };
+        concave && peaks(other, &corners(other, a, b), eps, &turned) != Peaks::Past
     }
 
     /// A circle's or an ellipse's centre, unit axes and semi-axes.
@@ -165,6 +188,114 @@ impl Curve {
         };
         (sx > 0.0 && sy > 0.0).then_some((centre, x, y, sx, sy))
     }
+}
+
+/// [`Curve::one_touch`] of a line: `other` over `[a, b]` bends away from `line` all along
+/// (module docs).
+fn bends_off(line: &Line, other: &Curve, [a, b]: [f64; 2], reach: f64) -> bool {
+    let mid = other.jet::<2>(a + (b - a) / 2.0, Approach::Above);
+    let d = line.direction();
+    let [_, bend] = mid.d;
+    let across = bend - d * (bend.dot(d) / d.dot(d));
+    let n = across * (1.0 / across.length());
+    if !(n.is_finite() && n.length() > 0.0) {
+        return false;
+    }
+    let convex = one_sign(a, b, &|t| {
+        let [_, x2] = other.enclose_derivs_over::<2>(t).d;
+        Some(dot(x2, n))
+    });
+    if !convex {
+        return false;
+    }
+    // from the line's point beside the range, so that `n`, square to the line to its rounding,
+    // reads a point on it as nought to the rounding of the coordinates
+    let start = line.origin();
+    let q = start + d * ((mid.point - start).dot(d) / d.dot(d));
+    let read = |j: &CurveJet<1, Ivl>| {
+        let [v] = j.d;
+        (dot(less(j.point, q), n), dot(v, n))
+    };
+    let slack = gamma(16) * (start.to_vec().length() + q.to_vec().length() + reach)
+        + gamma(16) * mid.point.to_vec().length();
+    let (within, past) = (reach - slack, reach + slack);
+    if !(within > 0.0) {
+        return false;
+    }
+    let cuts = corners(other, a, b);
+    let peaks = peaks(other, &cuts, within, &read);
+    if peaks == Peaks::Past {
+        return false;
+    }
+    let value = |t: f64| read(&other.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above)).0;
+    if peaks == Peaks::None && (value(a).hi < -past || value(b).hi < -past) {
+        return true;
+    }
+    // perf: `g` between corners lies above its tangents, so points alone bound it below, to
+    // second order in the pieces' length; its enclosure over a piece is as wide as the piece
+    let mut from = a;
+    for to in cuts.into_iter().chain([b]) {
+        let above = all_pieces(from, to, &|t| {
+            let m = t.lo + (t.hi - t.lo) / 2.0;
+            let half = (Ivl::from(t.hi) - Ivl::from(m)).hull(Ivl::from(m) - Ivl::from(t.lo));
+            let (g, slope) = read(&other.jet_over::<Ivl, 1>(Ivl::from(m), Approach::Above));
+            let fall = Ivl::from(slope.mag()).mul_ulp(half);
+            g.sub_ulp(fall).lo >= -within
+        });
+        if !above {
+            return false;
+        }
+        from = to;
+    }
+    true
+}
+
+/// The knots inside `(a, b)` where a NURBS curve's slope may jump: those repeated as often as
+/// its degree. It is continuous there ([`scx_nurbs::KnotVector::check_continuous`]).
+fn corners(curve: &Curve, a: f64, b: f64) -> Vec<f64> {
+    let Curve::Nurbs(n) = curve else {
+        return Vec::new();
+    };
+    let (kv, domain) = (n.knot_vector(), n.knot_vector().domain());
+    kv.breakpoints_from(a)
+        .take_while(|&(k, _)| k < b)
+        .filter(|&(k, times)| a < k && domain.min() < k && k < domain.max() && times >= kv.degree())
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// What a function convex between a curve's corners does at them ([`peaks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Peaks {
+    /// At none does it go from rising to falling: once it rises it goes on rising.
+    None,
+    /// It may, but only where it is proved at most the bound.
+    Within,
+    /// It may where it is not proved within the bound.
+    Past,
+}
+
+/// Whether a function of `curve`, its value and slope given by `read`, peaks at one of the
+/// `corners` past `top` (module docs).
+fn peaks(
+    curve: &Curve,
+    corners: &[f64],
+    top: f64,
+    read: &dyn Fn(&CurveJet<1, Ivl>) -> (Ivl, Ivl),
+) -> Peaks {
+    let mut found = Peaks::None;
+    for &k in corners {
+        let side = |s: Approach| read(&curve.jet_over::<Ivl, 1>(Ivl::from(k), s));
+        let ((value, before), (_, after)) = (side(Approach::Below), side(Approach::Above));
+        if before.hi <= 0.0 || after.lo >= 0.0 {
+            continue;
+        }
+        if value.hi.is_nan() || value.hi > top {
+            return Peaks::Past;
+        }
+        found = Peaks::Within;
+    }
+    found
 }
 
 /// Whether `f` holds over every piece of `[a, b]` cut into 1, 2, 4, … equal pieces, for some
