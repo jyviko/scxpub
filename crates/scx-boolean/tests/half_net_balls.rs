@@ -184,3 +184,64 @@ fn a_plate_just_past_a_net_balls_rim_crosses_it() {
         [([0, 0, 1], 7.0), ([0, 0, 1], 8.0), ([1, 0, 0], 5.01)]
     );
 }
+
+/// Row `PF7719`: the ball's centre on the top, its axis a hair off it: the cut passes each pole
+/// `1e-5` away, turns half round it on the net, and its trim follows it there without swinging.
+/// Not every such cut is right yet: with its seam a part turn off, or joined where it is subtracted
+/// here, the ball of radius 0.975 is refused by name (`PF8194`), and turned `3e-5` with its seam a
+/// quarter turn round it keeps a sharp trim (`PF8192`).
+#[test]
+fn a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them() {
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let low = Frame::new(Point3::new(-2.5, -2.5, -SIDE), Vec3::Z, Vec3::X).unwrap();
+    let mut failed = Vec::new();
+    let both = &[BooleanOp::Subtract, BooleanOp::Union][..];
+    for (r, tilt, turn, ops) in [
+        (0.975, 1e-5, 0.0, &both[..1]),
+        (1.0, 3e-6, 1.1, both),
+        (2.0, 1e-4, 0.4, both),
+    ] {
+        for &op in ops {
+            let slab = block(&low, [mm(SIDE); 3], &doc).unwrap().body;
+            let axis = Vec3::new(fmath::cos(tilt), 0.0, fmath::sin(tilt));
+            let across = axis.cross(Vec3::Y);
+            let seam = Vec3::Y * fmath::cos(turn) + across * fmath::sin(turn);
+            let frame = Frame::new(Point3::ORIGIN, axis, seam).unwrap();
+            let ball = sphere(&frame, mm(r), &doc).unwrap().body;
+            let ball = scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body;
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let case = format!("r {r} tilt {tilt:e} turn {turn} {op:?}");
+            let body = match boolean(&slab, &ball, op, &mut cx) {
+                Ok(done) => done.body,
+                Err(e) => {
+                    failed.push(format!("{case}: {e}"));
+                    continue;
+                }
+            };
+            let report = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+            if !report.is_clean() || !report.undecided.is_empty() {
+                failed.push(format!("{case}: {:?} {:?}", report.list, report.undecided));
+            }
+            let volume = scx_mass::volume(
+                &body,
+                RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            let half = 2.0 * PI * r * r * r / 3.0;
+            let want = match op {
+                BooleanOp::Subtract => SIDE * SIDE * SIDE - half,
+                _ => SIDE * SIDE * SIDE + half,
+            };
+            if (volume - want).abs() > 1e-4 {
+                failed.push(format!("{case}: {volume} for {want}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

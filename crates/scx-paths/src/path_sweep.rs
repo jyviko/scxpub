@@ -114,7 +114,8 @@
 //!   (`RailFit::Stretch`) makes its sections affine images of it, not similar ones: each
 //!   section is the profile carried into a frame on it by that map, its arcs ellipse arcs, and
 //!   a whole circle is held as two halves from its seam in every section, joined into the one
-//!   curve they are: one closed wall, as the pin's (PF7366). Along a path with corners the rails are cut at each one (the
+//!   curve they are: one closed wall, as the pin's (PF7366). So is a leaning
+//!   profile's that a rail sizes both ways, only its part square to the path growing (PF7131). Along a path with corners the rails are cut at each one (the
 //!   pin's `run_rails`): a degree 1 rail's control point on the corner's mitre plane, where
 //!   the rail turns as the path does about the same axis, ends one run's rail and starts the
 //!   next's. Each run's section starts as the run before's arriving one turned through the
@@ -562,16 +563,6 @@ impl<'a> Carried<'a> {
         }
     }
 
-    /// Whether it holds a segment given as several pieces, which join into one wall.
-    fn is_split(self) -> bool {
-        match self {
-            Carried::Region(r) => core::iter::once(r.outer())
-                .chain(r.holes())
-                .any(|l| l.sources().is_split()),
-            Carried::Chain(c) => c.sources().is_split(),
-        }
-    }
-
     /// The farthest it reaches from its plane's origin.
     fn reach(self) -> f64 {
         match self {
@@ -760,15 +751,12 @@ fn swept(
         },
         (None, _) => (profile, plane),
     };
-    // The runs the skin joins (PF2618), decided up front: none by laws or rails (the pin's
-    // controlled sweep reads no joins); a region's asked straight runs merged into one line
-    // first (PF2632), a chain's not (the pin's sheet sweep joins free-form pieces only).
+    // The runs asked of the skin (PF2618). A region's straight runs asked for are made one line
+    // first (PF2632), as are the pieces of one line or circle (PF7381); a chain's are not (the
+    // pin's sheet sweep joins free-form pieces only).
     let merged;
     let (profile, mut kept) = match profile {
-        _ if frame.controlled() || !(profile.is_split() || joins.iter().flatten().any(|&j| j)) => {
-            (profile, Vec::new())
-        }
-        Carried::Region(region) => match scx_make::merged_straight(region, joins)? {
+        Carried::Region(region) => match scx_make::merged_straight(region, joins, true)? {
             Some(m) => {
                 merged = m;
                 (
@@ -992,13 +980,11 @@ fn swept(
         Carried::Region(region) if stretch => {
             // the halves are one curve of every section: one closed wall, its seam at the
             // circle's, as the pin skins the full arc (PF7366)
-            (halved_region, kept) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
+            (halved_region, _) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
             Carried::Region(&halved_region)
         }
         Carried::Chain(chain) if stretch => {
-            let joins;
-            (halved_chain, joins) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
-            kept = vec![joins];
+            (halved_chain, _) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
             Carried::Chain(&halved_chain)
         }
         _ => profile,
@@ -1017,10 +1003,52 @@ fn swept(
         |_, lic, ()| sampled::pin_stations(lic, stations),
     )?;
     let (mut runs, placed, middle, mut creases, retried) = cx.settle(decided, None);
+    // a leaning profile a rail sizes both ways is stretched too, as only its part square to the
+    // path grows (PF7131): told by the sections that carry the segments themselves
+    // (`scx_make::mapped`), every one of a single run, the end caps' of a path with corners. The
+    // halves are the outline the stations were placed by
+    let (oval_region, oval_chain);
+    let ovals = matches!(
+        frame,
+        PathFrame::Railed {
+            fit: RailFit::Scale,
+            ..
+        }
+    ) && match runs.as_slice() {
+        [run] => run.iter().any(Placed::stretched),
+        [first, .., last] => first
+            .first()
+            .into_iter()
+            .chain(last.last())
+            .any(Placed::stretched),
+        [] => false,
+    };
+    let profile = match profile {
+        Carried::Region(region) if ovals => {
+            (oval_region, _) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
+            Carried::Region(&oval_region)
+        }
+        Carried::Chain(chain) if ovals => {
+            (oval_chain, _) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
+            Carried::Chain(&oval_chain)
+        }
+        _ => profile,
+    };
+    let loops = profile.loops();
     if retried.is_some() {
         // RD90: the pin's MAXPTS loop ran (its own retry), recorded on the result as the
         // operation settles its notes
         cx.scratch.owe(Owed::PinRetry, None);
+    }
+    // with them, each joint that is smooth in every section, a circle's halves too (PF7381)
+    let carried: Vec<[Vec3; 2]> = runs.iter().flatten().map(|p| [p.x, p.y]).collect();
+    for (l, segments) in loops.iter().enumerate() {
+        let asked = kept_at(&kept, l).unwrap_or(&[]);
+        let joined =
+            scx_make::joined_in_sections(segments, profile.closed(), asked, true, &carried, res);
+        if let Some(slot) = kept.get_mut(l) {
+            *slot = joined;
+        }
     }
     // an oblique profile keeps clear of itself where the path comes back near itself
     // (PF2805, `scx_make::Stretches`), read through the stations' own frames
@@ -3152,6 +3180,15 @@ impl Placed {
             u,
             along,
         }
+    }
+
+    /// Whether the section is no similar image of the profile: its axes are not square to each
+    /// other and of one length to 8 roundings, half of what a circle's image is held to
+    /// (`Circle::transformed`), so a circle in a section that is not stretched stays one.
+    fn stretched(&self) -> bool {
+        let (xx, yy) = (self.x.dot(self.x), self.y.dot(self.y));
+        let round = gamma(8) * xx.max(yy);
+        (xx - yy).abs() > round || self.x.dot(self.y).abs() > round
     }
 
     /// The section slid `by` of `slide` along its tangent: still an affine image of the

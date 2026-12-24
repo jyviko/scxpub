@@ -4680,7 +4680,19 @@ fn blend_on(
 /// Two pin-test chamfer pairs asked to mitre beside a far wall land as on their bodies on the NURBS twins (the mitre's clear gate read the far wall's surface kind and built the pair flush).
 #[test]
 fn saddle_mitres_beside_a_far_wall_hold_on_the_nurbs_twin() {
-    let keys = ["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"];
+    hold_on_the_nurbs_twin(&["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"]);
+}
+
+/// Row PF8248: a round and a chamfer of 1 along the curve two crossed cylinders meet in, which the other
+/// cylinder's seam cuts in two, run on past the seam on the nets as on the cylinders. The foot of the
+/// point on the seam is found at the net's other end from the edge's, which refused them.
+#[test]
+fn blends_over_the_other_cylinders_seam_hold_on_the_nurbs_twin() {
+    hold_on_the_nurbs_twin(&["pt-088ce3ee5229fc10", "pt-1eb2438bd17c225e"]);
+}
+
+/// Asserts that the pin-test blends `keys` land on the NURBS twins as on their bodies.
+fn hold_on_the_nurbs_twin(keys: &[&str]) {
     let watch = crate::form_twin::Watch::new(crate::form_twin::CALL_LIMIT);
     let cs: Vec<Call> = pt_calls()
         .into_iter()
@@ -4693,6 +4705,65 @@ fn saddle_mitres_beside_a_far_wall_hold_on_the_nurbs_twin() {
         let l =
             crate::form_twin::judge(&c.case, std::slice::from_ref(&o.body), run, &watch).unwrap();
         assert!(l.text.starts_with("held"), "{}: {}", c.case, l.text);
+    }
+}
+
+/// Two rounds that vanish at a touch, on the NURBS twins of their bodies (row PF8090): the shape's
+/// volume, and a named debt. The Full check leaves one pair of nets undecided where they vanish into
+/// each other, the peg's at (40, 0, 12) and the arm's at (-36, -90, 10), which it decides on the
+/// exact bodies since PF7317 (until then neither body was clean). Nothing else is undecided and
+/// nothing is found wrong.
+///
+/// The peg's volume is integrated apart from any kernel (`rails_cross`'s own, 9404.789 811 5, and
+/// again over the sections square to the ball centre's path, 9404.789 810 2); the arm's is the pin's,
+/// within the 1e-4 `arm_foot_corner` holds the exact arm to (both kernels trace its rails). Built under
+/// Prove, whatever the run asks: Sample's arm holds its volume too, with a second pair undecided
+/// 1.4 from the touch.
+#[test]
+fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
+    use scx_check::Undecided;
+    use scx_ssi::SsiError;
+    let stop = Stop::new();
+    for (case, index, set, (volume, within), tip) in [
+        (
+            "report-peg-concave-round-then-front-round-r2",
+            3,
+            calls(),
+            (9_404.789_810_2, 2e-5),
+            Point3::new(40.0, 0.0, 12.0),
+        ),
+        (
+            "pt-27e0da6e3b34640f",
+            0,
+            pt_calls(),
+            (31_595.915_759_355, 1e-4),
+            Point3::new(-36.0, -90.0, 10.0),
+        ),
+    ] {
+        let c = set
+            .into_iter()
+            .find(|c| c.case == case && c.index == index)
+            .unwrap();
+        let o = open(&c.record).unwrap();
+        let (twin, rewritten, _) = crate::form_twin::twins(std::slice::from_ref(&o.body)).unwrap();
+        assert!(rewritten > 0, "{case}");
+        let b = crate::proofs::under(scx_brep::op::Proofs::Prove, || {
+            blend_on(&c, &twin[0], &o.index, &stop).unwrap()
+        });
+        let v = relations::measure(&b).unwrap().volume;
+        assert!((v - volume).abs() < within, "{case}: {v}");
+        let doc = Document::with_resolution(b.resolution());
+        let settings = crate::proofs::settings(u64::MAX).with_proofs(scx_brep::op::Proofs::Prove);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let f = scx_check::check(&b, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(f.list.is_empty(), "{case}: {:?}", f.list);
+        let there = |u: &Undecided| {
+            matches!(u, Undecided::SsiRefused { cause: SsiError::Unresolved { at, .. }, .. }
+                if (*at - tip).length() < 1e-4)
+        };
+        assert!(f.undecided.iter().all(there), "{case}: {:?}", f.undecided);
+        assert!(f.undecided.len() <= 1, "{case}: {:?}", f.undecided);
     }
 }
 

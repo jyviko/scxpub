@@ -495,6 +495,23 @@ fn a_slit_torus_is_chamfered_at_option_f_under_prove() {
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Prove, 69010.15243);
 }
 
+/// Row `PF5548`: past the closing size one bevel closes on itself, and the other ends on that
+/// bevel's seam, within 1e-8 of it. The walk along the two bevels' meeting was moved across the
+/// seam first and stalled at the other's end with no step left to take, at 6 of 12 sizes from 1.42
+/// to 1.6 where the slit was cut under Sample and chamfered under Prove. These are two of them, and
+/// 1.55, a larger wrap. The volumes are those the same sizes had with both made under Prove, not an
+/// integrator's.
+#[test]
+fn a_slit_torus_s_bevels_meet_to_the_seam_of_one_and_the_end_of_the_other() {
+    for (s, want) in [
+        (1.46, 69014.291643),
+        (1.52, 69008.012717),
+        (1.55, 69004.715829),
+    ] {
+        torus_cut_under(Proofs::Sample, (6.15, 5.0), s, Proofs::Prove, want);
+    }
+}
+
 /// Row `PF7288`: the slit torus is one body wherever it stands and under either mode: the host,
 /// two walls and one bevel a wall. Under Prove each wall's rim ends 1.3e-8 or 8e-9 beside a knot of
 /// its section, at the groove's tip. At x 2000 one wall's net had a span between the two (the Full

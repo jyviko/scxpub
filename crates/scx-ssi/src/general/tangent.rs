@@ -305,6 +305,7 @@ fn answer(
     out.nodes.extend(rest.nodes);
     out.touches = touches;
     out.coincident = rest.coincident;
+    out.by_fits |= rest.by_fits;
     Ok(out)
 }
 

@@ -699,11 +699,16 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 point: vs[0].p,
                 uv: [vs[0].uv, vs[0].q],
                 err: 1e-3,
+                by: 1e-3,
+                held: 0.0,
+                chart: None,
+                crossed: 0,
+                owes: false,
             });
         }
         let end = vs[4].p;
         let ends = [super::End::Rim(crate::general::Rim::A); 2];
-        let got = super::branch(&o, vs, ends, false, &c, claim, nodes);
+        let got = super::branch(&o, vs, ends, false, &c, claim, &nodes);
         let past = x > 1001.2;
         match got {
             Ok(Some(b)) => {
@@ -1424,7 +1429,20 @@ fn an_answer_owes_a_corner_pass_beside_its_other_debts() {
             out.owe(&mut t);
             want.sort_unstable();
             assert_eq!(t.debts().collect::<Vec<_>>(), want);
-            assert_eq!(t.turned().unwrap().debts().collect::<Vec<_>>(), want);
+            assert_eq!(
+                t.clone().turned().unwrap().debts().collect::<Vec<_>>(),
+                want
+            );
+            // Beside the debts that have places of their own (PF7637, PF7882), each kind once.
+            (t.start_unheld, t.by_fits) = (true, true);
+            want.extend([Owed::StartUnheld, Owed::RimStripWidth]);
+            assert_eq!(t.debts().collect::<Vec<_>>(), want);
+            t.owe(Owed::RimStripWidth);
+            t.owe(Owed::StartUnheld);
+            let mut all: Vec<_> = t.debts().collect();
+            all.sort_unstable();
+            want.sort_unstable();
+            assert_eq!(all, want);
         }
     }
 }

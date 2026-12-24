@@ -19,7 +19,9 @@
 //!   body's pole check asks (PF3997).
 //! - **The fit**: FT3's halving search ([`fit_within_by`]) samples that source in uv and
 //!   fits it by least squares at the edge's parameters, one knot a round at the middle of
-//!   the worst span. It is cut first at the uv's kinks, where the uv is less smooth than
+//!   the worst span. After 64 such rounds every span past the aim is cut each round at the
+//!   joint nearest its middle, a knot of the edge curve or a crossing of the face's knot line,
+//!   as the pin's march ends a step at each knot. It is cut first at the uv's kinks, where the uv is less smooth than
 //!   the fit: the curve's knots of low continuity and, on a NURBS face, where the curve
 //!   crosses the face's knot lines of low continuity or its seam. Each piece is fitted on
 //!   its own and the pieces joined, C0 at each kink (`fit_by_pieces`).
@@ -36,6 +38,15 @@
 //!   and the fit states twice the largest distance seen, also at the pin's samples of the
 //!   whole trim (`sampled_stated`); a span seen within the aim but twice that past it is
 //!   proved as under Prove (`PF5119`).
+//!
+//! **Past a pole** (`PF7719`). A curve that passes a NURBS face's pole at a distance `d` turns half
+//! round it within a few `d`, and where `d` is near the aim a fit may take any turn there: the
+//! image stands within the aim of the edge all the same, but swings to and fro, bent at a radius
+//! of `1e-6` where the edge is straight (a ball of radius 1 cut `1e-5` off its pole). So there the
+//! image is also held to the edge's own foot on the face, within `r^2 / (50 L)` at `r` from the
+//! pole, `L` the edge's reach from it ([`PastPole`]). An edge that passes within the aim, or eight
+//! aims off or more, is fitted by the aim alone. This is a rule for where the search halves, read
+//! at samples; it is not proved of the fit returned, whose certificate is of the 3-D gap alone.
 //!
 //! The gap is in 3-D, not in uv: a pcurve's error in uv near a pole moves the surface's
 //! point by next to nothing, and on a cylinder of radius `r` an error in `u` moves it by
@@ -76,6 +87,7 @@
 //!
 //! [`pcurve_edge_gap`]: crate::pcurve_edge_gap
 
+use core::cell::OnceCell;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use scx_curve::{Chart, Curve, Curve2, OnChart};
@@ -84,14 +96,15 @@ use scx_num::cert::{Method, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::fit::{
-    CLOSE, Certified, CurveFn, Ended, FitAim, FitError, Fitted, MAX_CONTROL_POINTS, SpanBound,
-    SpanCertificate, fit_within_by, fit_within_most_by,
+    CLOSE, Certified, CurveFn, Ended, FitAim, FitError, Fitted, Joint, MAX_CONTROL_POINTS,
+    SpanBound, SpanCertificate, fit_within_by, fit_within_most_by,
 };
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
@@ -553,6 +566,10 @@ pub fn spline_pcurve(
         // fit: a raise a Boolean refuses (D10). Such a curve is proved as under Prove (row
         // PF5147, as PF5119 proves a span seen within the aim but `2 s` past it), decided
         // here from the curve's samples, before any fit is made.
+        poles: match surface {
+            Surface::Nurbs(n) => PastPole::of(surface, n.domain(), curve, over, within),
+            _ => Vec::new(),
+        },
         proving: if aim.proofs.samples() && !off.is_some_and(|d| 2.0 * d > within) {
             Proving::None
         } else if aim.proofs.samples() {
@@ -562,9 +579,11 @@ pub fn spline_pcurve(
         } else {
             Proving::Every
         },
+        priorities: None,
         deferred: false,
     };
     let kinks = curve_kinks(curve, over, aim.degree, within);
+    let knots = curve_joints(curve, over, aim.degree);
     let net = match surface {
         Surface::Nurbs(n) => Some(&**n),
         _ => net,
@@ -586,7 +605,16 @@ pub fn spline_pcurve(
             let cut = !held.is_empty();
             let may = cut || !kinks.is_empty();
             let all = || Ok(kinks.into_iter().chain(held).collect());
-            fit_by_pieces(&source, (may, cut), all, &fit_aim, &mut gap, budget, stop)?
+            let joints = || knots.clone();
+            fit_by_pieces(
+                &source,
+                (may, cut),
+                (all, &joints),
+                &fit_aim,
+                &mut gap,
+                budget,
+                stop,
+            )?
         }
         (Some(n), None) => {
             // A foot within the aim of the curve is one the fit may run through (row SD157).
@@ -595,11 +623,25 @@ pub fn spline_pcurve(
             let lines = InverseSource::lines(n, &source.period, aim.degree);
             let may = !kinks.is_empty() || lines.iter().any(|l| !l.is_empty());
             let all = || {
-                let on_face = source.kinks(n, &lines)?;
+                let on_face = source.kinks(n, &lines, true)?;
                 Ok(kinks.into_iter().chain(on_face).collect())
             };
-            let fitted =
-                fit_by_pieces(&source, (may, false), all, &fit_aim, &mut gap, budget, stop);
+            // A crossing whose point is not found costs only spans: the edge's own knots stand.
+            let joints = || {
+                let lines = InverseSource::joint_lines(n, aim.degree);
+                let crossed = source.kinks(n, &lines, false).unwrap_or_default();
+                let crossed = crossed.iter().map(|k| Joint { at: k.at, times: 1 });
+                knots.iter().copied().chain(crossed).collect()
+            };
+            let fitted = fit_by_pieces(
+                &source,
+                (may, false),
+                (all, &joints),
+                &fit_aim,
+                &mut gap,
+                budget,
+                stop,
+            );
             // The inversions' work, charged once the fit is made (its samples cannot
             // charge the caller's budget as they go).
             let (fault, used) = source.finish();
@@ -700,6 +742,30 @@ fn curve_kinks(curve: &Curve, over: Extent1d, p: usize, within: f64) -> Vec<Kink
     out
 }
 
+/// The knots of a NURBS curve strictly inside `over`, in increasing order, as the joints of a fit
+/// of degree `p`: one of multiplicity `m` on degree `q` leaves the curve `C^(q-m)`, which a fit
+/// follows with its own knot `p - (q - m)` times; never more than `p - 1`, for a fit has no
+/// corner but where it is cut in pieces ([`Kink`]).
+fn curve_joints(curve: &Curve, over: Extent1d, p: usize) -> Vec<Joint> {
+    let Curve::Nurbs(n) = curve else {
+        return Vec::new();
+    };
+    let times = |m: usize| {
+        (p + m)
+            .saturating_sub(n.degree())
+            .min(p.saturating_sub(1))
+            .max(1)
+    };
+    n.knot_vector()
+        .breakpoints()
+        .filter(|&(at, _)| over.min() < at && at < over.max())
+        .map(|(at, m)| Joint {
+            at,
+            times: times(m),
+        })
+        .collect()
+}
+
 /// Whether the curve's first derivative jumps at the knot `k` by more than `within` over `h`
 /// (the shorter of its two knot spans), or cannot be read there: a fit `C1` across `k` that
 /// stays within `within` over the spans either side has a derivative within about `within /
@@ -731,6 +797,9 @@ struct Piece<'s, S> {
     source: &'s S,
     over: Extent1d,
     breaks: Vec<f64>,
+    /// The whole source's joints, in any order, and those of this piece once asked for.
+    all: &'s dyn Fn() -> Vec<Joint>,
+    joints: OnceCell<Vec<Joint>>,
 }
 
 impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
@@ -756,6 +825,25 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 
     fn weight(&self, t: f64) -> Option<f64> {
         self.source.weight(t)
+    }
+
+    /// Two within [`KINK_ROOM`] of each other are one, as unsmooth as the worse.
+    fn joints(&self) -> &[Joint] {
+        self.joints.get_or_init(|| {
+            let whole = self.source.domain();
+            let room = KINK_ROOM * (whole.max() - whole.min());
+            let mut joints = (self.all)();
+            joints.retain(|j| j.at - self.over.min() > room && self.over.max() - j.at > room);
+            joints.sort_by(|x, y| x.at.total_cmp(&y.at));
+            joints.dedup_by(|next, kept| {
+                let one = next.at - kept.at <= room;
+                if one {
+                    kept.times = kept.times.max(next.times);
+                }
+                one
+            });
+            joints
+        })
     }
 }
 
@@ -789,14 +877,30 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 fn fit_by_pieces<S: CurveFn<2>>(
     source: &S,
     (may, cut): (bool, bool),
-    kinks: impl FnOnce() -> Result<Vec<Kink>, PcurveFitError>,
+    (kinks, joints): (
+        impl FnOnce() -> Result<Vec<Kink>, PcurveFitError>,
+        &dyn Fn() -> Vec<Joint>,
+    ),
     aim: &FitAim<2>,
     gap: &mut EdgeGap<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<2>, PcurveFitError> {
+    let piece = |over: Extent1d| Piece {
+        source,
+        over,
+        breaks: source
+            .breaks()
+            .iter()
+            .copied()
+            .filter(|&t| over.min() < t && t < over.max())
+            .collect(),
+        all: joints,
+        joints: OnceCell::new(),
+    };
+    let whole = piece(source.domain());
     if !may {
-        return fit_within_by(source, aim, gap, budget, stop);
+        return fit_within_by(&whole, aim, gap, budget, stop);
     }
     // The whole interval's first round, one span: where it is within the aim the search
     // would end there too, so no kink is looked for. Not where the pieces must be fitted
@@ -831,7 +935,7 @@ fn fit_by_pieces<S: CurveFn<2>>(
         ends = ends_at(true);
     }
     if ends.len() == 2 {
-        return fit_within_by(source, aim, gap, budget, stop);
+        return fit_within_by(&whole, aim, gap, budget, stop);
     }
     let mut fits: Vec<Fitted<2>> = Vec::with_capacity(ends.len() - 1);
     for w in ends.windows(2) {
@@ -843,17 +947,7 @@ fn fit_by_pieces<S: CurveFn<2>>(
                 reason: "the kinks kept increase strictly",
             });
         };
-        let piece = Piece {
-            source,
-            over: piece_over,
-            breaks: source
-                .breaks()
-                .iter()
-                .copied()
-                .filter(|&t| a < t && t < b)
-                .collect(),
-        };
-        fits.push(fit_within_by(&piece, aim, gap, budget, stop)?);
+        fits.push(fit_within_by(&piece(piece_over), aim, gap, budget, stop)?);
     }
     // Neighbours joined pairwise, round after round, until one curve is left.
     while fits.len() > 1 {
@@ -865,7 +959,7 @@ fn fit_by_pieces<S: CurveFn<2>>(
                 break;
             };
             let Some(both) = joined(first, second) else {
-                return fit_within_by(source, aim, gap, budget, stop);
+                return fit_within_by(&whole, aim, gap, budget, stop);
             };
             next.push(both);
         }
@@ -2160,7 +2254,22 @@ impl<'a> InverseSource<'a> {
         })
     }
 
-    /// The parameters at which the walk crosses one of the face's `lines` ([`Self::lines`]).
+    /// The lines of the face across which it is `C^(p-1)` and no smoother (an interior knot of
+    /// multiplicity `m` on degree `q` with `q - m = p - 1`): there the uv's `p`-th derivative
+    /// may jump, a joint a span past the aim is cut at ([`CurveFn::joints`]).
+    fn joint_lines(n: &NurbsSurface<3>, p: usize) -> [Vec<Kink>; 2] {
+        [ParamAxis::U, ParamAxis::V].map(|axis| {
+            let kv = n.knot_vector(axis);
+            let d = kv.domain();
+            kv.breakpoints()
+                .filter(|&(x, m)| d.min() < x && x < d.max() && kv.degree() + 1 == m + p)
+                .map(|(at, _)| Kink { at, corner: false })
+                .collect()
+        })
+    }
+
+    /// The parameters at which the walk crosses one of the face's `lines` ([`Self::lines`]),
+    /// to the parameter's rounding (`exact`), or to within [`KINK_ROOM`] of the interval.
     /// A lifted coordinate meets the line's copies a period apart. Each crossing is found by
     /// halving between the walk's last samples off every line on either side, to the
     /// parameter's rounding: a crossing is where the fit is cut, never what it is certified
@@ -2169,7 +2278,13 @@ impl<'a> InverseSource<'a> {
         &self,
         n: &NurbsSurface<3>,
         lines: &[Vec<Kink>; 2],
+        exact: bool,
     ) -> Result<Vec<Kink>, PcurveFitError> {
+        let room = if exact {
+            0.0
+        } else {
+            KINK_ROOM * (self.over.max() - self.over.min())
+        };
         let mut out = Vec::new();
         for (k, (axis, lines)) in [ParamAxis::U, ParamAxis::V]
             .into_iter()
@@ -2203,7 +2318,7 @@ impl<'a> InverseSource<'a> {
                         }
                         while v < b {
                             out.push(Kink {
-                                at: self.crossing(t0, t, |uv| of(uv) - v)?,
+                                at: self.crossing(t0, t, room, |uv| of(uv) - v)?,
                                 corner: line.corner,
                             });
                             let Some(per) = period else { break };
@@ -2218,17 +2333,19 @@ impl<'a> InverseSource<'a> {
     }
 
     /// The parameter in `(a, b)` at which `g` of the uv changes sign, halving to the
-    /// parameter's rounding; `g` has opposite signs at `a` and `b`.
+    /// parameter's rounding, or until the two are within `room`; `g` has opposite signs at
+    /// `a` and `b`.
     fn crossing(
         &self,
         mut a: f64,
         mut b: f64,
+        room: f64,
         g: impl Fn(Point2) -> f64,
     ) -> Result<f64, PcurveFitError> {
         let below = g(self.foot(a, self.guess(a))?) < 0.0;
         loop {
             let m = 0.5 * (a + b);
-            if !(a < m && m < b) {
+            if !(a < m && m < b) || b - a <= room {
                 return Ok(m);
             }
             if (g(self.foot(m, self.guess(m))?) < 0.0) == below {
@@ -2477,6 +2594,102 @@ enum Proving {
     None,
 }
 
+/// How many samples a curve's least distance from a pole is first read at ([`PastPole::of`]).
+const PAST_SAMPLES: u32 = 64;
+
+/// The part of `r^2 / L` a fit may stand from the edge's foot at `r` from a pole
+/// ([`PastPole`]). A fit that swings by `e` over a length `r` bends by some `40 e / r^2`; this keeps
+/// that under `1 / L`.
+const PAST_SHARE: f64 = 0.02;
+
+/// A curve that passes a pole this many aims off it needs no rule but the aim: a fit within the aim
+/// stands at most an eighth of a radian to the side of it, seen from the pole.
+const PAST_AIMS: f64 = 8.0;
+
+/// A pole of a NURBS face the curve fitted passes and does not run through (module docs, "Past a
+/// pole"): where the image is held to the edge's foot, besides the aim. A sampled rule: whether it
+/// is asked rests on a search of the curve's samples, a rounding guard and a local foot found.
+#[derive(Clone, Copy, Debug)]
+struct PastPole {
+    /// The pole.
+    at: Point3,
+    /// The curve's reach from it, `L`.
+    far: f64,
+    /// How near the pole the rule is asked: past this it allows more than the aim.
+    reach: f64,
+}
+
+impl PastPole {
+    /// The poles of `face` that `curve` over `over` passes within [`PAST_AIMS`] aims of. One it runs
+    /// into, or passes within the aim `within`, is left out: the edge is had to about the aim, so
+    /// which way round such a pole it goes is not said, and no fit can be asked to follow it.
+    // perf: PF7719: a pole of the face each fit, 65 points of the curve, and a search of one step
+    // where one is near.
+    fn of(
+        face: &Surface,
+        whole: Extent2d,
+        curve: &Curve,
+        over: Extent1d,
+        within: f64,
+    ) -> Vec<Self> {
+        let sides = [
+            (Boundary::UMin, whole.min()),
+            (Boundary::UMax, whole.max()),
+            (Boundary::VMin, whole.min()),
+            (Boundary::VMax, whole.max()),
+        ];
+        let (lo, hi) = (over.min(), over.max());
+        let param = |x: f64| lo * (1.0 - x) + hi * x;
+        sides
+            .into_iter()
+            .filter(|&(side, _)| face.collapsed_side(side))
+            .filter_map(|(_, corner)| {
+                let at = face.point(corner);
+                let from = |x: f64| (curve.point(param(x)) - at).length();
+                let step = 1.0 / f64::from(PAST_SAMPLES);
+                let read = |i: u32| from(f64::from(i) * step);
+                let (mut far, mut near) = (0.0_f64, (f64::INFINITY, 0));
+                for i in 0..=PAST_SAMPLES {
+                    let d = read(i);
+                    far = far.max(d);
+                    if d < near.0 {
+                        near = (d, i);
+                    }
+                }
+                let reach = (within * far / PAST_SHARE).sqrt();
+                let i = f64::from(near.1);
+                let (mut a, mut b) = (((i - 1.0) * step).max(0.0), ((i + 1.0) * step).min(1.0));
+                // The curve moves at most about a step of samples between two of them.
+                let moved = (curve.point(param(b)) - curve.point(param(a))).length();
+                if near.0 > reach + moved {
+                    return None;
+                }
+                for _ in 0..PAST_SAMPLES {
+                    let (p, q) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+                    if from(p) <= from(q) {
+                        b = q;
+                    } else {
+                        a = p;
+                    }
+                }
+                let least = from(0.5 * (a + b)).min(near.0);
+                let rounding = 64.0 * f64::EPSILON * (at.to_vec().length() + far);
+                let passes = least > within
+                    && least < PAST_AIMS * within
+                    && PAST_SHARE * least * least / far > rounding;
+                passes.then_some(Self { at, far, reach })
+            })
+            .collect()
+    }
+
+    /// How far the image of a fit may stand from the edge's foot where the edge is at `q`; `None`
+    /// where the aim alone says.
+    fn allows(&self, q: Point3) -> Option<f64> {
+        let r = (q - self.at).length();
+        (r < self.reach).then(|| PAST_SHARE * r * r / self.far)
+    }
+}
+
 /// The certificate: every span's 3-D gap between the surface at the fit and the edge.
 struct EdgeGap<'a> {
     surface: &'a Surface,
@@ -2490,6 +2703,11 @@ struct EdgeGap<'a> {
     asked: bool,
     /// The largest distance seen in the round before ([`EdgeGap::seen`]).
     last: f64,
+    /// The poles the edge passes near ([`PastPole`]).
+    poles: Vec<PastPole>,
+    /// How soon each span of a round turned down by [`PastPole`]'s rule is to be halved
+    /// ([`Seen::rank`]).
+    priorities: Option<Vec<f64>>,
     /// Which spans are proved ([`Proving`]).
     proving: Proving,
     /// Whether any round of the search deferred a span's proof: the fit returned is then
@@ -2507,22 +2725,36 @@ const SEEN: u32 = 16;
 /// curve besides even pieces of the whole interval.
 const SEEN_PER_CURVE_SPAN: u32 = 4;
 
+/// What the samples of a span saw ([`EdgeGap::seen`]).
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    /// The largest distance seen: one the span is known to reach.
+    reach: f64,
+    /// The parameter it was seen at.
+    at: f64,
+    /// How far past what it may be the span is, in parts of the aim: `reach`, or beside a pole the
+    /// edge passes ([`PastPole`]) the aim as many times over as a point is off the edge's foot by
+    /// more than it may be, if that is more. For ranking alone: no distance.
+    rank: f64,
+}
+
 impl EdgeGap<'_> {
     /// The largest distance seen at [`SEEN`] points inside `span` between the surface at
-    /// the pcurve and the edge, less its rounding: a distance the span is known to reach;
-    /// and the parameter it was seen at.
+    /// the pcurve and the edge, less its rounding, and how the span ranks ([`Seen`]).
     fn seen(
         &self,
         pcurve: &Curve2,
         span: &Extent1d,
+        within: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(f64, f64), PcurveFitError> {
+    ) -> Result<Seen, PcurveFitError> {
         stop.check().map_err(|_| PcurveFitError::Stopped)?;
         budget
             .charge(u64::from(SEEN))
             .map_err(PcurveFitError::Exhausted)?;
         let mut most = (0.0_f64, span.min());
+        let mut rank = 0.0_f64;
         for i in 1..=SEEN {
             let s = (f64::from(i) - 0.5) / f64::from(SEEN);
             let t = span.min() * (1.0 - s) + span.max() * s;
@@ -2531,8 +2763,24 @@ impl EdgeGap<'_> {
             if d.is_finite() && d - point_rounding(p, q) > most.0 {
                 most = (d - point_rounding(p, q), t);
             }
+            // perf: PF7719: a foot a sample beside a pole the edge passes, and the halvings there.
+            for may in self.poles.iter().filter_map(|x| x.allows(q)) {
+                let Surface::Nurbs(n) = self.surface else {
+                    continue;
+                };
+                if let Some((uv, _)) = local_foot(n, q, pcurve.point(t), budget, stop)? {
+                    let off = (self.surface.point(uv) - p).length();
+                    if off > may {
+                        rank = rank.max(within * (off / may));
+                    }
+                }
+            }
         }
-        Ok(most)
+        Ok(Seen {
+            reach: most.0,
+            at: most.1,
+            rank: rank.max(most.0),
+        })
     }
 
     /// The largest distance seen, as [`EdgeGap::seen`], at [`SEEN_PER_CURVE_SPAN`] points
@@ -2641,13 +2889,15 @@ impl SpanCertificate<2> for EdgeGap<'_> {
         // search halves the span seen furthest past, so the round is not certified (its
         // bounds are left infinite, which they are).
         let mut seen = Vec::with_capacity(spans.len());
+        let mut ranks = Vec::with_capacity(spans.len());
         let mut worst = (f64::NEG_INFINITY, 0.0);
         for span in spans {
-            let (d, t) = self.seen(&pcurve, span, budget, stop)?;
-            if d > worst.0 {
-                worst = (d, t);
+            let s = self.seen(&pcurve, span, within, budget, stop)?;
+            if s.reach > worst.0 {
+                worst = (s.reach, s.at);
             }
-            seen.push(d);
+            seen.push(s.reach);
+            ranks.push(s.rank);
         }
         // A round seen past the aim by less than [`CLOSE`] of it, and no less than the round
         // before: the halving gained nothing there, so the edge itself may be off past the
@@ -2657,7 +2907,12 @@ impl SpanCertificate<2> for EdgeGap<'_> {
         if stalled {
             self.stalls(&pcurve, worst.1, within, budget, stop)?;
         }
-        if worst.0 > within {
+        // A round some span of which swings beside a pole ([`PastPole`]) is not the last either: it
+        // is left unproved the same way, its spans keep what they are known to reach, and which
+        // one is halved is told apart from that.
+        let swings = ranks.iter().any(|&r| r > within);
+        self.priorities = swings.then_some(ranks);
+        if worst.0 > within || swings {
             return Ok(seen
                 .into_iter()
                 .map(|lower| Certified {
@@ -2771,6 +3026,10 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             }
         }
         Ok(out)
+    }
+
+    fn priorities(&mut self) -> Option<Vec<f64>> {
+        self.priorities.take()
     }
 }
 

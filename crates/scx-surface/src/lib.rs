@@ -128,12 +128,12 @@ mod hull;
 mod intersect;
 mod invert;
 mod iso;
+mod match_side;
 mod meet;
 mod meet_curvature;
 mod net_crossing;
 pub mod no_width;
 mod normal_angle;
-mod normal_lean;
 mod normal_past;
 mod normal_range;
 mod nurbs_hits;
@@ -207,7 +207,7 @@ pub use extend::{
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
     extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_sides,
     extend_sides_over, extend_sides_over_by, extend_to_hold, extended_within, grown_by,
-    grown_by_sides, grown_to_hold,
+    grown_by_sides, grown_to_hold, swept_along_net,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -242,12 +242,13 @@ pub use intersect::{
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
+pub use match_side::{MatchSideError, match_side};
 pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use normal_past::{NormalPast, Trim};
-pub use nurbs_hits::net_normal;
+pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{

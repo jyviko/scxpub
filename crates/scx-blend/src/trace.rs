@@ -53,9 +53,11 @@ mod neighbour;
 mod past_end;
 mod radial;
 mod rest;
+pub(crate) mod rim;
 mod roll_on;
 mod seam_ball;
 mod sections;
+mod sheet_foot;
 pub(crate) use ball_regular::section_at as ball_section_at;
 pub(crate) use joined_run::{JoinedRun, joined_run};
 pub(crate) use past_end::past_end;
@@ -219,6 +221,8 @@ pub struct Run {
     /// What the last piece before a tangent end owes, its balls not proved apart
     /// ([`Run::fold`]).
     fold: Option<Owed>,
+    /// Whether its spine runs on a measured curve ([`Run::rim`]).
+    rim: Option<Owed>,
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
@@ -520,6 +524,14 @@ impl Run {
     #[must_use]
     pub const fn sampled(&self) -> Option<Owed> {
         self.sampled
+    }
+
+    /// Where its spine is, or runs on along, the curve an edge's two faces meet in, measured
+    /// between the places it is written at and not bounded there ([`rim`], row `PF5548`,
+    /// [`Owed::RimBetween`]), which the faces built from the run record; `None` elsewhere.
+    #[must_use]
+    pub const fn rim(&self) -> Option<Owed> {
+        self.rim
     }
 
     /// The proofs the plan traced this run under ([`closed::Rims::proofs`]): the decision
@@ -2086,7 +2098,15 @@ fn trace_links(
             // (a run on its edge's own curve only: a centre conic's spine is not on the
             // edge's parameter); a joint smooth to rounding reads the link's own spine
             let (cv, over) = curve_of(body, to.sole())?;
-            let own = edge_piece(body, to.sole(), cv, over).unwrap_or_else(|| cv.clone());
+            let own = match to.blend() {
+                // row PF5548: a chamfer held from the edge runs on the faces' own meeting there
+                b if matches!(b.size(), scx_surface::blend::Size::Chords(_))
+                    && b.spine().is_single() =>
+                {
+                    b.spine().own().clone()
+                }
+                _ => edge_piece(body, to.sole(), cv, over).unwrap_or_else(|| cv.clone()),
+            };
             // row PF4306: at a smooth joint the section holding the crossing's ball may lie just
             // past the link's end (hell.sc's rim on the body before the hole's other features:
             // 0.15 past the wall link's start at a 5 mm chamfer); it is read on the spine run on
@@ -2108,6 +2128,12 @@ fn trace_links(
             let on = if own_held.is_none_or(|h| h.is_none())
                 && to.blend().spine().single() == Some(&own)
             {
+                let depth = to.blend().size().length().mm();
+                let theirs = if chords {
+                    next_rim(body, from.sole(), depth, budget, stop)?
+                } else {
+                    None
+                };
                 spine_past(
                     body,
                     to.sole(),
@@ -2117,6 +2143,7 @@ fn trace_links(
                     from.sole(),
                     to.blend().size().length().mm(),
                     chords && !turned,
+                    theirs.as_ref(),
                 )?
             } else {
                 None
@@ -2852,8 +2879,12 @@ impl Reach for SectionAt {
     fn still() -> Option<Option<SectionNear>> {
         Some(None)
     }
-    fn solved_near(faces: [FaceId; 2], near: FeetNear, _: &Blend) -> Option<Option<SectionNear>> {
-        Some(Some(SectionNear { faces, near }))
+    fn solved_near(
+        faces: [FaceId; 2],
+        near: FeetNear,
+        blend: &Blend,
+    ) -> Option<Option<SectionNear>> {
+        Some(Some(SectionNear::of(faces, near, blend)))
     }
 }
 
@@ -2877,7 +2908,7 @@ impl Reach for BlendAt {
     }
     fn solved_near(faces: [FaceId; 2], near: FeetNear, blend: &Blend) -> Option<Option<BlendNear>> {
         Some(Some(BlendNear {
-            section: SectionNear { faces, near },
+            section: SectionNear::of(faces, near, blend),
             blend: blend.clone(),
         }))
     }
@@ -2900,6 +2931,20 @@ pub(crate) struct SectionNear {
     pub(crate) faces: [FaceId; 2],
     /// Newton's root: the feet, their parameters and the centre.
     pub(crate) near: FeetNear,
+    /// Whether it is a chamfer's held from its edge ([`scx_surface::blend::Size::Chords`]): it
+    /// has no ball, and its centre is the spine's point.
+    pub(crate) held: bool,
+}
+
+impl SectionNear {
+    /// The section `near` solved on `blend`.
+    fn of(faces: [FaceId; 2], near: FeetNear, blend: &Blend) -> Self {
+        Self {
+            faces,
+            near,
+            held: matches!(blend.size(), scx_surface::blend::Size::Chords(_)),
+        }
+    }
 }
 
 /// One link's run as [`trace_links`] asks it, all but where it starts and how far its rails
@@ -4422,6 +4467,8 @@ struct Tracer<'a> {
     /// What the last piece before a tangent end owes, its balls not proved apart, carried to
     /// the run ([`Run::fold`]).
     fold: Option<Owed>,
+    /// [`Run::rim`].
+    rim: Option<Owed>,
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
@@ -4596,6 +4643,32 @@ fn held_past_end(
     Ok(leads)
 }
 
+/// The curve a chamfer held from the edge at up to `depth` (mm) runs on along past a joint into
+/// link `next` ([`rim::held`]): the one `next`'s own run is held from, so that the two read one
+/// section at the joint. `None` where that is the edge's curve.
+///
+/// # Errors
+///
+/// As [`rim::held`].
+pub(crate) fn next_rim(
+    body: &Brep,
+    next: EdgeId,
+    depth: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curve>, TraceError> {
+    if !crate::chamfer_section::held_from_edge(body, next) {
+        return Ok(None);
+    }
+    let (curve, over) = curve_of(body, next)?;
+    let own = edge_piece(body, next, curve, over);
+    let curve = own.as_ref().unwrap_or(curve);
+    if curve.as_line().is_some() {
+        return Ok(None);
+    }
+    rim::held(body, next, curve, over, depth, budget, stop)
+}
+
 /// The spine of link `e`, `own` (its NURBS curve over the edge's interval `[ta, tb]`, or
 /// that curve already run on past its other end), run on past its joined end `end` (0 its
 /// start) along `next`, the link across that join (rows `PF2333`, `PF2406`): the pin's one
@@ -4620,6 +4693,7 @@ fn spine_past(
     next: EdgeId,
     size: f64,
     any_curve: bool,
+    rim: Option<&Curve>,
 ) -> Result<Option<Spine>, TraceError> {
     if !any_curve && !matches!(own.own(), Curve::Nurbs(_)) {
         return Ok(None);
@@ -4631,7 +4705,7 @@ fn spine_past(
     } else {
         edge.end().id()
     };
-    Ok(join_link(body, e, own, joint, v, end == 1, next, size)?.map(|(joined, _)| joined))
+    Ok(join_link(body, e, own, joint, v, end == 1, next, rim, size)?.map(|(joined, _)| joined))
 }
 
 /// `own`, the spine of a smooth sequence that ends at link `e`'s vertex `v` at spine
@@ -4644,6 +4718,9 @@ fn spine_past(
 /// end. `None` where `next` does not end at the vertex, the two do not join there within the
 /// edges' accuracies, or they turn there by #16627's first-order angle for a blend of `size`
 /// (mm) or more.
+///
+/// `rim`: what `next` is read as in place of its own curve, on its parameter ([`next_rim`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn join_link(
     body: &Brep,
     e: EdgeId,
@@ -4652,6 +4729,7 @@ pub(crate) fn join_link(
     v: VertexId,
     after: bool,
     next: EdgeId,
+    rim: Option<&Curve>,
     size: f64,
 ) -> Result<Option<(Spine, f64)>, TraceError> {
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
@@ -4660,6 +4738,7 @@ pub(crate) fn join_link(
         return Ok(None);
     }
     let (theirs, [na, nb]) = curve_of(body, next)?;
+    let theirs = rim.unwrap_or(theirs);
     let Some(over) = Extent1d::new(na, nb) else {
         return Ok(None);
     };
@@ -5343,15 +5422,16 @@ fn run<R: Reach>(
             }
             let from = joined.take().unwrap_or_else(|| Spine::from(curve.clone()));
             let size = asked.scale().mm();
-            joined =
-                Some(spine_past(body, e, &from, [ta, tb], end, n, size, true)?.unwrap_or(from));
+            joined = Some(
+                spine_past(body, e, &from, [ta, tb], end, n, size, true, None)?.unwrap_or(from),
+            );
         }
     }
     // the blend's spine; `curve` stays the link's own, which the closed forms and the centre
     // curve read (on the edge's interval the two are one)
-    let spine = joined.unwrap_or_else(|| Spine::from(curve.clone()));
-    // a closed form's spine: none on a joined spine (row `PF2406`)
-    let single = spine.single();
+    let mut spine = joined.unwrap_or_else(|| Spine::from(curve.clone()));
+    // whether it comes to run on a measured meeting ([`Run::rim`])
+    let mut measured: Option<Owed> = None;
     // a join on a periodic face's seam (row PF1906: half of a wall's U-shaped edge, split at
     // a spindle's seam, whose ball there touches the spindle on the seam) reads its feet on
     // either side of it: they are taken on the link's own side, nearest its middle's
@@ -5690,6 +5770,12 @@ fn run<R: Reach>(
             Some(a) if own => {
                 Support::standing_for(Arc::new(surface), side, placeholder(seed)?, a.clone())
             }
+            // a wall revolved from an arc that passes its axis is a spindle torus, which no
+            // [`Surface::Torus`] holds: the class reads it from the wall's definition (row
+            // PF7124; the pin's `SurfOfRevolution` arm of `BlendQuadric::from_surface`)
+            None if own && rims.promotes() => {
+                Support::new(Arc::new(surface), side, placeholder(seed)?).on_spindle()
+            }
             _ => Support::new(Arc::new(surface), side, placeholder(seed)?),
         };
         supports.push(support);
@@ -5781,7 +5867,24 @@ fn run<R: Reach>(
             // perf: this proof and the one past the edge's ends (`Tracer::held_past_ends`) are
             // new work, in place of `Tracer::in_wedge` on every span; its cost is in docs/research
             // 88, `PF6216 as built`
-            crate::wedge::keeps_side(body, e, budget, stop)?;
+            // row PF5548: and its spine is the curve its two faces meet in, not the edge's
+            // fitted one, whose curvature is off by as much as a foot's rate near the rim's own
+            // radius of curvature; run on past a joint along the next link's own meeting
+            let depth = held[0].mm().max(held[1].mm());
+            let rim = rim::held(body, e, curve, [ta, tb], depth, budget, stop)?;
+            let mut on_rim = rim.is_some();
+            let mut met = Spine::from(rim.unwrap_or_else(|| curve.clone()));
+            for (end, n) in ran_on.iter().enumerate() {
+                let Some(n) = *n else { continue };
+                let theirs = next_rim(body, n, depth, budget, stop)?;
+                on_rim |= theirs.is_some();
+                let size = asked.scale().mm();
+                let theirs = theirs.as_ref();
+                met =
+                    spine_past(body, e, &met, [ta, tb], end, n, size, true, theirs)?.unwrap_or(met);
+            }
+            spine = met;
+            measured = on_rim.then_some(Owed::RimBetween);
         }
         size = if from_edge {
             DefSize::Chords(held)
@@ -5826,6 +5929,19 @@ fn run<R: Reach>(
             }
         }
     }
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, the nearest
+    // point to a setback off the edge can lie on the part's other side: the ball is grown from
+    // the edge instead. Its feet start the first station only, which is solved as ever
+    // perf: eight stations read without their proof, once an edge beside a swept wall
+    let grown = if rolled == [false; 2] && join_near.is_none() {
+        sheet_foot::first_feet(&seed_blend, tm, [reading.uv, seeds], tol)
+    } else {
+        None
+    };
+    if let Some(feet) = grown {
+        seeds = feet;
+    }
+    let grown = grown.is_some();
     let mut tracer = Tracer {
         sides: Sides::default(),
         inward: [Vec2::default(); 2],
@@ -5864,10 +5980,13 @@ fn run<R: Reach>(
         exit_past_end: None,
         to_crossing: [0.0; 2],
         fold: None,
+        rim: measured,
         proofs: rims.proofs(),
         creased: None,
     };
 
+    // a closed form's spine: none on a joined spine (row `PF2406`)
+    let single = spine.single();
     let speed = |t: f64| spine.jet::<1>(t, Approach::Above).d[0].length();
     // an open spine that turns back on itself (an arc past half a turn) is continued no
     // further than where its ends' tangent lines meet: past that it holds points twice. A
@@ -6139,6 +6258,7 @@ fn run<R: Reach>(
                 exits: None,
                 exit_past_end: None,
                 fold: tracer.fold,
+                rim: tracer.rim,
                 proofs: tracer.proofs,
                 lims: m.lims,
                 tol,
@@ -6532,6 +6652,11 @@ fn run<R: Reach>(
             .zip(&mut spine_seeds)
             .enumerate()
         {
+            // row PF7381: the feet of a ball grown from the edge stand; the nearest points can
+            // lie on the other side of a thin part's tip
+            if grown {
+                break;
+            }
             if let Err(err) = budget.charge(1) {
                 return Some(Err(err.into()));
             }
@@ -8484,6 +8609,7 @@ fn march_run<R: Reach>(
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
         fold: tracer.fold,
+        rim: tracer.rim,
         proofs: tracer.proofs,
         lims,
         tol: tracer.tol,
@@ -8939,6 +9065,12 @@ fn centre_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<(Point3, Vec3)> {
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, both feet and
+    // the centre are solved together from the last feet, up front for one ball's offsets
+    if let Some(radius) = sheet_foot::one_ball(supports, o) {
+        budget.charge(1).ok()?;
+        return sheet_foot::centre(supports, uv, radius, (a, n), aim);
+    }
     // a support's foot near `x` from the last one (row `PF1162`: the global search on a
     // spline support, at every step of the march, took most of the cone and plane chamfer
     // round's cost), its point and its normal toward the ball
@@ -9532,6 +9664,10 @@ fn open_centre_spine(
     } else {
         ends_at
     };
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, an end's ball is
+    // grown from the edge's point there, not looked for at its size from the feet of another
+    // perf: eight centres for one, at each end of an edge beside a swept wall
+    let swept = sheet_foot::swept(supports);
     // row `PF1138`: the `to` end's centre, from the feet of its point, so the march ends
     // where it crosses that end's plane at that centre. A link that turns back on itself (a
     // loop's long link) has its end plane facing its start, so the start already lies past
@@ -9542,6 +9678,23 @@ fn open_centre_spine(
     // that far off the end stood off tangent by a gap that grew with the part.
     let to_centre = match (to_feet, to_touch) {
         (Some(_), Some(c)) => Some(c),
+        (Some(mut feet), None) if swept => {
+            sheet_foot::grown_centre(&mut feet, to_pt, |uv, k, x| {
+                centre_on(
+                    supports,
+                    uv,
+                    offsets.map(|o| o * k),
+                    x,
+                    to_pt,
+                    to_dir,
+                    scale,
+                    aim,
+                    budget,
+                    stop,
+                )
+            })
+            .map(|(c, _)| c)
+        }
         (Some(mut feet), None) => centre_on(
             supports, &mut feet, offsets, to_pt, to_pt, to_dir, scale, aim, budget, stop,
         )
@@ -9558,6 +9711,23 @@ fn open_centre_spine(
         uv = feet;
         let chord = to_centre.map(|o| o - c).filter(|d| d.length() > aim);
         (c, chord.map_or_else(|| unit(from_dir), unit))
+    } else if let (true, Some(feet)) = (swept, from_feet) {
+        uv = feet;
+        let (x, t) = sheet_foot::grown_centre(&mut uv, from_pt, |uv, k, x| {
+            centre_on(
+                supports,
+                uv,
+                offsets.map(|o| o * k),
+                x,
+                from_pt,
+                from_dir,
+                scale,
+                aim,
+                budget,
+                stop,
+            )
+        })?;
+        (x, if t.dot(from_dir) < 0.0 { -t } else { t })
     } else {
         let (x, t) = centre_on(
             supports, &mut uv, offsets, from_pt, from_pt, from_dir, scale, aim, budget, stop,
@@ -14362,7 +14532,7 @@ mod tests {
                 let line = straight_into(&curve, over[end], end);
                 let (body, e, v, next) = two_links(&line, 1, &(curve.clone(), over));
                 let own = Spine::from(line.0);
-                let (joined, far_t) = join_link(&body, e, &own, 0.0, v, true, next, 0.5)
+                let (joined, far_t) = join_link(&body, e, &own, 0.0, v, true, next, None, 0.5)
                     .unwrap()
                     .unwrap_or_else(|| panic!("{what}: not joined"));
                 let piece = joined.after().last().unwrap();
@@ -14411,15 +14581,16 @@ mod tests {
                 // the spine starts on the bent edge
                 let (body, e, v, next) = two_links(&bent, end, &line);
                 let own = Spine::from(curve.clone());
-                let (joined, _) = join_link(&body, e, &own, over[end], v, end == 1, next, 0.5)
-                    .unwrap()
-                    .unwrap_or_else(|| panic!("{what}: not joined"));
+                let (joined, _) =
+                    join_link(&body, e, &own, over[end], v, end == 1, next, None, 0.5)
+                        .unwrap()
+                        .unwrap_or_else(|| panic!("{what}: not joined"));
                 assert!((joined.point(mid).y - 0.375).abs() < 1e-12, "{what}");
                 assert!(joined.breaks(k - h, k + h).contains(&k), "{what}");
                 // the spine runs on along it
                 let (body, e, v, next) = two_links(&line, 1, &bent);
                 let own = Spine::from(line.0);
-                let (joined, _) = join_link(&body, e, &own, 0.0, v, true, next, 0.5)
+                let (joined, _) = join_link(&body, e, &own, 0.0, v, true, next, None, 0.5)
                     .unwrap()
                     .unwrap_or_else(|| panic!("{what}: not joined"));
                 let piece = joined.after().last().unwrap();
@@ -14615,6 +14786,7 @@ mod tests {
                 exit_past_end: None,
                 to_crossing: [0.0; 2],
                 fold: None,
+                rim: None,
                 proofs: Proofs::Sample,
                 creased: None,
             }
@@ -15991,6 +16163,7 @@ mod tests {
             exit_past_end: None,
             to_crossing: [0.0; 2],
             fold: None,
+            rim: None,
             proofs: Proofs::Prove,
             creased: None,
         }
@@ -17466,6 +17639,7 @@ mod tests {
             exit_past_end: None,
             to_crossing: [0.0; 2],
             fold: None,
+            rim: None,
             proofs: Proofs::Prove,
             creased: None,
         };

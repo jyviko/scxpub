@@ -6,7 +6,9 @@ use core::fmt;
 use scx_brep::op::Outcome;
 use std::borrow::Cow;
 
-use scx_brep::{Brep, Changes, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, FaceId, FinishCause, FitCause, PcurveWriteError, TableFull, VertexId,
+};
 use scx_check::{CheckError, Findings};
 use scx_curve::CurveError;
 use scx_mass::MassError;
@@ -182,6 +184,15 @@ pub enum BuildError {
         /// Why.
         cause: PcurveWriteError,
     },
+    /// An edge whose pcurve on a face the fit's search could not bring within its aim.
+    Unfitted {
+        /// The face.
+        face: u64,
+        /// The edge.
+        edge: u64,
+        /// What ran out.
+        cause: FitCause,
+    },
     /// A shell whose faces cannot all point one way: its edges' uses give an odd cycle.
     NotOrientable {
         /// The shell.
@@ -256,6 +267,7 @@ impl BuildError {
             .kind(),
             Self::Gap { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
+            Self::Unfitted { cause, .. } => cause.kind(),
             Self::Mass { cause, .. } => cause.kind(),
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
@@ -279,6 +291,7 @@ impl BuildError {
             Self::GapPastBody { .. } => "step_gap_past_body",
             Self::Gap { cause, .. } => cause.name(),
             Self::Pcurve { cause, .. } => cause.name(),
+            Self::Unfitted { cause, .. } => cause.name(),
             Self::NotOrientable { .. } => "step_not_orientable",
             Self::Flat { .. } => "step_flat_shell",
             Self::EitherHalf { .. } => "step_either_half",
@@ -332,6 +345,9 @@ impl fmt::Display for BuildError {
                 "edge #{edge} runs past the spline patch of face #{face} farther than it is continued"
             ),
             Self::Pcurve { face, cause } => write!(f, "face #{face}: {cause}"),
+            Self::Unfitted { face, edge, cause } => {
+                write!(f, "edge #{edge} on face #{face}: no fitted pcurve: {cause}")
+            }
             Self::NotOrientable { shell } => write!(f, "shell #{shell} is not orientable"),
             Self::Flat { shell } => write!(f, "shell #{shell} bounds no volume"),
             Self::EitherHalf { shell, face } => write!(
@@ -1013,6 +1029,7 @@ impl scx_brep::Located for BuildError {
             | Self::Gap { .. }
             | Self::GapPastBody { .. }
             | Self::PastPatch { .. }
+            | Self::Unfitted { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }

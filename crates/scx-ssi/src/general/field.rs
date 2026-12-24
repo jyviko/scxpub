@@ -235,8 +235,8 @@ use super::traced::{
 };
 use super::valley::{self, Margins};
 use super::zeros::{
-    ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, LinkHalt, Near, NodeProof, Open,
-    ProvedNode, Remade, RimSpan, Rules, Screen, Square, StallAt, StallWhy, Trace, beside_rim,
+    ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, Join, LinkHalt, Near, NodeProof,
+    Open, ProvedNode, Remade, RimSpan, Rules, Screen, Square, StallAt, StallWhy, Trace, beside_rim,
     box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp, link_at_nodes, off_pole,
     off_rim, range, rim, strict_sign, zero_edge,
 };
@@ -4725,7 +4725,7 @@ fn branch(
     closed: bool,
     chain: &Chain,
     claim: fn(Length) -> CurveBound,
-    nodes: [Option<TouchEnd>; 2],
+    nodes: &[Option<TouchEnd>; 2],
 ) -> Result<Option<Branch>, SsiError> {
     let at = vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
     let bad = |_| unresolved_at(at, 0.0);
@@ -4914,7 +4914,7 @@ fn branch(
 /// node end.
 fn away_from_nodes(
     vs: &[Placed],
-    nodes: [Option<TouchEnd>; 2],
+    nodes: &[Option<TouchEnd>; 2],
     dev: f64,
     sag: f64,
     round: f64,
@@ -6273,13 +6273,28 @@ fn to_polyline(p: Point3, line: &[Point3]) -> f64 {
 }
 
 /// Whether a node group's box `e` lies in a square of `abouts` at whose node some chain ends
-/// ([`split_at_joins`], row PF2528).
-fn joined_at(e: &Extent2d, chains: &[Chain], abouts: &[Extent2d], base: usize) -> bool {
-    chains.iter().filter_map(|c| c.ends).flatten().any(|end| {
-        let Open::Node(r) = end else { return false };
-        r.checked_sub(base)
-            .and_then(|k| abouts.get(k))
-            .is_some_and(|q| e.is_contained_by(q, 0.0))
+/// ([`split_at_joins`], row PF2528), and all the zero set may have lost at the group lies within
+/// `tol` of that chain's end vertex, `point` its place in space (row PF7363: the square may be
+/// far wider than the tolerance, and holds one node at most, not one near the vertex).
+pub(super) fn joined_at(
+    e: &Join,
+    chains: &[Chain],
+    (abouts, base): (&[Extent2d], usize),
+    tol: f64,
+    point: impl Fn(Point2) -> Point3,
+) -> bool {
+    chains.iter().any(|c| {
+        let ends = c.ends.iter().flatten();
+        ends.zip([c.verts.first(), c.verts.last()])
+            .any(|(end, tip)| {
+                let (&Open::Node(r), Some(tip)) = (end, tip) else {
+                    return false;
+                };
+                r.checked_sub(base)
+                    .and_then(|k| abouts.get(k))
+                    .is_some_and(|q| e.uv.is_contained_by(q, 0.0))
+                    && e.reach(point(tip.0)) <= tol
+            })
     })
 }
 
@@ -6383,7 +6398,7 @@ pub(super) fn traced(
     // The squares the cells' traces proved a saddle about them (row PF2415).
     let mut abouts: Vec<Extent2d> = Vec::new();
     // The node groups on the cells' inner edges left to the floor join (row PF2528).
-    let mut joins: Vec<Extent2d> = Vec::new();
+    let mut joins: Vec<Join> = Vec::new();
     // The most a square read on a remade field said of the exact surfaces (PF2450).
     let mut banded = Band::Clear;
     // The pieces whose only answer is touches: a run of them along a curve may be a
@@ -6799,9 +6814,13 @@ pub(super) fn traced(
     split_at_joins(&mut chains, &tangent, &abouts, base);
     // Row PF2528: a node group on a cell's inner edge whose edges read no crossing has its
     // node where a floor's end was joined, inside a square proved a saddle about it (one
-    // node at most there), and the crossing chain is split there; any other is refused.
-    if let Some(e) = joins.iter().find(|e| !joined_at(e, &chains, &abouts, base)) {
-        return Err(unresolved_at(ns.point(e.mid()), tol));
+    // node at most there), and the crossing chain is split there, at a vertex within the
+    // tolerance of all the group may hide; any other is refused.
+    if let Some(e) = joins
+        .iter()
+        .find(|e| !joined_at(e, &chains, (&abouts, base), tol, |uv| ns.point(uv)))
+    {
+        return Err(unresolved_at(ns.point(e.uv.mid()), tol));
     }
     if floors.is_empty() && overlaps.is_empty() {
         leave_rim(ns, &mut chains, &run_ends, &near, tol);
@@ -7032,7 +7051,7 @@ pub(super) fn traced(
                 closed,
                 chain,
                 CurveBound::ToIntersection,
-                nodes,
+                &nodes,
             );
             let written = match (written, refuted.as_deref_mut(), kept) {
                 (Err(SsiError::Refuted { at, gap }), Some(list), Some(run)) => {
@@ -7082,7 +7101,7 @@ pub(super) fn traced(
                         closed,
                         chain,
                         CurveBound::ToSurfaces,
-                        [None; 2],
+                        &[None; 2],
                     )?
                     .map(|b| (b, hull))
                 }

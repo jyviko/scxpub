@@ -40,9 +40,10 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{Surface, end_reach};
 
-use super::{Cut, Patch, Rim, RimPoint, Rims, StretchEnd, Work, on_side, ordered};
+use super::super::loops::Side;
+use super::{Cut, Patch, Rim, RimPoint, Rims, SIDES, StretchEnd, Work, on_side, ordered};
 
 /// The most times the way back to the stretch's end is halved: past the last the piece left is
 /// as short as the parameter's rounding.
@@ -64,39 +65,130 @@ const BOXES: usize = 4096;
 /// - an end of the stretch is on `p`'s side: its parameter is the side's to the rounding of
 ///   that parameter's own range, and the side's point there is within `tol` of it;
 /// - the side from there to `p` runs along the other patch: a pcurve clipped into that patch's
-///   extent is within `tol` of it at every parameter ([`Work::runs_along`]);
-/// - from there to past `p`, to where the side is further than `tol` from the other patch or
-///   ends, the side meets the other patch nowhere further than `tol` along it from the
-///   stretch's end ([`Work::stays_off`]).
+///   extent is within [`end_reach`] of it at every parameter ([`Work::runs_along`]);
+/// - from there to past `p`, to where the side is further than [`end_reach`] from the other patch or
+///   ends, the side meets the other patch nowhere further along it from the stretch's end
+///   than that end's reach, `tol` or as far as the caller takes a meeting for the stretch's
+///   own ([`Work::stays_off`]).
+///
+/// The bound shown of the side is so not `tol` but the one the search that gives `p` holds an
+/// overlap's end to, a 64th of `tol` more: held to `tol`, a `p` just past it would never be proved
+/// (row PF7882). No caller reads the answer as `tol`: it drops a start and gives no curve and no
+/// distance. The stretch's end is still held to its own reach, and a meeting to that.
 ///
 /// What cannot be proved is no contact.
 // perf: a pcurve and some tens to hundreds of enclosures of the two patches for each such point
 // next to a stretch, on pairs the sides gave no answer for.
 pub(in crate::general) fn in_contact(
-    (s, e): ([&Surface; 2], [&Extent2d; 2]),
+    pair: ([&Surface; 2], [&Extent2d; 2]),
     p: &RimPoint,
-    ends: &[StretchEnd],
+    ends: &[(StretchEnd, Length)],
     res: Resolution,
     tol: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Cut> {
-    let [Surface::Nurbs(a), Surface::Nurbs(b)] = s else {
-        return Ok(false);
-    };
     let rounding = gamma(64) * p.point.to_vec().length();
     if p.gap.mm() <= rounding {
         return Ok(false);
     }
-    let (own, side) = p.on;
+    // `p` may be the end of an overlap, which stands that far off at the most (row PF7882).
+    let near = Length::from_mm(end_reach(tol.mm()));
+    on_rim(pair, p.on, res, near, budget, stop, |w, rim| {
+        for (end, reach) in ends {
+            let [uv, _] = ordered(p.on.0, end.uv);
+            let (c, t) = rim.across_and_along(uv);
+            let from = rim.ivl.clamp_value(t);
+            if (c - rim.at).abs() > EFF_ZERO_SQRT * rim.held().length() {
+                continue;
+            }
+            let Some(off) = strays(rim, from, end.point) else {
+                continue;
+            };
+            let room = (Ivl::from(reach.mm()) - Ivl::from(off)).lo;
+            if room >= 0.0 && w.runs_to(rim, SideEnd { t: from, room }, p.t)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+    .map(|x| x.unwrap_or(false))
+}
+
+/// Whether `start` is in one contact with one of `ends` (row PF7637), each a point near both
+/// patches and its parameters on them: some side of a patch passes within `tol` of both points,
+/// and is within `tol` of the other patch all the way between ([`Work::stays_within`]). Both are
+/// proved. Every side is asked, whichever the start was found on: a start at a patch's corner is
+/// on two. Unlike [`in_contact`] this says nothing about where in the contact the side goes
+/// through the patch, and it may do so more than once.
+// perf: a pcurve for each side and end where the side is within the tolerance of both points.
+pub(in crate::general) fn in_one_contact(
+    pair: ([&Surface; 2], [&Extent2d; 2]),
+    start: (Point3, [Point2; 2]),
+    ends: &[(Point3, [Point2; 2])],
+    res: Resolution,
+    tol: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Cut> {
+    let near = |rim: &Rim<'_>, (p, uv): (Point3, [Point2; 2])| {
+        let [uv, _] = ordered(rim.on.0, uv);
+        let t = rim.ivl.clamp_value(rim.across_and_along(uv).1);
+        strays(rim, t, p)
+            .is_some_and(|off| off <= tol.mm())
+            .then_some(t)
+    };
+    let mut undecided = false;
+    for on in [0, 1]
+        .into_iter()
+        .flat_map(|own| SIDES.map(|side| (own, side)))
+    {
+        let joins = on_rim(pair, on, res, tol, budget, stop, |w, rim| {
+            let Some(to) = near(rim, start) else {
+                return Ok(false);
+            };
+            for from in ends.iter().filter_map(|&end| near(rim, end)) {
+                if w.stays_within(rim, from, to)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        });
+        match joins {
+            Ok(Some(true)) => return Ok(true),
+            Ok(_) => {}
+            Err(Cut::Undecided) => undecided = true,
+            Err(end @ Cut::End(_)) => return Err(end),
+        }
+    }
+    if undecided {
+        Err(Cut::Undecided)
+    } else {
+        Ok(false)
+    }
+}
+
+/// What `ask` answers of the side `on` of the pair, under `tol`. `None` where a patch is no net
+/// or the side is off the other patch all along.
+fn on_rim<T>(
+    (s, e): ([&Surface; 2], [&Extent2d; 2]),
+    (own, side): (usize, Side),
+    res: Resolution,
+    tol: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    ask: impl FnOnce(&mut Work<'_>, &Rim<'_>) -> Result<T, Cut>,
+) -> Result<Option<T>, Cut> {
+    let [Surface::Nurbs(a), Surface::Nurbs(b)] = s else {
+        return Ok(None);
+    };
     let patches = [(s[0], a, e[0]), (s[1], b, e[1])].map(|(s, n, e)| Patch { s, n, e: *e });
     let [this, other] = ordered(own, [&patches[0], &patches[1]]);
-    let tol = tol.mm();
     let mut w = Work {
-        tol,
-        // The pcurve only shows the side within the tolerance: it is no curve of an answer, which
+        tol: tol.mm(),
+        // A pcurve only shows the side within the tolerance: it is no curve of an answer, which
         // is held to half of it.
-        approx: tol,
+        approx: tol.mm(),
         res,
         proofs: Proofs::Prove,
         budget,
@@ -106,31 +198,27 @@ pub(in crate::general) fn in_contact(
         met: Vec::new(),
     };
     let Some(rim) = w.rim(own, side, this, other)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    let held = match rim.axis {
-        ParamAxis::U => this.e.x_interval(),
-        ParamAxis::V => this.e.y_interval(),
-    };
-    for end in ends {
-        let [uv, _] = ordered(own, end.uv);
-        let (c, t) = match rim.axis {
-            ParamAxis::U => (uv.x, uv.y),
-            ParamAxis::V => (uv.y, uv.x),
-        };
-        let from = rim.ivl.clamp_value(t);
-        if (c - rim.at).abs() > EFF_ZERO_SQRT * held.length() {
-            continue;
-        }
-        let Some(off) = strays(&rim, from, end.point) else {
-            continue;
-        };
-        let room = (Ivl::from(tol) - Ivl::from(off)).lo;
-        if room >= 0.0 && w.runs_to(&rim, SideEnd { t: from, room }, p.t)? {
-            return Ok(true);
+    ask(&mut w, &rim).map(Some)
+}
+
+impl Rim<'_> {
+    /// The range of the side's own patch across the side.
+    fn held(&self) -> Extent1d {
+        match self.axis {
+            ParamAxis::U => self.this.e.x_interval(),
+            ParamAxis::V => self.this.e.y_interval(),
         }
     }
-    Ok(false)
+
+    /// `uv` of the side's own patch, as its parameter across the side and along it.
+    fn across_and_along(&self, uv: Point2) -> (f64, f64) {
+        match self.axis {
+            ParamAxis::U => (uv.x, uv.y),
+            ParamAxis::V => (uv.y, uv.x),
+        }
+    }
 }
 
 /// A stretch's end as it lies on a side.
@@ -138,8 +226,8 @@ pub(in crate::general) fn in_contact(
 struct SideEnd {
     /// The side's parameter there.
     t: f64,
-    /// The length along the side from there within which every point is within the tolerance of
-    /// the end: the tolerance less the end's distance from the side's point at `t`.
+    /// The length along the side from there within which every point is within the end's reach
+    /// ([`in_contact`]): the reach less the end's distance from the side's point at `t`.
     room: f64,
 }
 
@@ -169,7 +257,7 @@ impl Work<'_> {
     }
 
     /// Whether `rim`'s point at `t`, of the side's own net, is proved further than the
-    /// tolerance from the other patch.
+    /// tolerance worked with from the other patch.
     fn is_apart(&mut self, rim: &Rim, t: f64) -> Result<bool, Cut> {
         let p = rim.curve.point(t);
         if self.foot(rim.other, p)?.1 <= self.tol {
@@ -290,11 +378,7 @@ impl Work<'_> {
         // roundings of its own.
         // It is a strip of the patch along the side, as thin as its range's rounding: the control
         // points' form of the partials divides by a box's width each way.
-        let held = match rim.axis {
-            ParamAxis::U => rim.this.e.x_interval(),
-            ParamAxis::V => rim.this.e.y_interval(),
-        };
-        let thin = EFF_ZERO * held.length();
+        let thin = EFF_ZERO * rim.held().length();
         let inner = if rim.is_high() {
             rim.at - thin
         } else {
@@ -502,7 +586,6 @@ mod reach_tests {
 
     use scx_curve::{Curve, Curve2};
 
-    use super::super::super::loops::Side;
     use super::*;
 
     const TOL: f64 = 1e-6;

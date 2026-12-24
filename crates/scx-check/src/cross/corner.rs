@@ -48,7 +48,7 @@
 //! frame only; [`widest`] still reads the first face's tangent plane. Over the ball each
 //! face is a graph over it: [`general::height_hessian_over`] proves the
 //! plane a chart of the face over a uv box holding the face's part of the ball
-//! ([`general::ball_box`] cut to the face's own uv box, row `PF1502`: a face's points all
+//! ([`general::ball_cover`] within the face's own uv box, rows `PF1502`, `PF7997`: a face's points all
 //! have parameters in its box, and a patch is not read past its domain; then cut to the
 //! least box over the parts of it whose certified image is not proved past the ball, row
 //! `PF2380`, [`near_part`]) and encloses the height's Hessian there. Where no chart over that box
@@ -1974,19 +1974,19 @@ fn hull(a: Ivl, b: Ivl) -> Ivl {
 }
 
 /// The uv box over which face `f`'s surface is read about `foot` for a ball of `reach`
-/// (module doc, "The plane"): [`general::ball_box`] cut to the face's own uv box, where
+/// (module doc, "The plane"): [`general::ball_cover`] within the face's own uv box, where
 /// every point of the face has its parameters. Chosen up front: the face's points are all
 /// the ball needs, and the cut keeps the box off a patch's parameters past its domain
-/// (2903's corner patches, whose vertex foot is a domain corner).
+/// (2903's corner patches, whose vertex foot is a domain corner). It holds the part of the
+/// face joined to `V` within the reach however the parameters slow down beside `foot` (row
+/// `PF7997`: a box sized from the partials there alone ended before a ridge in the ball).
 /// `own` is the face's uv box ([`Face::uv_box`]); without one the ball's box is read whole.
 /// The box is then cut to [`near_part`] about `s(foot)`: the parameters whose image may
-/// come within `reach` (row `PF2380`).
+/// come within `reach` (row `PF2380`), [`general::image_slack`] added, as `s.point(foot)` is a
+/// rounding of it.
 fn chart_box(s: &Surface, own: Option<Extent2d>, foot: Point2, reach: f64) -> Option<Extent2d> {
-    let bx = general::ball_box(s, foot, reach)?;
-    let bx = match own {
-        Some(own) => bx.intersect(own)?,
-        None => bx,
-    };
+    let bx = general::ball_cover(s, foot, reach, own)?;
+    let reach = (reach + general::image_slack(s, foot)?) * (1.0 + 4.0 * f64::EPSILON);
     near_part(s, bx, s.point(foot), reach)
 }
 
@@ -3411,9 +3411,13 @@ pub(super) fn local(
         // `K` (`plane_hull`) is read with them: within `about` of `V`, the inner disc (under
         // the allowance), the apexes and the tangency (within it too), and the foot.
         let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
-        let Some(wide) = chart_box(s, o, foot, past) else {
+        let (Some(wide), Some(slack)) =
+            (chart_box(s, o, foot, past), general::image_slack(s, foot))
+        else {
             return Local::Open;
         };
+        // the cells are read about `s.point(foot)`, a rounding of the point the reach is from
+        let past = (past + slack) * (1.0 + 4.0 * f64::EPSILON);
         // A face passing twice: every pass's ends within the chart's box (row `PF5395`).
         let held = |e: &Extent2d| {
             e.x_min() >= wide.x_min()
@@ -7507,6 +7511,27 @@ mod tests {
         let along = nn.dot(iv(n));
         let (gx, gy) = (nn.dot(iv(e1)) / along, nn.dot(iv(e2)) / along);
         (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt()
+    }
+
+    /// The box a ball's part of a face is read over holds a ridge in the ball past the parameters
+    /// that the partials at the vertex ask for (row `PF7997`).
+    #[test]
+    fn a_ball_s_part_of_a_face_holds_a_ridge_where_the_parameters_slow_down() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_testkit::data::slowed_net;
+        let net = slowed_net(5.0, |x| if (6.0..6.4).contains(&x) { 1.0 } else { 0.0 });
+        let points = Net::new(net.points.len() / 2, 2, net.points).unwrap();
+        let us = KnotVector::new(3, net.knots_u).unwrap();
+        let vs = KnotVector::new(1, net.knots_v).unwrap();
+        let ridged = NurbsSurface::new(us, vs, points, None).unwrap();
+        let ridged = Surface::Nurbs(std::sync::Arc::new(ridged));
+        let at = |u: f64| ridged.point(Point2::new(u, 0.0));
+        let (foot, reach) = (Point2::new(0.0, 0.0), 6.5);
+        assert!(at(17.0).z > 0.9 && at(17.0).distance(at(0.0)) < reach);
+        let own = Extent2d::from_bounds(-60.0, -60.0, 60.0, 60.0);
+        let bx = chart_box(&ridged, own, foot, reach).unwrap();
+        assert!(bx.x_max() >= 17.0 && bx.x_min() <= -17.0, "{bx:?}");
     }
 
     /// About a torus's outer equator (the crown rim's round, minor 0.5 on major 9.5), the

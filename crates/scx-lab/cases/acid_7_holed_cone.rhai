@@ -80,7 +80,15 @@ if pocket == "yes" {
 if wall > 0.0 {
     // The rounds build since PF7688. PF7834: with nurbs on scx refuses here, with the rounds or without.
     out = shell(out, [[80.0, 0.0, 0.0]], wall);
-    expect(out, #{ check: "clean" });
+    let solids = if pocket == "yes" { 2 } else { 1 };
+    if wall == 2.0 && lean == "18_deg" {
+        let truth = if rounds == "yes" { 202861.602 } else { 202872.719 };
+        let tol = if rounds == "yes" { 0.5 } else { 0.05 };
+        if pocket == "yes" { truth += 85476.453; tol += 0.05; }
+        expect(out, #{ check: "clean", solids: solids, volume: [truth, tol] });
+    } else {
+        expect(out, #{ check: "clean", solids: solids });
+    }
     show(out);
 }
 

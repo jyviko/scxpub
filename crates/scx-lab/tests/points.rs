@@ -37,9 +37,14 @@ fn published() -> Vec<String> {
 /// The published cases whose points are owed their NURBS twins (PF5997): cases and points
 /// published after the twins were first recorded. Every other case's points each have theirs;
 /// remove a case from here once `scx-lab-pin points twins` has added them.
-const TWINS_OWED: [&str; 9] = [
+const TWINS_OWED: [&str; 14] = [
+    "acid_10_grazing_union",
     "acid_1_half_torus",
     "acid_2_spline_tray",
+    "acid_3_padded_block",
+    "acid_4_bored_cube",
+    "acid_5_far_box",
+    "acid_6_needle_ball",
     "acid_8_drum",
     "acid_9_twisted_loft",
     "disc_rim_overflow",
@@ -692,13 +697,14 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
         // the pin's sweep counts the part past the bend's axis negative
         (
             "twisted_star_sweeps",
-            &["arc9_hole_vertex", "arc9_hole_vertex_nurbs"],
+            &["arc9_hole_vertex_nurbs"],
             Passing::Neither,
         ),
         // the same where scx's body is at the derived volume (PF7160)
         (
             "twisted_star_sweeps",
             &[
+                "arc9_hole_vertex",
                 "arc9_along_nurbs",
                 "arc9_tips_nurbs",
                 "arc9_roots_nurbs",

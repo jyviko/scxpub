@@ -34,12 +34,14 @@
 //! the outer bound, and it is kept as the seam (docs/12 `sphere-seam-loop-read-as-slit`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::{EdgeId, FaceRecord, ShellId, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::UnitVec3;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Sphere, Surface};
 
 use super::about::Perpendicular;
@@ -237,7 +239,8 @@ impl Assembler<'_> {
     /// crosses) encloses nothing: beside an edge loop it is no outer bound, and loses the mark
     /// ([`Note::SeamMarkLeft`]); on a sphere it is then an inner slit like any other
     /// ([`Self::inner_slits`]). So a slit still marked outer at loop 0 beside other loops is a
-    /// verified seam, and the only slit kept.
+    /// verified seam, and the only slit kept. A spline closed at two poles has no axis to read an
+    /// angle about: [`Self::spline_seam_outer`].
     pub(super) fn seam_slit_outer(&mut self, fi: usize, work: &mut Work<'_>) {
         let Some(f) = self.faces.get(fi) else { return };
         if f.loops.len() < 2 {
@@ -245,6 +248,10 @@ impl Assembler<'_> {
         }
         // The surface's two poles and the frame about its axis the seam's angle is read in.
         let surface = f.surface.clone();
+        if let Surface::Nurbs(n) = &surface {
+            self.spline_seam_outer(fi, n, work);
+            return;
+        }
         let ps = poles(&surface);
         let frame = match (&surface, revolution(&surface)) {
             (Surface::Sphere(_), _) => Perpendicular::of(&surface),
@@ -326,6 +333,117 @@ impl Assembler<'_> {
             }
             None => {}
         }
+    }
+
+    /// [`Self::seam_slit_outer`] for the spline `n` of face `fi`, closed at two poles whichever
+    /// parameter goes round. The seam is the first slit from one pole to the other that lies
+    /// along one of the spline's meridians ([`Self::column_of`]) and that the other loops are
+    /// proved to keep clear of ([`Self::keeps_clear`]). A spline closed round `v` is exchanged
+    /// for the same surface with `u` and `v` swapped, as [`Self::seam_face`] exchanges it.
+    ///
+    /// The pin reads the seam's angle about the world's z axis here, which a spline need not go
+    /// round, and leaves a spline closed round `v` out: its seam is then dropped as a slit, and
+    /// the face is what the rim cuts off (docs/12 `spline-seam-loop-round-v-read-as-slit`). Where
+    /// no slit is shown to be the seam, the face is left as read, a slit marked outer included.
+    fn spline_seam_outer(&mut self, fi: usize, n: &NurbsSurface<3>, work: &mut Work<'_>) {
+        let Some(f) = self.faces.get(fi) else { return };
+        let slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = f
+            .loops
+            .iter()
+            .enumerate()
+            .filter_map(|(li, l)| slit_path(l).map(|p| (li, p)))
+            .collect();
+        if slits.is_empty() {
+            return;
+        }
+        let round_v = n.period(ParamAxis::U).is_none() && n.period(ParamAxis::V).is_some();
+        let turned = round_v.then(|| Arc::new(n.swapped()));
+        let n = turned.as_deref().unwrap_or(n);
+        let surface = Surface::Nurbs(turned.clone().unwrap_or_else(|| Arc::new(n.clone())));
+        let [south, north] = poles(&surface)[..] else {
+            return;
+        };
+        let ends = [south.point, north.point];
+        if (ends[0] - ends[1]).length() <= self.allowance() {
+            return;
+        }
+        let seam = slits.iter().find(|(_, path)| {
+            self.runs_between(path, ends)
+                && self
+                    .column_of(path, &surface, n, work)
+                    .is_some_and(|_| self.keeps_clear(fi, path, ends, work))
+        });
+        let Some(&(seam, _)) = seam else { return };
+        let Some(f) = self.faces.get_mut(fi) else {
+            return;
+        };
+        let l = f.loops.remove(seam);
+        f.loops.insert(0, l);
+        f.marked = true;
+        if turned.is_some() {
+            f.surface = surface;
+            f.natural = !f.natural;
+            f.given.clear();
+        }
+    }
+
+    /// Whether `path` runs from one of the points `ends` to the other, within the allowance.
+    fn runs_between(&self, path: &[(EdgeId, Sense)], [south, north]: [Point3; 2]) -> bool {
+        let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
+            return false;
+        };
+        let at = |u| self.start_of(u).and_then(|v| self.point_of(v));
+        let (Some(a), Some(b)) = (at(first), at((last.0, last.1.reversed()))) else {
+            return false;
+        };
+        let near = |p: Point3, q: Point3| (p - q).length() <= self.allowance();
+        (near(a, south) && near(b, north)) || (near(a, north) && near(b, south))
+    }
+
+    /// Whether every loop of face `fi` that is no slit is proved farther than the allowance from
+    /// `path`, a cut from pole to pole ([`scx_curve::Curve::meetings`]): one that goes round
+    /// the poles crosses it. A `VERTEX_LOOP` at a pole crosses nothing. One anywhere else declines
+    /// the seam: how near `path` it is is not asked, and the face waits for that point anyway
+    /// ([`Waits::VertexLoop`]).
+    fn keeps_clear(
+        &self,
+        fi: usize,
+        path: &[(EdgeId, Sense)],
+        poles: [Point3; 2],
+        work: &mut Work<'_>,
+    ) -> bool {
+        let Some(f) = self.faces.get(fi) else {
+            return false;
+        };
+        let reach = self.allowance();
+        let at_a_pole = |p: Point3| poles.iter().any(|q| (p - *q).length() <= reach);
+        if !f
+            .points
+            .iter()
+            .all(|&v| self.point_of(v).is_some_and(at_a_pole))
+        {
+            return false;
+        }
+        let rims = f.loops.iter().filter(|l| slit_path(l).is_none()).flatten();
+        for &(e, _) in rims {
+            for &(c, _) in path {
+                let (Some(x), Some(y)) = (self.edge_in(e), self.edge_in(c)) else {
+                    return false;
+                };
+                let met = x.curve.meetings(
+                    x.interval,
+                    &y.curve,
+                    y.interval,
+                    reach,
+                    work.budget,
+                    work.stop,
+                );
+                if !met.is_ok_and(|m| m.proved && m.meets.is_empty()) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The middle of the edge of `path` farthest from `frame`'s axis (the pin's `mark_seam_outer`
@@ -589,7 +707,7 @@ impl Assembler<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use std::sync::Arc;
 
@@ -611,8 +729,7 @@ mod tests {
     /// pass keeps the meridian's edge, whichever of the spline's parameters goes round, and
     /// says no [`Note::SlitDropped`]. The spline cut at its equator has one pole: there a slit
     /// from the rim's plane up is left out, with its face and its one edge told. Asked of the
-    /// pass alone: no body is made of the first, as a seam written so is read on a sphere and a
-    /// revolution only ([`Assembler::seam_slit_outer`]).
+    /// pass alone; the bodies are read in `tests/analytic.rs`.
     #[test]
     fn a_meridian_from_pole_to_pole_is_kept_whichever_parameter_goes_round() {
         let (o, r) = (Point3::ORIGIN, Length::from_mm(5.0));
@@ -701,6 +818,110 @@ mod tests {
             assert_eq!(kept, !dropped, "{what}");
             let want: &[(u64, usize)] = if dropped { &[(7, 1)] } else { &[] };
             assert_eq!(told, want, "{what}");
+        }
+    }
+
+    /// Whether the seam pass takes the meridian from pole to pole for the seam of the face of
+    /// [`a_meridian_from_pole_to_pole_is_kept_whichever_parameter_goes_round`]'s whole sphere,
+    /// its rim a loop beside it, with a `VERTEX_LOOP` at `point` and, where `second`, another
+    /// slit from the equator at +y half way up.
+    fn takes_the_seam(round_v: bool, point: Option<Point3>, second: bool) -> bool {
+        let (o, r) = (Point3::ORIGIN, Length::from_mm(5.0));
+        let [x, y, z] =
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|[x, y, z]| Vec3::new(x, y, z));
+        let ball = Sphere::new(Frame::new(o, z, x).unwrap(), r, Sense::Forward).unwrap();
+        let all = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let net = Surface::Sphere(ball).to_nurbs(&all).unwrap().with_periods();
+        let doc = Document::default();
+        let mut asm = Assembler::new(
+            &doc,
+            SolidOrSheet::Sheet,
+            Uncertainty::Stated(1e-6),
+            crate::ProvedTo::Document,
+            vec![ShellSpec {
+                entity: 1,
+                role: ShellRole::Outer,
+                reversed: false,
+            }],
+            None,
+        );
+        let mut edge = |key: u64, at: Frame, r: f64, [a, b]: [Point3; 2]| {
+            let start = asm.add_vertex(key, a).unwrap();
+            let end = if a == b {
+                start
+            } else {
+                asm.add_vertex(key + 1, b).unwrap()
+            };
+            let k = Circle::new(at, Length::from_mm(r), Sense::Forward).unwrap();
+            let spec = EdgeSpec {
+                entity: key,
+                curve_entity: key + 1000,
+                curve: Curve::Circle(k),
+                start,
+                end,
+                same_sense: true,
+            };
+            asm.add_edge(spec, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+        };
+        let c = Vec3::new(-0.6, 0.0, 0.8);
+        let at = o + c * 4.8;
+        let rim = edge(10, Frame::new(at, c, y).unwrap(), 1.4, [at + y * 1.4; 2]);
+        let up = Frame::new(o, y * -1.0, x).unwrap();
+        let (seam, s) = edge(20, up, 5.0, [o - z * 5.0, o + z * 5.0]);
+        let mut loops = vec![vec![rim], vec![(seam, s), (seam, s.reversed())]];
+        if second {
+            let half = 5.0 * core::f64::consts::FRAC_1_SQRT_2;
+            let up = Frame::new(o, x, y).unwrap();
+            let (e, s) = edge(30, up, 5.0, [o + y * 5.0, o + y * half + z * half]);
+            loops.insert(1, vec![(e, s), (e, s.reversed())]);
+        }
+        let points = point
+            .map(|p| asm.add_vertex(40, p).unwrap().id())
+            .into_iter()
+            .collect();
+        asm.add_face(FaceSpec {
+            entity: 7,
+            shell: 0,
+            surface: Surface::Nurbs(Arc::new(if round_v { net.swapped() } else { net })),
+            natural: !round_v,
+            bounds: loops
+                .into_iter()
+                .map(|uses| BoundSpec {
+                    uses,
+                    outer: false,
+                    pcurves: Vec::new(),
+                })
+                .collect(),
+            points,
+        });
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = super::super::Work {
+            budget: &mut budget,
+            stop: &stop,
+        };
+        asm.seam_slit_outer(0, &mut work);
+        let f = &asm.faces[0];
+        f.marked && f.loops[0].first().is_some_and(|u| u.0 == seam)
+    }
+
+    /// A spline's seam is taken beside a rim alone, beside a point at a pole, and beside another
+    /// slit clear of it. A point anywhere else on the face declines it: on the seam, a hair
+    /// (0.01 mm) off it, or far from it.
+    #[test]
+    fn a_splines_seam_is_declined_beside_a_point_off_its_poles() {
+        for round_v in [false, true] {
+            let at = |x: f64, y: f64, z: f64| Some(Point3::new(x, y, z));
+            assert!(takes_the_seam(round_v, None, false), "{round_v}");
+            assert!(takes_the_seam(round_v, None, true), "{round_v}");
+            assert!(takes_the_seam(round_v, at(0.0, 0.0, 5.0), false));
+            for p in [
+                at(5.0, 0.0, 0.0),
+                at((25.0_f64 - 1e-4).sqrt(), 0.01, 0.0),
+                at(0.0, 5.0, 0.0),
+            ] {
+                assert!(!takes_the_seam(round_v, p, false), "{round_v} {p:?}");
+            }
         }
     }
 }

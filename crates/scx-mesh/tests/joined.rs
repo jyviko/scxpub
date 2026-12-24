@@ -1,13 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! Solids that overlap in one mesh are one solid: `reconstruct`, `faceted` and a mesh as a
-//! Boolean's tool count what they share once (row `PF8084`), whatever the order of the solids and triangles and whatever the fit. Volumes
+//! Boolean's tool count what they share once (row `PF8084`), and those that touch are joined
+//! (row `PF8083`), whatever the order of the solids and triangles and whatever the fit. Volumes
 //! by hand.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use core::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Outcome, PlainCx, Removal, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
@@ -94,6 +95,16 @@ fn volume_of(body: &Brep) -> f64 {
     )
     .unwrap()
     .value
+}
+
+/// How many faces `body` has, and shells round its material (each is counted once more round the
+/// void on its other side, which is left out).
+fn counts(body: &Brep) -> [usize; 2] {
+    let solid = body.regions().filter(|r| r.is_solid());
+    [
+        body.faces().count(),
+        solid.map(|r| r.shells().count()).sum(),
+    ]
 }
 
 /// Every order of `n` things.
@@ -369,37 +380,89 @@ fn one_solid_twice_is_one_solid() {
     assert!((volume_of(&r.body) - 8000.0).abs() < 1e-6);
 }
 
-/// Solids that only touch, or stand apart, or in a cavity, share nothing: in a mesh of nothing
-/// else they keep the forms of a mesh without overlaps, 9000, 8125 and 8000 - 1000 + 125. Those
-/// clear of each other are sound. Two on one face keep both faces there, which the check finds.
+/// Two boxes on one another, 10 x 10 x 10 and 10 x 10 x 8, share a whole face corner for corner:
+/// one closed box of 1000 + 800 mm3 and 6 faces with one shell, the 2 pairs of the shared face
+/// named and said. Where the upper box is 5 x 8 x 10 the two share part of a face, no triangle of one
+/// is on a triangle of the other, and they are joined as before: 1000 + 400.
 #[test]
-fn solids_that_share_nothing_are_not_joined() {
+fn boxes_that_share_a_whole_face_are_one_box() {
+    let block = cuboid([0.0; 3], [10.0; 3], true);
+    let whole = cuboid([0.0, 0.0, 10.0], [10.0, 10.0, 18.0], true);
+    for mesh in meshes(&[block.clone(), whole]) {
+        assert_eq!(mesh.fins().len(), 2);
+        assert_eq!((mesh.triangles().len(), mesh.positions().len()), (20, 12));
+        mesh.check_closed().unwrap();
+        let r = run(&mesh, 1e-3).unwrap();
+        assert!((volume_of(&r.body) - 1800.0).abs() < 1e-6);
+        assert_eq!(counts(&r.body), [6, 1]);
+        let doc = Document::default();
+        let full = scx_check::check(&r.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(full.is_clean(), "{:?}", full.list);
+        let said = WarningKind::FinsRemoved { pairs: 2 };
+        assert_eq!(r.warnings.iter().filter(|w| w.kind == said).count(), 1);
+    }
+    let part = cuboid([2.0, 1.0, 10.0], [7.0, 9.0, 20.0], true);
+    for mesh in meshes(&[block, part]) {
+        assert!(mesh.fins().is_empty());
+        assert_eq!(fault(&mesh, 1e-3, 1400.0, 1e-6), None);
+    }
+}
+
+/// A box and a cavity on the same triangles bound nothing: the mesh has no triangle left, all 12
+/// pairs named, and no body is made of it.
+#[test]
+fn a_mesh_of_nothing_but_fins_is_refused_as_empty() {
+    let block = cuboid([0.0; 3], [10.0; 3], true);
+    let turned = block.iter().map(|&[a, b, c]| [a, c, b]);
+    let soup: Soup = block.iter().copied().chain(turned).collect();
+    let mesh = weld(&soup, Weld::Exact, &Document::default()).unwrap();
+    assert_eq!((mesh.triangles().len(), mesh.fins().len()), (0, 12));
+    let e = run(&mesh, 1e-3).unwrap_err();
+    assert!(matches!(e, MeshError::Refused(MeshRefusal::Empty)), "{e:?}");
+
+    // The cavity's sides divided along their other diagonals: no triangle is on another, so
+    // there is no fin, and four triangles are on each edge of the box.
+    let soup = [block, cuboid([0.0; 3], [10.0; 3], false)].concat();
+    let e = weld(&soup, Weld::Exact, &Document::default()).unwrap_err();
+    assert!(
+        matches!(e, MeshError::Refused(MeshRefusal::NonManifoldEdge { .. })),
+        "{e:?}"
+    );
+}
+
+/// Solids that stand apart, or in a cavity of another and clear of it, share nothing: each keeps
+/// the form of a mesh without overlaps, 8125 and 8000 - 1000 + 125, and the body is sound.
+#[test]
+fn solids_clear_of_each_other_are_not_joined() {
     let block = || cuboid([0.0; 3], [20.0; 3], true);
     let hollow = || cuboid([5.0; 3], [15.0; 3], false);
     let cases = [
         (
-            "on a face",
-            vec![block(), cuboid([20.0, 5.0, 5.0], [30.0, 15.0, 15.0], true)],
-            9000.0,
-            false,
-        ),
-        (
             "apart",
             vec![block(), cuboid([25.0; 3], [30.0; 3], true)],
             8125.0,
-            true,
+            2,
+        ),
+        (
+            "past the resolution",
+            vec![
+                block(),
+                cuboid([20.00002, 5.0, 5.0], [30.00002, 15.0, 15.0], true),
+            ],
+            9000.0,
+            2,
         ),
         (
             "in the cavity",
             vec![block(), hollow(), cuboid([7.0; 3], [12.0; 3], true)],
             7125.0,
-            true,
+            3,
         ),
     ];
     let doc = Document::default();
     let deviation = Length::from_mm(1e-3);
     let mut wrong = Vec::new();
-    for (name, shells, want, clear) in &cases {
+    for (name, shells, want, apart) in &cases {
         for (i, m) in meshes(shells).iter().enumerate() {
             let made = run(m, 0.05).map(|r| (matches!(r.form, Form::Joined { .. }), r.body));
             let facets = faceted(m, Fit { deviation }, &mut PlainCx::new().cx(&doc));
@@ -413,14 +476,15 @@ fn solids_that_share_nothing_are_not_joined() {
                 };
                 let v = volume_of(&body);
                 let full = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full);
-                let list = format!("{:?}", full.unwrap().list);
-                let found = if *clear {
-                    list == "[]"
-                } else {
-                    list.contains("ShellsTouch")
-                };
-                if joined || (v - want).abs() > 1e-6 || !found {
-                    wrong.push((name, i, format!("joined {joined}, {v}, {list}")));
+                let full = full.unwrap();
+                let [_, shells] = counts(&body);
+                let good = !joined && (v - want).abs() <= 1e-6 && shells == *apart;
+                if !(good && full.is_clean()) {
+                    wrong.push((
+                        name,
+                        i,
+                        format!("joined {joined}, {v}, {shells} shells, {:?}", full.list),
+                    ));
                 }
             }
         }
@@ -431,6 +495,222 @@ fn solids_that_share_nothing_are_not_joined() {
         wrong.len(),
         wrong.first()
     );
+}
+
+/// Solids that touch are joined, in every order of them (row `PF8083`): on a part of a face, on an
+/// island in one, in a row, within the resolution (half of it apart: the union closes the gap),
+/// on the wall of a cavity, on a part of an edge, and with an edge on a face. No face is left
+/// inside; where they meet along a line only, both keep theirs, and the body is sound. The pin
+/// joins those that share an area too, 9000, 2000 and 2360.
+#[test]
+fn solids_that_touch_are_one_sound_body() {
+    let b = |lo, hi| cuboid(lo, hi, true);
+    let ten = || b([0.0; 3], [10.0; 3]);
+    let block = || b([0.0; 3], [20.0; 3]);
+    let cases = [
+        (
+            "an island on a face",
+            vec![block(), b([20.0, 5.0, 5.0], [30.0, 15.0, 15.0])],
+            9000.0,
+            [11, 1],
+        ),
+        (
+            "part of a face",
+            vec![ten(), b([10.0, 5.0, 5.0], [20.0, 15.0, 15.0])],
+            2000.0,
+            [12, 1],
+        ),
+        (
+            "three in a row",
+            vec![
+                ten(),
+                b([10.0, 2.0, 2.0], [20.0, 8.0, 8.0]),
+                b([20.0, 0.0, 0.0], [30.0, 10.0, 10.0]),
+            ],
+            2360.0,
+            [16, 1],
+        ),
+        (
+            "within the resolution",
+            vec![ten(), b([10.0 + 5e-6, 2.0, 2.0], [20.0, 8.0, 8.0])],
+            1360.0,
+            [11, 1],
+        ),
+        (
+            "on the wall of a cavity",
+            vec![
+                block(),
+                cuboid([5.0; 3], [15.0; 3], false),
+                b([5.0, 7.0, 7.0], [10.0, 12.0, 12.0]),
+            ],
+            7125.0,
+            [17, 2],
+        ),
+        (
+            "part of an edge",
+            vec![ten(), b([10.0, 10.0, 3.0], [20.0, 20.0, 7.0])],
+            1400.0,
+            [12, 2],
+        ),
+        (
+            "an edge on a face",
+            vec![block(), round(4, 4.0, 0.0, [24.0, 10.0], [5.0, 15.0])],
+            8320.0,
+            [12, 2],
+        ),
+    ];
+    let room = weld(
+        &cuboid([-20.0; 3], [40.0; 3], true),
+        Weld::Exact,
+        &Document::default(),
+    );
+    let room = run(&room.unwrap(), 0.05).unwrap().body;
+    let mut wrong = Vec::new();
+    for (name, shells, want, parts) in &cases {
+        for (i, m) in meshes(shells).iter().enumerate() {
+            let why = [0.05, 0.002]
+                .into_iter()
+                .find_map(|fit| fault(m, fit, *want, 1e-3))
+                .or_else(|| facet_fault(m, &room, *want));
+            let count = run(m, 0.05).map(|r| counts(&r.body));
+            if why.is_some() || count.as_ref().ok() != Some(parts) {
+                wrong.push((name, i, why, count));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// A gap of half the resolution between two solids of a mesh, closed, is said by every read: the
+/// body of `reconstruct` and of `faceted` keeps the removal's record, whose bounds hold the 36 mm2
+/// of the small one's face and the gap over it and are at most both faces', and they and the mesh as a tool warn of it.
+#[test]
+fn a_gap_closed_between_two_solids_is_said() {
+    let gap = [
+        cuboid([0.0; 3], [10.0; 3], true),
+        cuboid([10.0 + 5e-6, 2.0, 2.0], [20.0, 8.0, 8.0], true),
+    ];
+    let doc = Document::default();
+    let fit = Fit {
+        deviation: Length::from_mm(1e-3),
+    };
+    let room = weld(&cuboid([-20.0; 3], [40.0; 3], true), Weld::Exact, &doc);
+    let room = run(&room.unwrap(), 0.05).unwrap().body;
+    let kept = |b: &Brep| {
+        matches!(b.removed(), [r] if r.how == Removal::Closed
+            && (36.0 - 1e-6..=136.0).contains(&r.area)
+            && (36.0 * 5e-6 * (1.0 - 1e-6)..=136.0 * 1.001e-5).contains(&r.bound))
+    };
+    let closed = WarningKind::FeatureRemoved {
+        how: Removal::Closed,
+    };
+    let warned = |all: &[Warning]| all.iter().any(|w| w.kind == closed);
+    for (i, m) in meshes(&gap).iter().enumerate() {
+        let r = run(m, 0.05).unwrap();
+        assert!(kept(&r.body), "{i}: {:?}", r.body.removed());
+        assert!(warned(&r.warnings()), "{i}: {:?}", r.warnings());
+        let f = faceted(m, fit, &mut PlainCx::new().cx(&doc)).unwrap().made;
+        assert!(kept(&f.body), "{i}: {:?}", f.body.removed());
+        assert!(warned(&f.warnings()), "{i}: {:?}", f.warnings());
+        let mut plain = PlainCx::new();
+        let cut = mesh_boolean(&room, m, BooleanOp::Subtract, fit, &mut plain.cx(&doc));
+        let cut = cut.unwrap().done;
+        assert!(
+            warned(&cut.report.warnings),
+            "{i}: {:?}",
+            cut.report.warnings
+        );
+    }
+}
+
+/// Round bars of radius 3 (64 sides), each made a cylinder, that touch: standing on a block, lying
+/// on it along one line, two side by side, and one in a cavity of its own size that is longer.
+/// The volumes are the cylinders'.
+#[test]
+fn a_round_bar_that_touches_is_joined() {
+    let block = || cuboid([0.0; 3], [20.0; 3], true);
+    let nine_pi = 4.5 * TAU;
+    let inward = |soup: Soup| -> Soup {
+        soup.into_iter()
+            .map(|[p, q, r]| [p, r, q])
+            .collect::<Soup>()
+    };
+    let cases = [
+        (
+            "standing",
+            vec![block(), round(64, 3.0, 0.0, [10.0, 10.0], [20.0, 30.0])],
+            8000.0 + 10.0 * nine_pi,
+            [8, 1],
+        ),
+        (
+            "lying",
+            vec![block(), round(64, 3.0, 0.0, [23.0, 10.0], [5.0, 15.0])],
+            8000.0 + 10.0 * nine_pi,
+            [9, 2],
+        ),
+        (
+            "side by side",
+            vec![
+                round(64, 3.0, 0.0, [0.0, 0.0], [0.0, 10.0]),
+                round(64, 3.0, TAU / 2.0, [6.0, 0.0], [2.0, 8.0]),
+            ],
+            16.0 * nine_pi,
+            [6, 2],
+        ),
+        (
+            "in its hole",
+            vec![
+                block(),
+                inward(round(64, 3.0, 0.0, [10.0, 10.0], [5.0, 15.0])),
+                round(64, 3.0, 0.0, [10.0, 10.0], [5.0 + 1e-7, 12.0]),
+            ],
+            8000.0 - 3.0 * nine_pi,
+            [9, 2],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, shells, want, parts) in &cases {
+        for (i, m) in meshes(shells).iter().enumerate() {
+            let why = fault(m, 0.05, *want, 1e-3);
+            let count = run(m, 0.05).map(|r| counts(&r.body));
+            if why.is_some() || count.as_ref().ok() != Some(parts) {
+                wrong.push((name, i, why, count));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// Two boxes whose meshes share an edge, corner for corner, are refused by its name, as the pin
+/// refuses them: four triangles run it.
+#[test]
+fn solids_on_one_mesh_edge_are_refused_by_name() {
+    let ten = || cuboid([0.0; 3], [10.0; 3], true);
+    for other in [
+        cuboid([10.0, 10.0, 0.0], [20.0, 20.0, 10.0], true),
+        cuboid([10.0, 0.0, 0.0], [20.0, 5.0, 10.0], true),
+    ] {
+        for shells in [[ten(), other.clone()], [other.clone(), ten()]] {
+            let got = weld(&shells.concat(), Weld::Exact, &Document::default());
+            assert!(
+                matches!(
+                    got,
+                    Err(MeshError::Refused(MeshRefusal::NonManifoldEdge { .. }))
+                ),
+                "{got:?}"
+            );
+        }
+    }
 }
 
 /// The same plate is refused in every order of the solids beside two cubes that overlap, and

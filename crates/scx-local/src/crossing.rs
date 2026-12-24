@@ -719,6 +719,7 @@ fn resolve_face(
                     budget: &mut budget,
                     stop,
                     calls: 0,
+                    balls: BTreeMap::new(),
                     carry: None,
                     given: BTreeMap::new(),
                     images: BTreeMap::new(),

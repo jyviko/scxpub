@@ -2,7 +2,7 @@
 //! The normals an edge comes in to at a pole, against planes and closed forms.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use super::{End, Leg, end, normal};
+use super::{End, Leg, end, net_normal, normal};
 use scx_brep::op::PlainCx;
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
@@ -653,4 +653,85 @@ fn an_edge_one_ulp_long_is_read_from_inside_at_both_ends() {
         let got = end(&body, edge, t, (tol, 5e-6), &mut budget, &stop).unwrap();
         assert_eq!((got.tangent, got.held), (false, true), "{t}");
     }
+}
+
+/// The normal of `net` for an edge that runs from `from` to `to` in its parameters, its point's foot
+/// found at `foot`.
+fn at_foot(
+    net: &NurbsSurface<3>,
+    [from, to]: [[f64; 2]; 2],
+    foot: [f64; 2],
+) -> Option<(Vec3, f64)> {
+    let curve = pcurve(&[from, to], [0.0, 1.0]);
+    let foot = Some(Point2::new(foot[0], foot[1]));
+    net_normal(net, &leg(&curve, [0.0, 1.0], 1.0), (1e-5, 1e-5), foot)
+}
+
+/// The walls over a polygon in the plane, one unit high along z.
+fn walls_over(at: &[f64], polygon: &[[f64; 2]]) -> NurbsSurface<3> {
+    let points = polygon
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]);
+    let net = Net::new(polygon.len(), 2, points.collect()).unwrap();
+    NurbsSurface::new(knots(1, at), knots(1, &[0.0, 0.0, 1.0, 1.0]), net, None).unwrap()
+}
+
+/// An edge that starts on the seam of a round wall held as a net, and leaves it on the net's last
+/// side or on its first, has the wall's normal there, whichever of the net's two ends the foot of its
+/// point is found on (row PF8248: the two were taken for one end read a whole turn off). A pcurve
+/// that starts further from the seam than the tolerance, or a foot at another height, is not read.
+#[test]
+fn an_edge_that_starts_on_a_closed_nets_seam_has_the_normal_of_its_own_side() {
+    use scx_num::extent2d::Extent2d;
+    let whole = 10.0 * core::f64::consts::TAU;
+    let wall =
+        scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let net = wall
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, whole, 60.0).unwrap())
+        .unwrap();
+    for (start, into) in [(whole, -1.0), (0.0, 1.0)] {
+        let end = [start + 20.0 * into, 45.0];
+        for off in [0.0, 1e-7] {
+            let from = [start + off * into, 40.0];
+            for foot in [0.0, whole] {
+                let (n, error) = at_foot(&net, [from, end], [foot, 40.0])
+                    .unwrap_or_else(|| panic!("from {from:?}, foot {foot}: not read"));
+                assert!(
+                    (n - Vec3::X).length() <= 1e-12 && error <= 1e-10,
+                    "from {from:?}, foot {foot}: {n:?}, {error:e}"
+                );
+            }
+        }
+        let other = whole - start;
+        let far = [start + 1e-3 * into, 40.0];
+        assert!(
+            at_foot(&net, [far, end], [other, 40.0]).is_none(),
+            "{far:?}"
+        );
+        let from = [start, 40.0];
+        assert!(
+            at_foot(&net, [from, end], [other, 41.0]).is_none(),
+            "{from:?}"
+        );
+    }
+}
+
+/// Two places of an open net that are within the tolerance in space and lie to either side of a crease
+/// are not a seam's two ends, however far apart their parameters: no normal is read. Nor is one
+/// at a seam with a crease as near it as the pcurve starts.
+#[test]
+fn a_crease_between_a_foot_and_its_station_leaves_the_normal_unread() {
+    let open = walls_over(
+        &[0.0, 0.0, 0.1, 0.9, 1.0, 1.0],
+        &[[0.0, 0.0], [1.0, 0.0], [1.000_003, 0.0], [1.000_003, 1.0]],
+    );
+    let along = |u: f64| [[u, 0.5], [u, 0.75]];
+    assert!(at_foot(&open, along(0.900_000_1), [0.2, 0.5]).is_none());
+
+    let shut = walls_over(
+        &[0.0, 0.0, 0.3, 0.6, 0.999_999, 1.0, 1.0],
+        &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1e-6], [0.0, 0.0]],
+    );
+    let from = |u: f64| [[u, 0.5], [0.8, 0.75]];
+    assert!(at_foot(&shut, from(0.999_998_9), [0.0, 0.5]).is_none());
 }

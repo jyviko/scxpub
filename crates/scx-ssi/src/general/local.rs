@@ -146,6 +146,12 @@ impl Local {
         p + self.c
     }
 
+    /// A point of the world in the frame, rounded at most once, at the size of the frame's
+    /// coordinates or of the point's own.
+    pub(super) fn point_in(&self, p: Point3) -> Point3 {
+        p - self.c
+    }
+
     /// The bits of the local origin, as a key of the moved copies (the same move gives the
     /// same bits of a moved surface).
     pub(super) fn bits(&self) -> [u64; 3] {
@@ -173,7 +179,14 @@ impl Local {
                 gap,
             },
             SsiError::Untraced { at } => SsiError::Untraced { at: self.point(at) },
-            other => other,
+            SsiError::NodeArms { at } => SsiError::NodeArms { at: self.point(at) },
+            SsiError::Ceiling { at, size } => SsiError::Ceiling {
+                at: self.point(at),
+                size,
+            },
+            other @ (SsiError::Procedural { .. } | SsiError::Budget(_) | SsiError::Stopped) => {
+                other
+            }
         }
     }
 

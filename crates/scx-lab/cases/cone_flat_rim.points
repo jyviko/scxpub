@@ -256,3 +256,51 @@ point outside_round_10_nurbs
   expect match
   twin scx PF7026 verdict right=analytic
   equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point touch_round_quarter
+  note The exact touch, round 0.25: the two rounds meet in a sharp line (D97), 6 faces, the volume by integration. The two rounds' nets are 2e-6 apart at the touch, so their section passes it by.
+  row PF7109
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs off
+  param s 0.25
+  pin {"area":82801.45637166424,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1602065.9321018516}
+  expect truth 1602065.981851 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point touch_round_quarter_nurbs
+  note NURBS twin of touch_round_quarter: The exact touch, round 0.25: the two rounds meet in a sharp line (D97), 6 faces, the volume by integration. The two rounds' nets are 2e-6 apart at the touch, so their section passes it by.
+  mode sample
+  param blend round
+  param d 50.0
+  param nurbs on
+  param s 0.25
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  twin pin pin-round-at-a-cone-rim-s-touch-rolled verdict right=undecided
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only
+
+point touch_round_quarter_prove
+  note The exact touch, round 0.25, under Prove: as in Sample.
+  row PF7109
+  mode prove
+  param blend round
+  param d 50.0
+  param nurbs off
+  param s 0.25
+  pin {"area":82801.4563716636,"edges":23,"faces":12,"outcome":"valid","rank":4,"vertices":13,"volume":1602065.9321018516}
+  expect truth 1602065.981851 tol 0.002 bug pin-round-at-a-cone-rim-s-touch-rolled
+
+point touch_round_quarter_prove_nurbs
+  note NURBS twin of touch_round_quarter_prove: The exact touch, round 0.25, under Prove: as in Sample.
+  mode prove
+  param blend round
+  param d 50.0
+  param nurbs on
+  param s 0.25
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":3,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF7026 verdict right=analytic
+  twin pin pin-round-at-a-cone-rim-s-touch-rolled verdict right=undecided
+  equivalence required the images are the same faces, so the rounds must give one body on both: this route reads an analytic cone only

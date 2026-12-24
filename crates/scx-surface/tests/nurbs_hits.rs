@@ -21,6 +21,8 @@
 //!   of the box they were proved in, crosses where `C_x(u) = x0` (PF1936);
 //! - a curve leaving a flat patch from its side close to its plane touches it at its end;
 //!   from a few tolerances inside the side it overlaps it, its feet on the patch (PF2712);
+//! - a line on a flat top leaving a round's contact line from its end touches the round there, at
+//!   any angle; one that runs along that line overlaps it (PF8250);
 //! - a line ending a rounding short of a patch meets it at its end, the hit's `uv` the end's
 //!   own foot, whichever end it is and however steeply it leaves (PF6533);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
@@ -952,6 +954,78 @@ fn a_curve_leaving_a_flat_patch_from_its_side_close_to_its_plane_touches_it_at_i
         panic!("{got:?}");
     };
     assert_eq!(t.min(), 0.0, "{got:?}");
+}
+
+/// A round of radius `r` along `x` from 0 to 10, a quarter turn from the flat top `z = 0` it is
+/// tangent to at `y = 0` down to `y = r`, `z = -r`, as a net exact in both directions.
+fn round_under_a_flat_top(r: f64) -> Surface {
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = [[0.0, 0.0], [r, 0.0], [r, -r]]
+        .iter()
+        .flat_map(|p| [[0.0, p[0], p[1]], [10.0, p[0], p[1]]])
+        .collect();
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let weights = Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), Some(weights))
+        .unwrap()
+        .into()
+}
+
+/// A line on the flat top beside a round that leaves the round's contact line from its end
+/// touches the round there, at whatever angle to that line and whichever way it is read (row
+/// PF8250: at 41 degrees a cutter's edge is within the tolerance of the round over 1.5
+/// tolerances, its feet past the side, and was an overlap that long). One that runs along that
+/// line, or starts inside the round, overlaps it as far as it lies on it.
+#[test]
+fn a_line_on_a_flat_top_leaving_a_rounds_contact_line_touches_the_round_at_its_end() {
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for r in [1.0, 2.0, 3.0] {
+        let s = round_under_a_flat_top(r);
+        for angle in [
+            90.0, 75.0, 60.0, 50.0, 45.0, 41.0, 35.0, 30.0, 20.0, 10.0_f64,
+        ] {
+            let (sin, cos) = (
+                fmath::sin(angle.to_radians()),
+                fmath::cos(angle.to_radians()),
+            );
+            for x in [3.1, 4.7, 5.0] {
+                for (o, d, at) in [
+                    ([x, 0.0, 0.0], [cos, -sin, 0.0], 0.0),
+                    ([x + cos, -sin, 0.0], [-cos, sin, 0.0], 1.0),
+                ] {
+                    let c = line(o, d);
+                    let got = hits(&c, &Extent1d::new(0.0, 1.0).unwrap(), &s, &se).unwrap();
+                    let [CurveSurfaceHit::Point { t, .. }] = got.as_slice() else {
+                        panic!("r {r}, {angle} degrees from {x}, end {at}: {got:?}");
+                    };
+                    assert!((t - at).abs() <= TOL, "r {r}, {angle} from {x}: {got:?}");
+                }
+            }
+        }
+        // Each lies on the round from its start for a thousand tolerances and more: a line a
+        // tolerance off the contact line only a millimetre on, a parabola tangent to it, and a line
+        // that starts a thousandth inside the round, half a tolerance off it at most, and crosses
+        // the contact line. `till` is the `t` where it is off the round.
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let bent = vec![[3.0, 0.0, 0.0], [3.5, 0.0, 0.0], [4.0, -0.5, 0.0]];
+        let bent = Curve::from(NurbsCurve::new(knots, bent, None).unwrap());
+        for (c, till) in [
+            (line([3.0, 0.0, 0.0], [4.0, -4.0 * TOL, 0.0]), 0.25),
+            (bent, (2.0 * TOL).sqrt()),
+            (line([3.0, 0.001, 0.0], [0.75, -0.66, 0.0]), 0.001 / 0.66),
+        ] {
+            let got = hits(&c, &Extent1d::new(0.0, 1.0).unwrap(), &s, &se).unwrap();
+            let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+                panic!("r {r}: {got:?}");
+            };
+            assert_eq!(t.min(), 0.0, "r {r}: {t:?}");
+            assert!(
+                (t.max() - till).abs() < 0.05 * till,
+                "r {r}: {t:?} to {till}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -31,8 +31,8 @@
 //! the triangles it was built from; a fitted body's are each triangle's best face by
 //! normal and distance (see `sources`).
 
-use scx_brep::op::{Cx, Outcome};
-use scx_brep::{Brep, Changes};
+use scx_brep::op::{Cx, Outcome, Warning, WarningKind};
+use scx_brep::{Brep, Changes, Entity, RegionId};
 use scx_make::Span;
 use scx_num::budget::Budget;
 use scx_num::frame::Frame;
@@ -68,8 +68,8 @@ pub struct Reconstructed {
     /// parts each carry their own.
     pub proof: Proof,
     /// What the form's joins said ([`Parted::warnings`](crate::Parted) for shoulder parts,
-    /// row `PF4223`); empty for the other forms.
-    pub warnings: Vec<scx_brep::op::Warning>,
+    /// row `PF4223`), and the fins the mesh's weld took out ([`WarningKind::FinsRemoved`]).
+    pub warnings: Vec<Warning>,
 }
 
 impl Outcome for Reconstructed {
@@ -84,7 +84,7 @@ impl Outcome for Reconstructed {
 
     /// What the form's joins said ([`Reconstructed::warnings`]) and the body's own Sampled
     /// and Decided records ([`marked`](scx_brep::op::marked)), read when asked.
-    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+    fn warnings(&self) -> Cow<'_, [Warning]> {
         Cow::Owned(scx_brep::op::marked(self.warnings.clone(), &self.body))
     }
 
@@ -229,7 +229,9 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
     }
     let mut budget = cx.budget();
     let Some(clean) = threaded(mesh, zone, &mut budget, cx.stop)? else {
-        return whole(mesh, &[], fit, cx, &mut budget);
+        let mut made = whole(mesh, &[], fit, cx, &mut budget)?;
+        made.warnings.extend(fins_removed(mesh));
+        return Ok(made);
     };
     let mut made = whole(
         &clean.mesh,
@@ -238,11 +240,21 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
         cx,
         &mut budget,
     )?;
+    made.warnings.extend(fins_removed(mesh));
     made.proof = clean.proof(made.proof, fit);
     let (body, warning) = clean.noted(made.body, *cx.doc)?;
     made.body = body;
     made.warnings.extend(warning);
     Ok(made)
+}
+
+/// That the weld of `mesh` took fins out ([`TriMesh::fins`]).
+fn fins_removed(mesh: &TriMesh) -> Option<Warning> {
+    let pairs = mesh.fins().len();
+    (pairs > 0).then_some(Warning {
+        entity: Entity::Region(RegionId::OUTSIDE),
+        kind: WarningKind::FinsRemoved { pairs },
+    })
 }
 
 /// [`reconstruct`] of a closed mesh with no needles and a checked fit, charged to `budget`; the

@@ -53,7 +53,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
 
-use crate::{StandIn, Surface};
+use crate::{Definition, SpindleView, StandIn, Surface};
 
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
@@ -61,6 +61,7 @@ pub use exact::{ExactRound, SpindleRound, Still, linear, sections_exact};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;
+pub use net::rim::{Rim, RimError, RimOff, rim};
 pub use net::{
     BALLS_FOLD_BASIS, BlendNet, DefinitionJet, ExtrusionRound, Folding, Leader, NetError, NetFit,
     NetParts, PartsCause, SpanBound, SpanClaim, SpanProof, Undecided,
@@ -126,6 +127,10 @@ pub struct Support {
     side: Side,
     rail: Curve2,
     stand_in: Option<Arc<StandIn>>,
+    /// The spindle torus the surface is ([`Support::on_spindle`]). No [`StandIn`]: it is read
+    /// from the surface's own definition, so it holds everywhere on it and has no proof to keep;
+    /// no record writes it.
+    spindle: Option<Arc<SpindleView>>,
     /// The faces rolled off ([`Support::led_by`]): one per end a link's spine runs on past
     /// (row `PF6113`: a rim chamfer over a round's tangent line at both its joints), or the
     /// roll-on piece's one.
@@ -175,6 +180,7 @@ impl Support {
             side,
             rail,
             stand_in: None,
+            spindle: None,
             leads: None,
         }
     }
@@ -196,8 +202,43 @@ impl Support {
             side,
             rail,
             stand_in: Some(Arc::new(stand_in)),
+            spindle: None,
             leads: None,
         }
+    }
+
+    /// The same support read as the spindle torus its surface is, where it is one: an arc
+    /// revolved about an axis its circle reaches past ([`Revolution::spindle`]), all of it on one
+    /// side of the axis ([`SpindleView::generator_part`]: a band of the apple or of the lemon). A
+    /// [`Surface::Torus`] holds neither, so without this [`Blend::exact`] reads no class there
+    /// (row `PF7124`; the pin's `SurfOfRevolution` arm of `BlendQuadric::from_surface`,
+    /// `fillet_exact/class.rs`). Any other support stays as it is, an arc that crosses the axis
+    /// included.
+    ///
+    /// Reading a circle off a NURBS arc promotes geometry, so an operation asks this only where
+    /// it promotes. Only the exact class reads it: the rows of a blend's net do not depend on it, and
+    /// neither the net nor a record keeps it.
+    ///
+    /// [`Revolution::spindle`]: crate::Revolution::spindle
+    #[must_use]
+    pub fn on_spindle(mut self) -> Self {
+        self.spindle = match self.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Revolution(r) => r
+                    .spindle()
+                    .filter(|v| v.generator_part().is_some())
+                    .map(Arc::new),
+                _ => None,
+            },
+            _ => None,
+        };
+        self
+    }
+
+    /// The spindle torus this support's surface was read as ([`Support::on_spindle`]).
+    #[must_use]
+    pub fn spindle(&self) -> Option<&SpindleView> {
+        self.spindle.as_deref()
     }
 
     /// The same support with the rail `rail`: the surface, the side and the analytic surface
@@ -209,6 +250,7 @@ impl Support {
             side: self.side,
             rail,
             stand_in: self.stand_in.clone(),
+            spindle: self.spindle.clone(),
             leads: self.leads.clone(),
         }
     }

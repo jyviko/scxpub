@@ -213,4 +213,9 @@ owed_kinds! {
     NetOwnPlane = 31, "net_own_plane", "solidcore::blend::fillet_outline::decide", decision;
     NetPlaneUntold = 34, "net_plane_untold", "solidcore::blend::fillet_outline::decide", pending;
     CornerPass = 24, "corner_pass", "solidcore_ssi::patches::trace2d::Emit::point_at", pending;
+    NetOverTolerance = 93, "net_over_tolerance", "solidcore::blend::fillet_section::section::GnSectionFsg::certify", pending;
+    BlendFaceFold = 43, "blend_face_fold", "none", pending;
+    StartUnheld = 94, "start_unheld", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
+    PartEnd = 80, "part_end", "solidcore::blend::round_into_wall::encloses", decision;
+    RimBetween = 35, "rim_between", "none", pending;
 }
