@@ -191,12 +191,15 @@ impl Cone {
 /// The cone of the values of a form with the coefficients `c`, each within `err` of its own,
 /// `None` where one may point away from the others or have no direction.
 fn cone(c: &(impl Iterator<Item = Vec3> + Clone), err: f64) -> Option<Cone> {
-    // however short: a normal is as long as its cell is wide times how long it is, and
+    // so short that a square is lost, or one is 0 or not finite: a length read from it, and each
+    // cosine below, could be of another direction. A square lost beside a normal sum is less than
+    // the sum's own rounding
+    if !c.clone().all(|v| v.length_squared().is_normal()) {
+        return None;
+    }
+    // however short otherwise: a normal is as long as its cell is wide times how long it is, and
     // `Vec3::normalized` has no direction for one under 1e-12
-    let units = || {
-        let long = c.clone().map(|v| (v, v.length()));
-        long.filter(|&(_, l)| l > 0.0).map(|(v, l)| v / l)
-    };
+    let units = || c.clone().map(|v| v / v.length());
     let mean = units()
         .fold(Vec3::ZERO, |s, v| s + v)
         .normalized()?
@@ -2042,6 +2045,31 @@ mod tests {
         // within the error of nothing there is none, at any length
         let lost = |by: f64| cone(&c.iter().map(|&v| v * by), by);
         assert!(lost(1.0).is_none() && lost(1e-14).is_none());
+    }
+
+    /// Two directions atan(1/2) each side of X, down to where their squares are lost: at `2^-537` the
+    /// square of 1 is the least positive number and that of 1/2 is 0, so both lengths read 1. A cone
+    /// holds both or there is none.
+    #[test]
+    fn a_cone_of_normals_whose_squares_are_lost_is_none_or_holds_them() {
+        let c = [[1.0, 0.5, 0.0], [1.0, -0.5, 0.0]].map(Vec3::from_array);
+        let half = scx_num::fmath::atan2(0.5, 1.0);
+        let mut given = 0;
+        for k in 480..=545 {
+            let by = scx_num::fmath::powi(0.5, k);
+            let Some(got) = cone(&c.iter().map(|&v| v * by), 1e-6 * by) else {
+                assert!(k > 510, "2^-{k}: its squares are not lost");
+                continue;
+            };
+            given += 1;
+            assert!(got.axis.cross(Vec3::X).length() < 1e-12, "2^-{k}");
+            assert!(got.half >= half, "2^-{k}: {} for {half}", got.half);
+        }
+        assert!(given >= 31);
+        // one lost beside a long one, which the mean does not show
+        let long = [Vec3::X, Vec3::new(1e-170, 1e-170, 0.0)];
+        assert!(cone(&long.into_iter(), 0.0).is_none());
+        assert!(cone(&[Vec3::X, Vec3::X * f64::INFINITY].into_iter(), 0.0).is_none());
     }
 
     fn placed(s: &NurbsSurface<3>, place: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
