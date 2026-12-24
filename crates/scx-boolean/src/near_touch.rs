@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use scx_brep::{EdgeShape, Entity, Face, FaceId, UvSide};
+use scx_brep::{EdgeShape, Entity, Face, FaceId, Stage, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
@@ -26,7 +26,7 @@ use scx_ssi::analytic::{NearRuling, near_rulings};
 use scx_surface::{Plane, Surface};
 
 use crate::boolean::Interference;
-use crate::error::BooleanError;
+use crate::error::{BooleanError, NurbsSite};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, face_foot, passes_within};
 
@@ -281,9 +281,9 @@ impl NearTouch {
     /// The face the warning names: a kept piece of one of the two faces that holds the place, of
     /// `pieces` (each live face, its side and the operand face it is of); `None` where neither
     /// face is in the result there.
-    pub(crate) fn named<'f>(
+    pub(crate) fn named<'f, S: Stage>(
         &self,
-        pieces: impl Iterator<Item = (Face<'f>, Side, FaceId)>,
+        pieces: impl Iterator<Item = (Face<'f, S>, Side, FaceId)>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Entity>, BooleanError> {
@@ -292,8 +292,14 @@ impl NearTouch {
             if (side, of) != (Side::A, fa) && (side, of) != (Side::B, fb) {
                 continue;
             }
-            let foot = face_foot(face, side, self.at, budget, stop)?;
-            if foot.side != Some(UvSide::Outside) {
+            let foot = face
+                .surface()
+                .invert(self.at, None, face.uv_box().as_ref(), budget, stop)
+                .map_err(|e| {
+                    BooleanError::of_surface(e, side.operand(), of, NurbsSite::SurfaceFoot)
+                })?
+                .into_foot();
+            if face.contains_uv(foot.at) != Some(UvSide::Outside) {
                 return Ok(Some(Entity::Face(face.id())));
             }
         }
