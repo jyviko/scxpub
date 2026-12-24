@@ -12584,7 +12584,7 @@ impl<'a> Tracer<'a> {
     /// rail on the cap circles the axis at `R - r`, and the step shrinks with that distance
     /// (3e-6 at 1e-3), where its own shape asks only about a hundred times more.
     ///
-    /// And so is one whose contraction step would leave a rail spans the curve check takes for a
+    /// And so is one whose own step would leave a rail spans the curve check takes for a
     /// pole ([`Tracer::steps_on_the_spot`], row `PF7913`).
     ///
     /// [`own_step`]: Tracer::own_step
@@ -12598,16 +12598,25 @@ impl<'a> Tracer<'a> {
         !self.sampled()
             && (CONTRACTED * step < own
                 || step * (MAX_SPANS as f64) < leg
-                || self.steps_on_the_spot(k0, step, leg))
+                || self.steps_on_the_spot(k0, leg))
     }
 
-    /// Whether a rail moves by less than two inner poles ([`INNER_POLE_ZONE`]) in a `step` of the
-    /// march from `k0`, though by more than one over the whole `leg`. A certified net has a span a
-    /// step there, and a span of the rail within the zone is a definite fault of its curve
-    /// ([`scx_curve::ShapeTest::InnerPoles`]): a ball of 1.99 run up a side's round of 2 moves its
-    /// rail on the wall by 0.019 mm in 18,500 steps. Two, as a step along the leg is up to a tenth
-    /// under the first one's. A rail that stands still is a point to that test, no such curve.
-    fn steps_on_the_spot(&self, k0: &RailKnot, step: f64, leg: f64) -> bool {
+    /// Whether a rail moves by less than two inner poles ([`INNER_POLE_ZONE`]) in the march's own
+    /// step from `k0` ([`Tracer::step`]), though by more than one over the whole `leg`. A
+    /// certified net has a span a step there, and a span of the rail within the zone is a definite
+    /// fault of its curve ([`scx_curve::ShapeTest::InnerPoles`]): a ball of 1.99 run up a side's
+    /// round of 2 moves its rail on the wall by 0.019 mm in 18,500 steps. Two, as a step along
+    /// the leg can be a tenth under the first. A rail that stands still is a point to that test,
+    /// no such curve.
+    ///
+    /// Nor has a round of a closed form such spans, however short its steps: its rails are stored
+    /// as whole curves of their own ([`crate::geom::analytic_rail`]), as a rim's round 0.003 mm
+    /// short of its radius has them.
+    fn steps_on_the_spot(&self, k0: &RailKnot, leg: f64) -> bool {
+        if self.blend.exact().is_some() {
+            return false;
+        }
+        let step = self.step(k0);
         let (x, dx) = (k0.x(), k0.velocity());
         let at = |v: [f64; 4], i: usize| v.get(i).copied().unwrap_or(0.0);
         self.blend.supports().iter().enumerate().any(|(j, s)| {

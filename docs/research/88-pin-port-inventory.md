@@ -161602,8 +161602,12 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Close to the side's radius under Prove** the wall's rail is some hundredths of a millimetre long, and the certified march's box test
   holds it to thousands of steps, 87 s at 1.99 on the fitted side; there 4,942 of the rail's spans lay within the check's pole zone
   (`InnerPoles`). A march whose first step moves a rail by less than two such zones is the pin's sampled trace, as the other
-  contracted ones are (`Tracer::steps_on_the_spot`, `Owed::TraceContraction`, BB1b).
-  Between 1.95 and 1.98 the march is still certified and slow, 13 to 32 s.
+  contracted ones are (`Tracer::steps_on_the_spot`, `Owed::TraceContraction`, BB1b). A round of a closed form is none of them: its
+  rails are whole curves. The pin's `pt-b66d1ca16293d90b`, whose certified net fails `InnerPoles` (PF2287), is one: its first step
+  moves a rail by 6.3e-7.
+  Between 1.95 and 1.98 the march can still be certified and slow, 13 to 52 s.
+- Two seam balls no further apart than an intersection's tolerance give the centres no direction (a ball 2.6e-9 wider than a net's
+  round of 2): the edge's planes stay (`net_ends`).
 - sampled: `FocalSampled` (as before) on the still ball, `TraceContraction` near the side's radius; no new site. retries: none. slow-downs: a pair of nets reads one face's bending
   at the edge's middle.
 - Tests: scx-blend `strip_beside_round.rs`, the `a_bare_end` tests; `closed.rs` `a_rail_crosses_its_join_s_edge_no_farther_in_than_the_tolerance`, `a_rail_leaves_its_join_s_edge_once` (an edge that
