@@ -2298,3 +2298,57 @@ fn what_is_left_of_a_station_is_a_distance() {
         assert_eq!(left(&ball, [0.0; 4], [1.0, 1.0], d), None, "{x}");
     }
 }
+
+/// t2 1245A point 2: a Newton step whose end has no foot is halved into one that has, and the
+/// station is found: the first end's reason is not the answer. The floor `z = 0` stands still
+/// across its last strip (every `v` below 0.3 is `y = 2`), so no normal is there. From the slow
+/// strip near `y = 0.3` the full step ends in it, half of it at `y > 1` on the steep strip, and the
+/// next step is the root `y = 1`: for a chamfer held 1 from the edge along the `x` axis, and for
+/// a ball of radius 1 along `(t, 1, -1)`.
+#[test]
+fn a_step_halved_back_onto_the_face_is_no_missing_foot() {
+    let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let vs = KnotVector::new(1, vec![0.0, 0.0, 0.3, 0.6, 0.9, 1.0, 1.0]).unwrap();
+    let ys = [2.0, 2.0, 0.5, 0.2, 0.0];
+    let net = [0.0, 1.0].iter().flat_map(|&x| ys.map(|y| [x, y, 0.0]));
+    let net = Net::new(2, 5, net.collect()).unwrap();
+    let floor = NurbsSurface::new(us, vs, net, None).unwrap();
+    let floor = Surface::Nurbs(Arc::new(floor));
+    let t = 0.5;
+    let mm = Length::from_mm;
+    let held = (
+        Point3::ORIGIN,
+        Size::Chords([mm(1.0), mm(1.0)]),
+        Section::Chord,
+    );
+    let ball = (
+        Point3::new(0.0, 1.0, -1.0),
+        Size::Constant(mm(1.0)),
+        Section::Circle,
+    );
+    for (from, size, section) in [held, ball] {
+        let spine = Curve::Line(Line::new(from, Vec3::X).unwrap());
+        let b = Blend::new(
+            [floor.clone(), wall()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+            spine,
+            size,
+            section,
+        )
+        .unwrap();
+        let start = [Point2::new(t, 0.8), Point2::new(t, 1.0)];
+        let near = b.feet_settled_from(t, start).unwrap();
+        for (got, want) in near
+            .feet
+            .iter()
+            .zip([Point3::new(t, 1.0, 0.0), Point3::new(t, 0.0, -1.0)])
+        {
+            assert!((*got - want).length() < 1e-12, "{got:?} for {want:?}");
+        }
+        // a start on the strip itself has no foot, and says so
+        let none = b.feet_settled_from(t, [Point2::new(t, 0.1), Point2::new(t, 1.0)]);
+        assert_eq!(
+            none,
+            Err(super::super::StationError::NoFoot { t, support: 0 })
+        );
+    }
+}

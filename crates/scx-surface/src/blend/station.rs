@@ -1836,6 +1836,8 @@ fn root_near(
     } else {
         settle
     };
+    // why the iterate read last has no value: a step's end that had none, and was then halved into
+    // one that has, says nothing of why Newton ended (t2 1245A)
     let mut no_foot = None;
     let mut no_section = None;
     // row PF5703 (t2 1218zzHD): each iterate names the system it solves (0 another size's,
@@ -1843,6 +1845,7 @@ fn root_near(
     // switch the taper's first correction can exceed the distances' last step, and a
     // settling test across the switch returned the iterate before taking it
     let Ok(root) = newton_in_systems(start, settle, |x| {
+        (no_foot, no_section) = (None, None);
         let mut feet = [None, None];
         let each = surfaces.iter().zip(signs).zip(uvs(x));
         for (k, (out, ((s, sign), uv))) in feet.iter_mut().zip(each).enumerate() {
@@ -1866,10 +1869,7 @@ fn root_near(
             return Ok(value_finite(&v).then_some((v.f, v.columns, 0)));
         };
         let [(short1, g1), (short2, g2)] = match held_lengths(blend, t, c, d, uvs(x)) {
-            Ok(held) => {
-                no_section = None;
-                held
-            }
+            Ok(held) => held,
             Err(k) => {
                 no_section = Some(k);
                 return Ok(None);
