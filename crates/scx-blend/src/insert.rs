@@ -9235,7 +9235,7 @@ fn blend_at_limit(
         cx.doc.resolution().approx(),
         &mut budget,
         cx.stop,
-        cx.settings.proofs,
+        opts.reads(cx.settings.proofs),
         cx.promotes(),
     )
     .map_err(InsertError::Plan)?;

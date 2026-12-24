@@ -3395,7 +3395,7 @@ pub(crate) fn plan_whole_round(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    proofs: Proofs,
+    reads: Reads,
     promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
@@ -3409,7 +3409,7 @@ pub(crate) fn plan_whole_round(
         TracePast::Whole(faces),
         None,
         (Earlier::default(), &[]),
-        proofs,
+        reads,
         promotes,
     )
     .0
