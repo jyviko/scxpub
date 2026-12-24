@@ -2757,9 +2757,26 @@ fn a_top_lowered_through_the_block_leaves_the_posts_beside_it() {
             );
             let joined = zero.changes.faces.kept(lid);
             let [id] = joined.as_slice() else { panic!() };
-            let again = at(&zero.body, *id, h, cx);
+            // From there the end has passed the posts' tops and meets the far side alone, and
+            // the posts it leaves stand apart: the direct move refuses, as it does a slot's floor, and the
+            // face offset gives the body of the whole pull.
+            let ask = [(*id, mm(h))];
+            let again =
+                scx_offset::offset_faces(&zero.body, &ask, scx_offset::Join::Extend, cx).unwrap();
             check(&again.body, h, cx);
             assert_eq!(again.changes.faces.kept(*id).len(), 1);
+            let refused = direct::move_faces(&zero.body, &[*id], Motion::Offset(mm(h)), cx);
+            assert!(
+                matches!(
+                    refused,
+                    Err(scx_offset::OffsetError::Local(
+                        scx_local::LocalError::Refused(scx_local::LocalRefusal::Move(
+                            scx_local::MoveRefusal::Separates { .. }
+                        ))
+                    ))
+                ),
+                "{h}"
+            );
         }
     }
 }
