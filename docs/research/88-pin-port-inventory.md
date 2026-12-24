@@ -154885,8 +154885,10 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
   trace) on the rails' uses, the ribs, the creases and their uses on the round, and every vertex of
   the round's loop, which carried none before. A vertex's figure is at least the
   larger of the two rails' estimates and the largest a crease there carries.
-- **Cost** (instructions:u, release, one core, setup taken off; `two_cylinders` as above): 2.29 G -> 0.53 G under
-  Sample; Prove 13.4 G. The pin refuses the round (`TooLarge`).
+- **Cost** (instructions:u, release, one core, setup taken off; main 43b98b2bda against this change on it,
+  12-24; PF7288 is in both). Under Sample at rb 0.49, round 0.11: lean 29 2.42 G -> 0.66 G, lean 31 2.43 G -> 0.67 G;
+  at rb 0.75, lean 33.85, round 0.06 2.04 G -> 0.77 G. Prove as before: 14.75 G, 17.06 G and 20.65 G. The pin
+  refuses the first (`TooLarge`).
 - **Census.** 335 points of `two_cylinders` (rb 0.25 to 0.75, five sizes, 15 leans at the edges of the
   topologies), certified trace against sampled, both under Sample: 292 build and 43 are refused, the
   same in both; 181 take the ring, every one sampled. Same cuts, same loops, all Full clean, volumes within 2.5e-7 mm^3.
