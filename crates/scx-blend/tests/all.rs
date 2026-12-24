@@ -482,6 +482,7 @@ mod slanted_cut_flat_top;
 mod sliver_rim_spline_wall;
 mod slot_by_wide_sheet;
 mod slot_in_revolved_body;
+mod slot_mouth_chamfer;
 mod slot_rim_chamfer;
 mod slotted_hole;
 mod smooth_end_crease;
