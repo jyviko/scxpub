@@ -170,7 +170,7 @@ pub(super) fn all(
 }
 
 /// A face a rail of the bevel lies on, as it is stored.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Support {
     Plane(Point3, Vec3),
     /// About the axis through the point, of this radius: below 0 for the wall of a hole, whose
@@ -224,13 +224,15 @@ impl Meeting<'_> {
     /// With it, the most the line may stand proud while no more than `length` is left of either
     /// rail. The asked plane's own slope on each support gives that: its normal may differ from
     /// the old one by rounding, which on a shallow bevel can be most of the slope. `None` where
-    /// it does not surely lie between the two supports as a bevel.
+    /// it does not surely lie between the two supports as a bevel. The rails left run into the
+    /// old bevel's side of the plane, `way` along the plane's normal.
     fn over(
         &self,
         target: &super::rim::Target,
         p: Point3,
         off: Vec3,
         length: f64,
+        way: f64,
     ) -> Option<(Ivl, f64)> {
         if !off.length().is_finite() {
             return None;
@@ -261,13 +263,24 @@ impl Meeting<'_> {
         let out = target.out();
         let step = one * e.dot(out) + (two + bend) * f.dot(out);
         let over = target.under(p, off) + step;
-        // The rails run along `f` and `e`. On a round support `e` turns with the step, and the
-        // wall of a hole bends back towards the plane.
+        // The rails run along `f` and `e`. On a round support `e` turns with the step.
         let (e, outward, bent) = match radius {
             Some(r) => {
                 let near = Ivl::new(-2. * reach, 2. * reach);
-                let e = h.map(|x| x + near).cross(across);
-                (e, r.signum(), (-length / r).max(0.))
+                let h = h.map(|x| x + near);
+                // Over `length` the tangent turns by this much at most, always towards the axis,
+                // so the slope loses no more. It loses nothing where that turn is surely steeper
+                // against the plane: `s cos + w sin >= s` for a turn up to 1 and `w` no less.
+                let size = Ivl::from(out.norm().hi);
+                let turn = Ivl::from(length) / Ivl::from(r.abs());
+                let loss = (turn * size).hi;
+                let steeper = h.dot(out) / h.norm() * Ivl::from(way);
+                let bent = if turn.hi <= 1. && steeper.lo >= loss {
+                    0.
+                } else {
+                    loss
+                };
+                (h.cross(across), r.signum(), bent)
             }
             None => (e, 1., 0.),
         };
@@ -302,7 +315,7 @@ impl Meeting<'_> {
             let q = self.on + self.along * t;
             // How far the bevel had to go here, and the most the plane can leave of it.
             let far = q.dot(n) * way;
-            self.over(target, p, q, zone * 0.5)
+            self.over(target, p, q, zone * 0.5, way)
                 .is_some_and(|(over, most)| {
                     let left = if way > 0. { over.hi } else { -over.lo };
                     far > zone && left <= most.min(zone * 1e-6)
@@ -532,26 +545,32 @@ mod tests {
         [(pin, wall), (block, flat)]
     }
 
-    /// Whether the plane through `(0, 0, -short)` with normal `(-slope, 0, 1)` reaches the y axis
-    /// for a bevel of slope `old` through `(0, 0, -deep)`.
-    fn reached(supports: [Support; 2], [old, deep]: [f64; 2], [slope, short]: [f64; 2]) -> bool {
+    /// Whether the plane with normal `(-slope, 0, up)` that the y axis stands `short` proud of
+    /// reaches that axis, for a bevel of slope `old` it stood `deep` proud of. Both lengths below
+    /// 0: the bevel comes from the other side.
+    fn reached(
+        supports: [Support; 2],
+        up: f64,
+        [old, deep]: [f64; 2],
+        [slope, short]: [f64; 2],
+    ) -> bool {
         let ends = ends();
         let id = ends[0].1;
-        let p = Point3::new(0., 0., -deep);
-        let n = Vec3::new(-old, 0., 1.);
-        let at = Point3::new(0., 0., -short);
-        let asked = Frame::new(at, Vec3::new(-slope, 0., 1.), Vec3::Y).unwrap();
+        let p = Point3::new(0., 0., -up * deep);
+        let n = Vec3::new(-old, 0., up);
+        let at = Point3::new(0., 0., -up * short);
+        let asked = Frame::new(at, Vec3::new(-slope, 0., up), Vec3::Y).unwrap();
         let asked = [(id, Surface::Plane(Plane::new(asked)))];
         let target = rim::target(Request::Supports(&asked), 0, id, p, n).unwrap();
         let meeting = Meeting {
-            on: Vec3::Z * deep,
+            on: Vec3::Z * (up * deep),
             along: Vec3::Y,
             supports,
             across: Vec3::Y,
             ends: ends.each_ref().map(|(b, id)| b.face(*id).unwrap()),
         };
         let zone = Document::default().resolution().zone().mm();
-        meeting.reached(&target, p, n, 1., zone)
+        meeting.reached(&target, p, n, deep.signum(), zone)
     }
 
     /// What is left of a bevel 2e9 wide is read by the slope of the plane asked for. The old
@@ -570,30 +589,55 @@ mod tests {
             (1e-14, [-1e-15, 0.], false),
             (1e-14, [-1e-15, -1e-6], false),
         ] {
-            let got = reached([side, top], [old, 4e-5], asked);
+            let got = reached([side, top], 1., [old, 4e-5], asked);
             assert_eq!(got, gone, "{old:e} {asked:?}");
         }
     }
 
-    /// The same on a round support whose tangent at the line is that top: a rail of half a
-    /// zone, on a bar and in a hole of radius 10. The wall of a hole bends back.
+    /// The same on a round support of radius 10 whose tangent at the line is that top. Over half
+    /// a zone it bends by up to half of the slope 1e-6. On a bar that shortens the rail for a
+    /// bevel moving out and lengthens it for one moving in, in a hole the other way round.
     #[test]
-    fn what_is_left_of_a_round_rail_is_read_by_the_asked_slope() {
+    fn what_is_left_of_a_round_rail_is_read_by_the_way_it_bends() {
         let side = Support::Plane(Point3::ORIGIN, Vec3::new(-0.6, 0., 0.8));
         let bar = Support::Round(Point3::new(0., 0., -10.), Vec3::Y, 10.);
         let hole = Support::Round(Point3::new(0., 0., 10.), Vec3::Y, -10.);
-        for (support, slope, short, gone) in [
-            (bar, 1e-6, 4e-12, true),
-            (bar, 1e-6, 6e-12, false),
-            (hole, 1e-6, 2e-12, true),
-            (hole, 1e-6, 4e-12, false),
-            (bar, 1e-7, 0., true),
-            // Within half a zone the wall has bent past a plane this shallow.
-            (hole, 1e-7, 0., false),
+        for (support, way, bends_on) in [
+            (bar, 1., true),
+            (bar, -1., false),
+            (hole, 1., false),
+            (hole, -1., true),
         ] {
-            let old = [slope, 4e-5];
-            let got = reached([side, support], old, [slope, short]);
-            assert_eq!(got, gone, "{slope:e} {short:e}");
+            for (slope, short, gone) in [
+                (1e-6, 2e-12, true),
+                (1e-6, 4e-12, bends_on),
+                (1e-6, 6e-12, false),
+                (1e-6, 0., true),
+                // Within half a zone the wall can bend past a plane this shallow.
+                (1e-7, 0., bends_on),
+            ] {
+                let old = [slope, way * 4e-5];
+                let got = reached([side, support], 1., old, [slope, way * short]);
+                assert_eq!(got, gone, "{support:?} {way} {slope:e} {short:e}");
+            }
+        }
+    }
+
+    /// In a sharp wedge the asked plane can face against the round support, and then the same bar
+    /// bends the other way against it.
+    #[test]
+    fn a_plane_facing_a_bar_turns_its_bend_round() {
+        let side = Support::Plane(Point3::ORIGIN, Vec3::new(-1e-7, 0., -1.));
+        let bar = Support::Round(Point3::new(0., 0., -10.), Vec3::Y, 10.);
+        for (way, short, gone) in [
+            (1., 2e-12, true),
+            (1., 4e-12, false),
+            (-1., 4e-12, true),
+            (-1., 6e-12, false),
+        ] {
+            let old = [1e-6, way * 4e-5];
+            let got = reached([side, bar], -1., old, [1e-6, way * short]);
+            assert_eq!(got, gone, "{way} {short:e}");
         }
     }
 }
