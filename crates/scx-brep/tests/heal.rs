@@ -1049,7 +1049,7 @@ fn plate_with_one_backward(
     )
     .unwrap();
     let circle = Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
-    let quarter = Extent1d::new(-0.5 * std::f64::consts::PI, 0.0).unwrap();
+    let quarter = Extent1d::new(-0.5 * PI, 0.0).unwrap();
     let arc = if as_nurbs {
         Curve::Nurbs(Arc::new(circle.nurbs_over(quarter).unwrap()))
     } else {
@@ -1342,7 +1342,7 @@ fn a_split_spline_arc_joins_back_as_a_circle() {
     };
     assert!((c.radius().mm() - 1.0).abs() <= 1e-12);
     assert!(c.frame().origin().distance(Point3::new(1.0, 1.0, 0.0)) <= 1e-12);
-    assert!((interval.length() - 0.5 * std::f64::consts::PI).abs() <= 1e-12);
+    assert!((interval.length() - 0.5 * PI).abs() <= 1e-12);
     checked(&d);
 }
 
@@ -1451,36 +1451,57 @@ fn a_joint_knot_s_removal_counts_what_the_pieces_already_stood_off() {
     assert_eq!(rec.basis, Basis::Measured);
 }
 
-/// Row PF8014: neither piece states an accuracy, and both stand `2e-6` over the plate. The edge
+/// Row PF8014: neither piece states an accuracy, and both stand `low` over the plate. The edge
 /// they join into with their joint knot out states that, whether no use has a bound, or the first
 /// piece's or the second's has a finer one: a use with none is within the resolution, not exact.
+/// Under `Proofs::Sample` twice what is seen is stated and owed, or the same proof as under
+/// `Proofs::Prove` where that twice is past the resolution.
 #[test]
 fn a_joint_knot_s_removal_counts_how_far_pieces_that_state_nothing_stand_off() {
-    let low = 2e-6;
-    for bounded in [None, Some(0), Some(1)] {
-        let (mut d, v, _, pieces) = nudged_pair();
-        let f = d.faces().next().unwrap().id();
-        let under = Frame::new(Point3::new(0.0, 0.0, -low), Vec3::Z, Vec3::X).unwrap();
-        d.edit_face(f, |r| {
-            r.surface = Surface::Plane(Plane::new(under));
-            for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
-                if bounded.is_some_and(|i: usize| u.edge == pieces[i]) {
-                    u.bound = Some(stands_off(3e-9));
+    let deferred = Basis::Deferred {
+        owed: Owed::PcurveEdgeGap,
+    };
+    let cases = [
+        (2e-6, Proofs::Prove, false),
+        (2e-6, Proofs::Sample, true),
+        (6e-6, Proofs::Sample, false),
+    ];
+    for (low, proofs, seen) in cases {
+        for bounded in [None, Some(0), Some(1)] {
+            let what = format!("{low} under {proofs:?}, {bounded:?} has a bound");
+            let (mut d, v, _, pieces) = nudged_pair();
+            let f = d.faces().next().unwrap().id();
+            let under = Frame::new(Point3::new(0.0, 0.0, -low), Vec3::Z, Vec3::X).unwrap();
+            d.edit_face(f, |r| {
+                r.surface = Surface::Plane(Plane::new(under));
+                for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
+                    if bounded.is_some_and(|i: usize| u.edge == pieces[i]) {
+                        u.bound = Some(stands_off(3e-9));
+                    }
                 }
+            })
+            .unwrap();
+            // the exact writer takes no curve past half the resolution off its face
+            let joined = if low > 5e-6 {
+                let mut budget = Budget::new(1 << 20);
+                d.join_curves_at_fitting(v, &doc(), proofs, &mut budget, &Stop::new())
+            } else {
+                d.join_curves_at_kept(v, &doc(), proofs, &mut BTreeMap::new())
+            };
+            let kept = joined.unwrap().survivor;
+            let rec = *d.edge(kept).unwrap().accuracy().unwrap();
+            let told = rec.acc.length().mm();
+            let least = if seen { 2.0 * low } else { low };
+            assert!((least..least + 1e-7).contains(&told), "{what}: {told}");
+            if seen {
+                assert_eq!(rec.basis, deferred, "{what}");
+            } else {
+                assert!(
+                    matches!(rec.basis, Basis::Certified(c) if c.claim == Claim::CurveOnSurfaces),
+                    "{what}: {rec:?}"
+                );
             }
-        })
-        .unwrap();
-        let kept = d.join_curves_at(v, &doc()).unwrap().survivor;
-        let rec = *d.edge(kept).unwrap().accuracy().unwrap();
-        let told = rec.acc.length().mm();
-        assert!(
-            (low..low + 1e-7).contains(&told),
-            "{bounded:?} has a bound: {told}"
-        );
-        assert!(
-            matches!(rec.basis, Basis::Certified(c) if c.claim == Claim::CurveOnSurfaces),
-            "{rec:?}"
-        );
+        }
     }
 }
 
@@ -2233,7 +2254,7 @@ fn two_pieces_of_one_curve_join_with_what_the_unrecorded_one_stands_off() {
             let frame = Frame::new(Point3::new(1.0, 1.0, 0.0), tilt, Vec3::X).unwrap();
             let arc =
                 Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
-            let quarter = 0.5 * std::f64::consts::PI;
+            let quarter = 0.5 * PI;
             let poles = [
                 [0.0, 0.0, 0.0],
                 [0.25, 0.0, 2.0 * za],
