@@ -1631,16 +1631,19 @@ fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
 }
 
 /// Checks that the meshed faces `ids` meet ([`cracks`]) and that no triangle folds back on
-/// another face's ([`folded`]), and mends either once, by meshing one face again, so only its
-/// own triangles change.
+/// another face's ([`folded`]), and mends them by meshing one face again, so only its own
+/// triangles change: the chords until none is shared, the folds once, then any chord that left
+/// shared.
 ///
 /// Where two faces each cut the same corner of the edge between them, both have the triangle on
 /// that corner's three points, one on the other, and the chord across it is a side of four
 /// triangles. One of the two, a curved one, gets a point of its surface at the chord's middle.
-/// A chord still shared then is [`TessDefect::Doubled`]. A folded triangle's face gets the
-/// normal it folds back on ([`Points::across`]); those still folded then are answered, for
-/// [`rounds`] to cut the edge segments they lean on. A face meshed again that refuses leaves
-/// the mesh ([`mend`]) and the faces met are those left.
+/// Splitting one may lay the face on another shared chord, split in turn (a coarse mesh, whose
+/// corners are few, meets several); one still shared after [`CUT_ROUNDS`] rounds, or that comes
+/// back, is [`TessDefect::Doubled`]. A folded triangle's face gets the normal it folds back on
+/// ([`Points::across`]); those still folded then are answered, for [`rounds`] to cut the edge
+/// segments they lean on. A face meshed again that refuses leaves the mesh ([`mend`]) and the
+/// faces met are those left.
 fn meet<T>(
     body: &Brep,
     spec: &TessSpec,
@@ -1650,54 +1653,66 @@ fn meet<T>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Again>, TessError> {
-    let Met {
-        doubled,
-        pinched,
-        along,
-    } = cracks(body, &run.mesh, ids)?;
-    run.pinched = pinched;
     // A point in a plane would leave its two triangles where they were: curved faces alone.
     let curved = |face: &FaceId| {
         let work = jobs.iter().find(|(f, _)| f.id() == *face);
         work.is_some_and(|(_, w)| !matches!(w, Work::Plane(..)))
     };
-    // A chord along an edge is split in its face, as a chord two faces share is (below); in a
-    // plane it is a crack.
-    let mut split = Vec::with_capacity(along.len());
-    for a in along {
-        if !curved(&a.face) {
-            return Err(TessError::Defect(TessDefect::Crack { edge: a.edge }));
+    // Every ask so far: a face meshed again starts afresh, so it is asked them all.
+    let mut asks: Vec<Again> = Vec::new();
+    let mut unfolded = false;
+    for round in 1.. {
+        let ids = kept(ids, &run.points.refused);
+        let met = cracks(body, &run.mesh, &ids)?;
+        run.pinched = met.pinched;
+        // A chord split before that comes back, or one left after the most rounds, is refused.
+        let old = |side: &[u32; 2]| {
+            let split = |a: &Again| a.across.is_none() && a.side == *side;
+            round > CUT_ROUNDS || asks.iter().any(split)
+        };
+        if met.along.iter().any(|a| old(&a.side)) || met.doubled.iter().any(old) {
+            run.pinched = meets(body, &run.mesh, &ids)?;
         }
-        split.push(Again {
-            face: a.face,
-            side: a.side,
-            across: None,
-        });
+        let from = asks.len();
+        // A chord along an edge is split in its face, as a chord two faces share is (below); in
+        // a plane it is a crack.
+        for a in met.along {
+            if !curved(&a.face) {
+                return Err(TessError::Defect(TessDefect::Crack { edge: a.edge }));
+            }
+            asks.push(Again::split(a.face, a.side));
+        }
+        for &side in &met.doubled {
+            // The first curved one.
+            if let Some(face) = faces_on(&run.mesh, side).find(curved) {
+                asks.push(Again::split(face, side));
+            }
+        }
+        if asks.len() == from {
+            if !met.doubled.is_empty() {
+                // Between planes alone: no point splits it.
+                run.pinched = meets(body, &run.mesh, &ids)?;
+            }
+            // After the chords: two triangles on one chord fold on each other too.
+            let folds = folded(&run.mesh, &run.points);
+            if folds.is_empty() || unfolded {
+                return Ok(folds);
+            }
+            unfolded = true;
+            asks.extend(folds);
+        }
+        // perf: a face meshed again only where a chord lies on an edge, two faces share one, or
+        // two fold on each other.
+        mend(body, spec, asked(&asks, from), jobs, run, budget, stop)?;
     }
-    if !doubled.is_empty() {
-        // The first curved one.
-        split.extend(doubled.iter().filter_map(|&side| {
-            let face = faces_on(&run.mesh, side).find(curved)?;
-            Some(Again {
-                face,
-                side,
-                across: None,
-            })
-        }));
-    }
-    if !split.is_empty() {
-        // perf: a face meshed again only where a chord lies on an edge or two faces share one.
-        mend(body, spec, split, jobs, run, budget, stop)?;
-        run.pinched = meets(body, &run.mesh, &kept(ids, &run.points.refused))?;
-    }
-    // After the chords: two triangles on one chord fold on each other too.
-    let folds = folded(&run.mesh, &run.points);
-    if folds.is_empty() {
-        return Ok(folds);
-    }
-    mend(body, spec, folds, jobs, run, budget, stop)?;
-    run.pinched = meets(body, &run.mesh, &kept(ids, &run.points.refused))?;
-    Ok(folded(&run.mesh, &run.points))
+    Ok(Vec::new())
+}
+
+/// What the faces of `all`'s asks from `from` on are asked in all: those and the earlier ones.
+fn asked(all: &[Again], from: usize) -> Vec<Again> {
+    let new = all.get(from..).unwrap_or_default();
+    let again = |a: &&Again| new.iter().any(|n| n.face == a.face);
+    all.iter().filter(again).copied().collect()
 }
 
 /// The faces of `ids` not among those whose mend refused (`refused`).
@@ -1726,12 +1741,24 @@ fn meets(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<PinchedSide>, T
 }
 
 /// A face to mesh again for one triangle side.
+#[derive(Clone, Copy)]
 struct Again {
     face: FaceId,
     side: [u32; 2],
     /// The normal of the triangle across the side that the face's own folds back on; `None` to
     /// split the side.
     across: Option<Vec3>,
+}
+
+impl Again {
+    /// `face` meshed again with `side` split.
+    const fn split(face: FaceId, side: [u32; 2]) -> Self {
+        Self {
+            face,
+            side,
+            across: None,
+        }
+    }
 }
 
 /// The leaning triangles that fold back on another face's across an edge.

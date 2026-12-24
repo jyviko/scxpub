@@ -161400,3 +161400,25 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+||||||| parent of b872d30751 (scx-tess: chords two faces share are split until none is left)
+
+
+
+## PF8307 as built (12-24, PR #403 by @jyviko): a torus with a narrow hole is meshed by its tube and its own rings
+
+- A ring torus whose hole is narrower than its tube was meshed everywhere as finely as its inner equator asks. Now a triangle's sag is the tube's bound (radius `r`, over its smallest
+  enclosing circle) plus `2 d sin^2(span / 4)`, `d` its widest ring, as a horn torus's already was. The lattice's rows, edges along parallels and cut boundary sides use the same two
+  parts, and a triangle faces the surface at each corner. A display torus is triangulated in the chart that is even along its tube.
+- The bound, checked apart from the PR's test: 420,000 random triangles on 7 holes (0 to 0.99 of the tube), at the origin and 300 and 100,000 mm off, many across the inner equator and
+  the seam: none past it, the tightest at 1.0000 of it. A corner off the surface by its edge's gap adds that gap, as before (PF4016).
+- Tube 1.3, chord 0.05, hole 0.023: whole ring proved 482,588 triangles before and 1,060 after, a quarter foot round 13,390 and 54.
+- 3,000 random rings and pin foots, whole or cut by a block, rod or ball, holes 0.012 to 2.5 of the tube, main and branch at the same chords. Proved: none refused (main 3), none past
+  the chord, open or folded, 2.7 million triangles for 120.7 million; the 456 with a hole as wide as the tube keep every bit. Display without a fault: 3,234 of 3,313 under Sample (main
+  2,722), 3,252 of 3,312 under Defer (main 2,749).
+- Ours on top, `face::meet`: a chord across an edge's corner that is a side of both faces' triangles was split once. A face meshed again for one chord could lie on another, and one
+  meshed again for a fold forgot the chords split and could make new ones; both ended as `Doubled`. The coarser torus met this where main did not. The chords are now split until none
+  is shared, at most `CUT_ROUNDS` times, all asks kept, and again after the folds. It runs only where a chord is shared or a fold is left.
+- Left: under Sample a fold that halving the edge does not mend is halved to the last round, so two bodies main draws are refused and four run past 40 s (main: 100 of the 3,000 did,
+  now 9); a foot round of hole 0.025 whose face touches itself is `Doubled` in both display modes; holes under 0.0015 of the tube can end as `Refinement` (30 of 1,114; main gave no
+  mesh of any of them in 60 s and 8 GB); a ring of hole 0.2 less a rod of 0.8 is `Folded` at chords 0.25 and 0.4 (main 3,702 triangles).
+- sampled: no new site. Tests: `tight_ring_mesh`, `tight_ring_slant_cut`, `the_sag_bounded_apart_holds_a_torus_with_a_narrow_hole` (the author's), `ring_and_rod_coarse` (ours).
