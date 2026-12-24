@@ -203,7 +203,7 @@ fn plan(
     ids: &[FaceId],
     request: Request<'_>,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<Plan> {
+) -> Option<Result<Plan, OffsetError>> {
     // On oblique stock the plane circle can cross the wall four
     // times, leaving two separate pieces of the same bevel.
     let mut bands = Vec::new();
@@ -347,19 +347,31 @@ fn plan(
     }
     let [near, far] = circle.reach();
     let r = w.radius().mm();
-    let closes = far.hi < r - zone;
     let crosses = far.lo > r + zone && near.hi < r - zone;
-    // The section, not this bound, decides the contact. For axial
-    // stock the projected rim is a circle even at first touch.
-    let tangent = n.cross(u).length() <= eps
-        && near.hi < r - zone
-        && far.lo <= r + zone
-        && far.hi >= r - zone;
+    // Axial stock, where the projected rim is a circle.
+    let beside = n.cross(u).length() <= eps && near.hi < r - zone;
+    // The bevel is a face of its own while its narrowest width, along the
+    // slope from the rim to the wall, is above one zone. That is the
+    // ordinary move, and the contact below begins where it ends.
+    let short = if beside {
+        let k = c.slope();
+        zone * k.abs() / scx_num::vector3d::sqrt(1. + k * k)
+    } else {
+        zone
+    };
+    let closes = far.hi < r - short;
+    let tangent = beside && far.lo >= r - short && far.lo <= r;
+    // An overlap that rounding does not explain is no contact, and up to one
+    // zone it is no crossing either: the split of a solid merges the two
+    // crossings there without the cap's short edge between them (row PF8129).
+    if beside && !meets && far.lo > r && !crosses {
+        return Some(Err(super::super::topology(ids)));
+    }
     if !((meets || touches) && closes || !meets && crosses || !touches && tangent) {
         return None;
     }
     let behind = c.sense().sign() > 0.;
-    Some(Plan {
+    Some(Ok(Plan {
         lid,
         end,
         bevel,
@@ -367,7 +379,7 @@ fn plan(
         behind,
         second,
         rims: rims.into_iter().map(|x| x.1).collect(),
-    })
+    }))
 }
 
 pub(in crate::direct) fn trim(
@@ -380,6 +392,7 @@ pub(in crate::direct) fn trim(
     let Some(p) = super::scan(cx, &mut budget, |tick| plan(b, ids, request, tick))? else {
         return Ok(None);
     };
+    let p = p?;
     let invalid = || super::super::topology(ids);
     // Restore the cylinder before moving its end. The section discards
     // the outer part and carries the old bevel as the cutter's origin.
