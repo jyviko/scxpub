@@ -100,6 +100,7 @@ use scx_num::jet::SurfaceJet;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs_surface::About;
 use scx_nurbs_surface::patch_tree::{PatchBox, PatchTree};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -181,7 +182,7 @@ pub(crate) fn invert_gapped(
             f64::INFINITY,
         ));
     }
-    let (uv, gap) = nearest(n, p, near, wide, budget, stop)?;
+    let Nearest { uv, gap, eps } = nearest(n, p, near, wide, budget, stop)?;
     let point_at = |uv: Point2| {
         let s = n.point(uv.to_array(), ABOVE).unwrap_or([f64::NAN; 3]);
         invert::foot(p, uv, Point3::new(s[0], s[1], s[2]))
@@ -191,17 +192,34 @@ pub(crate) fn invert_gapped(
         invert::invert(Closest::One(foot), Periods::NONE, domain, point_at),
         n,
         domain,
-        gap,
+        tie_allowance(n, eps),
         point_at,
     );
-    // A foot held in the domain may be farther than the search's by up to its gap: the gap
-    // stated is the held foot's own (row PF7015).
+    // A foot held in the domain may be farther than the search's by up to the allowance: the
+    // gap stated is the held foot's own (row PF7015).
     let over = inv.into_foot().distance - foot.distance;
     Ok((inv, if over > 0.0 { up(gap + up(over)) } else { gap }))
 }
 
+/// How much farther than the foot a point of the domain may be and still tie with it
+/// ([`held_in_domain`]): the width `eps` the search was run to, and the rounding of the two
+/// evaluated points. Not the gap it certified: that also holds what lies between two
+/// neighbouring parameters, and a piece closed at its rounding, and says how near a point may
+/// be that the search could not exclude, not that two points it has are as near (row PF7831).
+fn tie_allowance(n: &NurbsSurface<3>, eps: f64) -> f64 {
+    let size = n.patch_tree().nodes().first().map_or(0.0, |root| {
+        let b = &root.bounds.bbox;
+        b.lo.iter()
+            .chain(&b.hi)
+            .fold(0.0_f64, |m, x| m.max(x.abs()))
+    });
+    // A curve of the `v` degree over points each a curve of the `u` degree.
+    let (u, v) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
+    eps + 2.0 * point_rounding(u.degree() + v.degree() + 2, size)
+}
+
 /// `inv`, but a foot outside `domain` whose place clamped into the domain (and the surface's
-/// own) is as near to the query, within the search's certified `gap`, is that clamped foot,
+/// own) is as near to the query, within `tie` ([`tie_allowance`]), is that clamped foot,
 /// inside: the domain holds a nearest point. A collapsed side of the surface is one point
 /// for every parameter along it, so a foot found there at a parameter past a face's domain
 /// is the same point as one within it (the pin's near-singularity step kept in the caller's
@@ -212,7 +230,7 @@ fn held_in_domain(
     inv: Inversion<Point2>,
     n: &NurbsSurface<3>,
     domain: Option<&Extent2d>,
-    gap: f64,
+    tie: f64,
     point_at: impl Fn(Point2) -> invert::Foot<Point2>,
 ) -> Inversion<Point2> {
     let (Inversion::Outside(f), Some(d)) = (&inv, domain) else {
@@ -222,7 +240,7 @@ fn held_in_domain(
         return inv;
     };
     let held = point_at(within.clamp_point(f.at));
-    if held.distance <= f.distance + gap {
+    if held.distance <= f.distance + tie {
         Inversion::Inside(held)
     } else {
         inv
@@ -701,8 +719,18 @@ pub(crate) fn all_farther_than(
     Ok(search.best_sq >= d_sq && search.gap() <= 0.0)
 }
 
-/// The `uv` of the nearest point of `n` to `p` (finite), and the gap the search certified,
-/// at least `wide` ([`invert_gapped`]).
+/// What [`nearest`] found.
+struct Nearest {
+    /// The `uv` of the foot.
+    uv: Point2,
+    /// The gap the search certified ([`invert_gapped`]), at least `eps`.
+    gap: f64,
+    /// The width the search was run to: [`GAP_REL`] of the problem's size, or the caller's
+    /// `wide` where that is more.
+    eps: f64,
+}
+
+/// The nearest point of `n` to `p` (finite), to at least `wide` ([`invert_gapped`]).
 fn nearest(
     n: &NurbsSurface<3>,
     p: Point3,
@@ -710,7 +738,7 @@ fn nearest(
     wide: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Point2, f64), Halt> {
+) -> Result<Nearest, Halt> {
     stop.check().map_err(|_| Halt::Stopped)?;
     let tree = n.patch_tree();
     let mut index = Index::new(n, tree, p);
@@ -757,7 +785,11 @@ fn nearest(
     // Polish the place: the search fixed the distance, Newton fixes the `uv`.
     let best = search.best_uv;
     search.newton(best, budget)?;
-    Ok((search.best_uv, search.gap()))
+    Ok(Nearest {
+        uv: search.best_uv,
+        gap: search.gap(),
+        eps: search.eps,
+    })
 }
 
 // ---------------------------------------------------------------- the Bezier patches

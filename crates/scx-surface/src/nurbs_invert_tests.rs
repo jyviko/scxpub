@@ -137,7 +137,7 @@ fn a_query_on_16384_patches_reaches_a_handful_and_no_patch_is_nearer() {
             let mut r = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
             let p = Point3::new(r(-0.2, 1.2), r(-0.2, 1.2), r(-0.3, 0.3));
             let mut budget = Budget::unlimited();
-            let (uv, _) = nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
+            let Nearest { uv, .. } = nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
             let [x, y, z] = n.point(uv.to_array(), ABOVE).unwrap();
             let d = (Point3::new(x, y, z) - p).length();
             // A few hundred units: a handful of patches, not 16384.
@@ -193,11 +193,13 @@ fn a_query_asked_to_a_wider_gap_is_certified_to_it_in_no_more_units() {
                 (Point3::new(x, y, z) - p).length()
             };
             let mut budget = Budget::unlimited();
-            let (uv0, _) = nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
+            let Nearest { uv: uv0, .. } =
+                nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
             exact_units += budget.used();
             let wide = 1e-4;
             let mut budget = Budget::unlimited();
-            let (uv, gap) = nearest(&n, p, None, wide, &mut budget, &Stop::new()).unwrap();
+            let Nearest { uv, gap, .. } =
+                nearest(&n, p, None, wide, &mut budget, &Stop::new()).unwrap();
             wide_units += budget.used();
             assert!(gap >= wide, "{rational} {p:?}: {gap}");
             let (d0, d) = (dist(uv0), dist(uv));
@@ -255,7 +257,8 @@ fn a_query_just_off_a_net_far_from_the_origin_closes_its_pieces_at_their_roundin
             let p = Point3::new(s0.x + k * c.x, s0.y + k * c.y, s0.z + k * c.z);
             let mut budget = Budget::new(1 << 20);
             let found = nearest(&n, p, None, 0.0, &mut budget, &Stop::new());
-            let (found, gap) = found.unwrap_or_else(|e| panic!("{m} {uv:?}: {e:?}"));
+            let Nearest { uv: found, gap, .. } =
+                found.unwrap_or_else(|e| panic!("{m} {uv:?}: {e:?}"));
             assert!(gap < 1e-10, "{m} {uv:?}: {gap}");
             let [x, y, z] = n.point(found.to_array(), ABOVE).unwrap();
             let d = (Point3::new(x, y, z) - p).length();
@@ -805,6 +808,92 @@ fn a_gap_holds_what_lies_between_two_neighbouring_parameters() {
         assert!(!all_farther_than(&n, p, 0.03, budget, &stop).unwrap());
         let far = farther_than(&patches(&n), p, 0.03, budget, &stop).unwrap();
         assert_eq!(far, None);
+    }
+}
+
+/// Row PF7831 (review 1240X): the gap of a search that met a span one floating point value long
+/// is as wide as what that span may hold, and moves no foot into a domain. Over `u` in `[0, 25/32]`
+/// the nearest point is 5/64 off, and the foot, 1/16 off at `u = 0.8`, is outside; `invert_gapped`
+/// says that a nearer point is not excluded.
+#[test]
+fn a_wide_gap_moves_no_foot_into_a_domain() {
+    let stop = Stop::new();
+    let p = Point3::new(0.0, 0.5, 0.0);
+    for back in [false, true] {
+        let s = crate::Surface::from(strips(0.5, 2.0 * f64::EPSILON, back));
+        let put = |t: f64| if back { -t } else { t };
+        let end = put(25.0 / 32.0);
+        let domain = Extent2d::from_bounds(end.min(0.0), 0.0, end.max(0.0), 1.0).unwrap();
+        // The domain's nearest point: x = -2 + 2.5 u = -3/64 there, at z = 1/16.
+        let held = (s.point(Point2::new(end, 0.5)) - p).length();
+        assert!((held - 5.0 / 64.0).abs() < 1e-15, "{held}");
+        let budget = &mut Budget::unlimited();
+        let inv = s.invert(p, None, Some(&domain), budget, &stop).unwrap();
+        let (same, gap) = s
+            .invert_gapped(p, None, Some(&domain), budget, &stop)
+            .unwrap()
+            .unwrap();
+        for inv in [inv, same] {
+            assert!(!inv.is_inside(), "back {back}: {inv:?}");
+            let foot = inv.into_foot();
+            assert!((foot.distance - 0.0625).abs() < 1e-12, "{foot:?}");
+            assert!((foot.at.x - put(0.8)).abs() < 1e-9, "{foot:?}");
+        }
+        assert!((0.0625..0.0625 + 1e-12).contains(&gap), "{gap}");
+    }
+}
+
+/// A side that is one point, 1/16 from the query, is a tie for every parameter along it: a foot
+/// found there past a domain that holds part of the side is inside, at the same distance, near
+/// the origin and where the coordinates' rounding is past the search's relative gap. A span one
+/// floating point value long passes through the query, so the gap is wide; the tie does not
+/// rest on it.
+#[test]
+fn a_foot_on_a_collapsed_side_is_held_in_a_domain_beside_a_short_span() {
+    let stop = Stop::new();
+    let end = 2.0 + 2.0 * f64::EPSILON;
+    for shift in [0.0, 1e5 + 0.3] {
+        for back in [false, true] {
+            let what = format!("shift {shift}, back {back}");
+            let mut knots = vec![0.0, 0.0, 1.0, 2.0, end, end];
+            let mut rows = [
+                [[0.0625, 0.5, 0.0]; 2],
+                [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                [[1.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+                [[-1.0, 0.0, -1.0], [-1.0, 1.0, -1.0]],
+            ];
+            if back {
+                knots = knots.iter().rev().map(|t| -t).collect();
+                rows.reverse();
+            }
+            let along = KnotVector::new(1, knots).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = rows.as_flattened().iter().map(|q| q.map(|x| x + shift));
+            let net = Net::new(4, 2, points.collect()).unwrap();
+            let n = NurbsSurface::new(along, across, net, None).unwrap();
+            let p = Point3::new(shift, 0.5 + shift, shift);
+            let near = 1e-15 + 8.0 * f64::EPSILON * shift;
+            let budget = &mut Budget::unlimited();
+            let (free, gap) = invert_gapped(&n, p, None, None, 0.0, budget, &stop).unwrap();
+            let free = free.into_foot();
+            assert!(free.at.x.abs() < 1e-9, "{what}: {free:?}");
+            assert!((free.distance - 0.0625).abs() <= near, "{what}: {free:?}");
+            assert!(gap >= 0.0625 - near, "{what}: {gap}");
+            // The part of the side the foot is not on.
+            let (lo, hi) = if free.at.y < 0.7 {
+                (0.7, 1.0)
+            } else {
+                (0.0, 0.3)
+            };
+            let (from, to) = if back { (-1.0, 0.0) } else { (0.0, 1.0) };
+            let domain = Extent2d::from_bounds(from, lo, to, hi).unwrap();
+            assert!(!domain.contains_point(free.at, 0.0), "{what}: {free:?}");
+            let inv = invert(&n, p, None, Some(&domain), budget, &stop).unwrap();
+            assert!(inv.is_inside(), "{what}: {inv:?}");
+            let foot = inv.into_foot();
+            assert!(domain.contains_point(foot.at, 0.0), "{what}: {foot:?}");
+            assert!((foot.distance - 0.0625).abs() <= near, "{what}: {foot:?}");
+        }
     }
 }
 
