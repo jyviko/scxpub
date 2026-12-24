@@ -161,9 +161,11 @@ farther apart than twice the largest coincidence among its contacts is refused b
 (`BooleanRefusal::SpreadPastCoincidence`), not chained into one point (Brett's 12-10
 sub-resolution ruling, clause (f), PF2789). One exception, for a single event (PF8437, the coordinator's
 12-24 ruling): contacts that all name the same two edges, where the edges are proved to stay within the
-coincidence of each other over the whole stretch between the contacts and to have one nearest pair
-of points there. They are one point at that pair, its gap the farthest a contact stands from it, at most
-the capture distance, and no other vertex or contact within its ball. Likewise a chain of lens or strip collapses may carry an
+coincidence of each other over the whole stretch between the contacts, and their squared separation is
+proved to have a unique interior minimum there. They are one point. It is placed at a representative of
+that minimum, found by Newton's steps inside a proved bracket and not itself proved the minimum; its gap is
+the farthest a contact stands from the representative, at most the capture distance, and no other vertex or
+contact lies within its ball. What isn't proved is refused. Likewise a chain of lens or strip collapses may carry an
 edge's geometry at most twice the coincidence of the edges it joins in total
 (`BooleanRefusal::CollapsedPastResolution`).
 

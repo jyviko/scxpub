@@ -12,27 +12,25 @@
 //! The merge refuses such a group where its places spread past twice the reach. There, contacts that
 //! all name the same two edges are one crossing where the edges
 //!
-//! - stay within the reach of each other over the whole stretch between the contacts, on either
-//!   edge, shown by an enclosure ([`piece_near`]), never at stations;
+//! - stay within the reach of each other over the whole stretch between the contacts, shown by an
+//!   enclosure ([`stretch_within`]), never at stations;
 //! - have one nearest pair of points there ([`nearest`]), the stretch's ends on opposite sides
 //!   ([`crosses`]). Two skew edges can cross once as seen along the direction square to both and
 //!   still have two nearest places, with a local maximum between them: those are not one place;
 //! - and no other place lies in the ball the vertex then states ([`OneCrossing`]).
 //!
-//! The place is that nearest pair. Everything else is refused as before (docs/09 section 2).
+//! The place is Newton's representative of that pair, inside a proved bracket ([`minimum_within`]).
+//! Everything else is refused as before (docs/09 section 2).
 
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Stop};
-use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 
 use crate::contact::{Contact, Member, On};
-use crate::error::BooleanError;
 use crate::geom::{Operands, Side};
-use crate::points::{as_vertex, curve_error, piece_near};
+use crate::points::as_vertex;
 
 /// A group of contacts that is one crossing of the same two edges.
 #[derive(Debug, Clone)]
@@ -52,26 +50,20 @@ const STEPS: usize = 8;
 /// The one crossing the contacts `group` are, `None` where that is not shown (module docs).
 ///
 /// perf: asked only of a group whose places spread past the merge's cap, which is refused without
-/// it. Two pieces' feet per neighbouring pair of contacts, halved as [`piece_near`] needs, and a
-/// pass over the other contacts and the operands' vertices.
-///
-/// # Errors
-///
-/// Those of the feet on the edges, and [`BooleanError::Cancelled`].
+/// it. A few enclosures of the two curves, two points per contact, and a pass over the other
+/// contacts and the operands' vertices.
 pub(crate) fn one_crossing(
     ops: Operands<'_>,
     group: &[usize],
     contacts: &[Contact],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<OneCrossing>, BooleanError> {
+) -> Option<OneCrossing> {
     let mut pair = None;
     // Each contact's parameter on `a`'s edge and on `b`'s, and its reach.
     let mut hits: Vec<([f64; 2], f64)> = Vec::with_capacity(group.len());
     for c in group.iter().filter_map(|&i| contacts.get(i)) {
         let [On::Edge { edge: a, t: ta }, On::Edge { edge: b, t: tb }] = c.members.map(|m| m.on)
         else {
-            return Ok(None);
+            return None;
         };
         if c.tangent
             || c.off_end.is_some()
@@ -80,15 +72,13 @@ pub(crate) fn one_crossing(
                 .into_iter()
                 .any(|s| as_vertex(ops, s, c).is_some())
         {
-            return Ok(None);
+            return None;
         }
         hits.push(([ta, tb], c.reach));
     }
-    let Some((a, b)) = pair else {
-        return Ok(None);
-    };
+    let (a, b) = pair?;
     let (Some(ca), Some(cb)) = (curve_of(ops.a, a), curve_of(ops.b, b)) else {
-        return Ok(None);
+        return None;
     };
     let range = |k: usize| {
         let ts = hits.iter().filter_map(move |h| h.0.get(k).copied());
@@ -97,23 +87,20 @@ pub(crate) fn one_crossing(
         })
     };
     let (ra, rb) = (range(0), range(1));
-    let Some([ta, tb]) = nearest((ca, ra), (cb, rb)) else {
-        return Ok(None);
-    };
+    let [ta, tb] = nearest((ca, ra), (cb, rb))?;
     if !crosses((ca, ra), (cb, rb), tb) || !crosses((cb, rb), (ca, ra), ta) {
-        return Ok(None);
+        return None;
     }
     hits.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
-    let (on_a, on_b) = ((a, Side::A, ca), (b, Side::B, cb));
-    for pair in hits.windows(2) {
-        let [(p, rp), (q, rq)] = *pair else { continue };
-        let reach = rp.max(rq);
-        let (sa, sb) = ((p[0], q[0]), (p[1], q[1]));
-        if !stays_near(on_a, sa, on_b, sb, reach, budget, stop)?
-            || !stays_near(on_b, sb, on_a, sa, reach, budget, stop)?
-        {
-            return Ok(None);
-        }
+    // Each stretch lies in the rectangle [`nearest`] proves the squared separation convex over.
+    let near = hits.windows(2).all(|pair| {
+        let [(p, rp), (q, rq)] = *pair else {
+            return true;
+        };
+        stretch_within(ca, cb, [p, q], rp.max(rq))
+    });
+    if !near {
+        return None;
     }
     let (pa, pb) = (ca.point(ta), cb.point(tb));
     let at = pa + (pb - pa) * 0.5;
@@ -132,17 +119,17 @@ pub(crate) fn one_crossing(
         .into_iter()
         .any(|body| body.vertices().any(|v| other(v.point())));
     if holds_another || off > ops.capture() {
-        return Ok(None);
+        return None;
     }
     let member = |edge, t, point| Member {
         on: On::Edge { edge, t },
         point,
     };
-    Ok(Some(OneCrossing {
+    Some(OneCrossing {
         members: [member(a, ta, pa), member(b, tb, pb)],
         at,
         off,
-    }))
+    })
 }
 
 /// The curve of `body`'s edge `e`; `None` for a collapsed edge.
@@ -153,40 +140,20 @@ fn curve_of(body: &Brep, e: EdgeId) -> Option<&Curve> {
     }
 }
 
-/// An edge, its side and its curve.
-type Of<'c> = (EdgeId, Side, &'c Curve);
-
-/// Whether the piece of the first edge between its parameters `ts` is proved within `reach` of
-/// the second edge's own piece between `us` ([`piece_near`]): a place where the second edge
-/// comes back near the first elsewhere says nothing of this stretch.
-fn stays_near(
-    (e, side, curve): Of<'_>,
-    ts: (f64, f64),
-    (g, other, to): Of<'_>,
-    us: (f64, f64),
-    reach: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BooleanError> {
-    let (lo, hi) = (us.0.min(us.1), us.0.max(us.1));
-    let piece = Extent1d::new(lo, hi).filter(|_| lo < hi);
-    // Every distance is to a point of the piece, so an upper bound.
-    let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
-        let ends = [lo, hi].map(|t| to.point(t).distance(p));
-        let ends = ends[0].min(ends[1]);
-        let Some(piece) = piece else {
-            return Ok(ends);
-        };
-        let inv = to
-            .invert_within(p, Some(&piece), budget, stop)
-            .map_err(|x| curve_error(x, g, other))?;
-        Ok(if inv.is_inside() {
-            inv.foot().distance.min(ends)
-        } else {
-            ends
-        })
-    };
-    piece_near(curve, ts, reach, &near, budget).map_err(|x| x.into_boolean(e, side))
+/// Whether the stretches of `a` and `b` between the two parameter pairs `ends` are proved within
+/// `reach` of each other, where the squared separation is convex in the two parameters over a
+/// rectangle that holds both pairs ([`nearest`]). Along the straight segment from one pair to the
+/// other it is then at most the larger of its two ends' values, and the segment passes every
+/// parameter of both stretches, whichever way either runs and where one stands still. The
+/// ends' values are enclosed on the curves themselves: the distance of two rounded points is no
+/// bound (at coordinates of 6e9 it can read `9.5e-6` for `1.0008e-5`).
+fn stretch_within(a: &Curve, b: &Curve, ends: [[f64; 2]; 2], reach: f64) -> bool {
+    let reach = Ivl::from(reach);
+    let most = (reach * reach).lo;
+    ends.into_iter().all(|[s, t]| {
+        let d = a.point_over(Ivl::from(s)) - b.point_over(Ivl::from(t));
+        d.dot(d).hi <= most
+    })
 }
 
 /// The parameters where two curves are nearest each other over the given ranges, where they are
@@ -236,7 +203,11 @@ fn minimum_within(
     let (sa, sb) = (speed(a, s), speed(b, t));
     let half = 0.5 * (sa * (s - a0).min(a1 - s)).min(sb * (t - b0).min(b1 - t));
     let (hs, ht) = (half / sa, half / sb);
-    if hs.is_nan() || hs <= 0.0 || ht.is_nan() || ht <= 0.0 {
+    // As rounded: the box's ends still strictly inside, never at a knot the range ends on.
+    let inside = |lo: f64, at: f64, h: f64, hi: f64| {
+        lo < at - h && at - h < at && at < at + h && at + h < hi
+    };
+    if !inside(a0, s, hs, a1) || !inside(b0, t, ht, b1) {
         return false;
     }
     // On the side `x = at +- h` of the box: `(p(x) - q(y)) . p'(x)`, `q` by its mean value from the
@@ -305,11 +276,11 @@ fn approach(
     clippy::panic
 )]
 mod tests {
-    use scx_curve::Curve;
-    use scx_num::vector3d::Point3;
+    use scx_curve::{Curve, Line};
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{crosses, nearest};
+    use super::{crosses, nearest, stretch_within};
 
     /// One reach, in mm.
     const REACH: f64 = 1e-5;
@@ -381,5 +352,39 @@ mod tests {
         ] {
             assert!(s.abs() < 1e-9 && t.abs() < 1e-9, "{s} {t}");
         }
+    }
+    /// The 1271W review's control: the lines `(s, Y, 0)` and `(0.8 t, Y + 0.6 t, 0)`, `Y` `1.5 2^32`,
+    /// from `t` 16.4e-6 to 16.68e-6, where they stand `1.0008e-5` apart. Every rounded distance
+    /// reads ten ulps of `Y`, `9.54e-6`. Not within `1e-5`, run either way or with either
+    /// parameter standing still; nor at the origin, where a stretch that ends at 16.6e-6 is.
+    #[test]
+    fn rounded_points_do_not_put_a_stretch_within_reach() {
+        let lines = |y: f64| {
+            let from = Point3::new(0.0, y, 0.0);
+            [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.8, 0.6, 0.0)]
+                .map(|d| Curve::Line(Line::new(from, d).unwrap()))
+        };
+        let pair = |t: f64| [0.8 * t, t];
+        let within = |[a, b]: &[Curve; 2], p: [f64; 2], q: [f64; 2]| {
+            let swap = |[s, t]: [f64; 2]| [t, s];
+            let said = stretch_within(a, b, [p, q], REACH);
+            assert_eq!(said, stretch_within(a, b, [q, p], REACH));
+            assert_eq!(said, stretch_within(b, a, [swap(p), swap(q)], REACH));
+            said
+        };
+        let (near, last) = (pair(16.4e-6), pair(16.68e-6));
+        let far = lines(6_442_450_944.0);
+        for [s, t] in [near, last] {
+            assert!(far[0].point(s).distance(far[1].point(t)) < 9.6e-6);
+        }
+        assert!(!within(&far, near, last));
+        assert!(!within(&far, last, last));
+        assert!(!within(&far, [last[0], near[1]], last));
+        assert!(!within(&far, [near[0], last[1]], last));
+        assert!(within(&far, pair(8e-6), pair(10e-6)));
+        let origin = lines(0.0);
+        assert!(!within(&origin, near, last));
+        assert!(within(&origin, near, pair(16.6e-6)));
+        assert!(within(&origin, near, near));
     }
 }

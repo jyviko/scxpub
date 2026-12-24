@@ -1308,7 +1308,7 @@ fn parts_past(
 }
 
 /// A curve error of a search on `edge` of `side`.
-pub(crate) fn curve_error(e: CurveError, edge: EdgeId, side: Side) -> BooleanError {
+fn curve_error(e: CurveError, edge: EdgeId, side: Side) -> BooleanError {
     match e {
         CurveError::Exhausted(x) => BooleanError::of_budget(x),
         CurveError::Stopped => BooleanError::Cancelled,
@@ -1805,10 +1805,7 @@ pub(crate) fn merge(
         // PF8437: past the cap, one crossing of two edges is still one place.
         let one = match spread(ops, &group, contacts) {
             Ok(()) => None,
-            Err(wide) => match one_crossing(ops, &group, contacts, budget, stop)? {
-                Some(x) => Some(x),
-                None => return Err(wide),
-            },
+            Err(wide) => Some(one_crossing(ops, &group, contacts).ok_or(wide)?),
         };
         shortened.extend(shortened_in(ops, of()));
         let tangent = of().any(|c| c.tangent);
