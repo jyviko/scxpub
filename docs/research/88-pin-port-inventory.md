@@ -153867,3 +153867,24 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   settings, before PF6003 too. The ball rolls on the half beside the edge and cuts into the other. The Full check names that crease on the block itself.
 - sampled: none. retries: none. slow-downs: one proof of a net as a plane on a lone round wider than that net. No pin function
   was ported.
+
+## PF7875 as built (12-24, PR #355 by voki6): the box test of a straight crossing does not widen with its length
+
+- Moving a flat beside a NURBS wall close to tangency was refused under Prove once the body stood far from the origin (`GapDoesNotClose`).
+  A straight crossing thins to one span however long it is. The Krawczyk test's partials of a rational wall are quotients, with `S` and
+  `A_u` enclosed apart, so they widen with the span's length even along a ruling, where `S_u` does not change at all. At a small angle the
+  test then closes only on short pieces: 256 at 17 mm and 65,536 at 1,700 mm, 1e-3 short of contact. `march::through`'s share ran out first
+  (294 units for a proof of 295, 537 for one of 776, as the author found), and the cubic written instead was too loose far out.
+- Where the test does not close, `Firsts::centred` encloses a rational side's first partials again before the span is split: the mean value
+  theorem about the box's middle, with the second partials over the box, met with the first enclosure. `partials_over_piece_tight` was tried
+  and is not enough: its rounding is divided by the box's width across the ruling, so 16 of 72 sweep cases stayed refused far out.
+- The PR's larger share for runs of one to four spans is taken back: with it 60 mm and longer walls were still refused, and in the pin
+  comparisons 1,873 short runs spent 388 to 578 more units and still did not prove. The author's test stays.
+- Sweep: walls of 17, 60, 170, 500 and 1,700 mm, three or four turns, up to 1e6 mm out, nine offsets from 1.0 to 1.6 (contact at 1.5), both modes. Prove:
+  60 of 504 go from refused to built, none the other way, volumes within 1e-9. Sample: the same answers as before.
+- Still refused, as before: the last 1e-5 mm before contact (1.49999, 1.499999). With cylinder walls scx says `EdgeVanishes`, and the pin
+  builds both on the 17 mm wall. With every face a net the pin refuses these and 1.499 and 1.4999 too.
+- Cost (wall time, Prove): the shallow cuts take down to a third of the time (121 to 42 ms at 1.4999); a case now built where it was
+  refused early takes up to 3.3 times as long (23 to 76 ms). `booleans/4505` with net walls, the case with most of the runs that do not prove:
+  115.6 s before, 115.3 s after.
+- sampled: none. retries: none new. slow-downs: a second enclosure on spans the first leaves open (`// perf:` at the site). pin-shape: none.
