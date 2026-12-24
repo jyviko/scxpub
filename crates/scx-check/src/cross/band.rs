@@ -1073,9 +1073,9 @@ pub(super) fn laps(
         let mut n = 1.0;
         while n <= turns {
             for by in [-n * p, n * p] {
-                for i in 0..own {
-                    all.extend(all.get(i).and_then(|b| moved_inside(*b, k, by)));
-                }
+                let from = all.get(..own).unwrap_or_default().to_vec();
+                all.extend(from.iter().filter_map(|b| moved_inside(*b, k, by)));
+                all.extend(joints(&from, k, by));
             }
             n += 1.0;
         }
@@ -1104,6 +1104,41 @@ fn moved_inside(b: Extent2d, k: usize, by: f64) -> Option<Extent2d> {
     } else {
         Extent2d::from_bounds(x0, low(y0), x1, high(y1))
     }
+}
+
+/// What [`moved_inside`] leaves open between two of `boxes` that share a side across axis `k`:
+/// where that side's move rounds, the two copies stop a rounding short of each other, and the
+/// strip between them, as long as the boxes run beside each other, is in their two bands. Left
+/// out, it was an ask a rounding wide across the edge, which the intersector refuses.
+fn joints(boxes: &[Extent2d], k: usize, by: f64) -> Vec<Extent2d> {
+    // (from, to) along `k`, then across it
+    let sides = |b: &Extent2d| {
+        let (x, y) = ((b.x_min(), b.x_max()), (b.y_min(), b.y_max()));
+        if k == 0 { (x, y) } else { (y, x) }
+    };
+    let mut out = Vec::new();
+    for l in boxes {
+        for r in boxes {
+            let ((_, end), across_l) = sides(l);
+            let ((start, _), across_r) = sides(r);
+            if end != start {
+                continue;
+            }
+            let (Some(a), Some(b)) = (moved_inside(*l, k, by), moved_inside(*r, k, by)) else {
+                continue;
+            };
+            let ((_, from), (to, _)) = (sides(&a).0, sides(&b).0);
+            let (c0, c1) = (across_l.0.max(across_r.0), across_l.1.min(across_r.1));
+            if from < to && c0 < c1 {
+                out.extend(if k == 0 {
+                    Extent2d::from_bounds(from, c0, to, c1)
+                } else {
+                    Extent2d::from_bounds(c0, from, c1, to)
+                });
+            }
+        }
+    }
+    out
 }
 
 /// How one face's band is laid.
@@ -5224,6 +5259,18 @@ mod tests {
             assert!(copy.x_min() - low <= 2.0 * f64::EPSILON);
             assert!(high - copy.x_max() <= 2.0 * f64::EPSILON);
             assert_eq!((copy.y_min(), copy.y_max()), (0.25, 0.5));
+
+            // two pieces of one tube that share a side: no strip is left open between their
+            // copies, and what is left of the window is two boxes, one beside each
+            let next = b(x + 1e-3, 0.3, x + 2e-3, 0.6);
+            let pieces = Strip::Tube(vec![own, next], [0.0; 2], [None; 2]);
+            let copies = pieces.laps(window, asked, turn);
+            let across = b(-0.510_37, 0.35, -0.499_97, 0.45);
+            let open = super::super::corner::less_all(across, &copies);
+            assert!(
+                open.iter().all(|o| o.x_length() > 1e-6),
+                "{open:?} beside {copies:?}"
+            );
         }
         assert!(rounded > 32, "{rounded}");
     }
