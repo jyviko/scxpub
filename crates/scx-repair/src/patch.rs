@@ -169,12 +169,13 @@ use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
     ArcForm, CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
-    MatchedStation, Neighbour, PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill,
-    n_sided, n_sided_tangent, stands_as_height_field,
+    MatchedStation, Neighbour, PatchError, PatchSide, RingEdge, Tangency, coons, fill_matched,
+    iso_fill, n_sided, n_sided_tangent, ring_breaks, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -1352,6 +1353,20 @@ impl<'a> MatchSide<'a> {
             (true, Sense::Reversed) => self.interval.min(),
             (false, _) => self.at(t),
         };
+        // An end cut at one of the curve's own knots is that knot to the bit: the fraction was
+        // taken from the knot and is put back on the interval here, a few roundings each, and an
+        // end a rounding off the knot leaves the piece a span of that rounding, which no solve
+        // can take (row PF7479).
+        let near = gamma(16) * self.interval.min().abs().max(self.interval.max().abs());
+        let at = |t: f64| {
+            let x = at(t);
+            let knots = match self.curve {
+                Curve::Nurbs(n) => n.knots(),
+                _ => &[],
+            };
+            let knot = knots.iter().find(|k| (**k - x).abs() <= near);
+            knot.copied().unwrap_or(x)
+        };
         let (a, b) = (at(lo), at(hi));
         Some(MatchSide {
             curve: self.curve,
@@ -1638,17 +1653,31 @@ fn place_matched(
         // patch_edges against the pin's patch_edges_report: box top 1.25e8 against 0.72e8
         // (1.74x), cylinder end ring 1.64e9 against 1.42e9 (1.15x); hexagon, not measured
         // since the edges stay the body's own (PF6637), 4.72e8 against 2.05e8 (2.31x).
-        // The pin's pieces (`kernel::fill::loop_pieces`): a loop of one edge in four equal
-        // pieces of its parameter, of two edges in two each.
-        let per = match n {
-            1 => 4,
-            2 => 2,
-            _ => 1,
-        };
-        let mut pieces = Vec::with_capacity(n * per);
-        for side in &sides {
-            for j in 0..per {
-                let (lo, hi) = (j as f64 / per as f64, (j + 1) as f64 / per as f64);
+        // Fewer than three corners: the ring's four sides, stretches of the loop of about one
+        // length (the pin's `ring_sides`, #27981). Each edge is cut where a side starts inside
+        // it, on its own knots where they are near: a cut at a quarter of its parameter left a
+        // sliver of a span beside a knot, and equations no solve could take (row PF7479).
+        let edges_of: Vec<RingEdge<'_>> = sides
+            .iter()
+            .map(|s| RingEdge {
+                curve: s.curve,
+                interval: s.interval,
+                sense: s.sense,
+            })
+            .collect();
+        let breaks = ring_breaks(&edges_of, &corner);
+        let mut pieces = Vec::with_capacity(n + 4);
+        // The edge each piece is cut from, and the piece each of the ring's sides starts at.
+        let mut per_edge = Vec::with_capacity(n);
+        let mut ring = breaks.map(|_| [0usize; 4]);
+        for (k, side) in sides.iter().enumerate() {
+            let mut cuts = vec![0.0];
+            cuts.extend(breaks.iter().flatten().filter(|b| b.0 == k).map(|b| b.1));
+            cuts.sort_by(f64::total_cmp);
+            cuts.dedup();
+            let first = pieces.len();
+            for (j, &lo) in cuts.iter().enumerate() {
+                let hi = cuts.get(j + 1).copied().unwrap_or(1.0);
                 let mut piece = side.part(lo, hi).ok_or_else(defect)?;
                 // From G2 the general fill reads each face's height jet to the order asked
                 // (PF1848, PF3029).
@@ -1656,10 +1685,21 @@ fn place_matched(
                     face.jet = (continuity.order() >= 2).then_some(continuity.order());
                 }
                 pieces.push(piece);
+                for (i, _) in breaks
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .filter(|(_, b)| **b == (k, lo))
+                {
+                    if let Some(slot) = ring.as_mut().and_then(|r| r.get_mut(i)) {
+                        *slot = first + j;
+                    }
+                }
             }
+            per_edge.push(cuts.len());
         }
         let piece_corner = corners(&pieces)?;
-        let Some(layout) = IsoLayout::of(&piece_corner) else {
+        let Some(layout) = IsoLayout::of(&piece_corner, ring) else {
             // A crown or points have no other fill: the general fill's refusal of the layout.
             // A plain G1 loop with no layout here (fewer than three corners, not four
             // edges) is the caller's tangent n-sided patch, chosen from the corners before
@@ -1703,7 +1743,8 @@ fn place_matched(
         // Each piece's whole edge: a piece of an arc edge is cut from the edge's held form.
         let wholes: Vec<Extent1d> = sides
             .iter()
-            .flat_map(|s| core::iter::repeat_n(s.interval, per))
+            .zip(&per_edge)
+            .flat_map(|(s, count)| core::iter::repeat_n(s.interval, *count))
             .collect();
         let spec = IsoSpec {
             tol,
@@ -1718,11 +1759,12 @@ fn place_matched(
             // against the pin's `patch_edges_with` through a point at G0: lens 1.17G (pin
             // 0.86G), snow 10.9G (pin 10.3G; main took 55.6G to refuse); a whole circle as
             // main (G1 4.10G against the pin's 1.19G, row PF4909).
-            arcs: if per == 1 {
+            arcs: if pieces.len() == n {
                 ArcForm::Held
             } else {
                 ArcForm::Pieces(&wholes)
             },
+            ring,
         };
         let made = PlainCx::metered(budget, &doc, stop, |cx| {
             iso_fill(&patch_sides, &mut piece_stations, &spec, cx)
@@ -1742,11 +1784,11 @@ fn place_matched(
         // One patch is joined by its corners; the others by their pieces, each run's in its
         // order.
         let by_run = (layout != IsoLayout::One).then(|| {
-            made.faces
-                .borders
-                .chunks(per)
-                .map(|c| c.iter().flatten().copied().collect::<Vec<_>>())
-                .collect::<Vec<_>>()
+            let mut borders = made.faces.borders.iter();
+            per_edge
+                .iter()
+                .map(|c| borders.by_ref().take(*c).flatten().copied().collect())
+                .collect::<Vec<Vec<_>>>()
         });
         let joined = join_in(
             body,
