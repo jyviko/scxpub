@@ -90,6 +90,17 @@ fn rim(b: &Brep) -> Vec<EdgeId> {
         .collect()
 }
 
+/// How many faces lie in the plane of the drum's top.
+fn tops_of(b: &Brep) -> usize {
+    b.faces()
+        .filter(|f| {
+            f.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .all(|u| (u.start().point().z - TALL).abs() < 1e-9)
+        })
+        .count()
+}
+
 #[test]
 fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
     let mut missed = Vec::new();
@@ -97,13 +108,13 @@ fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
     // and past the drum's seam. There the drum's top and the boss's meet at the touch alone and
     // are a face each; a round a hair smaller leaves them one face through a neck 6.3e-3 wide, and
     // one a hair larger closes on the touch as well
-    for (turn, r, faces) in [
-        (1.205_848, ROUND, 9),
-        (0.3, ROUND, 9),
-        (2.5, ROUND, 9),
-        (4.1, ROUND, 9),
-        (1.205_848, 0.499_999, 8),
-        (1.205_848, 0.500_001, 9),
+    for (turn, r, tops) in [
+        (1.205_848, ROUND, 2),
+        (0.3, ROUND, 2),
+        (2.5, ROUND, 2),
+        (4.1, ROUND, 2),
+        (1.205_848, 0.499_999, 1),
+        (1.205_848, 0.500_001, 2),
     ] {
         let want = expected(r);
         let d = DRUM - ROUND + BOSS;
@@ -130,9 +141,11 @@ fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
                     if (v - want).abs() > 1e-4 {
                         missed.push(format!("{turn} {r} {proofs:?}: {v:.9} vs {want:.9}"));
                     }
-                    let n = out.faces().count();
-                    if n != faces {
-                        missed.push(format!("{turn} {r} {proofs:?}: {n} faces, not {faces}"));
+                    let n = tops_of(&out);
+                    if n != tops {
+                        missed.push(format!(
+                            "{turn} {r} {proofs:?}: {n} faces on top, not {tops}"
+                        ));
                     }
                     let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
                     if !(report.is_clean() && report.class == Class::Solid) {

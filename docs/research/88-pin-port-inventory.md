@@ -155535,8 +155535,8 @@ without a word (522.5965921 for 522.3286475; flat -8, radius 0.3).
   One function of that point gives the bracket, the least, the roots and the judged distance.
 - **The touch parts the top.** There the drum's top and the boss's are two discs meeting at a point,
   and one face for both is a body the full check names (`VertexNotManifold`). A face whose loop the
-  round makes pass a vertex twice is split there (`scx_local::split_lobes`). Where the faces round
-  such a newly repeated vertex are still not connected, the blend is refused by name and place
+  round makes pass a vertex twice is split there (`scx_local::split_lobes`), where the faces round
+  that vertex are not connected; at a seam's end they are. Where they still are not afterwards, the blend is refused by name and place
   (`InsertError::Pinched`); a disconnected link elsewhere is not looked for.
 - **Open** (row PF8264). The same part with the boss's wall one closed face is refused, before this
   row too.
