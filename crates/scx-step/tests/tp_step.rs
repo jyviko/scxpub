@@ -11496,6 +11496,55 @@ fn a_seam_through_a_rim_vertex_0_9_mm_off_closes_the_cylinder() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// SolidCraft's `a_rounded_cylinder_with_a_rim_vertex_0_9_mm_off_is_never_refused` and
+/// `a_rounded_cylinder_with_a_rim_vertex_moved_0_824_mm_off_its_rim_comes_in_closed` (#36732): a
+/// cylinder of radius 50 and height 70, its top rim rounded 10, with one rim vertex moved 0.9 mm.
+/// It is never refused; the vertex between wall and round leaves the surfaces as they are, so
+/// there it comes in closed with the part's own volume.
+#[test]
+fn a_rounded_cylinder_with_a_rim_vertex_0_9_mm_off_is_never_refused() {
+    let exact =
+        PI * (2500.0 * 60.0 + 1600.0 * 10.0 + 80.0 * 25.0 * PI + 100.0 * 10.0 - 1000.0 / 3.0);
+    let text = include_str!("data/rounded-cylinder-0.69.0.step");
+    let (c, s) = (0.817_868_193_157_977_3, 0.575_405_612_260_173_8);
+    let (along, round) = (0.824, (0.81_f64 - 0.824 * 0.824).sqrt());
+    let mut failed = Vec::new();
+    for (vertex, point, r, z) in [
+        (25, 24, 50.0, 60.0),
+        (73, 72, 40.0, 70.0),
+        (32, 31, 50.0, 0.0),
+    ] {
+        let line = format!("#{vertex}=VERTEX_POINT('',#{point});");
+        assert!(text.contains(&line), "{line}");
+        let moves = [(along, 0.0), (-along, 0.0), (0.0, along), (0.0, -along)]
+            .map(|(out, up)| [out * c - round * s, out * s + round * c, up])
+            .into_iter()
+            .chain([[0.546_912, -0.059_196, 0.712_308]]);
+        for by in moves {
+            let p = [r * c + by[0], r * s + by[1], z + by[2]];
+            let moved = format!(
+                "#{vertex}=VERTEX_POINT('',#900);\n#900=CARTESIAN_POINT('',({:?},{:?},{:?}));",
+                p[0], p[1], p[2]
+            );
+            let ex = parse(&text.replace(&line, &moved)).unwrap().exchange;
+            let got = app_built(&ex);
+            println!("#{vertex} {by:?}: {}", told(&got));
+            let fine = match &got {
+                Ok(b) if b.kind == SolidOrSheet::Solid => {
+                    let within = if vertex == 25 { 0.1 } else { 36_500.0 };
+                    (vol(b) - exact).abs() < within
+                }
+                Ok(b) => vertex != 25 && b.surfaces.is_some(),
+                Err(_) => false,
+            };
+            if !fine {
+                failed.push(format!("#{vertex} {by:?}: {}", told(&got)));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// The pin's `a_round_with_no_area_at_the_stated_tolerance_is_read_finer` (#37130's sibling,
 /// #37292): a stepped bar 1 mm deep with two of its edges rounded 0.008 mm through 45 degrees, in
 /// a file stating 0.01 mm: one closed solid of all 11 faces and the profile's area times the
