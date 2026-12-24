@@ -394,7 +394,12 @@ fn with_cap(
     let event = scan(cx, &mut budget, |tick| {
         flat::event(b, id, (p, n), to, d, moving, tick)
     })?;
-    if cap.is_some() && !matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
+    if cap.is_some()
+        && !matches!(
+            event,
+            Some(flat::Event::Shorten | flat::Event::Gone(_) | flat::Event::Slide(_))
+        )
+    {
         return Ok(None);
     }
     if let Some(flat::Event::PastFlat(side)) = event {
@@ -413,6 +418,55 @@ fn with_cap(
                 cx,
             )
         });
+    }
+    if let Some((end, cap)) = cap
+        && let Some(flat::Event::Slide(by)) = event
+    {
+        // Both chords stand after this step, so it is a local edit. The
+        // flat's own move then finds the cap where it stays.
+        let mut with = vec![(*end, cap.clone())];
+        if by < 0. {
+            let slid = face
+                .surface()
+                .transformed(&scx_num::math::Affine::translation(n * by))
+                .map_err(|_| super::topology(&[id]))?;
+            with.push((id, slid.0));
+        }
+        let first = super::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_local::replace_faces(b, &with, cx)
+                    .map(Done::kind)
+                    .map_err(|e| match e {
+                        scx_local::LocalError::Stopped => OffsetError::Stopped,
+                        other => OffsetError::Local(other),
+                    })
+            },
+            |done| Some(&done.report),
+        )?;
+        let kept = first.changes.faces.kept(id);
+        let [flat] = kept.as_slice() else {
+            return Err(super::topology(&[id, *end]));
+        };
+        let ask = [(*flat, target.clone())];
+        let last = cx
+            .metered(&mut budget, |cx| {
+                recess(
+                    &first.body,
+                    *flat,
+                    super::Request::Supports(&ask),
+                    Some(target),
+                    cx,
+                )
+            })?
+            .ok_or_else(|| super::topology(&[id, *end]))?;
+        let mut made = first.then(last);
+        made.report = Report {
+            work: budget.used(),
+            ..made.report
+        };
+        return Ok(Some(made));
     }
     // Even a sub-zone final stroke can reach the last support.
     // Only a proved disappearance can bypass the small-move guard.

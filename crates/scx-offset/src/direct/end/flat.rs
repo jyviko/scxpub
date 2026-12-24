@@ -24,6 +24,9 @@ pub(super) enum Event {
     /// As `Lift`, and nothing of the picked end is left, as in `Gone`.
     /// The travel that takes it just clear of the other end.
     Clear(FaceId, f64, Option<Removed>),
+    /// The flat goes this far along its normal with the moving cap first, so
+    /// that both chords stand, and from there to its own plane.
+    Slide(f64),
     /// The picked cap passes the chord this flat has on it.
     PastFlat(FaceId),
 }
@@ -98,7 +101,7 @@ pub(super) fn event(
                 && wall.height(to, (q, m))[0].mid() <= 0.5 * zone
                 && matches!(
                     event(b, side, (q, m), (q, m), 0., Some((id, to)), tick),
-                    Some(Event::Shorten | Event::Gone(_))
+                    Some(Event::Shorten | Event::Gone(_) | Event::Slide(_))
                 )
             {
                 return Some(Event::PastFlat(side));
@@ -164,7 +167,21 @@ pub(super) fn event(
     // perf: the enclosures cost every move of a flat on a bar about
     // 49,000 instructions, 1.2% of a plain move.
     let mut left = Ivl::from(f64::NEG_INFINITY);
-    let deep = if d < 0. { to } else { from };
+    let along = moving
+        .zip(original)
+        .and_then(|((_, target), cap)| slide(b, id, n, cap, target))
+        .filter(|by| {
+            // Short of the axis, as any cut here.
+            [a.1, z.1].into_iter().all(|end| {
+                let [most, rim] = wall.height(end, (p + n * *by, n));
+                most.hi < rim.lo
+            })
+        });
+    let deep = match along {
+        Some(by) => (p + n * by, n),
+        None if d < 0. => to,
+        None => from,
+    };
     let mut change = false;
     for (cap, end) in [a, z] {
         // The deeper cut stays short of the axis.
@@ -220,7 +237,9 @@ pub(super) fn event(
             }
         }
     }
-    Some(if d < 0. {
+    Some(if let Some(by) = along {
+        Event::Slide(by)
+    } else if d < 0. {
         Event::Inward
     } else if gone {
         // Silent only where the plane is known to touch the wall or miss
@@ -237,6 +256,25 @@ pub(super) fn event(
     } else {
         Event::Shorten
     })
+}
+
+/// How far the flat `id` goes along `n` before its own move, for a cap that
+/// moves from `cap` to `target`: with the cap, where the cap alone would lose
+/// the chord. None where other faces part the wall. A wall that only the flat
+/// opens closes on the flat's old edge when the flat goes, and that edge does
+/// not run on to every place the cap can go.
+fn slide(b: &Brep, id: FaceId, n: Vec3, cap: Side, target: Side) -> Option<f64> {
+    let mut wall = None;
+    for u in b.face(id)?.uses() {
+        let g = b.face(u.edge().fins().find(|f| f.face != id)?.face)?;
+        if matches!(g.surface(), Surface::Cylinder(_))
+            && wall.replace(g.id()).is_some_and(|w| w != g.id())
+        {
+            return None;
+        }
+    }
+    let (q, m) = cap;
+    Some(((target.0 - q).dot(m) * m.dot(n)).min(0.))
 }
 
 /// At first contact a fixed chord can end in a single vertex
