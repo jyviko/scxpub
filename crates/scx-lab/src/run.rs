@@ -34,6 +34,7 @@
 //! No clock: a run reports the work its context charged, the same on every machine; the
 //! command line times a run around it.
 
+mod seams;
 mod smooth;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1905,6 +1906,9 @@ fn report_on(
                     .unmet
                     .push(format!("{n}: {got} {what}, expected {w}"));
             }
+        }
+        if let Some(why) = e.seams.and_then(|w| seams::unmet(&m.body, w, stop)) {
+            report.unmet.push(format!("{n}: {why}"));
         }
         if let Some(rails) = &e.rails
             && let Some(Node::Blend { law: Some(law), .. }) = case.nodes.get(n)
