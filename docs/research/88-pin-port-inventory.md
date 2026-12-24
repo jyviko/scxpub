@@ -156628,6 +156628,9 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - sampled: none. retries: none. slow-downs: `Want::Solid` with a solid and an open sheet now runs the edge stage before it can refuse; it was
   refused on sight. A filled stitch finishes one trial body besides its result, and asks the pairs above of the crossing test and, for a
   sheet's face beside a solid's, whether they touch.
+  Instructions for one stitch, release, Sample, `Want::Closed`, against the crossing test without the faces due to go and without the touches: 1 / 8 / 32
+  capped cubes 4.81 / 42.8 / 177 M to 6.69 / 57.8 / 237 M (+34 to 39%); beside 8 / 32 free cubes 11.9 / 33.7 M to 13.8 / 35.6 M; a hood with a well clear of
+  the cube 9.19 to 11.1 M; the well that goes into it, filled wrongly before, 9.19 M, left unfilled now, 23.7 M; a sheet that closes nothing 0.340 M, unchanged.
 
 ## PF7385 as built (2026-12-23): one rule for faces removed with the gap left open
 
