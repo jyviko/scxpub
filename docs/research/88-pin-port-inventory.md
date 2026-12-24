@@ -163445,6 +163445,12 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   (`pseudo_box.are_disjoint` in `SmCSIGlobalSolver::LocalSolve`): 14 and 18 % fewer instructions on the two searches below.
 - Cost, user instructions of one cold search, the seam of a spindle leaning 0.1 and 0.3 mm on the other's face, three runs each on one core:
   14.8 and 15.3 million, against 9.3 and 9.6 before this row and 19.0 and 14.3 in the pin, whose search returns one hit of the two.
+- A patch is met with the curve first, its box with the curve's pieces halved as for a leaf, and its leaves are made only where a piece comes
+  near. A circle on a wavy sheet of 1600 patches, one cold search: 64 million instructions near one patch and 76 across the sheet, 65 and 75
+  before this row (731 and 743 with every patch's leaves made); of 64 patches 5.6 and 7.1, 7.2 and 6.9 before.
+- A search over one line of the surface, a box of no width, starts in each leaf that holds the line, on both sides of a split. A patch whose
+  net cannot be cut out is one leaf in its hull's box; one with no box leaves the call to the certified search. The halving asks the stop
+  flag, and a stopped call keeps no leaves; its pieces are charged to no budget, since they are kept.
 - One spindle on another, leaning 0.1, 0.2, 0.3, 0.5 and 1 mm, turned 20, 45, 77, 90 and 135 degrees: all 25 joined under Sample, 4 faces,
   no finding, each volume Prove's within 5e-14 of it (relative).
 - The pin's solve also turns to the closest pair's equations where it stalls within half a degree of the tangent plane
@@ -163452,4 +163458,6 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - Seams 1, 2, 3 in the second union need PF7507's walk over a seam.
 - Tests: scx-surface `a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves` (42 leans and turns against the certified search
   and the geometry; red with the solves held in their leaves), `a_flat_patch_is_one_leaf`, `a_quarter_tube_is_halved_round_and_never_along`;
+  `an_arc_meets_a_saddle_over_one_line_of_it`, `an_arc_meets_a_tube_once_over_the_line_its_leaves_are_split_at` (both no hit before),
+  `a_patch_that_cannot_be_cut_out_is_one_leaf`, `a_stopped_call_keeps_no_leaves`;
   scx-make `spindles_join_where_a_seam_comes_in_far_from_a_patchs_middle`. sampled: none new (`Owed::CurveSurfaceSeeds`). retries: none.
