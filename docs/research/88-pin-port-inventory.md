@@ -160199,6 +160199,15 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
 - **slow-downs:** one convexity reading per edge of a hole of the moved face or its outline, only where the space is made. **retries:** none. **sampled:** none.
 
+## PF8491 as built (2026-12-24): a flat face raised past the mouth of a bore in a wall beside it
+
+- **Fault.** Plate 40 x 40 x 20, round pocket r 6 from z = 10 up, bore r 2 along x at z = 14 through it: the floor raised by 8 gave the right volume (31419.8224) with a full check that is not clean, in Offset Face, `direct::move_faces` and `scx_local::move_faces`. With a square pocket, and with a bore through the riser of a step, the move was refused `LoopsCross`; past the rim Offset Face and the plain move refused it.
+- **Cause.** Past the mouth the wall is two faces: what is left over the floor, and the bore's end, which looks the other way. The replacement keeps one, the mouth a loop outside its outline. The sweep (`scx_local::moved_through`) made the right body and gave it up: it counted a face as passed only where the Boolean changed one not beside the moved face, and the bore's own faces stay as they are.
+- **Cure.** `swept.rs passes_mouth`: a wall beside the face with an inner loop on the way that the face is not on. There, where a side of the space stands in the Boolean's body, the sweep is the move. Decided before the replacement, in the one place all three commands ask. The floor to the middle of the bore, past it, and out past the rim build, volumes by hand to 1e-5, 12 faces.
+- **The other way about.** A boss with a pin through it, its top lowered past the pin, would leave the pin's ends in the air: refused.
+- **Not covered.** A mouth that breaks through an edge of the wall is on the wall's outline, not a loop inside it, and is read as before. Solidcore was not run on these.
+- **slow-downs:** one Boolean more where a wall beside the face has such a loop on the way; otherwise the boxes of the walls' loops. **retries:** none. **sampled:** none.
+
 ## PF8128 as built (2026-12-24): a rod within the resolution of a post under a slanted flange
 
 - Case: a post of radius 5 carrying a slab (its flange) whose underside slants, and a rod of radius 5 beside the post, 1e-6 to 9.9e-6 off
