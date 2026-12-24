@@ -11,6 +11,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -18,9 +19,12 @@ use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
 const R: f64 = 5.0;
@@ -83,6 +87,23 @@ fn flanged(slope: f64, turn: f64) -> (Brep, f64) {
     (body, v)
 }
 
+/// `body`, a rod, with its wall written as a net of period one turn.
+fn net(body: &Brep) -> Brep {
+    let wall = (body.faces())
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let b = wall.uv_box().unwrap();
+    // the box is rounded out past the turn by a few units in the last place
+    let v = b.y_interval();
+    let over = Extent2d::from_bounds(0.0, v.min(), 2.0 * PI * R, v.max()).unwrap();
+    let image = wall.surface().to_nurbs(&over).unwrap();
+    let image = Surface::Nurbs(Arc::new(image.with_period(ParamAxis::U).unwrap()));
+    let id = wall.id();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(id).unwrap().surface = image;
+    draft.finish(&Document::default()).unwrap().0
+}
+
 /// One solid of the exact volume, to what the result records as left out, that the full check passes.
 fn holds(of: &str, body: Result<Brep, String>, want: f64) -> Option<String> {
     let b = match body {
@@ -103,6 +124,11 @@ fn holds(of: &str, body: Result<Brep, String>, want: f64) -> Option<String> {
 /// The three operations of the post with its seam `turn` round and a rod `d` off it with its seam at `seam`, one operand
 /// order in each proof mode, against the closed forms.
 fn wrong(degrees: f64, turn: f64, seam: f64, d: f64) -> Vec<String> {
+    wrong_of(degrees, turn, seam, d, false)
+}
+
+/// [`wrong`], the rod's wall written as a net where `nets`.
+fn wrong_of(degrees: f64, turn: f64, seam: f64, d: f64, nets: bool) -> Vec<String> {
     let slope = degrees.to_radians().tan();
     let (post, of_post) = flanged(slope, turn);
     let foot = LEVEL - (2.0 * R * slope).max(0.0) - 20.0;
@@ -111,6 +137,7 @@ fn wrong(degrees: f64, turn: f64, seam: f64, d: f64) -> Vec<String> {
     // the flange's underside is `LEVEL - (R + d) slope` over the rod's axis
     let both = PI * R * R * (top - LEVEL + (R + d) * slope);
     let b = rod(2.0 * R + d, [foot, top], seam);
+    let b = if nets { net(&b) } else { b };
     let one = of_post + of_rod - both;
     let mut out = Vec::new();
     for (op, ab, ba) in [
@@ -151,4 +178,59 @@ fn a_seam_beside_the_touch_leaves_the_flanges_cut_whole() {
         .flat_map(|degrees| wrong(degrees, 3e-4, 1.0, -9e-6))
         .collect();
     assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Both seams 1.5e-3 beside the line, to the same side: they meet at the post's rim without a touch, and the crossing of the
+/// flange next to it is where the cut meets the rod's seam until the crevice is closed.
+#[test]
+fn two_seams_beside_the_line_on_one_side() {
+    let bad: Vec<String> = [3e-4, -3e-4]
+        .into_iter()
+        .flat_map(|t| wrong(-73.0, t, PI - t, 8e-6))
+        .collect();
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The rod's wall a net. The second is the first of `a_gap_of_exactly_the_resolution_leaves_one_order_open`, which
+/// the check decides here.
+#[test]
+fn a_net_beside_the_post_is_cut_the_same() {
+    let mut bad = Vec::new();
+    for (degrees, turn, seam, d) in [(73.0, 1.0, 1.0, 5e-6), (-73.0, 0.0, PI, 1e-5)] {
+        bad.extend(wrong_of(degrees, turn, seam, d, true));
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// PF8444, a debt, by name: at a gap of exactly the resolution the union welds the walls along the line they are nearest on, up
+/// to the flange's cut and on to the post's rim. The bodies are right, but the full check leaves one piece of that line
+/// open, the order of the faces round it, where the walls and the flange are tangent. Three of the four were clean before
+/// PF8128; the second was refused.
+#[test]
+fn a_gap_of_exactly_the_resolution_leaves_one_order_open() {
+    for (degrees, turn) in [(-73.0_f64, 0.0), (80.0, 0.0), (80.0, 1.0), (80.0, PI)] {
+        let slope = degrees.to_radians().tan();
+        let d = 1e-5;
+        let (post, of_post) = flanged(slope, turn);
+        let foot = LEVEL - (2.0 * R * slope).max(0.0) - 20.0;
+        let top = LEVEL - (2.0 * R * slope).min(0.0) + 5.0;
+        // the rod above the flange's underside is inside the body
+        let below = PI * R * R * (LEVEL - (R + d) * slope - foot);
+        let b = rod(2.0 * R + d, [foot, top], PI);
+        let one = run(&post, &b, BooleanOp::Union, Proofs::Prove).unwrap();
+        let want = of_post + below;
+        assert!((volume(&one) - want).abs() < 1e-12 * want);
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&one, &mut cx, Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{degrees} {turn}: {found:?}");
+        assert!(
+            matches!(
+                found.undecided.as_slice(),
+                [scx_check::Undecided::RadialOrder { .. }]
+            ),
+            "{degrees} {turn}: {found:?}"
+        );
+    }
 }

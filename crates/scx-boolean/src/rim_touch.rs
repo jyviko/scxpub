@@ -25,7 +25,9 @@
 //! air. What is done depends on what the operation makes of the gap:
 //!
 //! - a union closes it, so the cut ends where the closed crevice does, either side, and the crossing between lies inside it: the
-//!   crossing is taken out, and kept in [`Interference::shut`], for the passes of stage 4 that would make it again;
+//!   crossing is taken out, and kept in [`Interference::shut`], for the passes of stage 4 that would make it again. Where the
+//!   seam meets the rim without touching it (both walls' seams a hair beside the line, to one side), it is taken out only
+//!   once the crevice is closed;
 //! - any other leaves two walls apart that no face of the result joins, so the touch is taken out, and the seam's run
 //!   along the wall with it.
 
@@ -185,7 +187,10 @@ pub(crate) fn fold(
                         Side::B => [w, g],
                     };
                     shut.push((p.clone(), walls));
-                    stands = true;
+                    // where the neighbour is no touch, as where both walls' seams meet beside the line, no other
+                    // point cuts the section at the seam in the pass over the tangent answer: there the crossing
+                    // stays until the crevice is closed (`shut`)
+                    stands = found.points.get(j).is_some_and(|q| q.tangent);
                     break;
                 }
                 off.push((j, side, *edge, w));
@@ -296,8 +301,8 @@ pub(crate) fn is_shut(
     })
 }
 
-/// Takes the crossings of [`Interference::shut`] out of `found`'s points again, where a pass over the
-/// tangent answer made them ([`is_shut`]).
+/// Takes the crossings of [`Interference::shut`] out of `found`'s points, where [`fold`] left them or a pass over the
+/// tangent answer made them again ([`is_shut`]).
 pub(crate) fn shut(found: &mut Interference, closed: impl Fn(&[FaceId; 2]) -> bool, zone: f64) {
     let crossings = &found.shut;
     (found.points).retain(|p| p.tangent || !is_shut(crossings, p, &closed, zone));
