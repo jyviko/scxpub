@@ -161207,8 +161207,8 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   36000). A cut is now refused, `PassesEnd`, where a side it made in a hole of the face still stands after it, so
   a chamber under the hole and a drill's tip are found too, until the hole's end goes along (PF8500).
   A hole through a post that ends where the post does is not asked: its pin stays (D129).
-- **Supersedes PF8465's refusal for Offset Face** where the face passes a step beside it: a shelf at
-  its outline, or the plate under a boss, stays and the face cuts its own footprint (D129).
+- **Supersedes PF8465's refusal for Offset Face** where the face passes a step beside it: a shelf or
+  an open notch on its outer loop, or the plate under a boss, stays and the face cuts its own footprint (D129).
   `scx_local::move_faces` still refuses these, `PassesEnd` (PF8482).
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one.

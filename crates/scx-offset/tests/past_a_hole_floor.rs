@@ -4,9 +4,9 @@
 //! The space the face sweeps has a gap where the hole is, and the material under the floor stayed
 //! in the gap as a step over the moved face: 13536.9006 mm3 for 13533.6796, the body clean. The
 //! move is refused by name, in Offset Face and in the plain move; short of the floor it builds.
-//! A shelf or a plate beside the face, on its outer boundary, is another matter in Offset Face: the
-//! face cuts its own footprint and what it passes stays (ruling D129, row PF7643). The plain move
-//! refuses that too (row PF8482).
+//! What stands on the face's outer loop, a shelf, an open notch or the plate under a boss, is another
+//! matter in Offset Face: the face cuts its own footprint and what it passes stays (ruling D129, row
+//! PF7643). The plain move refuses that too (row PF8482).
 //! What stands wholly on the wall beside the face is no end of that wall and stays (row PF8580).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -319,13 +319,16 @@ fn a_top_raised_past_a_pins_head_leaves_no_pit() {
     }
 }
 
-/// A hole that breaks out through the part's side.
+/// A hole that breaks out through the part's side is on the top's outer loop, as a shelf is: in Offset
+/// Face what of its floor lies in the wall stays at 40 (ruling D129). The plain move refuses.
 #[test]
-fn a_top_moved_past_an_open_notch_is_refused() {
+fn a_top_moved_past_an_open_notch_cuts_its_own_footprint() {
     let notch = less(&hollow(), &[rod([19., 0., 40.], 2.4, 25.)]);
+    let cup = |z: f64| PI * (400. * z - 17.6 * 17.6 * (z - 2.4));
+    let in_wall = lens(20., 2.4, 19.) - lens(17.6, 2.4, 19.);
     let top = [level(&notch, 60.)];
-    refused(&notch, &top, -20.5);
-    refused(&notch, &top, -30.);
+    cuts_its_footprint(&notch, &top, -20.5, cup(39.5) + 0.5 * in_wall);
+    cuts_its_footprint(&notch, &top, -30., cup(30.) + 10. * in_wall);
 }
 
 /// A shelf cut into the part's side stands beside the top and nobody picked it: in Offset Face the
