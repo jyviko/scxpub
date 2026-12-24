@@ -7917,3 +7917,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, read): `fillet_variable_ordered` takes one edge and `fillet_variable_chain_from` one chain, each with one law and one start. The lab asks them where the round is one edge or one chain, and else records its own `lab_no_call_law_on_each_chain`, with the comparison undecided. Its kernel's fillet session takes a law per edge (`variable-law-corner-stretched-law`); the lab does not run it. The four edges one feature after another are another shape, each law stretched over what the last round left: 78425.091045.
 - scx (PF8126): builds the cases above in one blend. Other groups are still open (PF8159, PF8160, PF8161).
 - Row: none. Evidence: crates/scx-lab/tests/variable_fillets.rs `a_law_on_each_chain_fills_the_balls_volume`, `three_law_rounds_at_once_end_on_one_ball`.
+### `delete-top-under-an-arm-its-tip-meets-overlaps`
+
+**Deleting a truncated spike's top under an arm that the closed tip runs into gives a body that passes through itself.**
+- Input: a spike of three, four or five flat walls on a plate, its walls 5 from the axis at the foot and meeting 10 up, cut off at 6; a post beside it with an arm over it, 8 to 12 up. The top is deleted.
+- Truth: the walls meet at 10, two inside the arm, so they do not close to a point clear of the body.
+- solidcore (pin d917cbe37f, the application's fixes on, run): a body whose volume is the plate, post, arm and whole spike added up, the part of the tip inside the arm (0.008 of the spike) counted twice; its validity list is empty.
+- What a user sees: a tip that stands inside the arm, and a volume too large.
+- scx: refuses, naming the arm's underside or the top.
+- Row: none (scx right). Evidence: run 12-24, PF8309. Seen: pin d917cbe37f.
