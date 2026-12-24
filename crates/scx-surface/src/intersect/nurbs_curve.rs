@@ -298,6 +298,7 @@ pub(super) fn read(
                 .map(|span| span.bends(target))
         };
         let motion = Motion {
+            over: [ce.min(), ce.max()],
             pace: &|| None,
             bends: &bends,
         };

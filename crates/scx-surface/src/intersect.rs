@@ -1076,7 +1076,13 @@ fn isolate(
         };
         // One answer for the whole curve, worked out at the first stretch that asks.
         let whole = OnceCell::new();
+        let over = if path.closed {
+            [ce.min(), ce.min() + TAU]
+        } else {
+            [ce.min(), ce.max()]
+        };
         let motion = strays::Motion {
+            over,
             pace: &pace,
             bends: &|_| Some(*whole.get_or_init(|| path.bends(target))),
         };

@@ -1157,7 +1157,7 @@ fn a_seam_past_a_wall_touches_where_it_is_farthest() {
 
 /// Circles in planes through the axis that pass it, inside a cone and through a torus's hole: every
 /// part of each that is within the tolerance, by 20,000 places of it, is a contact, and there is no
-/// other. The distance has a ridge at the axis; its cells are not read there.
+/// other. The distance has a ridge at the axis; no cell is read there.
 #[test]
 fn a_circle_over_the_axis_meets_a_wall_where_its_places_are_near() {
     let mm = Length::from_mm;
@@ -1199,7 +1199,8 @@ fn a_circle_over_the_axis_meets_a_wall_where_its_places_are_near() {
                 continue;
             };
             assert!(target.axes.local(c.point(axis)).0.abs() < 1e-12);
-            over += i32::from(turns.over_axis(&target, [axis - 0.1, axis + 0.1]));
+            let cone = matches!(target.shape, Shape::Cone { .. });
+            over += i32::from(cone && turns.over_axis(&target, [axis - 0.1, axis + 0.1]));
             // One at the tolerance to the places' own spacing is not told by them.
             let place = |k: u32| far[usize::try_from(k % n).unwrap()];
             let tied = (0..n).any(|k| {
@@ -1230,7 +1231,146 @@ fn a_circle_over_the_axis_meets_a_wall_where_its_places_are_near() {
             met += runs.len();
         }
     }
-    assert!(over > 200 && met > 300, "{over} {met}");
+    assert!(over > 100 && met > 300, "{over} {met}");
+}
+
+/// The contacts of a circle with the torus of tube 0.01 about z, `big` from it, from `lo` over `long`.
+fn on_thin(big: f64, circle: &Curve, [lo, long]: [f64; 2], back: Sense) -> Vec<(f64, Contact)> {
+    let mm = Length::from_mm;
+    let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let torus = Torus::new(Frame::WORLD, mm(big), mm(0.01), back).unwrap();
+    let hits = intersect_curve(
+        circle,
+        &of(lo, lo + long),
+        &Surface::Torus(torus),
+        &Extent2d::from_intervals(of(0.0, 1.0), of(0.0, 1.0)),
+        Resolution::new(mm(1e-5)).unwrap(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    let hits = hits.unwrap_or_else(|e| panic!("{big} {circle:?}: {e:?}"));
+    hits.iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Point { t, contact, .. } => (*t, *contact),
+            CurveSurfaceHit::Overlap { .. } => panic!("{big} {circle:?}: {h:?}"),
+        })
+        .collect()
+}
+
+/// A circle as large as the tube, across it: in a plane through the axis it passes the wall at the two
+/// places `cos t = -d / 2r`, `d` its centre's distance from the tube's middle. Between the places where
+/// its distance turns, both far, the equation has no root to tell: it rounds by more than it is worth
+/// in the tube (t2, 1237Y: no hit at all). Whole, by parts, either way round, and level too.
+#[test]
+fn a_circle_across_a_large_thin_torus_crosses_its_wall() {
+    let mm = Length::from_mm;
+    let r = 0.01;
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    for big in [1.0, 1e2, 1e3, 1e4, 1e5, 1e6] {
+        for d in [0.01, 0.008, 0.014, -0.008] {
+            for (sense, normal) in [
+                (Sense::Forward, Vec3::new(0.0, -1.0, 0.0)),
+                (Sense::Reversed, Vec3::new(0.0, -1.0, 0.0)),
+                (Sense::Forward, Vec3::new(0.0, 0.0, 1.0)),
+                (Sense::Reversed, Vec3::new(0.0, 0.0, 1.0)),
+            ] {
+                let centre = Point3::new(big + d, 0.0, 0.0);
+                let frame = Frame::new(centre, normal, x).unwrap();
+                let circle = Curve::Circle(Circle::new(frame, mm(r), sense).unwrap());
+                let d = centre.x - big;
+                let level = normal.z != 0.0;
+                // Level, the place is `r^2 sin^2 t / 2 big` farther from the axis, and the walls are at
+                // `+-r`; there `d < 0` meets the inner one.
+                let want = if level {
+                    let side = r.copysign(d);
+                    let mut cos = (side - d) / r;
+                    for _ in 0..40 {
+                        let rho = big + side;
+                        cos =
+                            (side - d - (1.0 - cos * cos) * r * r / (rho + big + d + r * cos)) / r;
+                    }
+                    fmath::acos(cos)
+                } else {
+                    fmath::acos(-d / (2.0 * r))
+                };
+                // The place's own rounding, over the slope of its distance there.
+                let near = 1e-9 + 64.0 * f64::EPSILON * big / r;
+                let at = format!("{big} {d} {sense:?} {normal:?}");
+                for back in [Sense::Forward, Sense::Reversed] {
+                    for lo in [0.0, 0.3, want + 0.2, 4.0] {
+                        let hits = on_thin(big, &circle, [lo, TAU], back);
+                        assert_eq!(hits.len(), 2, "{at} {lo}: {hits:?}");
+                        for sign in [1.0, -1.0] {
+                            let t = lo + (sign * want - lo).rem_euclid(TAU);
+                            let found = hits
+                                .iter()
+                                .any(|h| h.1 == Contact::Crossing && (h.0 - t).abs() < near);
+                            assert!(found, "{at} {lo}: {t} {hits:?}");
+                        }
+                    }
+                    let one = on_thin(big, &circle, [0.1, PI], back);
+                    assert_eq!(one.len(), 1, "{at}: {one:?}");
+                    let none = on_thin(big, &circle, [want + 0.1, TAU - 2.0 * want - 0.2], back);
+                    assert_eq!(none, vec![], "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// Circles in planes through the axis of a thin torus: how far each comes into the tube and out of it is
+/// its centre's distance from the tube's middle and its radius, added and taken off. One that passes the
+/// wall meets it twice, one that comes to it within the tolerance, from either side, touches it
+/// once, and any other not at all.
+#[test]
+fn a_circle_meets_a_large_thin_torus_as_its_two_farthest_places_tell() {
+    let mm = Length::from_mm;
+    let (r, q) = (0.01, 1e-5);
+    let mut seen = [0; 3];
+    for big in [1.0, 1e3, 1e6] {
+        for i in 0..600 {
+            let x = f64::from(i);
+            let radius = 0.004 + 0.02 * fmath::sin(0.71 * x).abs();
+            let mut mid = 0.03 * fmath::sin(1.3 * x).abs();
+            // Every other one is set beside the wall.
+            let beside = q * 0.9 * fmath::sin(2.9 * x);
+            match i % 6 {
+                1 => mid = radius + r + beside,
+                3 => mid = (radius - r).abs() + beside,
+                5 => mid = radius + r + 1.2 * q,
+                _ => {}
+            }
+            let (turn, lean) = (0.37 * x, 0.9 * x);
+            let out = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+            let normal = Vec3::new(-fmath::sin(turn), fmath::cos(turn), 0.0);
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let centre = Point3::ORIGIN
+                + out * (big + mid * fmath::cos(lean))
+                + up * (mid * fmath::sin(lean));
+            let from = out * fmath::cos(x) + up * fmath::sin(x);
+            let frame = Frame::new(centre, normal, from).unwrap();
+            let circle = Curve::Circle(Circle::new(frame, mm(radius), Sense::Forward).unwrap());
+            let mid = fmath::hypot(fmath::hypot(centre.x, centre.y) - big, centre.z);
+            let (far, close) = (mid + radius - r, (mid - radius).abs() - r);
+            // One tied at the tolerance is not told by these, and one near all round is no point.
+            let tied = |g: f64| (g.abs() - q).abs() < 1e-8;
+            if tied(far) || tied(close) || (far.abs() < 2.0 * q && close.abs() < 2.0 * q) {
+                continue;
+            }
+            let hits = on_thin(big, &circle, [0.3, TAU], Sense::Forward);
+            let kinds: Vec<Contact> = hits.iter().map(|h| h.1).collect();
+            let want = if far.abs() <= q || close.abs() <= q {
+                vec![Contact::Tangent]
+            } else if far > 0.0 && close < 0.0 {
+                vec![Contact::Crossing; 2]
+            } else {
+                vec![]
+            };
+            seen[want.len()] += 1;
+            assert_eq!(kinds, want, "{big} {i} {far} {close}: {hits:?}");
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 200), "{seen:?}");
 }
 
 /// What is proved near is near at every place looked at, on every shape whose equation is no

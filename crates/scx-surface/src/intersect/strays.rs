@@ -16,7 +16,8 @@
 //!
 //! - a line against a cone, whose distance has one turn, by that place ([`line`]);
 //! - a circle square to the axis or in a plane through it, by the places where its distance
-//!   turns ([`circle`]). These run at `tol` by construction, where no bound can tell a tie;
+//!   turns ([`circle`]). These run at `tol` by construction, where no bound can tell a tie. On a
+//!   torus the side of the wall at those places tells every crossing too ([`Turns::settle`]);
 //! - any other by cells.
 //!
 //! **Cells.** The places within `tol` of the surface are those between its two parallels `tol` to
@@ -160,6 +161,8 @@ impl Bends {
 
 /// What [`part_strays`] needs of the curve beside its pieces, each asked only where a stretch does.
 pub(super) struct Motion<'a> {
+    /// The curve's extent: a caller may leave out an end's event.
+    pub(super) over: [f64; 2],
     /// `None` where the curve's speed is not known.
     pub(super) pace: &'a dyn Fn() -> Option<Pace>,
     /// Over a part of the curve that holds the stretch from this parameter to the next event.
@@ -213,15 +216,15 @@ pub(super) fn part_strays(
             (e.kind, e.near) = (Kind::Probe, false);
         }
     }
-    let (Some(first), Some(last)) = (events.first(), events.last()) else {
-        return Ok(());
-    };
-    if let Some(lowest) = line::lowest(c, target, [first.t, last.t], tol) {
+    if let (Some(first), Some(last)) = (events.first(), events.last())
+        && let Some(lowest) = line::lowest(c, target, [first.t, last.t], tol)
+    {
         return lowest.map_or(Ok(()), |x| x.place(c, target, events, tol));
     }
     let pace = (motion.pace)();
     let rounding = pace.map_or(f64::INFINITY, |p| p.rounding);
     let turns = Turns::of(c, target, tol);
+    let mut settled = false;
     if let Some(turns) = &turns {
         if turns.about_axis() {
             // One number for all of it, so it is near wherever its first event reads it so.
@@ -231,7 +234,9 @@ pub(super) fn part_strays(
             }
             return Ok(());
         }
-        turns.place(c, target, events, period, tol)?;
+        turns.place(c, target, events, motion.over, tol)?;
+        let closed = period.is_some();
+        settled = turns.settle(c, target, events, motion.over, closed, rounding, tol);
     }
     let n = events.len();
     let mut found = Vec::new();
@@ -259,16 +264,24 @@ pub(super) fn part_strays(
         // A circle that passes the axis goes away from the surface up to it, and back past it.
         let ridge = || turns.as_ref().filter(|q| q.over_axis(target, [a.t, to]));
         if !(a.near && b.near) {
-            if turns
-                .as_ref()
-                .is_some_and(|q| q.steady(c, target, [a.t, to]))
-                || ridge().is_some()
-            {
-                // (To the roundings by which the circle is off the one its turns are told for.)
+            if settled {
                 continue;
             }
-            if leaves(c, target, [&a, &b], motion, tol) {
-                continue;
+            // Two far ends on two sides have the surface between them, whatever the equation's
+            // roots say; a cone's axis is inside it.
+            let inside = |e: &Event| target.inside(target.axes.local(c.point(e.t)));
+            if a.near || b.near || inside(&a) == inside(&b) {
+                if turns
+                    .as_ref()
+                    .is_some_and(|q| q.steady(c, target, [a.t, to]))
+                    || (ridge().is_some() && [&a, &b].into_iter().all(|e| e.near || inside(e)))
+                {
+                    // (To the roundings by which the circle is off the one its turns are told for.)
+                    continue;
+                }
+                if leaves(c, target, [&a, &b], motion, tol) {
+                    continue;
+                }
             }
             if let Some(ask) = ask.take() {
                 strips = ask()?;

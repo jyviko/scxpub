@@ -38,6 +38,13 @@ enum How {
     Square {
         /// How deep inside a torus's tube it runs at the tube's middle; nothing on a cone.
         depth: f64,
+        /// Its centre's distance from the axis, and height.
+        m: f64,
+        z: f64,
+        /// Where it is farthest from the axis.
+        out: f64,
+        /// No less than how far its places stand from those of the circle so told.
+        off: f64,
     },
     /// So near to being about the axis that it is not told where it is farthest from it: whether
     /// all it can reach is within the tolerance.
@@ -131,7 +138,13 @@ impl Turns {
             };
             return Some(Self {
                 extremes: out,
-                how: How::Square { depth },
+                how: How::Square {
+                    depth,
+                    m,
+                    z,
+                    out: at([x, y, 0.0]),
+                    off: place.off + cz,
+                },
                 radius,
             });
         }
@@ -216,17 +229,12 @@ impl Turns {
         c: &Curve,
         target: &Target,
         events: &mut Vec<Event>,
-        period: Option<f64>,
+        [first, last]: [f64; 2],
         tol: f64,
     ) -> Result<(), SurfaceError> {
-        let Some(first) = events.first().map(|e| e.t) else {
-            return Ok(());
-        };
-        let last = period.map_or_else(|| events.last().map_or(first, |e| e.t), |p| first + p);
         for x in &self.extremes {
             let t = first + (x.t - first).rem_euclid(TAU);
-            let here =
-                |e: &Event| apart(e.t, t) <= 8.0 * f64::EPSILON * t.abs().max(first.abs()).max(1.0);
+            let here = |e: &Event| at_place(e.t, t, first);
             let at_event = events.iter().any(here);
             if t > last && !at_event {
                 continue;
@@ -267,6 +275,181 @@ impl Turns {
         }
         events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
         Ok(())
+    }
+
+    /// Tells every contact with a torus by the distance from the tube's middle, not by the roots of
+    /// the equation, which rounds by more than it is worth in the tube of a large thin one; `false`
+    /// where the circle is not told so, and nothing is done.
+    ///
+    /// Between its *breaks* (the places of [`Extreme`], and those where the circle passes the axis or
+    /// is over the tube's middle) that distance runs one way. So a part between two breaks on two
+    /// sides of the wall crosses it once, and one between two on the same side does not. The first is
+    /// given its one root, by halving where the equation has not placed one there; the second keeps none.
+    /// A break within the tolerance at which the distance from the wall is least is a turn. Every break
+    /// is an event after this, so a stretch with a far end holds no other approach.
+    ///
+    /// `over` is the curve's extent, `rounding` no less than that of an event's distance.
+    #[expect(clippy::too_many_arguments, reason = "the caller's arguments, taken")]
+    pub(super) fn settle(
+        &self,
+        c: &Curve,
+        target: &Target,
+        events: &mut Vec<Event>,
+        [first, last]: [f64; 2],
+        closed: bool,
+        rounding: f64,
+        tol: f64,
+    ) -> bool {
+        let Shape::Torus { big, small } = target.shape else {
+            return false;
+        };
+        let (folds, off) = match self.how {
+            How::Square { off, .. } => (self.over_middle(big), off),
+            How::Meridian {
+                off, about: None, ..
+            } => (self.on_axis(), off),
+            _ => return false,
+        };
+        let slack = pad(off + rounding);
+        if slack.is_nan() || slack >= tol {
+            return false;
+        }
+        let gap = |t: f64| self.tube_gap(big, small, t);
+        // Each with its gap, in order; an open curve's ends stand first and last.
+        let mut breaks: Vec<(f64, f64)> = Vec::with_capacity(8);
+        breaks.extend(
+            (self.extremes.iter().map(|x| x.t))
+                .chain(folds)
+                .filter(|t| t.is_finite())
+                .map(|t| first + (t - first).rem_euclid(TAU))
+                .filter(|&t| closed || (first < t && t < last))
+                .map(|t| (t, gap(t))),
+        );
+        breaks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if closed {
+            let Some(&(t, g)) = breaks.first() else {
+                return false;
+            };
+            breaks.push((t + TAU, g));
+        } else {
+            breaks.insert(0, (first, gap(first)));
+            breaks.push((last, gap(last)));
+        }
+        let start = breaks.first().map_or(first, |b| b.0);
+        let home = |t: f64| if t >= first + TAU { t - TAU } else { t };
+        let mut found = Vec::new();
+        for part in breaks.windows(2) {
+            let &[(p, gp), (q, gq)] = part else {
+                continue;
+            };
+            if gp.abs() <= slack || gq.abs() <= slack {
+                // On the wall at that break, to the rounding: a turn there, or the curve's end.
+                continue;
+            }
+            let crosses = (gp > 0.0) != (gq > 0.0);
+            let both_far = gp.abs() > tol && gq.abs() > tol;
+            let within = |e: &Event| {
+                let t = if closed {
+                    start + (e.t - start).rem_euclid(TAU)
+                } else {
+                    e.t
+                };
+                p <= t && t < q
+            };
+            let roots = |e: &&mut Event| e.kind == Kind::Root && within(e);
+            let mut placed = events.iter_mut().filter(roots);
+            let one = placed.next().is_some_and(|e| e.distance <= rounding);
+            let kept = crosses && one && placed.next().is_none();
+            for e in events.iter_mut().filter(|e| within(e)) {
+                let root = e.kind == Kind::Root && !kept;
+                // (The equation's turn, a little beside a break that is far.)
+                let beside = e.kind == Kind::Turn
+                    && crosses
+                    && both_far
+                    && !breaks.iter().any(|b| at_place(e.t, b.0, first));
+                if root || beside {
+                    e.kind = Kind::Probe;
+                }
+            }
+            if crosses && !kept {
+                let t = home(halve(&gap, [p, q], gp > 0.0));
+                found.push(Event {
+                    near: true,
+                    ..Event::new(c, target, t, Kind::Root, tol)
+                });
+            }
+        }
+        let n = breaks.len();
+        for (i, &(t, g)) in breaks.iter().enumerate().take(n - 1) {
+            if i == 0 && !closed {
+                continue;
+            }
+            let before = if i == 0 { n - 2 } else { i - 1 };
+            let beside = [before, i + 1].map(|k| breaks.get(k).map_or(g, |b| b.1));
+            let least = g.abs() <= slack
+                || beside
+                    .iter()
+                    .all(|&b| if g > 0.0 { b >= g } else { b <= g });
+            let mut e = Event::new(c, target, home(t), Kind::Probe, tol);
+            let here = || events.iter().filter(|e| at_place(e.t, t, first));
+            // What has been told of the place stands.
+            if here().any(|e| matches!(e.kind, Kind::Turn | Kind::End)) {
+                continue;
+            }
+            let told = here().next().map(|e| e.near);
+            e.near = told.unwrap_or(e.near);
+            if least && e.near {
+                e.kind = Kind::Turn;
+            } else if told.is_some() {
+                continue;
+            }
+            found.push(e);
+        }
+        events.extend(found);
+        events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
+        true
+    }
+
+    /// How far outside a torus's wall the circle is at `t`, less than nothing in the tube: from its
+    /// centre's own distance to the tube's middle, so that no radius is added and taken off again.
+    fn tube_gap(&self, big: f64, small: f64, t: f64) -> f64 {
+        let r = self.radius;
+        let (out, up) = match self.how {
+            How::Square { m, z, out, .. } => {
+                let (x, y) = (r * fmath::cos(t - out), r * fmath::sin(t - out));
+                let along = m + x;
+                let rho = fmath::hypot(along, y);
+                let past = if along > 0.0 {
+                    // `rho - along = y^2 / (rho + along)`.
+                    (m - big) + x + y * y / (rho + along)
+                } else {
+                    rho - big
+                };
+                (past, z)
+            }
+            How::Meridian { s, z, x, y, .. } => {
+                let (cos, sin) = (fmath::cos(t), fmath::sin(t));
+                let out = r * (x[0] * cos + y[0] * sin);
+                let way = (s + out).signum();
+                (
+                    (way * s - big) + way * out,
+                    z + r * (x[1] * cos + y[1] * sin),
+                )
+            }
+            How::About | How::Band(_) => return f64::NAN,
+        };
+        fmath::hypot(out, up) - small
+    }
+
+    /// Where a circle square to the axis is over the middle of a torus's tube, `big` from the axis;
+    /// not a number where it is nowhere.
+    fn over_middle(&self, big: f64) -> [f64; 2] {
+        let How::Square { m, out, .. } = self.how else {
+            return [f64::NAN; 2];
+        };
+        let r = self.radius;
+        let half = fmath::acos(((big - m) * (big + m) - r * r) / (2.0 * m * r));
+        [out - half, out + half]
     }
 
     /// Whether the distance runs one way over `[a, b]`, between two neighbouring events after
@@ -324,10 +507,11 @@ impl Turns {
     /// surface than those beside it, though the circle passes the axis there: once it is past `tol`
     /// between them it comes back only by an end.
     ///
-    /// In a plane through the axis, inside a cone's wall or beside a torus's tube. On each side the
-    /// distance, that of the wall or the tube there, turns only at events; and at the axis, where one
+    /// In a plane through the axis, inside a cone's wall, its far ends inside too. On each side the
+    /// distance, that of the wall there, turns only at events; and at the axis, where one
     /// side's gives way to the other's, both are nearer off it, so it has a ridge there and no dip.
     /// (To the roundings by which the circle is off that plane, as [`Turns::steady`].)
+    /// A torus is read by [`Turns::settle`].
     pub(super) fn over_axis(&self, target: &Target, [a, b]: [f64; 2]) -> bool {
         let How::Meridian {
             s,
@@ -341,7 +525,6 @@ impl Turns {
             return false;
         };
         match target.shape {
-            Shape::Torus { big, small } => big > small,
             // `W` at the circle's own height: its foot, on either side, is farther up the nappe.
             Shape::Cone { r, k, .. } => {
                 let lean = k * self.radius;
@@ -356,19 +539,22 @@ impl Turns {
     /// Where a circle in a plane through the axis passes the axis between `a` and `b`, the first such
     /// place.
     pub(super) fn axis_place(&self, [a, b]: [f64; 2]) -> Option<f64> {
-        let How::Meridian { s, x, y, .. } = self.how else {
-            return None;
-        };
-        let (p, q) = (self.radius * x[0], self.radius * y[0]);
-        let (mid, half) = (
-            fmath::atan2(q, p),
-            fmath::acos(-s / fmath::hypot(p, q)), // not a number where it stays on one side
-        );
-        [mid - half, mid + half]
+        self.on_axis()
             .map(|t| a + (t - a).rem_euclid(TAU))
             .into_iter()
             .filter(|t| a < *t && *t < b)
             .min_by(f64::total_cmp)
+    }
+
+    /// Where a circle in a plane through the axis passes the axis; not a number where it stays on one
+    /// side.
+    fn on_axis(&self) -> [f64; 2] {
+        let How::Meridian { s, x, y, .. } = self.how else {
+            return [f64::NAN; 2];
+        };
+        let (p, q) = (self.radius * x[0], self.radius * y[0]);
+        let (mid, half) = (fmath::atan2(q, p), fmath::acos(-s / fmath::hypot(p, q)));
+        [mid - half, mid + half]
     }
 
     /// The side of the axis a circle in a plane through it is on at `t`.
@@ -398,7 +584,7 @@ impl Turns {
             How::About => true,
             How::Band(near) => near,
             // (The distance is largest over the tube's middle.)
-            How::Square { depth } => depth <= tol || self.steady(c, target, [a.t, to]),
+            How::Square { depth, .. } => depth <= tol || self.steady(c, target, [a.t, to]),
             How::Meridian { off, about, .. } => {
                 let most = match about {
                     Some((side, most)) if side == self.way(a.t) => most,
@@ -419,6 +605,26 @@ impl Turns {
 fn apart(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(TAU);
     d.min(TAU - d)
+}
+
+/// Whether the two are one place of a circle but for rounding, of parameters from `first` on.
+fn at_place(a: f64, b: f64, first: f64) -> bool {
+    apart(a, b) <= 8.0 * f64::EPSILON * b.abs().max(first.abs()).max(1.0)
+}
+
+/// Where `gap`, running one way, passes zero between `p` and `q`; `out`: it is more than zero at `p`.
+fn halve(gap: &impl Fn(f64) -> f64, [mut p, mut q]: [f64; 2], out: bool) -> f64 {
+    loop {
+        let m = 0.5 * (p + q);
+        if !(p < m && m < q) {
+            return m;
+        }
+        if (gap(m) > 0.0) == out {
+            p = m;
+        } else {
+            q = m;
+        }
+    }
 }
 
 /// The least of `mid + p cos t + q sin t` for `t` from `a` to `b`.
