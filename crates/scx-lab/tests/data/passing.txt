@@ -165,6 +165,8 @@ scx box_sphere_cap caps_cross_ball_gone
 scx box_sphere_cap caps_cross_chamfer
 scx box_sphere_cap caps_cross_offset
 scx box_sphere_cap caps_cross_round
+scx box_sphere_cap caps_just_cross_round
+scx box_sphere_cap caps_just_cross_round_1_01
 scx box_sphere_cap caps_seam_chamfer
 scx box_sphere_cap caps_seam_round
 scx box_sphere_cap chamfer_too_big
