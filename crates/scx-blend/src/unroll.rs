@@ -171,6 +171,12 @@ fn closed_on(s: &Surface) -> Option<(ParamAxis, f64, Extent1d)> {
 /// the speed, at most `p D (1 + R) / (h w_min)` with `D` the largest step `|Q_i+1 - Q_i|`
 /// along `axis` (the derivative's control points over spans at least `h`). The sum is
 /// rounded outward by a relative `2^-40`, far above its few roundings.
+///
+/// `M`, `D` and `w_min` are read from the homogeneous points scaled together by one exact power
+/// of two, the largest of their numbers near 1 ([`scx_nurbs::homogeneous_near_one`]): weights
+/// alike of `2^-600` are the same surface, and the squares of what they give are 0 (review
+/// 1248T). Then `M` is at least 1, so what a sum loses below the least float is far under the
+/// widening; `None` where the numbers do not scale so, or the bound itself is that small.
 pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f64> {
     let kv = n.knot_vector(axis);
     let d = kv.domain();
@@ -201,24 +207,17 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
     }
     let p = f64::from(u32::try_from(kv.degree()).ok()?);
     let pts = n.points().points();
-    let (mut m, mut r, mut w_min) = (0.0_f64, 0.0_f64, f64::INFINITY);
-    let mut hom = Vec::with_capacity(pts.len());
-    let rational = n.weights().zip(n.weighted_points());
-    for (i, q) in pts.iter().enumerate() {
-        // as stored: made again from `P` and `w` they round, which a step far from the origin loses
-        let (x, w) = match rational {
-            Some((w, x)) => (x.points().get(i)?, *w.points().get(i)?),
-            None => (q, 1.0),
-        };
-        let h4 = [x[0], x[1], x[2], w];
-        m = m.max(norm(&h4));
-        r = r.max(norm(q));
-        w_min = w_min.min(w);
-        hom.push(h4);
-    }
-    if w_min.is_nan() || w_min <= 0.0 {
-        return None;
-    }
+    // as stored: made again from `P` and `w` they round, which a step far from the origin loses
+    let (points, weights) = match n.weights().zip(n.weighted_points()) {
+        Some((w, x)) => scx_nurbs::homogeneous_near_one(x.points(), w.points())?,
+        None => scx_nurbs::homogeneous_near_one(pts, &vec![1.0; pts.len()])?,
+    };
+    let hom: Vec<[f64; 4]> = (points.iter().zip(&weights))
+        .map(|(&[x, y, z], &w)| [x, y, z, w])
+        .collect();
+    let m = hom.iter().fold(0.0_f64, |m, q| m.max(norm(q)));
+    let r = pts.iter().fold(0.0_f64, |r, q| r.max(norm(q)));
+    let w_min = weights.iter().copied().fold(f64::INFINITY, f64::min);
     let net = Net::new(n.points().nrows(), n.points().ncols(), hom).ok()?;
     let mut step = 0.0_f64;
     for i in 1..line_count(n, axis) {
@@ -229,11 +228,16 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
             })));
         }
     }
-    let homog = 8.0 * p * e * m / gap;
-    let moved = e * p * step * (1.0 + r) / (h * w_min);
-    let total = (homog * (1.0 + r) / w_min + moved) * (1.0 + fmath_tiny());
-    total.is_finite().then_some(total)
+    // the ratios first: `h w_min` may be below the least float where neither is
+    let homog = 8.0 * p * (e / gap) * m;
+    let moved = (e / h) * p * step;
+    let total = (homog + moved) * (1.0 + r) / w_min * (1.0 + fmath_tiny());
+    (total.is_finite() && e / h >= RATIO).then_some(total)
 }
+
+/// The least part of a span a knot's rounding may be for [`copy_gap`]'s products of it to keep
+/// their accuracy (`2^-900`, the products' other factors being at least a half).
+const RATIO: f64 = f64::from_bits((1023 - 900) << 52);
 
 /// The relative widening (`2^-40`) that covers a bound's few roundings.
 fn fmath_tiny() -> f64 {
@@ -602,6 +606,66 @@ mod tests {
                     (x, line(s.points(), axis, i).unwrap())
                 };
                 assert_eq!(of(&w, i), of(&n, from), "{axis:?} {i}");
+            }
+        }
+    }
+
+    /// Review 1248T: the bound does not see the scale of the weights. The closed triangle (0, 0),
+    /// (100, 0), (0, 100) whose first knot `h = 2^-32 + 2^-53` rounds when moved by the period 1:
+    /// at `1 + 2^-33` the copy is `50 - 50 / (1 + 2^-21)` from the face, 2.38e-5 mm. Every weight
+    /// 2^-600 is the same surface; the squares of its numerators are 0, and so was the bound.
+    #[test]
+    fn a_copy_s_gap_is_the_same_at_any_scale_of_the_weights() {
+        let two = |k: i64| scx_num::rational::scale_by_pow2(1.0, k);
+        let points: Vec<[f64; 3]> = [[0.0, 0.0], [100.0, 0.0], [0.0, 100.0], [0.0, 0.0]]
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 7.0]])
+            .collect();
+        let h = two(-32) + two(-53);
+        let net = |w: Option<f64>| {
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, h, 0.5, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(4, 2, points.clone()).unwrap(),
+                w.map(|w| Net::new(4, 2, vec![w; 8]).unwrap()),
+            )
+            .unwrap()
+        };
+        let truth = 50.0 - 50.0 / (1.0 + two(-21));
+        assert!(truth > 2.38e-5);
+        let one = copy_gap(&net(None), ParamAxis::U, 1.0).unwrap();
+        for w in [
+            None,
+            Some(1.0),
+            Some(two(-600)),
+            Some(two(-1000)),
+            Some(two(600)),
+        ] {
+            let n = net(w);
+            for (n, axis) in [(n.clone(), ParamAxis::U), (n.swapped(), ParamAxis::V)] {
+                assert_eq!(closed_axis(&n), Some((axis, 1.0)));
+                let gap = copy_gap(&n, axis, 1.0).unwrap();
+                assert_eq!(gap, one, "{w:?} {axis:?}");
+                assert_eq!(
+                    home_gap(&Surface::Nurbs(std::sync::Arc::new(n.clone()))),
+                    Some(gap)
+                );
+                let long = unrolled(&n, axis, 1.0).unwrap();
+                let at = |s: &NurbsSurface<3>, t: f64| {
+                    let uv = match axis {
+                        ParamAxis::U => [t, 0.3],
+                        ParamAxis::V => [0.3, t],
+                    };
+                    s.point(uv, [Approach::Above; 2]).unwrap()
+                };
+                let (a, b) = (at(&long, 1.0 + two(-33)), at(&n, two(-33)));
+                let off = norm(&[a[0] - b[0], a[1] - b[1], a[2] - b[2]]);
+                assert!((off - truth).abs() <= 1e-12, "{w:?} {axis:?}: {off}");
+                // its formula with M, R and D here is (8 x 100.3 + 141.5) x 101 / 50 of the truth
+                assert!(
+                    off <= gap && gap <= 2000.0 * off,
+                    "{w:?} {axis:?}: {off} {gap}"
+                );
             }
         }
     }

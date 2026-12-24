@@ -54,7 +54,8 @@
 //! what its period was proved to, and whose knots round. A knot line the surface has a crease or a
 //! jump of its partials on is taken where the copies have it, that rounding of the parameter from
 //! the face's own ([`scx_nurbs_surface::closure::Repeated::shift`], row PF7983): a triangle beside
-//! it is held to the angle against the side it is on there.
+//! it is held to the angle against the side it is on there, which is no promise at one parameter
+//! between the line's two places.
 //!
 //! **Poles.** Where `det` vanishes along a side of the domain whose row of control points is
 //! one point, the box's rate is the pole's own ([`pole_turn`]): the first partial along the

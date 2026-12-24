@@ -763,6 +763,69 @@ fn a_copy_s_knots_that_round_are_counted() {
     }
 }
 
+/// Row `PF7983` (review 1248T): the slopes and the twist are stated side by side. The corner of a
+/// closed triangle that opens out along its height is at `2^-32 + 2^-53`, and in copy 1 at `1 +
+/// 2^-32`. Each side of the copy's corner is within what is stated of the same side of the net's.
+/// At one parameter between the two places the copy is past the corner and the net before it: the
+/// partial along and the mixed one are farther apart than stated, by no more than the copy's jump;
+/// the points and the partial across are within it there too.
+#[test]
+fn a_corner_that_straddles_a_moved_knot_is_bounded_side_by_side() {
+    use scx_nurbs::Approach::{Above, Below};
+    let two = |n: i32| 2.0_f64.powi(n);
+    let h = two(-32) + two(-53);
+    let s = surface(
+        kv(1, &[0.0, 0.0, h, 0.5, 1.0, 1.0]),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        &[[0.0, 0.0], [100.0, 0.0], [0.0, 100.0], [0.0, 0.0]]
+            .map(|[x, y]| vec![[x, y, 0.0], [1.5 * x, 1.5 * y, 7.0]]),
+        None,
+    )
+    .with_period(ParamAxis::U)
+    .unwrap();
+    for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
+        let r = s.repeated(axis, 0..=1).unwrap();
+        // the point, the partials along and across, and the mixed one
+        let read = |s: &NurbsSurface<3>, t: f64, side: scx_nurbs::Approach| {
+            let (uv, sides) = match axis {
+                ParamAxis::U => ([t, 0.25], [side, Above]),
+                ParamAxis::V => ([0.25, t], [Above, side]),
+            };
+            let j = s.jet::<2>(uv, sides).unwrap();
+            [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| {
+                Vec3::from_array(match axis {
+                    ParamAxis::U => j.get(x, y).unwrap(),
+                    ParamAxis::V => j.get(y, x).unwrap(),
+                })
+            })
+        };
+        let apart = |a: [Vec3; 4], b: [Vec3; 4]| [0, 1, 2, 3].map(|i| (a[i] - b[i]).length());
+        let [su, sv] = r.slopes;
+        let stated = match axis {
+            ParamAxis::U => [r.gap, su, sv, r.twist],
+            ParamAxis::V => [r.gap, sv, su, r.twist],
+        };
+        let corner = 1.0 + two(-32);
+        assert!(r.surface.knot_vector(axis).knots().contains(&corner));
+        assert!(h - two(-32) <= r.shift);
+        let [before, after] = [Below, Above].map(|side| read(&r.surface, corner, side));
+        for (copy, side) in [(before, Below), (after, Above)] {
+            let off = apart(copy, read(&s, h, side));
+            assert!((0..4).all(|i| off[i] <= stated[i]), "{off:?} {stated:?}");
+        }
+        let jump = apart(after, before);
+        let off = apart(after, read(&s, two(-32), Above));
+        for i in [1, 3] {
+            assert!(off[i] > 100.0 * stated[i], "{off:?} {stated:?}");
+            assert!(off[i] <= stated[i] + jump[i], "{off:?} {stated:?} {jump:?}");
+        }
+        assert!(
+            off[0] <= stated[0] && off[2] <= stated[2],
+            "{off:?} {stated:?}"
+        );
+    }
+}
+
 /// The same bounds on nets that bend, with weights and without: a cubic loop on two
 /// knots close to its cut whose moves round, in the copies a face reaches; 0 on knots that move
 /// exactly; and none where a span is no longer than the rounding.

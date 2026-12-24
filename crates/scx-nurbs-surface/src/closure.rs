@@ -84,15 +84,20 @@ pub struct Repeated {
     pub surface: NurbsSurface<3>,
     /// On the distance between the points.
     pub gap: f64,
-    /// On the distance between the first partials by `u` and by `v`.
+    /// On the distance between the first partials by `u` and by `v`, **side by side**: the
+    /// copies' on one side of a knot against the net's on the same side of it. Where `shift` is 0
+    /// that is at one parameter. Else it is not a bound at one parameter within `shift` of a knot
+    /// of full multiplicity, for the partial along the axis: there the copies may be past a corner
+    /// the net is still before. A caller that compares normals at one parameter must add the
+    /// copies' own jump at that knot, or decline.
     pub slopes: [f64; 2],
-    /// On the distance between the mixed partials.
+    /// On the distance between the mixed partials, side by side as `slopes`.
     pub twist: f64,
     /// How far a knot of the copies is at most from the net's own moved by whole periods, which
-    /// rounds. Between the two places of a knot of full multiplicity the copies are on one side of
-    /// it and the net on the other: there, and nowhere else, the partial along the axis and the
-    /// mixed one differ besides by what they jump by at that knot of the copies. The points and
-    /// the partial across do not.
+    /// rounds: how near a knot of full multiplicity `slopes` and `twist` are no bounds at one
+    /// parameter. Between the knot's two places, and nowhere else, the partial along the axis and
+    /// the mixed one differ besides by what they jump by at that knot of the copies. The points
+    /// and the partial across do not.
     pub shift: f64,
 }
 
