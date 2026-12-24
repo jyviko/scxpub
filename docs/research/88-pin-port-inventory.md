@@ -160383,3 +160383,22 @@ before any operation. A chamfer beside it kept the face, and its body was invali
 - **The row's case.** `six_edge_vertex`, wing y drafted in, NURBS inputs, Sample, the outer rib and the lines beside it chamfered 0.2267: 29 faces, 3826.513624 as drawn and turned; on planes 3826.513623.
   solidcore gives 3827.015722 in every pose: the 0.502 is the six-sided corner patch's, which has no one shape (D104), and stood before the chamfer.
 - sampled: none new. retries: none.
+
+## PF8252 as built (2026-12-24): a shell of a plate whose two holes meet (#33908)
+
+A plate 60 x 44 x 20 with a lying hole r 4.2 and an upright one r 3.9 that meet, both through, shelled 2 open at the bottom: the lying
+hole's grown wall dips 0.06 or 0.09 under the opening. scx failed with Defect `Pcurves(Winds)` up to a2abd89270; the pin builds both.
+
+- Cause: the feature split (`scx_offset::features`) read a hole's material as the body with that hole filled, less the body. Where the other
+  hole's rim is a loop of this one's wall that is the hole less the other, bounded from inside by a tube along the other's wall, which grew
+  into a cylinder with no seam in its loop.
+- Cure: PF7690's. The material of all the holes is one cut, `A` less the body, and each lump of it is grown: two holes that meet are one lump.
+  No code is added by this row; its tests hold the case.
+- Route: the pin rebuilds the crossing wall's loop with its seam and merges the offset with itself (`resolve_crossing_loops`), then guards
+  the merge twice (`leaves_doubled_edge`, `solid_where_hollow`). The split stands in that place; the two guards have nothing to guard here.
+- Truth: tanh-sinh quadrature of the section, 16162.8660641 and 16160.2719582, the pin's to every digit printed.
+- Cost, instructions of the shell: 25.5G and 25.4G under Prove, 12.7G under Sample; the pin 20.2G and 30.3G. Growing each hole as its own
+  body, whole, took 10.2G and 3.6G: the one lump is the simpler rule, not the cheaper one.
+- Tests: `sc_repin_c30_shells`: the pin's two dips and a dip of 0.5, none, and each hole running whole into the other, cut in both orders; the
+  pin's six plates with a blind hole into a through one. The pin's round part (#34146) is refused by both: no row.
+- sampled: none. retries: none. slow-downs: none.

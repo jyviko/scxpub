@@ -7,12 +7,13 @@ use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{NotHonoured, WarningKind};
 use scx_brep::{Brep, Document, FaceId, RegionId};
 use scx_make::{Span, extrude_sheet};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_offset::{Join, OffsetError, offset_sheets, shell};
 use scx_planar::{Polycurve, Segment};
 
-use crate::sc_b11::{block, face_at, mm, rel, sound, vol, with_cx};
+use crate::sc_b11::{block, cut, face_at, frame, mm, rel, sound, vol, with_cx};
 
 fn united(a: &Brep, b: &Brep) -> Brep {
     with_cx(|cx| boolean(a, b, BooleanOp::Union, cx))
@@ -284,6 +285,117 @@ fn a_bar_ends_the_gap_short_of_a_sheet_with_a_sharp_corner() {
         assert!(
             (ends[0] - (200.0 - back)).abs() < 1e-6 && (ends[1] - (200.0 + back)).abs() < 1e-6,
             "{what}: {ends:?}"
+        );
+    }
+}
+
+/// The cylinder of radius `r` and height `h` on `base` along `z`, its seam on `x`.
+fn turned(base: [f64; 3], z: [f64; 3], x: [f64; 3], r: f64, h: f64) -> Brep {
+    with_cx(|cx| scx_make::cylinder(&frame(base, z, x), mm(r), mm(h), cx))
+        .unwrap()
+        .body
+}
+
+/// Rows PF8252, #33908 (`a_lying_holes_inset_dipping_through_the_open_bottom_...`): a plate
+/// 60 x 44 x 20 with a hole of radius `rl` along x and an upright hole of radius `ru` that meets
+/// it, both through, shelled 2 inward open at the bottom. The lying hole's wall grown by 2 dips
+/// `dip` under the open bottom, so the cavity opens there along a strip.
+///
+/// The solid left is the plate less the holes, less the plate moved in by 2 (56 x 40 x 18) less
+/// the holes grown by 2. The two holes take, over a length `L` along x and the heights 0 to `H`,
+/// `L int h(y) dy + pi r^2 H - int h(y) c(y) dy`, `h` the lying hole's height at `y` cut off at 0
+/// and `H`, `c` the upright hole's chord along x at `y`. The values are those integrals by
+/// tanh-sinh quadrature split at their kinks. The pin builds the first two, 16162.8660641 and
+/// 16160.2719582.
+///
+/// Neither hole's wall lies inside the other's in the first four; in the fifth the lying hole
+/// runs into the upright one whole, in the last the upright one into the lying one.
+#[test]
+fn a_plate_whose_two_holes_meet_shells_where_one_grown_wall_dips_under_the_opening() {
+    for (rl, dip, ru, want) in [
+        (4.2, 0.06, 3.9, 16_162.866_064_116_1),
+        (4.2, 0.09, 3.9, 16_160.271_958_225_6),
+        (4.2, 0.5, 3.9, 16_091.783_490_474_9),
+        (4.2, -0.06, 3.9, 16_165.967_533_308_1),
+        (3.0, 0.1, 8.0, 15_757.345_907_327_6),
+        (8.0, 0.1, 3.0, 17_052.535_756_431_9),
+    ] {
+        let case = format!("lying r {rl}, dip {dip}, upright r {ru}");
+        let (s, c) = fmath::sin_cos(2.996);
+        let from = [-31.0, -0.86, rl + 2.0 - dip];
+        let lying = turned(from, [1.0, 0.0, 0.0], [0.0, c, s], rl, 62.0);
+        let (s, c) = fmath::sin_cos(0.6131);
+        let from = [1.43, -2.97, -1.0];
+        let upright = turned(from, [0.0, 0.0, 1.0], [c, s, 0.0], ru, 22.0);
+        let plate = block([-30.0, -22.0, 0.0], [60.0, 44.0, 20.0]);
+        for (order, [one, two]) in [
+            ("lying first", [&lying, &upright]),
+            ("upright first", [&upright, &lying]),
+        ] {
+            let b = cut(&cut(&plate, one), two);
+            let made = walled(&b, face_at(&b, [-28.0, 20.0, 0.0]), -2.0);
+            let made = made.unwrap_or_else(|e| panic!("{case}, {order}: {e:?}"));
+            sound(&case, &made);
+            let v = vol(&made);
+            assert!(rel(v, want) < 1e-12, "{case}, {order}: {v} for {want}");
+        }
+    }
+}
+
+/// #33908 (`a_plate_whose_blind_hole_breaks_into_a_through_hole_is_hollowed_whole`): a plate 20
+/// thick with a blind hole that breaks into a through one, shelled `t` inward open at the top.
+/// The blind floor at 5 is nearer the cavity's floor than the wall, so the cavity is the one two
+/// through holes give: the plate moved in by `t`, less the discs grown by `t`, `20 - t` high.
+/// The discs together cover their areas less their lens, less the segments past the sides.
+#[test]
+fn a_plate_whose_blind_hole_breaks_into_a_through_hole_is_hollowed_whole() {
+    use core::f64::consts::PI;
+    // the part of the disc of radius `r` past a line `d` from its centre
+    let segment = |r: f64, d: f64| r * r * fmath::acos(d / r) - d * (r * r - d * d).sqrt();
+    let discs = |a: f64, b: f64, d: f64| {
+        let from_a = (d * d + a * a - b * b) / (2.0 * d);
+        PI * (a * a + b * b) - segment(a, from_a) - segment(b, d - from_a)
+    };
+    let drilled = |plate: Brep, holes: [([f64; 2], f64, f64); 2]| {
+        holes.iter().fold(plate, |b, &([x, y], r, floor)| {
+            let up = [0.0, 0.0, 1.0];
+            cut(
+                &b,
+                &turned([x, y, floor], up, [1.0, 0.0, 0.0], r, 21.0 - floor),
+            )
+        })
+    };
+    let hollowed = |case: &str, b: &Brep, t: f64, cavity: f64| {
+        let made = walled(b, face_at(b, [-29.0, -15.0, 20.0]), -t);
+        let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        sound(case, &made);
+        let (v, want) = (vol(&made), vol(b) - cavity);
+        assert!(rel(v, want) < 1e-11, "{case}: {v} for {want}");
+    };
+    for (t, small, large) in [(3.5, 5.0, -1.0), (3.8, -1.0, 5.0), (4.0, 5.0, -1.0)] {
+        let half = 16.0 - t;
+        let covered = discs(8.0 + t, 10.0 + t, 298.0_f64.sqrt())
+            - segment(8.0 + t, half - 3.0)
+            - 2.0 * segment(10.0 + t, half);
+        let cavity = ((60.0 - 2.0 * t) * 2.0 * half - covered) * (20.0 - t);
+        let holes = [([-12.0, -3.0], 8.0, small), ([5.0, 0.0], 10.0, large)];
+        let b = drilled(block([-30.0, -16.0, 0.0], [60.0, 32.0, 20.0]), holes);
+        hollowed(&format!("60 x 32, wall {t}"), &b, t, cavity);
+    }
+    let cavity = (62.0 * 62.0 - discs(12.0, 14.0, 17.0)) * 16.0;
+    for (way, small, large) in [
+        ([1.0, 0.0], 5.0, -1.0),
+        ([0.0, 1.0], 5.0, -1.0),
+        ([-0.8, -0.6], -1.0, 5.0),
+    ] {
+        let beside = [17.0 * way[0], 17.0 * way[1]];
+        let holes = [(beside, 8.0, small), ([0.0, 0.0], 10.0, large)];
+        let b = drilled(block([-35.0, -35.0, 0.0], [70.0, 70.0, 20.0]), holes);
+        hollowed(
+            &format!("70 x 70, small hole towards {way:?}"),
+            &b,
+            4.0,
+            cavity,
         );
     }
 }
