@@ -464,6 +464,29 @@ fn a_leaning_joint_chamfered_into_the_end_disc_s_rim_corner_holds_its_distances(
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Row `PF1992` (t2 1245E): between two walls that bend away from each other a held chamfer's system
+/// has a second root behind both faces, its chord clear of them, told apart only by the way each
+/// section leaves the edge, which no record holds. The joint's chamfers, saved and opened again,
+/// have the feet they were built with: every station of a blend read back starts at its stored
+/// rails ([`feet_hold_reopened`]). The control that the other root is found from a start beside
+/// it is `scx_surface`'s `a_held_chamfer_s_mirror_root_behind_both_faces_is_refused`.
+#[test]
+fn a_leaning_joint_s_chamfers_keep_their_feet_when_reopened() {
+    use crate::toilet_rim_chamfer::{feet_hold_reopened, held_nets};
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let size = Size::Chamfer(Chamfer::Equal(mm(0.05)));
+        let out = built(&joined(0.75), 0.75, size, Section::Chord, proofs).unwrap();
+        let bytes = scx_record::encode(&out).unwrap();
+        let limits = scx_record::Limits::default();
+        let back = scx_record::decode(&bytes, &Document::default(), limits).unwrap();
+        let (nets, read) = (held_nets(&out), held_nets(&back));
+        assert!(!nets.is_empty() && nets.len() == read.len(), "{proofs:?}");
+        for (net, read) in nets.iter().zip(&read) {
+            assert!(feet_hold_reopened(net, read, &format!("{proofs:?}")) > 0);
+        }
+    }
+}
+
 /// Row `PF5799`: the joint at `rb` 0.75 with its disc run chamfered 0.05 and its wall run
 /// chamfered 0.02, 0.05 or 0.1, asked as two asks in either order and, independently, with
 /// the asks' edges in either order (so the chains' links, and their fin orders against each

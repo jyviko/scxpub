@@ -755,6 +755,56 @@ pub(crate) fn rows_off_feet(net: &scx_surface::blend::BlendNet) -> f64 {
     off
 }
 
+/// Holds a held net read back from a record to the one written, by the feet of its stations and not
+/// by the equality of the two definitions: a blend read back does not know which way its
+/// sections leave the edge (`Blend::opening`), which refuses the other root behind both faces,
+/// and compares equal all the same. Its stations are found from its stored rails. At 25 places of
+/// each span, and close either side of each lead's joints, each is the station of the blend
+/// written, and the stored net's rows stand at its feet within the net's tolerance. How many
+/// places were read.
+pub(crate) fn feet_hold_reopened(
+    written: &scx_surface::blend::BlendNet,
+    read: &scx_surface::blend::BlendNet,
+    what: &str,
+) -> usize {
+    use scx_surface::blend::StationCache;
+    let along = read.along();
+    let mut ts: Vec<f64> = Vec::new();
+    for span in read.spans() {
+        let run = span.along();
+        ts.extend((0..=24).map(|k| run.min() + run.length() * f64::from(k) / 24.0));
+    }
+    let joints = read.blend().supports().iter().flat_map(|s| s.leads());
+    for t in joints.flat_map(|l| l.on.into_iter().flatten()) {
+        ts.extend([-1e-2, -1e-4, -1e-7, 1e-7, 1e-4, 1e-2].map(|by| t + by * along.length()));
+    }
+    ts.retain(|t| along.min() <= *t && *t <= along.max());
+    let d = read.net().domain();
+    let rows = [d.y_interval().min(), d.y_interval().max()];
+    for &t in &ts {
+        let [was, now] = [written, read].map(|n| {
+            let s = n.blend().station_in(t, &mut StationCache::new());
+            s.unwrap_or_else(|e| panic!("{what} at {t}: {e:?}")).feet()
+        });
+        assert_eq!(was, now, "{what} at {t}");
+        let [a, b] = rows.map(|v| {
+            let u = read.leader().u(t);
+            let q = read
+                .net()
+                .point([u, v], [scx_nurbs::Approach::Above; 2])
+                .unwrap();
+            Point3::new(q[0], q[1], q[2])
+        });
+        let off = |f: [Point3; 2]| (a - f[0]).length().max((b - f[1]).length());
+        let off = off(now).min(off([now[1], now[0]]));
+        assert!(
+            off <= read.tolerance(),
+            "{what} at {t}: the net is {off} off"
+        );
+    }
+    ts.len()
+}
+
 /// Row `PF5550`: a chamfer held along its faces' sections has no certified net. On the
 /// toilet rim at 9 the round link's chamfer (both supports cylinders) certified by the
 /// station's series held each foot's length still along the spine: 155 of its 211 spans

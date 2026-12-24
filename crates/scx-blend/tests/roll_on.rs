@@ -955,7 +955,7 @@ fn a_held_chamfers_rails_stand_within_their_bound_between_the_knots() {
 /// from the feet as before, and a net built again from it is the sampled fit.
 #[test]
 fn a_held_chamfer_rolled_off_the_round_reads_back_with_its_lead() {
-    use crate::toilet_rim_chamfer::{held_nets, rows_off_feet};
+    use crate::toilet_rim_chamfer::{feet_hold_reopened, held_nets, rows_off_feet};
     use scx_surface::blend::SpanProof;
     let uncertified = |n: &scx_surface::blend::BlendNet| {
         n.spans()
@@ -979,6 +979,7 @@ fn a_held_chamfer_rolled_off_the_round_reads_back_with_its_lead() {
         for (net, read) in nets.iter().zip(&read) {
             assert_eq!(net.blend().supports(), read.blend().supports(), "{lean}");
             assert!(read.blend().held_along() && uncertified(read), "{lean}");
+            assert!(feet_hold_reopened(net, read, &format!("{lean}")) > 0);
             let (off, now) = (rows_off_feet(net), rows_off_feet(read));
             assert!(
                 now == off && now <= read.tolerance(),
