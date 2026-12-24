@@ -30,6 +30,8 @@ mod span;
 mod tests;
 mod tilt;
 
+use core::ops::RangeInclusive;
+
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::certified::gamma;
 use scx_num::eft::{two_prod, two_sum};
@@ -107,7 +109,7 @@ fn local_net(net: &[Hb], origin: Point3, axes: [Vec3; 3]) -> Vec<Hb> {
 }
 
 /// One homogeneous point of [`local_net`].
-fn local_point((h, e): &Hb, origin: Point3, axes: [Vec3; 3]) -> Hb {
+pub(crate) fn local_point((h, e): &Hb, origin: Point3, axes: [Vec3; 3]) -> Hb {
     let o = [origin.x, origin.y, origin.z];
     let (w, ew) = (h[3], e[3]);
     let mut d = [0.0; 3];
@@ -171,16 +173,23 @@ fn local_point_sharp(h: [f64; 4], origin: Point3, axes: [Vec3; 3]) -> Hb {
     ([x, y, z, w], [ex, ey, ez, 0.0])
 }
 
-/// The curve's homogeneous control points: its own (exact) data, no error yet.
-fn homogeneous(c: &NurbsCurve<3>) -> Vec<[f64; 4]> {
-    match (c.weighted_points(), c.weights()) {
+/// The curve's homogeneous control points `at`: its own (exact) data, no error yet.
+fn homogeneous(c: &NurbsCurve<3>, at: RangeInclusive<usize>) -> Option<Vec<Hb>> {
+    let points = c.points().get(at.clone())?;
+    let weighted = c.weighted_points().and_then(|w| w.get(at.clone()));
+    let weights = c.weights().and_then(|w| w.get(at));
+    let exact = |h: [f64; 4]| (h, [0.0; 4]);
+    Some(match (weighted, weights) {
         (Some(wp), Some(w)) => wp
             .iter()
             .zip(w)
-            .map(|(a, &w)| [a[0], a[1], a[2], w])
+            .map(|(a, &w)| exact([a[0], a[1], a[2], w]))
             .collect(),
-        _ => c.points().iter().map(|a| [a[0], a[1], a[2], 1.0]).collect(),
-    }
+        _ => points
+            .iter()
+            .map(|a| exact([a[0], a[1], a[2], 1.0]))
+            .collect(),
+    })
 }
 
 /// The curve's Bezier spans: each its parameter range and its homogeneous control points
@@ -190,8 +199,27 @@ pub(crate) fn curve_spans(
     origin: Point3,
     axes: [Vec3; 3],
 ) -> Vec<(f64, f64, Vec<Hb>)> {
-    let hom: Vec<Hb> = homogeneous(c).into_iter().map(|h| (h, [0.0; 4])).collect();
-    spans(c.knots(), c.degree(), &hom)
+    let last = c.points().len().saturating_sub(1);
+    curve_spans_at(c, c.degree()..=last, origin, axes)
+}
+
+/// [`curve_spans`] of the knot spans `at` alone, each by the index of its first knot: the same
+/// points to the bit, in work that does not grow with the curve.
+pub(crate) fn curve_spans_at(
+    c: &NurbsCurve<3>,
+    at: RangeInclusive<usize>,
+    origin: Point3,
+    axes: [Vec3; 3],
+) -> Vec<(f64, f64, Vec<Hb>)> {
+    let p = c.degree();
+    let first = at.start().saturating_sub(p);
+    let (Some(knots), Some(hom)) = (
+        c.knots().get(first..=at.end() + p + 1),
+        homogeneous(c, first..=*at.end()),
+    ) else {
+        return Vec::new();
+    };
+    level_spans(knots, p, hom, |h| h)
         .into_iter()
         .map(|(a, b, mut net)| {
             for p in &mut net {
@@ -209,11 +237,72 @@ pub(crate) fn curve_spans_sharp(
     origin: Point3,
     axes: [Vec3; 3],
 ) -> Vec<(f64, f64, Vec<Hb>)> {
-    let hom: Vec<Hb> = homogeneous(c)
-        .into_iter()
-        .map(|h| local_point_sharp(h, origin, axes))
-        .collect();
-    spans(c.knots(), c.degree(), &hom)
+    let last = c.points().len().saturating_sub(1);
+    let hom = homogeneous(c, 0..=last).unwrap_or_default();
+    level_spans(c.knots(), c.degree(), hom, |(h, _)| {
+        local_point_sharp(h, origin, axes)
+    })
+}
+
+/// The spans of the homogeneous points `hom`, each point taken by `to` before they are cut.
+///
+/// One factor of all weights is no part of a span; products of small ones underflow. Each span is
+/// scaled by its own ([`level`]): another's may be so far off that one factor for both loses its
+/// points.
+fn level_spans(
+    knots: &[f64],
+    p: usize,
+    hom: Vec<Hb>,
+    to: impl Fn(Hb) -> Hb,
+) -> Vec<(f64, f64, Vec<Hb>)> {
+    if hom.iter().all(|(h, _)| ordinary(h[3])) {
+        let hom: Vec<Hb> = hom.into_iter().map(to).collect();
+        return spans(knots, p, &hom);
+    }
+    let one = |(k, window): (usize, &[Hb])| {
+        let mut window = window.to_vec();
+        level(&mut window);
+        let window: Vec<Hb> = window.into_iter().map(&to).collect();
+        spans(knots.get(k..)?, p, &window).pop()
+    };
+    hom.windows(p + 1).enumerate().filter_map(one).collect()
+}
+
+/// Whether a weight is within `2^64` of 1.
+pub(crate) fn ordinary(w: f64) -> bool {
+    const FAR: f64 = 18_446_744_073_709_551_616.0;
+    (FAR.recip()..=FAR).contains(&w)
+}
+
+/// Where the largest weight is not [`ordinary`], scales the homogeneous points together by the
+/// power of two that brings it near 1: the same curve. Products of a few weights near 1, and of
+/// as many points, stay in range. The points are left as they are where the largest is ordinary, and
+/// where any number of them would not come back from the scaling to the bit.
+pub(crate) fn level(net: &mut [Hb]) {
+    let most = net.iter().fold(0.0_f64, |m, (p, _)| m.max(p[3]));
+    let exponent = most.to_bits() >> 52;
+    // Not of a subnormal weight or one that is not finite: no power of two does it.
+    if ordinary(most) || !(1..2047).contains(&exponent) {
+        return;
+    }
+    // Of the largest exponent the reciprocal is no normal number: its half's is.
+    let exponent = exponent.min(2045);
+    let (by, back) = (
+        f64::from_bits((2046 - exponent) << 52),
+        f64::from_bits(exponent << 52),
+    );
+    let kept = |x: &f64| (x * by).is_finite() && x * by * back == *x;
+    if !net.iter().all(|(p, _)| p.iter().all(kept)) {
+        return;
+    }
+    for (p, e) in net {
+        for x in p.iter_mut() {
+            *x *= by;
+        }
+        for e in e {
+            *e = up(*e * by);
+        }
+    }
 }
 
 /// `max_k (|N_k| + err_N) / (D_k - err_D)`, rounded up: a bound of `|N / D|` for forms of

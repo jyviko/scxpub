@@ -104,6 +104,8 @@ mod helix_wall;
 mod level_wall;
 mod meridian;
 mod nurbs_curve;
+mod path_plane;
+pub use path_plane::{MeetBy, PathPlaneError, PathPlaneMeet, PathPoint, path_plane_meets};
 mod ruling;
 mod screw_wall;
 mod strays;
@@ -994,24 +996,18 @@ pub fn curve_on_surface(
     isolate(c, ce, &path, &target, se, res, [false; 2], budget, stop)
 }
 
-/// [`intersect_curve`]'s events and their reading, after the curve and surface are taken.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "intersect_curve's arguments, taken"
-)]
-fn isolate(
+/// The roots and turning points of the equation along the curve, unsorted: every event of a run
+/// but the extent's ends.
+#[inline]
+fn inner_events(
     c: &Curve,
-    ce: &Extent1d,
     path: &Path,
     target: &Target,
-    se: &Extent2d,
-    res: Resolution,
-    apart: [bool; 2],
+    tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<OnSurface, SurfaceError> {
-    let tol = res.zone().mm();
-    let mut events = Vec::with_capacity(16);
+    events: &mut Vec<Event>,
+) -> Result<(), SurfaceError> {
     for piece in path.pieces(target) {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         let g = target.equation(&piece);
@@ -1033,6 +1029,28 @@ fn isolate(
             }
         }
     }
+    Ok(())
+}
+
+/// [`intersect_curve`]'s events and their reading, after the curve and surface are taken.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "intersect_curve's arguments, taken"
+)]
+fn isolate(
+    c: &Curve,
+    ce: &Extent1d,
+    path: &Path,
+    target: &Target,
+    se: &Extent2d,
+    res: Resolution,
+    apart: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<OnSurface, SurfaceError> {
+    let tol = res.zone().mm();
+    let mut events = Vec::with_capacity(16);
+    inner_events(c, path, target, tol, budget, stop, &mut events)?;
     let (ends, kind) = if path.closed {
         let lo = ce.min();
         ([lo, lo + PI], Kind::Probe)
@@ -1047,10 +1065,7 @@ fn isolate(
             events.push(Event::new(c, target, t, kind, tol));
         }
     }
-    events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
-    events.dedup_by(|b, a| {
-        a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
-    });
+    in_order(&mut events);
     let period = path.closed.then_some(TAU);
     let strips = || strays::Strip::all(path, target);
     let pace = || {
@@ -1113,6 +1128,15 @@ fn isolate(
             .then(ka.1.total_cmp(&kb.1))
     });
     Ok(OnSurface::Leaves(hits))
+}
+
+/// Sorts the events by `t` and drops a second one of a kind at the same place.
+#[inline]
+fn in_order(events: &mut Vec<Event>) {
+    events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
+    events.dedup_by(|b, a| {
+        a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
+    });
 }
 
 /// The hit a run of near events stands for: the nearest turning point as a tangent, else

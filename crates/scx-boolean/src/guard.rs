@@ -55,7 +55,8 @@ use scx_surface::Surface;
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
-use crate::faceface::{FaceFace, Lying};
+use crate::faceface::{Coincidence, FaceFace, Lying};
+use crate::film::NetFilms;
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
 
@@ -105,6 +106,7 @@ pub(crate) fn thin_at_contacts(
     labels: Labels<'_>,
     kept: &dyn Fn(Membership) -> bool,
     strip_edges: &BTreeSet<usize>,
+    nets: &NetFilms,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Thin, BooleanError> {
@@ -152,6 +154,7 @@ pub(crate) fn thin_at_contacts(
     // pin's seam a hair off its hole's) is still asked as a tangent line.
     let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
     let near = near_faces(ff);
+    let zone = ops.a.resolution().zone().mm();
     let lying = ff.lying.iter().enumerate().flat_map(|(li, l)| {
         let edge = ops.of(l.side).edge(l.edge);
         let line = edge.and_then(|e| match e.shape() {
@@ -241,6 +244,15 @@ pub(crate) fn thin_at_contacts(
                         scx_curve::Curve::Circle(c) => circle_spread(c, &[o, f]),
                         _ => line_spread(curve, l.t, at, &[o, f]),
                     },
+                    // PF6507: a ring torus's seam round its equator, on a wall about its axis (a
+                    // ring in a bore of its own radius); a bound past the zone proves nothing.
+                    (Some(o), Some(f)) if crate::removed::ringed(o, f) => match curve {
+                        scx_curve::Curve::Circle(c) => {
+                            let spread = circle_spread(c, &[o, f]);
+                            if spread < zone { spread } else { f64::INFINITY }
+                        }
+                        _ => line_spread(curve, l.t, at, &[o, f]),
+                    },
                     (Some(o), Some(f)) => line_spread(curve, l.t, at, &[o, f]),
                     _ => f64::INFINITY,
                 };
@@ -275,12 +287,7 @@ pub(crate) fn thin_at_contacts(
         let surface = ops.a.face(c.faces[0]).map(scx_brep::Face::surface);
         let same =
             surface.is_some_and(|s| ops.b.face(c.faces[1]).is_some_and(|f| f.surface() == s));
-        let at = match c.shared.first() {
-            Some(SharedRegion::Polygon(o)) => across(&o.on_a, same),
-            Some(SharedRegion::InBothFaces(at)) => at.iter().map(|[a, _]| *a).collect(),
-            None => Vec::new(),
-        };
-        at.into_iter().filter_map(move |uv| {
+        coincident_at(c, same).into_iter().filter_map(move |uv| {
             Some((
                 c.faces,
                 surface?.point(uv),
@@ -293,7 +300,6 @@ pub(crate) fn thin_at_contacts(
     let films: BTreeMap<[FaceId; 2], f64> =
         ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
     let mut thin = Thin::default();
-    let zone = ops.a.resolution().zone().mm();
     let solid_kept = kept;
     // PF3319: how much a tangent section's wall may thicken along it past its middle, per
     // pair: two cylinders' surfaces along a line section part by at most the line's length
@@ -340,15 +346,43 @@ pub(crate) fn thin_at_contacts(
         let pair = matches!(asked, Asked::Lying(_, None)) && paired.contains(&faces);
         // A straight lying piece's wall is decided over its readings by its leans.
         let leans = matches!(asked, Asked::Lying(..)) && part.is_some() && more.is_finite();
+        // PF6815: two nets' film where it was proved for the pieces this place is on.
+        let net = match (asked, part) {
+            (Asked::Lying(_, None), Some(((1, li, _), _))) if pair => nets.at_lying(faces, li),
+            (Asked::Point, _) if paired.contains(&faces) => nets.at_point(faces, at),
+            _ => None,
+        };
         let reading = lost_sliver(
-            ops, faces, at, asked, pair, film, leans, rule, labels, &kept, budget, stop,
+            ops,
+            faces,
+            at,
+            asked,
+            pair,
+            (film, net),
+            leans,
+            rule,
+            labels,
+            &kept,
+            budget,
+            stop,
         )?;
         // The leans only bound a wall along the piece ([`Along::bound`]): anything else is
         // decided by the piece's middle read as it was before they were read (a wall the
         // leans alone find and cannot bound under the resolution is not refused).
         let strict = match reading {
             Reading::Lost { .. } if leans && part.is_some_and(|(_, p)| p == 1) => lost_sliver(
-                ops, faces, at, asked, pair, film, false, rule, labels, &kept, budget, stop,
+                ops,
+                faces,
+                at,
+                asked,
+                pair,
+                (film, net),
+                false,
+                rule,
+                labels,
+                &kept,
+                budget,
+                stop,
             )?,
             _ => reading,
         };
@@ -404,7 +438,10 @@ pub(crate) fn thin_at_contacts(
                 if walled && !whole {
                     continue;
                 }
-                let depth = if whole {
+                let depth = if let Some(depth) = net.filter(|_| whole) {
+                    // These pieces' alone: nothing is held for the pair ([`Thin::depths`]).
+                    depth
+                } else if whole {
                     let depth = pair_depth(ops, faces, side);
                     if side.is_some() {
                         thin.deepen(faces, depth);
@@ -426,7 +463,7 @@ pub(crate) fn thin_at_contacts(
                     return Err(thinner(faces));
                 }
                 if walled {
-                    thin.pinch(faces);
+                    thin.pinch(faces, Seat::Other);
                     continue;
                 }
                 thin.lose(faces);
@@ -450,8 +487,12 @@ pub(crate) fn thin_at_contacts(
         } else {
             a.more
         };
+        let seat = match key {
+            (0, i, _) => Seat::Section(i),
+            (_, i, _) => Seat::Lying(i),
+        };
         if a.bound(more) < zone {
-            thin.pinch(a.faces);
+            thin.pinch(a.faces, seat);
         } else if a.mid_wall {
             let piece = match key {
                 (1, i, own) if !a.section && more.is_infinite() => ff.lying.get(i).zip(Some(own)),
@@ -461,7 +502,7 @@ pub(crate) fn thin_at_contacts(
                 lying_cap(ops, l, own, zone, rule, labels, budget, stop)
             });
             if cap < zone {
-                thin.pinch(a.faces);
+                thin.pinch(a.faces, seat);
             } else {
                 return Err(thinner(a.faces));
             }
@@ -484,7 +525,9 @@ pub(crate) fn thin_at_contacts(
             // four fins the build closes it into, named and recorded as at a tangent section.
             // A stem's corner edge on a weld tack's tip 1e-9 past the stem's end face is one
             // (PF3434): the sliver of the tip past that face is gone with its piece of the face.
-            Some((faces, Reading::Pinched { depth })) if depth < zone => thin.pinch(faces),
+            Some((faces, Reading::Pinched { depth })) if depth < zone => {
+                thin.pinch(faces, Seat::Other);
+            }
             Some((faces, _)) => return Err(thinner(faces)),
         }
         // The lump's depth is proved at the edge's ends (a line on a plane): gone only under
@@ -902,7 +945,8 @@ fn line_spread(
 /// own axis part by the same height all round it; each surface is that within its move
 /// onto the axis, its axis's offset from the circle's plus the turn of its direction (the
 /// chord `|z - n|`) times the reach from its foot to the circle: a sphere moves by its
-/// centre's offset alone. The wall's height changes by at most the two moves' sum each way,
+/// centre's offset alone, and a plane, turned square to the axis about where they meet, by the
+/// circle's radius times the sine between its normal and the axis. The wall's height changes by at most the two moves' sum each way,
 /// so twice it bounds the change round the circle. Infinite for any other surface.
 fn circle_spread(circle: &scx_curve::Circle, of: &[&Surface]) -> f64 {
     let (c, n) = (circle.frame().origin(), circle.frame().z().as_vec());
@@ -926,6 +970,8 @@ fn circle_spread(circle: &scx_curve::Circle, of: &[&Surface]) -> f64 {
             Surface::Torus(k) => {
                 axial(k.frame().origin(), k.frame().z().as_vec()).min(meridian_move(k, c, n, rho))
             }
+            // PF6507: a plane square to the axis (a ring torus sunk a hair into a plate).
+            Surface::Plane(k) => rho * k.frame().z().as_vec().cross(n).length(),
             _ => return f64::INFINITY,
         };
     }
@@ -1694,6 +1740,56 @@ fn section_off_round(frame: &scx_num::frame::Frame) -> f64 {
     (e / (Ivl::from(2.0) - e)).hi
 }
 
+/// The height of the place at `t` on `curve` over the wall `of`, enclosed: over a plane along its
+/// normal, over a cylinder or a ball from its axis or centre less the radius, positive outside
+/// whatever way the face looks. An enclosure off 0 proves the place's side of the wall as stored
+/// (the plane its two axes span; a round one as far out of round as its frame's axes leave it,
+/// [`section_off_round`], [`ball_off_round`]), and no foot is formed on it. `None` for any other
+/// surface.
+///
+/// The place is taken from the wall's origin first ([`scx_curve::Curve::point_about`]), so what rounds is as
+/// large as its distance from there, not as the coordinates.
+pub(crate) fn height_over_wall(of: &Surface, curve: &scx_curve::Curve, t: f64) -> Option<Ivl> {
+    let from = |o: Point3| curve.point_about(Ivl::from(t), o);
+    let stored =
+        |f: &scx_num::frame::Frame| [f.x(), f.y(), f.z()].map(|a| a.as_vec().map(Ivl::from));
+    let round = |far: Ivl, r: f64, off: f64| {
+        let off = (Ivl::from(r) * Ivl::from(off)).hi;
+        far - Ivl::from(r) + Ivl::new(-off, off)
+    };
+    let h = match of {
+        Surface::Plane(p) => {
+            let [x, y, _] = stored(p.frame());
+            let n = x.cross(y);
+            from(p.frame().origin()).dot(n) / n.norm()
+        }
+        Surface::Cylinder(c) => {
+            let [_, _, z] = stored(c.frame());
+            let far = from(c.frame().origin()).cross(z).norm() / z.norm();
+            round(far, c.radius().mm(), section_off_round(c.frame()))
+        }
+        Surface::Sphere(s) => {
+            let far = from(s.frame().origin()).norm();
+            round(far, s.radius().mm(), ball_off_round(s.frame()))
+        }
+        _ => return None,
+    };
+    h.is_finite().then_some(h)
+}
+
+/// The most a ball of radius 1 in `frame` stands off the sphere of radius 1 along any ray from its
+/// centre, no less than it by rounding: [`section_off_round`]'s reading for the matrix of all three
+/// axes as stored, `e` its Gram matrix's greatest row sum less the identity.
+fn ball_off_round(frame: &scx_num::frame::Frame) -> f64 {
+    let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(|a| a.as_vec().map(Ivl::from));
+    let row = |a: Vec3<Ivl>, b: Vec3<Ivl>, c: Vec3<Ivl>| {
+        let own = (a.norm_squared() - Ivl::from(1.0)).mag();
+        (Ivl::from(own) + Ivl::from(a.dot(b).mag()) + Ivl::from(a.dot(c).mag())).hi
+    };
+    let e = Ivl::from(row(x, y, z).max(row(y, z, x)).max(row(z, x, y)));
+    (e / (Ivl::from(2.0) - e)).hi
+}
+
 /// The edges bounding the draft face `f`, each `None` where it has no shape.
 fn drafted_edges<'e>(
     f: scx_brep::Face<'e, scx_brep::Drafting<'e>>,
@@ -1989,6 +2085,36 @@ pub(crate) fn coords_rounding(at: f64, origins: f64) -> f64 {
     COORD_ROUNDINGS * f64::EPSILON * (at + 2.0 * origins)
 }
 
+/// Whether the selection could lose a solid sliver between `faces`, however the two surfaces
+/// lie (the cells test of [`lost_sliver`], no foot taken).
+pub(crate) fn may_lose(
+    ops: Operands<'_>,
+    [fa, fb]: [FaceId; 2],
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+) -> Result<bool, BooleanError> {
+    let front_back = labels.face_cells(ops.a, fa)?;
+    let b_back = material_back(ops.b, fb)?;
+    Ok([(1.0, true), (1.0, false), (-1.0, true), (-1.0, false)]
+        .into_iter()
+        .any(|(s, toward)| {
+            let [below, between, above] =
+                slab(labels, front_back, b_back, s, toward).map(|m| (rule.solid)(m));
+            between && !below && !above
+        }))
+}
+
+/// Where a coincident pair is asked, in `a`'s parameters: at its first polygon ([`across`],
+/// the two faces the `same` surface or not), or at the points known beside a region with no
+/// outline of its own.
+pub(crate) fn coincident_at(c: &Coincidence, same: bool) -> Vec<Point2> {
+    match c.shared.first() {
+        Some(SharedRegion::Polygon(o)) => across(&o.on_a, same),
+        Some(SharedRegion::InBothFaces(at)) => at.iter().map(|[a, _]| *a).collect(),
+        None => Vec::new(),
+    }
+}
+
 /// Where in the convex polygon `poly` a coincident pair is asked: its centroid, and unless the
 /// two faces are the `same` surface, halfway from there to each corner.
 fn across(poly: &[Point2], same: bool) -> Vec<Point2> {
@@ -2161,7 +2287,8 @@ pub(crate) fn slab(
 /// rest of the wall, `kept` answering so; at a tangent section it never does) the feet are
 /// not taken. Surfaces no farther apart than `film` (beyond rounding) have no sliver between
 /// them: the proved distance of the faces from the surfaces they were read as, 0 for faces
-/// compared as they are.
+/// compared as they are. `net` is two nets' film proved for the pieces `at` is on
+/// ([`crate::film`]), which no closed form ([`film_bound`]) reads.
 #[expect(clippy::too_many_arguments, reason = "the build's read-only context")]
 fn lost_sliver(
     ops: Operands<'_>,
@@ -2169,7 +2296,7 @@ fn lost_sliver(
     at: Point3,
     asked: Asked,
     pair: bool,
-    film: f64,
+    (film, net): (f64, Option<f64>),
     leans: bool,
     rule: &Rule<'_>,
     labels: Labels<'_>,
@@ -2293,7 +2420,13 @@ fn lost_sliver(
             .filter(|m| m.bits().is_power_of_two() && walls.into_iter().flatten().all(|w| w == *m));
         let read = face_b
             .bounding_box()
-            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None));
+            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
+            .or_else(|| {
+                net.map(|bound| FilmBound {
+                    bound,
+                    rounding: 0.0,
+                })
+            });
         // Two copies within their feet's rounding over the whole pair (the bound less its own
         // rounding, PF2924) stand apart nowhere: no film, nothing dropped (as the rounding
         // below passes one at the point asked).
@@ -2403,15 +2536,29 @@ pub(crate) struct Thin {
     /// Each pair (`a`'s face, then `b`'s) at whose tangent section a wall kept elsewhere,
     /// proved thinner than the resolution along it, is pinched to an edge of four fins: built
     /// so (D5), its pieces named and the result recording it (Brett 12-12 ruling (b),
-    /// PF3319).
-    pub(crate) pinched: Vec<[FaceId; 2]>,
+    /// PF3319), with every contact the wall was read at, each once.
+    pub(crate) pinched: Vec<([FaceId; 2], Vec<Seat>)>,
+}
+
+/// A contact of stage 4 a wall is pinched at, or a lens read along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seat {
+    /// A tangent section, by its place in [`FaceFace::sections`].
+    Section(usize),
+    /// A piece of an edge lying along the other side's face, by its place in
+    /// [`FaceFace::lying`].
+    Lying(usize),
+    /// Any other: a coincident pair's film, a corner's edge. No lens is read there.
+    Other,
 }
 
 impl Thin {
     /// A wall pinched at `faces`, recorded once (PF3319).
-    fn pinch(&mut self, faces: [FaceId; 2]) {
-        if !self.pinched.contains(&faces) {
-            self.pinched.push(faces);
+    fn pinch(&mut self, faces: [FaceId; 2], at: Seat) {
+        match self.pinched.iter_mut().find(|(f, _)| *f == faces) {
+            Some((_, seats)) if seats.contains(&at) => {}
+            Some((_, seats)) => seats.push(at),
+            None => self.pinched.push((faces, vec![at])),
         }
     }
 
@@ -2663,6 +2810,12 @@ pub(crate) fn sheets(
         let mut proved = true;
         let zone = ops.a.resolution().zone().mm();
         let reach = ops.coincidence(None, None);
+        // Two nets' film is proved piece by piece ([`crate::film`]): one piece's says nothing
+        // of another dropped on the same pair.
+        let net = |side: Side, f: FaceId| {
+            let face = ops.of(side).face(f).map(scx_brep::Face::surface);
+            matches!(face, Some(Surface::Nurbs(_)))
+        };
         while let Some(i) = todo.pop() {
             let Some(d) = dropped.get(i) else {
                 continue;
@@ -2681,7 +2834,7 @@ pub(crate) fn sheets(
                 let bound = thin
                     .films
                     .iter()
-                    .find(|f| f.faces == p)
+                    .find(|f| f.faces == p && !(net(Side::A, p[0]) && net(Side::B, p[1])))
                     .map(|f| f.bound)
                     .or_else(|| d.off.get(&other).copied())
                     .or_else(|| d.depth(other, thin.toward.get(&(p, !d.solid)).copied()))
