@@ -159998,7 +159998,6 @@ Two balls of radius 6 on one centre, poles in different places, each less a wedg
 - sampled: none new. retries: none. slow-downs: one recognition a net beside a sphere, two a pair of nets one of which is drawn to a point, in the Full
   check; not measured. pin-shape: none.
 
-
 ## PF8087 as built (2026-12-24)
 
 Under Prove a net may keep spans whose certificate stopped at the bisection floor. A rail that needs the net's bound owes `NetSpanFloor` for them. Where
