@@ -1336,7 +1336,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: a cylinder of radius 20 and height 10 with a hole of radius 0.5 about (18.5, 0) from z = 8 up through its top, the top rim rounded 3 (the ring 17..20 of the top is the round's band, the hole's footprint 18..19 lies inside it).
 - Truth: the cylinder less its rim round (the spandrel revolved about its centroid, Pappus) less the hole's part below the round's surface z = 7 + sqrt(9 - (rho - 17)^2), integrated over the hole's disc: 12330.552071411532.
 - solidcore: builds a solid of 6 faces that its check passes, of volume 12331.793665161726, which is the rounded cylinder without the hole (12331.793665161722) to 4e-12, though the hole's wall and floor are among its faces.
-- scx: keeps the hole (`R0` ∩ `B`), at the closed form to 1e-9 (`crates/scx-blend/tests/keep_features.rs`, `a_hole_in_a_rim_round_s_band_is_kept`).
+- scx: keeps the hole (`R0` less the hole's void), at the closed form to 1e-9 (`crates/scx-blend/tests/keep_features.rs`, `a_hole_in_a_rim_round_s_band_is_kept`).
 - Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built".
 - Seen: current pin.
 
@@ -7179,3 +7179,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - By reading the source: `largest_curvature_toward_ball` (`session/ball_regular.rs`) divides by `E G - F^2`, which loses every digit once L is about 1e8. The same formula in `f64` reads the true 0.5 as 0.476 to 0.556 at 3e7 and as 0.555 and 0.909 at 1e8. That this reading causes any of the refusals above was not traced.
 - scx: the same formula until row PF7319; now read in a frame square on the surface, 0.8 as 0.8 to 1e-9 at a shear of 65536 (it read 1.167). It also refuses r 1.9 at 3e6 (too large in Sample, stalled in Prove), and does not finish from 3e7.
 - Evidence: `end_tight::tests::a_shear_of_the_parameters_changes_nothing`. Seen: pin 6fc7c8262c.
+
+### `round-refused-at-a-mouth-touching-its-contact`
+
+**solidcore refuses to round an edge beside a hole whose mouth only touches the round's contact line, though it builds the same solid when the round goes first.**
+- Input: a cylinder of radius 20 and height 60 with a blind hole of radius 0.5 drilled in along y at height 58.5, its top rim rounded 2 (the contact circle is at height 58, the mouth's lowest point); the same with a hole of radius 0.3 at 58.3, a hole of radius 0.3 down the top at 18.3 from the axis, and a block 30 x 20 x 10 with a blind hole of radius 0.4 at 1.6 from the rounded edge. The drill's start vertex at seven places round it.
+- Truth: the part rounded first and then drilled: 75284.973326143 for the first, 5971.760195056 for the block, by the integral of the round's section over the hole's disc.
+- solidcore (run): refused at the touch at all seven places, `NotSolidBecause(PointersInvalid)` or `BandFeatureLost`. Rounded and then drilled it gives the two volumes above.
+- What a user sees: a rim that cannot be rounded because of a hole that only just reaches the round.
+- scx (row PF7372): builds the hole opened into the round at every place, Full clean. Until then it built the first 0.0636 mm3 short at most places and refused at the others.
+- Evidence: crates/scx-blend/tests/consumed.rs `a_mouth_touching_a_rim_round_s_contact_opens_at_every_turn`, `a_mouth_touching_a_straight_round_s_contact_opens_at_every_turn`.
+- Row: none for the refusal (scx right). Seen: pin 6fc7c8262c.
