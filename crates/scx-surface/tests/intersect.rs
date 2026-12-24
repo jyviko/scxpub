@@ -1852,3 +1852,60 @@ fn a_circle_partly_near_a_torus_s_tube_side_is_not_decided_by_its_middle() {
         );
     }
 }
+
+/// Review 1270R of row PF7507: circles in the plane that rests on a torus's crest (radii 5 and 2),
+/// `2e-5` off its axis, and the tube range from the outer equator to the crest. The crest's height
+/// does not tell its two sides apart: the part of the circle farther than 5 from the axis is on
+/// the patch, the rest is past its rim. `2^30` mm off, where the rim is not told from what is
+/// `3e-5` past it: the circle of radius 5 goes `2e-5` past, part of that within the tolerance and
+/// part not, so it is undecided; the one of radius 5.000015 goes `5e-6` past and is an overlap
+/// all round. At the origin each is cut where it crosses the rim. All whichever way the
+/// circle's own frame turns.
+#[test]
+fn a_circle_about_a_torus_s_crest_is_read_by_the_side_of_the_crest_it_is_on() {
+    let hits = |off: f64, r: f64, x: Vec3| {
+        let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+        let turned = Frame::new(Point3::new(off, 2e-5, 2.0), Vec3::Z, x).unwrap();
+        let c = Curve::from(Circle::new(turned, len(r), Sense::Forward).unwrap());
+        let hits = intersect_curve(
+            &c,
+            &Extent1d::new(0.0, TAU).unwrap(),
+            &s,
+            &Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap(),
+            zone(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        (c, hits)
+    };
+    let far = f64::from(1 << 30);
+    for x in [Vec3::Y, -Vec3::Y, Vec3::X, -Vec3::X] {
+        let (_, part) = hits(far, 5.0, x);
+        assert!(
+            matches!(part, Err(SurfaceError::Undecided { .. })),
+            "{x:?}: {part:?}"
+        );
+        let (_, on) = hits(far, 5.000_015, x);
+        let on = on.unwrap();
+        assert!(
+            matches!(on.as_slice(), [CurveSurfaceHit::Overlap { t }] if t.length() > TAU - 1e-9),
+            "{x:?}: {on:?}"
+        );
+        for r in [5.0, 5.000_015] {
+            let (c, on) = hits(0.0, r, x);
+            let on = on.unwrap();
+            let [CurveSurfaceHit::Overlap { t }] = on.as_slice() else {
+                panic!("{r} {x:?}: {on:?}");
+            };
+            // rho^2 = r^2 + 2 r d sin + d^2 is 25 at the ends and more between.
+            let sin = (25.0 - r * r - 4e-10) / (2.0 * r * 2e-5);
+            assert!(
+                (t.length() - (PI - 2.0 * fmath::asin(sin))).abs() < 1e-6,
+                "{r} {x:?}: {t:?}"
+            );
+            let mid = c.point(0.5 * (t.min() + t.max()));
+            assert!(mid.y > 5.0 && mid.x.abs() < 1e-5, "{r} {x:?}: {mid:?}");
+        }
+    }
+}

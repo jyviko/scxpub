@@ -161580,10 +161580,12 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   the zone of the patch's own point there, its distance from the full torus and past the sides taken together (`away`), and
   one the error leaves open is `Undecided`: 2^30 mm off, a circle on the torus 1.81e-5 past the side, and one 8e-6 outside it and
   7.9e-6 past, are both clear. Where the side decides a piece of
-  a curve (`Path::clip`), one point does not stand for it: the least and the most of that distance over the piece decide
-  (`Path::off_circle`; a conic's from the closed forms of its distance from the axis and its height, else what its speed allows), and
-  with the tolerance between them it is `Undecided`: a circle on the torus but 8e-6 off its axis was kept or dropped whole by the way
-  its own frame turned.
+  a curve (`Path::clip`), one point does not stand for it. The curve is cut where it crosses the ray at the side's angle in the
+  meridian plane (`Path::tube_cuts`; a side's height does not tell the two sides of a crest apart), and where its distance from the
+  axis, its height or how far it is past the side turns, so the ends of a piece give the least and the most of that distance
+  over it (`Path::off_side`). A piece inside is kept; one outside is dropped where it goes past by more than the rounding, else kept or
+  dropped where all of it is within the tolerance or none is, and `Undecided` between: a circle on the torus but 8e-6 off its axis,
+  and one about its crest 2e-5 off, were kept or dropped whole by the way their own frame turned.
 - Now all of these but 9.9999 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces. Nearer the touch, where the
   bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99998 and 9.99999 build and
   9.9994 to 9.9997, 9.9999 and 9.99991 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not
