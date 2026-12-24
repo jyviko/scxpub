@@ -1201,6 +1201,18 @@ fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_builds_proved() 
     rim_top_moved_down_builds(0.7, [3.0, -2.0, 1.0], Proofs::Prove, Checks::None);
 }
 
+/// The union of [`rim_top_moved_down_builds`] turned `0.7` rad and moved by `(3, -2, 1)`, either
+/// body first: the rod's foot and the thread's end are in one plane and touch on a rim of both.
+/// The rod's window moved `2.7e-14` past its foot alone left the pair unresolved (PF8111).
+#[test]
+fn a_turned_rod_moved_three_microns_down_under_the_rim_top_seam_unites_in_either_order() {
+    let both = [(BooleanOp::Union, true), (BooleanOp::Union, false)];
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (d, o) = ([0.0, -3e-6], [3.0, -2.0, 1.0]);
+        turned_builds_under(2, d, 0.7, o, &both, proofs, Checks::None);
+    }
+}
+
 /// PF4514: [`rim_top_moved_down_builds`] in the plain frame, proved, Full clean and the
 /// contract (PF4544). The rim
 /// stretch's deep branch from the touch refits (its sampled record owes

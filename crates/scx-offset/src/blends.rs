@@ -65,8 +65,8 @@ use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
-use scx_local::Offsetting;
-use scx_local::blend::{Identified, Recognised, RoundKind};
+use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
+use scx_local::{LocalError, Offsetting};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -548,9 +548,7 @@ fn picked(
     ) else {
         return Ok(None);
     };
-    let limit = fmath::cos(PIN_TANGENCY_DEG.to_radians());
-    let cos = n1.dot(n2);
-    if !(cos > -limit && cos < limit) {
+    if !at_an_angle([n1, n2]) {
         return Ok(None);
     }
     let along = offsets_by(body, &[(f, d)], cx.stop, |_, along| Ok(along))
@@ -1115,6 +1113,14 @@ fn analytic(
             // A NURBS round read from samples is not offset as a round (yet): offset it as
             // the face it is, as before NURBS rounds were read.
             Ok(Recognised::Found(chain)) if !matches!(chain.how(), Identified::Sampled) => chain,
+            Ok(Recognised::NotRecognised {
+                why: NotAFillet::NotTangent { edge } | NotAFillet::TangencyUndecided { edge },
+            }) if !picked
+                && !asked.contains_key(&f)
+                && nearly_round(body, f, radius, &across, cx)? =>
+            {
+                return Err(unsupported(f, BlendWhy::NotTangent { edge }));
+            }
             Ok(_) => return Ok(None),
             Err(e) => return Err(OffsetError::Local(e)),
         };
@@ -1300,6 +1306,60 @@ fn ball(
     }
 }
 
+/// Whether the cylinder or torus `f` of `radius`, not read as a round, is one to the body's
+/// resolution (row `PF7932`): it lies between two faces (`across`) that meet at an angle, and
+/// each of its rails is proved within `zone / radius` of tangent, so no rail stands further than
+/// the resolution from where the ball touches. Such a face is no ordinary one: moved as one, it
+/// keeps its place while its support leaves it, and the body comes out wrong without a word.
+///
+/// **Cost.** Only a face whose tangency was just refused is read: one tangency proof per rail.
+fn nearly_round(
+    body: &Brep,
+    f: FaceId,
+    radius: Length,
+    across: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let mut sides = across.iter().copied();
+    let (Some(s1), Some(s2), None) = (sides.next(), sides.next(), sides.next()) else {
+        return Ok(false);
+    };
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    let most = body.resolution().zone().mm() / radius.mm();
+    // (as wide an angle is no reading of a round this small)
+    if most >= PIN_TANGENCY_DEG.to_radians() {
+        return Ok(false);
+    }
+    let surface = face.surface();
+    for u in face.uses().filter(|u| rules(surface, u.edge().shape())) {
+        let e = u.edge();
+        if !e.fins().any(|n| across.contains(&n.face)) {
+            continue;
+        }
+        match scx_bodyq::tangent_all_along(body, e.id(), most, &mut cx.budget(), cx.stop) {
+            Ok(scx_bodyq::Tangency::Tangent { .. }) => {}
+            Err(scx_bodyq::BodyqError::Cancelled) => {
+                return Err(OffsetError::Local(LocalError::Stopped));
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(at_an_angle([
+        rail_normal(body, f, s1, cx)?,
+        rail_normal(body, f, s2, cx)?,
+    ]))
+}
+
+/// The pin's `at_an_angle`: a round's normals at its two rails, within its 2 degree tangency
+/// (`TANGENCY_TOL_DEG`) of parallel either way, are a half round's.
+fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
+    let limit = fmath::cos(PIN_TANGENCY_DEG.to_radians());
+    let cos = n1.dot(n2);
+    cos > -limit && cos < limit
+}
+
 /// A NURBS face beside an asked face read as a round at samples, the pin's way (its
 /// `OffsetFacesExecutive::collect`, through `identify_fillet`; row `PF1448`): a round alone
 /// (no other round across its ends), its ribs rational arcs of one radius, between two faces
@@ -1349,12 +1409,7 @@ fn sampled(
     if *g != f || !(asked.contains_key(&s1) || asked.contains_key(&s2)) {
         return Ok(None);
     }
-    // The pin's `at_an_angle`: the round's normals at its two rails, within its 2 degree
-    // tangency (`TANGENCY_TOL_DEG`) of parallel either way, are a half round's.
-    let (n1, n2) = (rail_normal(body, f, s1, cx)?, rail_normal(body, f, s2, cx)?);
-    let limit = fmath::cos(PIN_TANGENCY_DEG.to_radians());
-    let cos = n1.dot(n2);
-    if !(cos > -limit && cos < limit) {
+    if !at_an_angle([rail_normal(body, f, s1, cx)?, rail_normal(body, f, s2, cx)?]) {
         return Ok(None);
     }
     Ok(Some((
@@ -2071,7 +2126,7 @@ fn stretch_asks<K>(
     against: bool,
     stretches: &[Stretch],
     cx: &mut Cx<'_>,
-) -> Result<Option<(Option<Done<K>>, Vec<BlendAsk>)>, scx_local::LocalError> {
+) -> Result<Option<(Option<Done<K>>, Vec<BlendAsk>)>, LocalError> {
     let Some(EdgeShape::Curve { interval, .. }) = moved.edge(e).map(|g| g.shape().clone()) else {
         return Ok(None);
     };

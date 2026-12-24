@@ -1425,7 +1425,7 @@ point edges_all_seam_15_nurbs
   pin {"area":1424.4317251932653,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.308342751618}
   pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_trim","node":3,"outcome":"blend_trim","rank":0,"volume":null}
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
   twin scx PF7311 verdict right=analytic
   twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
   equivalence required the images are the same faces and the solid is one at every angle, 4675.087043517724: the pin refuses the analytic faces and builds the images 9 mm3 too full
@@ -1515,7 +1515,7 @@ point edges_all_285_nurbs
   pin {"area":1424.3467620683534,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.2901337911535}
   pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_trim","node":3,"outcome":"blend_trim","rank":0,"volume":null}
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
   twin scx PF7559 verdict right=analytic
   twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
   equivalence required the solid is the same whatever the faces are made of: the truth (4675.087043517724) both ways; scx builds it on the analytic input and refuses the NURBS images (blend_trim, PF7559); the pin refuses the analytic input and builds the NURBS images 9.2 over

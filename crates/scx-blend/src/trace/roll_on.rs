@@ -860,7 +860,15 @@ fn march_piece(
     // `Recovery::segments` recalculates a piece on the current support pair
     // (`recovery.rs` 1433-1490); on the edge's own curve the run's planes are the edge's and
     // the piece keeps them unless both seams are crossed (row PF5535)
-    let centred_run = own.spine().single() != Some(edge_curve);
+    // Row `PF5548`: a chamfer held from the edge runs on the curve the edge's faces meet in
+    // ([`super::rim`]): its planes are the edge's.
+    let on_rim = matches!(own.size(), Size::Chords(_))
+        && own.spine().is_single()
+        && edge_curve.as_line().is_none()
+        && super::edge_piece(body, e, edge_curve, edge_t).is_none();
+    let centred_run = own.spine().single() != Some(edge_curve) && !on_rim;
+    // a piece of a run whose ball was grown is that ball rolled on ([`Run::grown`])
+    let mut grown = run.grown();
     // Row `PF5771`: a ball of one radius off a centred run toward the join the run ends at
     // the edge's own end (the ordinary join, not moved to hold the next link's ball: its
     // `limit` the edge's parameter at the join vertex) runs on the edge's own curve instead,
@@ -973,8 +981,19 @@ fn march_piece(
             budget,
             stop,
         ) {
-            Some(centres) => Spine::from(centres.spine),
-            None => return Ok(None),
+            Ok(centres) => {
+                grown |= centres.grown;
+                Spine::from(centres.spine)
+            }
+            // which ball an end's plane holds is not decided (row PF7410); a spent budget or a
+            // stop is not that
+            Err(no) => {
+                if stop.is_set() {
+                    return Err(TraceError::Stopped);
+                }
+                budget.charge(1)?;
+                return no.undecided(e).map_or(Ok(None), Err);
+            }
         }
     } else {
         own.spine().clone()
@@ -1034,6 +1053,8 @@ fn march_piece(
         exit_past_end: None,
         to_crossing: [0.0; 2],
         fold: None,
+        rim: run.rim(),
+        on_meeting: run.on_meeting,
         proofs: run.proofs(),
         entry: None,
         past: [false, false],
@@ -1259,6 +1280,8 @@ fn march_piece(
             wedge_unkept,
             met_along: [None; 2],
             fold: None,
+            rim: tracer.rim,
+            on_meeting: tracer.on_meeting,
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),
@@ -1282,6 +1305,7 @@ fn march_piece(
             // the piece toward a join runs on into the next link there
             chain_on: [0, 1].map(|x| join.is_some() && x == at.end),
             retried: run.retried(),
+            grown,
             join_cuts: [None; 2],
             feet: [None; 2],
             cones: [None; 2],

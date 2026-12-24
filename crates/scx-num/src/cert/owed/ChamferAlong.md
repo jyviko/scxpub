@@ -19,6 +19,10 @@ A held chamfer as deep as its wall has its rail along the wall's far edge; where
 two do not give their distance, it is read at the breaks of the wall's other edges and three
 stations between each two (`scx_blend` trace's `along_far_edge`, row `PF1992`), and the run owes
 this kind.
+On an edge that is a fitted curve such a run's spine is the curve its two faces meet in, measured
+between the places it is written at and not bounded (row `PF5548`): the debt `RimBetween`, whose doc
+says what is measured and that a bend narrower than its stations is missed. A face records one
+kind, the lesser of its debts, so such a face names this one and owes both.
 Arms: pending (Prove runs the sampled arm too, with the sampled warning).
 Owed: an enclosure of the section's length over a box of feet and spine parameters (the
 section's arc as a certified integral, or a closed form per surface class), and of the sign of

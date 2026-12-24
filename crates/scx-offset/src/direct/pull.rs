@@ -36,7 +36,7 @@
 use super::shoulder::{
     Levels, Piece, advance, advance_over, cut, level, lumps, neighbours, own_faces, pieces, prism,
 };
-use super::{BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surface};
+use super::{BTreeSet, Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use crate::thin::outward_plane;
 use scx_local::blend::Recognised;
 use scx_num::error::ErrorKind;
@@ -182,6 +182,32 @@ fn read(
         ErrorKind::Exhausted => OffsetError::Exhausted,
         _ => OffsetError::Boolean(e),
     })
+}
+
+/// [`past_flush`] for the face offset, where an end may have a chamfer that
+/// its pull uses up: on a cylinder, with the pull reaching its far end, the
+/// chamfer is taken out first (row PF7789), as the direct move does for any
+/// pull past it.
+pub(crate) fn offset_past_flush(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
+    let mut budget = cx.budget();
+    let healed = match asks {
+        // One distance, which a request can say.
+        &[(_, d), ..] if d.mm() < 0. && asks.iter().all(|a| a.1 == d) => {
+            let ends: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
+            let request = Request::Motion(Motion::Offset(d));
+            super::rim::heal(body, &ends, (request, true), cx, &mut budget)?
+        }
+        _ => None,
+    };
+    let Some(healed) = healed else {
+        return cx.metered(&mut budget, |cx| past_flush(body, asks, cx));
+    };
+    let made = cx.metered(&mut budget, |cx| past_flush(&healed.body, asks, cx))?;
+    Ok(made.map(|made| healed.then(made)))
 }
 
 /// `body` with each end of `asks` moved by its distance, all into the

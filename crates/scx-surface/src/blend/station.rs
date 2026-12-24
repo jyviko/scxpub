@@ -2358,10 +2358,12 @@ fn offset_tangent(
 
 // A rail's step is sized from the natural interval Jacobian on a
 // short probe. It must not grow because an individual stationary
-// root can be proved more tightly. Refine only the inclusion test
-// at a point, on a box whose natural Krawczyk image protrudes.
-// A box that already certifies the station keeps exactly its image,
-// including the enclosure used to predict the next rail step.
+// root can be proved more tightly. Refine only the inclusion test,
+// at a point or over a run `ts`, on a box whose natural Krawczyk
+// image protrudes. A box that already certifies the station keeps
+// exactly its image, including the enclosure used to predict the
+// next rail step. Over a run the Jacobian at the proved root is
+// refined too (`over_met_on`): the span's series divide by it.
 fn station_columns(
     blend: &Blend,
     ts: Ivl,
@@ -2373,7 +2375,7 @@ fn station_columns(
 ) -> bool {
     let supports = blend.supports().each_ref();
     let surfaces = supports.map(Support::surface);
-    if ts.lo != ts.hi || !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
+    if !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
         return false;
     }
     let SizeAt::Radii(ra, rb) = size_at(blend.size(), ts) else {
@@ -2690,15 +2692,19 @@ pub(super) fn over_met_on(
     let c_inv = point_columns(Some(&at_x))
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
+    let start = centred_value(blend, ts, x, lines, at_x.f, held);
     let proof = krawczyk_region_refined(
         x,
         c_inv,
-        |_| Ok(Some(at_x.f)),
+        |_| Ok(Some(start)),
         |y| Ok(value(y)?.map(|v| v.columns)),
         |y, columns| station_columns(blend, ts, side, lines, x, y, columns),
     )?
     .ok_or(Miss::NoBox)?;
-    let columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
+    let mut columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
+    if ts.lo < ts.hi {
+        station_columns(blend, ts, side, lines, x, proof.root, &mut columns);
+    }
     Ok(Over {
         root: proof.root,
         region: proof.region,
@@ -3499,6 +3505,46 @@ fn box_and_centre(
     Err(Miss::NoBox)
 }
 
+/// The system at the feet `x` over the run `ts`, the tighter of `wide`, its value with the
+/// spine enclosed over `ts`, and the centred form `F(x, t_m) + F_t(x, ts) (ts - t_m)`, `t_m`
+/// the middle: what [`centred_start`] reads for a rail's step, here for a net's span. For a ball
+/// of radius `r` inside a round of radius `R` the plane row moves at about `1 - r / R` of the
+/// spine's speed, the difference of two parts that `wide` encloses apart, and the
+/// preconditioner magnifies what that loses by `1 / (R - r)`: at 1.9 inside 2 no span over
+/// 3e-5 long was proved. `wide` where `ts` is a point, or where the spine has a knot inside it:
+/// its direction may jump there, and the centred form does not hold across a jump.
+/// A held chamfer's is read in the system `held` names, as the box's own value is (row `PF1992`).
+fn centred_value(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    lines: Lines,
+    wide: [Ivl; 4],
+    held: Held,
+) -> [Ivl; 4] {
+    if ts.lo >= ts.hi
+        || breaks::spine_knots(blend.spine(), ts.lo, ts.hi)
+            .next()
+            .is_some()
+    {
+        return wide;
+    }
+    let tm = Ivl::from(ts.mid());
+    let at_mid = system_over_on(blend, tm, Approach::Above, x, lines, held)
+        .and_then(|(value, _)| value(x.map(Ivl::from)).ok().flatten());
+    let slope = super::net::system_slope(blend, ts, x, lines, held);
+    let (Some(at_mid), Some(slope)) = (at_mid, slope) else {
+        return wide;
+    };
+    let dt = ts - tm;
+    core::array::from_fn(|i| {
+        let get = |v: &[Ivl; 4]| v.get(i).copied().unwrap_or_else(Ivl::whole);
+        let (w, c) = (get(&wide), get(&at_mid.f) + get(&slope) * dt);
+        let (lo, hi) = (w.lo.max(c.lo), w.hi.min(c.hi));
+        if lo <= hi { Ivl::new(lo, hi) } else { w }
+    })
+}
+
 /// Krawczyk's first sum `x - C F(x, ts)` over the run `ts`, the tighter of two enclosures:
 /// `F` with the spine enclosed over `ts` (`wide`), and the centred form
 /// `F(x, t_m) + (C F_t(x, ts)) (ts - t_m)`, `t_m` the middle. The centred form multiplies
@@ -3520,7 +3566,7 @@ fn centred_start(
     let at_mid = system_over(blend, Ivl::from(tm), Approach::Above, x, held)?.0(mid)
         .ok()??
         .f;
-    let slope = super::net::system_slope(blend, ts, x, held)?;
+    let slope = super::net::system_slope(blend, ts, x, OFF_LINES, held)?;
     let dt = ts - Ivl::from(tm);
     let rate = start_minus_y([Ivl::from(0.0); 4], c_inv, &slope);
     let centred = start_minus_y(mid, c_inv, &at_mid);

@@ -3075,3 +3075,72 @@ fn a_void_in_an_outward_point_stops_the_heal_and_one_on_the_axis_does_not() {
         }
     }
 }
+
+/// PF8138: a cone pocket with one flat, the flat deleted: the healed wall keeps the flat's hyperbola
+/// for its seam, which leans across the rulings. The small cap moved by one adds or cuts a ring of
+/// the same cone whose own seam is a ruling, and in these turns the two cross between the ring's
+/// rims. The Boolean took neither for a boundary of the other and ended in a defect
+/// (`pcurve_loop_winds`). Volumes in closed form.
+#[test]
+fn a_healed_pocket_s_cap_moves_where_two_seams_cross() {
+    let frustum = |a: f64, b: f64, h: f64| std::f64::consts::PI * h * (a * a + a * b + b * b) / 3.0;
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let cone = with_cx(|cx| scx_make::cone(&frame, [15.0, 5.0].map(mm), mm(17.0), cx))
+        .unwrap()
+        .body;
+    let n = Vec3::new(0.5, 0.75_f64.sqrt(), 0.0);
+    let t = Vec3::Z.cross(n);
+    let at = Point3::ORIGIN + n * 2.75 - t * 60.0 - Vec3::Z * 40.0;
+    let past = Frame::new(at, Vec3::Z, n).unwrap();
+    let past = with_cx(|cx| scx_make::block(&past, [60.0, 120.0, 80.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let cut = combine(&cone, &past, BooleanOp::Subtract);
+    let block = block_at([-30.0, -30.0, -5.0], [60.0, 60.0, 27.0]);
+    let home = combine(&block, &cut, BooleanOp::Subtract);
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    for (by, angle) in [
+        (Vec3::new(2300.0, -810.0, 1500.0), 0.7),
+        (Vec3::ZERO, 4.83),
+        (Vec3::ZERO, 5.243),
+        (Vec3::new(902.6, 2382.6, 775.8), 4.9126),
+    ] {
+        let turn = scx_num::math::Affine::rotation(Point3::ORIGIN, axis, angle).unwrap();
+        let map = scx_num::math::Affine::translation(by) * turn;
+        let back = map.inverse().unwrap();
+        let body = turned_in_space(&home, Some(map));
+        let flat = body
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().dot(map.apply_vec(n)).abs() > 1.0 - 1e-9)
+            })
+            .unwrap()
+            .id();
+        let healed = delete(&body, &[flat]).unwrap().body;
+        let cap = healed
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && f.uses().all(|u| {
+                        let p = back.apply(u.start().point());
+                        (p.z - 17.0).abs() < 1e-6 && scx_num::fmath::hypot(p.x, p.y) < 5.5
+                    })
+            })
+            .unwrap()
+            .id();
+        for dz in [-1.0, 1.0] {
+            let step = scx_local::Motion::Translate(map.apply_vec(Vec3::Z) * dz);
+            let moved = with_cx(|cx| scx_local::move_faces(&healed, &[cap], step, cx))
+                .unwrap()
+                .body;
+            let top = 5.0 - dz * 10.0 / 17.0;
+            close(
+                vol(&moved),
+                60.0 * 60.0 * 27.0 - frustum(15.0, top, 17.0 + dz),
+            );
+            assert_eq!(class(&moved), Class::Solid);
+            assert_eq!(moved.faces().len(), 9);
+        }
+    }
+}

@@ -93,7 +93,7 @@ fn a_chamfered_notch_measures_wherever_it_stands() {
     }
 }
 
-/// The chamfer of a short arc stands on the arc's own turn: its foot's rail runs on past the
+/// These notches' chamfers stand on their short arc's own turn: the foot's rail runs on past the
 /// arc's end to the notch's wall, and a run let on for the body's length instead of the turn
 /// the arc leaves open met it two turns on. Both leans carry the arc over one side of the
 /// round's seam or the other, near the world's origin and far from it, on turned axes too.

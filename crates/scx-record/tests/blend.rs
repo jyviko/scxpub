@@ -2442,7 +2442,7 @@ const BEFORE_THE_MITRE_CHART: [(&str, u64); 2] = [
 ];
 
 /// A coarsened mitre written before the normal-angle certificate reads to the bit, with the
-/// coarse net and the bound its writer had, and is refused with an interior control point of
+/// coarse net its writer had and a bound no looser than the writer's, and is refused with an interior control point of
 /// its certified net moved past the allowance.
 #[test]
 fn a_mitre_written_before_the_angle_certificate_reads_as_written() {
@@ -2457,7 +2457,11 @@ fn a_mitre_written_before_the_angle_certificate_reads_as_written() {
         };
         let net = face.base();
         assert!(net.removed() > 0.0 && net.net() != net.hermite());
-        assert_eq!(net.bound().map(f64::to_bits), Some(bound));
+        // proved again as it is read: never looser than its writer proved it (row PF8010
+        // reads the spans tighter, to about half of what was written)
+        let writer = f64::from_bits(bound);
+        let read = net.bound().unwrap();
+        assert!(read > 0.0 && read <= writer, "{read:e} against {writer:e}");
         face_round_trips(&s);
         let h = net.hermite();
         let (rows, cols) = (h.points().nrows(), h.points().ncols());

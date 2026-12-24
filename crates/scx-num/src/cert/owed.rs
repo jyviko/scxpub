@@ -218,4 +218,6 @@ owed_kinds! {
     BlendFaceFold = 43, "blend_face_fold", "none", pending;
     StartUnheld = 94, "start_unheld", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     PartEnd = 80, "part_end", "solidcore::blend::round_into_wall::encloses", decision;
+    RimBetween = 35, "rim_between", "none", pending;
+    EndBallGrown = 39, "end_ball_grown", "none", pending;
 }

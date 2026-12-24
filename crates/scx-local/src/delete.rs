@@ -1679,6 +1679,18 @@ fn plan(
             near.retain(|f| !clear.contains(f));
             meets.retain(|f| !clear.contains(f));
         }
+        // A flat heal wholly on one side of a plane face's own plane is clear of the face,
+        // though the boxes above, held in another frame, reach past it (PF8309).
+        if !added.tips.is_empty() {
+            let mut clear = BTreeSet::new();
+            for &f in &near {
+                if plane_apart(body, f, &faces, &added.tips, zone, work.tol)? {
+                    clear.insert(f);
+                }
+            }
+            near.retain(|f| !clear.contains(f));
+            meets.retain(|f| !clear.contains(f));
+        }
         // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();
         // What the heal adds lies in these boxes: its pieces' and the deleted faces'.
@@ -2776,6 +2788,48 @@ fn flat_apart(
     misses_boxes(face.surface(), held, &boxes, tol)
 }
 
+/// Whether plane face `f` has the whole of a flat heal strictly on one side of its plane, by
+/// more than `tol`. The deleted faces (`gone`) and their neighbours are planes and the gap
+/// closes to the points `tips` along lines ([`Reach::tips`]), so what the neighbours gain or
+/// lose is bounded by the deleted faces' edges and by segments between their ends and `tips`:
+/// all of it lies in the hull of those, and a hull is on one side of a plane where they are.
+/// The deleted faces' vertices are held with their reaches, which an edge may end short by.
+/// They are boxed in the plane's own frame, its normal one of the axes. The gate's boxes are
+/// held in a frame of the deleted faces' and hold more: round a three-sided tip, turned to one
+/// of its walls, such a box has corners farther out than the tip's own (PF8309).
+fn plane_apart(
+    body: &Brep,
+    f: FaceId,
+    gone: &[FaceId],
+    tips: &[Point3],
+    zone: f64,
+    tol: f64,
+) -> Result<bool, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    if !matches!(face.surface(), Surface::Plane(_)) {
+        return Ok(false);
+    }
+    let held = Held::of(body, &[f]);
+    let mut all = held.hull(tips.iter().copied()).ok_or(LocalDefect::NoBox)?;
+    for &g in gone {
+        let g = body.face(g).ok_or_else(|| absent(g.into()))?;
+        let uses: Vec<_> = g.uses().map(|u| u.record().clone()).collect();
+        all = all.union(edges_box(body, held, &uses)?);
+        // An edge may end off its vertex by both their reaches: a spoke grows from there.
+        for v in g.uses().map(scx_brep::Use::start) {
+            let reach = |a: Option<&Recorded>| a.map_or(0.0, |a| a.acc.length().mm());
+            let edges = v.edges().map(|e| reach(e.accuracy())).fold(0.0, f64::max);
+            let ball = held
+                .hull([v.point()])
+                .and_then(|b| b.expanded(reach(v.accuracy()) + edges));
+            all = all.union(ball.ok_or(LocalDefect::NoBox)?);
+        }
+    }
+    let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
+    let all = all.expanded(grow).ok_or(LocalDefect::NoBox)?;
+    Ok(misses_boxes(face.surface(), held, &[all], tol))
+}
+
 /// A planar component can share a support with a growing neighbour
 /// but be on the far side of a cut. Its rectangular bounds may cover
 /// the gap. Try a separating direction in the plane, chosen from the
@@ -3134,6 +3188,9 @@ struct Reach {
     pieces: Vec<(Brep, Vec<FaceId>)>,
     /// The radial band a coaxial ring's heal keeps to ([`ring_band`], PF1841).
     band: Option<Band>,
+    /// Where the heal is flat, the points the gap closes to: all it adds or takes off lies in
+    /// the hull of the deleted faces' edges and these ([`plane_apart`]). Empty otherwise.
+    tips: Vec<Point3>,
 }
 
 impl Reach {
@@ -3145,6 +3202,7 @@ impl Reach {
             core: None,
             pieces: Vec::new(),
             band: None,
+            tips: Vec::new(),
         }
     }
 
@@ -3157,6 +3215,7 @@ impl Reach {
             core: None,
             pieces: Vec::new(),
             band: None,
+            tips: Vec::new(),
         }
     }
 }
@@ -4195,6 +4254,7 @@ fn banded(
             core: None,
             pieces: Vec::new(),
             band: None,
+            tips: Vec::new(),
         }),
         Err(
             e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
@@ -4554,6 +4614,7 @@ fn ring_added(
             core: None,
             pieces: Vec::new(),
             band,
+            tips: Vec::new(),
         });
     }
     let mut patch = work.held.curve(curve, ivl.min(), ivl.max())?;
@@ -6064,11 +6125,13 @@ fn collapse_runs(
         spokes.push((s, curve.clone()));
         spoke_at.push(i);
     }
+    // One kept junction of four likewise, the kept corner with a side edge (`kept_side`).
+    let one_kept_of_four = k == 4 && kept == 1 && riders.is_empty() && !wraps;
     // A carried seam closes only on a four-run edge with no ridge (on a fuse too: a slot
     // across a head, the wall's seam standing on its floor): anything else keeps the cause it
     // had.
     if let Some(c) = carried.first()
-        && (kept > 0 || !riders.is_empty())
+        && ((kept > 0 && !one_kept_of_four) || !riders.is_empty())
     {
         return Err(junction_at(&carried, c.vertex));
     }
@@ -6078,8 +6141,6 @@ fn collapse_runs(
     // One kept junction of three, its two runs' faces already meeting there, and nothing
     // else on the gap but two spokes: the kept corner ([`kept_corner`]).
     let one_kept = k == 3 && kept == 1 && riders.is_empty() && carried.is_empty();
-    // One kept junction of four likewise, the kept corner with a side edge (`kept_side`).
-    let one_kept_of_four = k == 4 && kept == 1 && riders.is_empty() && carried.is_empty() && !wraps;
     if kept > 0 && !one_kept && !one_kept_of_four {
         let j = runs
             .iter()
@@ -6140,16 +6201,13 @@ fn collapse_runs(
         let junctions = (&spokes[..], &spoke_at[..]);
         for mirror in [false, true] {
             let at = (kept_at, mirror);
-            if let Some(cand) = kept_side(work, &runs, at, junctions, &corners, &prior)? {
+            if let Some(cand) = kept_side(work, &runs, at, junctions, &carried, &corners, &prior)? {
                 found.push(cand);
             }
         }
         // Where it does not close so, main's refusal stands.
         if found.is_empty() {
-            return Err(DeleteUnsupported::Junction {
-                vertex: nth(&runs, kept_at)?.junction,
-            }
-            .into());
+            return Err(junction_at(&carried, nth(&runs, kept_at)?.junction));
         }
     } else if k == 3 || matches!(end, Some(PlanarEnd::Apex)) {
         if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
@@ -6315,7 +6373,27 @@ fn collapse_runs(
     for &g in faces {
         patch = patch.union(gap_box(body, work.held, g)?);
     }
-    Ok(Reach::fine(vec![patch]))
+    // Planes alone, closing along lines: the hull of the deleted faces and the new points
+    // holds the heal ([`plane_apart`]). Not asked where a new edge ends at a kept junction,
+    // which is no new point: the boxes, which hold the edge itself, speak there.
+    let plane = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    let flat = kept == 0
+        && runs.iter().all(|r| plane(r.face))
+        && faces.iter().all(|&g| plane(g))
+        && grown.iter().all(|(_, c, ..)| matches!(c, Curve::Line(_)))
+        && cand.edges.iter().all(|e| matches!(e.curve, Curve::Line(_)));
+    let tips = if flat {
+        cand.places.values().copied().collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Reach {
+        tips,
+        ..Reach::fine(vec![patch])
+    })
 }
 
 /// A collapse's growth against the reach given its neighbours (`PT39`): each run face with a
@@ -8830,8 +8908,8 @@ fn kept_corner(
     let mut found = None;
     for pc in pieces {
         if pc.contact == Contact::Tangent
-            || pc.curve.invert(j, None)?.foot().distance > tol
-            || pc.curve.invert(t, None)?.foot().distance > tol
+            || work.foot_on(&pc.curve, j)?.foot().distance > tol
+            || work.foot_on(&pc.curve, t)?.foot().distance > tol
         {
             continue;
         }
@@ -8885,12 +8963,15 @@ fn kept_corner(
 /// [`kept_corner`]); at its far end `T'` the other two spokes meet, both junctions merged
 /// there, and the run between them closes to `T'` (the four-run collapse, [`meet_edge`]).
 /// `None` where no such `T`, `T'` or arcs are
-/// found. `spokes` are the three spokes with the run of each one's junction.
+/// found. `spokes` are the three spokes with the run of each one's junction. A seam `carried`
+/// on a run of the side edge runs up to that edge and cuts it, as in [`meet_edge`] (PF8238: a
+/// post's seam under the round about its foot).
 fn kept_side(
     work: &mut Work<'_, '_>,
     runs: &[Run],
     (q, mirror): (usize, bool),
     (spokes, spoke_at): (&[(EdgeId, Curve)], &[usize]),
+    carried: &[Carry],
     corners: &[Point3; 8],
     prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Candidate>, LocalError> {
@@ -8955,6 +9036,9 @@ fn kept_side(
     if j.distance(t) <= tol || t.distance(t2) <= tol {
         return Ok(None);
     }
+    let Some(lifted) = lift_seams(work, runs, carried, main, corners)? else {
+        return Ok(None);
+    };
     // The side edge: the arc of the main runs' section from `T'` to `T` (`mirror`: `T` to
     // `T'`) on the deleted strip's side, as the four-run collapse takes it.
     let (ra, rb) = (nth(runs, main[0])?, nth(runs, main[1])?);
@@ -8963,18 +9047,29 @@ fn kept_side(
     else {
         return Ok(None);
     };
-    let Some(pc) = piece_through(work, &pieces, &[(t, tol), (t2, tol)]) else {
+    let on: Vec<(Point3, f64)> = [t, t2]
+        .into_iter()
+        .chain(lifted.iter().map(|(p, _)| *p))
+        .map(|p| (p, tol))
+        .collect();
+    let Some(pc) = piece_through(work, &pieces, &on) else {
         return Ok(None);
     };
     if pc.contact == Contact::Tangent {
         return Ok(None);
     }
-    let near = [
-        edge_middle(body, gap_edge(body, ra)?)?,
-        edge_middle(body, gap_edge(body, rb)?)?,
-    ];
     let (from, to) = if mirror { (t, t2) } else { (t2, t) };
-    let Some((side_curve, side_ivl)) = arc_near(work, &pc.curve.clone(), from, to, &near)? else {
+    let side = if lifted.is_empty() {
+        let near = [
+            edge_middle(body, gap_edge(body, ra)?)?,
+            edge_middle(body, gap_edge(body, rb)?)?,
+        ];
+        arc_near(work, &pc.curve.clone(), from, to, &near)?
+    } else {
+        let seams: Vec<Point3> = lifted.iter().map(|(p, _)| *p).collect();
+        arc_through(work, &pc.curve, from, to, &seams)?
+    };
+    let Some((side_curve, side_ivl)) = side else {
         return Ok(None);
     };
     // The kept junction's edge: the arc of its own two runs' section from `T` to it.
@@ -8988,8 +9083,8 @@ fn kept_side(
     let mut found = None;
     for pc in pieces {
         if pc.contact == Contact::Tangent
-            || pc.curve.invert(j, None)?.foot().distance > tol
-            || pc.curve.invert(t, None)?.foot().distance > tol
+            || work.foot_on(&pc.curve, j)?.foot().distance > tol
+            || work.foot_on(&pc.curve, t)?.foot().distance > tol
         {
             continue;
         }
@@ -9004,8 +9099,10 @@ fn kept_side(
         return Ok(None);
     };
     let keep_far = vf.min(vg);
-    let moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(vn, t), (vf, t2), (vg, t2)]);
-    let all = [sn.clone(), sf.clone(), sg.clone()];
+    let mut moved: BTreeMap<VertexId, Point3> = BTreeMap::from([(vn, t), (vf, t2), (vg, t2)]);
+    moved.extend(lifted.iter().map(|(p, c)| (c.vertex, *p)));
+    let mut all = vec![sn.clone(), sf.clone(), sg.clone()];
+    all.extend(carried.iter().map(|c| (c.seam, c.curve.clone())));
     let Some(spokes) = extend(work, &all, &moved, prior)? else {
         return Ok(None);
     };
@@ -9016,21 +9113,22 @@ fn kept_side(
         cuts: vec![Cut {
             ivl: kept_ivl,
             ends: [vn, v],
-            at: [0, 0],
+            // past the seams on run `q`, which ends at the kept junction
+            at: [rq.bounds.len().saturating_sub(1), 0],
         }],
         runs: [at(0), at(1)],
     };
+    let ends = if mirror {
+        [vn, keep_far]
+    } else {
+        [keep_far, vn]
+    };
+    let Some(cuts) = cut_at(work, &side_curve, side_ivl, &lifted, ends, main)? else {
+        return Ok(None);
+    };
     let side_edge = NewEdge {
         curve: side_curve,
-        cuts: vec![Cut {
-            ivl: side_ivl,
-            ends: if mirror {
-                [vn, keep_far]
-            } else {
-                [keep_far, vn]
-            },
-            at: [0, 0],
-        }],
+        cuts,
         runs: main,
     };
     let edges = if mirror {
@@ -9038,9 +9136,11 @@ fn kept_side(
     } else {
         vec![side_edge, kept_edge]
     };
+    let mut places = BTreeMap::from([(vn, t), (keep_far, t2)]);
+    places.extend(lifted.iter().map(|(p, c)| (c.vertex, *p)));
     Ok(Some(Candidate {
         survivor: BTreeMap::from([(vn, vn), (vf, keep_far), (vg, keep_far)]),
-        places: BTreeMap::from([(vn, t), (keep_far, t2)]),
+        places,
         spokes,
         edges,
     }))
@@ -9287,26 +9387,9 @@ fn meet_edge(
         ],
     );
     let (va, vb) = (ja[0].min(ja[1]), jb[0].min(jb[1]));
-    // A carried seam stands on run t or t + 2 and runs up to the other's surface.
-    let mut lifted: Vec<(Point3, &Carry)> = Vec::with_capacity(carried.len());
-    for c in carried {
-        let far = if c.run == t {
-            at(t + 2)
-        } else if c.run == at(t + 2) {
-            t
-        } else {
-            return Ok(None);
-        };
-        let s = work.surface_of(nth(runs, far)?.face)?.clone();
-        let old = body
-            .vertex(c.vertex)
-            .ok_or_else(|| absent(c.vertex.into()))?
-            .point();
-        let Some(q) = work.hit(&c.curve, &s, old, corners)? else {
-            return Ok(None);
-        };
-        lifted.push((q, c));
-    }
+    let Some(lifted) = lift_seams(work, runs, carried, [t, at(t + 2)], corners)? else {
+        return Ok(None);
+    };
     let mut moved = BTreeMap::new();
     for j in ja {
         moved.insert(j, pa);
@@ -9478,6 +9561,38 @@ fn own_seam(
         seam,
         curve: curve.clone(),
     })
+}
+
+/// The carried seams run on to the new edge of runs `main`: each stands on one of the two and
+/// runs up to the other's surface. `None` where one stands elsewhere or does not reach it.
+fn lift_seams<'c>(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    carried: &'c [Carry],
+    main: [usize; 2],
+    corners: &[Point3; 8],
+) -> Result<Option<Vec<(Point3, &'c Carry)>>, LocalError> {
+    let body = work.body;
+    let mut lifted = Vec::with_capacity(carried.len());
+    for c in carried {
+        let far = if c.run == main[0] {
+            main[1]
+        } else if c.run == main[1] {
+            main[0]
+        } else {
+            return Ok(None);
+        };
+        let s = work.surface_of(nth(runs, far)?.face)?.clone();
+        let old = body
+            .vertex(c.vertex)
+            .ok_or_else(|| absent(c.vertex.into()))?
+            .point();
+        let Some(q) = work.hit(&c.curve, &s, old, corners)? else {
+            return Ok(None);
+        };
+        lifted.push((q, c));
+    }
+    Ok(Some(lifted))
 }
 
 /// The cause of a junction refused at `v`: the first carried seam's vertex where one came

@@ -3004,6 +3004,221 @@ impl Hull {
     }
 }
 
+/// What a pick's cut can take: a box holding all of it (its band, [`cut_band`]), which is what is
+/// subtracted for it and what a protected cut is kept clear of; and convex parts holding the cut
+/// between them, which tell only whether it meets a column at all: the parts of a rim's own share
+/// of the ring ([`rim_cut`]), else the band.
+#[derive(Debug, Clone)]
+struct Cut {
+    band: Boxed,
+    parts: Vec<Hull>,
+}
+
+impl Cut {
+    /// Whether a part of it meets `other` ([`Hull::meets`]).
+    fn meets(&self, other: &Hull, gap: f64) -> bool {
+        self.parts.iter().any(|h| h.meets(other, gap))
+    }
+}
+
+/// A picked arc of a rim: an edge on a circle between a flat face and a cylinder along its
+/// normal, the angles of its ends on the circle and the most its cut reaches on either face.
+struct Rim<'a> {
+    circle: &'a scx_curve::Circle,
+    span: [f64; 2],
+    /// The flat face's outward normal.
+    up: Vec3,
+    reach: f64,
+}
+
+impl<'a> Rim<'a> {
+    /// The rim `e` blended as `ask`; `None` for any other edge and for a law.
+    fn of(body: &'a Brep, e: EdgeId, ask: &BlendAsk) -> Option<Self> {
+        let EdgeShape::Curve {
+            curve: Curve::Circle(circle),
+            interval,
+        } = body.edge(e)?.shape()
+        else {
+            return None;
+        };
+        let [f, g] = <[FaceId; 2]>::try_from(faces_of(body, e)).ok()?;
+        let on = |flat: FaceId, wall: FaceId| {
+            let up = scx_bodyq::outward_plane(body, flat).ok()?.outward;
+            let ruling = Ruling::of(body.face(wall)?.surface())?;
+            (matches!(ruling, Ruling::Axis { .. }) && ruling.holds(up)).then_some(up)
+        };
+        let up = on(f, g).or_else(|| on(g, f))?;
+        // the two faces are square to each other all along the rim
+        let reach = match &ask.size {
+            Size::Radius(r) => r.mm(),
+            Size::Law(_) => return None,
+            size => {
+                let [a, b] = size
+                    .setbacks(e, [f, g], core::f64::consts::FRAC_PI_2)
+                    .ok()??;
+                a.max(b)
+            }
+        };
+        (reach.is_finite() && reach > 0.0).then_some(Self {
+            circle,
+            span: [interval.evaluate(0.0), interval.evaluate(1.0)],
+            up,
+            reach,
+        })
+    }
+
+    /// Convex parts holding the ring's cut along the arc: within the reach of the circle across
+    /// the axis, and from the flat face to the reach below it (the pick is convex).
+    fn parts(&self, tol: f64) -> Vec<Hull> {
+        let (o, radius) = (self.circle.frame().origin(), self.circle.radius().mm());
+        let (inner, outer) = (
+            (radius - self.reach - tol).max(0.0),
+            radius + self.reach + tol,
+        );
+        // no part of a convex pick's cut stands over its flat face, so none is in a box below it
+        let down = [Vec3::ZERO, self.up * -(self.reach + tol)];
+        // out from the axis at the angle `t` of the circle, `r` far
+        let at = |r: f64, t: f64| (self.circle.point(t) - o) * (r / radius);
+        // eighths of a turn at most, the outer arc of each held within its end tangents
+        let [t0, t1] = self.span;
+        let n = (1_u32..8)
+            .find(|&n| (t1 - t0).abs() <= f64::from(n) * core::f64::consts::FRAC_PI_4)
+            .unwrap_or(8);
+        let step = (t1 - t0) / f64::from(n);
+        (0..n)
+            .map(|i| {
+                let (a, b) = (t0 + step * f64::from(i), t0 + step * f64::from(i + 1));
+                let tip = outer / scx_num::fmath::cos(0.5 * step);
+                let round = [
+                    at(inner, a),
+                    at(outer, a),
+                    at(tip, 0.5 * (a + b)),
+                    at(outer, b),
+                    at(inner, b),
+                ];
+                let mut edges: Vec<Vec3> = round
+                    .iter()
+                    .zip(round.iter().cycle().skip(1))
+                    .map(|(&p, &q)| q - p)
+                    .collect();
+                let mut normals: Vec<Vec3> = edges.iter().map(|d| d.cross(self.up)).collect();
+                normals.push(self.up);
+                edges.push(self.up);
+                let points = round
+                    .iter()
+                    .flat_map(|&p| down.map(|h| o + p + h))
+                    .collect();
+                Hull {
+                    points,
+                    normals,
+                    edges,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether `other` runs on along the same circle past an end the two share: the circle about
+    /// the same axis in the same plane, and the arcs' directions `leaving` that end (this one's,
+    /// then the other's) opposite. The circles' own axes are read beside the faces' normals (a
+    /// short arc lies within the tolerance of a face its whole circle leaves), up to sign: a
+    /// circle may be stored turning either way.
+    fn runs_on(&self, other: &Self, leaving: [Vec3; 2], tol: f64) -> bool {
+        let (a, b) = (self.circle, other.circle);
+        let radius = a.radius().mm();
+        let axes: [Vec3; 2] = [a.frame().z().into(), b.frame().z().into()];
+        a.frame().origin().distance(b.frame().origin()) <= tol
+            && (radius - b.radius().mm()).abs() <= tol
+            && self.up.dot(other.up) > 0.0
+            && self.up.cross(other.up).length() * radius <= tol
+            && axes[0].cross(axes[1]).length() * radius <= tol
+            && leaving[0].dot(leaving[1]) < 0.0
+    }
+}
+
+/// The cut of the picked rim `p` ([`Rim`]), where from each of its ends the rim runs on along the
+/// same circle ([`Rim::runs_on`]), through arcs not picked (one the hole's seam parts off, which
+/// the blend carries on along), to a pick of the same size and section or round to itself: the
+/// blend is then one ring turned about the circle's axis, and this pick's share of it lies on its
+/// own arc and those not picked, between the half planes from the axis through their ends. The
+/// band is the box of all those arcs grown by `grow`, so it holds the share. `None` elsewhere:
+/// what a cut takes past any other end is not known here.
+///
+/// The band of three sizes about the arc's box holds much more: three walls round a hole part
+/// its rim into arcs one of which never meets the wall opposite, though its band does (row
+/// PF5983).
+fn rim_cut(
+    body: &Brep,
+    p: &Pick,
+    asks: &[BlendAsk],
+    each: &[Pick],
+    grow: f64,
+    tol: f64,
+) -> Option<Cut> {
+    let ask = asks.get(p.ask)?;
+    let mut share = vec![p.edge];
+    let [v0, v1] = ends(body, p.edge)?;
+    if v0 != v1 {
+        for v in [v0, v1] {
+            share.extend(run_to_pick(body, p, v, asks, each, tol)?);
+        }
+    }
+    let mut boxes = Vec::with_capacity(share.len());
+    let mut parts = Vec::new();
+    for e in share {
+        boxes.push(body.edge(e)?.bounding_box()?.expanded(grow)?);
+        parts.extend(Rim::of(body, e, ask)?.parts(tol));
+    }
+    let all = Extent3d::hull(boxes.iter().flat_map(Extent3d::corners))?;
+    Some(Cut {
+        band: Boxed::world(&all)?,
+        parts,
+    })
+}
+
+/// The arcs not picked on the circle of the picked rim `p` from its end `v` to the next pick of
+/// its size and section, or round to `p` itself; `None` where the walk ends at anything else.
+fn run_to_pick(
+    body: &Brep,
+    p: &Pick,
+    mut v: VertexId,
+    asks: &[BlendAsk],
+    each: &[Pick],
+    tol: f64,
+) -> Option<Vec<EdgeId>> {
+    let ask = asks.get(p.ask)?;
+    let rim = Rim::of(body, p.edge, ask)?;
+    let (mut from, mut passed) = (p.edge, Vec::new());
+    // no walk is longer than the edges
+    for _ in 0..body.edges().count() {
+        let back = leaving(body, from, v)?;
+        let mut on = body
+            .vertex(v)?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|&e| {
+                e != from
+                    && Rim::of(body, e, ask)
+                        .zip(leaving(body, e, v))
+                        .is_some_and(|(r, out)| rim.runs_on(&r, [back, out], tol))
+            });
+        let (Some(e), None) = (on.next(), on.next()) else {
+            return None;
+        };
+        if e == p.edge {
+            return Some(passed);
+        }
+        if let Some(q) = each.iter().find(|q| q.edge == e) {
+            let other = asks.get(q.ask)?;
+            return (other.size == ask.size && other.section == ask.section).then_some(passed);
+        }
+        passed.push(e);
+        let [a, b] = ends(body, e)?;
+        v = if a == v { b } else { a };
+        from = e;
+    }
+    None
+}
+
 /// A pick's band: the box holding its cut (`cut_reach` and the tolerance past its edge), in
 /// the frame of its edge where the edge is straight between planes (along it, across it in
 /// its first face and square to both), else the world's.
@@ -3232,8 +3447,8 @@ fn one_wall(body: &Brep, a: &WallColumn, b: &WallColumn) -> bool {
 fn less_others(
     solid: Brep,
     at: &Boxed,
-    others: &[Boxed],
-    protected: &[Boxed],
+    others: &[Cut],
+    protected: &[Cut],
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
@@ -3242,22 +3457,23 @@ fn less_others(
     };
     let mut out = solid;
     for q in others {
-        let qh = Hull::from(q);
-        if !qh.meets(&at_hull, -tol) {
+        if !q.meets(&at_hull, -tol) {
             continue;
         }
-        let Some(qb) = q.extent() else {
+        let taken = Hull::from(&q.band);
+        let Some(qb) = q.band.extent() else {
             return Ok(None);
         };
         for p in protected {
-            let Some(pb) = p.extent() else {
+            let Some(pb) = p.band.extent() else {
                 return Ok(None);
             };
-            if Hull::from(p).meets(&qh, -tol) && overlap(&[pb, qb, at_box], tol) {
+            // the box is what is taken away, not the cut's own parts
+            if Hull::from(&p.band).meets(&taken, -tol) && overlap(&[pb, qb, at_box], tol) {
                 return Ok(None);
             }
         }
-        let Some(other) = q.solid(cx)? else {
+        let Some(other) = q.band.solid(cx)? else {
             return Ok(None);
         };
         let Some(cut) = op(&out, &other, BooleanOp::Subtract, cx)? else {
@@ -3721,9 +3937,16 @@ fn all_into_walls(
         ) else {
             return Ok(None);
         };
+        // perf: PF5983: on this route only: a walk of each picked rim's circle, and up to eight
+        // separating-axis tests where a pick's band had one
+        cut_bands.push(
+            rim_cut(body, p, asks, &each, reach + tolerance, tolerance).unwrap_or_else(|| Cut {
+                band: cut,
+                parts: vec![Hull::from(&cut)],
+            }),
+        );
         sections.push(section);
         bands.push(band);
-        cut_bands.push(cut);
     }
     let mut mids = Vec::with_capacity(picked.len());
     for &e in &picked {
@@ -3783,12 +4006,12 @@ fn all_into_walls(
             .iter()
             .map(|on| on.iter().any(|&j| j == ci || one.get(j) == Some(&true)))
             .collect();
-        let pick = |want: bool| -> Vec<Boxed> {
+        let pick = |want: bool| -> Vec<Cut> {
             cut_bands
                 .iter()
                 .zip(&holds)
                 .filter(|&(_, &h)| h == want)
-                .map(|(b, _)| *b)
+                .map(|(b, _)| b.clone())
                 .collect()
         };
         let (protected, others) = (pick(true), pick(false));
@@ -3863,10 +4086,8 @@ fn all_into_walls(
         // the box stands on the face's outer side, where a blend of the face's own edge takes
         // nothing: every pick is convex, so its cut keeps to the face's inner side, though its
         // band, grown all round, does not. Only a pick on another face can cut in the box
-        let cuts_in = |((q, &held), &e): ((&Boxed, &bool), &EdgeId)| {
-            !held
-                && !faces_of(body, e).contains(&column.face)
-                && Hull::from(q).meets(&under, -tolerance)
+        let cuts_in = |((q, &held), &e): ((&Cut, &bool), &EdgeId)| {
+            !held && !faces_of(body, e).contains(&column.face) && q.meets(&under, -tolerance)
         };
         if cut_bands.iter().zip(&holds).zip(&picked).any(cuts_in) {
             return Ok(None);
@@ -3957,10 +4178,10 @@ fn all_into_walls(
                 return Ok(None);
             };
             let split = own.map(|own| {
-                let of = |want: bool| -> Vec<Boxed> {
+                let of = |want: bool| -> Vec<Cut> {
                     let mine = cut_bands.iter().zip(&picked);
                     mine.filter(|&(_, &e)| (e == own) == want)
-                        .map(|(b, _)| *b)
+                        .map(|(b, _)| b.clone())
                         .collect()
                 };
                 (of(true), of(false))
@@ -4190,15 +4411,15 @@ fn all_into_walls(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::{
-        BodyqError, Carried, Gave, InsertError, Near, Over, Segment, beyond_open_run,
-        closes_to_point, faces_of, given, leaning_walls, lowest_over, lowest_pick, nearest_by,
-        straightened, within,
+        BodyqError, Boxed, Carried, Cut, Gave, Hull, InsertError, Near, Over, Rim, Segment,
+        beyond_open_run, closes_to_point, faces_of, given, leaning_walls, less_others, lowest_over,
+        lowest_pick, nearest_by, straightened, within,
     };
     use crate::past_opening::prism;
     use scx_bodyq::{BodyqDefect, BodyqUnsupported};
     use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Brep, Document, Edge, EdgeId, Entity};
-    use scx_curve::{Curve, Line};
+    use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
@@ -4687,5 +4908,74 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(off <= 1e-5, "{off}");
         }
+    }
+
+    /// The box of `x` and `y` in -5..5 over the heights `z`.
+    fn slab(z: [f64; 2]) -> Boxed {
+        Boxed {
+            frame: Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+            lo: Point3::new(-5.0, -5.0, z[0]),
+            hi: Point3::new(5.0, 5.0, z[1]),
+        }
+    }
+
+    /// t2's review 1258T: two cuts of size 1 clear of each other in height, the protected one down
+    /// from 0 and the other down from 2. A box subtracted for the other, three sizes about its
+    /// edge, reaches down to -1: over a return of both heights it would take the protected cut's
+    /// material, so the return is refused. A return that the other's own cut does not meet loses
+    /// nothing, though the box meets it.
+    #[test]
+    fn a_box_subtracted_for_one_cut_is_kept_clear_of_a_protected_one() {
+        let doc = Document::default();
+        let cut = |top: f64| Cut {
+            band: slab([top - 3.0, top + 3.0]),
+            parts: vec![Hull::from(&slab([top - 1.0, top]))],
+        };
+        let (protected, other) = (cut(0.0), cut(2.0));
+        let left = |z: [f64; 2]| {
+            let mut plain = PlainCx::new();
+            let mut cx = plain.cx(&doc);
+            let at = slab(z);
+            let solid = at.solid(&mut cx).unwrap().unwrap();
+            let (others, kept) = ([other.clone()], [protected.clone()]);
+            less_others(solid, &at, &others, &kept, 1e-5, &mut cx).unwrap()
+        };
+        assert!(left([-3.0, 3.0]).is_none());
+        let whole = left([-3.0, 0.5]).unwrap();
+        let b = whole.bounding_box().unwrap();
+        assert!((b.min().z + 3.0).abs() < 1e-4 && (b.max().z - 0.5).abs() < 1e-4);
+    }
+
+    /// t2's review 1258T: circles of radius 5 about the origin through (5, 0, 0). The same circle
+    /// runs on through the point where the arcs leave it opposite ways; an arc back over itself
+    /// does not, nor does the circle turned 30 degrees about x, whose cylinder is square to its
+    /// own plane: that is a corner.
+    #[test]
+    fn a_rim_runs_on_only_along_its_own_circle() {
+        let turned = |a: f64| {
+            let up = Vec3::new(0.0, -scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+            let frame = Frame::new(Point3::ORIGIN, up, Vec3::X).unwrap();
+            let circle = Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+            let along = up.cross(Vec3::X);
+            (circle, up, along)
+        };
+        let (flat, up, along) = turned(0.0);
+        let (tilted, tilted_up, tilted_along) = turned(core::f64::consts::FRAC_PI_6);
+        let rim = |circle, up| Rim {
+            circle,
+            span: [0.0, 1.0],
+            up,
+            reach: 1.0,
+        };
+        let first = rim(&flat, up);
+        assert!(first.runs_on(&rim(&flat, up), [along, along * -1.0], 1e-5));
+        assert!(!first.runs_on(&rim(&flat, up), [along, along], 1e-5));
+        let other = rim(&tilted, tilted_up);
+        assert!(!first.runs_on(&other, [along, tilted_along * -1.0], 1e-5));
+        // t2's review 1262U: nor the turned circle on a face said to be the first's, as a short
+        // arc within a loose tolerance may be; the same circle stored turning the other way does
+        assert!(!first.runs_on(&rim(&tilted, up), [along, along * -1.0], 1e-5));
+        let (over, _, _) = turned(core::f64::consts::PI);
+        assert!(first.runs_on(&rim(&over, up), [along, along * -1.0], 1e-5));
     }
 }

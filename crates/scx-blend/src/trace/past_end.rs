@@ -148,6 +148,8 @@ fn march_past(
         exit_past_end: run.exit_past_end,
         to_crossing: [0.0; 2],
         fold: run.fold,
+        rim: run.rim,
+        on_meeting: run.on_meeting,
         proofs: run.proofs,
         grown: room.as_ref().map(|r| r.grown),
         flat_past: [[None; 2]; 2],

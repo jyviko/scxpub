@@ -40,7 +40,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{Surface, end_reach};
 
 use super::super::loops::Side;
 use super::{Cut, Patch, Rim, RimPoint, Rims, SIDES, StretchEnd, Work, on_side, ordered};
@@ -65,10 +65,16 @@ const BOXES: usize = 4096;
 /// - an end of the stretch is on `p`'s side: its parameter is the side's to the rounding of
 ///   that parameter's own range, and the side's point there is within `tol` of it;
 /// - the side from there to `p` runs along the other patch: a pcurve clipped into that patch's
-///   extent is within `tol` of it at every parameter ([`Work::runs_along`]);
-/// - from there to past `p`, to where the side is further than `tol` from the other patch or
-///   ends, the side meets the other patch nowhere further than `tol` along it from the
-///   stretch's end ([`Work::stays_off`]).
+///   extent is within [`end_reach`] of it at every parameter ([`Work::runs_along`]);
+/// - from there to past `p`, to where the side is further than [`end_reach`] from the other patch or
+///   ends, the side meets the other patch nowhere further along it from the stretch's end
+///   than that end's reach, `tol` or as far as the caller takes a meeting for the stretch's
+///   own ([`Work::stays_off`]).
+///
+/// The bound shown of the side is so not `tol` but the one the search that gives `p` holds an
+/// overlap's end to, a 64th of `tol` more: held to `tol`, a `p` just past it would never be proved
+/// (row PF7882). No caller reads the answer as `tol`: it drops a start and gives no curve and no
+/// distance. The stretch's end is still held to its own reach, and a meeting to that.
 ///
 /// What cannot be proved is no contact.
 // perf: a pcurve and some tens to hundreds of enclosures of the two patches for each such point
@@ -76,7 +82,7 @@ const BOXES: usize = 4096;
 pub(in crate::general) fn in_contact(
     pair: ([&Surface; 2], [&Extent2d; 2]),
     p: &RimPoint,
-    ends: &[StretchEnd],
+    ends: &[(StretchEnd, Length)],
     res: Resolution,
     tol: Length,
     budget: &mut Budget,
@@ -86,8 +92,10 @@ pub(in crate::general) fn in_contact(
     if p.gap.mm() <= rounding {
         return Ok(false);
     }
-    on_rim(pair, p.on, res, tol, budget, stop, |w, rim| {
-        for end in ends {
+    // `p` may be the end of an overlap, which stands that far off at the most (row PF7882).
+    let near = Length::from_mm(end_reach(tol.mm()));
+    on_rim(pair, p.on, res, near, budget, stop, |w, rim| {
+        for (end, reach) in ends {
             let [uv, _] = ordered(p.on.0, end.uv);
             let (c, t) = rim.across_and_along(uv);
             let from = rim.ivl.clamp_value(t);
@@ -97,7 +105,7 @@ pub(in crate::general) fn in_contact(
             let Some(off) = strays(rim, from, end.point) else {
                 continue;
             };
-            let room = (Ivl::from(w.tol) - Ivl::from(off)).lo;
+            let room = (Ivl::from(reach.mm()) - Ivl::from(off)).lo;
             if room >= 0.0 && w.runs_to(rim, SideEnd { t: from, room }, p.t)? {
                 return Ok(true);
             }
@@ -218,8 +226,8 @@ impl Rim<'_> {
 struct SideEnd {
     /// The side's parameter there.
     t: f64,
-    /// The length along the side from there within which every point is within the tolerance of
-    /// the end: the tolerance less the end's distance from the side's point at `t`.
+    /// The length along the side from there within which every point is within the end's reach
+    /// ([`in_contact`]): the reach less the end's distance from the side's point at `t`.
     room: f64,
 }
 
@@ -249,7 +257,7 @@ impl Work<'_> {
     }
 
     /// Whether `rim`'s point at `t`, of the side's own net, is proved further than the
-    /// tolerance from the other patch.
+    /// tolerance worked with from the other patch.
     fn is_apart(&mut self, rim: &Rim, t: f64) -> Result<bool, Cut> {
         let p = rim.curve.point(t);
         if self.foot(rim.other, p)?.1 <= self.tol {

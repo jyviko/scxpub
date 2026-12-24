@@ -201,7 +201,7 @@ fillets/17346-convex-box-top-round-r5-over-r2-corners built truth -
 fillets/17346-pocket-floor-round-r4-over-r2-corners built truth -
 fillets/17346-pocket-floor-round-r5-over-r2-corners built truth -
 issue_2656_blend_regressions.rs::ladder_012_variable_round_runs_on_into_the_upright_round built truth -
-issue_2656_blend_regressions.rs::ladder_021_round_runs_on_into_the_earlier_round built truth -
+issue_2656_blend_regressions.rs::ladder_021_round_runs_on_into_the_earlier_round built sampled owed=EndBallGrown
 issue_2656_blend_regressions.rs::rig_1207_round_runs_on_past_the_end_arc built truth -
 issue_2656_blend_regressions.rs::upright_runs_on_into_the_earlier_round#r2 built truth -
 issue_2656_blend_regressions.rs::upright_runs_on_into_the_earlier_round#r3 built truth -

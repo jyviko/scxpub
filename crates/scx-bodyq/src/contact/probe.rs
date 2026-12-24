@@ -147,6 +147,7 @@ pub fn curve_contact(
         let rest = all
             .into_iter()
             .filter(|p| match p {
+                // (one with trims off it stays, for them)
                 Part::Piece(super::Piece {
                     of: Of::Edge(e), ..
                 }) => listed.binary_search(&e.id()).is_err(),
@@ -162,6 +163,16 @@ pub fn curve_contact(
         &tops_b,
         &|| Some(Vec::new()),
         &rims_b,
+        [
+            super::Strays {
+                body: None,
+                faces: None,
+            },
+            super::Strays {
+                body: (!faces.is_empty()).then_some(body),
+                faces: Some(faces),
+            },
+        ],
         aim,
         budget,
         stop,

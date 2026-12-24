@@ -855,7 +855,12 @@ fn a_parallel_carry_written_before_pf5873_keeps_its_meaning() {
             q.distance(Point3::new(4.0, 0.0, 10.0)) <= bound + 1e-12,
             "{what}: {q:?} {bound}"
         );
-        assert_eq!(&back, &legacy, "{what}");
+        // The record holds the net fitted then, and the reader proves it as stated: only the
+        // definition is today's (PF8132's certificate takes half the spans across).
+        let (Surface::Procedural(read), Surface::Procedural(built)) = (&back, &legacy) else {
+            panic!("{what}: not procedural")
+        };
+        assert_eq!(read.definition(), built.definition(), "{what}");
         assert_eq!(txt(&back), FORMAT_21_PARALLEL_TEXT, "{what}: text");
         assert_eq!(bin(&back), bytes, "{what}: bytes");
     }

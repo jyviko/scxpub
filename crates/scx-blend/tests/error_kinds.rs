@@ -211,6 +211,17 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
             ErrorKind::Unsupported,
         ),
         (
+            TraceError::Rim {
+                edge: e,
+                cause: scx_surface::blend::RimError::Strays { by: 0.5 },
+            },
+            ErrorKind::Unsupported,
+        ),
+        (
+            TraceError::EndBall { edge: e, t: 0.5 },
+            ErrorKind::Unsupported,
+        ),
+        (
             TraceError::WedgeUnbounded { edge: e },
             ErrorKind::Unsupported,
         ),

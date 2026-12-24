@@ -125,6 +125,7 @@ mod pipe_placed;
 mod pipe_rim_touch;
 mod pipe_seam;
 mod planar_free_form_edges;
+mod polyhedron_off_flat;
 mod prism;
 mod probe3_b2_knife_corner_cut;
 mod probe3_b2_nurbs_arc_seam_tongue;

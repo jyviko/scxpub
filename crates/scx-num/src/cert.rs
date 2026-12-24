@@ -690,6 +690,17 @@ impl Recorded {
     pub fn stated(&self) -> Option<Accuracy> {
         (self.acc > Accuracy::ZERO || self.basis.owes().is_none()).then_some(self.acc)
     }
+
+    /// Whether the larger of the lengths of two records holds for what both are of. It does not
+    /// where one states a length under `zone` and the other none ([`Self::stated`], or no
+    /// record): the second lies within `zone`, the body's resolution, and no nearer that it says.
+    #[must_use]
+    pub fn larger_covers(a: Option<&Self>, b: Option<&Self>, zone: Length) -> bool {
+        match (a.and_then(Self::stated), b.and_then(Self::stated)) {
+            (Some(one), None) | (None, Some(one)) => one.length() >= zone,
+            (Some(_), Some(_)) | (None, None) => true,
+        }
+    }
 }
 
 #[cfg(test)]

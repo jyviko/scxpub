@@ -963,7 +963,9 @@ fn charged<R>(cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> R) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub struct Spent {
-    /// The units charged.
+    /// The units charged. Not a budget that suffices: each pair of faces is granted its share of
+    /// what is left, so a check given this many units can leave pairs undecided that this one
+    /// settled.
     pub work: u64,
 }
 

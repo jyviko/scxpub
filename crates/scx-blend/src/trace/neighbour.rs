@@ -334,6 +334,8 @@ pub(super) fn on_neighbour(
             exit_past_end: None,
             to_crossing: [0.0; 2],
             fold: None,
+            rim: tracer.rim,
+            on_meeting: tracer.on_meeting,
             proofs: tracer.proofs,
             grown: None,
             flat_past: [[None; 2]; 2],

@@ -1,5 +1,5 @@
 1207-fillet-straight-edge-ending-on-boss#3 built sampled pin=built owed=TraceMargin
-14755-round-between-cone-and-plane-chamfers#0 built truth pin=built -
+14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=EndBallGrown
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=BandCutSections differs=1e-4
 15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=BandCutSections differs=1e-4
 18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=BandCutSections differs=1e-4
@@ -28,8 +28,8 @@ chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built sampled pin=bui
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built sampled pin=built owed=BandCutSections differs=1e-5
 cov-fillet-g2-oblique-three-edge-corner#3 opened sampled pin=opened owed=TraceMargin differs=1e-3
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=TraceMargin
-report-peg-concave-round-r3-then-front-round-r1-5#3 built - pin=built -
-report-peg-concave-round-then-front-round-r2#3 built - pin=built -
+report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=EndBallGrown
+report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=EndBallGrown
 report-round-branch-tube-under-flange-ledge#20 built sampled pin=built owed=RailMeetings
 report-round-inside-corner-ending-on-coves#13 built sampled pin=built owed=TraceMargin
 report-round-wider-than-a-round-the-edge-ends-on#5 built sampled pin=built owed=TraceMargin

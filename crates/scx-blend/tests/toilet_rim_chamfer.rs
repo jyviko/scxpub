@@ -189,6 +189,19 @@ fn the_toilet_rim_chamfer_is_8_from_the_rim() {
             .all(|w| matches!(w.kind, WarningKind::Sampled { .. })),
         "{warnings:?}"
     );
+    // the curve the hole and the round meet in is measured between its places, not bounded (row
+    // PF5548), and the body keeps what was measured, within the aim
+    let kept: Vec<_> = (b.edges())
+        .filter_map(|e| {
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                return None;
+            };
+            b.edge_meeting(e.id(), [interval.min(), interval.max()], 8.0)?
+                .off
+        })
+        .collect();
+    assert!(!kept.is_empty());
+    assert!(kept.iter().all(|off| !off.missed), "{kept:?}");
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -554,8 +567,8 @@ fn the_toilet_rim_chamfer_of_9_past_the_wall_foot_is_built() {
 /// so the bottom face trims the chamfer along a crease outside the hole, the wall is left only
 /// under the round, and the body has 9 faces. Truth 20645.4264 (removed 2508.720190 /
 /// 2508.821565, Richardson 2508.855356). The hole breaks out of the round at 10*pi/3 = 10.472.
-/// At exactly 10 the wall's rail on the plane lies on the bottom circle and leaves it tangent
-/// under the round (the split refuses that contact as undecided: a later row).
+/// At exactly 10, where the wall's rail on the plane lies on the bottom circle, the wall goes
+/// whole (row `PF5548`, scx-step's `hole_rim_chamfer_step`).
 #[test]
 fn the_toilet_rim_chamfer_of_10_2_past_the_wall_height_is_built() {
     past_the_foot(10.2, 20_645.426_405, 9);
@@ -628,7 +641,7 @@ fn bottom_left(body: &Brep) -> Vec<[f64; 2]> {
 /// about `y = 25`.
 #[test]
 fn the_toilet_rim_chamfer_past_the_break_out_cuts_the_bottom_edge_in_two() {
-    use scx_num::cert::Proofs::{Prove, Sample};
+    use Proofs::{Prove, Sample};
     built_at(
         true,
         core::f64::consts::PI * 10.0 / 3.0,
@@ -2011,4 +2024,255 @@ fn a_rim_round_over_an_edge_sharp_wherever_it_is_met_is_cut_at_its_crease() {
             );
         }
     }
+}
+
+/// The same at 10.001 (row `PF5548`: the foot on the wall 0.001 under the bottom round the top's
+/// half, refused until the wall taken whole was out before the cut), at 40 / 80 intervals and
+/// 64 / 128 chords: removed 2405.330555 / 2405.354092, Richardson 2405.361937.
+const TRUTH_10_001: f64 = 20_748.919_824;
+
+/// The chamfer of the toilet's rim by `d`, and its Full check, under `proofs`.
+fn chamfered(body: &(Brep, Vec<EdgeId>), d: f64, proofs: Proofs) -> (Brep, scx_check::Findings) {
+    asked(body, d, proofs).unwrap_or_else(|e| panic!("{d} {proofs:?}: {e:?}"))
+}
+
+/// As [`chamfered`], or why it is refused.
+fn asked(
+    (b, rim): &(Brep, Vec<EdgeId>),
+    d: f64,
+    proofs: Proofs,
+) -> Result<(Brep, scx_check::Findings), scx_blend::InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = blend_with(
+        b,
+        &[BlendAsk {
+            edges: rim.clone(),
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        }],
+        &BlendOptions::default(),
+        &mut cx,
+    )?
+    .done
+    .body;
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    Ok((made, report))
+}
+
+/// Where the chamfer leaves the wall 5e-6 to 2e-5 tall round the top's half (row `PF5548`): the
+/// wall is neither gone within the tolerance nor tall enough to be told from the zone. Whichever
+/// way the body lies the answer is the whole chamfer, clean and at its volume (519 mm3 a
+/// millimetre from 10's truth), or a refusal: never a body whose chamfer folds.
+#[test]
+fn the_toilet_rim_chamfer_a_sliver_short_of_the_wall_is_clean_or_refused() {
+    let turn = Affine::rotation(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 2.0, 3.0),
+        37_f64.to_radians(),
+    )
+    .unwrap();
+    for (b, rim) in [toilet_holed_first(), toilet()] {
+        for by in [vec![], vec![turn]] {
+            let at = (moved(&b, &by), rim.clone());
+            for d in [9.99998, 9.99999, 9.999_995] {
+                let got = asked(&at, d, Proofs::Sample);
+                assert!(got.is_ok() || d < 9.999_995, "{d}: {got:?}");
+                let Ok((made, report)) = got else { continue };
+                assert!(report.is_clean(), "{d}: {report:?}");
+                let (v, truth) = (vol(&made), 20_749.438_749 + 518.93 * (10.0 - d));
+                assert!((v - truth).abs() < 1e-3, "{d}: {v} {truth}");
+            }
+        }
+    }
+}
+
+/// Row `PF5548`: the chamfer of the hole's rim at the wall's whole height, 10, and just to
+/// either side of it. The round's radius and the wall's height are both 10, so on the round
+/// the rim curves by `1/10` where it leaves the top, and there the chamfer's foot at 10 stands
+/// still as the section turns: just short of 10 a sliver of the wall is left and the foot all
+/// but stops on it; at 10 and past it the wall is gone and the chamfer ends on the bottom,
+/// which its foot leaves the hole's old circle along tangentially. 10 was refused (naming 4.32
+/// as the largest size under `Prove`), 9.999 came out with an edge that stops and a face that
+/// folds, and 10.001 was refused.
+///
+/// Truth: the block less the round, the hole and the chamfer's wedge, integrated by sections
+/// without the kernel (20 749.957 653 at 9.999, 20 749.438 749 at 10, Richardson over two
+/// counts), 519 mm3 a millimetre. In both modes, whichever of the hole and the round was cut
+/// first: no finding of the Full check, at the truth, and under `Sample` nothing undecided. Past 10 the wall and its circle are gone
+/// (9 faces); short of it the sliver of the wall stands in two pieces (11).
+#[test]
+fn the_toilet_rim_chamfer_at_the_wall_height_is_built() {
+    for (name, body) in [
+        ("hole first", toilet_holed_first()),
+        ("round first", toilet()),
+    ] {
+        for (d, truth, faces) in [
+            (9.999, 20_749.957_653, 11),
+            (10.0, 20_749.438_749, 9),
+            (10.0001, 20_749.386_857, 9),
+            (10.001, TRUTH_10_001, 9),
+        ] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let (made, report) = chamfered(&body, d, proofs);
+                let at = format!("{name} {d} {proofs:?}");
+                assert_eq!(report.class, Class::Solid, "{at}: {report:?}");
+                assert!(report.list.is_empty(), "{at}: {:?}", report.list);
+                // under `Prove` whether the chamfer's faces meet elsewhere than along their
+                // shared edges is not decided beside the still foot, where the net's rate along
+                // the rim is a ten-thousandth of the rim's; nothing else is left open
+                let open = report.undecided.iter().filter(|u| {
+                    proofs == Proofs::Sample
+                        || !matches!(
+                            u,
+                            scx_check::Undecided::SsiRefused { .. }
+                                | scx_check::Undecided::FacesCross { .. }
+                        )
+                });
+                assert_eq!(open.count(), 0, "{at}: {:?}", report.undecided);
+                let v = vol(&made);
+                assert!((v - truth).abs() < 1e-3, "{at}: {v} {truth}");
+                assert_eq!(made.faces().count(), faces, "{at}");
+            }
+        }
+    }
+}
+
+/// The same chamfer at 10 and just past it (row `PF5548`, t2 1228K), the body where it is,
+/// turned and moved off: at 10 the foot stands still where the round leaves the top, and past it
+/// the row the face ends at, on the floor, is the one that stands still while the foot below it
+/// goes back. Each builds clean at its truth wherever it lies, and is the same body, to the bit,
+/// read back from its record. The chamfer on the round is stored over the part of its section
+/// above the floor, `1 - 10 / d` of the way from the foot, and turned back over the whole of it
+/// has the foot below the floor again.
+#[test]
+fn the_toilet_rim_chamfer_at_the_wall_height_lies_anywhere_and_reads_back() {
+    let turn = Affine::rotation(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 2.0, 3.0),
+        37_f64.to_radians(),
+    )
+    .unwrap();
+    let off = Affine::translation(Vec3::new(2_000.0, 0.0, 0.0));
+    for (first, (b, rim)) in [("hole", toilet_holed_first()), ("round", toilet())] {
+        for (name, by) in [("turned", vec![turn]), ("moved off", vec![off])] {
+            let at = (moved(&b, &by), rim.clone());
+            for (d, truth) in [
+                (10.0, 20_749.438_749),
+                (10.0001, 20_749.386_857),
+                (10.001, TRUTH_10_001),
+            ] {
+                let what = format!("{first} first, {name}, {d}");
+                let (made, report) = chamfered(&at, d, Proofs::Sample);
+                assert!(report.is_clean(), "{what}: {report:?}");
+                assert_eq!(report.class, Class::Solid, "{what}");
+                let v = vol(&made);
+                assert!((v - truth).abs() < 1e-3, "{what}: {v} {truth}");
+                let record = scx_record::encode(&made).unwrap();
+                let read = scx_record::decode(
+                    &record,
+                    &Document::default(),
+                    scx_record::Limits::default(),
+                )
+                .unwrap();
+                assert_eq!(scx_record::encode(&read).unwrap(), record, "{what}");
+                let cut: Vec<_> = held_faces(&read)
+                    .into_iter()
+                    .filter_map(|(s, b)| b.across().map(|a| (s, b, a)))
+                    .collect();
+                assert_eq!(cut.is_empty(), d == 10.0, "{what}");
+                for (s, b, a) in cut {
+                    // the foot is at either end of the section's parameter
+                    let short = a.min().max(1.0 - a.max());
+                    assert!((short - (1.0 - 10.0 / d)).abs() < 1e-8, "{what}: {a:?}");
+                    let n = b.net().domain();
+                    let whole = b.base().net().domain().y_interval();
+                    let whole = if b.flip()[1] {
+                        scx_num::extent1d::Extent1d::new(-whole.max(), -whole.min()).unwrap()
+                    } else {
+                        whole
+                    };
+                    let back = scx_surface::extend(&s, n.with_y_interval(whole)).unwrap();
+                    let Surface::Procedural(p) = &back.surface else {
+                        panic!("{what}: {:?}", back.surface);
+                    };
+                    assert_eq!(p.net().domain().y_interval(), whole, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The chamfer at the wall's height and just past it cut across where it still stands
+/// (row `PF5548`, t2 1228K): the body is parted by the plane through the round's tangent line and
+/// the hole's axis, `x = 10`, which passes the two joints of the chamfer's faces where the foot's
+/// rate is nothing, and beside them, at `x = 9`, through the face on the round. Each half is
+/// clean, and the two halves hold the whole.
+#[test]
+fn the_toilet_rim_chamfer_at_the_wall_height_is_cut_at_its_joints() {
+    let body = toilet_holed_first();
+    for d in [10.0, 10.0001] {
+        let (made, _) = chamfered(&body, d, Proofs::Sample);
+        let whole = vol(&made);
+        for x in [10.0, 9.0] {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(Proofs::Sample);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let knife = block(
+                &up(Point3::new(x, -10.0, -10.0)),
+                [mm(70.0), mm(70.0), mm(30.0)],
+                &mut cx,
+            )
+            .unwrap()
+            .body;
+            let mut sum = 0.0;
+            for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+                let half = boolean(&made, &knife, op, &mut cx)
+                    .unwrap_or_else(|e| panic!("{d} {x} {op:?}: {e:?}"))
+                    .body;
+                let report = scx_check::check(&half, &mut cx, Scope::Full).unwrap();
+                assert_eq!(report.class, Class::Solid, "{d} {x} {op:?}");
+                assert!(report.list.is_empty(), "{d} {x} {op:?}: {:?}", report.list);
+                sum += vol(&half);
+            }
+            assert!((sum - whole).abs() < 1e-3, "{d} {x}: {sum} {whole}");
+        }
+    }
+}
+
+/// Row `PF5548`: every run of the rim's chamfer that is held from the curve the hole and the round
+/// meet in, or runs on along it past a joint, says that the curve is measured and not bounded
+/// (`Owed::RimBetween`), whichever debt its faces come to name.
+#[test]
+fn the_rims_runs_say_their_spine_is_measured() {
+    let (b, rim) = toilet();
+    let t = scx_blend::trace(
+        &b,
+        &scx_blend::Chain::new(&b, &rim).unwrap(),
+        &Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        Section::Chord,
+        mm(1e-6),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let marks: Vec<_> = t.runs().iter().map(scx_blend::Run::rim).collect();
+    let over_round = b.faces().find(
+        |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 10.0).abs() < 1e-9),
+    );
+    let over_round = over_round.unwrap().id();
+    let mut on_round = t.runs().iter().filter(|r| r.faces().contains(&over_round));
+    assert!(
+        on_round.all(|r| r.rim() == Some(scx_num::cert::Owed::RimBetween)),
+        "{marks:?}"
+    );
+    assert!(
+        marks.contains(&Some(scx_num::cert::Owed::RimBetween)),
+        "{marks:?}"
+    );
 }

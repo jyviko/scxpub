@@ -192,7 +192,7 @@ fn shelled_at_its_truth(body: &Brep) {
     const OWED: [([f64; 3], f64); 3] = [
         ([10.249_037, 20.316_341, 9.000_253], 1e-5),
         ([10.166_658, 30.185_447, 9.5], 1e-5),
-        ([10.054_899, 19.502_503, 9.124_350], 0.0442),
+        ([10.056_161, 19.502_056, 9.124_350], 1e-5),
     ];
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let doc = Document::default();

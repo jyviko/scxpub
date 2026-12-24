@@ -194,7 +194,7 @@ pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     })
 }
 
-/// Whether the turn at `corner` of two analytic chamfers on one curved support whose side
+/// Whether the turn at `corner` of two analytic chamfers on one support whose side
 /// rails reach the sharp edge apart is [`exact_mitre`]'s side turn ([`exact_side_turn`],
 /// row `PF1297`; the pin's `calc_nx2_vert_fillet_x_fillet` with its `FilletXSideFace` edge,
 /// which meets the two faces whatever they are): the deeper cut by the other chamfer's side
@@ -204,30 +204,30 @@ pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
 /// chamfer, a cone, and an upright edge's, a plane, both on the groove's cylinder, reach the
 /// front top edge 0.012 apart at 0.5 (the plane chamfer's equal distances are chords on the
 /// cylinder); the cone runs on to the front face and is cut by it on a generator
-/// ([`side_cut`]).
+/// ([`side_cut`]). On a plane support the shallower's side face may be a cylinder that cuts
+/// the deeper, a plane, in an ellipse (row `PF8166`: the mouth of a slot in a post, its top
+/// edge's chamfer cut by the post's wall past the upright's;
+/// [`crate::corner`]'s side turn of two planes).
 pub(crate) fn chamfer_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
     };
-    let [Some(ea), Some(eb)] = s.exact else {
+    let [Some(ea), Some(eb)] = &s.exact else {
         return false;
     };
-    let plane = |f: FaceId| {
-        body.face(f)
-            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    // the deeper, the one whose side rail reaches the sharp edge further out, is cut by the
+    // other's side face
+    let (deep, side) = if s.further > 0.0 {
+        (ea, s.side[1])
+    } else {
+        (eb, s.side[0])
     };
-    !s.close
-        && chamfer(&ea)
-        && chamfer(&eb)
-        && s.shared[0] == s.shared[1]
-        && !plane(s.shared[0])
-        // the deeper, the one whose side rail reaches the sharp edge further out, cut by the
-        // other's side face, a plane
-        && if s.further > 0.0 {
-            plane(s.side[1])
-        } else {
-            plane(s.side[0])
-        }
+    let cuts = match body.face(side).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(_)) => true,
+        Some(Surface::Cylinder(_)) => matches!(deep, ExactRound::Plane(_)) && s.plane_shared(body),
+        _ => false,
+    };
+    !s.close && chamfer(ea) && chamfer(eb) && s.shared[0] == s.shared[1] && cuts
 }
 
 /// Whether one of two analytic faces is a cone or a plane: a chord's or a chamfer's. The one
@@ -1399,6 +1399,7 @@ pub(crate) fn net_mitre(
             proofs,
             body,
             radius: one_radius([fa, fb]),
+            touching: touches_support(fa) && touches_support(fb),
             v,
             edges: [fa.sole(), fb.sole()],
         };
@@ -1434,6 +1435,7 @@ pub(crate) fn net_mitre(
             proofs,
             body,
             radius: one_radius([fa, fb]),
+            touching: touches_support(fa) && touches_support(fb),
             v,
             edges: [fa.sole(), fb.sole()],
         };
@@ -1456,10 +1458,9 @@ pub(crate) fn net_mitre(
             // the pin's route, the pin's march between the side point and its X (the one ball
             // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
             // the rails (row PF3781). Chosen from the faces up front.
-            let touching = touches_support(fa) && touches_support(fb);
             traced_or_marched(
                 &nets,
-                pin && (leaning || split || touching),
+                pin && (leaning || split || nets.touching),
                 reach,
                 res,
                 budget,
@@ -2016,6 +2017,7 @@ pub(crate) fn net_side_turn(
         proofs,
         body,
         radius: one_radius([fa, fb]),
+        touching: touches_support(fa) && touches_support(fb),
         v,
         edges: [fa.sole(), fb.sole()],
     };
@@ -2504,6 +2506,9 @@ struct Nets<'a> {
     /// row PF4598) is read off the faces with it.
     body: &'a Brep,
     radius: Option<f64>,
+    /// Whether both rounds touch the shared support along their rails ([`touches_support`]), so
+    /// that they touch each other where those cross.
+    touching: bool,
     /// The turn's vertex and the two rounded edges, the pin's guesses for that ball
     /// ([`rail_x::guesses`]).
     v: VertexId,
@@ -2595,7 +2600,17 @@ fn traced_mitre(
         let mut sampled = None;
         let mut retraced = None;
         let mut side = side;
-        if !(cert.curve.to_surfaces() <= within)
+        // two rounds that touch the shared support touch each other at the crossing (row
+        // PF7792): there the nets, 1e-10 off the rounds, cross in a hook of radius 1e-5 about
+        // that touch, which the branch follows and the rounds' own mitre does not have. Such a
+        // branch is certified on the nets but is no rib of the rounds: it is taken as one not
+        // certified, so the rib closes on the touch as a tangent end
+        // perf: a radius scan of half the rib, only between two rounds that touch
+        let hooked = n.touching
+            && Extent1d::new(tc.min(over.mid()), tc.max(over.mid()))
+                .is_some_and(|half| scx_curve::turns_sharp(&branch.curve, &half));
+        if hooked
+            || !(cert.curve.to_surfaces() <= within)
             || cert
                 .on_surface
                 .iter()
@@ -5354,14 +5369,23 @@ fn runs_on(
     let Some(round) = fd.exact.as_ref() else {
         return Ok(None);
     };
-    // a plane side face cuts a cylinder in closed form, a torus where it holds the axis; any
-    // curved one (a quadric, a torus wall, row PF4741, or a spline) has none, and is marched
+    // a plane side face cuts a cylinder in closed form, a torus where it holds the axis, and a
+    // cylinder one a chamfer's plane; any other curved one (a quadric, a torus wall, row
+    // PF4741, or a spline) has none, and is marched
     // as the pin marches every side face (`calc_fillet_int_side_face`)
     let cut = match side {
         Surface::Plane(plane) => match (side_cut(round, plane, vertex, res.zone().mm()), round) {
             (Some(c), _) => Cut::Closed(c),
             (None, ExactRound::Torus(_)) => Cut::Marched,
             (None, _) => return Ok(None),
+        },
+        // a chamfer's plane cut by a post's wall (row `PF8166`): the ellipse, or the march
+        // where the plane runs along the axis
+        Surface::Cylinder(c) => match round {
+            ExactRound::Plane(p) => {
+                crate::corner::cylinder_cut(c, p).map_or(Cut::Marched, Cut::Closed)
+            }
+            _ => Cut::Marched,
         },
         _ => Cut::Marched,
     };

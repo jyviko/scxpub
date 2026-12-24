@@ -124,9 +124,11 @@ use crate::Surface;
 mod clear;
 mod coarse;
 mod definition;
+mod forward;
 mod lines;
 mod mitre;
 mod revolve;
+pub mod rim;
 mod ser;
 mod smooth;
 mod square;
@@ -1811,6 +1813,60 @@ pub(super) enum Unenclosed {
     Other,
 }
 
+/// How the ball's centre is enclosed over a run. Both hold it; the wider sizes a rail's step.
+#[derive(Clone, Copy)]
+enum Centres {
+    /// Joined on a cylinder's axes ([`offset_series`]): a net's span, which is only certified.
+    Joined,
+    /// The foot plus `r` times the normal: a rail's coefficients, which its march takes its next
+    /// step by. On the joined form it steps to stations of a ball at 1.97 inside 2 that are not
+    /// proved, and refuses there (row `PF8113`).
+    Apart,
+}
+
+/// A cylinder's point moved `r` along its normal on the support's side, where that is toward
+/// the axis (row `PF8113`): `O + c (R X + k A) + s (R Y + k B) + v Z`, with `A = Y x Z`,
+/// `B = Z x X`, the normal's direction `N = c A + s B` and `k = +-r / |N|`. Formed as the
+/// foot plus `r` times the normal, each coefficient of the series is the difference of two of
+/// sizes `R` and `r`, enclosed apart; here the two are joined on the frame's axes, before the
+/// turn is enclosed.
+///
+/// It encloses the same point: the foot is `O + R (c X + s Y) + v Z` and the normal `+-N / |N|`,
+/// so the two forms are one by the distributive law, whatever `r` is: `R - r` is never divided
+/// by, and may be nought or negative. `|N|^2` is `c^2 + s^2 + (A.A - 1) c^2 + (B.B - 1) s^2 +
+/// 2 A.B c s`, and the arc's formula holds `c^2 + s^2` constant along `u` (a unit pair turned
+/// by one fixed pair), so what is left of its series is the frame's rounding. `None` for
+/// another surface or side.
+fn offset_series(s: &super::Support, home: Home, u: Ser, v: Ser, r: Ser) -> Option<Vec3<Ser>> {
+    let Surface::Cylinder(k) = s.surface() else {
+        return None;
+    };
+    let sign = s.side().sign();
+    if sign * k.sense().sign() >= 0.0 {
+        return None;
+    }
+    let arc = k.arcs();
+    let piece = arc.piece(home.at.x, Approach::Above);
+    let (c, s) = arc.cos_sin(u, piece);
+    let (cm, sm) = arc.cos_sin(Ivl::from(u.value().mid()), piece);
+    let f = k.axes();
+    let [x, y, z] = [f.x, f.y, f.z].map(|a| a.map(Ivl::from));
+    let (a, b) = (y.cross(z), z.cross(x));
+    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
+    let nn = Ser::constant(cm.sqr() + sm.sqr())
+        + Ser::constant(a.dot(a) - one) * c * c
+        + Ser::constant(b.dot(b) - one) * s * s
+        + Ser::constant(two * a.dot(b)) * c * s;
+    let along = Ser::lift(sign) * r / nn.sqrt();
+    let radius = Ser::lift(k.radius().mm());
+    let axis = |of: Vec3<Ivl>, n: Vec3<Ivl>| {
+        let [of, n] = [of, n].map(|w| w.map(Ser::constant));
+        of * radius + n * along
+    };
+    let at = f.o.map(Ser::lift);
+    Some(Vec3::new(at.x, at.y, at.z) + axis(x, a) * c + axis(y, b) * s + z.map(Ser::constant) * v)
+}
+
 /// The station's system at the feet's series `x`: its value and the feet;
 /// [`Unenclosed`] where a series is not finite.
 fn system_series(
@@ -1819,6 +1875,7 @@ fn system_series(
     x: &[Ser; 4],
     spine: &SpineSer,
     held: station::Held,
+    centres: Centres,
 ) -> Result<([Ser; 4], Feet<Ser>), Unenclosed> {
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
@@ -1912,7 +1969,17 @@ fn system_series(
             c,
         )
     } else {
-        let (o1, o2) = (p1 + m1 * r, p2 + m2 * r2);
+        let offset = |s: &super::Support, home, u, v, r, p: Vec3<Ser>, m: Vec3<Ser>| {
+            match centres {
+                Centres::Joined => offset_series(s, home, u, v, r),
+                Centres::Apart => None,
+            }
+            .unwrap_or_else(|| p + m * r)
+        };
+        let (o1, o2) = (
+            offset(s1, h1, u1, v1, r, p1, m1),
+            offset(s2, h2, u2, v2, r2, p2, m2),
+        );
         let g = o1 - o2;
         ([g.x, g.y, g.z, (o1 - c).dot(d)], (o1 + o2) * Ser::lift(0.5))
     };
@@ -2000,8 +2067,8 @@ fn station_solved_on(
 ) -> Option<Solved> {
     let on = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
-    let x = feet_series(blend, on, &spine, ov, order).ok()?;
-    system_series(blend, on, &x, &spine, ov.held)
+    let x = feet_series(blend, on, &spine, ov, order, Centres::Joined).ok()?;
+    system_series(blend, on, &x, &spine, ov.held, Centres::Joined)
         .ok()
         .map(|(_, feet)| Solved {
             x,
@@ -2041,23 +2108,24 @@ pub(super) fn feet_coefficients_on(
 ) -> Result<[[Ivl; K]; 4], Unenclosed> {
     let homes = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
-    feet_series(blend, homes, &spine, ov, order)
+    feet_series(blend, homes, &spine, ov, order, Centres::Apart)
         .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
 }
 
 /// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,
 /// enclosed for every `t` of `ts`: the slope of the centred form a span's box test reads
-/// the system over its run by (row BL6).
+/// the system over its run by (row BL6), the feet on `lines` read on their sides.
 pub(super) fn system_slope(
     blend: &Blend,
     ts: Ivl,
     x: [f64; 4],
+    lines: Lines,
     held: station::Held,
 ) -> Option<[Ivl; 4]> {
-    let homes = station::homes_on(x, OFF_LINES);
+    let homes = station::homes_on(x, lines);
     let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
-    let (f, _) = system_series(blend, homes, &xs, &spine, held).ok()?;
+    let (f, _) = system_series(blend, homes, &xs, &spine, held, Centres::Joined).ok()?;
     Some(f.map(|s| s.at(1)))
 }
 
@@ -2068,6 +2136,7 @@ fn feet_series(
     spine: &SpineSer,
     ov: &Over,
     order: usize,
+    centres: Centres,
 ) -> Result<[Ser; 4], Unenclosed> {
     let y = ov
         .columns
@@ -2103,7 +2172,7 @@ fn feet_series(
     for k in 1..order {
         // the coefficient `k` reads the series to `sigma^k` only
         let held = x.map(|s| s.to_order(k + 1));
-        let (f, _) = system_series(blend, homes, &held, spine, ov.held)?;
+        let (f, _) = system_series(blend, homes, &held, spine, ov.held, centres)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
         // `|x_k| <= r_j` in each norm that contracts (`radii_in`): 1 - norm rounded down
@@ -2415,7 +2484,7 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
         let ov = point_over(blend, t, approach, x, on)?;
         let homes = station::homes_on(x, on);
         let spine = spine_series(blend, Ivl::from(t), approach);
-        let rate = feet_series(blend, homes, &spine, &ov, 2).ok()?;
+        let rate = feet_series(blend, homes, &spine, &ov, 2, Centres::Joined).ok()?;
         Some(rate.map(|s| s.at(1).mid()))
     })
 }

@@ -2009,12 +2009,19 @@ fn ladders(cs: &mut Vec<Case>) {
                     let b = prism(&sheared, 0.0, 20.0);
                     let e = edge_at(&b, [10.0, 12.0, 0.0])?;
                     let block = (40.0 * 10.0 + 20.0 * 2.0) * 20.0;
-                    let want = block - spandrel(r) * 20.0;
+                    // past the riser's foot, 2 down, the round is capped square to the edge
+                    // (the pin since #33634, row PF8133) and leaves the corner its straight
+                    // section on the riser's plane would take from under the step
+                    let h = (r - 2.0_f64).max(0.0);
+                    let s = (r * r - h * h).sqrt();
+                    let under = 0.5 * r * h * h - h * (0.5 * h * s + 0.5 * r * r * (h / r).asin())
+                        + (r.powi(3) - s.powi(3)) / 3.0;
+                    let want = block - spandrel(r) * 20.0 + under;
                     Ok(blend(
                         &b,
                         &[round(&[e], r)],
                         &BlendOptions::default(),
-                        &Want::Volume(want, 1e-6 * block / want),
+                        &Want::Volume(want, 1e-9),
                     ))
                 })
             },
