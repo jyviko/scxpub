@@ -237,6 +237,7 @@ mod loft_boss_foot_round;
 mod loft_bottom_loop_bevel;
 mod loft_cut_rim;
 mod loft_foot_round;
+mod loft_seam_orders;
 mod loft_seam_run_out;
 mod loft_square_rim;
 mod low_step_chamfers;

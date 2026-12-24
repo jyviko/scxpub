@@ -1164,23 +1164,33 @@ fn rolled_along(body: &Brep, e: EdgeId, r: &Reading) -> bool {
 }
 
 /// Whether `support` is the surface `own`, or `own` carried past its domain by its definition
-/// ([`scx_surface::extend`], as a trace runs a sweep's wall on past an open end, row `PF5521`):
+/// ([`scx_surface::extend`], as a trace runs a sweep's wall on past an open end, row `PF5521`),
+/// or a spline wall run on by its ruled extension ([`crate::trace::ruled_over`], row `PF6126`: a
+/// loft's side beside its rounded seam, whose contact showed `6e-8` rad and was read a crease):
 /// the same surface on `own`'s domain. The two are first compared at `at`, a point of that
 /// domain, where the carried surface is `own` bit for bit.
 fn carried(own: &Surface, support: &Surface, at: Point2) -> bool {
     if own == support {
         return true;
     }
-    let (Surface::Procedural(_), Surface::Procedural(_)) = (own, support) else {
+    if own.point(at) != support.point(at) {
         return false;
-    };
-    let d = support.domain();
-    let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
-        return false;
-    };
-    own.point(at) == support.point(at)
-        && scx_surface::extend(own, Extent2d::from_intervals(u, v))
-            .is_ok_and(|x| x.surface == *support)
+    }
+    match (own, support) {
+        (Surface::Procedural(_), Surface::Procedural(_)) => {
+            let d = support.domain();
+            let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
+                return false;
+            };
+            scx_surface::extend(own, Extent2d::from_intervals(u, v))
+                .is_ok_and(|x| x.surface == *support)
+        }
+        // perf: the wall run on once more, only where a contact's crease shows past rounding
+        (Surface::Nurbs(n), Surface::Nurbs(s)) => {
+            crate::trace::ruled_over(n, s.domain()).is_ok_and(|x| x == **s)
+        }
+        _ => false,
+    }
 }
 
 /// The side of each face's surface the ball lies on, from the reading (the knife-edge
@@ -2652,5 +2662,37 @@ mod tests {
         let (body, _, wall, _) = two_creases_at_one_vertex(1.2 * bound);
         let at = along(&body, wall).unwrap();
         assert!(!unseen_at(&body, wall, &at, reach, 1.0, &mut budget, &stop).unwrap());
+    }
+
+    /// Row PF6126: a round holds a spline wall run on past its edge, and its contact with the
+    /// wall is no crease: the run-on is the wall carried on. A wall one point of whose net is a
+    /// unit in the last place off is another wall, whose crease is read; so is one run on by its
+    /// end pieces' own polynomials in place of the ruled extension.
+    #[test]
+    fn a_spline_wall_run_on_is_the_wall_and_no_other_is() {
+        let wall = |last: f64| {
+            let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 20.0],
+                [5.0, 2.0, 0.0],
+                [5.0, 1.0, 20.0],
+                [10.0, 0.0, 0.0],
+                [9.0, last, 20.0],
+            ];
+            NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap()
+        };
+        let own = wall(0.5);
+        let to = Extent2d::from_corners(Point2::new(-1.0, 0.0), Point2::new(2.0, 1.0)).unwrap();
+        let on = Surface::Nurbs(Arc::new(crate::trace::ruled_over(&own, to).unwrap()));
+        let at = Point2::new(0.3, 0.0);
+        assert!(carried(&Surface::Nurbs(Arc::new(own.clone())), &on, at));
+        // the same foot row, so the same point at `at`: the net alone tells them apart
+        let other = Surface::Nurbs(Arc::new(wall(0.5_f64.next_up())));
+        assert_eq!(other.point(at), on.point(at));
+        assert!(!carried(&other, &on, at));
+        let smooth = Surface::Nurbs(Arc::new(own.extended(to).unwrap()));
+        assert!(!carried(&Surface::Nurbs(Arc::new(own)), &smooth, at));
     }
 }

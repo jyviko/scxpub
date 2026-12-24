@@ -116,6 +116,11 @@ pub const MAX_PIECES: usize = 4096;
 /// number and the next one are the same `f64`.
 const MAX_QUARTER: f64 = (1_u64 << 48) as f64;
 
+/// How many roundings long a curve's end piece is made before its directions are read
+/// ([`Curve::tangent_cone`]): a cubic's neighbouring control points, a third of it apart, then
+/// tell a direction to `6 / 8192`, under a tenth of a degree.
+const SHORT: f64 = 8192.0;
+
 /// A piece enclosed by a segment: the piece lies within `rho` of the segment from `a` to
 /// `b`, and the segment lies within `rho` of the piece (module docs).
 #[derive(Clone, Copy, Debug)]
@@ -1529,7 +1534,9 @@ impl Curve {
     /// knot: it is left out, and its points' spread is added to the rounding, so the ends
     /// and every chord from its points are held as a rounded point's are. Its own tangent
     /// (across a knot the curve may turn at) is not held: it matters only to two points
-    /// closer than the rounding, which are one point. Returns `None` for a piece of no
+    /// closer than the rounding, which are one point. An end piece longer than that but still
+    /// too short to tell its directions is read on a longer piece of its own knot span
+    /// ([`Self::lengthen_ends`], row `PF6126`). Returns `None` for a piece of no
     /// length, such a difference on another curve, or a cone of a quarter turn or more.
     #[must_use]
     pub fn tangent_cone(&self, a: f64, b: f64) -> Option<TangentCone> {
@@ -1542,6 +1549,8 @@ impl Curve {
             pieces.push(piece_points(self, x, y)?);
         }
         let mut rounding = pieces.iter().fold(0.0_f64, |m, (_, e)| m.max(*e)) * 3.0_f64.sqrt();
+        // whether the piece at each end is still the one a knot cut off there
+        let mut cut_off = [pieces.len() > 1; 2];
         if matches!(self, Self::Nurbs(_)) {
             let spread = |points: &[Point3]| {
                 points
@@ -1560,12 +1569,16 @@ impl Curve {
                 if pieces.len() > 1 && s <= 2.0 * rounding {
                     extra = extra.max(s + 2.0 * rounding);
                     pieces.remove(end);
+                    if let Some(c) = cut_off.get_mut(usize::from(at_end)) {
+                        *c = false;
+                    }
                 }
             }
             rounding += extra;
         }
         let first = *pieces.first()?.0.first()?;
         let last = *pieces.last()?.0.last()?;
+        rounding = self.lengthen_ends(&mut pieces, [a, b], cut_off, rounding)?;
         let chord = last - first;
         let length = chord.length();
         if length.is_nan() || length <= 2.0 * rounding {
@@ -1603,6 +1616,75 @@ impl Curve {
             ends: [first, last],
             rounding,
         })
+    }
+
+    /// The end pieces of a NURBS curve over `[a, b]`, each cut off by a knot, that are shorter
+    /// than [`SHORT`] roundings, read again on a longer piece of the same knot span: the knot
+    /// stays, the other end moves out towards the span's other knot. The longer piece holds the
+    /// short one, so a cone of its differences holds the short one's tangents, and its
+    /// differences' directions are not lost to their rounding. Without it a rail whose interval
+    /// started `1e-14` before its joint's knot had no cone, and two rails that meet at their
+    /// ends alone were not proved to (row `PF6126`). `cut_off`: which ends' pieces a knot cut off
+    /// and are still there. The rounding of all the pieces.
+    fn lengthen_ends(
+        &self,
+        pieces: &mut [(Vec<Point3>, f64)],
+        [a, b]: [f64; 2],
+        cut_off: [bool; 2],
+        rounding: f64,
+    ) -> Option<f64> {
+        let Self::Nurbs(n) = self else {
+            return Some(rounding);
+        };
+        let ks = n.knots();
+        let mut widest = rounding;
+        let [at_a, at_b] = cut_off;
+        // the knot that cuts each end's piece off, and its span's other knot
+        let above = ks.partition_point(|&u| u <= a);
+        let below = ks.partition_point(|&u| u < b);
+        let at = |i: Option<usize>| i.and_then(|i| ks.get(i)).copied();
+        let ends = [
+            (at_a, 0, a, at(Some(above)), at(above.checked_sub(1))),
+            (
+                at_b,
+                pieces.len().saturating_sub(1),
+                b,
+                at(below.checked_sub(1)),
+                at(Some(below)),
+            ),
+        ];
+        for (cut_off, i, end, knot, far) in ends {
+            let (Some(piece), Some(knot), Some(far)) = (pieces.get_mut(i), knot, far) else {
+                continue;
+            };
+            let length = match (piece.0.first(), piece.0.last()) {
+                (Some(&p), Some(&q)) => (q - p).length(),
+                _ => continue,
+            };
+            let enough = SHORT * rounding;
+            if !(cut_off && length > 0.0 && length < enough) || far == end {
+                continue;
+            }
+            let out = knot + (end - knot) * (enough / length);
+            let out = if far < knot {
+                out.max(far)
+            } else {
+                out.min(far)
+            };
+            // taken only where the longer piece holds the short one and stays in its span
+            let holds = if far < knot {
+                far <= out && out <= end && end < knot
+            } else {
+                knot < end && end <= out && out <= far
+            };
+            if !holds {
+                continue;
+            }
+            let (points, e) = piece_points(self, out.min(knot), out.max(knot))?;
+            widest = widest.max(e * 3.0_f64.sqrt());
+            *piece = (points, e);
+        }
+        Some(widest)
     }
 
     /// The parameters that cut `[a, b]` so that each piece has one hull: a NURBS curve's

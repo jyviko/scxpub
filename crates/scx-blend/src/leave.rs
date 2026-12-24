@@ -1911,7 +1911,13 @@ impl<'l> Leaver<'_, 'l> {
     /// signs at the window's ends, the root enclosed between them, and that no crossing comes
     /// before it.
     ///
-    /// perf: one knot and one rate per undecided sign at a window's ends, before it is widened.
+    /// On a knot line of the support (row `PF6126`: the sampled march ends a step on a crease,
+    /// so a rail leaving its face by the face's old rim ends its bracket on the rim itself,
+    /// `[1, 1]`) there is a rate on each side and none proved at the line: both are read by
+    /// differences on their own side, and the longer reach is taken. They too only propose.
+    ///
+    /// perf: one knot and one rate per undecided sign at a window's ends, before it is widened;
+    /// two of each, by stations, on a knot line.
     fn unresolved(
         &self,
         forms: &[(usize, Gauge<'_>)],
@@ -1927,22 +1933,36 @@ impl<'l> Leaver<'_, 'l> {
             let Some(g) = self.value(gauge, s, budget)? else {
                 continue;
             };
-            let knot = match self.knot(s, Approach::Above, budget) {
-                Ok(knot) => knot,
-                // no one rate at the station (a knot line, a rail standing still)
+            let Some((u, v)) = self.proved(s) else {
+                continue;
+            };
+            let ends = match self.knot(s, Approach::Above, budget) {
+                Ok(knot) => vec![knot],
+                // on a knot line the rail has a rate on each side of it
+                Err(TraceError::Rail {
+                    cause: RailError::KnotLine { .. },
+                    ..
+                }) => {
+                    budget.charge(4)?;
+                    [Approach::Below, Approach::Above]
+                        .into_iter()
+                        .filter_map(|side| self.blend().rail_knot_sampled(s, side).ok())
+                        .collect()
+                }
+                // no one rate at the station (a rail standing still)
                 Err(TraceError::Rail { .. }) => continue,
                 Err(e) => return Err(e),
             };
-            let d = knot.velocity_enclosure();
-            let (Some((u, v)), Some(&du), Some(&dv)) =
-                (self.proved(s), d.get(2 * self.j), d.get(2 * self.j + 1))
-            else {
-                continue;
-            };
-            let Some(rate) = self.rate_over(gauge, [u, v], [du, dv], budget)? else {
-                continue;
-            };
-            let far = (g.hi - g.lo) / rate.mig();
+            let mut far: f64 = 0.0;
+            for knot in ends {
+                let d = knot.velocity_enclosure();
+                let (Some(&du), Some(&dv)) = (d.get(2 * self.j), d.get(2 * self.j + 1)) else {
+                    continue;
+                };
+                if let Some(rate) = self.rate_over(gauge, [u, v], [du, dv], budget)? {
+                    far = far.max((g.hi - g.lo) / rate.mig());
+                }
+            }
             let speed = self.blend().spine().jet::<1>(s.t(), Approach::Above).d[0].length();
             if far * speed <= self.run.tolerance() {
                 reach = reach.max(far);

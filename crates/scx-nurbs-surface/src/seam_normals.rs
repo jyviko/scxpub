@@ -54,6 +54,7 @@
 use scx_algo::bernstein::{Bernstein2, Bernstein3, MAX_DEGREE, Poly3};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
+use scx_nurbs::Approach;
 
 use crate::{BernsteinForm, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
@@ -86,22 +87,12 @@ impl NurbsSurface<3> {
     ///
     /// Those of [`NurbsSurface::bernstein_patches`].
     pub fn seam_normals_within(&self, axis: ParamAxis, d: f64, tol: f64) -> Result<bool> {
-        if !d.is_finite() || !positive(tol) {
-            return Ok(false);
-        }
-        if d == 0.0 {
+        if d == 0.0 && positive(tol) {
             return Ok(true);
         }
-        let s = tol / (2.0 * core::f64::consts::SQRT_2 * d.abs());
-        if !(s.is_finite() && positive(s)) {
+        let Some(s) = self.largest_sine(d, tol) else {
             return Ok(false);
-        }
-        // A rational patch's normal is of degree `3 p - 1` and `|el|^2 |er|^2` of four times
-        // that: past the Bernstein bound none is formed, and the seam is not proved.
-        let most = self.degree(ParamAxis::U).max(self.degree(ParamAxis::V));
-        if 4 * (3 * most).saturating_sub(1) > MAX_DEGREE {
-            return Ok(false);
-        }
+        };
         let patches = self.bernstein_patches()?;
         let poles = self.poles();
         for (lo, hi) in pairs(&patches, axis) {
@@ -111,6 +102,77 @@ impl NurbsSurface<3> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether the unit normals of the surface's two sides at its interior knot line `knot`
+    /// of `axis` stay close enough for its offset by `d` to stay joined there within
+    /// `tol / 2`, `|d| |n_below - n_above| <= tol / 2`, over the whole span of the line that
+    /// holds `at`, the other parameter: [`NurbsSurface::seam_normals_within`]'s proof on the
+    /// two patches that meet there (row PF6129). `false` where it is not proved and where
+    /// `knot` is no interior knot of the surface.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsSurface::bernstein_over`].
+    pub fn line_normals_within(
+        &self,
+        axis: ParamAxis,
+        knot: f64,
+        at: f64,
+        d: f64,
+        tol: f64,
+    ) -> Result<bool> {
+        let Some(s) = self.largest_sine(d, tol) else {
+            return Ok(false);
+        };
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        let (ks, along) = (self.knots(axis), self.knots(other));
+        let Ok(k) = self.knot_vector(other).span(at, Approach::Above) else {
+            return Ok(false);
+        };
+        let first = ks.partition_point(|&q| q < knot);
+        let (below, above) = (
+            first.checked_sub(1).and_then(|i| ks.get(i)),
+            ks.get(ks.partition_point(|&q| q <= knot)),
+        );
+        let (Some(&below), Some(&above), Some(&a), Some(&b)) =
+            (below, above, along.get(k), along.get(k + 1))
+        else {
+            return Ok(false);
+        };
+        if ks.get(first) != Some(&knot) {
+            return Ok(false);
+        }
+        let over = |lo: f64, hi: f64| match axis {
+            ParamAxis::U => Extent2d::from_bounds(lo, a, hi, b),
+            ParamAxis::V => Extent2d::from_bounds(a, lo, b, hi),
+        };
+        let (Some(below), Some(above)) = (over(below, knot), over(knot, above)) else {
+            return Ok(false);
+        };
+        let below = (below, self.bernstein_over(&below)?);
+        let above = (above, self.bernstein_over(&above)?);
+        let poles = self.poles();
+        let (el, er) = edges(&normal(&below, &poles)?, &normal(&above, &poles)?, axis);
+        normals_align(el, er, axis, s)
+    }
+
+    /// The largest sine of the angle between two sides' normals for which an offset by `d`
+    /// stays joined within `tol / 2` ([module](self)'s `s`); `None` for `d` 0 or not finite,
+    /// `tol` not above 0, or a net past the degree the normals' products are formed at: a
+    /// rational patch's normal is of degree `3 p - 1` and `|el|^2 |er|^2` of four times that.
+    fn largest_sine(&self, d: f64, tol: f64) -> Option<f64> {
+        let s = tol / (2.0 * core::f64::consts::SQRT_2 * d.abs());
+        let most = self.degree(ParamAxis::U).max(self.degree(ParamAxis::V));
+        (d.is_finite()
+            && positive(tol)
+            && s.is_finite()
+            && positive(s)
+            && 4 * (3 * most).saturating_sub(1) <= MAX_DEGREE)
+            .then_some(s)
     }
 
     /// The sides of the net that are one point: clamped ends whose control points are all the

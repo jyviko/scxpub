@@ -1382,6 +1382,22 @@ fn march_piece(
     }))
 }
 
+/// Whether neither foot of the piece `run` moves by more than `zone` from the seam it starts at
+/// to the one its rail `rail` leaves over: the two rails cross their seams at one station, and
+/// no edge that short stands in a body, so the ball does not roll on across one seam and then the
+/// other (row `PF6126`: a round between two equal rounds, symmetric, its two crossings `1e-14`
+/// of its parameter apart). It only declines the piece: the chords between its ends do not bound
+/// how far its rails run between them. Which crossing came first, and whether the foot on the face
+/// kept read outside it by `4e-15`, was rounding; read as inside, the piece had no gap in that
+/// face's loop.
+fn no_width(run: &Run, rail: usize, zone: f64) -> bool {
+    let [a, b] = *pick(&run.rails, rail);
+    run.blend().supports().iter().all(|s| {
+        let at = |t: f64| s.surface().point(s.rail().point(t));
+        at(a).distance(at(b)) <= zone
+    })
+}
+
 /// The most pieces one roll-on is chained through (row `BL16u`): each crosses one more
 /// smooth seam before the join. The corpus chains two; a chain past this is refused.
 const MOST_PIECES: usize = 8;
@@ -1391,7 +1407,8 @@ const MOST_PIECES: usize = 8;
 /// face before the join, with the crossing and seam each starts at; and the run of the
 /// chain's other link at the join the last piece's section is on. `None` where it is not
 /// such a roll-on: a piece is not built ([`march_piece`]), leaves its face otherwise than
-/// across a smooth seam, or the last piece's faces are not a link's at the join.
+/// across a smooth seam or where it entered it ([`no_width`]), or the last piece's faces are not
+/// a link's at the join.
 ///
 /// `across` (row `PF1929`, the pin's #26014): the join is where both of `run`'s faces end at
 /// smooth seams, so the next link shares neither, and each of `run`'s rails crosses its seam
@@ -1582,6 +1599,9 @@ pub(crate) fn chained(
             cut: None,
             owed: l.owed_along(),
         };
+        if no_width(&m.run, rail, body.resolution().zone().mm()) {
+            return Ok(None);
+        }
         pieces.push((at, boundary, m.run));
         (at, boundary) = (next_at, l.edge());
     }

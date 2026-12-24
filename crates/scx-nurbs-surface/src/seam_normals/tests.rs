@@ -227,3 +227,116 @@ fn products_that_divide_to_one_point_are_not_a_pole_by_that() {
         }
     }
 }
+
+/// The Bezier points of the cubic `c0 + c1 u + c2 u^2 + c3 u^3` over `[0, 1]`.
+fn bezier([c0, c1, c2, c3]: [f64; 4]) -> [f64; 4] {
+    [
+        c0,
+        c0 + c1 / 3.0,
+        c0 + (2.0 * c1 + c2) / 3.0,
+        c0 + c1 + c2 + c3,
+    ]
+}
+
+/// A round's net between two stations, `u = 0` and `u = 1`: at each its section is two arcs
+/// joined at `v = 1/2` in `(u, 0, b u^2)`, `h = 1/2 + a u^2` the weight beside the joint and
+/// the arcs' tangent there along `y`. Every row is the cubic with the exact row's values and
+/// derivatives at the stations, as a blend's net is made.
+fn two_arcs(a: f64, b: f64) -> NurbsSurface<3> {
+    // u^4's cubic is 2 u^3 - u^2: h's product with the joint's own u^2
+    let hz = [0.0, 0.0, b * (0.5 - a), 2.0 * a * b];
+    let (h, hx) = ([0.5, 0.0, a, 0.0], [0.0, 0.5, 0.0, a]);
+    let flat = |c: f64| [c, 0.0, 0.0, 0.0];
+    let x = [0.0, 1.0, 0.0, 0.0];
+    let columns = [
+        [x, flat(-2.0), flat(1.0), flat(1.0)],
+        [hx, flat(-1.0), hz, h],
+        [x, flat(0.0), [0.0, 0.0, b, 0.0], flat(1.0)],
+        [hx, flat(1.0), hz, h],
+        [x, flat(2.0), flat(1.0), flat(1.0)],
+    ]
+    .map(|column| column.map(bezier));
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..4 {
+        for [x, y, z, w] in &columns {
+            points.push([x[i], y[i], z[i]]);
+            weights.push(w[i]);
+        }
+    }
+    NurbsSurface::from_homogeneous(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 5, points).unwrap(),
+        Net::new(4, 5, weights).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Row PF6129 (t2 1222cJ 2): where a round's section angle and its middle both vary, its net
+/// turns at the arcs' joint between two stations though not at them. The cubics leave
+/// `-a b u^2 (1 - u)^2` of the circle's identity, normal to the round, against the arcs'
+/// tangent of length 1: the two sides' normals part by `a b / 8` at most (at `u = 1/2`, to
+/// the 1 % the round leans there). An offset is proved joined within no less than the module's
+/// `sqrt 2` of twice that, whatever the offset's size, and with the angle or the middle held
+/// the net does not turn.
+#[test]
+fn a_rounds_net_turns_between_its_stations_by_no_more_than_is_proved() {
+    let (a, b) = (0.5, 0.1);
+    let net = two_arcs(a, b);
+    assert!(net.turns_across(ParamAxis::V, 0.5, 0.3));
+    let jump = a * b / 8.0;
+    for d in [0.25, 1.0, -4.0] {
+        let within = |tol: f64| {
+            net.line_normals_within(ParamAxis::V, 0.5, 0.3, d, tol)
+                .unwrap()
+        };
+        let least = 2.0 * core::f64::consts::SQRT_2 * jump * d.abs();
+        assert!(within(1.02 * least), "{d}");
+        assert!(!within(0.97 * least), "{d}");
+    }
+    for (a, b) in [(0.0, 0.1), (0.5, 0.0)] {
+        let net = two_arcs(a, b);
+        assert!(!net.turns_across(ParamAxis::V, 0.5, 0.3), "{a} {b}");
+        let close = net.line_normals_within(ParamAxis::V, 0.5, 0.3, 1.0, 1e-9);
+        assert!(close.unwrap(), "{a} {b}");
+    }
+    // no knot line, or no size to hold it to: nothing proved
+    for (k, d, tol) in [
+        (0.4, 1.0, 1.0),
+        (0.0, 1.0, 1.0),
+        (1.0, 1.0, 1.0),
+        (0.5, 1.0, 0.0),
+    ] {
+        let close = net.line_normals_within(ParamAxis::V, k, 0.3, d, tol);
+        assert!(!close.unwrap(), "{k} {d} {tol}");
+    }
+}
+
+/// Review 1274B at a knot line: a wall 50 high whose two pieces run on straight at the bottom
+/// and at the top are `b` long and square to each other. A top within rounding of one point is
+/// not one, so the pieces' normals are not proved near each other; one point exactly, they are
+/// one plane's.
+#[test]
+fn a_side_near_one_point_beside_a_knot_line_proves_nothing() {
+    for (b, within) in [(powi(2.0, -50), false), (0.0, true)] {
+        let points = vec![
+            [0.0, 1.0, 0.0],
+            [1.0 - b, 1.0, 50.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 50.0],
+            [2.0, 1.0, 0.0],
+            [1.0, 1.0 - b, 50.0],
+        ];
+        let n = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        for (n, axis) in [(n.swapped(), ParamAxis::V), (n, ParamAxis::U)] {
+            let got = n.line_normals_within(axis, 0.5, 0.3, 1.0, 2e-4).unwrap();
+            assert_eq!(got, within, "{b} {axis:?}");
+        }
+    }
+}

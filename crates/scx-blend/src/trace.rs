@@ -29,10 +29,10 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::blend::{
-    Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionLimit, FeetNear, Folding,
-    JointEnd, Law, Measure, Narrowing, NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section,
-    Side, Size as DefSize, Spine, Station, StationError, Support, TangentClose, ValleyLune,
-    rail_curve_closed,
+    Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionClip, ExtensionLimit, FeetNear,
+    Folding, JointEnd, Law, Measure, Narrowing, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
+    Section, Side, Size as DefSize, Spine, Station, StationError, Support, TangentClose,
+    ValleyLune, rail_curve_closed,
 };
 use scx_surface::{Cone, Surface};
 
@@ -6276,12 +6276,15 @@ fn run<R: Reach>(
         let mut surface = s.clone();
         // whether the support is the face's own surface (not a net put in its place)
         let mut own = true;
+        // whether the net put in its place is a blend's own (row PF6129)
+        let mut blend_net = false;
         // a rolled side's face beyond is often an earlier round, whose points are exactly its
         // net at the same `uv`: the station's proof and the leaves read the net
         if let Some((net, _)) = crate::geom::exact_net(s) {
             surface = net;
             on_round |= rolled.get(k).copied().unwrap_or(false);
             own = false;
+            blend_net = true;
         }
         // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:
         // the support is a net of the exact section closing smoothly, proved within the
@@ -6397,6 +6400,11 @@ fn run<R: Reach>(
                 Support::new(Arc::new(surface), side, placeholder(seed)?).on_spindle()
             }
             _ => Support::new(Arc::new(surface), side, placeholder(seed)?),
+        };
+        let support = if blend_net {
+            support.of_blend_net()
+        } else {
+            support
         };
         supports.push(support);
     }
@@ -8302,9 +8310,18 @@ fn ruled_past(
         return Ok(None);
     }
     let to = Extent2d::from_corners(Point2::new(ulo, vlo), Point2::new(uhi, vhi)).unwrap_or(d);
-    let mut x = n
-        .ruled_around(to)
-        .map_err(|cause| TraceError::Extended { face, cause })?;
+    ruled_over(n, to)
+        .map(Some)
+        .map_err(|cause| TraceError::Extended { face, cause })
+}
+
+/// The wall `n` run on over `to` as [`ruled_past`] runs it on: the support a blend holds of it,
+/// the same bits wherever it is built again ([`crate::chain`]'s `carried`).
+pub(crate) fn ruled_over(
+    n: &NurbsSurface<3>,
+    to: Extent2d,
+) -> Result<NurbsSurface<3>, scx_nurbs_surface::NurbsSurfaceError> {
+    let mut x = n.ruled_around(to)?;
     // a closed direction wraps, as the pin's unbounded evaluation wraps a G1-closed one
     // (`eval_pt_derivs_unbounded`): read with its period, the trace crosses the seam
     for axis in [ParamAxis::U, ParamAxis::V] {
@@ -8314,7 +8331,7 @@ fn ruled_past(
             x = p;
         }
     }
-    Ok(Some(x))
+    Ok(x)
 }
 
 /// Row `PF1992`: which ends of edge `e` (`[ta, tb]`, on `spine`) a support goes on past by its
@@ -14001,6 +14018,8 @@ impl<'a> Tracer<'a> {
         let mut creeps = false;
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
+        // where a try of this step ended, the step to be taken again (row PF6129)
+        let mut seen: Option<[f64; 4]> = None;
         // row PF22-e: toward a vanishing end, how far off it the closing piece was last tried
         let ahead = |t: f64| self.vanishes(dir).map(|t_end| (t_end - t).abs());
         let mut tried = ahead(k0.t());
@@ -14010,6 +14029,8 @@ impl<'a> Tracer<'a> {
         // row PF5642: the bound (support, axis, side) whose cut step's knot `cur` is, which the
         // pin's clipped step lands on (`StepSolve`'s point on that support's iso boundary)
         let mut at_bound: Option<ExtensionLimit> = None;
+        // where a bound that cut this step stands, read from the knot a first try of it reached
+        let mut aimed: Option<(f64, ExtensionLimit)> = None;
         // how many of the leg's spans have been read against the boxes of `short`
         let mut inside = 0;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
@@ -14047,7 +14068,8 @@ impl<'a> Tracer<'a> {
             // sampled traces step across as they did)
             if (!here.sampled() || here.stops_at_spine_knots())
                 && cur.side() == arriving(dir)
-                && here.blend.at_spine_knot(cur.t())
+                && (here.blend.at_spine_knot(cur.t())
+                    || here.knots_by_newton() && here.blend.on_crease(cur.t(), cur.x()))
             {
                 budget.charge(1)?;
                 last = None;
@@ -14176,29 +14198,12 @@ impl<'a> Tracer<'a> {
             // bound is judged by itself: one past the crossing cuts the step as anywhere, also
             // on the support whose other bound was passed over.
             let asked = t1 - cur.t();
-            let clip = match here.grown {
-                // row PF1992: the run on past a net's open end, both feet held in their
-                // supports' grown domains (`StepSolve`'s clip on the pin's trace domains)
-                Some(grown) => here.blend.clip_within(&cur, asked, grown),
-                None => here.blend.clip_to_extension(
-                    &cur,
-                    asked,
-                    [0, 1].map(|j| {
-                        !here.past.get(j).copied().unwrap_or(true)
-                            && !open.get(j).copied().unwrap_or(true)
-                    }),
-                    {
-                        let [start, end] = here.flat_past;
-                        if dir < 0.0 { start } else { end }
-                    },
-                    |h| here.before_crossing(cur.t() + h, dir),
-                    here.extension
-                        .get(usize::from(dir > 0.0))
-                        .copied()
-                        .unwrap_or(scx_surface::blend::SURFACE_EXTENSION),
-                ),
-            };
-            let bound = clip.limit.map(|l| (cur.t() + clip.h, l));
+            let clip = here.clipped(&cur, asked, open, dir);
+            let bound = clip.limit.map(|l| match aimed {
+                // the same bound, aimed at from the knot the first try of this step reached
+                Some((t, at)) if at == l => (t, l),
+                _ => (cur.t() + clip.h, l),
+            });
             if asked * dir > 0.0
                 && bound.is_some_and(|(b, l)| (b - cur.t()) * dir <= 0.0 || at_bound == Some(l))
             {
@@ -14247,7 +14252,8 @@ impl<'a> Tracer<'a> {
             // formula lines it reads across as anywhere (research 80 `SE1j`)
             let asked = (t1 - cur.t()).abs();
             let t1 = if here.stops_at_spine_knots() {
-                here.towards_spine_knot(cur.t(), t1, limit, true)
+                let t1 = here.towards_spine_knot(cur.t(), t1, limit, true);
+                here.up_to_a_crease(&cur, t1, seen, budget)?
             } else if here.sampled() {
                 t1
             } else {
@@ -14283,6 +14289,7 @@ impl<'a> Tracer<'a> {
                     last.as_ref(),
                     open,
                     t1,
+                    seen,
                     dir,
                     budget,
                     stop,
@@ -14290,6 +14297,7 @@ impl<'a> Tracer<'a> {
                     Sampled::Crossed(far) => {
                         held = [None, None];
                         last = None;
+                        seen = None;
                         here = *far;
                         continue;
                     }
@@ -14384,6 +14392,38 @@ impl<'a> Tracer<'a> {
                     return self.close(&cur, dir, leg, back.as_ref(), err, budget, stop);
                 }
             };
+            // the turn of a line down a blend's net was asked over the step's predicted end:
+            // where the step ended elsewhere and crossed one that turns there, it is refined: taken
+            // again with that end told to both readers, once (row PF6129)
+            if here.sampled()
+                && seen.is_none()
+                && here
+                    .blend
+                    .unread_turn([cur.t(), knot.t()], cur.x(), knot.x(), here.tol)
+            {
+                seen = Some(knot.x());
+                continue;
+            }
+            seen = None;
+            // a step cut at a bound ends short of it by the prediction's error, the square of the
+            // step's length: past the tolerance the step is taken again, once, to where the knot it
+            // reached says the bound stands (row PF6126: a cut's rail that ended 4.8e-5 short of
+            // the bound did not reach the rail it crosses there; steps of another length ended it
+            // 1.5e-5 short, and it did)
+            // perf: one knot more at such a bound
+            if aimed.is_none()
+                && let Some((b, l)) = bound
+                && b == knot.t()
+                && let clip = here.clipped(&knot, dir * asked, open, dir)
+                && clip.limit == Some(l)
+                && clip.h * dir > 0.0
+                && (limit - (b + clip.h)) * dir >= 0.0
+                && here.farther_than_tol(&knot, clip.h)
+            {
+                aimed = Some((b + clip.h, l));
+                continue;
+            }
+            aimed = None;
             // row PF7460: a span that leaves a knot line behind is as short as the line was
             // near, which says nothing of a limit point (below). A run past an end starts a
             // hair past the end wall's own last line (1.5e-7 of its parameter on a cubic
@@ -14841,14 +14881,18 @@ impl<'a> Tracer<'a> {
         back: Option<&RailKnot>,
         open: [bool; 2],
         t1: f64,
+        seen: Option<[f64; 4]>,
         dir: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Sampled<'a>, TraceError> {
-        let Some(line) = self
-            .blend
-            .crossed_line(cur.near().uv, cur.ahead(t1 - cur.t()))
-        else {
+        let Some(line) = self.blend.crossed_line(
+            cur.near().uv,
+            seen.map_or_else(
+                || cur.ahead(t1 - cur.t()),
+                |[u1, v1, u2, v2]| [Point2::new(u1, v1), Point2::new(u2, v2)],
+            ),
+        ) else {
             return Ok(Sampled::Uncrossed);
         };
         let rail = |cause| TraceError::Rail {
@@ -14863,7 +14907,7 @@ impl<'a> Tracer<'a> {
         });
         let Some(joint) = self
             .blend
-            .rail_joint_sampled(line, cur, back, t1)
+            .rail_joint_sampled(line, cur, back, t1, seen, self.tol)
             .map_err(rail)?
         else {
             return Ok(Sampled::Uncrossed);
@@ -15084,6 +15128,90 @@ impl<'a> Tracer<'a> {
         Ok(t1)
     }
 
+    /// The step `h` from `cur` along `dir` cut at the bounds of the supports' extended domains
+    /// ([`Blend::clip_to_extension`]): only rails that have left their faces (`open` false) and
+    /// are not run on past them are cut.
+    fn clipped(&self, cur: &RailKnot, h: f64, open: [bool; 2], dir: f64) -> ExtensionClip {
+        match self.grown {
+            // row PF1992: the run on past a net's open end, both feet held in their
+            // supports' grown domains (`StepSolve`'s clip on the pin's trace domains)
+            Some(grown) => self.blend.clip_within(cur, h, grown),
+            None => self.blend.clip_to_extension(
+                cur,
+                h,
+                [0, 1].map(|j| {
+                    !self.past.get(j).copied().unwrap_or(true)
+                        && !open.get(j).copied().unwrap_or(true)
+                }),
+                {
+                    let [start, end] = self.flat_past;
+                    if dir < 0.0 { start } else { end }
+                },
+                |h| self.before_crossing(cur.t() + h, dir),
+                self.extension
+                    .get(usize::from(dir > 0.0))
+                    .copied()
+                    .unwrap_or(scx_surface::blend::SURFACE_EXTENSION),
+            ),
+        }
+    }
+
+    /// Whether a foot of `cur`, predicted along its derivative, moves by more than the tolerance
+    /// over the step `h`.
+    fn farther_than_tol(&self, cur: &RailKnot, h: f64) -> bool {
+        let to = cur.ahead(h);
+        (self.blend.supports().iter().zip(cur.near().uv).zip(to))
+            .any(|((s, a), b)| s.surface().point(a).distance(s.surface().point(b)) > self.tol)
+    }
+
+    /// Where a step of the trace the caller samples from `cur` towards `t1` ends: where a
+    /// foot meets a crease of its support ([`Blend::crease_between`]: a line where the feet's
+    /// derivative along `t` takes two values, such as a face's rim past which its support
+    /// runs on as its ruled extension), else `t1`. The knot there stands on the line, and
+    /// the march reads its rate again on the far side ([`Blend::rail_knot_across`]), so no
+    /// cubic Hermite span runs across the line with one side's rate at both ends (row
+    /// PF6126: on `spline_prism_rim`'s cubic wall a knot 2e-8 short of the wall's rim carried
+    /// the wall's rate, -13.6, onto the extension, where it is -1.3). As
+    /// [`Tracer::up_to_a_break`] finds a formula line: a few stations by the secant along the
+    /// foot's coordinate, here solved by Newton alone, as the trace's knots are (row
+    /// PF3872); where they do not reach the line ([`Blend::on_line`]) the step is `t1`.
+    fn up_to_a_crease(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        seen: Option<[f64; 4]>,
+        budget: &mut Budget,
+    ) -> Result<f64, TraceError> {
+        let (x0, t0) = (cur.x(), cur.t());
+        let uvs = |[p, q]: [Point2; 2]| [p.x, p.y, q.x, q.y];
+        let Some((i, line)) =
+            self.blend
+                .crease_between([t0, t1], x0, uvs(cur.ahead(t1 - t0)), seen, self.tol)
+        else {
+            return Ok(t1);
+        };
+        let at = |x: [f64; 4]| x.get(i).copied().unwrap_or(f64::NAN) - line;
+        let (mut ta, mut ga) = (t0, at(x0));
+        let mut t = t0 - ga / cur.velocity().get(i).copied().unwrap_or(f64::NAN);
+        for _ in 0..LINE_STEPS {
+            if !((t - t0) * (t1 - t) > 0.0) {
+                return Ok(t1);
+            }
+            budget.charge(1)?;
+            let Ok(near) = self.blend.feet_from(t, cur.ahead(t - t0)) else {
+                return Ok(t1);
+            };
+            let g = at(uvs(near.uv));
+            // as the march's next knot there reads it ([`Blend::on_crease`]): on this line
+            if self.blend.on_line(t, uvs(near.uv), (i, line)) {
+                return Ok(t);
+            }
+            let next = t - g * (t - ta) / (g - ga);
+            (ta, ga, t) = (t, g, next);
+        }
+        Ok(t1)
+    }
+
     /// `Ok` unless the step from `cur` to `t1`, predicted along the rails' stored
     /// derivatives, crosses an interior knot line of a NURBS support: one span's series is
     /// read on one polynomial piece, so a crossing is refused by name before any proof, and
@@ -15135,7 +15263,16 @@ impl<'a> Tracer<'a> {
         let mut t1 = t1;
         for _ in 0..SAMPLED_HALVINGS {
             match self.knot_unheld(cur, t1, budget) {
-                Ok((knot, span)) if worst(&span) <= self.tol => {
+                // a step does not end where the ball rests on a line its wall turns at: the feet
+                // there are no station, and the march would step from one false foot to the
+                // other (row PF6126). Halved, it ends before the line, which the next one joins
+                // across. Feet out by less than an eighth of the tolerance are kept: a span
+                // between two of them is not over it for that, and a wall whose line turns it by
+                // 1e-8 is marched over. perf: the station's system read once more a knot
+                Ok((knot, span))
+                    if worst(&span) <= self.tol
+                        && self.blend.swaps_pieces(&knot) <= 0.125 * self.tol =>
+                {
                     self.held_or_owed(&span, span.t(), budget)?;
                     return Ok((knot, span));
                 }

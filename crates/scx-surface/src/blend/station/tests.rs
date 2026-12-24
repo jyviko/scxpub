@@ -2211,6 +2211,114 @@ fn led_len(
     super::alone(|work| super::led_arc(lead, s, t, c, d, uv, work)).map(|(l, _)| l)
 }
 
+/// Row PF6126: the feet's rate along a chamfer held from the edge whose foot nears, stands on
+/// and passes the seam it was rolled over: the plane `x = 1` rolled onto the unit cylinder
+/// about `z`, the spine running to the seam at slope `k` in the plane. The section over the
+/// cylinder is `z = z_c - k (sin th - y_c)`, of speed `sqrt(1 + k^2 cos^2 th)` along the angle
+/// `th`, and the length held gives `th' = k sqrt(1 + k^2) / sqrt(1 + k^2 cos^2 th)` and `z' =
+/// 1 + k^2 - k cos th th'` for the spine's unit rate in `z`. The rate is a central difference
+/// (row PF1992): the feet's second derivative jumps at the seam, by less than 1 here, so within a
+/// step of it the difference is off by up to a quarter of the step times the jump.
+#[test]
+fn a_held_chamfers_rate_is_its_own_up_to_the_seam_it_rolled_over() {
+    use scx_num::fmath::cos;
+    use scx_num::frame::Sense;
+
+    use super::super::RolledOff;
+    use crate::Cylinder;
+
+    let [x, z] = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)];
+    let k = 0.5_f64;
+    let long = (1.0 + k * k).sqrt();
+    let along = Vec3::new(0.0, k, 1.0) * (1.0 / long);
+    let c = Point3::new(1.0, -0.5, 0.0);
+    let a = Point3::new(1.0, 0.0, 0.0);
+    let cyl = Cylinder::new(
+        Frame::new(Point3::ORIGIN, z, x).unwrap(),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let lead_plane = Plane::new(Frame::new(a, x, Vec3::new(0.0, 1.0, 0.0)).unwrap());
+    let side = Plane::new(Frame::new(c, Vec3::new(0.0, 1.0, -k), along).unwrap());
+    let speed = |th: f64| (1.0 + k * k * cos(th) * cos(th)).sqrt();
+    // the difference's step grows with the parameter
+    for t in [0.0, 12.0] {
+        let spine = Curve::Line(Line::new(c - along * t, along).unwrap());
+        for th in [-1e-3, -2e-5, -1e-6, 0.0, 1e-6, 2e-5, 1e-3, 0.3] {
+            // the section's length from the seam to `th`, by Simpson's rule
+            let n = 200;
+            let arc: f64 = (0..=n)
+                .map(|i| {
+                    let w = match i {
+                        0 => 1.0,
+                        i if i == n => 1.0,
+                        i if i % 2 == 1 => 4.0,
+                        _ => 2.0,
+                    };
+                    w * speed(th * f64::from(i) / f64::from(n))
+                })
+                .sum::<f64>()
+                * th
+                / f64::from(3 * n);
+            let lead = RolledOff {
+                surface: Arc::new(Surface::Plane(lead_plane)),
+                seam: Curve::Line(Line::new(a, z).unwrap()),
+                span: [-1.0, 1.0],
+                // the plane's normal is `x` and the seam runs along `z`: rolled off is `y < 0`
+                fin: Sense::Forward,
+                seed: Point2::new(0.0, 0.0),
+                on: [None, None],
+                vertex: None,
+                before: None,
+            };
+            let b = Blend::new(
+                [
+                    Support::new(Arc::new(Surface::Cylinder(cyl)), Side::Front, rail())
+                        .led_by(lead),
+                    Support::new(Arc::new(Surface::Plane(side)), Side::Front, rail()),
+                ],
+                spine.clone(),
+                Size::Chords([Length::from_mm(0.5 * long + arc), Length::from_mm(0.5)]),
+                Section::Chord,
+            )
+            .unwrap();
+            // compared in space: the cylinder's `u` is its rational arc's, not the angle
+            let feet = [
+                Vec3::new(cos(th), sin(th), -k * (sin(th) + 0.5)),
+                Vec3::new(0.5, -0.5, 0.0),
+            ];
+            let seed = [Point2::new(th, feet[0].z), Point2::new(0.0, -0.5)];
+            let [p, q] = b.feet_from(t, seed).unwrap().uv;
+            let dth = k * long / speed(th);
+            let dz = 1.0 + k * k - k * cos(th) * dth;
+            let rates = [
+                Vec3::new(-sin(th) * dth, cos(th) * dth, dz) * (1.0 / long),
+                along,
+            ];
+            for on in [Approach::Above, Approach::Below] {
+                let x = [p.x, p.y, q.x, q.y];
+                let near = |u: f64| {
+                    let [p, q] = b.feet_from(u, [p, q])?.uv;
+                    Ok::<_, super::StationError>([p.x, p.y, q.x, q.y])
+                };
+                let got = b.rate_on(t, x, on, false, near).unwrap().unwrap();
+                for (k, uv) in [p, q].into_iter().enumerate() {
+                    let j = b.supports()[k].surface().jet::<1>(uv, [Approach::Above; 2]);
+                    let at = j.get(0, 0).unwrap();
+                    let rate =
+                        j.get(1, 0).unwrap() * got[2 * k] + j.get(0, 1).unwrap() * got[2 * k + 1];
+                    let (off, slip) = ((at - feet[k]).length(), (rate - rates[k]).length());
+                    assert!(off <= 1e-9, "t {t} th {th} foot {k}: {at:?}, {off}");
+                    let step = super::super::rail::SAMPLED_STEP * (1.0 + t);
+                    let most = 1e-7 + if th.abs() <= step { 0.25 * step } else { 0.0 };
+                    assert!(slip <= most, "t {t} th {th} foot {k}: {rate:?}, {slip}");
+                }
+            }
+        }
+    }
+}
+
 /// Compare the factored cylinder derivative on a box to the general
 /// surface formula at individual points, including an almost focal
 /// offset. The same input arc is used across a seam on its extension.
