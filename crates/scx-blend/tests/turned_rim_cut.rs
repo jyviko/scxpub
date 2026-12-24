@@ -25,7 +25,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::SsiError;
+use scx_ssi::{SingularKind, SsiError};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -430,7 +430,13 @@ fn a_chamfer_a_hair_short_of_its_walls_height_owes_what_is_known() {
                 let what = format!("{first:?} {form} turned {turned}");
                 let made = held(&what, (&at, &rim), d, nurbs);
                 for proofs in [Proofs::Sample, Proofs::Prove] {
-                    owes_what_is_known(&format!("{what} {proofs:?}"), &made, joints, nurbs, proofs);
+                    owes_what_is_known(
+                        &format!("{what} {proofs:?}"),
+                        &made,
+                        joints,
+                        (nurbs, turned),
+                        proofs,
+                    );
                 }
             }
         }
@@ -441,7 +447,7 @@ fn owes_what_is_known(
     what: &str,
     made: &Brep,
     [joint, across]: [Point3; 2],
-    nurbs: bool,
+    (nurbs, turned): (bool, bool),
     proofs: Proofs,
 ) {
     let doc = Document::default();
@@ -450,14 +456,16 @@ fn owes_what_is_known(
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(made, &mut cx, Scope::Full).unwrap();
     let near = |p: Point3, by: f64| (p - joint).length() < by;
-    // a chamfer's band that comes to the joint
-    let band = |f: FaceId| {
+    // a chamfer's band that comes to a joint
+    let comes = |f: FaceId, at: Point3| {
         matches!(made.face(f).unwrap().surface(), Surface::Procedural(_))
             && made.edges().any(|e| {
                 e.fins().any(|fin| fin.face == f)
-                    && (e.ends().into_iter()).any(|v| near(made.vertex(v).unwrap().point(), 1e-6))
+                    && (e.ends().into_iter())
+                        .any(|v| (made.vertex(v).unwrap().point() - at).length() < 1e-6)
             })
     };
+    let band = |f: FaceId| comes(f, joint);
     assert_eq!(report.class, Class::Solid, "{what}");
     assert!(report.list.is_empty(), "{what}: {:?}", report.list);
     // nothing is open under `Sample`
@@ -478,9 +486,23 @@ fn owes_what_is_known(
                 }
             }
             Undecided::SsiRefused {
-                cause: SsiError::Singular { at, .. },
-                ..
-            } if proofs == Proofs::Prove && (*at - across).length() < 1e-2 => mirror += 1,
+                a,
+                b,
+                cause:
+                    SsiError::Singular {
+                        at,
+                        kind: SingularKind::DegenerateForm,
+                    },
+            } if proofs == Proofs::Prove
+                && turned
+                && (*at - across).length() < 1e-2
+                // the round's band, which comes to both joints, and its neighbour there
+                && comes(*a, across)
+                && comes(*b, across)
+                && band(*a) != band(*b) =>
+            {
+                mirror += 1;
+            }
             other => panic!("{what}: {other:?}"),
         }
     }

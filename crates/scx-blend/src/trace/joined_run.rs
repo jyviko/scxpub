@@ -212,6 +212,8 @@ fn march_joined(
             return Ok(None);
         };
         spine = whole;
+        // the pieces beyond may run on the meeting of an edge that is no link here
+        on_rim = on_rim.or(last.rim);
     }
     let mut out = JoinedRun {
         run: first.clone(),
@@ -409,6 +411,8 @@ fn march_joined(
         // the group's face is its net: no closed form is read off the joined spine
         exact: None,
         sampled: tracer.sampled,
+        // the first link may keep its edge's curve where a later one runs on its faces' meeting
+        rim: tracer.rim,
         // row PF2811: a run's stations are on its own spine, not the joined one
         stations: Vec::new(),
         contacts: Vec::new(),

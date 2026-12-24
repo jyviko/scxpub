@@ -27,7 +27,7 @@ use scx_check::{Class, Scope};
 use scx_make::{SewEdge, SewFace, SewSurface, block, cylinder, sew};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -542,7 +542,7 @@ fn past_the_foot(d: f64, truth: f64, faces: usize) {
     assert!(
         made.edges().any(|e| e.accuracy().is_some_and(|r| r.basis
             == scx_num::cert::Basis::Sampled {
-                owed: scx_num::cert::Owed::ChamferAlong
+                owed: Owed::ChamferAlong
             })),
         "{d}: no edge recorded sampled"
     );
@@ -2247,12 +2247,12 @@ fn the_toilet_rim_chamfer_at_the_wall_height_is_cut_at_its_joints() {
 
 /// Rows `PF1992`, `PF5548`: which curve the rim's chamfer runs on turns at 4.330127, the rim's
 /// least radius of curvature (at `(5, 25, 8.660)`; it varies along the rim): its edge's below, the
-/// one its two faces meet in from there on. The solid does not jump there: 1 % and
-/// 0.001 mm to either side it is at the volume integrated apart from the kernel (each foot along
+/// one its two faces meet in from there on. The solid is right on either side: 1 % and
+/// 0.001 mm away from it, it is at the volume integrated apart from the kernel (each foot along
 /// its face's section in the plane square to the rim, by Gauss-Legendre over 48 and 96 stations,
 /// equal to the last digit given), to 1e-5.
 #[test]
-fn the_toilet_rim_chamfer_does_not_jump_at_the_rims_radius_of_curvature() {
+fn the_toilet_rim_chamfer_is_right_on_either_side_of_the_rims_radius_of_curvature() {
     let (b, rim) = toilet();
     for (d, removed, on_meeting) in [
         (4.286_8, 359.676_546_15, false),
@@ -2328,11 +2328,102 @@ fn the_rims_runs_say_their_spine_is_measured() {
     let over_round = over_round.unwrap().id();
     let mut on_round = t.runs().iter().filter(|r| r.faces().contains(&over_round));
     assert!(
-        on_round.all(|r| r.rim() == Some(scx_num::cert::Owed::RimBetween)),
+        on_round.all(|r| r.rim() == Some(Owed::RimBetween)),
         "{marks:?}"
     );
-    assert!(
-        marks.contains(&Some(scx_num::cert::Owed::RimBetween)),
-        "{marks:?}"
-    );
+    assert!(marks.contains(&Some(Owed::RimBetween)), "{marks:?}");
+}
+
+/// Row `PF1992`: the rim's half on either side of its plane of symmetry `y = 25`, its arc on the
+/// round in three pieces, chamfered 4.4. Only the piece that ends at the plane bends more tightly
+/// than that, at the plane (4.33); the other two (4.47 and up) keep their edges' curve. The three
+/// pieces are one face on one net, whichever end its march starts from, and both its rails say that
+/// the net's spine is measured (`Owed::RimBetween`). The plane is square to the rim, so each half
+/// loses half of the 380.91581606 the whole rim's chamfer takes off, integrated as in
+/// [`the_toilet_rim_chamfer_is_right_on_either_side_of_the_rims_radius_of_curvature`].
+#[test]
+fn a_rim_held_from_its_faces_meeting_on_one_piece_says_so_on_both_rails() {
+    let (whole, _) = toilet();
+    let on_rim =
+        |q: Point3| (scx_num::fmath::hypot(q.x - 10.0, q.y - 25.0) - 5.0).abs() < 1e-7 && q.z > 1.0;
+    for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+        let doc = Document::default();
+        let knife = block(
+            &up(Point3::new(-10.0, 25.0, -10.0)),
+            [mm(70.0), mm(70.0), mm(30.0)],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let half = boolean(&whole, &knife, op, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let arc = edges(&half, |q| on_rim(q) && q.x < 10.0 + 1e-7);
+        assert_eq!(arc.len(), 1, "{op:?}");
+        let Some(EdgeShape::Curve { interval, .. }) = half.edge(arc[0]).map(scx_brep::Edge::shape)
+        else {
+            panic!("{op:?}: the rim on the round is not a curve");
+        };
+        let at = |k: f64| interval.min() + (interval.max() - interval.min()) * k / 3.0;
+        // the piece the first cut leaves in place is cut again, or the one it adds
+        for again in [false, true] {
+            let what = format!("{op:?} {again}");
+            let mut draft = half.edit();
+            if again {
+                let (_, rest) = draft.split_edge(arc[0], at(1.0)).unwrap();
+                draft.split_edge(rest, at(2.0)).unwrap();
+            } else {
+                draft.split_edge(arc[0], at(2.0)).unwrap();
+                draft.split_edge(arc[0], at(1.0)).unwrap();
+            }
+            let body = draft.finish(&doc).unwrap().0;
+            let rim = edges(&body, on_rim);
+            let pieces = edges(&body, |q| on_rim(q) && q.x < 10.0 + 1e-7);
+            assert_eq!(pieces.len(), 3, "{what}");
+            let own = |e: EdgeId| {
+                let size = Size::Chamfer(Chamfer::Equal(mm(4.4)));
+                let chain = scx_blend::Chain::new(&body, &[e]).unwrap();
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                scx_blend::trace(
+                    &body,
+                    &chain,
+                    &size,
+                    Section::Chord,
+                    mm(1e-6),
+                    &mut budget,
+                    &stop,
+                )
+                .unwrap()
+                .runs()[0]
+                    .rim()
+                    .is_some()
+            };
+            assert_eq!(pieces.iter().filter(|e| own(**e)).count(), 1, "{what}");
+            let made = chamfered(&(body.clone(), rim), 4.4, Proofs::Sample).0;
+            // the pieces' faces are merged into one over the net: what its two rails record
+            let rails: Vec<Vec<Owed>> = made
+                .edges()
+                .filter(|e| {
+                    let [a, b] = e.ends().map(|v| made.vertex(v).unwrap().point());
+                    let band =
+                        |f| matches!(made.face(f).unwrap().surface(), Surface::Procedural(_));
+                    e.fins().any(|x| band(x.face)) && a.x.min(b.x) < 9.0 && (a.y - b.y).abs() > 4.0
+                })
+                .map(|e| {
+                    let uses = e.uses().filter_map(scx_brep::Use::bound);
+                    let kept = e.accuracy().into_iter().chain(uses);
+                    kept.flat_map(|r| r.basis.debts().sampled().collect::<Vec<_>>())
+                        .collect()
+                })
+                .collect();
+            println!("{what}: {rails:?}");
+            assert_eq!(rails.len(), 2, "{what}");
+            assert!(
+                rails.iter().all(|d| d.contains(&Owed::RimBetween)),
+                "{what}: {rails:?}"
+            );
+            let off = vol(&body) - vol(&made) - 380.915_816_06 / 2.0;
+            assert!(off.abs() < 1e-5, "{what}: {off}");
+        }
+    }
 }
