@@ -33,6 +33,7 @@ owed_kinds! {
     HelixTilt = 30, "helix_tilt", "crates/kernel/src/helix.rs::helix_profile", pending;
     BoundaryContinuity = 32, "boundary_continuity", "solidcore::nurbs::network::network_surface", pending;
     CoonsFold = 109, "coons_fold", "solidcore::topology::brep::sheet::face_spline_sheet", pending;
+    LeanFold = 82, "lean_fold", "solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced", pending;
     PathSkin = 37, "path_skin", "solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced", pending;
     SurfaceClosure = 40, "surface_closure", "solidcore::surface::surface::p7::base_is_closed", pending;
     ThreeTwoRib = 27, "three_two_rib", "solidcore::blend::fillet_corner::topology::mixed_3x2::FilletCorner::make_3x2_mixed_corner_topology", pending;

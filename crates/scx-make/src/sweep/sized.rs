@@ -9,7 +9,7 @@
 //!
 //! - **One way** ([`passed_at`]). Every station carries every point of the loop past the plane of
 //!   the station before and from behind its own, so the sections stack.
-//! - **Seen once** ([`sized_about`], [`goes_round_once`]). Along a line, the profile sized evenly
+//! - **Seen once** ([`seen_once`]). Along a line, the profile sized evenly
 //!   about it and not turned, its outline goes round the line one way and at most once. Seen along
 //!   the line, a point of the walls lies on the ray of the one profile point it comes from. So two
 //!   that are one place come from one profile point, at one size, and its height then tells its
@@ -29,7 +29,7 @@ use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::Segment;
 
-use super::walls::{Profile, arc2, extent_along};
+use super::walls::{Profile, arc2, extent_along, farthest};
 use super::{LawFault, Placement, refused};
 use crate::error::MakeError;
 use crate::frames::Stop;
@@ -47,18 +47,37 @@ pub(super) fn clear(
     (at, placed): (&[f64], &[Placement]),
     zone: f64,
 ) -> Result<(), MakeError> {
-    let least = sized_about(plane, (s0, t0), placed, zone);
-    let open = profile.open();
-    // a zone square to the line is up to this far in the leaning plane, seen along the line
-    let across = zone / plane.z().dot(*t0).abs();
     for (outline, _, _) in profile.loops() {
         if let Some(stop) = passed_at(outline, plane, t0, (at, placed))
-            && !least.is_some_and(|k| goes_round_once((outline, open), k, across))
+            && !seen_once((&[outline], profile.open()), plane, (s0, t0), placed, zone)
         {
             return Err(refused(LawFault::SizedPast { stop }));
         }
     }
     Ok(())
+}
+
+/// Whether the module's second rule shows the walls of every one of `loops` clear of each other: the
+/// profile in `plane` only slides along the line through the path's start `s0` along `t0` and is
+/// sized evenly about it, at every station of `placed`, and each loop goes round the line one way
+/// and at most once. `open` for a chain whose two ends are apart. Read at the stations: nothing is
+/// said of the sections between them.
+#[must_use]
+pub fn seen_once(
+    (loops, open): (&[&[Segment]], bool),
+    plane: &Frame,
+    (s0, t0): (Point3, UnitVec3),
+    placed: &[Placement],
+    zone: f64,
+) -> bool {
+    // a zone square to the line is up to this far in the leaning plane, seen along the line
+    let across = zone / plane.z().dot(*t0).abs();
+    let reach = loops.iter().map(|l| farthest(l)).fold(0.0, f64::max);
+    sized_about(plane, (s0, t0), placed, (zone, reach)).is_some_and(|k| {
+        loops
+            .iter()
+            .all(|outline| goes_round_once((outline, open), k, across))
+    })
 }
 
 /// The first station whose next does not carry every point of `outline` one way past it; `None`
@@ -91,13 +110,15 @@ fn passed_at(
 }
 
 /// The least size any of `placed` gives the profile, where every one only slides it along the line
-/// through `s0` along `t0` and sizes its part square to the line evenly about it: neither turned nor
-/// sized across alone, to roundings and, for where the line goes, half the zone. `None` otherwise.
+/// through `s0` along `t0` and sizes its part square to the line evenly about it. It may turn, or be
+/// sized across alone, by no more than leaves every point of a profile reaching `reach` within half
+/// the zone of its ray from the line, where the line's own slide is counted in, and as near its height
+/// along it: roundings, larger where the path lies far out. `None` otherwise.
 fn sized_about(
     plane: &Frame,
     (s0, t0): (Point3, UnitVec3),
     placed: &[Placement],
-    zone: f64,
+    (zone, reach): (f64, f64),
 ) -> Option<f64> {
     let t = t0.as_vec();
     let square = |v: Vec3| v - t * v.dot(t);
@@ -106,13 +127,13 @@ fn sized_about(
         let pairs = axes.map(|e| (square(e), square(p.apply(e))));
         let along = |f: fn(&(Vec3, Vec3)) -> f64| pairs.iter().map(f).sum::<f64>();
         let k = along(|(e, g)| e.dot(*g)) / along(|(e, _)| e.dot(*e));
-        let round = gamma(64) * (1.0 + k);
-        let even = k > 0.0
-            && pairs.iter().all(|(e, g)| (*g - *e * k).length() <= round)
-            && axes
-                .iter()
-                .all(|e| (p.apply(*e).dot(t) - e.dot(t)).abs() <= round)
-            && square(p.place(s0) - s0).length() <= 0.5 * zone;
+        let off: f64 = pairs.iter().map(|(e, g)| (*g - *e * k).length()).sum();
+        let ahead: f64 = axes
+            .iter()
+            .map(|e| (p.apply(*e).dot(t) - e.dot(t)).abs())
+            .sum();
+        let slid = square(p.place(s0) - s0).length();
+        let even = k > 0.0 && slid + off * reach <= 0.5 * zone && ahead * reach <= 0.5 * zone;
         even.then_some(least.min(k))
     })
 }

@@ -153219,6 +153219,95 @@ Pin function: `fillet_exact::rail_below_resolution` (whole change). Pin tests po
 and the kernel's `equal_radius_corner_rounds_build_far_from_the_origin`, in scx-blend `tests/equal_rounds_far.rs`, with closed-form volumes.
 sampled: none. retries: none. slow-downs: none expected (a closed form replaces a march), not measured. pin-shape: none.
 
+
+## PF6801 as built (12-22): walls are cut where they crease, whatever carries the section
+
+- At a joint the section is one on both sides and only its rate jumps. `V(p) = o' + x' p_x + y' p_y`, linear in the drawn
+  point, holds every law: the path's curvature, twist, end scale, an upright frame's spin, the closing turn, the turn back
+  after a corner, a ramp onto a mitre, guide rails (`RailGuide::motions`). With `d` the section's tangent the wall turns by
+  the angle of tangent `|d| |d . (V x V')| / (N . N')`, `N = d x V`. These are polynomials on each rational span of the
+  outline, bounded by Bernstein coefficients with their rounding charged (module `crease`). It replaces PF6371's bound, which
+  took each term by size: the disc of PF6371 is now cut from a lean of 1.159 degrees, the wall's own half degree, not 0.81.
+- Read at the path's joints, at the start of a path that closes smoothly, and at every knot of a guide rail but those it runs
+  across as one curve by how it is made (a knot under its degree's multiplicity, one arc). No knot is passed over for how little
+  the rail turns there: a rail 1e-4 from the path that turns by 9e-9 turns the top of a square of half width 200 by 1.03 degrees.
+  The rail's tangents are read at the knot, where a station is added; where the walls are found to run on it goes again.
+  A turn that is not told from the limit is cut; that proves no crease.
+- A station carries the knots it stands for, and each knot is read by its own two spans: a rail that steps up by 1.5e-5 over as
+  much has two creases, a face a side between them. A piece between two cuts that is longer than the zone but too short for
+  sections a zone apart takes them at an even share of its length; a crease left without sections enough is counted untold. Knots
+  within the zone of each other have one station: where the rail moves the outline between them by more than half the zone (the
+  most its control points stand off the two outside tangents) the sweep is refused there (`RailFault::Crowded`).
+  That is a bound with its rounding added (`rail::strays`), put through the section's size before it is held to the zone. Only
+  a crossing at its knot counts as zero: a step of 2^-18 whose setup lies 2^28 off along `y` strays by its whole height. It
+  is read about the knot, so its rounding is that of the rail's own legs, and of how near the knot the crossing is, not the world's.
+  The tangent's rounding is in it over what of the tangent runs through the plane; where that is not told the sweep is refused too.
+  A span is made from the control points it hangs on by de Boor's triangle (`rail::nurbs_spans`), each share from its own knot difference and
+  its rounding carried from those numbers through every step, not read off what comes out: a control point 2^36 off holds a share of 2^-54
+  of a short span, and moves it by sixteen times its length. Headings, crossings' places and `beside_line` are charged with it too. A
+  span between knots of full multiplicity is its control points, times one power of two, with nothing to charge. The rows of a span are
+  brought near one together (`scx_nurbs::homogeneous_near_one`) before that and before they are seen from the knot, so weights of 2^-1060
+  are weights of 1; where weights lie too far apart for it, nothing is told. A coordinate's rounding is its
+  own terms', not the largest coordinate's. The search for a crossing (`rail::crossings`) takes one for the knot beside it only where, on both
+  spans of the knot, the rail is off the plane, told from it, within a sixteenth of the resolution along the rail; a crossing inside a span is told
+  where the distance has one sign that far before it and the other as far after. That budget is a choice. What is not told so is read again
+  from the rail's own control points and knots by exact sums (`Off::exactly`), and a crossing not told even then is refused (`RailFault::TooNear`).
+  A line at 2^-23 to the plane, 2^-37 off it at its knot, crosses 2^-14 before the knot, six zones, and was read at it (t2 1251P); one at 2^-26 whose
+  distance at the knot rounds to 0 crosses three zones off (t2 1255V). A span with no coefficient told from 0 by the rounded sums lies in the plane.
+  An exact place is told by the signs either side of it, not by a slope: a cubic that crosses at its
+  inflection is met, one that touches is not. The rail's own end within the resolution of the plane is a place by convention beside those its own
+  distance has, no coefficient changed for it; the crossing just beside it is met only by a walk already past that end. A knot whose other span lies in
+  the plane is the end of that run, not a crossing (`rail::Kind`, t2 1258B). Where a sixteenth of the resolution is finer than the rail's parameter
+  tells (a speed over some 5e8, read about the place) a sweep's station stands with that owed (`Owed::PathSkin`) and a loft's is refused. Not covered: an arc's control points are taken as held, their own rounding uncharged.
+- The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
+  carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
+- A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not
+  told. A run of its two mitres alone has none: it is one ruled wall. Cuts are read again after stations are added.
+- A joint across which the section moves on at the very rate it came by is not cut (PF6369), also where it turns back. Any
+  difference is read on the outline.
+- A joint turned by less than half a degree is run across by one skin. How far that skin then runs from the wall is computed on
+  the stations with the skin's own fitter (module `kink`), and stations are added, each spacing at most 1.5 times the one
+  nearer the joint, until it is within half the zone (an estimate, no bound of the finished loft; charged to the budget); where none hold it the skin is cut there. The spacing grows through the
+  stations there are, and one that crowds the joint gives way: stopped at such a one, a whole cell stood beside a tiny one, the
+  miss grew with every halving (6e-4 to 0.2 mm) and four joints of a fitted helix were cut in Prove. The rule before, a fixed eighth
+  of the nearest spacing with doubling ones, was sampled on a spline with its knots at the stations; the skin's are averaged,
+  and a bar whose rails turn by 0.499 degrees stood 3.8e-5 mm off.
+- slow-downs: laid again where a station is added (`// perf:`). Sweep alone, instructions, Sample, main / this / pin: the
+  S-curve's square twisted 90 degrees 0.650 / 0.653 / 1.404 G; a square leaning 65 kept upright 0.547 / 0.670 / 0.533 G; a disc
+  leaning 70 by a rail 0.133 / 0.191 / 1.957 G; a square by a rail past a joint 0.154 / 0.211 / 0.560 G; a rail with a corner
+  0.040 / 0.084 / 0.219 G; the stadium twisted by a turn 1.540 / 1.683 / 3.466 G. Over twice the pin: 36 short bends, a disc
+  leaning 30, 3.267 / 3.958 / 1.295 G (798 stations for 429, to hold the joints; PF7343). As main and over twice the pin: the
+  S-curve's plain square 1.207 / 1.209 / 0.317 G, the 36 bends' square twisted 90 degrees 3.077 / 3.104 / 1.317 G, the plain
+  stadium 2.600 / 2.606 / 0.763 G. All measured on the tree of 12-22.
+- slow-downs: a square on a straight path by a rail that is a polyline of 100 / 400 / 1600 legs, every knot read and none kept,
+  main then this (12-23, Sample): 0.247 / 1.117 / 6.343 G, 0.893 / 4.352 / 29.132 G. Every knot is found along the path and the
+  sections are laid twice more; the rail's spans are made again at each station, which is the part that grows with the square.
+  The pin is not measured there.
+- Cost on main with PF7602 (12-24), Sample, sweep alone: this section's stations cost 3.648 G at 134 bends in a half turn, 2.7
+  times the pin. Three things were made cheaper, no station, proof or value changed (`Brep::content_hash` is the same before and
+  after on nine sweeps, Sample, and on the 134 bends in Prove): a span's hodograph is made once for all the places its length is
+  read at, and spans of degree 3 and less are read in arrays of their own size
+  (`a_span_of_low_degree_is_read_with_the_same_sums`); a loft asks of all its sections whether a weight's kink is shared only
+  where the kink is not the one the section before had; `lies_back` grows each section's box once.
+  Before / after / pin bce254529d: 134 bends 3.648 / 1.880 / 1.365 G; 36 bends 1.358 / 0.766 / 1.289; 9 bends 0.834 / 0.447 /
+  0.965; 300 bends 6.099 / 3.163 / 1.761; left and right, 72 bends 2.832 / 1.415 / 2.473, 144 5.363 / 2.479 / 2.524, 288 12.144 /
+  4.855 / 1.696; a disc leaning 70 by a rail 0.957 / 0.860 / 1.377; a rail of 400 legs 4.385 / 2.186, the pin not measured.
+  Still over twice the pin: 288 bends, 2.9 times (5345 stations; main was 3.2 times). The pin
+  (`srf_adv::p6::sweep_scale`) has a station at a joint and adds none beside it for its sake: ours there hold the walls to
+  half the zone (PF7343).
+
+## PF6917 as built (12-22): a leaning sweep that folds is refused
+
+- A leaning profile kept upright, however little it leans, or any carried by rails, is read at every station, a mitre on each
+  run's own side: where a point of it moves back through its plane by more than the rounding, taken about its own anchor, it is refused (`LawFault::Crossing`). A tie is not refused.
+- sampled: `Owed::LeanFold` (82, pending) for what lies between stations. Upright along a path without corners the bound with
+  the proved curvatures is read first (`Walk::upright_clear`), by rails along one straight line the rails' own control points
+  (`RailGuide::crosses_one_way`: sized both ways, the slope times the drawn reach times the rails' speed apart over their least
+  distance stays under 1); where they hold there is no tag. A station whose rates are not told is owed too.
+- A rail's end within the resolution of a plane and not on it is taken for a crossing, off the exact one by up to the resolution:
+  how far the section's rate is off for that, the rail's bend over it included, is in its rounding, and the tag stays.
+- Pin: builds the folded body, clean by its own check (docs/12 `leaning-sweep-folds-unread`).
+
 ## PF7121, PF7144 as built (2026-12-23)
 
 A round's corner can take the foot of a seam that the round's own edges never meet. Case: the ring post (lab
@@ -158657,3 +158746,15 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
 - PF6696 is PF6587's fault on the same input (slope -0.2, cut under), by the printed trace: the pin's retry plans both sides' columns, the first fill stops the blend at one end, the second column is then read on the filled part and left unfilled, and the edge runs from y = -15 to the wall's end at y = 30. Stop plans the same columns and gives back the material of both, which hid it. PF6714 (another unplanned wall inside the return box) is not covered.
 - A third wall in the far stretch the larger box takes: `wall_foot_setting` `a_wall_past_the_one_the_edge_ends_on_is_left_as_it_is`.
 - Tests: scx-blend `window_blend_ends.rs`; `past_part.rs` and `insert.rs` unit tests; `chamfer_past_slivers.rs` (filled corners, default stop, no longer refused).
+
+## PF6917 joined with PF7963 as built (2026-12-24): a leaning section by rails may run back where its walls are seen once
+
+- PF6917 refuses a leaning section whose walls run back through its own plane at a station (`Walk::folds_at`). Along a line PF7963 builds such a section where the profile is sized evenly about the path and goes
+  round it at most once: the walls flare outside the smaller cap and none comes over another. Along a straight free-form span main built these bodies too, clean and with the closed form's volume, and the fold
+  test would have refused them.
+- One rule for both routes: `scx_make::seen_once` (`sweep/sized.rs`), asked by `Walk::lay` once, at the first station a section by rails runs back, along an open path with no corner. What it does not show is
+  refused `LawFault::Crossing` as before: a square leaning 70 degrees beside the path, its far side 3.6 up its plane, sized at `1 + 0.31 u`.
+- `sized_about` took a turn or an uneven size of a rounding only, which a path 1e4 from the origin does not keep: the same body was refused there. It now takes what leaves every point of the profile within half the
+  zone of its ray and of its height, the path's own slide counted in, which is what the rule's derivation uses.
+- Still read at the stations, so `Owed::LeanFold` stays on these bodies.
+- sampled: `LeanFold`, `PathSkin` as before. retries: none. slow-downs: none; the rule is asked only where the fold test would refuse.

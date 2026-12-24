@@ -81,6 +81,7 @@ pub use placed::{
     Beside, carry_back, collapsed_wall, facing_on, facing_on_chain, re_origin, re_origin_chain,
     square_chain,
 };
+pub use sized::seen_once;
 mod ends;
 pub(crate) mod rail;
 pub mod skin;
@@ -934,6 +935,84 @@ fn railed(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RailsAt([Option<rail::Walked>; 2]);
 
+/// How a section carried along a path moves at one side of a station, per unit of the path's
+/// length (PF6801): its point `x` at `velocity + w' `, `w = x - at` and `w' = turn x w + grow
+/// (w - t (t . w)) + g u (u . w)`, `(u, g)` the one way it is stretched, if any.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SectionMotion {
+    /// The point it turns and grows about.
+    pub at: Point3,
+    /// That point's own velocity.
+    pub velocity: Vec3,
+    /// The path's unit tangent.
+    pub tangent: Vec3,
+    /// The turn's rate, about its axis.
+    pub turn: Vec3,
+    /// The rate of its size square to the tangent, over the size.
+    pub grow: f64,
+    /// The one way across it grows and that rate ([`RailFit::Stretch`]).
+    pub stretch: Option<(Vec3, f64)>,
+    /// How far rounding may put `velocity` off, and the rate of a carried vector per its length.
+    pub unsure: [f64; 2],
+}
+
+/// A knot of a guide rail where the walls may crease ([`RailGuide::corners_between`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailKnot {
+    /// The rail, 0 or 1.
+    pub rail: usize,
+    /// The span of it that starts there.
+    knot: usize,
+    /// Its place.
+    pub at: Point3,
+}
+
+impl RailKnot {
+    /// The first and the last of `knots` on the rail `rail`.
+    fn of(knots: &[Self], rail: usize) -> Option<rail::Knots> {
+        let on = || knots.iter().filter(|k| k.rail == rail).map(|k| k.knot);
+        Some((on().min()?, on().max()?))
+    }
+}
+
+/// How near a path lies to one straight line, that through its start along its tangent there
+/// ([`RailGuide::crosses_one_way`]): the most it lies off it, the tangent of the most it leans off
+/// it and its greatest curvature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NearLine {
+    /// The most it lies off the line, in mm.
+    pub off: f64,
+    /// The tangent of the most it leans off the line.
+    pub lean: f64,
+    /// Its greatest curvature.
+    pub bend: f64,
+    /// How far along the line it ends.
+    pub end: f64,
+}
+
+impl SectionMotion {
+    /// The most the rate of a carried vector is, per its length.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.turn.length() + self.grow.abs() + self.stretch.map_or(0.0, |(_, g)| g.abs())
+    }
+
+    /// The rate of a vector the section carries.
+    #[must_use]
+    pub fn vector(&self, w: Vec3) -> Vec3 {
+        let t = self.tangent;
+        let grown = self.turn.cross(w) + (w - t * t.dot(w)) * self.grow;
+        self.stretch
+            .map_or(grown, |(u, g)| grown + u * (g * u.dot(w)))
+    }
+
+    /// The velocity of a point the section carries.
+    #[must_use]
+    pub fn point(&self, x: Point3) -> Vec3 {
+        self.velocity + self.vector(x - self.at)
+    }
+}
+
 /// Guide rails read from a path's start (module docs): where they place the profile at a
 /// station square to the path, for a path whose stations are not [`frames`]' closed forms
 /// (a free-form path, its points and tangents the caller's) as for one that is.
@@ -971,7 +1050,12 @@ impl<'a> RailGuide<'a> {
     ) -> Result<Self, MakeError> {
         check_rails(rails, tiny)?;
         let stop = Stop::At(0.0);
-        let (a0, d0, at0) = across(rails, start, tiny, stop, RailsAt([None; 2]))?;
+        let Across {
+            anchor: a0,
+            d: d0,
+            here: at0,
+            ..
+        } = across(rails, start, tiny, stop, RailsAt([None; 2]))?;
         let u0 = match d0.normalized() {
             Some(u) if d0.length() > tiny => u,
             _ => return Err(refused(LawFault::RailsMeet { stop })),
@@ -1029,7 +1113,9 @@ impl<'a> RailGuide<'a> {
         stop: Stop,
         from: RailsAt,
     ) -> Result<(Placement, RailsAt), MakeError> {
-        let (anchor, d, here) = across(self.rails, at, self.tiny, stop, from)?;
+        let Across {
+            anchor, d, here, ..
+        } = across(self.rails, at, self.tiny, stop, from)?;
         let ud = match d.normalized() {
             Some(u) if d.length() > self.tiny => u,
             _ => return Err(refused(LawFault::RailsMeet { stop })),
@@ -1051,6 +1137,300 @@ impl<'a> RailGuide<'a> {
         };
         Ok((placed, here))
     }
+
+    /// How the rails move the section on the two sides of the station at `at` (its point and
+    /// unit tangent), whose crossings are `here` ([`place`](Self::place)), the path's unit
+    /// tangent and curvature vector before it and after it `sides`, each with how far rounding
+    /// may put it off (PF6801); `knots` the rails' knots the station stands for
+    /// ([`corners_between`](Self::corners_between)), the only ones a rail is read to turn at.
+    ///
+    /// A rail of unit tangent `T` crosses the station's plane at `r`, which moves on at `r' = T
+    /// (1 - k . (r - c)) / (T . t)`, `c` the path's point: the plane passes `r` at that speed
+    /// along `t`. The line across `d` (from the path, or the first rail's crossing, to the
+    /// rail's) then grows at `d' . u / |d|` and turns about `t`, past the rotation-minimising
+    /// frame, at `d' . (t x u) / |d|`, `u` its direction. `None` on a side where a rail runs along
+    /// the station's plane, or is not told from one that does.
+    ///
+    /// [`SectionMotion::unsure`] is carried through each quotient, `least` the least the divisor
+    /// may be. A crossing stands on its rail and off the plane by what is read, `r_off` along the
+    /// rail: rounding, or up to the resolution at a rail's end beside the plane, which is taken
+    /// for a crossing. The line across is square to `t` all the same, so what is off is read
+    /// from the crossings themselves, and the rail's turn over it is in its heading's own
+    /// (`rail::headings`). With `v = T p / h` (`p = 1 - k . w`, `h = T . t`) off by `|dT| p / h + |v| dh / h +
+    /// dp / h`; the line's direction off by `2 turned` and its length by `turned` of themselves,
+    /// `turned <= 1/8` (past it nothing is told); and `u u . w` by `4 turned |w|`.
+    #[must_use]
+    pub fn motions(
+        &self,
+        at: (Point3, UnitVec3),
+        sides: [[(Vec3, f64); 2]; 2],
+        here: RailsAt,
+        knots: &[RailKnot],
+    ) -> [Option<SectionMotion>; 2] {
+        let Ok(Across {
+            anchor,
+            d,
+            hits: places,
+            ..
+        }) = across(self.rails, at, self.tiny, Stop::At(0.0), here)
+        else {
+            return [None, None];
+        };
+        let hits: Option<Vec<_>> = self
+            .rails
+            .iter()
+            .zip(here.0)
+            .enumerate()
+            .map(|(i, (rail, walked))| {
+                rail::headings(&rail.spans().ok()?, walked?, at, RailKnot::of(knots, i))
+            })
+            .collect();
+        let world = at.0.to_vec().length() + anchor.to_vec().length() + d.length();
+        let one = |side: usize| -> Option<SectionMotion> {
+            let [(t, t_off), (k, k_off)] = *sides.get(side)?;
+            // a crossing's velocity, how far off it may be, and how far off the crossing
+            let moves = |r: Point3, heading: &[rail::Heading; 2]| -> Option<(Vec3, f64, f64)> {
+                let rail::Heading { along, off, beside } = *heading.get(side)?;
+                let (through, off) = (along.dot(t), off + t_off + scx_num::certified::gamma(8));
+                let least = through.abs() - off;
+                if least.is_nan() || least <= off {
+                    return None;
+                }
+                let w = r - at.0;
+                let r_off =
+                    (w.dot(t).abs().max(beside) + scx_num::certified::gamma(16) * world) / least;
+                let passes = 1.0 - k.dot(w);
+                let velocity = along * (passes / through);
+                let passes_off = k_off * w.length()
+                    + k.length() * r_off
+                    + scx_num::certified::gamma(8) * (1.0 + k.length() * w.length());
+                let velocity_off =
+                    (velocity.length() * off + passes.abs() * off + passes_off) / least;
+                Some((velocity, velocity_off, r_off))
+            };
+            let ((velocity, v_off, a_off), (to, to_off, r_off)) =
+                match (hits.as_ref()?.as_slice(), places.as_slice()) {
+                    ([r], &[p]) => ((t, t_off, 0.0), moves(p, r)?),
+                    ([a, b, ..], &[p, q, ..]) => (moves(p, a)?, moves(q, b)?),
+                    _ => return None,
+                };
+            let (length, u) = (d.length(), d.normalized()?.as_vec());
+            let change = to - velocity;
+            let size = change.dot(u) / length;
+            let turned = (a_off + r_off) / length;
+            let rate_off = (v_off + to_off + 4.0 * change.length() * turned) / length;
+            let (grow, stretch) = match self.fit {
+                RailFit::Scale => (size, None),
+                RailFit::Stretch => (0.0, Some((u, size))),
+            };
+            let spin = change.dot(t.cross(u)) / length;
+            let rates = k.length() + spin.abs() + size.abs();
+            let unsure = [
+                // the point turned about is off by as much as its crossing
+                v_off + 2.0 * rates * a_off,
+                2.0 * rate_off
+                    + k_off
+                    + 4.0 * size.abs() * turned
+                    + rates * (2.0 * t_off + scx_num::certified::gamma(16)),
+            ];
+            (turned <= 0.125 && unsure.iter().all(|x| x.is_finite())).then_some(SectionMotion {
+                at: anchor,
+                velocity,
+                tangent: t,
+                turn: t.cross(k) + t * spin,
+                grow,
+                stretch,
+                unsure,
+            })
+        };
+        [one(0), one(1)]
+    }
+
+    /// Whether a profile in a plane of unit normal `normal`, its points within `reach` of the
+    /// path's start, is proved to cross every section one way along a path that is one straight
+    /// line but for its rounding, `line` (PF6917). `false` says nothing.
+    ///
+    /// Let `T` be the path's tangent, `n = T - q` the section's normal scaled to `n . T = 1` (`q`
+    /// square to `T`, `|q| = L` its slope), and `w` a point's place from the anchor, `w_s` its part
+    /// square to `T`. The point moves at `T (1 - k . (x - c)) + e_a + (g + s J) w_s + k (T . w)`:
+    /// `k` the path's curvature, `c` its point, `J` the quarter turn about `T`, `e_a` the anchor's
+    /// speed square to `T`, `(g, s) = (d' . u, d' . J u) / |d|`. A wall crosses its section one way
+    /// while `n` times that is positive, so while
+    ///
+    /// `q . e_a + q . (g + s J) w_s + |k| (|x - c| + L |T . w|) < 1`.
+    ///
+    /// - A rail leaning off `T` by at most `m` moves on at `m (1 + |k| |r - c|)` square to it, so
+    ///   `|d'| <= e_a + e_b`, and the control points bound `|d|` below, across the start's line.
+    /// - Sized both ways by `z = |d| / |d0|`, the slope is the drawn one over `z` and `w_s` the
+    ///   drawn one times `z`: the second term is at most `L0 |d'| / |d|` times the drawn reach,
+    ///   whatever `z` is.
+    /// - Stretched across only, slope and reach each grow by no more than `max(1, 1 / z)` and
+    ///   `max(1, z)`, and `|g| + |s| <= sqrt(2) |d'| / |d|`.
+    ///
+    /// All of it is of rails that cross each section's plane exactly. An end of a rail within the
+    /// resolution of the path's first or last plane, and not on it, is taken for a crossing
+    /// there: that section stands off the ones beside it by as much, which no bound of the
+    /// rails' slopes holds, and `false` is given.
+    #[must_use]
+    pub fn crosses_one_way(&self, normal: Vec3, reach: f64, line: NearLine) -> bool {
+        use scx_num::certified::gamma;
+        let t = self.t0.as_vec();
+        // two unit vectors' products, off by a few roundings of 1
+        let slope = (normal.cross(t).length() + gamma(8)) / (normal.dot(t).abs() - gamma(8));
+        let beside: Option<Vec<_>> = self
+            .rails
+            .iter()
+            .map(|rail| rail::beside_line(rail, self.s0, self.t0))
+            .collect();
+        let Some(beside) = beside else {
+            return false;
+        };
+        // an end that stands beside a plane it is taken to reach
+        let snapped = beside.iter().any(|r| {
+            let away = r.offsets.iter().map(|v| v.length()).fold(0.0, f64::max);
+            let on = r.off + line.off + (line.lean + gamma(16)) * away;
+            r.ends.iter().any(|e| {
+                [0.0, line.end].iter().any(|plane| {
+                    let by = (e - plane).abs();
+                    by > on && by <= self.tiny + on
+                })
+            })
+        });
+        if snapped {
+            return false;
+        }
+        let still = rail::NearRail {
+            offsets: vec![Vec3::ZERO],
+            lean: 0.0,
+            ends: [0.0; 2],
+            off: 0.0,
+        };
+        let (a, b, alone) = match beside.as_slice() {
+            [r] => (&still, r, true),
+            [a, b, ..] => (a, b, false),
+            [] => return false,
+        };
+        // each offset within the roundings of its point's own place, a path's within `off`
+        let furthest = |v: &[Vec3]| v.iter().map(|v| v.length()).fold(0.0, f64::max);
+        let off = 2.0 * (line.off + a.off + b.off + gamma(16) * self.s0.to_vec().length());
+        // the line across runs from a point of the one rail's hull to one of the other's: read
+        // along and square to the start's, the least and the most by each rail's own extent
+        let extent = |v: &[Vec3], along: Vec3| {
+            v.iter()
+                .map(|v| v.dot(along))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                    (lo.min(x), hi.max(x))
+                })
+        };
+        let span = |along: Vec3| {
+            let ((a0, a1), (b0, b1)) = (extent(&a.offsets, along), extent(&b.offsets, along));
+            (b0 - a1, b1 - a0)
+        };
+        let u = self.u0.as_vec();
+        let ((least, most), (from, to)) = (span(u), span(t.cross(u)));
+        let most = fmath::hypot(most.abs().max(least.abs()), to.abs().max(from.abs()))
+            .min(furthest(&a.offsets) + furthest(&b.offsets));
+        // in the plane square to `T`, not to the line
+        let across = 1.0 + line.lean;
+        let (least, most) = (least - off, (most + off) * across);
+        let (away_a, away_b) = (
+            (furthest(&a.offsets) + off) * across,
+            (furthest(&b.offsets) + off) * across,
+        );
+        // the tangent of two leans' sum
+        let speed = |lean: f64, away: f64| {
+            (lean + line.lean) / (1.0 - lean * line.lean) * (1.0 + line.bend * away)
+        };
+        let (e_a, e_b) = (
+            if alone { 0.0 } else { speed(a.lean, away_a) },
+            speed(b.lean, away_b),
+        );
+        let start = self.d0.length();
+        let steep = slope * ((start + off) / least).max(1.0);
+        let grown = (most / (start - off)).max(1.0);
+        let far = reach + self.a0.distance(self.s0) + off;
+        let rate = (e_a + e_b) / least;
+        let moved = match self.fit {
+            RailFit::Scale => steep * e_a + slope * far * rate,
+            RailFit::Stretch => steep * (e_a + core::f64::consts::SQRT_2 * far * grown * rate),
+        };
+        let wide = far * grown * (1.0 + steep);
+        let bent = line.bend * (away_a + wide * (1.0 + steep * steep));
+        slope >= 0.0
+            && line.lean < 0.5
+            && a.lean.max(b.lean) * line.lean < 0.5
+            && least > 0.0
+            && start > off
+            && (moved + bent) * (1.0 + gamma(64)) < 1.0
+    }
+
+    /// The rails' own knots between two stations of one walk, their crossings `from` and
+    /// `to` ([`place`](Self::place)), where the walls may crease as at the path's joints
+    /// (PF6801): all but those a rail runs across as one curve.
+    #[must_use]
+    pub fn corners_between(&self, from: RailsAt, to: RailsAt) -> Vec<RailKnot> {
+        self.rails
+            .iter()
+            .zip(from.0.into_iter().zip(to.0))
+            .enumerate()
+            .filter_map(|(i, (rail, (a, b)))| Some((i, rail::corners_between(rail, a?, b?))))
+            .flat_map(|(rail, found)| {
+                found
+                    .into_iter()
+                    .map(move |(knot, at)| RailKnot { rail, knot, at })
+            })
+            .collect()
+    }
+
+    /// How far the station at `at`, whose crossings are `here`, may carry a point of the
+    /// section from where the rails carry it beside the station, for standing for `knots`
+    /// that are not all at its plane: its anchor, the most that is off, and what a point is off per
+    /// its length from the anchor. `None` where it is not told.
+    ///
+    /// The line across is off by what its two ends are, `e`: sized both ways the section turns and
+    /// grows by `e / |d|` of itself, stretched by at most twice that, `|d|` the least it may be.
+    /// Bounds with their rounding in them, none of it taken off: `None` where they settle nothing.
+    #[must_use]
+    pub fn strays(
+        &self,
+        at: (Point3, UnitVec3),
+        here: RailsAt,
+        knots: &[RailKnot],
+    ) -> Option<(Point3, [f64; 2])> {
+        let found = across(self.rails, at, self.tiny, Stop::At(0.0), here).ok()?;
+        let mut off = [0.0; 2];
+        for (i, ((rail, walked), off)) in self.rails.iter().zip(here.0).zip(&mut off).enumerate() {
+            if let Some(knots) = RailKnot::of(knots, i) {
+                *off = rail::strays(rail, walked?, at, knots)?;
+            }
+        }
+        let [a, b] = off;
+        let anchor = if self.rails.iter().count() > 1 {
+            a
+        } else {
+            0.0
+        };
+        let share = match self.fit {
+            RailFit::Scale => 1.0,
+            RailFit::Stretch => 2.0,
+        };
+        // the least the line across may be, its own rounding and what its ends are off taken away
+        let world = at.0.to_vec().length() + found.anchor.to_vec().length() + found.d.length();
+        let least = found.d.length() - scx_num::certified::gamma(16) * world - (a + b);
+        let turned = share * (a + b) / least;
+        (least > 0.0 && turned.is_finite()).then_some((found.anchor, [anchor, turned]))
+    }
+}
+
+/// What [`across`] finds at a station.
+struct Across {
+    anchor: Point3,
+    /// The line across, square to the tangent.
+    d: Vec3,
+    here: RailsAt,
+    /// Each rail's crossing as it stands on its rail: off the plane by up to the resolution
+    /// where the rail ends beside it.
+    hits: Vec<Point3>,
 }
 
 /// The anchor at the station through `at` (its point and unit tangent), and the line across
@@ -1063,7 +1443,7 @@ fn across(
     tiny: f64,
     stop: Stop,
     from: RailsAt,
-) -> Result<(Point3, Vec3, RailsAt), MakeError> {
+) -> Result<Across, MakeError> {
     let mut hits = Vec::with_capacity(2);
     let mut here = [None; 2];
     for (((rail, r), x), from) in rails.iter().enumerate().zip(&mut here).zip(from.0) {
@@ -1081,7 +1461,12 @@ fn across(
         [] => (at, Vec3::ZERO),
     };
     let t = tangent.as_vec();
-    Ok((anchor, v - t * v.dot(t), RailsAt(here)))
+    Ok(Across {
+        anchor,
+        d: v - t * v.dot(t),
+        here: RailsAt(here),
+        hits,
+    })
 }
 
 /// Where a skin through the sweep's stations puts them, as fractions of the path's arc
