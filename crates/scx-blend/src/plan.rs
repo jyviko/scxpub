@@ -5341,8 +5341,10 @@ enum Closing {
 }
 
 /// Whether each of `edges` has its two faces tangent at its end at `v`, so that a round of either
-/// closes on `v`. A section between faces that open by the sine `s` is the size times `s` wide, so
-/// they are tangent where that is within the tolerance `tol`: `within` is `tol` over the size.
+/// closes on `v`. A round of radius `r` between faces that open by the sine `s` has a section `r s`
+/// wide, so they are tangent where that is within the tolerance `tol`: `within` is `tol` over the
+/// size. The width is that of a round by its radius alone: a chamfer is held to the same sine by
+/// its setback, and a law by its largest size.
 ///
 /// It is the end's own normals that decide ([`crate::end_read`]), at a pole the limits the edge
 /// comes in to: how long the edge is, how it is split and how its curve is parameterised have no

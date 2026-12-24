@@ -155550,10 +155550,13 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - **Rounds that share the point (PF7170).** Two valleys that go on into each other at a point where the round has no width were planned as a joint, and
   their rails there were not proved apart. The plan leaves each to close on the point (`plan::closes_at`), and `spans_apart` halves a pair of spans it cannot
   hold apart, at most ten times.
-- **What tells that a round closes there** is the angle the faces open by at the point: a section of size `r` is `r` times its sine wide, so it is closed
-  where that is within the tolerance. Nothing along the edge comes into it, so neither its length nor a split of it. At a pole a face has no normal of
+- **What tells that a round closes there** is the angle the faces open by at the point: the section of a round of radius `r` is `r` times its sine wide, so it is closed
+  where that is within the tolerance (a chamfer is held to the same sine by its setback, and a law by its largest size, neither of which is a width). Nothing along the edge comes into it, so neither its length nor a split of it. At a pole a face has no normal of
   its own, and a net's pole stored a rounding off one point (PF6850's ball) gives any direction for one: there it is the limit the edge comes in to,
   on the parameter its pcurve ends at (`end_read`; `NurbsSurface::pole_normal`, which now carries a bound on its error; a cone's apex and a turned face's end in closed form).
+  A net creased along a knot has two limits at a pole on it, and the edge's is the one over the piece its pcurve comes in from (`end_read::sides`; review 1238S): along the crease, the
+  piece its face lies on; where neither says and the two differ, or where a limit of the second order or more turns with the line in, the normal is not read. An edge's own direction at an end is taken from inside its interval.
+  Controls, in each of the eight ways a net can be stored: `end_read::tests`.
   Where the normals do not decide (a pole of higher order, or an opening at the tolerance to the last places), both modes refuse (`trace_closing_undecided`, with the vertex);
   `plan::closing_tests` holds one body of each kind. A hint for Sample, the faces a 1024th of the edge in, stood here on the branch with a debt of its own and was taken out: on
   ten bodies whose end was not read (openings within 1e-8 of the tolerance, a pole of the fifth order, edges that stand still at the vertex) no blend built with it. `trace::tangent_end` reads the same normals, so the plan and the trace agree.
