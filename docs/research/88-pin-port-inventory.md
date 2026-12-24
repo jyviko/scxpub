@@ -160304,3 +160304,31 @@ Deleting one of two flats that cross on a ball (`scx-local`, `delete/ball_gap.rs
   junction: the heal does not close a rim into one edge from a vertex of the seam or a pole (`can_rewrite_joint`), nor did it before. And where the face had
   no seam left, the new one may stand on another meridian.
 - sampled: none. retries: none.
+## `PF8316` as built (2026-12-24): a crossing of nets read as planes states how far both move it
+- The fault: a prism's top, bowed by `h`, and its end, bowed by `k`, are nets the Boolean reads as the planes nearest them (row PF907). At
+  their edge they stand `0.68 h` and `0.07 k` off those planes. The edge was recorded within the larger of the two readings' bounds. It is off
+  the nets' own crossing by both distances at once: at 3e-6 each `2.051e-6` is measured and `2.040e-6` was stated. The certificate claims only
+  the distance from each face, which held; a round that then rolls past the side owes a proof on that edge, the claim goes with the
+  certificate, and the figure left was false. Row PF7157 saw it at 1e-6 each (`6.800e-7` for `6.836e-7`); on this base that edge states no
+  figure there (it lies `9.94e-7` off, inside the resolution).
+- Now `2.885e-6`: each reading's bound is over its whole face, `0.68` of the bow for the end too, so the figure is an upper one, up to
+  `sqrt(2)` over the larger bound at a right angle and more at a sharper one.
+- Sweep, on these prisms only and before the figure was rounded outward: top and end each 0 and 1e-7 to 9e-6, both signs, promotion on and
+  off, both modes, 676 cases, each edge measured at 65 points. Measured so, an edge fell short in 32 before (all this edge, promotion off, by
+  up to 0.53 %) and in none after. A check of samples, no proof. No case changed between built, refused and undecided.
+- The writer is stage 5's record of a section (`Build::read_shift`, `imprint.rs`): a crossing of two faces read as planes records what the two
+  bounds move it, `sqrt(a^2 + b^2 + 2 |cos| a b) / sin`, as a crossing of two nets with a gap does (row PF2656, docs/09 §3). The angle is one
+  number, so nothing is sampled. The dot products and `|m x n|^2 = |m|^2 |n|^2 - (m.n)^2` of the stored normals are exact and the rest is
+  rounded outward (`planes_shift`): the floating cross product cancels at a shallow crossing, 5.55e-14 of it at 2e-4 rad. Where no finite
+  figure is proved the edge states none and owes `NetGap`; no crossing is known that gets there. A contact keeps the larger bound. The basis is unchanged, `CurveOnSurfaces`, which a larger bound still meets.
+- Open: a crossing of a cylinder or a torus read keeps the larger bound, its distance from each face, and is still short of the crossing where
+  the certificate goes. The angle form was tried there and taken out: the two equal tubes of `1615-crossed-lofted-tubes` touch where their
+  sections meet, the form is unbounded beside the touch, and the union main builds was refused
+  (`shorter_than_resolution`, both modes), as were crossed tubes and a touched torus of three `scx-boolean` tests.
+- Unchanged: each use's bound, the bodies, and every edge with one side read at no distance.
+- Sampled: none new. Retries: none. Slow-downs: none measured; the work added is one formula a section.
+- Tests: `scx-boolean` `two_planes_bounds_move_their_line_to_the_strips_far_corner`,
+  `a_shallow_crossing_of_turned_planes_is_not_understated` (against the exact figure, one-sided) and
+  `a_crossing_with_no_bound_proved_states_none_and_owes_it`; `scx-blend/tests/net_runoff.rs`
+  `an_edge_between_two_nets_read_as_planes_states_its_distance_from_their_crossing` and
+  `a_round_past_the_side_of_two_bowed_nets_overstates_no_edge`.

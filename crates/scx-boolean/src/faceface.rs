@@ -406,6 +406,11 @@ pub(crate) struct FaceFace {
     /// surface where read as itself), by the same key: what the section's walls are, where
     /// stage 5 bounds the gaps' shift of their crossing (row PF3006, `Imprint::net_shift`).
     pub(crate) net_reads: BTreeMap<[FaceId; 2], [Surface; 2]>,
+    /// The face pairs the closed forms answered with a net read as the plane, cylinder or torus
+    /// it is ([`crate::reading`]): the surfaces they were asked of, and each side's bound from
+    /// its reading, in mm. A crossing of two planes is recorded within what the two bounds move
+    /// it (row PF8316, `Build::read_shift`).
+    pub(crate) readings: BTreeMap<[FaceId; 2], ([Surface; 2], [f64; 2])>,
     /// The face pairs whose tangent contact pinched a wall between two voids, answered by
     /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
     /// other there lies inside the mouth and is no contact.
@@ -8191,8 +8196,9 @@ fn pairs<'o>(
                 stop,
             )?;
             touching.extend(answer.as_ref().and_then(|r| r.touch));
-            let read = answer.and_then(|r| Some((Found::read(&r)?, r.gaps)));
-            if let Some((f, [ga, gb])) = read {
+            let read = answer.and_then(|r| Some((Found::read(&r)?, r.surfaces, r.gaps)));
+            if let Some((f, walls, [ga, gb])) = read {
+                out.readings.insert([fa, fb], (walls, [ga, gb]));
                 (acc_a, acc_b) = (widened(pa_acc, ga)?, widened(pb_acc, gb)?);
                 reach = ops.coincidence(acc_a, acc_b);
                 film = ga + gb;
