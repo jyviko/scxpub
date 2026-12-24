@@ -112,6 +112,7 @@ mod one_wall_twice;
 mod outline_cuts_rims;
 mod pair;
 mod paraboloid_cup;
+mod parted_wall;
 mod patch;
 mod patch_curvature;
 mod patch_tangent;
