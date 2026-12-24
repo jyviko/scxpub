@@ -8,6 +8,9 @@
 //! Where the slit leans, the two ends of the strip may lie beside each other there. Where they
 //! lap, no blend face trimmed at the two crossings bounds a body. It is read off the two rails alone, once the
 //! turns are placed and before any face goes into the body.
+//!
+//! The rails and how the faces end decide it, not the section: a strip that laps itself bounds no
+//! body between two rounds either, so rounds are read by the same rule as chamfers.
 
 use scx_brep::{Brep, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -17,7 +20,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use crate::geom::{BlendFace, FaceRail};
+use crate::geom::{BlendFace, FaceEnd, FaceRail};
 use crate::insert::{InsertError, spend};
 
 /// The face on which the strip between two shared rails laps itself, with the vertex at one of
@@ -59,7 +62,11 @@ pub(crate) fn passed(
             .take_while(|(_, b, _)| b.face == a.face);
         for (j, b, [b0, b1]) in on_face {
             let near = |p: &Point3, q: &Point3| p.distance(*q) <= within;
-            if i == j || !((near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0))) {
+            let turned = |k: usize| faces.get(k).is_some_and(|f| turned_at_both_ends(f));
+            if i == j
+                || !((near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0)))
+                || !(turned(*i) && turned(*j))
+            {
                 continue;
             }
             let Some(s) = body.face(a.face).map(scx_brep::Face::surface) else {
@@ -78,6 +85,16 @@ pub(crate) fn passed(
         }
     }
     Ok(None)
+}
+
+/// Whether `f` ends at both its ends in another blend or on a face, not where its chain runs on or
+/// closes: the ends of a strip are turns. A round of a whole circle's edge has rails that close, all
+/// their ends one point; two such rails on one circle of a wall (a boss as high as its two rounds)
+/// are two bands that touch, not a strip whose crossings are a turn apart, though their points are
+/// the same. Told by how the faces end, never by how near the ends are: a slit's two crossings come
+/// as near as that just where its turns meet.
+fn turned_at_both_ends(f: &BlendFace) -> bool {
+    !(f.ends.iter()).any(|e| matches!(e, FaceEnd::Join { .. } | FaceEnd::Seam { .. }))
 }
 
 /// The closed face round which two shared rails of the turn at `v` run a whole turn with no
