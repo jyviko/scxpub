@@ -983,12 +983,13 @@ fn crease_clean<'b>(
     shared: &[EdgeId],
     zone: f64,
     spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
+    most: band::crease::Cells,
     budget: &mut Budget,
     asked: &mut crate::gaps::PairAsked,
 ) -> bool {
     let allowed = asked.allowed;
     on_share(budget, asked, |own| {
-        band::crease::plane_crease_clean(faces, shared, allowed, zone, spans, own)
+        band::crease::plane_crease_clean(faces, shared, allowed, zone, spans, most, own)
     })
 }
 
@@ -2369,7 +2370,19 @@ fn pair<'n, 'b: 'n>(
     let mut creased = !plane(a) && !plane(b);
     if band::crease::across_the_box([a, b], &shared, allowed, spans) {
         creased = true;
-        if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
+        let most = band::crease::Cells::Most;
+        if crease_clean([a, b], &shared, zone, spans, most, budget, &mut out.asked) {
+            return Ok(());
+        }
+    } else if !slow && tied.is_none() && !creases.is_empty() && (plane(a) || plane(b)) {
+        // A plane and a net that leave each other at a crease along a side of the net: the
+        // heights over the plane decide it in some cells, where the bands beside it cut the
+        // edge into pieces and prove every pair of them (row PF7708). Chosen from the faces'
+        // kinds and folds, before anything is asked.
+        // perf: PF7708: a pair these cells leave undecided (at most `FEW_CELLS` of them) pays
+        // for them and is banded and asked as before.
+        let few = band::crease::Cells::Few;
+        if crease_clean([a, b], &shared, zone, spans, few, budget, &mut out.asked) {
             return Ok(());
         }
     }
@@ -3096,7 +3109,15 @@ fn pair<'n, 'b: 'n>(
             // The crease proof where it was not tried before the strips (above).
             if !creased {
                 creased = true;
-                if crease_clean([a, b], &shared, zone, spans, budget, &mut out.asked) {
+                if crease_clean(
+                    [a, b],
+                    &shared,
+                    zone,
+                    spans,
+                    band::crease::Cells::Most,
+                    budget,
+                    &mut out.asked,
+                ) {
                     return Ok(());
                 }
             }
