@@ -363,6 +363,9 @@ impl Assembler<'_> {
     /// file explains it either way, and it is the flat's: its loop, where the two run the rim the
     /// same way, or its sense, where they run it against each other. A rim written wrong would
     /// leave the flat right in itself.
+    ///
+    /// Not a lune the flats beside it left open ([`Self::settle_lunes`]): a void's shell may face
+    /// either way, so there a flat that is right in itself still names no side.
     pub(super) fn rim_contradicted(&self, fi: usize) -> Option<bool> {
         let f = self.faces.get(fi)?;
         let [mine] = f.loops.as_slice() else {
@@ -372,6 +375,7 @@ impl Assembler<'_> {
         let sphere = matches!(surface, Surface::Sphere(_));
         if !(sphere || revolution(surface).is_some())
             || self.neighbours.settled(fi)
+            || self.narrower_lune(f.entity)
             || has_seam(&f.loops)
             || !self.points_on_loops(f)
             || self.shells.get(f.shell)?.role == ShellRole::Sheet
@@ -414,6 +418,13 @@ impl Assembler<'_> {
             (true, true) => (!sphere).then_some(false),
             (false, false) => flat.then_some(false),
         }
+    }
+
+    /// Whether the face of `entity` was taken as the narrower of the two lunes of its loop.
+    fn narrower_lune(&self, entity: u64) -> bool {
+        self.notes
+            .iter()
+            .any(|n| matches!(n, Note::NarrowerLune { face, .. } if *face == entity))
     }
 
     /// Whether the loops of face `gi` with an edge in `rim` run the right way round, the face on

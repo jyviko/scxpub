@@ -159369,6 +159369,7 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
 - **Refused by name**: two faces of one shell on one sphere on the same side of an edge only they use, `BuildError::Folded` (`step_folded_faces`).
 - A settled face for which no seam is found is refused as waiting for one (`step_waits_seamless`), and never turned over when it is written: turned, it lay over the faces beside it and a right file was refused as folded.
 - Not changed: holed and slit faces, loose points, a lone face, tori, revolutions, spheres written as NURBS.
+- A lune PF6038 took as the narrower of two stays so: a void's shell may face either way, so its flats name no side. This holds where the lune's ends are its sphere's poles; elsewhere a right flat's word is taken.
 - `kin_overlaps` is gone from the sphere route; the run's point test takes its place.
 - **Measured.** 696 made files (a ball in octants, and cut flat, six frames): all right; before, up to 141 closed wrong bodies, some of files that contradict themselves; the pin 171 wrong and 33 refused. The 897 ways to group the
   octants into faces, any of them reversed or with one `same_sense` wrong, a sample of 25980: 24278 read as the ball and 1702 are refused, none a wrong body. Main reads none of those 1702 right either, and over 400 as closed wrong bodies.
