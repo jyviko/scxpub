@@ -56,7 +56,8 @@
 //! each wall's strip along its corner edge holds every point that close to its boundary
 //! (the proof above), and what is left of the two is apart by about twice the strip.
 //! Chosen from the topology before anything is asked. So too a side along a shared edge whose
-//! recorded distance from a face is more than the narrow strip (row `PF1992`): a traced
+//! recorded distance from a face is more than the narrow strip, where one of the two faces is
+//! procedural (row `PF1992`): a traced
 //! chamfer's rail stands up to its fit's accuracy off the wall, so there the two faces cross
 //! where their common edge weaves about it, in and out of a narrow strip, and the search met
 //! that crossing touching its own box and refused. Every point of such a strip is within the
@@ -2620,7 +2621,11 @@ fn pair<'n, 'b: 'n>(
         };
         // So are the sides along a shared edge that is known to its faces no nearer than the
         // narrow strips are wide (module doc, "Rim strips"; row PF1992).
+        // Between two analytic faces the narrow strips stand: a wider cut only moves the
+        // search's cell edges there (two tubes at a bend's end were no longer decided).
+        let traced = [a, b].map(|f| matches!(f.surface(), Surface::Procedural(_)));
         let loose: Vec<EdgeId> = (shared.iter().copied())
+            .filter(|_| traced.contains(&true))
             .filter(|&e| {
                 let known = |f: Face<'_>| {
                     f.uses().filter(|u| u.edge().id() == e).any(|u| {
