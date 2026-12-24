@@ -154237,3 +154237,17 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   `rim_bite_across_the_seam`, `rim_bite_across_the_seam_chamfer`, `two_bites_round`, `two_bites_chamfer`.
 - Left: rounds higher than the wall over two bites are still refused (`Unrolled`, `NotPlane`), by the pin too (BlendFailed).
 - sampled: none. retries: none new. splits: none.
+
+
+## PF7783 as built (12-24)
+
+A blend wider than the face before a wall's foot was cut under the wall on nets with nothing said,
+where stored planes stop on it (PF5612): 1577.5 for 1580 on a stepped bar, 35581.8579 for
+35583.9624 on a bar on a pin. PF6951 mended it: the band is read on the planes promotion proves,
+and a foot not read in closed form is judged, never passed by. This slice adds the tests alone
+(`scx-blend::net_wall_foot`), each size against its closed form.
+
+- The bar's twin builds the planes' size with geometry promotion on, and is refused for the wall by
+  name with it off. The pin's twin, whose wall is a curved net, is refused by name either way: the
+  route into the walls takes no such wall.
+- sampled: none new. retries: none. splits: none. No pin function was ported.

@@ -417,3 +417,115 @@ fn a_boss_elsewhere_costs_the_net_twin_no_blend() {
         }
     }
 }
+
+/// `size` on the edge at `at` as two chamfers, the chord of a ball and a distance, and as a
+/// round, on `body` and its net twin, under Prove and Sample, geometry promoted or not: each takes
+/// what stopping on the wall takes, `[chamfer, round]`. The twin takes no other amount: where
+/// `builds` does not say that it builds with its planes read as planes, and wherever they are not
+/// read, it is refused for the wall by name.
+fn stops_or_is_refused(
+    what: &str,
+    body: &Brep,
+    (at, size): ([f64; 3], f64),
+    want: [f64; 2],
+    builds: bool,
+) {
+    let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    let [chamfer, round] = want;
+    let kinds = [
+        (Size::Radius(mm(size)), Section::Chord, chamfer),
+        (
+            Size::Chamfer(Chamfer::Equal(mm(size))),
+            Section::Chord,
+            chamfer,
+        ),
+        (Size::Radius(mm(size)), Section::Circle, round),
+    ];
+    for (nets, b) in [(false, body), (true, &net)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for promote in [true, false] {
+                for (size, section, want) in &kinds {
+                    let what = format!("{what}, nets {nets}, {proofs:?}, {promote}, {size:?}");
+                    let ask = BlendAsk {
+                        edges: vec![edge_at(b, at)],
+                        size: size.clone(),
+                        section: *section,
+                    };
+                    let must = !nets || (builds && promote);
+                    match takes_with(b, ask, (proofs, promote)) {
+                        Ok(got) => {
+                            assert!((got - want).abs() < 1e-6, "{what}: {got}, not {want}");
+                        }
+                        Err(e) => assert!(!must && is_the_wall_s(&e), "{what}: {e:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row `PF7783`: a blend wider than the tread it lies on, 3 deep before the riser. Its net twin was
+/// cut under the riser with nothing said (a chamfer of 3.5 left 1577.5 of the part for 1580).
+#[test]
+fn a_blend_wider_than_a_tread_is_not_cut_under_the_riser_on_nets() {
+    let bar = extrude_xy(
+        polygon(&[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [7.0, 5.0],
+            [7.0, 10.0],
+            [0.0, 10.0],
+        ]),
+        vec![],
+        0.0,
+        20.0,
+    );
+    for d in [3.5, 5.0] {
+        // the round's section over the tread, `x` in from the edge: `x = d - d cos a`
+        let end = scx_num::fmath::acos((d - 3.0) / d);
+        let round = simpson(
+            |a| d * (1.0 - scx_num::fmath::sin(a)) * d * scx_num::fmath::sin(a),
+            0.0,
+            end,
+        );
+        let want = [20.0 * (3.0 * d - 4.5), 20.0 * round];
+        let what = format!("bar {d}");
+        stops_or_is_refused(&what, &bar, ([10.0, 5.0, 10.0], d), want, true);
+    }
+}
+
+/// Row `PF7783`: a bar on a pin of radius 8 under its middle, the bar's lower edge 10 from the
+/// pin's axis blended by 3: the pin stands in the band from 2 in. What it holds up is kept, over
+/// its chord `16 sin a` at `10 - 8 cos a` in. The net twin, whose pin is a curved net the route
+/// into the walls does not take, was cut under the pin (35581.8579 for 35583.9624); it is refused.
+#[test]
+fn a_bar_s_edge_over_a_pin_is_not_cut_under_the_pin_on_nets() {
+    let bar = extrude_xy(
+        polygon(&[[-50.0, -10.0], [50.0, -10.0], [50.0, 10.0], [-50.0, 10.0]]),
+        vec![],
+        30.0,
+        45.0,
+    );
+    let up = [0.0, 0.0, 1.0];
+    let body = union(&cylinder([0.0; 3], up, 8.0, 30.0), &bar);
+    let (sin, cos) = (scx_num::fmath::sin, scx_num::fmath::cos);
+    let kept = |depth: &dyn Fn(f64) -> f64| {
+        let end = scx_num::fmath::acos(7.0 / 8.0);
+        simpson(
+            |a| depth(10.0 - 8.0 * cos(a)) * 16.0 * sin(a) * 8.0 * sin(a),
+            0.0,
+            end,
+        )
+    };
+    let round = |t: f64| 3.0 - (9.0 - (3.0 - t) * (3.0 - t)).sqrt();
+    let want = [
+        450.0 - kept(&|t| 3.0 - t),
+        100.0 * 9.0 * (1.0 - PI / 4.0) - kept(&round),
+    ];
+    assert!(
+        (vol(&body) - want[0] - 35_583.962_404).abs() < 1e-5,
+        "{want:?}"
+    );
+    stops_or_is_refused("pin", &body, ([0.0, -10.0, 30.0], 3.0), want, false);
+}
