@@ -32,7 +32,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::blend::{Section, Support};
 
@@ -72,7 +72,8 @@ struct Read {
     faces: [FaceId; 2],
     supports: [Support; 2],
     /// The faces' own surfaces as supports: `supports`, but for a closed net, which `supports`
-    /// holds unrolled across its seam ([`across_seams`]).
+    /// holds unrolled across its seam ([`across_seams`]), save where a ball's foot is reached
+    /// over its pole ([`over_a_pole`]).
     own: [Support; 2],
     offsets: [f64; 2],
     /// Its edge's ends: the point and the edge's direction.
@@ -212,8 +213,9 @@ pub(super) fn cut_seams(
             let Some(near) = feet(&r.own, c, budget, stop)? else {
                 continue;
             };
-            for ((f, s), uv) in r.faces.into_iter().zip(&r.own).zip(near) {
-                if stands_off_seam(body, f, s.surface(), v, uv) {
+            for (((f, s), read), uv) in r.faces.into_iter().zip(&r.own).zip(&r.supports).zip(near) {
+                // a net read as it stands has its ball over the pole ([`over_a_pole`])
+                if s.surface() != read.surface() && stands_off_seam(body, f, s.surface(), v, uv) {
                     done.across.push((r.edge, f));
                 }
             }
@@ -307,7 +309,7 @@ fn read(
         return Ok(None);
     };
     let own = supports;
-    let supports = across_seams(&own);
+    let mut supports = across_seams(&own);
     let (curve, [ta, tb]) = curve_of(body, e)?;
     let ends = [(ta, Approach::Above), (tb, Approach::Below)].map(|(t, side)| {
         let jet = curve.jet::<1>(t, side);
@@ -319,22 +321,43 @@ fn read(
         let t = ta + (tb - ta) * f64::from(i) / 8.0;
         l + curve.jet::<1>(t, Approach::Above).d[0].length() * (tb - ta) / 8.0
     });
-    let mut balls = [None; 2];
-    for ((p, d), slot) in ends.into_iter().zip(&mut balls) {
-        let Some(mut uv) = feet(&own, p, budget, stop)? else {
-            continue;
-        };
-        *slot = super::centre_on(
-            &supports, &mut uv, offsets, p, p, d, scale, aim, budget, stop,
-        )
-        .map(|(c, _)| c);
-        spent(budget, stop)?;
-        // a net's pieces run on past its poles, where a solve can end on a ball that touches
-        // nothing
-        if let Some(c) = *slot
-            && touching_feet(&own, offsets, c, aim, budget, stop)?.is_none()
-        {
-            *slot = None;
+    let mut balls;
+    // at most once more for each net put back
+    loop {
+        balls = [None; 2];
+        let mut over = [false; 2];
+        for ((p, d), slot) in ends.into_iter().zip(&mut balls) {
+            let Some(from) = feet(&own, p, budget, stop)? else {
+                continue;
+            };
+            let mut uv = from;
+            let ball = super::centre_on(
+                &supports, &mut uv, offsets, p, p, d, scale, aim, budget, stop,
+            );
+            spent(budget, stop)?;
+            // a net's pieces run on past its poles, where a solve can end on a ball that
+            // touches nothing
+            let Some((c, _)) = ball else { continue };
+            let Some(near) = touching_feet(&own, offsets, c, aim, budget, stop)? else {
+                continue;
+            };
+            *slot = Some(c);
+            for (o, (s, (a, b))) in over
+                .iter_mut()
+                .zip(own.iter().zip(from.into_iter().zip(near)))
+            {
+                *o |= over_a_pole(s.surface(), a, b);
+            }
+        }
+        let mut put_back = false;
+        for ((s, o), over) in supports.iter_mut().zip(&own).zip(over) {
+            if over && s.surface() != o.surface() {
+                *s = o.clone();
+                put_back = true;
+            }
+        }
+        if !put_back {
+            break;
         }
     }
     Ok(Some(Read {
@@ -371,6 +394,27 @@ fn across_seams(own: &[Support; 2]) -> [Support; 2] {
             None => s.clone(),
         }
     })
+}
+
+/// Whether the way from `a` to `b` on a net that closes and has a pole is taken to lead over the
+/// pole and not across the seam: they stand more than a quarter of the way round apart. On a
+/// sphere, a point as near the pole and further round than that is nearer over the pole's side.
+/// The foot there is no crossing of the seam, and the net is read as it stands: the ball is
+/// found or not as before row `PF8037`.
+fn over_a_pole(surface: &Surface, a: Point2, b: Point2) -> bool {
+    let Surface::Nurbs(n) = surface else {
+        return false;
+    };
+    let Some((axis, round)) = unroll::closed_axis(n) else {
+        return false;
+    };
+    let (apart, sides) = match axis {
+        ParamAxis::U => (b.x - a.x, [Boundary::VMin, Boundary::VMax]),
+        ParamAxis::V => (b.y - a.y, [Boundary::UMin, Boundary::UMax]),
+    };
+    let apart = apart.abs();
+    apart.min(round - apart) > 0.25 * round
+        && sides.into_iter().any(|side| surface.collapsed_side(side))
 }
 
 /// A spent budget or a stop that a solve answered as "none found".
