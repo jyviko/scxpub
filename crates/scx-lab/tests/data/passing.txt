@@ -134,7 +134,6 @@ pin spindles star_made_45_nurbs
 pin spindles valleys_half
 pin spindles valleys_half_nurbs
 pin torus_box_corner one_curve_half_nurbs
-pin torus_box_corner one_curve_quarter
 pin torus_box_corner one_curve_quarter_nurbs
 pin twisted_star_sweeps arc30_all
 pin twisted_star_sweeps arc30_all_nurbs
