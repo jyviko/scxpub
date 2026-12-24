@@ -295,17 +295,17 @@ struct Failed {
     why: Result<String, BooleanError>,
 }
 
-impl core::fmt::Display for Failed {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Failed {
+    fn line(&self) -> String {
         match &self.why {
-            Ok(w) => write!(f, "{}: {w}", self.what),
-            Err(e) => write!(f, "{}: {e:?}", self.what),
+            Ok(w) => format!("{}: {w}", self.what),
+            Err(e) => format!("{}: {e:?}", self.what),
         }
     }
 }
 
 fn none(bad: &[Failed]) {
-    let lines: Vec<String> = bad.iter().map(ToString::to_string).collect();
+    let lines: Vec<String> = bad.iter().map(Failed::line).collect();
     assert!(bad.is_empty(), "{}", lines.join("\n"));
 }
 
