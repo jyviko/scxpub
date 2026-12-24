@@ -2418,18 +2418,22 @@ fn a_rib_between_two_nodes_is_part_of_the_section() {
     let side = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
     let side = Surface::Plane(Plane::new(side));
     // and t2 1257M point 1: the same rib on five knots 2^-33 apart, all within 1e-9 of the chord, is
-    // up and down again, twice its peak on a foot of no width to speak of
+    // up and down again, twice its peak on a foot of no width to speak of. As a sweep its rates are
+    // not enclosed over spans so thin, and it is not read: never read as the flat face beside it
     let close = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|k| 0.5 + k * scx_num::fmath::powi(2.0, -33));
-    let ribs = [(0.2, false), (0.6, true)]
-        .into_iter()
-        .flat_map(|(peak, crossed)| {
-            let broad = rib(peak).map(|face| (peak, crossed, face, truth(peak)));
-            let thin = rib_on(close, peak).map(|face| (peak, crossed, face, 1.0 + 2.0 * peak));
-            broad.into_iter().chain(thin)
-        });
+    let mut ribs = Vec::new();
+    for (peak, crossed) in [(0.2, false), (0.6, true)] {
+        ribs.extend(rib(peak).map(|face| (peak, crossed, face, truth(peak))));
+        let [swept, net] = rib_on(close, peak);
+        let foot = Point2::new(1.0, 0.0);
+        let read = super::alone(|w| super::section_arc(&swept, o, up, o, foot, w));
+        assert_eq!(read, None, "{peak}");
+        ribs.push((peak, crossed, net, 1.0 + 2.0 * peak));
+    }
     for (peak, crossed, face, want) in ribs {
         let foot = Point2::new(1.0, 0.0);
-        let len = super::alone(|w| super::section_arc(&face, o, up, o, foot, w)).unwrap();
+        let len = super::alone(|w| super::section_arc(&face, o, up, o, foot, w))
+            .unwrap_or_else(|| panic!("{peak}, want {want}: not read"));
         assert!((len - want).abs() < 2e-3 * want, "{peak}: {len} for {want}");
         let on_side = side.invert(
             Point3::new(0.0, 1.0, 0.0),

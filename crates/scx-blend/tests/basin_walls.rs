@@ -369,7 +369,12 @@ fn a_rim_between_nurbs_walls_turned_about_an_oblique_axis() {
         for map in [relations::turned(), relations::mirrored()] {
             let body = relations::moved(&body, &map).unwrap();
             let got = run(&body, edges.clone(), case.2, case.3).unwrap();
-            sound(&got.done.body);
+            // a rounding off their planes, as in [`a_rail_resting_on_another_edge_ends_there`]
+            let owed: &[Owed] = match case.3 {
+                Section::Chord => &[Owed::ChamferAlong],
+                _ => &[],
+            };
+            sound_owing(&got.done.body, owed);
             assert_eq!(counts(&got.done.body), counts(&straight));
             let (v, a) = measures(&got.done.body);
             assert!((v - case.4).abs() <= 1e-9 * case.4, "{v} != {}", case.4);
@@ -518,6 +523,7 @@ fn a_rail_resting_on_another_edge_ends_there() {
         (1.0, Some(relations::turned())),
         (1.0, Some(relations::mirrored())),
     ] {
+        let moved = map.is_some();
         let body = map.map_or_else(|| body.clone(), |m| relations::moved(&body, &m).unwrap());
         for (zones, want) in [
             (-2.0, [12, 27, 18]),
@@ -535,7 +541,10 @@ fn a_rail_resting_on_another_edge_ends_there() {
                 .unwrap_or_else(|e| panic!("{s} {zones}: {e:?}"))
                 .done
                 .body;
-            sound(&out);
+            // moved, the walls' stored points are a rounding off one plane: nets, whose distances
+            // are read between the stations and not proved (row PF1992, PF8080)
+            let owed: &[Owed] = if moved { &[Owed::ChamferAlong] } else { &[] };
+            sound_owing(&out, owed);
             assert_eq!(counts(&out), want, "{s} {zones}");
             // the front edge stays where it was, and the chamfer meets the front's plane off
             // it by at most this, along 60: what the faces' integral then lacks

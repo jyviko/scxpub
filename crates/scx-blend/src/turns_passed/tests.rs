@@ -158,7 +158,11 @@ fn a_meeting_is_two_points_within_the_room() {
         let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let curve = NurbsCurve::new(knots, vec![at(0.0), at(1.0)], None).unwrap();
         // one period on where it is the second
-        let on = Line2::new(Point2::new(off.signum(), 0.0), Vec2::new(0.0, 1.0)).unwrap();
+        let on = Line2::new(
+            Point2::new(if off > 0.0 { 1.0 } else { 0.0 }, 0.0),
+            Vec2::new(0.0, 1.0),
+        )
+        .unwrap();
         FaceRail {
             curve: Curve::Nurbs(Arc::new(curve)),
             on_support: Curve2::Line(on),
