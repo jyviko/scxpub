@@ -4,6 +4,7 @@
 
 mod blend;
 mod chord_moved;
+mod charted_wall_cap;
 mod common;
 mod defeature;
 mod delete;
