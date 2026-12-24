@@ -68,6 +68,7 @@ use crate::rib_march::Miss;
 use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
+mod one_turn;
 mod rail_x;
 mod sampled;
 
@@ -602,74 +603,16 @@ fn corner_end(r: &FaceRail, p: Point3) -> Point2 {
     r.on_blend.point(if near_lo { lo } else { hi })
 }
 
-/// Places along a joined spine at which [`spines_turn`] looks for its first point again: closer
-/// together than a rim's own bends, each found place then followed to its foot.
-const TURN_PLACES: u32 = 256;
-
 /// [`in_turn_about`] for the net of face `f`, whose own parameters do not repeat: where its spine
-/// closes on itself and `d` spans more than a turn of it, the turn about `at` (row `PF1992`).
-/// The net of a chamfer run nearly round a torus's rim covers the first of its sections twice
-/// once its ends are carried on, and the intersector's branch between the two chamfers was read
-/// on the far copy: the face's loop then crossed from one to the other and its area had the
-/// wrong sign.
+/// closes on itself and `d` spans more than a turn of it, one turn that holds `at` (row `PF1992`,
+/// [`one_turn::one_turn`]). The net of a chamfer run nearly round a torus's rim covers the first
+/// of its sections twice once its ends are carried on, and the intersector's branch between the
+/// two chamfers was read on the far copy: the face's loop then crossed from one to the other and
+/// its area had the wrong sign.
 fn in_spines_turn(f: &BlendFace, d: Extent2d, at: Point2, zone: f64) -> Extent2d {
-    let u = d.x_interval();
-    let turn = blend_of(f).and_then(|b| {
-        let own = b.spine().single().and_then(|c| c.domain().period());
-        // a rim of more edges than one, or one of a spline: its spine has no period of its own, and
-        // passes its first point again after a turn all the same
-        own.or_else(|| {
-            let inside = 0.1 * u.length();
-            [at.x, u.min() + inside, u.max() - inside]
-                .into_iter()
-                .find_map(|from| spines_turn(b.spine(), u, from, zone))
-        })
-    });
-    let Some(turn) = turn.filter(|&turn| u.length() > turn) else {
-        return d;
-    };
-    let near = Extent1d::new(
-        u.min().max(at.x - 0.5 * turn),
-        u.max().min(at.x + 0.5 * turn),
-    );
-    near.map_or(d, |near| Extent2d::from_intervals(near, d.y_interval()))
-}
-
-/// How far along the joined `spine` from `at` it passes its point there again, the same way, within
-/// `over`: a turn of a closed rim (row `PF1992`). Read at [`TURN_PLACES`] places, each one nearer the
-/// point than its neighbours followed to the foot of the perpendicular there, which must stand
-/// within `zone` of the point. `None` where it does not come back.
-fn spines_turn(spine: &Spine, over: Extent1d, at: f64, zone: f64) -> Option<f64> {
-    let jet = |t: f64| spine.jet::<1>(t, Approach::Above);
-    let start = jet(at);
-    let (p, ahead) = (start.point, start.d[0]);
-    let step = over.length() / f64::from(TURN_PLACES);
-    let place = |k: u32| over.min() + step * f64::from(k);
-    let far = |t: f64| spine.point(t).distance(p);
-    let mut turn: Option<f64> = None;
-    for k in 1..TURN_PLACES {
-        let here = far(place(k));
-        if here > far(place(k - 1)) || here > far(place(k + 1)) {
-            continue;
-        }
-        let mut t = place(k);
-        for _ in 0..32 {
-            let j = jet(t);
-            let by = (p - j.point).dot(j.d[0]) / j.d[0].length_squared();
-            if !by.is_finite() {
-                break;
-            }
-            t += by.clamp(-step, step);
-            if by.abs() <= 4.0 * f64::EPSILON * (1.0 + t.abs()) {
-                break;
-            }
-        }
-        let away = (t - at).abs();
-        if away > 2.0 * step && far(t) <= zone && jet(t).d[0].dot(ahead) > 0.0 {
-            turn = Some(turn.map_or(away, |l| l.min(away)));
-        }
-    }
-    turn
+    blend_of(f)
+        .and_then(|b| one_turn::one_turn(b, d.x_interval(), at.x, zone))
+        .map_or(d, |u| Extent2d::from_intervals(u, d.y_interval()))
 }
 
 /// [`beyond`] held at the net's `u` ends `held` marks (`[min, max]`): an end where the face's
