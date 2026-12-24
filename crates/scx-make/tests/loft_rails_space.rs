@@ -886,6 +886,89 @@ fn a_bend_in_a_section_far_from_the_origin_stays_on_the_loft() {
     }
 }
 
+/// A section whose last spans are a few roundings of its parameter long, on `[-4, 4]` and `[1, 4]`:
+/// put on `[0, 1]`, its knots round, and a knot midway between two others lands four to seven parts
+/// of eleven along, or on one of them. The sheet's end rows are the curve as drawn, or the loft is
+/// refused by name; the curve is never bent to where its knots landed.
+#[test]
+fn a_section_with_spans_too_short_for_the_unit_range_is_not_bent() {
+    let ulp = fmath::powi(2.0, -51);
+    let drawn = |from: f64, steps: f64, z: f64| {
+        let points = [
+            [-3.0, 1.0, z],
+            [-2.0, 1.0, z],
+            [-1.0, 1.0, z],
+            [0.0, 1.0, z],
+            [1.0, 0.0, z],
+            [0.0, 0.0, z],
+        ];
+        let (near, mid) = (4.0 - 2.0 * steps * ulp, 4.0 - steps * ulp);
+        let knots = vec![from, from, from, near, near, mid, 4.0, 4.0, 4.0];
+        NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points.to_vec(), None).unwrap()
+    };
+    let places = |c: &NurbsCurve<3>| -> Vec<Point3> {
+        let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
+        breaks
+            .windows(2)
+            .flat_map(|w| (0..=1024).map(|i| w[0] + (w[1] - w[0]) * (f64::from(i) / 1024.0)))
+            .map(|u| Point3::from_array(c.point(u, Approach::Above).unwrap()))
+            .collect()
+    };
+    let rail = bezier(vec![[-3.0, 1.0, 0.0], [-3.0, 1.0, 1.0]]);
+    // The curve in closed form: a line from (-3, 1) to (-1, 1), then two quadratics about
+    // (0, 1), (0.5, 0.5) and (1, 0), the knot between them midway.
+    let quad = |p: [[f64; 2]; 3], t: f64| {
+        let w = [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t];
+        [0, 1].map(|k| w[0] * p[0][k] + w[1] * p[1][k] + w[2] * p[2][k])
+    };
+    let mut truth: Vec<[f64; 2]> = Vec::new();
+    for i in 0..=1024 {
+        let t = f64::from(i) / 1024.0;
+        truth.push([-3.0 + 2.0 * t, 1.0]);
+        truth.push(quad([[-1.0, 1.0], [0.0, 1.0], [0.5, 0.5]], t));
+        truth.push(quad([[0.5, 0.5], [1.0, 0.0], [0.0, 0.0]], t));
+    }
+    let mut bad = Vec::new();
+    for (from, steps) in [(1.0, 1.0), (1.0, 2.0), (1.0, 4.0), (-4.0, 1.0), (-4.0, 3.0)] {
+        let sections = [0.0, 1.0].map(|z| CurveSection {
+            plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+            curve: drawn(from, steps, z),
+        });
+        let made = match lofted(
+            &sections,
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            1e-4,
+        ) {
+            Ok(made) => made,
+            Err(e) => {
+                println!("TS1 {from} {steps}: {e:?}");
+                if !format!("{e:?}").contains("Refused") {
+                    bad.push(format!("{from} {steps}: {e:?}"));
+                }
+                continue;
+            }
+        };
+        let s = sheet(&made);
+        for (v, z) in [(0.0, 0.0), (1.0, 1.0)] {
+            let own: Vec<Point3> = truth.iter().map(|p| Point3::new(p[0], p[1], z)).collect();
+            let row = places(&s.iso(ParamAxis::V, v).unwrap());
+            let mut off = 0.0_f64;
+            // Each way: neighbouring points of either stand under 0.004 apart.
+            for (of, to) in [(&own, &row), (&row, &own)] {
+                for p in of.iter().step_by(8) {
+                    off = off.max(to.iter().fold(f64::MAX, |m, q| m.min(q.distance(*p))));
+                }
+            }
+            println!("TS1 {from} {steps} at {v}: {off}");
+            if off > 3e-3 {
+                bad.push(format!("{from} {steps} at {v}: {off} off"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 /// PF7529's review: squares drawn as one curve whose first side takes four roundings of the
 /// parameter. A rail up the middle of that side meets it within roundings of `u = 0`, 10 mm from
 /// the corner there: it is held where it met the squares, not at their corner.
