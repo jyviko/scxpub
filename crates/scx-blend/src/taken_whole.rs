@@ -73,6 +73,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -197,7 +198,9 @@ pub(crate) enum Taken {
 pub(crate) struct Lost {
     /// The face it was of.
     pub(crate) face: FaceId,
-    /// Its area, an upper bound (mm²): [`left_of`].
+    /// Its area, an upper bound (mm²): [`left_of`]. Beside a cylinder, where the edge is no line or
+    /// has an accuracy on record, it is one only as far as the edge runs along the axis: how far
+    /// that accuracy lets it turn is not counted.
     pub(crate) area: f64,
     /// An upper bound on the volume between the blends asked and those at the bound (mm³):
     /// [`between`].
@@ -300,9 +303,9 @@ pub(crate) fn taken_whole(
                 fits = false;
                 break;
             }
-            let (pa, pb) = (curve.point(interval.min()), curve.point(interval.max()));
+            let drawn = Drawn::of(curve, *interval);
             let half = curve.point(interval.mid());
-            let length = (pb - pa).length();
+            let length = (drawn.ends[1] - drawn.ends[0]).length();
             if !(length > accuracy) {
                 fits = false;
                 break;
@@ -316,7 +319,7 @@ pub(crate) fn taken_whole(
                 break;
             };
             // the edge's line in the face's plane, its unit normal toward the face's middle
-            let Some(laid) = ground.laid([pa, pb], middle, &corners) else {
+            let Some(laid) = ground.laid(&drawn, middle, &corners) else {
                 fits = false;
                 break;
             };
@@ -466,6 +469,43 @@ struct Ground {
     axes: [Vec3; 2],
 }
 
+/// A straight edge as its curve gives it.
+#[derive(Debug, Clone, Copy)]
+struct Drawn {
+    ends: [Point3; 2],
+    /// The way it runs, of any length, and how far a unit of it may be off.
+    run: Vec3,
+    swing: f64,
+    /// How far a place read off the curve may be off by the parameter's own size: a line whose
+    /// origin lies far off multiplies, then adds two large numbers that all but cancel.
+    read: f64,
+}
+
+impl Drawn {
+    /// A line runs as it is stored; any other curve from end to end, as its two rounded ends say.
+    fn of(curve: &Curve, interval: Extent1d) -> Self {
+        let ends = [curve.point(interval.min()), curve.point(interval.max())];
+        if let Curve::Line(l) = curve {
+            let most = interval.min().abs().max(interval.max().abs());
+            return Self {
+                ends,
+                run: l.direction(),
+                swing: PLACED,
+                // half a rounding for the product, half for the sum, in each coordinate
+                read: 2.0 * f64::EPSILON * (l.direction().length() * most + far(l.origin())),
+            };
+        }
+        let run = ends[1] - ends[0];
+        let place = far(ends[0]).max(far(ends[1]));
+        Self {
+            ends,
+            run,
+            swing: PLACED * (1.0 + 2.0 * place / run.length()),
+            read: 0.0,
+        }
+    }
+}
+
 /// An edge's line on its face ([`Ground::laid`]).
 #[derive(Debug, Clone, Copy)]
 struct Laid {
@@ -474,9 +514,10 @@ struct Laid {
     /// That normal in space, and the edge's direction, both units.
     inward: Vec3,
     along: Vec3,
-    /// How far either may stand from the true one, a length: what the roundings of the edge's two
-    /// ends come to over its length.
+    /// How far either may stand from the true one, a length; and how far a place on the edge may
+    /// stand from where it was read ([`Drawn`]).
     swing: f64,
+    read: f64,
     /// How far the line may stand off the edge's own over the face, by that and by the roundings of
     /// its places.
     off: f64,
@@ -487,13 +528,13 @@ impl Ground {
         self.axes.map(|a| (p - self.at).dot(a))
     }
 
-    /// The line of the edge from `pa` to `pb` of the face with `corners` about `middle`. Its
-    /// direction is taken in space and made a unit in the plane: two places projected apart and
-    /// divided by the length in space give one that is off a unit by the roundings of the places,
-    /// and a cylinder's whole radius is read along it. `None` for an edge with no direction there.
-    fn laid(&self, [pa, pb]: [Point3; 2], middle: [f64; 2], corners: &[[f64; 2]]) -> Option<Laid> {
+    /// The line of the edge `drawn` of the face with `corners` about `middle`. Its direction is
+    /// taken in space and made a unit in the plane: two places projected apart and divided by the
+    /// length in space give one that is off a unit by the roundings of the places, and a cylinder's
+    /// whole radius is read along it. `None` for an edge with no direction there.
+    fn laid(&self, drawn: &Drawn, middle: [f64; 2], corners: &[[f64; 2]]) -> Option<Laid> {
         let [x, y] = self.axes;
-        let run = pb - pa;
+        let ([pa, pb], run, swing) = (drawn.ends, drawn.run, drawn.swing);
         let (dx, dy) = (run.dot(x), run.dot(y));
         let length = fmath::hypot(dx, dy);
         if !(length > 0.0) {
@@ -506,9 +547,7 @@ impl Ground {
         if ax * middle[0] + ay * middle[1] + b < 0.0 {
             (ax, ay, b) = (-ax, -ay, -b);
         }
-        // (the direction does not read the face's own place)
-        let ends = far(pa).max(far(pb));
-        let swing = PLACED * (1.0 + 2.0 * ends / length);
+        let places = far(pa).max(far(pb)).max(far(self.at));
         let reach = corners
             .iter()
             .map(|c| fmath::hypot(c[0] - ux, c[1] - uy))
@@ -518,7 +557,8 @@ impl Ground {
             inward: x * ax + y * ay,
             along: x * dx + y * dy,
             swing,
-            off: 2.0 * PLACED * ends.max(far(self.at)) + swing * reach,
+            read: drawn.read,
+            off: 2.0 * PLACED * places + drawn.read + swing * reach,
         })
     }
 }
@@ -568,7 +608,7 @@ impl Beside {
             radius,
             out,
             // the whole way to the axis is read along `inward`, which may swing
-            loose: PLACED * (far(axis) + far(at)) + laid.swing * to.length(),
+            loose: PLACED * (far(axis) + far(at)) + laid.read + laid.swing * to.length(),
         }
     }
 
@@ -1651,6 +1691,90 @@ mod tests {
         assert!(between(&bands, &[shut; 4], 5.0, Vec3::new(1.0, 1.0, 1.0)).is_none());
     }
 
+    fn straight(a: Point3, b: Point3) -> (Curve, Extent1d) {
+        let line = scx_curve::Line::through(a, b).unwrap();
+        (Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
+    }
+
+    /// The bands and feet of rounds of `size` on a four-sided top in the plane `z = 0` as they are
+    /// read from its edges' curves: the first and third beside cylinders of `radius` about `axes`,
+    /// rounded from inside, the others beside upright planes.
+    fn laid_out(
+        ground: &Ground,
+        corners: &[[f64; 2]; 4],
+        curves: &[(Curve, Extent1d); 4],
+        axes: [Point3; 2],
+        radius: f64,
+        size: f64,
+    ) -> (Vec<Band>, Vec<Foot>) {
+        let middle = [0, 1].map(|i| corners.iter().map(|c| c[i]).sum::<f64>() / 4.0);
+        (0..4)
+            .map(|i| {
+                let (curve, interval) = &curves[i];
+                let laid = ground
+                    .laid(&Drawn::of(curve, *interval), middle, corners)
+                    .unwrap();
+                assert!((laid.inward.length() - 1.0).abs() < 1e-15, "{laid:?}");
+                let [ax, ay, b] = laid.line;
+                let band = Band {
+                    line: [ax, ay, b, 1.0],
+                    size,
+                    accuracy: 1e-5,
+                    along: laid.along,
+                    swing: laid.swing,
+                    off: laid.off,
+                };
+                if i % 2 == 1 {
+                    return (band, Foot::Radii(Ivl::from(1.0)));
+                }
+                let half = curve.point(interval.mid());
+                let wall = Beside::seen(axes[i / 2], radius, -1.0, (half, Vec3::Z), &laid);
+                (band, Foot::Beside(wall))
+            })
+            .unzip()
+    }
+
+    /// The same where it is an edge's line that starts far off, 3e8 away: its far end is read 1.5e-8
+    /// off, which over 30 turns the inward direction by 4e-10, and the axis, given by a point 10000
+    /// along it, stood 4e-6 too far in. The line's own direction does not turn.
+    #[test]
+    fn a_strip_is_never_recorded_short_beside_an_edge_drawn_from_far_away() {
+        let far_off = 67_108_864.0; // 2^26
+        let hair = 1.0 / far_off;
+        let (radius, size) = (1000.0, 9.949_991_09);
+        // to 60 digits, rounded down: `(20 - 2 foot) (long - 2 s)`, `long` 30 + 5 / 2^26
+        let area = 1.818_003_212_898e-4;
+        let (t, n) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(-0.8, 0.6, 0.0));
+        let step = Vec3::new(3.0, 4.0, 0.0);
+        let o = Point3::ORIGIN;
+        let end = o + step * (6.0 + hair);
+        let over = Vec3::new(-16.0, 12.0, 0.0);
+        let places = [o, end, end + over, o + over];
+        let first = scx_curve::Line::new(o - step * far_off, step).unwrap();
+        let spans = Extent1d::new(far_off, far_off + 6.0 + hair).unwrap();
+        assert!(first.point(spans.max()) != end, "the far end reads exactly");
+        let curves = [
+            (Curve::Line(first), spans),
+            straight(places[1], places[2]),
+            straight(places[2], places[3]),
+            straight(places[3], places[0]),
+        ];
+        let ground = Ground {
+            at: o,
+            axes: [Vec3::X, Vec3::Y],
+        };
+        let corners = places.map(|p| ground.local(p));
+        for slid in [0.0, 1.0e4, -1.0e4] {
+            let axes = [o + n * radius + t * slid, o + n * (20.0 - radius)];
+            let (bands, feet) = laid_out(&ground, &corners, &curves, axes, radius, size);
+            let left = kept(left_of(&corners, &bands, &feet));
+            assert!(
+                left.area >= area && left.area <= area * 1.1,
+                "{slid}: {left:?}, {area}"
+            );
+        }
+    }
+
     /// The first strip above, from the plane's own frame on: its origin a million millimetres along
     /// the long sides, whose length is a hair under 30, so that the two ends projected apart lose
     /// that hair and the direction between them came out 2e-12 too long. The walls' whole radius of
@@ -1661,38 +1785,20 @@ mod tests {
         let (radius, size) = (1.0e6, 9.999941);
         // to 60 digits, rounded down: `(20 - 2 foot) (long - 2 s)`
         let area = 1.800_039_240_424e-4;
-        let up = Vec3::new(0.0, 0.0, 1.0);
-        let axes = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];
         let places = [[0.0, 0.0], [long, 0.0], [long, 20.0], [0.0, 20.0]]
             .map(|[x, y]| Point3::new(x, y, 0.0));
         for at in [places[0], places[2], Point3::new(-1_048_576.0, 0.0, 0.0)] {
-            let ground = Ground { at, axes };
+            let ground = Ground {
+                at,
+                axes: [Vec3::X, Vec3::Y],
+            };
             let corners = places.map(|p| ground.local(p));
-            let middle = [0, 1].map(|i| corners.iter().map(|c| c[i]).sum::<f64>() / 4.0);
-            let (bands, feet): (Vec<Band>, Vec<Foot>) = (0..4)
-                .map(|i| {
-                    let ends = [places[i], places[(i + 1) % 4]];
-                    let laid = ground.laid(ends, middle, &corners).unwrap();
-                    assert!((laid.inward.length() - 1.0).abs() < 1e-15, "{laid:?}");
-                    let [ax, ay, b] = laid.line;
-                    let band = Band {
-                        line: [ax, ay, b, 1.0],
-                        size,
-                        accuracy: 1e-5,
-                        along: laid.along,
-                        swing: laid.swing,
-                        off: laid.off,
-                    };
-                    let axis = match i {
-                        0 => Point3::new(0.0, radius, 0.0),
-                        2 => Point3::new(0.0, 20.0 - radius, 0.0),
-                        _ => return (band, Foot::Radii(Ivl::from(1.0))),
-                    };
-                    let half = ends[0] + (ends[1] - ends[0]) * 0.5;
-                    let wall = Beside::seen(axis, radius, -1.0, (half, up), &laid);
-                    (band, Foot::Beside(wall))
-                })
-                .unzip();
+            let axes = [
+                Point3::new(0.0, radius, 0.0),
+                Point3::new(0.0, 20.0 - radius, 0.0),
+            ];
+            let curves = [0, 1, 2, 3].map(|i| straight(places[i], places[(i + 1) % 4]));
+            let (bands, feet) = laid_out(&ground, &corners, &curves, axes, radius, size);
             let left = kept(left_of(&corners, &bands, &feet));
             assert!(
                 left.area >= area && left.area <= area * 1.1,
