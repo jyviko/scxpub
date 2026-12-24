@@ -29,7 +29,8 @@
 //!    centre's foot, and how far that foot is off the radius) bounds it everywhere, to
 //!    rounding. Twice that plus a rounding term is the run's bound. It is a closed-form
 //!    claim at the rounding level, not an interval certificate; a bound past a thousandth of
-//!    the tolerance is the general trace's.
+//!    the tolerance is the general trace's (far from the origin, past three times the rounding
+//!    term: [`most_bound`]).
 //! 4. **Ends.** Each boundary edge of the rail's face (as [`crate::leaves`] takes them) is
 //!    cut by the rail in closed form ([`intersect_curve`]): a crossing counts where its
 //!    point is on the edge as [`crate::leaves`] judges it, and the first along each way from
@@ -103,6 +104,7 @@ use scx_surface::{
 };
 
 use crate::leave::{self, Candidate};
+use crate::meridian::point_zero;
 use crate::{Leave, TraceEnd, TraceError};
 
 pub(crate) mod mitre;
@@ -111,8 +113,17 @@ pub(crate) mod still;
 
 use still::Turned;
 
-/// The share of the tolerance a closed-form run's bound may reach.
+/// The share of the tolerance a closed-form run's bound may reach near the origin
+/// ([`most_bound`]).
 pub(crate) const SHARE: f64 = 1e-3;
+
+/// The share of the tolerance a closed-form run's bound, less its closing piece's fit
+/// ([`Closed::fit`]), adds at most to the reach within which two new vertices are one
+/// ([`crate::Run::reaching`]). Half of [`SHARE`], which
+/// [`crate::meridian::rail_below_resolution`] refuses a short rail by: the other half is for the
+/// rounding of the vertices' coordinates (1.5e-11 at 1e5 mm), so a rail it passes keeps its two
+/// ends beside closed-form runs at any distance from the origin.
+pub(crate) const REACH_SHARE: f64 = 0.5 * SHARE;
 
 /// How far off the radius (relative to it) the middle's foot may be.
 const ON_RADIUS: f64 = 1e-9;
@@ -123,10 +134,32 @@ const LEAST_SINE: f64 = 1e-6;
 /// The rounding term of the bound, relative to the model's scale.
 const ROUNDING: f64 = 1e-12;
 
+/// The rounding term of a bound at `scale`, the largest distance of its points from the origin.
+fn rounding(scale: f64) -> f64 {
+    ROUNDING * (1.0 + scale)
+}
+
+/// The largest bound a closed-form run at `scale` keeps: [`SHARE`] of the tolerance, or three times
+/// the rounding term at that scale where that is more, past about 1.7e3 mm from the origin. The
+/// term grows with the distance from the origin and says nothing about the form: 7e4 mm out it
+/// is 7e-8, and held to the share's 5e-9 it left every closed form that far out to the march
+/// (row PF7476: a ball that stands still in an equal corner round has no march, and was
+/// refused). A bound counts the residuals twice, so three times the term lets a residual be as
+/// large as it: what the round's class is decided to ([`Blend::rounding`]), and so how far a
+/// pole's rail may be from the point it is taken for ([`point_zero`]). Never more than the tolerance: from
+/// about 1.7e6 mm (1.7 km) out the residuals' room shrinks, and from 5e6 mm the rounding alone
+/// is past it and no run is kept.
+pub(crate) fn most_bound(tol: f64, scale: f64) -> f64 {
+    (SHARE * tol).max((3.0 * rounding(scale)).min(tol))
+}
+
 /// A closed-form run's proof: its bound and where its rails leave their faces.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Closed {
     pub(crate) bound: f64,
+    /// What of `bound` a closing piece's fit to the rails is ([`mitre::close`]), added after
+    /// [`most_bound`] was asked: geometry, not rounding. Naught without such a piece.
+    pub(crate) fit: f64,
     pub(crate) leaves: Vec<Leave>,
     /// The rail that is one point, where one is (row `BL31b`).
     pub(crate) pole: Option<Pole>,
@@ -160,6 +193,9 @@ pub(crate) struct Rims<'a> {
     /// The ends of asked edges the plan settles by its roll-on to an End (row `PF1002`): an
     /// End at a smooth vertex, each edge with the vertex ([`Rims::to_ends`]).
     to_ends: Vec<(EdgeId, VertexId)>,
+    /// The ends of asked edges that meet a chamfer of another pass of the same blend, each
+    /// edge with the vertex ([`crate::plan::Earlier::ends`], row `PF7768`).
+    meets: Vec<(EdgeId, VertexId)>,
     /// Whether the plan reads every run's stall ([`crate::trace::Run::stall`]) and settles
     /// it by a roll-on past the rail's crossing, else refuses it (row `PF1602`,
     /// [`Rims::settling_stalls`]).
@@ -236,6 +272,7 @@ impl<'a> Rims<'a> {
             asked: Vec::new(),
             rolled: Vec::new(),
             to_ends: Vec::new(),
+            meets: Vec::new(),
             settles: false,
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
@@ -354,6 +391,18 @@ impl<'a> Rims<'a> {
     /// Whether the plan settles `e`'s end at `v` by its roll-on to an End.
     pub(crate) fn rolls_to_end(&self, e: EdgeId, v: VertexId) -> bool {
         self.to_ends.contains(&(e, v))
+    }
+
+    /// These rims with the ends of asked edges that meet a chamfer of another pass.
+    pub(crate) fn meeting(mut self, ends: &[(EdgeId, VertexId)]) -> Self {
+        self.meets = ends.to_vec();
+        self
+    }
+
+    /// Whether `e`'s end at `v` meets a chamfer of another pass ([`Rims::meeting`]): it is cut
+    /// on its end face, whatever edge continues `e` there.
+    pub(crate) fn meets(&self, e: EdgeId, v: VertexId) -> bool {
+        self.meets.contains(&(e, v))
     }
 
     /// These rims with the plan's asked edges.
@@ -718,6 +767,7 @@ pub(crate) fn run(
     let Some(Shape {
         rails: rails3,
         bound,
+        scale,
         round,
         pole,
         rim: ridden,
@@ -735,7 +785,7 @@ pub(crate) fn run(
     {
         return Ok(None);
     }
-    if !(bound <= SHARE * ask.tol) {
+    if !(bound <= most_bound(ask.tol, scale)) {
         return Ok(None);
     }
 
@@ -984,6 +1034,7 @@ pub(crate) fn run(
     let revolves = matches!(out.section(), Section::Conic(_))
         && Extent1d::new(ask.lims[0], ask.lims[1]).is_some_and(|reach| out.revolves(reach));
     let mut bound = bound;
+    let mut fit = 0.0;
     let mut close = None;
     if exact.is_none() && !revolves {
         // a mitre seam's net closes on its tip by the pin's tangent piece, from a knot
@@ -999,6 +1050,7 @@ pub(crate) fn run(
             return Ok(None);
         };
         bound = up(bound + gap);
+        fit = gap;
         close = Some((end, piece));
     }
     Ok(Some(Made {
@@ -1009,6 +1061,7 @@ pub(crate) fn run(
         exact,
         closed: Closed {
             bound,
+            fit,
             leaves,
             pole,
             still: centre,
@@ -1094,6 +1147,9 @@ enum Rail3 {
 struct Shape {
     rails: Vec<Rail3>,
     bound: f64,
+    /// The largest distance of the rails' points from the origin, at least: the bound's
+    /// rounding term is read at it ([`rounding`]).
+    scale: f64,
     round: Option<ExactRound>,
     pole: Option<Pole>,
     /// The edges a rail whose foot is not inside its face runs on ([`onto_rim`]): one closed
@@ -1173,7 +1229,8 @@ fn ball(
     }
     Ok(Some(Shape {
         rails: rails3,
-        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        bound: up(2.0 * bound + rounding(scale)),
+        scale,
         round: None,
         pole: None,
         rim: Vec::new(),
@@ -1386,10 +1443,8 @@ fn dome(
     let scale = r + c.to_vec().length();
     // the pole first: a sphere-class rim without one is the general trace's, at two points'
     // cost
-    let pk = match feet.map(|f| on_axis(spine, f.1, scale)) {
-        [true, false] => 0,
-        [false, true] => 1,
-        _ => return Ok(None),
+    let Some((pk, off)) = pole_of(ask, spine, feet.map(|f| f.1), budget, stop)? else {
+        return Ok(None);
     };
     let both = [Approach::Above, Approach::Above];
     // a foot just off its face, on its boundary (the rim rounded by the cylinder's radius and
@@ -1420,7 +1475,8 @@ fn dome(
         return Ok(None);
     };
     let [lo, hi] = ask.lims;
-    let mut bound = 0.0_f64;
+    // how far the point is from the rail it stands for and from the sphere
+    let mut bound = off.max(((tip.1 - c).length() - r).abs());
     let mut scale = scale;
     let mut rails3 = Vec::with_capacity(2);
     for (j, (s, f)) in supports.iter().zip(&feet).enumerate() {
@@ -1443,7 +1499,7 @@ fn dome(
         }
         rails3.push(Rail3::Curve(rail));
     }
-    let mut bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
+    let mut bound = up(2.0 * bound + rounding(scale));
     let mut ridden = Vec::new();
     if let Some(j) = rim {
         let Some((on, edges)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
@@ -1455,6 +1511,7 @@ fn dome(
     Ok(Some(Shape {
         rails: rails3,
         bound,
+        scale,
         round: Some(round),
         pole: Some(Pole {
             rail: pk,
@@ -1492,19 +1549,15 @@ fn apex(
     };
     let feet = [f0, f1];
     let scale = f0.1.to_vec().length().max(f1.1.to_vec().length());
-    let on = feet.map(|f| on_axis(spine, f.1, scale));
-    let k = match on {
-        [true, false] => 0,
-        [false, true] => 1,
-        _ => return Ok(None),
+    let Some((k, off)) = pole_of(ask, spine, feet.map(|f| f.1), budget, stop)? else {
+        return Ok(None);
     };
     let Some(ExactRound::Cone(cone)) = blend.exact() else {
         return Ok(None);
     };
     let tip = feet.get(k).copied().unwrap_or(f0);
-    if !((cone.pole().point - tip.1).length() <= ON_RADIUS * (1.0 + scale)) {
-        return Ok(None);
-    }
+    // how far the point is from the rail it stands for and from the cone's own pole
+    let mut bound = off.max((cone.pole().point - tip.1).length());
     // a foot just off its face, on its boundary (a cylinder's rim chamfered by its height: the
     // rail on the side is the base's rim, PF1937), is closed form only where the rail runs on
     // a whole closed edge of the face ([`onto_rim`])
@@ -1518,7 +1571,6 @@ fn apex(
     }
     let round = Surface::Cone(cone);
     let [lo, hi] = ask.lims;
-    let mut bound = 0.0_f64;
     let mut scale = scale;
     let mut rails3 = Vec::with_capacity(2);
     for (j, (s, f)) in supports.iter().zip(feet).enumerate() {
@@ -1541,7 +1593,7 @@ fn apex(
         }
         rails3.push(Rail3::Curve(rail));
     }
-    let mut bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
+    let mut bound = up(2.0 * bound + rounding(scale));
     let mut ridden = Vec::new();
     if let Some(j) = rim {
         let Some((on, edges)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
@@ -1553,6 +1605,7 @@ fn apex(
     Ok(Some(Shape {
         rails: rails3,
         bound,
+        scale,
         round: Some(ExactRound::Cone(cone)),
         pole: Some(Pole {
             rail: k,
@@ -1574,7 +1627,7 @@ fn apex(
 /// gives them (the same station a march would start from). Each foot must be its offset
 /// from the point and inside its face, and its rail is the spine's rigid copy through it.
 /// The bound is the station's where one was read, and how far each
-/// rail is off its support, off the swept point's inversion there, and off the round, and
+/// rail is off its support, off the swept point's inversion there (or its normal, [`off_contact`]), and off the round, and
 /// how far that inversion is off the offset, at the reach's ends and middle.
 ///
 /// A chord along a line spine (row `SD20`) whose round is a [`Plane`] holding the spine's
@@ -1687,7 +1740,11 @@ fn chord(
     let (c0, offsets, feet, mut bound) =
         if let Some(sec) = crate::meridian::section(blend, ask.tm, ask.tol, budget, stop)? {
             // a rail at or past the axis is the apex's or the march's
-            if !sec.rho.iter().all(|r| *r > 0.0) {
+            let zero = match spine {
+                Curve::Circle(c) => point_zero(blend, c, ask.tol),
+                _ => 0.0,
+            };
+            if !sec.rho.iter().all(|r| *r > zero) {
                 return Ok(None);
             }
             let mut feet = [(Point2::ORIGIN, Point3::ORIGIN); 2];
@@ -1786,29 +1843,87 @@ fn chord(
                 None => 0.0,
             };
             let off = ((g.1 - c).length() - r).abs();
-            bound = bound.max((p - g.1).length()).max(on_round).max(off);
+            let mut at_foot = (p - g.1).length();
+            // perf: one more inversion, only for a miss past the rounding
+            if at_foot > rounding(p.to_vec().length())
+                && let Some(miss) = off_contact(s.surface(), p, c, budget, stop)?
+            {
+                at_foot = at_foot.min(miss);
+            }
+            bound = bound.max(at_foot).max(on_round).max(off);
             scale = scale.max(p.to_vec().length());
         }
         rails3.push(Rail3::Curve(rail));
     }
     Ok(Some(Shape {
         rails: rails3,
-        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        bound: up(2.0 * bound + rounding(scale)),
+        scale,
         round: None,
         pole: None,
         rim: Vec::new(),
     }))
 }
 
-/// Whether `p` is on a circle spine's axis, to the radius rule at `scale`.
-fn on_axis(spine: &Curve, p: Point3, scale: f64) -> bool {
-    let Curve::Circle(c) = spine else {
-        return false;
+/// How far `p` is from being a point of `s` with the point `c` on its normal: the larger of
+/// its distance from `s` and `c`'s from the normal's line there. These are the residuals of the
+/// contact, to `s` and to its normal, and no distance from `p` to the exact foot of `c`. The two
+/// are alike where `c` is well off the axis of `s`; near the axis the residuals can be much the
+/// smaller, for there the foot turns about the axis with the rounding of `c`, by the radius over `c`'s distance from the axis times as much
+/// (row PF7476: 2e-7 for a centre 1e-4 from the axis, its coordinates 2e5), while the normal
+/// at `p` does not. `None` where the inversion has no closed answer.
+fn off_contact(
+    s: &Surface,
+    p: Point3,
+    c: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TraceError> {
+    let Some((uv, on)) = foot_on(s, p, None, budget, stop)? else {
+        return Ok(None);
     };
+    Ok(s.normal(uv, [Approach::Above; 2])
+        .map(|n| (p - on).length().max(n.as_vec().cross(p - c).length())))
+}
+
+/// How far `p` is from the axis of `c`.
+fn off_axis(c: &Circle, p: Point3) -> f64 {
     let f = c.frame();
     let z = f.z().as_vec();
     let w = p - f.origin();
-    (w - z * w.dot(z)).length() <= ON_RADIUS * (1.0 + scale)
+    (w - z * w.dot(z)).length()
+}
+
+/// Which rail of a round about a circle spine is a point on its axis, where one alone is, and
+/// how far that rail or its foot of `feet` is from the axis at most. The rule is
+/// [`point_zero`], read on the meridian section's own distance where there is one
+/// ([`crate::meridian::section`]) and on the foot's elsewhere, the same as the refusal of a
+/// rail below the resolution reads: what that took for a circle is never a point here.
+fn pole_of(
+    ask: &Ask<'_, '_>,
+    spine: &Curve,
+    feet: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, f64)>, TraceError> {
+    let Curve::Circle(c) = spine else {
+        return Ok(None);
+    };
+    let off = feet.map(|p| off_axis(c, p));
+    // perf: no foot within the tolerance of the axis, no point by the rule: no section made
+    if !off.iter().any(|d| *d <= ask.tol) {
+        return Ok(None);
+    }
+    let zero = point_zero(ask.blend, c, ask.tol);
+    let rho = crate::meridian::section(ask.blend, ask.tm, ask.tol, budget, stop)?
+        .map_or(off, |s| s.rho.map(f64::abs));
+    let k = match rho.map(|r| r <= zero) {
+        [true, false] => 0,
+        [false, true] => 1,
+        _ => return Ok(None),
+    };
+    let far = |d: [f64; 2]| d.get(k).copied().unwrap_or(f64::INFINITY);
+    Ok(Some((k, far(rho).max(far(off)))))
 }
 
 /// The sphere about `c` of radius `r` framed so its pole `v = 1` is at `pole`: its frame's z
@@ -1871,7 +1986,7 @@ fn centre_of(
             // the ball's centre stands on the spine's axis (a sphere-class rim, BL31b)
             let c = k.frame().origin();
             let r = k.radius().mm();
-            (on_axis(spine, c, s.radius().mm().max(r)) && near(r))
+            (off_axis(s, c) <= ON_RADIUS * (1.0 + s.radius().mm().max(r)) && near(r))
                 .then_some((Centre::Fixed { c }, r))
         }
         _ => None,
@@ -1938,6 +2053,31 @@ pub(crate) fn rigid(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
         }
         _ => return None,
     })
+}
+
+/// The circle about the axis `(o, z)` through `foot` at `t0`, its parameter the angle, run the
+/// way `ahead` points at `foot`. `None` for a foot on the axis or no way ahead.
+pub(crate) fn arc_about(
+    (o, z): (Point3, Vec3),
+    foot: Point3,
+    t0: f64,
+    ahead: Vec3,
+) -> Option<Curve> {
+    let h = (foot - o).dot(z);
+    let w = foot - o - z * h;
+    let along = z.cross(w).dot(ahead);
+    if along == 0.0 || !along.is_finite() {
+        return None;
+    }
+    let sense = if along > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let frame = Frame::new(o + z * h, z, w)?;
+    let about = Circle::new(frame, Length::from_mm(w.length()), sense).ok()?;
+    // turned so that `foot` is at `t0`
+    rigid(&Curve::Circle(about), foot, t0)
 }
 
 /// The mirror image of a circle spine in the plane that takes its point at `t0` to `foot`,

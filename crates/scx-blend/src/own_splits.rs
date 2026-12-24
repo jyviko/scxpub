@@ -91,6 +91,8 @@ pub(crate) struct Clean {
     /// The turn rules on it ([`BlendOptions::edge_turns`]): a joined edge's ends each keep
     /// the rule of the asked edge they were the end of ([`ends_keep_their_rules`]).
     pub turns: Vec<EdgeTurn>,
+    /// Whether the asks are of one size and section, or no edge went into another.
+    one_size: bool,
 }
 
 /// The relative rounding within which two analytic records of one surface agree (64 ulps
@@ -168,7 +170,7 @@ pub(crate) fn out(
             })
             .collect();
         if held.is_empty() {
-            return joined(draft, asks, &opts.edge_turns, &at, cx);
+            return joined(draft, asks, &opts.edge_turns, &at, cx).filter(|c| c.one_size);
         }
         for v in held {
             at.remove(&v);
@@ -611,12 +613,10 @@ fn joined(
             );
         }
     }
-    let one = asks
-        .windows(2)
-        .all(|w| matches!(w, [a, b] if a.size == b.size && a.section == b.section));
-    if !gone.is_empty() && !one {
-        return None;
-    }
+    let one_size = gone.is_empty()
+        || asks
+            .windows(2)
+            .all(|w| matches!(w, [a, b] if a.size == b.size && a.section == b.section));
     let (body, changes) = draft.finish(cx.doc).ok()?;
     let mut left = Vec::with_capacity(asks.len());
     let mut places = Vec::with_capacity(asks.len());
@@ -644,7 +644,107 @@ fn joined(
         asks: left,
         places,
         turns,
+        one_size,
     })
+}
+
+/// The splits of one surface that bound the faces `beside`, and the vertices that part one
+/// curve along them, taken out for a corner they stand in (row `PF7424`): an edge not asked
+/// between two faces that are one point set to the records' rounding ([`one_point_set`]) with
+/// one side out, and the vertices such an edge ends at or that hold two edges. Two asked edges
+/// become one only within one ask, so every ask keeps an edge and its place. `None` where
+/// nothing comes out.
+///
+/// Work: one comparison of two surfaces per edge of `beside` and of the pieces reached from them,
+/// and one edit of the body.
+pub(crate) fn beside(
+    body: &Brep,
+    asks: &[BlendAsk],
+    turns: &[EdgeTurn],
+    beside: &[FaceId],
+    cx: &Cx<'_>,
+) -> Option<Clean> {
+    let picked = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e));
+    let mut splits: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut at: BTreeSet<VertexId> = BTreeSet::new();
+    let mut draft = body.edit();
+    // from piece to piece of one surface, each put on the record of the one it was reached from
+    let mut seen: BTreeMap<FaceId, FaceId> = beside.iter().map(|&f| (f, f)).collect();
+    let mut next: Vec<FaceId> = beside.to_vec();
+    while let Some(f) = next.pop() {
+        for id in crate::on_edge::face_edges(body, f) {
+            let edge = body.edge(id)?;
+            at.extend(edge.ends());
+            let fins: Vec<FaceId> = edge.fins().map(|x| x.face).collect();
+            let g = match fins.as_slice() {
+                &[a, b] if a != b && (a == f || b == f) => {
+                    if a == f {
+                        b
+                    } else {
+                        a
+                    }
+                }
+                _ => continue,
+            };
+            let (a, b) = (body.face(f)?, body.face(g)?);
+            if picked(id).is_some()
+                || splits.contains(&id)
+                || one_point_set(a, b, a.surface(), b.surface()).is_none()
+                || !side_alike(b, b.surface(), a.surface(), &mut Budget::new(BUDGET), cx)
+            {
+                continue;
+            }
+            splits.insert(id);
+            let from = *seen.get(&f)?;
+            let to = *seen.get(&g).unwrap_or(&g);
+            if from == to {
+                continue;
+            }
+            // `g`'s own pieces, where it was reached before, go with it
+            let moved: Vec<FaceId> = seen
+                .iter()
+                .filter(|(_, r)| **r == to)
+                .map(|(x, _)| *x)
+                .chain([g])
+                .collect();
+            let onto = draft.face(from)?.surface().clone();
+            for x in moved.into_iter().collect::<BTreeSet<_>>() {
+                let by = one_point_set(
+                    body.face(from)?,
+                    body.face(x)?,
+                    &onto,
+                    body.face(x)?.surface(),
+                )?;
+                let there = (onto.clone(), by.zone());
+                put(&mut draft, x, &there, &mut Budget::new(BUDGET), cx)?;
+                if seen.insert(x, from).is_none() {
+                    next.push(x);
+                }
+            }
+        }
+    }
+    // a vertex whose edges, the splits gone, are two; not one between two asks
+    at.retain(|&v| {
+        let left: Vec<EdgeId> = body
+            .vertex(v)
+            .into_iter()
+            .flat_map(|x| x.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
+            .filter(|e| !splits.contains(e))
+            .collect();
+        matches!(left.as_slice(), [a, b] if picked(*a) == picked(*b))
+    });
+    if splits.is_empty() && at.is_empty() {
+        return None;
+    }
+    let before = body.edges().len();
+    let kept: BTreeSet<EdgeId> = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| !splits.contains(e))
+        .collect();
+    draft.merge_faces(&kept, cx.doc).ok()?;
+    let c = joined(draft, asks, turns, &at, cx)?;
+    (c.body.edges().len() < before && c.asks.len() == asks.len()).then_some(c)
 }
 
 /// The vertices of `at` whose two edges stay apart because their arcs lie on one circle

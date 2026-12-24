@@ -71,8 +71,8 @@ const MARGIN: f64 = 1.0 / 1_048_576.0;
 /// [`RailKnot::rate`].
 const PROBE: f64 = 1.0 / 1024.0;
 
-/// The relative step of the central differences a sampled rail knot takes its derivative
-/// by ([`Blend::rail_knot_sampled`]).
+/// The step of the central differences a sampled rail knot takes its derivative by, a share
+/// of the spine parameter's unit ([`super::Spine::unit`]) and `|t|` ([`Blend::rail_knot_sampled`]).
 const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
 
 /// The tolerance [`Blend::side_dx`] takes a spine's knot beside its node as the node's by
@@ -2319,7 +2319,7 @@ impl Blend {
         side: Approach,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<[f64; 4], E> {
-        let d = SAMPLED_STEP * (1.0 + t.abs());
+        let d = SAMPLED_STEP * (self.spine().unit() + t.abs());
         // which way the difference reads: +1 above a turning knot (or at it from above),
         // -1 below it, none (central) away from one
         let one_sided = self
@@ -2655,7 +2655,9 @@ impl Blend {
     /// domain, as the pin clips a fillet trace's step to the domains it traces over
     /// (`SmFilletSolver::StepSolve`, `Extent2d::ClipLine`). `0` where a rail stands on or
     /// past that domain's boundary and the step leaves it: the pin's boundary hit, which ends
-    /// the trace there (row PF5642). Only the supports `which` says are clipped.
+    /// the trace there (row PF5642). Only the supports `which` says are clipped, and a bound
+    /// that would cut the step to one `left_out` holds of is passed over: that bound alone,
+    /// so another of the same support, further on, still cuts the step (row PF7426).
     ///
     /// The extended domain is the whole support's, grown by [`SURFACE_EXTENSION`] of its
     /// size at each corner: the pin grows its base surface's natural domain
@@ -2670,27 +2672,31 @@ impl Blend {
     /// The clip also names the bound that cut the step last ([`ExtensionLimit`]), as the pin
     /// keeps the surface index and the iso side its clipped step lands on: support 0's axes
     /// first, then support 1's, each `u` then `v`, each cutting what the one before left.
+    ///
+    /// The domains `wider` stand in place of the extended ones where given (row PF1992: a flat
+    /// patch carried on to where the trace expects its rail to cross another blend's,
+    /// `scx_blend`'s `trace::room`).
     #[must_use]
-    pub fn clip_to_extension(&self, k: &RailKnot, h: f64, which: [bool; 2]) -> ExtensionClip {
-        self.clip_to_extension_or(k, h, which, [None; 2])
-    }
-
-    /// [`Blend::clip_to_extension`] with the domains `wider` in place of the extended ones
-    /// where given (row PF1992: a flat patch carried on to where the trace expects its rail to
-    /// cross another blend's, `scx_blend`'s `trace::room`).
-    #[must_use]
-    pub fn clip_to_extension_or(
+    pub fn clip_to_extension(
         &self,
         k: &RailKnot,
         h: f64,
         which: [bool; 2],
         wider: [Option<[[f64; 2]; 2]>; 2],
+        left_out: impl Fn(f64) -> bool,
     ) -> ExtensionClip {
         let at = k.near().uv.map(|p| [p.x, p.y]);
         let ahead = k.ahead(h).map(|q| [q.x, q.y]);
         let [d0, d1] = self.trace_domains();
         let [w0, w1] = wider;
-        clip_to_domains([w0.unwrap_or(d0), w1.unwrap_or(d1)], at, ahead, h, which)
+        clip_to_domains(
+            [w0.unwrap_or(d0), w1.unwrap_or(d1)],
+            at,
+            ahead,
+            h,
+            which,
+            left_out,
+        )
     }
 
     /// [`Blend::clip_to_extension`] against the given domains, both rails clipped: the run on
@@ -2700,7 +2706,7 @@ impl Blend {
     pub fn clip_within(&self, k: &RailKnot, h: f64, domains: [[[f64; 2]; 2]; 2]) -> ExtensionClip {
         let at = k.near().uv.map(|p| [p.x, p.y]);
         let ahead = k.ahead(h).map(|q| [q.x, q.y]);
-        clip_to_domains(domains, at, ahead, h, [true, true])
+        clip_to_domains(domains, at, ahead, h, [true, true], |_| false)
     }
 
     /// Each support's extended domain, `[u, v]` each `[lo, hi]` ([`Blend::clip_to_extension`]):
@@ -3561,13 +3567,15 @@ pub struct ExtensionLimit {
 /// [`Blend::clip_to_extension`] on the extended domains `domains`: the step `h` from the
 /// feet `at`, whose first-order predictions over the whole step are `ahead`, cut on each
 /// support `which` names, `u` then `v`, each axis cutting what the one before left (the pin's
-/// `StepSolve` clips by its first domain, then the shortened step by its second).
+/// `StepSolve` clips by its first domain, then the shortened step by its second). A cut
+/// `left_out` holds of is not made, and the step stays as it was for the bounds after it.
 fn clip_to_domains(
     domains: [[[f64; 2]; 2]; 2],
     at: [[f64; 2]; 2],
     ahead: [[f64; 2]; 2],
     h: f64,
     which: [bool; 2],
+    left_out: impl Fn(f64) -> bool,
 ) -> ExtensionClip {
     let mut clip = ExtensionClip { h, limit: None };
     for (support, (((axes, p), q), w)) in domains
@@ -3584,7 +3592,9 @@ fn clip_to_domains(
             // the rate along the spine: the prediction over the whole step, scaled to the
             // step left
             let rate = if h == 0.0 { 0.0 } else { (b - a) / h };
-            if let Some((r, upper)) = clip_axis(bounds, a, rate, clip.h) {
+            if let Some((r, upper)) = clip_axis(bounds, a, rate, clip.h)
+                && !left_out(r)
+            {
                 let limit = ExtensionLimit {
                     support,
                     axis,

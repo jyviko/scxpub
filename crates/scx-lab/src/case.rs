@@ -353,6 +353,8 @@ pub enum Node {
     Raised(crate::extruded::Raised),
     /// A loft from one profile to another ([`crate::loft`]).
     Loft(crate::loft::Loft),
+    /// A loft through two or more profiles held to guide rails ([`crate::railed`]).
+    Railed(crate::railed::Railed),
     /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
     Swept(crate::swept::Swept),
     /// A profile turned the whole way round an axis ([`crate::revolved`], PF7134).
@@ -665,9 +667,9 @@ pub struct Expect {
     pub rails: Option<crate::law::Rails>,
     /// A corner's tangency gate (PF7097).
     pub smooth: Option<SmoothNear>,
-    /// How many of its edges lie inside one smooth surface (PF7701): proved G2 by
-    /// [`scx_bodyq::join`] at the tolerances SolidCraft hides an edge by, every other edge
-    /// proved a crease. An edge proved neither fails it.
+    /// How many of its curve edges are proved G2 (PF7701), by [`scx_bodyq::join`] at the
+    /// tolerances SolidCraft hides an edge by, with no crease above 1e-9 rad witnessed on them;
+    /// every other one has to be proved a crease. An edge proved neither fails it.
     pub seams: Option<usize>,
     /// Why the shape is held to less than its case's full gate (PF6354): shown with the
     /// report, never a failure.
@@ -782,6 +784,7 @@ impl Case {
                     | Node::Extruded(_)
                     | Node::Raised(_)
                     | Node::Loft(_)
+                    | Node::Railed(_)
                     | Node::Swept(_)
                     | Node::Revolved(_)
                     | Node::Sheet(_),
@@ -873,6 +876,7 @@ impl Case {
             | Node::Extruded(_)
             | Node::Raised(_)
             | Node::Loft(_)
+            | Node::Railed(_)
             | Node::Swept(_)
             | Node::Revolved(_)
             | Node::Turned(_)

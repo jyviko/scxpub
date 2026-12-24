@@ -708,7 +708,7 @@ impl<const D: usize> NurbsSurface<D> {
 }
 
 /// Each direction's knots are continuous inside the domain.
-fn check_knots(u: &KnotVector, v: &KnotVector) -> Result<()> {
+pub(crate) fn check_knots(u: &KnotVector, v: &KnotVector) -> Result<()> {
     for (axis, knots) in [(ParamAxis::U, u), (ParamAxis::V, v)] {
         knots
             .check_continuous()

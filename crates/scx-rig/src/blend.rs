@@ -20,7 +20,7 @@
 //! `scx_blend::blend_with` (`blend_open` for `blend_setback_open`) ([`crate::ops::run`]).
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, SetBack, Size, SizeError, TurnChoice,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, MixedChamfers, SetBack, Size, SizeError, TurnChoice,
     edge_faces_along, two_distance_conic,
 };
 use scx_brep::EdgeId;
@@ -87,6 +87,10 @@ fn named(op: &str) -> impl Fn(Land) -> Land + '_ {
 
 /// The asks and options of the blend call `op` with `p` on `o`, or how the call does not map.
 ///
+/// A filling and a cutting chamfer that meet are asked for the flat face
+/// ([`MixedChamfers::Flat`], row `PF7424`), the corner solidcore makes: scx's own default is
+/// the corner its saved designs hold.
+///
 /// # Errors
 ///
 /// [`Land::Input`] for a call not well formed (a missing parameter, a pick of nothing);
@@ -94,6 +98,23 @@ fn named(op: &str) -> impl Fn(Land) -> Land + '_ {
 /// a law it refuses or sizes neither one nor one per edge; [`Land::Failed`] when the face a chamfer's first distance runs along
 /// cannot be read.
 pub fn asks(
+    op: &str,
+    p: &Json,
+    o: Operand<'_>,
+    cx: &Cx<'_>,
+) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
+    let (asks, options) = read_asks(op, p, o, cx)?;
+    Ok((
+        asks,
+        BlendOptions {
+            mixed_chamfers: MixedChamfers::Flat,
+            ..options
+        },
+    ))
+}
+
+/// [`asks`], with every option the call does not name at its default.
+fn read_asks(
     op: &str,
     p: &Json,
     o: Operand<'_>,

@@ -43,11 +43,13 @@
 //! ([`turned_over`]).
 
 pub(crate) mod algebra;
+pub(crate) mod chamfer_pair;
 pub(crate) mod concave_nxn;
 pub(crate) mod convex_nxn;
 mod flat_gap;
 pub(crate) mod rib_normal;
 pub(crate) mod round;
+mod side_sense;
 pub(crate) mod tangent_sides;
 pub(crate) mod three_two;
 

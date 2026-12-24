@@ -108,7 +108,7 @@ use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle2, Curve, Curve2, CurveError, Ellipse2,
     Hyperbola2, Line2, OnChart, ParamShift,
 };
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Cert, Claim, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
@@ -130,7 +130,7 @@ use crate::document::Document;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
-use crate::pcurve::{certified_gap, gap_work};
+use crate::pcurve::{certified_gap, gap_budget};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, MadeOver, UseGeom};
 use crate::table::{Id, Table};
 use crate::tables::{Along, Stood, surfaces_at};
@@ -921,7 +921,7 @@ fn lift_gap(
     over: Extent1d,
     zone: f64,
 ) -> Option<f64> {
-    let (mut budget, stop) = (Budget::new(gap_work(on, curve)), Stop::new());
+    let (mut budget, stop) = (gap_budget(surface, on, curve, &over), Stop::new());
     let gap = certified_gap(surface, on, curve, &over, zone / 64.0, &mut budget, &stop).ok()?;
     Some(gap.upper()).filter(|g| g.is_finite())
 }

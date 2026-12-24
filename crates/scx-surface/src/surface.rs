@@ -675,10 +675,21 @@ impl Surface {
     ///
     /// An analytic kind's foot is its closed form (each kind's `invert`), which takes no
     /// budget and cannot fail. A NURBS surface's is a certified search over its Bezier
-    /// patches ([`crate::nurbs_invert`]): the global nearest to a gap of `1e-12` of the
-    /// control net's size, charged to `budget` and polled against `stop`; `near` is a warm
-    /// start for it (the analytic arms ignore it), which changes only the work, not the
-    /// foot's place beyond that gap.
+    /// patches ([`crate::nurbs_invert`]): the nearest of the points at floating point `uv`s,
+    /// to a gap of `1e-12` of the control net's size plus the distance, or to the rounding of
+    /// the net's own coefficients where that is more; charged to `budget` and polled against
+    /// `stop`. `near` is a warm start for it (the analytic arms ignore it). It changes the work, and
+    /// may change which of several feet as near to within that gap is found: the guarantee is of
+    /// the foot's distance, and says nothing of how far those feet are from one another.
+    ///
+    /// The gap is not one of the continuous surface: over a knot span with no floating point
+    /// value inside, the surface between the span's two edges is at no `uv` this could return,
+    /// and may be nearer than the foot by any amount. A caller that needs a lower bound of the
+    /// distance to all of the surface asks [`Self::invert_gapped`], whose gap holds those
+    /// points too, or [`Self::all_farther_than`], which then proves nothing.
+    ///
+    /// A foot outside `domain` is given as the domain's own point, inside, only where that is
+    /// as near to within the `1e-12` above, or is proved the same point (a side that is one).
     ///
     /// # Errors
     ///
@@ -753,10 +764,13 @@ impl Surface {
     }
 
     /// [`Self::invert`] of a NURBS surface with the gap its search certified: no point of the
-    /// surface is nearer to `p` than the foot less the gap ([`crate::nurbs_invert`]'s `eps`,
-    /// `1e-12` of the control net's diagonal plus the distance, or wider where a piece closed
-    /// at its rounding). `None` for every other kind, whose foot carries no certified gap
-    /// here.
+    /// surface, at a floating point `uv` or between two, is nearer to `p` than the foot less
+    /// the gap. It is [`crate::nurbs_invert`]'s `eps`, `1e-12` of the control net's diagonal
+    /// plus the distance, or wider: by a rounding where a piece closed at its own, and by up
+    /// to the whole distance where a knot span with no floating point value inside may pass
+    /// nearer. A caller that needs the distance to a given width compares the gap with it: a
+    /// wider one says the search could not give that. `None` for every other kind, whose foot
+    /// carries no certified gap here.
     ///
     /// # Errors
     ///
