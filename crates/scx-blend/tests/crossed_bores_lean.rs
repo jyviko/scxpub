@@ -429,7 +429,7 @@ fn the_square_bores_leave_the_same_pairs() {
 
 /// The same bores chamfered 1.5, the two edges together: refused by name (rows `PF7293`, `PF1992`).
 /// Bores of one radius touch where their edges end, and there two chamfers that stand their distance
-/// along each wall run into each other along it: they would meet in an edge, a corner not built.
+/// along each wall run into each other along it: they would meet in an edge, a corner not built yet (row `PF8082`).
 /// Before, the chamfer's distance fell with the walls' angle, `d sin p` along the bore at `p` from the
 /// touching point: 1.5 at the middle, but in the plane square to the edge 0.920 at 60 degrees, 0.392 at
 /// 30 and 0.125 at 10, and none at the end.
