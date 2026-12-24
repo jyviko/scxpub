@@ -14,7 +14,7 @@
 use core::f64::consts::PI;
 use scx_num::fmath;
 
-use scx_boolean::{BooleanError, BooleanOp, Tool, split, split_faces};
+use scx_boolean::{BooleanOp, Tool, split, split_faces};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId, RegionId};
 use scx_num::budget::{Budget, Stop};
@@ -23,7 +23,7 @@ use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::Segment;
 
 use crate::sc::{
-    area, clean, cuboid, frame, near, p, polygon, prism, quad, rod, run, strip, try_run, volume,
+    area, clean, cuboid, frame, near, p, polygon, prism, quad, rod, run, strip, volume,
 };
 
 /// The volume of the prism on `[a, b, c]`, 100 long, less the cylinder of radius `r` of

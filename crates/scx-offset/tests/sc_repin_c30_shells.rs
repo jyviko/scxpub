@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_boolean::{BooleanOp, Tool, boolean, split};
+use scx_brep::op::{NotHonoured, WarningKind};
 use scx_brep::{Brep, Document, FaceId, RegionId};
 use scx_make::{Span, extrude_sheet};
 use scx_num::frame::Frame;
@@ -64,7 +65,8 @@ fn volumes(b: &Brep) -> Vec<f64> {
 /// one 0.5 in: the body grown is `101^2 31 - 93^2 27 + 26.5^2 24.5 - 20.5^2 25.5` and drawn in
 /// `99^2 29 - 95^2 27 + 24.5^2 25.5 - 22.5^2 26.5`, and between them the open ring parts the
 /// pillar's lining, `22.5^2 26.5 - 20.5^2 25.5`, from the rest. 1 in, half the pillar's wall,
-/// nothing is left between: refused. The pillar unshelled takes 1 each way.
+/// or more, the pillar's walls close up: the body is built with its cavity sealed, and says so
+/// (solidcore refuses the wall of exactly half). The pillar unshelled takes 1 each way.
 #[test]
 fn a_shelled_part_shells_again_both_ways() {
     let sq = |x: f64| x * x;
@@ -127,11 +129,24 @@ fn a_shelled_part_shells_again_both_ways() {
             "{what} both: {got:?} for {want:?}"
         );
     }
-    for t in [0.9, 0.99, 1.0, 1.01, 1.1] {
-        match with_cx(|cx| shell(&hollow, &[ring], mm(-t), Join::Extend, cx)) {
-            Ok(d) => println!("LOOK {t}: {} {:?}", vol(&d.body), d.report.warnings),
-            Err(e) => println!("LOOK {t}: {e:?}"),
-        }
+    // the ring's wall no longer has room under it: sealed, the lining and the pillar are one, and
+    // the cavity has the hole of the pillar's own floor, `(21.5 + 2 t)^2` wide
+    for t in [1.0, 1.1] {
+        let d = with_cx(|cx| shell(&hollow, &[ring], mm(-t), Join::Extend, cx)).unwrap();
+        sound(&format!("sealed {t}"), &d.body);
+        let cavity = sq(100.0 - 2.0 * t) * (30.0 - 2.0 * t)
+            - sq(94.0 + 2.0 * t) * 27.0
+            - sq(21.5 + 2.0 * t) * (3.0 - 2.0 * t);
+        let got = vol(&d.body);
+        assert!(rel(got, left - cavity) < 1e-9, "sealed {t}: {got}");
+        let sealed = WarningKind::PickNotHonoured {
+            why: NotHonoured::ShellSealed,
+        };
+        assert!(
+            d.report.warnings.iter().any(|w| w.kind == sealed),
+            "sealed {t}: {:?}",
+            d.report.warnings
+        );
     }
 }
 
@@ -214,7 +229,7 @@ fn regions_volume(b: &Brep, rs: &[RegionId]) -> f64 {
 /// apart at the corner into two sheets (solidcore refuses that split, so SolidCraft moves the L).
 #[test]
 fn a_bar_ends_the_gap_short_of_a_sheet_with_a_sharp_corner() {
-    let bar = block([0.0, -22.5, -22.5], [420.0, 45.0, 45.0]);
+    let bar = block([0.0, -22.5, -22.5], [500.0, 45.0, 45.0]);
     for (what, path, gap, back) in [
         (
             "square",
@@ -256,7 +271,7 @@ fn a_bar_ends_the_gap_short_of_a_sheet_with_a_sharp_corner() {
                 .unwrap_or_else(|e| panic!("{what}, {how}: {e:?}"));
             let [a, b] = [&sides.front, &sides.back].map(|r| regions_volume(&sides.done.body, r));
             assert!(
-                (a + b - 2025.0 * 420.0).abs() < 1e-2,
+                (a + b - 2025.0 * 500.0).abs() < 1e-2,
                 "{what}, {how}: {a} and {b}"
             );
             a.min(b) / 2025.0

@@ -103,7 +103,7 @@ fn every_chamfer_of_a_tube_comes_off() {
         .body;
     let plain = PI * (400.0 - 196.0) * 60.0;
     sound(&tube, plain, "tube");
-    let top = [[14.0, 0.0, 60.0], [20.0, 0.0, 60.0]];
+    let top = [[0.0, 14.0, 60.0], [0.0, 20.0, 60.0]];
     let chamfered = blended(&tube, &top, Size::Radius(mm(2.0)), Section::Chord);
     // each chamfer takes a triangle of legs 2 at its centroid's radius
     let taken = 2.0 * PI * 2.0 * ((20.0 - 2.0 / 3.0) + (14.0 + 2.0 / 3.0));
