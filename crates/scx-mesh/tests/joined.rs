@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Solids that overlap in one mesh are one solid: `reconstruct`, `faceted` and a mesh as a
-//! Boolean's tool count what they share once (row `PF8084`), whatever the order of the solids and triangles and whatever the fit. Volumes
+//! Boolean's tool count what they share once (row `PF8084`), and those that touch are joined
+//! (row `PF8083`), whatever the order of the solids and triangles and whatever the fit. Volumes
 //! by hand.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -369,37 +370,36 @@ fn one_solid_twice_is_one_solid() {
     assert!((volume_of(&r.body) - 8000.0).abs() < 1e-6);
 }
 
-/// Solids that only touch, or stand apart, or in a cavity, share nothing: in a mesh of nothing
-/// else they keep the forms of a mesh without overlaps, 9000, 8125 and 8000 - 1000 + 125. Those
-/// clear of each other are sound. Two on one face keep both faces there, which the check finds.
+/// Solids that stand apart, or in a cavity of another and clear of it, share nothing: each keeps
+/// the form of a mesh without overlaps, 8125 and 8000 - 1000 + 125, and the body is sound.
 #[test]
-fn solids_that_share_nothing_are_not_joined() {
+fn solids_clear_of_each_other_are_not_joined() {
     let block = || cuboid([0.0; 3], [20.0; 3], true);
     let hollow = || cuboid([5.0; 3], [15.0; 3], false);
     let cases = [
         (
-            "on a face",
-            vec![block(), cuboid([20.0, 5.0, 5.0], [30.0, 15.0, 15.0], true)],
-            9000.0,
-            false,
-        ),
-        (
             "apart",
             vec![block(), cuboid([25.0; 3], [30.0; 3], true)],
             8125.0,
-            true,
+        ),
+        (
+            "past the resolution",
+            vec![
+                block(),
+                cuboid([20.00002, 5.0, 5.0], [30.00002, 15.0, 15.0], true),
+            ],
+            9000.0,
         ),
         (
             "in the cavity",
             vec![block(), hollow(), cuboid([7.0; 3], [12.0; 3], true)],
             7125.0,
-            true,
         ),
     ];
     let doc = Document::default();
     let deviation = Length::from_mm(1e-3);
     let mut wrong = Vec::new();
-    for (name, shells, want, clear) in &cases {
+    for (name, shells, want) in &cases {
         for (i, m) in meshes(shells).iter().enumerate() {
             let made = run(m, 0.05).map(|r| (matches!(r.form, Form::Joined { .. }), r.body));
             let facets = faceted(m, Fit { deviation }, &mut PlainCx::new().cx(&doc));
@@ -413,14 +413,9 @@ fn solids_that_share_nothing_are_not_joined() {
                 };
                 let v = volume_of(&body);
                 let full = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full);
-                let list = format!("{:?}", full.unwrap().list);
-                let found = if *clear {
-                    list == "[]"
-                } else {
-                    list.contains("ShellsTouch")
-                };
-                if joined || (v - want).abs() > 1e-6 || !found {
-                    wrong.push((name, i, format!("joined {joined}, {v}, {list}")));
+                let list = full.unwrap().list;
+                if joined || (v - want).abs() > 1e-6 || !list.is_empty() {
+                    wrong.push((name, i, format!("joined {joined}, {v}, {list:?}")));
                 }
             }
         }
@@ -431,6 +426,180 @@ fn solids_that_share_nothing_are_not_joined() {
         wrong.len(),
         wrong.first()
     );
+}
+
+/// Solids that touch are joined, in every order of them (row `PF8083`): on a part of a face, on an
+/// island in one, in a row, within the resolution (half of it apart: the union closes the gap),
+/// on the wall of a cavity, on a part of an edge, and with an edge on a face. No face is left
+/// inside; where they meet along a line only, both keep theirs, and the body is sound. The pin
+/// joins those that share an area too, 9000, 2000 and 2360.
+#[test]
+fn solids_that_touch_are_one_sound_body() {
+    let b = |lo, hi| cuboid(lo, hi, true);
+    let ten = || b([0.0; 3], [10.0; 3]);
+    let block = || b([0.0; 3], [20.0; 3]);
+    let cases = [
+        (
+            "an island on a face",
+            vec![block(), b([20.0, 5.0, 5.0], [30.0, 15.0, 15.0])],
+            9000.0,
+            11,
+        ),
+        (
+            "part of a face",
+            vec![ten(), b([10.0, 5.0, 5.0], [20.0, 15.0, 15.0])],
+            2000.0,
+            12,
+        ),
+        (
+            "three in a row",
+            vec![
+                ten(),
+                b([10.0, 2.0, 2.0], [20.0, 8.0, 8.0]),
+                b([20.0, 0.0, 0.0], [30.0, 10.0, 10.0]),
+            ],
+            2360.0,
+            16,
+        ),
+        (
+            "within the resolution",
+            vec![ten(), b([10.0 + 5e-6, 2.0, 2.0], [20.0, 8.0, 8.0])],
+            1360.0,
+            11,
+        ),
+        (
+            "on the wall of a cavity",
+            vec![
+                block(),
+                cuboid([5.0; 3], [15.0; 3], false),
+                b([5.0, 7.0, 7.0], [10.0, 12.0, 12.0]),
+            ],
+            7125.0,
+            17,
+        ),
+        (
+            "part of an edge",
+            vec![ten(), b([10.0, 10.0, 3.0], [20.0, 20.0, 7.0])],
+            1400.0,
+            12,
+        ),
+        (
+            "an edge on a face",
+            vec![block(), round(4, 4.0, 0.0, [24.0, 10.0], [5.0, 15.0])],
+            8320.0,
+            12,
+        ),
+    ];
+    let room = weld(
+        &cuboid([-20.0; 3], [40.0; 3], true),
+        Weld::Exact,
+        &Document::default(),
+    );
+    let room = run(&room.unwrap(), 0.05).unwrap().body;
+    let mut wrong = Vec::new();
+    for (name, shells, want, faces) in &cases {
+        for (i, m) in meshes(shells).iter().enumerate() {
+            let why = [0.05, 0.002]
+                .into_iter()
+                .find_map(|fit| fault(m, fit, *want, 1e-3))
+                .or_else(|| facet_fault(m, &room, *want));
+            let count = run(m, 0.05).map(|r| r.body.faces().count());
+            if why.is_some() || count.as_ref().ok() != Some(faces) {
+                wrong.push((name, i, why, count));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// Round bars of radius 3 (64 sides), each made a cylinder, that touch: standing on a block, lying
+/// on it along one line, two side by side, and one in a cavity of its own size that is longer.
+/// The volumes are the cylinders'.
+#[test]
+fn a_round_bar_that_touches_is_joined() {
+    let block = || cuboid([0.0; 3], [20.0; 3], true);
+    let nine_pi = 4.5 * TAU;
+    let inward = |soup: Soup| -> Soup {
+        soup.into_iter()
+            .map(|[p, q, r]| [p, r, q])
+            .collect::<Soup>()
+    };
+    let cases = [
+        (
+            "standing",
+            vec![block(), round(64, 3.0, 0.0, [10.0, 10.0], [20.0, 30.0])],
+            8000.0 + 10.0 * nine_pi,
+            8,
+        ),
+        (
+            "lying",
+            vec![block(), round(64, 3.0, 0.0, [23.0, 10.0], [5.0, 15.0])],
+            8000.0 + 10.0 * nine_pi,
+            9,
+        ),
+        (
+            "side by side",
+            vec![
+                round(64, 3.0, 0.0, [0.0, 0.0], [0.0, 10.0]),
+                round(64, 3.0, TAU / 2.0, [6.0, 0.0], [2.0, 8.0]),
+            ],
+            16.0 * nine_pi,
+            6,
+        ),
+        (
+            "in its hole",
+            vec![
+                block(),
+                inward(round(64, 3.0, 0.0, [10.0, 10.0], [5.0, 15.0])),
+                round(64, 3.0, 0.0, [10.0, 10.0], [5.0 + 1e-7, 12.0]),
+            ],
+            8000.0 - 3.0 * nine_pi,
+            9,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, shells, want, faces) in &cases {
+        for (i, m) in meshes(shells).iter().enumerate() {
+            let why = fault(m, 0.05, *want, 1e-3);
+            let count = run(m, 0.05).map(|r| r.body.faces().count());
+            if why.is_some() || count.as_ref().ok() != Some(faces) {
+                wrong.push((name, i, why, count));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}
+
+/// Two boxes whose meshes share an edge, corner for corner, are refused by its name, as the pin
+/// refuses them: four triangles run it.
+#[test]
+fn solids_on_one_mesh_edge_are_refused_by_name() {
+    let ten = || cuboid([0.0; 3], [10.0; 3], true);
+    for other in [
+        cuboid([10.0, 10.0, 0.0], [20.0, 20.0, 10.0], true),
+        cuboid([10.0, 0.0, 0.0], [20.0, 5.0, 10.0], true),
+    ] {
+        for shells in [[ten(), other.clone()], [other.clone(), ten()]] {
+            let got = weld(&shells.concat(), Weld::Exact, &Document::default());
+            assert!(
+                matches!(
+                    got,
+                    Err(MeshError::Refused(MeshRefusal::NonManifoldEdge { .. }))
+                ),
+                "{got:?}"
+            );
+        }
+    }
 }
 
 /// The same plate is refused in every order of the solids beside two cubes that overlap, and

@@ -157414,3 +157414,16 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF8083 as built (12-24): solids of one mesh that touch
+
+- Case: a file holds two boxes, one standing on the other, each a closed shell. Both kept their face at the contact, so the body had two faces on each other (Full: `ShellsTouch`).
+- The pin (run at d917cbe37f) makes solids that share an area one solid, one shell and valid: an island on a face 9000, part of a face 2000, three in a row 2360, a bar standing on a block. Where they meet along a
+  line it keeps two shells, and half a resolution apart too (1359.99982).
+- Now `joined::apart` takes the mesh apart where a solid touches another shell, by the same reading as a cavity's (a triangle of each within the resolution of the other), and the union joins them as it does solids that
+  overlap (PF8084). Half a resolution apart they are one solid, 1360. Along a line the union keeps both shells, and Full finds nothing.
+- Two solids whose meshes share an edge, corner for corner, are refused by the edge's name (`MeshRefusal::NonManifoldEdge`), as the pin refuses them. So are two that share a whole face with the same corners, and two that
+  share one corner is refused by the vertex (`NonManifoldVertex`): the weld refuses both before this code. The pin builds the first, 1800, and makes a body of the second. Not cured here.
+- A body of touching solids now says `Form::Joined` and states no deviation of the whole (`Proof::Unproven`, `Short::Joined`); each solid keeps its own proof.
+- sampled: none. retries: none. splits: none. slow-downs: a mesh of touching solids costs their union.
+- Tests: scx-mesh `tests/joined.rs` (`solids_that_touch_are_one_sound_body`, `a_round_bar_that_touches_is_joined`, `solids_on_one_mesh_edge_are_refused_by_name`).
