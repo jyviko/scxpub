@@ -28,6 +28,7 @@ use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -943,6 +944,53 @@ fn a_floor_that_leans_under_the_wall_is_no_more_of_the_wall() {
         let want = wrapped(20.0 - 3.0 * arc(0.5, 1.5), R, R + 1.0);
         close(volume(&out) - volume(&body), want, 1e-6, "raised");
         assert_eq!(clips.len(), 4);
+    }
+}
+
+/// So it is where the wall and the floor are written on reversed cylinders, as a mirror writes them: `v` runs against
+/// their axes. The floor's axis meets the wall's at the origin and is written from a point 3.04 up it: the pocket, 6 to
+/// 6.15 up, stands 6e-4 under the wall, and its heights read the other way are 0.08 to -0.07, no more than 8e-6 off it.
+#[test]
+fn a_floor_that_leans_under_a_reversed_wall_is_no_more_of_it() {
+    let (sin, cos) = 1e-4_f64.sin_cos();
+    let under = cylinder(
+        &frame(
+            [0.0, -sin * 3.04, cos * 3.04],
+            [0.0, -sin, cos],
+            [1.0, 0.0, 0.0],
+        ),
+        Length::from_mm(R),
+        Length::from_mm(10.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let cut = |a: &Brep, b: &Brep| {
+        with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let block = box_of([0.5, 5.0, 6.0], [1.5, 12.0, 6.15]);
+    let body = cut(&short_rod(R), &cut(&block, &under));
+    let mut mirrored = body.edit();
+    let map = Affine::reflection(Point3::ORIGIN, Vec3::X).unwrap();
+    mirrored.transform(&map, &doc()).unwrap();
+    let mirrored = mirrored.finish(&doc()).unwrap().0;
+    let want = wrapped(20.0 - 0.15 * arc(0.5, 1.5), R, R + 1.0);
+    for (body, sense) in [(&body, Sense::Forward), (&mirrored, Sense::Reversed)] {
+        let written = body.faces().filter(|f| match f.surface() {
+            Surface::Cylinder(c) => c.sense() == sense,
+            _ => false,
+        });
+        assert_eq!(written.count(), 2, "the wall and the floor, {sense:?}");
+        assert_eq!(
+            wrap(body, &[badge()], sketch(true), -1.0).unwrap_err(),
+            EmbossCause::Meets { raised: false },
+            "{sense:?}"
+        );
+        let (out, clips) = put_round(body, &[badge()], true, 1.0);
+        close(volume(&out) - volume(body), want, 1e-6, "raised");
+        assert_eq!(clips.len(), 4, "{sense:?}");
     }
 }
 

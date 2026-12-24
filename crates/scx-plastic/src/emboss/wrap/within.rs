@@ -15,6 +15,7 @@ use scx_brep::{Brep, Edge, EdgeId, Face, FaceId, VertexId};
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 use super::outline::{self, WallLoop};
 use super::{EmbossCause, Wall, cylinder_of};
@@ -164,15 +165,18 @@ pub(super) fn read(
 /// Whether `face` is on the wall's cylinder, its material on the same side: proved within `tol` over all of its own
 /// length, so that one not known to be is a floor.
 fn same_wall(body: &Brep, face: Face<'_>, w: &Wall, tol: f64) -> bool {
-    let Some((o, axis, r, outside)) = cylinder_of(body, face.id()) else {
+    let (Some((o, axis, r, outside)), Surface::Cylinder(c)) =
+        (cylinder_of(body, face.id()), face.surface())
+    else {
         return false;
     };
-    // The heights of a cylinder's uv are lengths along its axis from its origin, and the box of a face's holds its
-    // trims themselves, not the edges they may stand off.
+    // The heights of a cylinder's uv are lengths from its origin along its axis, against it where the cylinder is
+    // reversed, and the box of a face's holds its trims themselves, not the edges they may stand off.
+    let up = axis * c.sense().sign();
     outside == w.outside
         && face
             .uv_box()
-            .is_some_and(|uv| apart(w, (o, axis, r), (uv.min().y, uv.max().y)) <= tol)
+            .is_some_and(|uv| apart(w, (o, up, r), (uv.min().y, uv.max().y)) <= tol)
 }
 
 /// A bound, rounded up, on how far the cylinder of radius `r` about `axis` through `o` stands off the wall's from
@@ -218,17 +222,21 @@ fn apart(w: &Wall, (o, axis, r): (Point3, Vec3, f64), along: (f64, f64)) -> f64 
 mod tests {
     use super::*;
     use core::f64::consts::TAU;
+    use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
+    use scx_brep::op::PlainCx;
     use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::math::Affine;
     use scx_num::units::Length;
-    use scx_testkit::bodies::made::cylinder;
+    use scx_testkit::bodies::made::{block, cylinder};
 
     /// How far a cylinder stands off the wall over a length of it holds every point of it there, and is no further
     /// than radius, centre and lean together put one; and it is the same with the origin elsewhere on the axis or
     /// the axis the other way.
     #[test]
     fn a_cylinder_s_distance_from_the_wall_is_that_of_its_farthest_point() {
-        let at = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
         let (r, high) = (Length::from_mm(10.0), Length::from_mm(20.0));
         let rod = cylinder(&at, r, high, &Document::default()).unwrap().body;
         let w = Wall {
@@ -287,7 +295,7 @@ mod tests {
     /// 1e-6 either way, so that the wall is passed on one side and not reached on the other.
     #[test]
     fn a_drift_past_the_tolerance_is_seen_far_from_the_origin() {
-        let at = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
         let mm = Length::from_mm;
         let rod = cylinder(&at, mm(10.0), mm(20.0), &Document::default())
             .unwrap()
@@ -317,5 +325,73 @@ mod tests {
             }
             assert!(apart(&w, (o, Vec3::Z, 10.0), (6.0, 9.0)) < 1e-13);
         }
+    }
+
+    /// A patch 6 to 10 along a leaning axis is on the wall or off it whichever way its cylinder is written: `v` runs
+    /// against the axis of a reversed one. From `x = -8e-6` it stands 14e-6 to 18e-6 off the wall, from `8e-6` no more
+    /// than 2e-6; read the other way along, each would be the other.
+    #[test]
+    fn a_patch_is_read_the_same_from_a_reversed_cylinder() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let up = Vec3::new(1e-6, 0.0, (1.0 - 1e-12_f64).sqrt());
+        let mut taken = Vec::new();
+        for x in [-8e-6, 8e-6] {
+            let o = Point3::new(x, 0.0, 0.0);
+            let across = Vec3::new(up.z, 0.0, -up.x);
+            let rod = cylinder(
+                &Frame::new(o, -up, across).unwrap(),
+                mm(10.0),
+                mm(20.0),
+                &doc,
+            );
+            let at = Frame::new(Point3::new(6.0, -3.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+            let cut = block(&at, [mm(6.0), mm(6.0), mm(4.0)], &doc).unwrap().body;
+            let forward = boolean(
+                &rod.unwrap().body,
+                &cut,
+                BooleanOp::Intersect,
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body;
+            // the patch is the same on both sides of `y = 0`
+            let mut mirrored = forward.edit();
+            let across_y = Affine::reflection(Point3::ORIGIN, Vec3::Y).unwrap();
+            mirrored.transform(&across_y, &doc).unwrap();
+            let mirrored = mirrored.finish(&doc).unwrap().0;
+            for (body, sense) in [(&forward, Sense::Forward), (&mirrored, Sense::Reversed)] {
+                let (f, c) = body
+                    .faces()
+                    .find_map(|f| match f.surface() {
+                        Surface::Cylinder(c) => Some((f, c)),
+                        _ => None,
+                    })
+                    .unwrap();
+                let v = f.uv_box().unwrap();
+                assert_eq!(c.sense(), sense);
+                assert!((v.min().y - 6.0).abs() < 1e-4 && (v.max().y - 10.0).abs() < 1e-4);
+                let w = Wall {
+                    face: f.id(),
+                    o: Point3::ORIGIN,
+                    axis: Vec3::Z,
+                    r: 10.0,
+                    outside: true,
+                    radial: Vec3::X,
+                    round: Vec3::Y,
+                    angles: (0.0, 0.0),
+                };
+                taken.push((x, sense, same_wall(body, f, &w, 1e-5)));
+            }
+        }
+        assert_eq!(
+            taken,
+            [
+                (-8e-6, Sense::Forward, false),
+                (-8e-6, Sense::Reversed, false),
+                (8e-6, Sense::Forward, true),
+                (8e-6, Sense::Reversed, true),
+            ]
+        );
     }
 }

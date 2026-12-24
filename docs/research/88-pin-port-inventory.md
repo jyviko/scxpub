@@ -152990,7 +152990,7 @@ test of each open plane face, not measured on other shells.
   offset is convex along the axis, so the ends bound it, and it does not depend on which point of the axis or which way along it the cylinder is written
   with. Before, the axes were compared at one origin with a dot product above `1 - 1e-8`: a pocket's floor leaning 1e-4 rad, 0.6 to 0.9 um under the
   wall, passed for wall. The bound is rounded up, in intervals from the difference of the two origins, so a drift a rounding past the tolerance is seen
-  far from the origin too; the length is the box of the face's own trims in uv, whose height is the length along the axis, so nothing is searched.
+  far from the origin too; the length is the box of the face's own trims in uv, whose height is the length along the axis (against it on a reversed cylinder, whose `v` runs down its frame's z), so nothing is searched.
   What is not proved within the tolerance is a floor. `outline::inside`: every edge of it, whole, is a side of the loop the profile is drawn round or inside that loop, in boxes halved until
   each is clear of the loop or within the tolerance of it. The profile's boundary is proved clear of the loop by the same tolerance, so it is clear of the
   face. An edge on both sides of the loop, or one that follows it unshared, is `Unsettled`. An edge shared with the
@@ -153006,6 +153006,8 @@ test of each open plane face, not measured on other shells.
   sunk by 0.5, and slanted, sunk: closed volumes (raised over slanted land the slab's offset is refused, at any width of groove). Units: `apart` at the origin and 2^24 from it, either lean;
   `apart`
   against sampled points of leaning, offset cylinders; `inside` on a printed patch in, beside, across and along a loop.
+  Reversed cylinders (area-lab-window-raise-8): `same_wall` on one leaning patch written forward and, mirrored, reversed, past the zone and within it;
+  and a leaning pocket's floor on a mirrored rod, sunk `Meets`, raised the closed volume, as on the rod itself.
 - Not done: more of the wall that lies where the sketch touches it is still `AmbiguousWall`, as at the pin.
 - sampled: none new. retries: none. slow-downs: a raised profile round a window makes the slab and one more Boolean (not measured: main's
   answer there was wrong); every profile on a partial wall asks where one point of each loop lies.
