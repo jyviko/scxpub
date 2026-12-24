@@ -848,6 +848,43 @@ fn sections_whose_knots_nearly_agree_stay_as_drawn() {
     }
 }
 
+/// PF7529's review: a section bent by `2^-14` mm at its middle, against a straight one drawn with
+/// its ends alone, on straight rails up the ends. The bend is on the sheet where it was drawn, at
+/// the origin and `2^23` mm out, with the bent section first or last. The far one was taken for a
+/// rounding of its place and left out.
+#[test]
+fn a_bend_in_a_section_far_from_the_origin_stays_on_the_loft() {
+    let h = fmath::powi(2.0, -14);
+    for far in [0.0, fmath::powi(2.0, 23)] {
+        for bent_first in [true, false] {
+            let section = |z: f64, bent: bool| {
+                let mut points = vec![[0.0, 0.0, z], [2.0, 0.0, z]];
+                if bent {
+                    points.insert(1, [1.0, h, z]);
+                }
+                CurveSection {
+                    curve: polyline(points),
+                    plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+                }
+            };
+            let sections = [section(far, bent_first), section(far + 1.0, !bent_first)];
+            let rails = [0.0, 2.0].map(|x| polyline(vec![[x, 0.0, far], [x, 0.0, far + 1.0]]));
+            let made = lofted(&sections, &rails, RailFit::Scale, 1e-4).unwrap();
+            let (z, v) = if bent_first {
+                (far, 0.0)
+            } else {
+                (far + 1.0, 1.0)
+            };
+            let row = sheet(&made).iso(ParamAxis::V, v).unwrap();
+            let middle = Point3::from_array(row.point(0.5, Approach::Above).unwrap());
+            let off = middle.distance(Point3::new(1.0, h, z));
+            assert!(off <= 1e-8, "{far}, bent first {bent_first}: {off} off");
+            let through = made.faces.certificate.through;
+            assert!(off <= through && through <= 2e-6, "{far}: {through} said");
+        }
+    }
+}
+
 /// PF7529's review: squares drawn as one curve whose first side takes four roundings of the
 /// parameter. A rail up the middle of that side meets it within roundings of `u = 0`, 10 mm from
 /// the corner there: it is held where it met the squares, not at their corner.

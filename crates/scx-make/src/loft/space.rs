@@ -25,7 +25,8 @@
 //!
 //! Each section is one curve, all open or all closed (ends within the resolution), its parameter mapped onto `[0, 1]`, given with the plane
 //! it lies in or none. The sections are brought to one knot vector, breaks that nearly agree
-//! shared with no section moved ([`unify_columns`]), and skinned open, at their chord
+//! shared by moving their parameter ([`unify_columns`](super::unify_columns); the roundings that
+//! moves a section by are counted in the certificate's `through`), and skinned open, at their chord
 //! lengths, of degree `min(3, sections - 1)`: the plain loft. A section's normal is its
 //! plane's, or for a section in space the plain loft's direction of travel there (the
 //! central difference of its rows' middles); each is faced as [`section_normals`] faces them.
@@ -86,7 +87,7 @@ use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, direction_at, in_slab, loft_side,
     met_on, one_way, owe_kept, section_normals, slab_between,
 };
-use super::runs::unify_columns;
+use super::runs::{Unified, unify_column};
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -328,12 +329,11 @@ fn held(
     // The corners of sections drawn alike but scaled (squares at chord-length knots) come out a
     // rounding apart, and kept as two knots they would cut a wall that wide between them
     // (PF7529). Shared as the pin shares them before its rails (`unified`): by a curve's
-    // parameter, its spans apart, so no section moves.
+    // parameter, its spans apart. How far that moves a section, roundings of it, goes into the
+    // certificate (`through`).
     // perf: only for sections not already on one knot vector: their lengths, and each knot's
     // removal tried once.
-    let curves = unify_columns(&[curves])?
-        .pop()
-        .ok_or(LoftError::Defect(LoftDefect::Matching))?;
+    let Unified { curves, moved } = unify_column(&curves)?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -535,7 +535,10 @@ fn held(
             v: vk,
         });
     }
-    let done = rounds(start, 1.0, &guides, tolerance, &skin_of, budget, stop)?;
+    let mut done = rounds(start, 1.0, &guides, tolerance, &skin_of, budget, stop)?;
+    if moved > 0.0 {
+        done.skinned.through = (done.skinned.through + moved).next_up();
+    }
     let shape = match (closed, ends) {
         (false, _) => Shape::Open,
         (true, SpaceEnds::Open) => Shape::Closed(None),
