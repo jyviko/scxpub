@@ -2819,7 +2819,8 @@ type Strayed = (Placed, f64);
 ///
 /// A stretch no longer than rounding (16 [`point_slack`]s) is not halved. Where its end is that
 /// near the face it is a touch there, at its corner, and that end is the vertex (its run is one
-/// point). The touch settles a stretch only where all of it, its straying and its way to the face
+/// point), but only where it is proved within that length, or the resolution, of both surfaces:
+/// its error is no less than what is proved. The touch settles a stretch only where all of it, its straying and its way to the face
 /// counted, is proved within the resolution of the vertex, one physical place; the vertex's error
 /// is then no less than that. Whatever else is left open leaves the span
 /// unsettled, with a touch found or without: a stretch not proved to miss after
@@ -2881,21 +2882,24 @@ fn nearest_cross(
         let near = 16.0 * slack(&x, &y);
         if long(&x, &y, slack(&x, &y)) <= near {
             let off = |v: &Placed| up((v.p - out.fs.point(v.q)).length());
-            let v = if off(&y) < off(&x) { y } else { x };
-            if off(&v) > near {
+            let (v, rv) = if off(&y) < off(&x) { by } else { bx };
+            // How far at most the point lies from the face, and from both surfaces.
+            let on = up(off(&v) + stray(out.fs, v.q, out.fs.point(v.q)));
+            let own = up(rv + on);
+            // A point not proved that near both is no vertex: its error would be untrue.
+            if off(&v) > near || (touch.is_none() && own > near.max(out.floor)) {
                 unsettled = true;
                 continue;
             }
+            let held = up(err + near.max(own));
             let t = touch.get_or_insert(Placed {
                 inside: true,
                 past: 0,
-                err: err + near,
+                err: held,
                 ..v
             });
             // From the touch to the far end of the stretch, and from there to the face.
-            let foot = out.fs.point(v.q);
             let beside = up((v.p - t.p).length() * (1.0 + gamma(16)));
-            let on = up(off(&v) + stray(out.fs, v.q, foot));
             let whole = up(up(beside + long(&x, &y, rx.max(ry))) + on);
             if whole <= out.floor {
                 t.err = t.err.max(up(err + whole));

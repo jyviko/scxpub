@@ -1308,6 +1308,50 @@ fn a_net_side_evaluated_off_its_place_is_not_proved_to_miss() {
     }
 }
 
+/// Row PF7608's review: the same net side over a stretch shorter than rounding, evaluated on the
+/// extent's corner, where the exact line passes 2^-14 off. It is no vertex there: what is returned
+/// lies within its error of the line, or nothing is and the proof is owed.
+#[test]
+fn a_point_evaluated_onto_the_corner_is_no_touch() {
+    let two = |k: i32| scx_num::fmath::powi(2.0, k);
+    let (far, t) = (two(40), 0.1);
+    let ns = bezier(
+        [2, 2],
+        vec![
+            [far, 0.0, 0.0],
+            [far, 1.0, 0.0],
+            [-9.0 * far, 0.0, 1.0],
+            [-9.0 * far, 1.0, 1.0],
+        ],
+    );
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let at = Point3::new(0.0, 0.0, t);
+    let fs = Surface::Plane(Plane::new(
+        Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    let fe = Extent2d::from_bounds(-1.0, -1.0, -two(-51), two(-53)).unwrap();
+    let asked = |rule| Out {
+        rule,
+        floor: 1e-5,
+        ..out(&ns, &whole, &fs, &fe)
+    };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    // Placed by the certified rule: the sampled one reads a foot this little past as inside.
+    let certified = asked(super::Rule::CERTIFIED);
+    let ends = [0.0, two(-52)].map(|v| {
+        let v = certified.place(Point2::new(t, v), 0.0, &mut budget, &stop);
+        v.unwrap()
+    });
+    assert!(ends.iter().all(|v| !v.inside && v.p.x == 0.0), "{ends:?}");
+    for rule in [super::Rule::CERTIFIED, super::Rule::SAMPLED] {
+        let out = asked(rule);
+        let got = nearest_cross(&out, ends, 0.0, 0.0, &mut budget, &stop).unwrap();
+        // The exact line is x = -2^-14.
+        assert!(got.is_none_or(|v| v.err >= two(-14)), "{got:?}");
+        assert!(out.unsettled.get().is_some());
+    }
+}
+
 /// A touch settles the stretch it is found in only where all of it is within the resolution, and
 /// says no less than that of its own place: the wall's touch at the corner, asked at a resolution
 /// it keeps and at one below its rounding.

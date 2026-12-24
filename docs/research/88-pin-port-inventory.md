@@ -157452,7 +157452,8 @@ planes, in intervals: the foot as evaluated only names the plane. Each point of 
 from its exact place: the box that holds the exact one, from the stored control points at its own parameters (`Surface::box_over`). The size
 of the evaluated point says too little: control points 2^40 out can sum to a point at the origin that is 2^-14 off. With no such box no stretch
 is proved to miss.
-A stretch no longer than rounding whose end is that near the face is a touch there. It settles that stretch only where all of it lies within
+A stretch no longer than rounding whose end is that near the face is a touch there, if that end is proved so near both surfaces (or within the
+resolution); its error is no less than what is proved. An end that is not is no vertex, and the stretch is owed. A touch settles that stretch only where all of it lies within
 the resolution of the touch, whose error is then no less than that. Whatever else is left open after 128 halvings, or
 whose parameters halve no further, is taken to miss, as before, and the answer owes `Owed::CornerPass` (24, class pending: Prove and
 Sample alike), with a touch found or without, and on an empty answer too. No input here reaches that; the tests cut the 128 short. Other
@@ -157474,4 +157475,4 @@ PF7015: 32 of 320 asks), `a_wall_across_a_sharp_corner_meets_it_however_short_th
 size 2^40, lost by the restriction; the error of ordinary parts), and in `field/tests.rs` `a_place_lost_where_a_net_is_cut_is_not_proved_off_the_face`,
 `a_plane_extents_gap_is_no_more_than_the_distance`, `a_touch_does_not_settle_a_stretch_left_open_beside_it`.
 For the second review (1258I), there too: `a_net_side_evaluated_off_its_place_is_not_proved_to_miss`, `a_touch_settles_no_more_than_one_place`,
-`an_answer_owes_a_corner_pass_beside_its_other_debts`.
+`an_answer_owes_a_corner_pass_beside_its_other_debts`. For the third (1261V): `a_point_evaluated_onto_the_corner_is_no_touch`.
