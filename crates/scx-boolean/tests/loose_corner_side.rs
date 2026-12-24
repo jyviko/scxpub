@@ -18,7 +18,7 @@ use std::sync::Arc;
 use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Tool, boolean, split,
 };
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceId, RegionId, VertexId};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -609,9 +609,14 @@ fn a_blade_that_ends_beside_a_loose_corner_stays_refused() {
 /// A wedge of slopes 1 in 2 whose corner dips through a flat floor, the floor one face or split
 /// in two along the corner. What the two share is the shallow triangle under the floor, and
 /// nothing stands over the floor on either side, so the split changes nothing: under the
-/// resolution the triangle is gone from the common part either way, and 0.0045 deep, under a
-/// split recorded to 0.0097, it is refused. The wedge passes the split on both sides, so either
-/// half is the face it runs along.
+/// resolution the triangle is gone from the common part either way, recorded as a lump taken out
+/// (`Opened`), and 0.0045 deep, under a split recorded to 0.0097, it is refused. The wedge
+/// passes the split on both sides, so either half is the face it runs along. Reading the level
+/// face beyond the split as material over the floor took the record and the refusal away.
+///
+/// The refusal is asked with the wedge first. With the floor first the wedge's edge is not among
+/// the lying edges, and the empty result is refuted after the build (`EmptyRefuted`), before
+/// PF7494 and after it.
 #[test]
 fn a_wedge_that_dips_through_a_split_floor_meets_it_as_one_face() {
     let whole = [[-4.0, -5.0], [6.0, -5.0], [6.0, 0.0], [-4.0, 0.0]];
@@ -631,7 +636,18 @@ fn a_wedge_that_dips_through_a_split_floor_meets_it_as_one_face() {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         [(body, &tool), (&tool, body)].map(|(x, y)| {
-            boolean(x, y, BooleanOp::Intersect, &mut cx).map(|d| d.body.faces().count())
+            boolean(x, y, BooleanOp::Intersect, &mut cx).map(|d| {
+                let opened = d.report.warnings.iter().all(|w| {
+                    matches!(
+                        w.kind,
+                        WarningKind::FeatureRemoved {
+                            how: Removal::Opened
+                        }
+                    )
+                });
+                let named = !d.report.warnings.is_empty();
+                (d.body.faces().count(), opened && named)
+            })
         })
     };
     let (one, two) = (floor(&whole), floor(&halves));
@@ -640,19 +656,18 @@ fn a_wedge_that_dips_through_a_split_floor_meets_it_as_one_face() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for (name, body) in [("one", &one), ("two", &two), ("loose", &loose)] {
             for got in met(body, 5e-6, proofs) {
-                assert!(matches!(got, Ok(0)), "{name} {proofs:?}: {got:?}");
+                assert!(matches!(got, Ok((0, true))), "{name} {proofs:?}: {got:?}");
             }
         }
-        for got in met(&loose, 0.0045, proofs) {
-            assert!(
-                matches!(
-                    got,
-                    Err(BooleanError::Refused(
-                        BooleanRefusal::ThinnerThanResolution { .. }
-                    ))
-                ),
-                "loose {proofs:?}: {got:?}"
-            );
-        }
+        let [_, got] = met(&loose, 0.0045, proofs);
+        assert!(
+            matches!(
+                got,
+                Err(BooleanError::Refused(
+                    BooleanRefusal::ThinnerThanResolution { .. }
+                ))
+            ),
+            "loose {proofs:?}: {got:?}"
+        );
     }
 }
