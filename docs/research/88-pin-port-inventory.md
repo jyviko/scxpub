@@ -157936,7 +157936,13 @@ wall reaches the bottom, and on the round it stands still where the round leaves
   the place by their third derivatives (`Side::carried`).
 - **A walk that reaches one face's seam where the other face ends** (scx-ssi `March::rim_beside`) ends there. Which of the two a step met
   first was the rounding's; across the seam first it had no step left and stalled. Main's slit torus did so at 6 of 12 sizes from 1.42 to 1.6
-  (slit cut under Sample, chamfer under Prove); the rim's new rounding moved it onto others.
+  (slit cut under Sample, chamfer under Prove); the rim's new rounding moved it onto others. The tangent only proposes the edge: a curve that
+  comes within the coincidence of it may turn back and run on inside. The exit is proved in both modes (`way_out`, on the continued faces,
+  a procedural one by its net), over the plane halfway between the two tangent planes, so steep crossings are read too. The exit is this curve's
+  own: from the seam's point to where the wedge starts one root is held in a box (`tied`), or a branch past an asymptote could supply it. Where it does not
+  close, the walk goes on across the seam as before.
+- **The turned slits of the lab** (`groove_tip_in_sphere` `torus_tilt_wrap`, `torus_tilt_between`) stand nearer their union truths: off by 9e-6
+  and 8e-6, from 1.3e-4 and 1.2e-4, five faces as before with 15 edges for 20.
 - **Refused by name:** faces with no common point beside the edge, and a meeting further from the edge than the edge's accuracy.
 - **The wall.** Where the foot is on the floor or past it all round, within the tolerance and the net's own error, the wall goes
   whole and the chamfer ends on the floor (`crease_sheet::spent_wall`), decided before any cut in both modes.

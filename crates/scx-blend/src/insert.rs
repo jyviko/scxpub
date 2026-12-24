@@ -7759,7 +7759,7 @@ fn builds_past_fit(
     };
     ask.size = size;
     // its own warnings and work are not the refusal's
-    let mut scratch = scx_brep::op::Scratch::new();
+    let mut scratch = Scratch::new();
     let mut own = Cx::new(
         cx.doc,
         cx.settings,
