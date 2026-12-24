@@ -262,7 +262,8 @@ fn slots_end(stood: &Frame) {
 /// 0.4910465671, and along the straight side `(8 sqrt(1.09) + 0.1) / 2`. A wall foot stands
 /// `0.3 / sqrt(1.09)` further along the slot than its station, so beside the arc's ends the wall
 /// it is on is the cylinder's and no more the side's plane: 0.0012233760 less on the picked side,
-/// and 0.0010909085 more past the open end.
+/// and 0.0010909085 more past the open end. The picked side's band is there a face of its own,
+/// from the edge on the plane to a foot on the cylinder: one more than under the level top.
 #[test]
 fn a_held_chamfer_s_rail_ends_past_its_run_on_a_sloping_top() {
     let (r, d, straight, k) = (0.9, 1.0, 8.0, 0.3);
@@ -317,7 +318,7 @@ fn a_held_chamfer_s_rail_ends_past_its_run_on_a_sloping_top() {
                 size: Size::Chamfer(Chamfer::Equal(mm(d))),
                 section: Section::Chord,
             };
-            holds(form, b, ask, (want, room, Some(12)), proofs);
+            holds(form, b, ask, (want, room, Some(13)), proofs);
         }
     }
 }
