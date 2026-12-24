@@ -355,26 +355,33 @@ pub(crate) fn polyhedron_edged<R: AsRef<[usize]>>(
         asm.line_along(vertex(a)?, vertex(b)?)?;
     }
     let mut budget = cx.budget();
-    let mut faces = Vec::with_capacity(rings.len());
-    for (ring, frame) in rings.iter().zip(frames) {
-        let ring = ring.as_ref();
-        let ids: Vec<_> = ring.iter().map(|&i| vertex(i)).collect::<Result<_, _>>()?;
-        let mut uses = Vec::with_capacity(ids.len());
-        for (&a, &b) in ids.iter().zip(ids.iter().cycle().skip(1)) {
-            uses.push(asm.line(a, b)?);
-        }
-        // An edge up to the zone off the plane (more than half of it has no exact pcurve) takes
-        // its projection's, its gap recorded on the use.
-        faces.push(asm.face_fitted(
-            Surface::Plane(Plane::new(frame)),
-            &[uses],
-            &[],
-            Proofs::Prove,
-            &mut budget,
-            cx.stop,
-        )?);
-    }
+    let written = rings.iter().zip(frames).try_fold(
+        Vec::with_capacity(rings.len()),
+        |mut faces, (ring, frame)| {
+            let ids: Vec<_> = ring
+                .as_ref()
+                .iter()
+                .map(|&i| vertex(i))
+                .collect::<Result<_, _>>()?;
+            let mut uses = Vec::with_capacity(ids.len());
+            for (&a, &b) in ids.iter().zip(ids.iter().cycle().skip(1)) {
+                uses.push(asm.line(a, b)?);
+            }
+            // An edge up to the zone off the plane (more than half of it has no exact pcurve)
+            // takes its projection's, its gap recorded on the use.
+            faces.push(asm.face_fitted(
+                Surface::Plane(Plane::new(frame)),
+                &[uses],
+                &[],
+                Proofs::Prove,
+                &mut budget,
+                cx.stop,
+            )?);
+            Ok::<_, MakeError>(faces)
+        },
+    );
     cx.scratch.note_charged(budget.used());
+    let faces = written?;
     Ok(Made {
         body: asm.finish()?,
         faces: PolyhedronFaces { faces },
