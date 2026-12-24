@@ -213,3 +213,117 @@ fn joined(ops: Operands<'_>, cls: &Classes) -> Result<Joined, BooleanError> {
     }
     Ok(joined)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Surface;
+    use scx_testkit::bodies::made::block;
+
+    use super::*;
+    use crate::classify::alike;
+
+    /// A piece of `b` on the edge where the wall x = 10 between `a`'s two cells ends on their
+    /// tops: it is within coincidence of both tops, which face one way, and of nothing that
+    /// tells them apart. `b` joins the left cell already. On the left top it joins nothing
+    /// more, on the right one it joins the two cells: whichever top is read first, the faces
+    /// are not alike, the piece has no host and the selection refuses, naming its face.
+    #[test]
+    fn a_piece_on_the_edge_two_cells_share_joins_neither_by_the_order_of_their_faces() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let cell = |o: [f64; 3], size: [f64; 3]| {
+            let at = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+            block(&at, size.map(Length::from_mm), &doc).unwrap().body
+        };
+        let halves = [0.0, 10.0].map(|x| cell([x, 0.0, 0.0], [10.0, 20.0, 20.0]));
+        let a = crate::merge(&[&halves[0], &halves[1]], &mut cx)
+            .unwrap()
+            .cells(&mut cx)
+            .unwrap()
+            .done
+            .body;
+        let b = cell([2.0, 5.0, 20.0], [5.0, 5.0, 5.0]);
+        let mid = |f: scx_brep::Face<'_>| {
+            let at: Vec<_> = f.uses().map(|u| u.start().point()).collect();
+            let n = at.len() as f64;
+            [
+                at.iter().map(|p| p.x).sum::<f64>() / n,
+                at.iter().map(|p| p.z).sum::<f64>() / n,
+            ]
+        };
+        let near = |x: f64, z: f64| {
+            a.faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Plane(_))
+                        && mid(*f)
+                            .iter()
+                            .zip([x, z])
+                            .all(|(p, q)| (p - q).abs() < 1e-9)
+                })
+                .unwrap()
+                .id()
+        };
+        let (left, right, wall) = (near(5.0, 20.0), near(15.0, 20.0), near(10.0, 10.0));
+        assert_eq!(
+            beside(&a, wall).unwrap().iter().flatten().count(),
+            2,
+            "the wall has a cell on both sides"
+        );
+        for two in [[left, right], [right, left], [left, wall], [wall, left]] {
+            assert!(!alike(&a, two), "{two:?}");
+        }
+        assert!(alike(&a, [left, left]) && alike(&a, [right]) && !alike(&a, []));
+
+        let ops = Operands { a: &a, b: &b };
+        let mut faces = b.faces().map(scx_brep::Face::id);
+        let (foot, strip) = (faces.next().unwrap(), faces.next().unwrap());
+        let (p, q) = (FaceId::from_raw(1), FaceId::from_raw(2));
+        // `b`'s first piece lies on the left top; the second where `on` says
+        let read = |on: Option<FaceId>| {
+            joined(
+                ops,
+                &Classes {
+                    owner: [(p, (Side::B, foot)), (q, (Side::B, strip))].into(),
+                    class: [p, q].map(|f| (f, Class::On { same: false })).into(),
+                    lying: BTreeMap::new(),
+                    hosts: [(p, left)].into_iter().chain(on.map(|g| (q, g))).collect(),
+                    read_on: BTreeMap::new(),
+                    strip_edges: BTreeSet::new(),
+                    strips: Vec::new(),
+                    apart: Vec::new(),
+                },
+            )
+        };
+        let one = |j: &Joined| {
+            let cells = [left, right].map(|f| {
+                let r = beside(&a, f).unwrap().into_iter().flatten().next().unwrap();
+                j.find((Side::A, r))
+            });
+            cells[0] == cells[1]
+        };
+        assert!(!one(&read(Some(left)).unwrap()), "the left cell alone");
+        assert!(one(&read(Some(right)).unwrap()), "the two through `b`");
+        for order in [[left, right], [right, left]] {
+            let host = alike(&a, order).then_some(order[0]);
+            let Err(e) = read(host) else {
+                panic!("{order:?}: read as on one of the two tops")
+            };
+            assert_eq!(
+                e,
+                BooleanError::Defect(BooleanDefect::Classify {
+                    operand: Side::B.operand(),
+                    face: strip,
+                }),
+                "{order:?}"
+            );
+        }
+    }
+}

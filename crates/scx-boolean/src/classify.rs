@@ -100,7 +100,9 @@ pub(crate) struct Classes {
     pub(crate) lying: BTreeMap<FaceId, FaceId>,
     /// The face of the other operand each piece read [`Class::On`] was found on: the proof's
     /// own, [`Classes::lying`]'s among them. Edges alone name none: two pieces of one operand
-    /// may have the same (a flat wall and the dome over it, one circle: PF6526).
+    /// may have the same (a flat wall and the dome over it, one circle: PF6526). A piece has
+    /// none where a point on an edge placed it and the faces there have different regions
+    /// beside them ([`Placed::alone`]), and where only its component's first piece was placed.
     pub(crate) hosts: BTreeMap<FaceId, FaceId>,
     /// The other operand's face each piece of a coincident pair was read [`Class::On`] at its
     /// inside point (one point, which names a candidate: [`crate::film`] proves the piece).
@@ -117,6 +119,33 @@ pub(crate) struct Classes {
     /// [`FaceFace::lying`]: where the selection keeps both, the lump between them, thinner
     /// than the zone, is gone as a one-place strip's is ([`crate::build`]).
     pub(crate) apart: Vec<([FaceId; 2], usize)>,
+}
+
+/// The face of the other operand a piece was placed on by a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Placed {
+    /// The face.
+    on: FaceId,
+    /// Whether it stands for every face the piece may lie on: `false` where the point lies on
+    /// an edge and another face there places the piece as well, with other regions beside it
+    /// ([`alike`]). The piece's class is the same on either; what lies beside it is not told.
+    alone: bool,
+}
+
+/// Whether `faces` of `body` all have the same two regions beside them, whichever way each
+/// faces: two pieces of one top do, the tops of two cells do not, nor a top and the wall between
+/// the cells that ends on it. A selection that asks which regions lie beside a piece may then
+/// read any of them.
+pub(crate) fn alike(body: &Brep, faces: impl IntoIterator<Item = FaceId>) -> bool {
+    let beside = |f: FaceId| {
+        body.face(f).map(|f| {
+            let [p, q] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).region().id());
+            (p.min(q), p.max(q))
+        })
+    };
+    let mut all = faces.into_iter().map(beside);
+    let first = all.next().flatten();
+    first.is_some() && all.all(|b| b == first)
 }
 
 /// How many edges' middles the fallback tries before a point inside the face.
@@ -520,8 +549,11 @@ fn classify_pieces(
             continue;
         }
         let (c, on) = by_point(ops, m, side, faces, &met, read, budget, stop)?;
-        if let Some(g) = on {
+        if let Some(Placed { on: g, alone }) = on {
             lying.insert(root, g);
+            if alone {
+                hosts.insert(root, g);
+            }
         }
         put(&mut answer, &owner, &mut set, root, c)?;
     }
@@ -537,8 +569,8 @@ fn classify_pieces(
     for (p, g, c) in copies {
         class.insert(p, c);
         lying.insert(p, g);
+        hosts.insert(p, g);
     }
-    hosts.extend(&lying);
     Ok(Classes {
         owner,
         class,
@@ -829,20 +861,26 @@ fn mouth_walls(
                 // On the other face, or on its seam or an edge that only splits its surface
                 // (a cylinder's seam on the touch line, PF3562: a plane split across the line
                 // lets a third face's section seed the wall before the fallback reads it).
-                let on_theirs = match pc {
-                    PointClass::On(Entity::Face(g)) => g == theirs,
-                    PointClass::On(Entity::Edge(e)) => {
-                        seam_face(other, e) == Some(theirs)
-                            || split_face(other, e, |g| g == theirs)?.is_some()
-                    }
-                    _ => false,
+                let one = Placed {
+                    on: theirs,
+                    alone: true,
                 };
-                if !on_theirs {
+                let on_theirs = match pc {
+                    PointClass::On(Entity::Face(g)) => (g == theirs).then_some(one),
+                    PointClass::On(Entity::Edge(e)) if seam_face(other, e) == Some(theirs) => {
+                        Some(one)
+                    }
+                    PointClass::On(Entity::Edge(e)) => split_face(other, e, |g| g == theirs)?,
+                    _ => None,
+                };
+                let Some(at) = on_theirs else {
                     continue;
-                }
+                };
                 if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)? {
                     on.insert(p, c);
-                    hosts.insert(p, theirs);
+                    if at.alone {
+                        hosts.insert(p, theirs);
+                    }
                 }
             }
         }
@@ -975,7 +1013,7 @@ fn by_point(
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Class, Option<FaceId>), BooleanError> {
+) -> Result<(Class, Option<Placed>), BooleanError> {
     let first = *faces
         .first()
         .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
@@ -1032,7 +1070,7 @@ fn point_class(
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Class, Option<FaceId>)>, BooleanError> {
+) -> Result<Option<(Class, Option<Placed>)>, BooleanError> {
     if let Some(c) = by_middles(ops, m, side, faces, met, read, budget, stop)? {
         return Ok(Some((c, None)));
     }
@@ -1044,9 +1082,10 @@ fn point_class(
     let pc = read
         .class(other, q, budget, stop)
         .map_err(|x| bodyq(x, side, first))?;
-    let g = match pc {
+    let one = |on| Placed { on, alone: true };
+    let at = match pc {
         PointClass::In(r) => return Ok(Some((class_of(other, r), None))),
-        PointClass::On(Entity::Face(g)) => g,
+        PointClass::On(Entity::Face(g)) => one(g),
         // On a seam, an edge with one face on both sides, of a face whose pair stage 4 opened
         // at a pinch: on that face (PF2786: a mouth's piece on a plane within the zone of a
         // ball, its inside point on the ball's seam).
@@ -1054,7 +1093,7 @@ fn point_class(
             if let Some(g) = seam_face(other, e)
                 && opened_with(m, side, first, g) =>
         {
-            g
+            one(g)
         }
         // On a seam of the other, for a lone piece: on the seam's face where the whole piece
         // is, as for a point on that face below (PF4183: a union of two cylinders leaning a
@@ -1069,15 +1108,15 @@ fn point_class(
                     .find_map(|(k, ps)| ps.contains(&first).then_some(k))
                 && let Some(c) = lies_on(ops, m, side, mine, first, g, true, budget, stop)? =>
         {
-            return Ok(Some((c, Some(g))));
+            return Ok(Some((c, Some(one(g)))));
         }
         // On an edge that only splits the other's surface (a user's split along a crevice's
         // line, PF3561), of a face whose pair stage 4 opened at a pinch: on that face, as on
         // a seam (the middle of a crevice's strip on the cylinder lies on the split).
         PointClass::On(Entity::Edge(e))
-            if let Some(g) = split_face(other, e, |g| opened_with(m, side, first, g))? =>
+            if let Some(at) = split_face(other, e, |g| opened_with(m, side, first, g))? =>
         {
-            g
+            at
         }
         // On an edge or vertex of the other, a point says nothing of the side the piece lies
         // on (the pin's classify_remaining takes its next point, #6472): the piece's other
@@ -1112,10 +1151,11 @@ fn point_class(
     // A lone piece no section bounds, found on a face of the other: on it when the whole
     // piece is (the max rule's one place). So is a piece inside a mouth stage 4 opened
     // (PF2787), of more than one face where the quadric's seam runs across it.
+    let g = at.on;
     if (faces.len() == 1 || opened_with(m, side, first, g))
         && let Some(c) = lies_on(ops, m, side, mine, first, g, false, budget, stop)?
     {
-        return Ok(Some((c, Some(g))));
+        return Ok(Some((c, Some(at))));
     }
     match across(ops, m, side, first, read, budget, stop)? {
         Some(c) => Ok(Some((c, None))),
@@ -1248,7 +1288,7 @@ fn split_face(
     body: &Brep,
     e: EdgeId,
     pick: impl Fn(FaceId) -> bool,
-) -> Result<Option<FaceId>, BooleanError> {
+) -> Result<Option<Placed>, BooleanError> {
     let Some(edge) = body.edge(e) else {
         return Ok(None);
     };
@@ -1258,11 +1298,14 @@ fn split_face(
     if !crate::mouth::split_of(body, edge, face)? {
         return Ok(None);
     }
-    Ok(edge.fins().map(|f| f.face).find(|&g| pick(g)))
+    let on = edge.fins().map(|f| f.face).find(|&g| pick(g));
+    let alone = alike(body, edge.fins().map(|f| f.face));
+    Ok(on.map(|on| Placed { on, alone }))
 }
 
 /// [`Class::On`] for the lone plane draft face `f` of `side` by [`lies_on`] against the plane
-/// faces of the other operand at its edge `e`, with the face that places it: `None` when none
+/// faces of the other operand at its edge `e`, with the first face that places it, and whether
+/// the others that do have the same regions beside them: `None` when none
 /// does, when two place it differently, or for a face or neighbour of another kind. Planes
 /// only: a curved sliver within the reach of a plane across an edge (a ball's zone under a
 /// bore's cap, `ops_cases`' clipped sphere at z -8) is no coincident face, and stays
@@ -1282,7 +1325,7 @@ fn on_edge_face(
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Class, Option<FaceId>)>, BooleanError> {
+) -> Result<Option<(Class, Option<Placed>)>, BooleanError> {
     let Some(&(_, mine)) = m
         .pieces
         .iter()
@@ -1300,6 +1343,7 @@ fn on_edge_face(
         return Ok(None);
     };
     let mut placed: Option<(Class, FaceId)> = None;
+    let mut by = Vec::new();
     for g in edge.fins().map(|fin| fin.face) {
         let Some(gs) = other.face(g).map(Face::surface) else {
             continue;
@@ -1322,8 +1366,10 @@ fn on_edge_face(
             Some((d, _)) if d == c => {}
             Some(_) => return Ok(None),
         }
+        by.push(g);
     }
-    Ok(placed.map(|(c, g)| (c, Some(g))))
+    let alone = alike(other, by);
+    Ok(placed.map(|(c, on)| (c, Some(Placed { on, alone }))))
 }
 
 /// Whether the draft face `f` of `side` runs along the other operand's face `g`: their
