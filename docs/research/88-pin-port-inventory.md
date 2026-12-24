@@ -152444,8 +152444,8 @@ The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one wa
   face's normal, and the same sum of their distances is at most the face's moved height plus the resolution's `xsect` (`used_up::top_of`). Walls that stop a part of a zone short of
   closing the face leave it to the winding rule. That sum is read to rounding and proves nothing alone. Shown: the faces the walls became end under that height, and every
   other face, however low, is clear of the tip as it was before the move and as it is after, down to where the top stood (`lens.rs` `tip_alone`, `tip_clear`), or the offset is refused
-  by the top's name. So an arm across the tip is refused also where the top was asked past everything. A three-sided top under an arm is refused wherever the arm stands, also clear
-  of the tip: the deletion of the top is (`scx_local::delete_faces`).
+  by the top's name. So an arm across the tip is refused also where the top was asked past everything. An arm clear of the tip stops nothing
+  (at three sides since row `PF8309`).
   So a three- or five-sided boss beside a post is right too (main: right at its point and with every face moved in, a second cone past it), and a four-sided one,
   which main refuses.
   Even blocks 5 from the axis at the foot, 6 high, walls meeting at 10, the top pushed out (tests in `used_up.rs`):
@@ -159354,3 +159354,22 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   suspected there, not confirmed.
 - **Lab.** `bar_through_sphere`, its points beside bce254529d. Not published: the full check of the nets at 6.5 and 10 takes many minutes each.
 - `sphere_box`'s point `edges_all_seam_15` builds with this change alone too; main builds it since PF7074.
+## `PF8309` as built (2026-12-24): a flat face beside a closing tip is judged by the tip, not by a box round it
+
+- The case: a truncated spike of three walls on a plate, its top under an arm out from a post. Deleting the top, or moving it past the
+  point its walls meet at, was refused wherever the arm stood, also clear of the point. The pin deletes the top (433.012702 for the spike,
+  the closed form); it refuses the move at any number of walls.
+- The cause: the deletion's gate holds what the heal adds in one box, in a frame of the deleted faces' own, here turned to a wall. The tip
+  reaches 3.46 toward the arm's side face, 5 off; the box has corners 5.2 out, past that face. The face's box met it, its corners lay on
+  both sides of a wall's plane, and it was called met.
+- The change (`scx-local`, `delete.rs`, `plane_apart`): where the deleted faces and their neighbours are planes and the gap closes along
+  lines, what the heal adds or takes off lies in the hull of the deleted faces' edges and the new points. A plane face whose own plane has
+  all of that strictly on one side, by more than the resolution, is clear. A face that meets the heal has its plane through that hull, so
+  none is cleared wrongly.
+- The hull holds the deleted faces' corners with their stated reaches: an edge may end short of its corner by those, and a wall's edge
+  runs on from there. Where the closure keeps a corner and starts a new edge at it, the shortcut is not asked and the boxes decide.
+- Tests: `scx-local/tests/delete_tip_beside.rs`: three to five walls, five turns, the arm from 0.001 over the point; an arm 0.01 off the
+  tip's side; four that stand in the tip, refused; and a
+  corner 10 zones off its edges' ends, gone or kept, of three and four walls, under a block 5 zones over those ends, refused.
+- The pin's answer where the arm does meet the tip: docs/12 `delete-top-under-an-arm-its-tip-meets-overlaps`.
+- Sampled: none. Retries: none. Slow-downs: one box more for each plane face whose box meets such a heal's; not measured.

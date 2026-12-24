@@ -7956,3 +7956,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): heals the flat and moves the end in by 1 exactly at every place tried; out by 1 it refuses at these two, "a UV box outside its surface's patches".
 - scx (PF8138): builds both ways at every place.
 - Row: none (scx right). Evidence: `a_healed_pocket_s_cap_moves_where_two_seams_cross` in crates/scx-local/tests/delete.rs.
+### `delete-top-under-an-arm-its-tip-meets-overlaps`
+
+**Deleting a truncated spike's top under an arm that the closed tip runs into gives a body that passes through itself.**
+- Input: a spike of three, four or five flat walls on a plate, its walls 5 from the axis at the foot and meeting 10 up, cut off at 6; a post beside it with an arm over it, 8 to 12 up. The top is deleted.
+- Truth: the walls meet at 10, two inside the arm, so they do not close to a point clear of the body.
+- solidcore (pin d917cbe37f, the application's fixes on, run): a body whose volume is the plate, post, arm and whole spike added up, the part of the tip inside the arm (0.008 of the spike) counted twice; its validity list is empty.
+- What a user sees: a tip that stands inside the arm, and a volume too large.
+- scx: refuses, naming the arm's underside or the top.
+- Row: none (scx right). Evidence: run 12-24, PF8309. Seen: pin d917cbe37f.

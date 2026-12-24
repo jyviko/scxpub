@@ -1679,6 +1679,18 @@ fn plan(
             near.retain(|f| !clear.contains(f));
             meets.retain(|f| !clear.contains(f));
         }
+        // A flat heal wholly on one side of a plane face's own plane is clear of the face,
+        // though the boxes above, held in another frame, reach past it (PF8309).
+        if !added.tips.is_empty() {
+            let mut clear = BTreeSet::new();
+            for &f in &near {
+                if plane_apart(body, f, &faces, &added.tips, zone, work.tol)? {
+                    clear.insert(f);
+                }
+            }
+            near.retain(|f| !clear.contains(f));
+            meets.retain(|f| !clear.contains(f));
+        }
         // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();
         // What the heal adds lies in these boxes: its pieces' and the deleted faces'.
@@ -2776,6 +2788,48 @@ fn flat_apart(
     misses_boxes(face.surface(), held, &boxes, tol)
 }
 
+/// Whether plane face `f` has the whole of a flat heal strictly on one side of its plane, by
+/// more than `tol`. The deleted faces (`gone`) and their neighbours are planes and the gap
+/// closes to the points `tips` along lines ([`Reach::tips`]), so what the neighbours gain or
+/// lose is bounded by the deleted faces' edges and by segments between their ends and `tips`:
+/// all of it lies in the hull of those, and a hull is on one side of a plane where they are.
+/// The deleted faces' vertices are held with their reaches, which an edge may end short by.
+/// They are boxed in the plane's own frame, its normal one of the axes. The gate's boxes are
+/// held in a frame of the deleted faces' and hold more: round a three-sided tip, turned to one
+/// of its walls, such a box has corners farther out than the tip's own (PF8309).
+fn plane_apart(
+    body: &Brep,
+    f: FaceId,
+    gone: &[FaceId],
+    tips: &[Point3],
+    zone: f64,
+    tol: f64,
+) -> Result<bool, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    if !matches!(face.surface(), Surface::Plane(_)) {
+        return Ok(false);
+    }
+    let held = Held::of(body, &[f]);
+    let mut all = held.hull(tips.iter().copied()).ok_or(LocalDefect::NoBox)?;
+    for &g in gone {
+        let g = body.face(g).ok_or_else(|| absent(g.into()))?;
+        let uses: Vec<_> = g.uses().map(|u| u.record().clone()).collect();
+        all = all.union(edges_box(body, held, &uses)?);
+        // An edge may end off its vertex by both their reaches: a spoke grows from there.
+        for v in g.uses().map(scx_brep::Use::start) {
+            let reach = |a: Option<&Recorded>| a.map_or(0.0, |a| a.acc.length().mm());
+            let edges = v.edges().map(|e| reach(e.accuracy())).fold(0.0, f64::max);
+            let ball = held
+                .hull([v.point()])
+                .and_then(|b| b.expanded(reach(v.accuracy()) + edges));
+            all = all.union(ball.ok_or(LocalDefect::NoBox)?);
+        }
+    }
+    let grow = face.accuracy().map_or(0.0, |a| a.length().mm()) + zone;
+    let all = all.expanded(grow).ok_or(LocalDefect::NoBox)?;
+    Ok(misses_boxes(face.surface(), held, &[all], tol))
+}
+
 /// A planar component can share a support with a growing neighbour
 /// but be on the far side of a cut. Its rectangular bounds may cover
 /// the gap. Try a separating direction in the plane, chosen from the
@@ -3134,6 +3188,9 @@ struct Reach {
     pieces: Vec<(Brep, Vec<FaceId>)>,
     /// The radial band a coaxial ring's heal keeps to ([`ring_band`], PF1841).
     band: Option<Band>,
+    /// Where the heal is flat, the points the gap closes to: all it adds or takes off lies in
+    /// the hull of the deleted faces' edges and these ([`plane_apart`]). Empty otherwise.
+    tips: Vec<Point3>,
 }
 
 impl Reach {
@@ -3145,6 +3202,7 @@ impl Reach {
             core: None,
             pieces: Vec::new(),
             band: None,
+            tips: Vec::new(),
         }
     }
 
@@ -3157,6 +3215,7 @@ impl Reach {
             core: None,
             pieces: Vec::new(),
             band: None,
+            tips: Vec::new(),
         }
     }
 }
@@ -4195,6 +4254,7 @@ fn banded(
             core: None,
             pieces: Vec::new(),
             band: None,
+            tips: Vec::new(),
         }),
         Err(
             e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
@@ -4554,6 +4614,7 @@ fn ring_added(
             core: None,
             pieces: Vec::new(),
             band,
+            tips: Vec::new(),
         });
     }
     let mut patch = work.held.curve(curve, ivl.min(), ivl.max())?;
@@ -6312,7 +6373,27 @@ fn collapse_runs(
     for &g in faces {
         patch = patch.union(gap_box(body, work.held, g)?);
     }
-    Ok(Reach::fine(vec![patch]))
+    // Planes alone, closing along lines: the hull of the deleted faces and the new points
+    // holds the heal ([`plane_apart`]). Not asked where a new edge ends at a kept junction,
+    // which is no new point: the boxes, which hold the edge itself, speak there.
+    let plane = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    let flat = kept == 0
+        && runs.iter().all(|r| plane(r.face))
+        && faces.iter().all(|&g| plane(g))
+        && grown.iter().all(|(_, c, ..)| matches!(c, Curve::Line(_)))
+        && cand.edges.iter().all(|e| matches!(e.curve, Curve::Line(_)));
+    let tips = if flat {
+        cand.places.values().copied().collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Reach {
+        tips,
+        ..Reach::fine(vec![patch])
+    })
 }
 
 /// A collapse's growth against the reach given its neighbours (`PT39`): each run face with a
