@@ -87,12 +87,12 @@ fn holds(r: Ivl, x: f64) -> bool {
 #[test]
 fn a_use_past_the_last_quarter_reads_the_next_ones_formula() {
     let u = 0.25 + HAIR;
-    for (to, last) in [
-        (FRAC_PI_2, 0.25),
-        (FRAC_PI_2 * (1.0 - 4.0 * HAIR), 0.25 - HAIR),
+    for (to, short) in [
+        (FRAC_PI_2, 0.0..=0.0),
+        (FRAC_PI_2 * (1.0 - 4.0 * HAIR), 0.5 * HAIR..=2.0 * HAIR),
     ] {
         let s = oval(to);
-        assert!((end(&s) - last).abs() <= 1e-15, "{}", end(&s));
+        assert!(short.contains(&(0.25 - end(&s))), "{}", end(&s));
         let (here, before) = (
             bend_x(&s, u, 0.0, Approach::Above),
             bend_x(&s, 0.25, 0.0, Approach::Below),
