@@ -159031,3 +159031,13 @@ question whether the two pieces' blends close on the shared vertex or run on).
 - The form twin `pt-e38c67c35421a03d#0` builds again too and stays `invalid`: its finding, an internal pole of the net of a sphere, is on the
   input twin before the blend.
 - sampled: none. retries: none.
+## PF7906 as built (2026-12-24): curve-by-curve lofts ask whether their walls cross
+
+- `loft_capped`, `loft_capped_loops` and `loft_sheet` (with its round, cornered and ended forms, the open lofts and `sweep_stations`, all written by `written` in `loft/sheet.rs`) now ask what the plain loft asks. `crossing` takes the walls (`Walls`: the skin, its rails, the sections' parameters, which ends are points) instead of a `Plan`.
+- Capped: all of `crossing`, on every loop. An end face is asked of only where the end has one loop: inside one of several a place may be in a hole. A sheet: `crossing_alone`, what `loft_uncapped` asked already, less the straight walls that turn round for an open sheet, whose first and last wall are no neighbours. A flat open sheet keeps the refusal it has, by its width.
+- One neck: the skin is cut into lobes that share a vertex (`lobes`, PF7206), with `Pinched` in `LoftSheet::warnings` or `LoftCapped::warnings`. Refused as `LoftRefusal::Pinched` where the sheet closes across its sections, a side of it is one point, or its sections meet.
+- `scale` takes a point at the first section as well as the last. The certificate of a sheet in lobes counts how far drawing it together moved it, as the plain loft's does.
+- A section that is a point, the first or the last, is no section to leave by a chord (`slab.rs`, `skinned`): a capped loft to a point that sinks on the way is at its planes' heights, as `loft_to_point`'s is, in either order of its sections. Where nothing sinks, its end is the interpolant's, no longer a chord's: a rebuild change (squares 60 at z 0 and 51.96 at 15, to a point at 30: 68184 before, 72965 now, the plain loft's). It left by a chord before and came back through its own axis.
+- The walls of a capped loft whose nets turn back across the sections are refined as the plain loft's are (`refined_across`): a point far to the side swings the net at the heights, and the check read that as a fold.
+- The rig's comb to a circle (2570, PF2124, docs/12 `loft-comb-to-circle-crosses-itself`), built and failed by the check until now, is `WallsCross`.
+- The pin asks none of this of its skin primitive or its sheets (docs/12 `loft-walls-cross-between-sections`).
