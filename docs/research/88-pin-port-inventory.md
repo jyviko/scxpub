@@ -157423,9 +157423,13 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The feature split made each pocket's material by a Boolean of two whole bodies, so its cost grew with the square of the count. Now one
   Boolean, the filled body less the body, gives all of it, and each lump is grown alone. A lump is a piece of space and is not matched to a
   pocket: the cavity needs only that the lumps together are the material, so pockets that touch or overlap need no case of their own.
-- `features::bores_meet` chooses the split before any offset where two plain bores are proved to run through each other once grown: one
-  point at least the wall inside the body without its bores and inside both grown bores. That body must be convex, its faces planes and
-  cylinders. Where it is not proved the order is as before (the offset, then the split on its refusal, `ScxRetry`).
+- `features::bores_meet` chooses the split before any offset where two plain bores are proved to overlap once grown: one point at least the
+  wall inside the body without its bores, inside both grown radii and on the open side of both floors moved on by the wall, each by a margin
+  of a zone with the rounding of its evaluation taken off. The nearest points of the axes only start the search for it. The overlap is the
+  reason, not a proof that the walls cross. The body without its bores must be one ordinary closed filled solid, its faces planes and
+  cylinders and its edges convex. Where it is not proved the order is as before (the offset, then the split on its refusal, `ScxRetry`).
+- A point near both axis ends is not enough: in a box of 40 a bore of radius 2 with a flat floor at x = 0 and one through it 7 on grow, by a
+  wall of 2, to x = 2 and from x = 3. With the second at x = 5 they share the millimetre from 1 to 2.
 - The body left once the thin pins are off (`thin::shell_without_pins`) asks the same. It only tried the plain offset, and the pin's own
   collapse was then named as the wall's limit.
 - Shell alone, instructions on one core, release, G (before, now, solidcore): 3 holes 49.2, 6.9, 17.5; 6 holes 26.8, 14.5, 26.2; 12 holes

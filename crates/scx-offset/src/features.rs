@@ -52,9 +52,10 @@
 //! passes it, the split is chosen up front for that feature alone ([`cavity_less`],
 //! `crate::landing`); the rest of the body keeps the ordinary offset and its gate.
 //!
-//! **Bores that meet** (row `PF7690`). Where two bores' grown walls are proved to run through
-//! each other inside `A`'s inset ([`bores_meet`]), the offset face by face cannot close, and the
-//! split is the shell's only route, chosen before any offset.
+//! **Bores that meet** (row `PF7690`). Where two grown bores are proved to overlap inside `A`'s
+//! inset ([`bores_meet`]), the split is the shell's only route, chosen before any offset. The
+//! overlap is the reason: two pieces taken off the cavity share space, which the offset face by
+//! face does not settle and the subtractions do. It is not a proof that their walls cross.
 //!
 //! **Where.** Otherwise it is tried only where the shell's offset refuses with `TopologyChanges` and
 //! the shell's other routes declined. An open shell takes it too (row `PF1485`): its cavity
@@ -77,6 +78,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, PartError, Regio
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -636,58 +638,149 @@ impl Bore {
         })
     }
 
-    /// The stretch of the axis that is in the material the bore takes, wherever it is inside
-    /// the body without its features: all of it for a bore that is a whole feature run
-    /// through, and from the floor out for one ended by a single flat floor square to it.
-    /// `None` where the feature that holds the face is neither.
-    fn held(&self, body: &Brep, found: &[Feature]) -> Option<(f64, f64)> {
+    /// The limits of the bore grown by `wall`, inside the inset of the body without its
+    /// features: within the grown radius, and, for a bore ended by a single flat floor square
+    /// to it, on the open side of the floor moved on by the wall. A bore that is a whole
+    /// feature run through has no floor. `None` where the feature that holds the face is
+    /// neither.
+    fn grown(&self, body: &Brep, found: &[Feature], wall: f64) -> Option<Vec<Limit>> {
         let f = found.iter().find(|f| f.faces.contains(&self.face))?;
+        let (at, along) = self.axis;
+        let mut limits = vec![Limit::Round {
+            at,
+            along,
+            radius: self.radius,
+            out: wall,
+        }];
         let mut rest = f.faces.iter().filter(|&&g| g != self.face);
         let Some(&floor) = rest.next() else {
-            return f.through.then_some((f64::NEG_INFINITY, f64::INFINITY));
+            return f.through.then_some(limits);
         };
         // The floor's normal leaves the material, so it points out along the bore.
         let (at, n) = outward_plane(body.face(floor)?)?;
-        if f.through || rest.next().is_some() || n.cross(self.axis.1).length() > EFF_ZERO_RAD {
+        if f.through || rest.next().is_some() || n.cross(along).length() > EFF_ZERO_RAD {
             return None;
         }
-        let at = self.axis.1.dot(at - self.axis.0);
-        Some(if n.dot(self.axis.1) > 0.0 {
-            (at, f64::INFINITY)
-        } else {
-            (f64::NEG_INFINITY, at)
-        })
+        limits.push(Limit::Flat {
+            at,
+            normal: -n,
+            out: wall,
+        });
+        Some(limits)
     }
 }
 
-/// How far inside the body's side of `face`'s surface `p` lies, for a plane and for a cylinder
-/// with its material inside; `None` for any other face.
-fn inside(face: Face<'_>, p: Point3) -> Option<f64> {
-    match face.surface() {
-        Surface::Plane(_) => {
-            let (o, n) = outward_plane(face)?;
-            Some(n.dot(o - p))
+/// One side of a convex piece of space: a half space or a filled round, moved out by `out`
+/// (in where it is negative), millimetres.
+#[derive(Clone, Copy)]
+enum Limit {
+    /// The points behind the plane through `at` whose normal `normal` points out of the piece.
+    Flat { at: Point3, normal: Vec3, out: f64 },
+    /// The points within `radius` of the axis through `at` along `along`.
+    Round {
+        at: Point3,
+        along: Vec3,
+        radius: f64,
+        out: f64,
+    },
+}
+
+impl Limit {
+    /// The body's side of `face`'s surface moved in by `wall`, for a plane and for a cylinder
+    /// with its material inside; `None` for any other face.
+    fn inset(face: Face<'_>, wall: f64) -> Option<Self> {
+        match face.surface() {
+            Surface::Plane(_) => {
+                let (at, normal) = outward_plane(face)?;
+                Some(Self::Flat {
+                    at,
+                    normal,
+                    out: -wall,
+                })
+            }
+            Surface::Cylinder(c) if !hollow_round(face) => Some(Self::Round {
+                at: c.frame().origin(),
+                along: c.frame().z().as_vec(),
+                radius: c.radius().mm(),
+                out: -wall,
+            }),
+            _ => None,
         }
-        Surface::Cylinder(c) if !hollow_round(face) => {
-            let d = p - c.frame().origin();
-            Some(c.radius().mm() - d.cross(c.frame().z().as_vec()).length())
+    }
+
+    /// A lower bound on how far inside the limit `p` lies, negative outside. Every step is
+    /// rounded outward, so a body placed far out, where the rounding of its coordinates is no
+    /// longer small beside a margin, loses the margin here and not in the answer.
+    fn slack(&self, p: Point3) -> f64 {
+        let from = |at: Point3| p.map(Ivl::from) - at.map(Ivl::from);
+        let size = |v: Vec3<Ivl>| (v.x.square() + v.y.square() + v.z.square()).sqrt();
+        let left = match *self {
+            Self::Flat { at, normal, out } => {
+                let n = normal.map(Ivl::from);
+                Ivl::from(out) - from(at).dot(n) / size(n)
+            }
+            Self::Round {
+                at,
+                along,
+                radius,
+                out,
+            } => {
+                let u = along.map(Ivl::from);
+                Ivl::from(radius) + Ivl::from(out) - size(from(at).cross(u)) / size(u)
+            }
+        };
+        left.lo
+    }
+
+    /// `p` moved by `by` square to the limit, inward; `None` on a round's axis, where no
+    /// way leads further in.
+    fn inward(&self, p: Point3, by: f64) -> Option<Point3> {
+        match *self {
+            Self::Flat { normal, .. } => Some(p - normal * by),
+            Self::Round { at, along, .. } => {
+                let d = p - at;
+                let d = d - along * d.dot(along);
+                let far = d.length();
+                (far > by).then(|| p - d * (by / far))
+            }
         }
-        _ => None,
     }
 }
 
-/// Whether two plain bores of `body`, no face of them open, are proved to run through each
-/// other once grown by the inward wall `t < 0`, inside the inset of the body without its
-/// bores (module docs, **Bores that meet**). `false` where it is not proved.
+/// How many moves [`witness`] makes before it gives up: a bound on the search alone, as a
+/// point not found leaves the overlap unproved.
+const WITNESS_MOVES: u32 = 64;
+
+/// A point more than `margin` inside each of `limits`, sought from `p`: the limit it is least
+/// inside moves it in until it is two margins inside that one. The limits are convex, so such
+/// moves near a point inside them all where there is one. The point returned is proved
+/// ([`Limit::slack`]); `None` proves nothing.
+fn witness(limits: &[Limit], mut p: Point3, margin: f64) -> Option<Point3> {
+    for _ in 0..WITNESS_MOVES {
+        let (least, slack) = limits
+            .iter()
+            .map(|l| (l, l.slack(p)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if slack > margin {
+            return Some(p);
+        }
+        p = least.inward(p, 2.0 * margin - slack)?;
+    }
+    None
+}
+
+/// Whether two plain bores of `body`, no face of them open, are proved to overlap once grown
+/// by the inward wall `t < 0`, inside the inset of the body without its bores (module docs,
+/// **Bores that meet**). `false` where it is not proved.
 ///
-/// The body without its plain bores is `A`. Every other face of the body is a plane or a cylinder
-/// with its material inside, and every edge between two of them is convex, so `A` is the
-/// intersection of their sides, and a point's depth in `A` is at least its least depth in them.
-/// A bore's material is `A` cut by its cylinder, down to its floor. The proof is one point: at
-/// least the wall inside `A`, and nearer than the bore's grown radius to a point of its axis
-/// inside its material, for both bores. That point is inside both grown bores, which each
-/// reach the surface of `A`'s inset, so their walls cross. The points tried are the nearest of
-/// the two axes, each cut to its bore's reach, and one between them.
+/// The body without its plain bores is `A`. It is one ordinary closed filled solid, every other
+/// face of the body is a plane or a cylinder with its material inside, and every edge between
+/// two of them is convex ([`convex_without`]), so `A` is the intersection of their sides. A
+/// bore's material is `A` cut by its cylinder, down to its floor, and grown by the wall it is,
+/// inside `A`'s inset, all within the grown radius on the open side of the moved floor
+/// ([`Bore::grown`]). The proof is one point inside the inset, both grown radii and both moved
+/// floors, each by its own margin of a zone ([`witness`]). The nearest points of the two axes
+/// only say where the search for it starts.
 ///
 /// # Errors
 ///
@@ -703,6 +796,7 @@ pub(crate) fn bores_meet(
     if t >= 0.0 {
         return Ok(false);
     }
+    let wall = -t;
     let zone = body.resolution().zone().mm();
     let bores: Vec<Bore> = body
         .faces()
@@ -714,9 +808,10 @@ pub(crate) fn bores_meet(
         .enumerate()
         .flat_map(|(i, a)| bores.iter().skip(i + 1).map(move |b| (a, b)))
         .filter_map(|(a, b)| {
-            let (p, q) = nearest(a, b)?;
-            let gap = (q - p).length();
-            (gap + zone < a.radius + b.radius - 2.0 * t).then_some((a, p, b, q))
+            let (p, q) = nearest(a, b, wall)?;
+            let (ra, rb) = (a.radius + wall, b.radius + wall);
+            // The point that shares the gap out as the grown radii do.
+            ((q - p).length() < ra + rb).then(|| (a, b, p + (q - p) * (ra / (ra + rb))))
         })
         .peekable();
     if near.peek().is_none() {
@@ -728,11 +823,11 @@ pub(crate) fn bores_meet(
     if cx.stop.is_set() {
         return Err(OffsetError::Stopped);
     }
-    // Each plain bore's stretch, and the faces of them all: any other feature's faces are read
+    // Each plain bore's limits, and the faces of them all: any other feature's faces are read
     // as sides of `A`, so a boss or a pocket of another kind leaves it unproved.
-    let plain: BTreeMap<FaceId, (f64, f64)> = bores
+    let plain: BTreeMap<FaceId, Vec<Limit>> = bores
         .iter()
-        .filter_map(|b| Some((b.face, b.held(body, &found)?)))
+        .filter_map(|b| Some((b.face, b.grown(body, &found, wall)?)))
         .collect();
     let of_bores: BTreeSet<FaceId> = found
         .iter()
@@ -742,45 +837,64 @@ pub(crate) fn bores_meet(
     if of_bores.iter().any(|f| opened.contains(f)) {
         return Ok(false);
     }
-    let sides: Vec<Face<'_>> = body
+    let Some(inset) = body
         .faces()
         .filter(|f| !of_bores.contains(&f.id()))
-        .collect();
-    let depth = |p: Point3| {
-        sides
-            .iter()
-            .map(|&f| inside(f, p))
-            .try_fold(f64::INFINITY, |least, d| Some(least.min(d?)))
+        .map(|f| Limit::inset(f, wall))
+        .collect::<Option<Vec<Limit>>>()
+    else {
+        return Ok(false);
     };
-    let held = |b: &Bore, q: Point3| {
-        let at = b.axis.1.dot(q - b.axis.0);
-        plain
-            .get(&b.face)
-            .is_some_and(|&(lo, hi)| lo - zone <= at && at <= hi + zone)
-            && depth(q).is_some_and(|d| d > zone)
-    };
-    let proved = near.any(|(a, p, b, q)| {
-        // The point that shares the gap out as the grown radii do, two zones inside both.
-        let (ra, rb) = (a.radius - t, b.radius - t);
-        let m = p + (q - p) * (ra / (ra + rb));
-        (q - p).length() + 4.0 * zone < ra + rb
-            && held(a, p)
-            && held(b, q)
-            && depth(m).is_some_and(|d| d + t > zone)
+    let overlap = near.any(|(a, b, start)| {
+        let (Some(of_a), Some(of_b)) = (plain.get(&a.face), plain.get(&b.face)) else {
+            return false;
+        };
+        let limits = [inset.as_slice(), of_a, of_b].concat();
+        witness(&limits, start, zone).is_some()
     });
-    if !proved {
+    if !overlap {
         return Ok(false);
     }
-    // `A` is the intersection of its sides: every edge between two of them is convex.
+    convex_without(body, &of_bores, cx)
+}
+
+/// Whether `body` without the pockets of faces `gone` is proved to be the intersection of its
+/// other faces' sides, each of which is convex.
+///
+/// A closed connected surface that is convex about each of its points bounds a convex solid.
+/// So the body is one filled solid with nothing else in it, two uses on every edge; every edge
+/// between two faces left is convex; and those edges join all the faces left, which is that the
+/// boundary left is one piece (a bore that runs on into a hollow would leave two).
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the convexity reads.
+fn convex_without(body: &Brep, gone: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+    // The outside and the solid, a shell each.
+    let ordinary = body.regions().len() == 2
+        && body.lumps().count() == 1
+        && body.shells().len() == 2
+        && body
+            .shells()
+            .all(|s| s.wires().len() == 0 && s.lone_vertices().len() == 0);
+    if !ordinary {
+        return Ok(false);
+    }
+    let mut beside: BTreeMap<FaceId, Vec<FaceId>> = body
+        .faces()
+        .map(|f| (f.id(), Vec::new()))
+        .filter(|(f, _)| !gone.contains(f))
+        .collect();
     let mut budget = cx.budget();
     for edge in body.edges() {
-        if matches!(edge.shape(), EdgeShape::Collapsed)
-            || edge.fins().any(|f| of_bores.contains(&f.face))
-        {
+        if matches!(edge.shape(), EdgeShape::Collapsed) {
             continue;
         }
-        let mut on = edge.fins().map(|f| f.face);
-        if on.next().is_some_and(|f| on.all(|g| g == f)) {
+        let on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let &[f, g] = on.as_slice() else {
+            return Ok(false);
+        };
+        if f == g || gone.contains(&f) || gone.contains(&g) {
             continue;
         }
         match convex_along(body, edge.id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
@@ -789,20 +903,30 @@ pub(crate) fn bores_meet(
             Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Ok(_) | Err(_) => return Ok(false),
         }
+        beside.entry(f).or_default().push(g);
+        beside.entry(g).or_default().push(f);
     }
-    Ok(true)
+    let mut reached = BTreeSet::new();
+    let mut next: Vec<FaceId> = beside.keys().take(1).copied().collect();
+    while let Some(f) = next.pop() {
+        if reached.insert(f) {
+            next.extend(beside.get(&f).into_iter().flatten());
+        }
+    }
+    Ok(!reached.is_empty() && reached.len() == beside.len())
 }
 
-/// The points of `a`'s and `b`'s axes nearest each other, each axis cut to its face's reach;
-/// `None` for parallel axes (a prism's bores, which its section takes: `crate::regions`).
-fn nearest(a: &Bore, b: &Bore) -> Option<(Point3, Point3)> {
+/// The points of `a`'s and `b`'s axes nearest each other, each axis cut to its face's reach
+/// and the wall `more` past it, where a moved floor stands; `None` for parallel axes (a
+/// prism's bores, which its section takes: `crate::regions`).
+fn nearest(a: &Bore, b: &Bore, more: f64) -> Option<(Point3, Point3)> {
     let ((o, u), (c, v)) = (a.axis, b.axis);
     let (w, k) = (c - o, u.dot(v));
     let det = u.cross(v).length_squared();
     if det <= EFF_ZERO_RAD * EFF_ZERO_RAD {
         return None;
     }
-    let cut = |x: f64, (lo, hi): (f64, f64)| x.max(lo).min(hi);
+    let cut = |x: f64, (lo, hi): (f64, f64)| x.max(lo - more).min(hi + more);
     // The free pair, then each axis cut to its reach and the other read again from it.
     let s = cut((w.dot(u) - k * w.dot(v)) / det, a.span);
     let r = cut(s * k - w.dot(v), b.span);
@@ -918,5 +1042,81 @@ mod tests {
             inset_by_features(&body, mm(-2.0), Join::Round, cx),
             Err(OffsetError::Stopped)
         ));
+    }
+
+    /// The box of 40 about the origin with a bore of radius 2 from its left side along x to a
+    /// flat floor at x = 0, and one of radius 2 through it along z at (`off`, 0).
+    fn floored_beside_through(off: f64, cx: &mut Cx<'_>) -> Brep {
+        let frame = |p: Point3, z: Vec3, x: Vec3| Frame::new(p, z, x).unwrap();
+        let corner = frame(Point3::new(-20.0, -20.0, -20.0), Vec3::Z, Vec3::X);
+        let blk = scx_make::block(&corner, [40.0; 3].map(mm), cx)
+            .unwrap()
+            .body;
+        let floored = frame(Point3::new(0.0, 0.0, 0.0), -Vec3::X, Vec3::Y);
+        let through = frame(Point3::new(off, 0.0, -30.0), Vec3::Z, Vec3::X);
+        [(floored, 30.0), (through, 60.0)]
+            .into_iter()
+            .fold(blk, |body, (at, deep)| {
+                let tool = scx_make::cylinder(&at, mm(2.0), mm(deep), cx).unwrap().body;
+                boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body
+            })
+    }
+
+    /// Row PF7690: under a wall of 2 the floored bore grows to x = 2 and the other begins at
+    /// `off - 4`. At 7 a millimetre lies between them, though their axes end 7 apart and the
+    /// grown radii add to 8; at 5 they share the millimetre from 1 to 2. At 6 they touch, and
+    /// a tenth to either side of that they overlap or do not.
+    #[test]
+    fn grown_bores_overlap_only_past_the_moved_floor() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        for (off, want) in [
+            (7.0, false),
+            (6.1, false),
+            (6.0, false),
+            (5.9, true),
+            (5.0, true),
+        ] {
+            let body = floored_beside_through(off, cx);
+            let got = bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap();
+            assert_eq!(got, want, "second axis at x = {off}");
+        }
+    }
+
+    /// Row PF7690: a depth is a lower bound that pays for the rounding of its place. The point
+    /// is 1e-3 inside the plane at both scales; at 1e13 a coordinate is held to 2e-3, so no
+    /// depth is proved there.
+    #[test]
+    fn a_depth_far_out_pays_for_its_rounding() {
+        let side = Limit::Flat {
+            at: Point3::new(0.0, 0.0, 0.0),
+            normal: Vec3::new(0.6, 0.8, 0.0),
+            out: 1.0e-3,
+        };
+        let depth = |far: f64| side.slack(Point3::new(0.8 * far, -0.6 * far, 0.0));
+        assert!(0.999e-3 < depth(1.0) && depth(1.0) <= 1.0e-3);
+        assert!(depth(1.0e13) < 0.0);
+    }
+
+    /// Row PF7690: with a step out of a corner, a hollow shut inside, or a hollow the through
+    /// bore runs into, the body without its bores is not the intersection of its sides.
+    #[test]
+    fn a_body_that_is_not_convex_without_its_bores_is_not_proved() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let none = BTreeSet::new();
+        let body = floored_beside_through(5.0, cx);
+        for (corner, size) in [
+            ([10.0, 10.0, 10.0], 20.0),
+            ([10.0, 10.0, 10.0], 5.0),
+            ([2.0, -3.0, 8.0], 6.0),
+        ] {
+            let at = Frame::new(corner.into(), Vec3::Z, Vec3::X).unwrap();
+            let tool = scx_make::block(&at, [mm(size); 3], cx).unwrap().body;
+            let cut = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
+            assert!(!bores_meet(&cut, &none, -2.0, cx).unwrap(), "{corner:?}");
+        }
     }
 }
