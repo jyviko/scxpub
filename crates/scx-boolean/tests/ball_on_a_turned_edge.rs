@@ -140,19 +140,15 @@ fn a_ball_on_the_edge_of_a_cube_that_is_square_to_it_or_nearly_so_combines_with_
 
 /// The cube's bottom plane cuts a cap about `a^2 / 2` deep from the ball, far below the
 /// coincidence, and the pair is answered as one touch with no section. The bottom edge through
-/// that cap still crosses the ball twice, and the stretch between the crossings is not recorded as
-/// lying on the ball (`crossing_runs`), so the pieces inside and outside the ball are joined across
-/// it.
+/// that cap still crosses the ball twice, and the stretch between the crossings lies on it.
 #[test]
-#[ignore = "BO-defect: Defect(Seeds), an edge through a cap reduced to a touch is not read as lying on the ball"]
 fn a_cube_turned_until_its_bottom_cuts_a_cap_thinner_than_the_resolution_combines_with_the_ball() {
     all_three_hold(Poles::Open, [1.0, 0.0], 1e-3);
 }
 
-/// The same defect with the touch off the cube's bottom face, so that the pair of faces keeps
+/// The same with the touch off the cube's bottom face, so that the pair of faces keeps
 /// neither a section nor a touch.
 #[test]
-#[ignore = "BO-defect: Defect(Seeds), as the cap above, with the touch outside the cube's face"]
 fn a_cube_turned_until_its_bottom_plane_touches_the_ball_beside_the_face_combines_with_the_ball() {
     all_three_hold(Poles::Open, [0.6, 0.8], 1e-4);
 }
@@ -252,6 +248,62 @@ fn the_turned_cube_combines_with_the_balls_seam_outside_it_and_far_from_the_orig
             .unwrap()
             .value;
             assert!((got - want).abs() < 1e-7, "{case}: {got} for {want}");
+        }
+    }
+}
+
+/// The cube turned by a hundredth and the ball held as a net, with either body first and under both
+/// proof modes: right and clean. The cube's low face cuts a cap a hundredth in radius off the ball,
+/// and its circle, a traced curve here, runs into the pole at a slant, so the trim there turns from
+/// the meridian it is held to onto the circle. Cut at the traced curve's first knot past the pole,
+/// it had 4e-6 to 5e-6 of a parameter for that turn, and the check called it sharp: at the first
+/// seam where the two pieces met at a corner there, at the others where they were held to one
+/// direction.
+///
+/// The volumes shared are integrals over the ball's sections square to the cube's upright edge.
+#[test]
+fn a_cube_turned_by_a_hundredth_combines_with_a_ball_held_as_a_net() {
+    use scx_brep::op::Proofs;
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let ball_volume = 4.0 * PI / 3.0;
+    let slant = Vec3::new(f64::cos(3.5), f64::sin(3.5), 0.0);
+    for (axis, seam, shared) in [
+        ([-0.6, -0.8], slant, 1.050_242_940_7),
+        ([-0.6, -0.8], Vec3::X, 1.050_242_940_7),
+        ([0.6, 0.8], Vec3::Y, 1.043_960_170_6),
+    ] {
+        let cube = cube(axis, 1e-2);
+        let middle = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, seam).unwrap();
+        let ball = made::sphere(&middle, mm(1.0), &doc).unwrap().body;
+        let ball = scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (first, second, op, want) in [
+                (&cube, &ball, BooleanOp::Union, 8.0 + ball_volume - shared),
+                (&ball, &cube, BooleanOp::Union, 8.0 + ball_volume - shared),
+                (&cube, &ball, BooleanOp::Intersect, shared),
+                (&ball, &cube, BooleanOp::Intersect, shared),
+                (&cube, &ball, BooleanOp::Subtract, 8.0 - shared),
+                (&ball, &cube, BooleanOp::Subtract, ball_volume - shared),
+            ] {
+                let mut settings = Settings::new();
+                settings.proofs = proofs;
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let case = format!("axis {axis:?} seam {seam:?} {proofs:?} {op:?}");
+                let body = boolean(first, second, op, &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                    .body;
+                let report = check(&body, &mut cx, Scope::Full).unwrap();
+                assert!(
+                    report.is_clean() && report.undecided.is_empty(),
+                    "{case}: {:?} {:?}",
+                    report.list,
+                    report.undecided
+                );
+                let got = volume(&body);
+                assert!((got - want).abs() < 1e-8, "{case}: {got} for {want}");
+            }
         }
     }
 }

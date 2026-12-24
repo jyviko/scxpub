@@ -26,7 +26,8 @@
 //!   crosses the face's knot lines of low continuity or its seam. Each piece is fitted on
 //!   its own and the pieces joined, C0 at each kink (`fit_by_pieces`). A pole stretch and the
 //!   piece it joins are held to one direction where they meet, unless the curve turns there
-//!   (`UvSource::joint`).
+//!   (`UvSource::joint`); the rest is then cut at the curve's corners alone, so that it has room
+//!   to turn from the meridian to the curve.
 //! - **The bend**: on a surface with a pole, a fit seen within the aim whose image bends far
 //!   tighter than the curve does is refined on, for a bounded number of rounds (`Bend`).
 //! - **The acceptance**: every span of every fit is certified by [`pcurve_edge_gap`] (in
@@ -636,7 +637,13 @@ pub fn spline_pcurve(
                 .collect();
             let cut = !held.is_empty();
             let may = cut || !kinks.is_empty();
-            let all = || Ok(kinks.into_iter().chain(held).collect());
+            // Held to the meridian at the stretch's end, the piece past it turns on to the curve's
+            // own direction. It is given room for that: cut at the curve's corners alone, not at a
+            // knot the curve runs smoothly over, which can stand a few aims past the stretch. Each
+            // such cut is also a joint of two fits, a corner however small.
+            let room = held.iter().any(|k| k.along.is_some());
+            let kinks = kinks.into_iter().filter(move |k| k.corner || !room);
+            let all = || Ok(kinks.chain(held).collect());
             let joints = || knots.clone();
             fit_by_pieces(
                 &source,
