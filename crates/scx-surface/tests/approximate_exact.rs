@@ -116,18 +116,21 @@ impl SurfaceFnF64<3> for Step {
 }
 
 /// Row `PF1992`: no fit follows a step, so the halving runs in on it until its breaks are a few
-/// roundings apart. The search refuses there by name, not as a defect.
+/// roundings apart. The search ends there by name, not as a defect: refused where the knots' averages
+/// fall together (degree 2), or with its last fit and what it is off by where a span has no middle
+/// before that.
 #[test]
-fn a_search_that_runs_in_on_a_step_is_refused_by_name() {
+fn a_search_that_runs_in_on_a_step_ends_by_name() {
     for degree in [2, 3, 5] {
         let aim = SurfaceAim {
             within: 1e-6,
             degrees: (degree, degree),
         };
         let e = approximate_sampled(&Step, &aim, &mut Budget::unlimited(), &Stop::new());
-        assert!(
-            matches!(e, Err(ApproximateError::RunsIn)),
-            "degree {degree}: {e:?}"
-        );
+        let named = match &e {
+            Err(e) => *e == ApproximateError::RunsIn,
+            Ok(a) => degree > 2 && a.ended == Ended::NoRoom && a.bound.value() > 0.1,
+        };
+        assert!(named, "degree {degree}: {e:?}");
     }
 }

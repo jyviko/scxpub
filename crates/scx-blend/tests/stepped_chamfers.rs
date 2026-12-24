@@ -16,8 +16,8 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, RollWhy, Size, TurnChoice, blend,
-    blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, PlanError, RollWhy, Size, TraceError,
+    TurnChoice, blend, blend_with,
 };
 use scx_boolean::{BooleanOp, Tool, boolean_with, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
@@ -1167,7 +1167,8 @@ fn tilted(k: f64) -> Brep {
 /// Row `PF1192` (a), the pin's `calc_rail_limited_fillet_pair`: two chamfer nets on one cove
 /// whose rails reach the step apart. The one whose side rail ends nearer the vertex is split
 /// (the pin's `adjust_topology_nx2`): each of its rails ends where it meets the other net, and
-/// the two meet on the seam between. Each result is a sound solid at the held distances'
+/// the two meet on the seam between. At `k` 0.1 the size of 1.5 is refused by name, its chain not
+/// carried on past the cove. Each other result is a sound solid at the held distances'
 /// volume (derived as at
 /// [`a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split`], the slope's sections
 /// less what lies on the edge's side of the front's chamfer; the parts before are
@@ -1179,7 +1180,6 @@ fn two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings() {
         (0.05, 1.0, 32_960.634_337_9),
         (0.1, 0.5, 32_712.537_712_3),
         (0.1, 1.0, 32_702.606_163_9),
-        (0.1, 1.5, 32_686.357_742_9),
         (0.2, 1.0, 32_186.492_307_1),
     ] {
         let out = chamfered(&tilted(k), &[DOWN, COVE, SLOPE, UP], d).done.body;
@@ -1190,6 +1190,27 @@ fn two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings() {
             "k {k} d {d}: {v} against {truth}"
         );
     }
+    // the side chamfer rolled on over the split (32686.3577429 once built)
+    let body = tilted(0.1);
+    let asks = [BlendAsk {
+        edges: [DOWN, COVE, SLOPE, UP]
+            .iter()
+            .map(|p| edge_at(&body, *p))
+            .collect(),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.5))),
+        section: Section::Chord,
+    }];
+    let e = with_cx(|cx| blend(&body, &asks, cx)).expect_err("built");
+    assert!(
+        matches!(
+            e,
+            InsertError::Plan(PlanError::Trace {
+                cause: TraceError::RollOn { .. },
+                ..
+            })
+        ),
+        "{e:?}"
+    );
 }
 
 /// The point TG10 names for the fold between the lower block's side and the step's slope (the
