@@ -155514,3 +155514,23 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+
+## PF7082 landing 1 as built (2026-12-24): an open round leaves a cylinder's seam where it is
+
+The rule (Brett, 12-22): a blend never turns a support's seam out of its way; the crossing is handled. This landing takes out the first of the
+five turns, the one for an open round or one open chain of one radius (`seam_pieces::off_open_round`, rows PF897, PF1972, PF6107; the pin's
+`chain_seams::seam_turns_for_open_round` and `seams_back`).
+
+- The round is blended with the seam where it was given. Where the round takes the seam's foot, the seam ends at its rail (`insert/seam_foot.rs`,
+  PF7121); where the band only crosses it, it is cut there after (`seams_across`, PF7087). Both were in main; nothing is added.
+- Gone: `off_open_round`, `open_round`, `one_chain`, `centred`, `seams_back` (`seam_pieces.rs`), `blend_turned_back`, `BlendBy` and the pass
+  kind `Entry` (`insert.rs`), which only this turn read, and the unit tests of which chains are turned.
+- The first of two passes (`overflow_first`) now always runs `seams_across`, not only for an open round beside such a seam.
+- What moves: the seam of a built body. On the post of `post_cross_cut_seam` at r 2 with the seam at 100 degrees it runs from 0 to 11.220257, the
+  rail, where it stood on the far side at full height. Volume and counts of faces, edges and vertices do not change.
+- It supersedes the lines above that say an open round's seam is still turned (PF7121 as built, PF897, PF1972). `past_split`
+  `a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned` is still turned, by `off_near_ends`.
+- Not touched: the turns `off_near_ends`, `off_short_pieces`, `off_crowded_ends`, `off_split_seams` with `seam_touch`, `off_mitre_tips`,
+  `off_seam_splits`, and the Boolean's `seam_off` (PF5460). At 280 degrees (the user's report) it is the Boolean that moves the seam,
+  to 190 degrees, before the round starts; that is as before.

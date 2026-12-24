@@ -1126,3 +1126,35 @@ point bore_seam_split_nurbs
   expect ahead
   twin pin seam-in-band-of-chain-status verdict right=analytic
   equivalence required the analytic and the NURBS post are the same solid, so the rounded body is the same, 6188.559069
+
+point seam_280
+  note A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam off that edge before the round (PF5460), so the round here meets none; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
+  mode sample
+  param blend round
+  param nurbs off
+  param off 10.0
+  param opening cross_cut
+  param r 2.0
+  param rc 10.0
+  param seam 280.0
+  param tool cylinder
+  param wall plain
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point seam_280_nurbs
+  note NURBS twin of seam_280: A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam off that edge before the round (PF5460), so the round here meets none; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
+  mode sample
+  param blend round
+  param nurbs on
+  param off 10.0
+  param opening cross_cut
+  param r 2.0
+  param rc 10.0
+  param seam 280.0
+  param tool cylinder
+  param wall plain
+  pin {"area":1625.060895419762,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4304.522871038287}
+  expect match
+  twin pin seam-in-band-of-chain-status verdict right=nurbs
+  equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid, 4304.522869
