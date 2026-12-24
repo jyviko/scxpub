@@ -1386,6 +1386,7 @@ pub(crate) fn net_mitre(
             proofs,
             body,
             radius: one_radius([fa, fb]),
+            touching: touches_support(fa) && touches_support(fb),
             v,
             edges: [fa.sole(), fb.sole()],
         };
@@ -1419,6 +1420,7 @@ pub(crate) fn net_mitre(
             proofs,
             body,
             radius: one_radius([fa, fb]),
+            touching: touches_support(fa) && touches_support(fb),
             v,
             edges: [fa.sole(), fb.sole()],
         };
@@ -1441,10 +1443,9 @@ pub(crate) fn net_mitre(
             // the pin's route, the pin's march between the side point and its X (the one ball
             // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
             // the rails (row PF3781). Chosen from the faces up front.
-            let touching = touches_support(fa) && touches_support(fb);
             traced_or_marched(
                 &nets,
-                pin && (leaning || split || touching),
+                pin && (leaning || split || nets.touching),
                 reach,
                 res,
                 budget,
@@ -1992,6 +1993,7 @@ pub(crate) fn net_side_turn(
         proofs,
         body,
         radius: one_radius([fa, fb]),
+        touching: touches_support(fa) && touches_support(fb),
         v,
         edges: [fa.sole(), fb.sole()],
     };
@@ -2448,6 +2450,9 @@ struct Nets<'a> {
     /// row PF4598) is read off the faces with it.
     body: &'a Brep,
     radius: Option<f64>,
+    /// Whether both rounds touch the shared support along their rails ([`touches_support`]), so
+    /// that they touch each other where those cross.
+    touching: bool,
     /// The turn's vertex and the two rounded edges, the pin's guesses for that ball
     /// ([`rail_x::guesses`]).
     v: VertexId,
@@ -2539,7 +2544,17 @@ fn traced_mitre(
         let mut sampled = None;
         let mut retraced = None;
         let mut side = side;
-        if !(cert.curve.to_surfaces() <= within)
+        // two rounds that touch the shared support touch each other at the crossing (row
+        // PF7792): there the nets, 1e-10 off the rounds, cross in a hook of radius 1e-5 about
+        // that touch, which the branch follows and the rounds' own mitre does not have. Such a
+        // branch is certified on the nets but is no rib of the rounds: it is taken as one not
+        // certified, so the rib closes on the touch as a tangent end
+        // perf: a radius scan of half the rib, only between two rounds that touch
+        let hooked = n.touching
+            && Extent1d::new(tc.min(over.mid()), tc.max(over.mid()))
+                .is_some_and(|half| scx_curve::turns_sharp(&branch.curve, &half));
+        if hooked
+            || !(cert.curve.to_surfaces() <= within)
             || cert
                 .on_surface
                 .iter()
