@@ -2264,6 +2264,42 @@ fn without_promotion_a_union_of_nurbs_blocks_keeps_its_nets() {
     assert!((v - 1180.0).abs() < 1e-6, "volume {v}");
 }
 
+/// `body` with every use of every face owing `basis` on a stated 2e-6.
+fn owing_all(body: &Brep, basis: Basis, doc: Document) -> Brep {
+    let mut d = body.edit();
+    let faces: Vec<FaceId> = body.faces().map(|f| f.id()).collect();
+    for f in faces {
+        let rec = d.face_mut(f).unwrap();
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            u.bound = Some(Arc::new(Recorded {
+                acc: Accuracy::new(mm(2e-6)).unwrap(),
+                basis,
+            }));
+        }
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Row PF8524: two blocks that share a wall become one, their sides merged face to face and their
+/// long edges joined; each use of the result is of one or two old ones, and owes what they did.
+#[test]
+fn a_merge_keeps_a_debt_that_states_a_length() {
+    let doc = Document::default();
+    let made = Basis::Decided {
+        owed: Owed::SampledTrace,
+    };
+    let [a, b] = [0.0, 2.0].map(|x| {
+        let block = cuboid([x, 0.0, 0.0], [x + 2.0, 1.0, 1.0], doc);
+        owing_all(&block, made, doc)
+    });
+    let got = run(&a, &b, BooleanOp::Union, doc).unwrap();
+    assert_eq!((got.faces().count(), got.edges().count()), (6, 12));
+    for u in got.faces().flat_map(|f| f.uses().collect::<Vec<_>>()) {
+        assert_eq!(u.bound().map(|r| r.basis), Some(made), "{:?}", u.record());
+    }
+    assert!((volume(&got).unwrap() - 4.0).abs() < 1e-5);
+}
+
 /// Row PF8524: a cut writes the pcurves of a cut face afresh, and each piece of its old boundary
 /// still owes what the use it is of owed, on a stated length, whichever operand the face is of and
 /// whether it is analytic or a net; the uses of the new edges owe nothing, and the solid is the
@@ -2278,18 +2314,7 @@ fn a_cut_keeps_a_debt_that_states_a_length() {
     let past = cuboid([0.5, -5.0, -5.0], [5.0, 5.0, 5.0], doc);
     let short = cuboid([-5.0, -5.0, -5.0], [0.5, 5.0, 5.0], doc);
     for (what, rod) in [("analytic", rod.clone()), ("net", curved(&rod))] {
-        let mut d = rod.edit();
-        let faces: Vec<FaceId> = rod.faces().map(|f| f.id()).collect();
-        for f in faces {
-            let rec = d.face_mut(f).unwrap();
-            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                u.bound = Some(Arc::new(Recorded {
-                    acc: Accuracy::new(mm(2e-6)).unwrap(),
-                    basis: made,
-                }));
-            }
-        }
-        let owing = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let owing = owing_all(&rod, made, doc);
         let as_a = |r: &Brep| run(r, &past, BooleanOp::Subtract, doc).unwrap();
         let as_b = |r: &Brep| run(&short, r, BooleanOp::Intersect, doc).unwrap();
         for (side, got, bare) in [

@@ -36,7 +36,7 @@
 //! the pin also reads is not read here (scx writes those as procedural surfaces from their
 //! definitions, and no net is read back as one): those faces keep their nets.
 
-use scx_brep::op::Proofs;
+use scx_brep::op::{Proofs, carry_debts};
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FitCause, PcurveWriteError};
@@ -109,7 +109,13 @@ pub(crate) fn add(
             }) => return Err(BooleanError::Cancelled),
             Ok(_) | Err(_) => continue,
         };
+        let mut written = written;
         draft.edit_face(f, |r| {
+            let uses = r.loops.iter().flat_map(|l| &l.uses);
+            let was: Vec<_> = uses
+                .filter_map(|u| Some((u.edge, u.sense, u.bound.clone()?)))
+                .collect();
+            carry_debts(&was, &mut written);
             r.surface = found;
             r.loops = written;
         });
