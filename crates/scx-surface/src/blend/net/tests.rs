@@ -4403,3 +4403,158 @@ fn a_ball_that_stops_fitting_is_undecided_and_no_fold() {
     };
     assert!(radius > 3.3 && radius < 3.5, "{radius}");
 }
+
+/// Row PF7425: a sampled net over a wall whose curvature jumps at a knot line is cut where the
+/// foot crosses the line, and each span beside it reads its own side's rate, so it stands within
+/// its tolerance of the blend everywhere, in few spans. The run is no dyadic multiple of the
+/// line's place, so no halving lands on it. The truth is the station solved at each parameter.
+#[test]
+fn a_sampled_net_is_cut_where_a_foot_crosses_a_walls_knot_line() {
+    const R: f64 = 0.1;
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(bent_wall()))),
+                Side::Front,
+                edge_rail(),
+            ),
+            Support::new(
+                Arc::new(Surface::Plane(Plane::new(f))),
+                Side::Front,
+                edge_rail(),
+            ),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+        Size::Constant(mm(R)),
+        Section::Circle,
+    )
+    .unwrap();
+    for tol in [1e-6, 1e-8, 1e-9] {
+        let n = b
+            .to_nurbs_sampled(
+                run(0.2, 0.83),
+                &[],
+                &[],
+                tol,
+                NetFit::Exact,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        let mut memo = super::SectionMemo::new();
+        let mut worst: f64 = 0.0;
+        for s in n.spans() {
+            let (lo, hi) = (s.along().min(), s.along().max());
+            for i in 0..=16 {
+                let t = lo + (hi - lo) * f64::from(i) / 16.0;
+                let Ok(st) = super::station::solve(&b, t) else {
+                    // a foot on the line itself: no box about it lies in one piece
+                    continue;
+                };
+                let exact = super::section_controls(&b, n.layout, &st.near(), &mut memo).unwrap();
+                for k in 0..=8 {
+                    let tau = f64::from(k) / 8.0;
+                    let p = super::eval_layout(n.layout, &exact, tau).unwrap();
+                    let [x, y, z] = n.net().point([t, tau], [Approach::Above; 2]).unwrap();
+                    worst = worst.max((p - Vec3::new(x, y, z)).length());
+                }
+            }
+        }
+        let spans = n.spans().len();
+        eprintln!(
+            "NETLINE tol {tol} spans {spans} worst {worst} stated {:?}",
+            n.sampled()
+        );
+        assert!(worst <= tol, "{worst} > {tol} over {spans} spans");
+    }
+}
+
+/// Row PF7425: where a wall turns at a knot line the foot jumps, and no halving brings the span
+/// over the jump nearer. Four in a row that gain nothing end it, so the net stays small. It
+/// says it is over its tolerance, and the gap it states is no less than one read at points off
+/// its own grid.
+#[test]
+fn a_net_over_a_jump_stops_halving_and_states_its_gap() {
+    const R: f64 = 0.1;
+    // flat, then rising by 0.08 to the unit from x = 1/2
+    let points = [
+        (0.0, 0.0),
+        (0.25, 0.0),
+        (0.5, 0.0),
+        (0.75, 0.02),
+        (1.0, 0.04),
+    ]
+    .into_iter()
+    .flat_map(|(x, z)| [-1.0, 2.0].map(|y| [x, y, z]))
+    .collect();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let wall = NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None).unwrap();
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Front,
+                edge_rail(),
+            ),
+            Support::new(
+                Arc::new(Surface::Plane(Plane::new(f))),
+                Side::Front,
+                edge_rail(),
+            ),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+        Size::Constant(mm(R)),
+        Section::Circle,
+    )
+    .unwrap();
+    let n = b
+        .to_nurbs_sampled(
+            run(0.2, 0.83),
+            &[],
+            &[],
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let mut memo = super::SectionMemo::new();
+    let mut worst: f64 = 0.0;
+    for s in n.spans() {
+        let (lo, hi) = (s.along().min(), s.along().max());
+        for i in 0..97 {
+            let t = lo + (hi - lo) * (f64::from(i) + 0.41) / 97.0;
+            let Ok(st) = super::station_as(&b, t, super::How::Sampled) else {
+                continue;
+            };
+            let exact = super::section_controls(&b, n.layout, &st, &mut memo).unwrap();
+            for k in 0..=11 {
+                let tau = f64::from(k) / 11.0;
+                let p = super::eval_layout(n.layout, &exact, tau).unwrap();
+                let [x, y, z] = n.net().point([t, tau], [Approach::Above; 2]).unwrap();
+                worst = worst.max((p - Vec3::new(x, y, z)).length());
+            }
+        }
+    }
+    let (spans, stated) = (n.spans().len(), n.sampled().unwrap());
+    eprintln!("NETJUMP spans {spans} worst {worst} stated {stated}");
+    assert!(n.is_over_tolerance(), "{stated} over {spans} spans");
+    assert!(1e-6 < worst && worst <= stated, "{worst}, {stated} stated");
+    assert!(spans < 100, "{spans}");
+    // The foot jumps by R 0.08, so no net is nearer than half of that there. One cut at the jump is
+    // the whole of it off, on the side it does not run on from.
+    assert!(worst < 0.6 * R * 0.08, "{worst}");
+}

@@ -506,6 +506,18 @@ impl BlendFace {
         self.proof
     }
 
+    /// How far the face's net stands from the blend where a span of it is over its tolerance
+    /// ([`scx_surface::blend::BlendNet::overrun`]).
+    pub(crate) fn net_overrun(&self) -> Option<f64> {
+        let Surface::Procedural(p) = &self.surface else {
+            return None;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return None;
+        };
+        b.base().overrun()
+    }
+
     /// What the rails' bounds owe where they are sampled rather than certified: a net far
     /// out whose certificate stopped at the bisection floor (row `MR1z`,
     /// `Owed::FarNetSpan`), or one in place that stopped there with its sampled distance within
@@ -10881,6 +10893,15 @@ impl Ctx<'_> {
         // the rails' bounds then deferred
         let stated = net.sampled().or_else(|| net.deferred().map(|(s, _)| s));
         let (net_bound, sampled) = match (stated.zip(owed), net_bound) {
+            // one with a span no halving brought under its tolerance owes that beside what its
+            // run owes (row PF7425); under a decision the rail's own record states the gap too
+            // ([`BlendFace::net_overrun`])
+            (Some((s, basis)), _) if net.is_over_tolerance() => {
+                let over = Basis::Sampled {
+                    owed: Owed::NetOverTolerance,
+                };
+                (Some(s), Some(basis.join(over)))
+            }
             (Some((s, basis)), _) => (Some(s), Some(basis)),
             // a certified net's bound on a run whose exits were sampled (ExitSamples) keeps
             // the run's mark; otherwise there is none

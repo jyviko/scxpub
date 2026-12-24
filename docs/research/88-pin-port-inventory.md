@@ -157073,3 +157073,45 @@ off the origin; the search told a bracket out of reach only at 32 roundings, 1.6
   seven pieces in place: before PF6845 8.03, main 8.07, here 8.08, the pin 13.91; turned and moved: main 17.61, here 12.43, the pin
   refuses it (`closed-pipe-refused-once-moved`, docs/12).
 - sampled: none new. retries: none new; PF7859's stays.
+
+
+## PF7425 and PF7466 as built (2026-12-24): a sampled net is cut where a foot crosses its wall's knot line
+
+- **What was wrong.** A net's span is a cubic between the sections at its ends, with their rates along the spine. Where a foot passes a knot
+  line at which its wall is at most `C1`, that rate jumps. A span across the line, or one that ends on it with the other side's rate, then
+  leaves the blend by the jump times its length, and halving brings it down only as fast as it shortens. Under Sample such a span was kept at
+  the last halving, over its allowance: 1.1e-3 mm on rounds of 9.995 on joined ellipses, 4.0e-5 at the tangent end of case 25836.
+- **The pin** (`fillet_section::section`) puts a station wherever a foot crosses a knot line of its face, by a secant in its bracket to
+  `1e-12 (1 + |k|)`, and solves it on the piece before the line for the span that ends there and on the piece after it for the next.
+- **Here.** `net::crease_station` is that secant, asked only at a line where the wall is at most `C1` (`breaks::crease_passed`) and only for a
+  span over its allowance whose halving left more than a quarter of its parent's distance. A halving takes a smooth stretch down to a
+  sixteenth, one across a jump of the rate to a half; over the tip of a wall hardly wider than its ball (the ellipses at 9.9999: the foot
+  passes it within 1e-7 of the parameter, with no jump of the rate) it gains nothing until a span end stands on the tip. Cut at every line
+  instead, as the pin does, three bodies with NURBS walls came out worse than before: at a circle's quadrant lines nothing jumps, a cut
+  there took a halving's place and the net was coarser (a leaning post's round 1.5e-5 mm3 off in 13,965, a pair left undecided by the Full
+  check on a boss's image, a coil groove's chamfer edge 1.4e-7 off its vertex). A sampled span end with a foot on such a line (`breaks::on_a_crease`) reads each
+  side's own rate, as one at a knot of the spine does already. A net already within its allowance keeps its spans, but for an end on such a line.
+- **The side a foot moves to** (`net::knot_lines`) comes from its rate, which was solved with no side named. A foot on the line to the last
+  digit then steps over it by a rounding, leaves its piece and has no rate: the span end fell back to one-sided differences, 1e-3 of the rate
+  off at a tip of radius 0.01 (the turned lobe at 9.99: a crease in the face). The rate is now solved on the line, each foot read from above.
+- **Depth.** A cut at a knot line is not a halving: only halvings count toward the 12 (t7073's chamfer along an S wall passes seven lines in a
+  row, which left no halving for spans of 0.85). A sampled span at 12 is halved on, as the pin halves, while no 4 halvings in a row each left
+  more than half its distance, and while the net has under 4096 spans. Above depth 12 nothing changed.
+- **Where the foot itself jumps**, at a line where the wall turns, the net is not cut there but halved, as before (`net::jumps_beside`: a
+  sixteenth of the shortest step a span may take beside the line, the foot is still more than half as far from it as at that step). A cut there
+  leaves the span beside it the whole jump off, a span across it half: 8.0e-3 against 4.3e-3 where the wall turns by 0.08 under a round of
+  0.1. Two stations a side, only where a cut was found. Test: `a_net_over_a_jump_stops_halving_and_states_its_gap`.
+- **A net still over its tolerance** at the last halving is kept, as before, and now told apart: its rails owe `NetOverTolerance` (93)
+  beside what the run owes (`BlendNet::is_over_tolerance`, `geom::shared_net`; one record holds both, PF7569), a decision's site
+  included, after a move or a record too. Under a decision the rail edge's own record states the net's gap (`insert::over_tolerance`). The gap they state was the
+  largest at 3 by 5 points a span, up to 1.44 times low (measured on the net of a loft's seam round); such a span is now read at 65 by 17
+  points, and the largest difference between neighbours is added (`net::kept_gap`). It is sampled, not a bound. A net within its tolerance is
+  read at 3 by 5 points, as before.
+- **Not covered here:** the edges that end caps and crease rings write themselves (`crease_ring`, `cone_wall`, `capped_foot`). The tests
+  below read the rails insertion writes; what those three state of a net over its tolerance was not looked at.
+- Tests: scx-surface `net/tests.rs`, `a_sampled_net_is_cut_where_a_foot_crosses_a_walls_knot_line`; scx-blend `dual_ellipse_mitre.rs`,
+  `rounds_a_hair_under_the_wall_radius_come_within_their_tolerance`; `net_over_tolerance.rs`, a body whose rails owe 93: one jump over the
+  tolerance splits the round, four close lines that each jump under it do not.
+- Changed test: `narrow_wall_strip.rs`, `a_strip_wider_than_the_resolution_somewhere_stays`. At `theta` 0.1, a strip of 1e-5 and an outward
+  crease the strip's true height is the resolution itself round three quarters of the turn. The check now leaves that pair open at its
+  allowance, in both modes; it was decided before. The rail's widest place is the same to every digit printed (1.00000000216e-5).

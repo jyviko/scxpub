@@ -9788,6 +9788,18 @@ fn stands_at(upper: f64) -> Option<Recorded> {
     })
 }
 
+/// The record of a rail on a net `gap` over its tolerance ([`Owed::NetOverTolerance`]), whose
+/// stand-off from its support is `stands`: the larger of the two, sampled.
+fn over_tolerance(gap: f64, stands: Option<&Recorded>) -> Option<Arc<Recorded>> {
+    let gap = Accuracy::new(Length::from_mm(gap))?;
+    Some(Arc::new(Recorded {
+        acc: stands.map_or(gap, |r| if r.acc > gap { r.acc } else { gap }),
+        basis: Basis::Sampled {
+            owed: Owed::NetOverTolerance,
+        },
+    }))
+}
+
 /// What a turned-back end's cap edge `line` over `over` records where a face beside it is a net
 /// ([`Insert::cap_turned_back`], row `PF7332`): the proved bound on how far the edge as built lies
 /// from each of the faces `sides`, the larger one. The line is on the plane the net is proved to
@@ -20267,6 +20279,13 @@ impl Insert<'_> {
                 // the rail's own stand-off from its support, where its use does not prove it
                 // within the zone (row PF5231)
                 let stands = self.rail_stands(r, &written, &home_surface, budget)?;
+                // where a decision marks the rail's uses, the edge's own record says its net is
+                // over its tolerance, by how much, on the support that holds the rail too (row PF7425)
+                let decided = f.sampled().is_some_and(|b| b.decided().is_some());
+                let stands = match f.net_overrun().filter(|_| decided) {
+                    Some(gap) => over_tolerance(gap, stands.as_deref()).or(stands),
+                    None => stands,
+                };
                 for w in knots.windows(2) {
                     let &[(a, v0), (b, v1)] = w else { continue };
                     let piece = Extent1d::new(a, b).ok_or_else(|| InsertError::Trim {
