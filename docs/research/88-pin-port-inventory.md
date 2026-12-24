@@ -159628,3 +159628,18 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - A surface match uses it to keep a notch only in a side its ends have their feet on; that part is SolidCraft's. Its cuts, two notches and a
   hole in one plate and a notch in the rim of a half cylinder, are tested against their closed forms with the dropped trim that makes them.
 - sampled: none. retries: none. slow-downs: none.
+## PF8032 as built (2026-12-24): a STEP rim's vertex off its rim is never refused
+
+- SolidCraft's #36736: an exported cylinder with a rounded rim, one rim vertex moved 0.9 mm. One of 15 positions was refused, `face_wraps`: the
+  vertex between the round and the top, 0.824 mm in from its rim and 0.362 mm round it.
+- **Why.** The round's section is the exporter's rational spline. Where the vertex stands past the spline's end, the edge stays on the spline
+  (`circle_edge`, as in the pin), and its pcurve is read through the torus's chart. The top rim starts at the vertex, 0.362 mm past the seam. The
+  cure there is, a tilt of the seam edge's two uses (PF4226), needs a line; the face was left covering 0.362 mm twice.
+- **Now** (`onto_seam::turned`). Beside a seam edge that cannot be tilted, a whole rim is turned round onto the seam: the same circle, each point off
+  its place at one parameter by the vertex's standoff at most, certified and recorded on the use.
+- **The section written as a circle** runs on past the rim to such a vertex. The tilt now meets the rim in the rim's own row
+  (`onto_seam::meeting`), not at the seam edge's end past it, where the rim's row still covered 0.018 mm twice.
+- The pin caps a raised tolerance at 1 mm, or gives the part as surfaces. No cap is ported: the recorded gaps are true (ruling 12-05).
+- **Not covered:** a rim in several pieces beside a seam edge that cannot be tilted. It is left as written, as before.
+- Truth: 543,337.98 mm3 by Pappus, at every position of each of the three vertices, with the section as a spline and as a circle.
+- sampled: none. retries: none. slow-downs: none, one certified gap for each rim turned.
