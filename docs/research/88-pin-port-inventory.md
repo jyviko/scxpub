@@ -154594,3 +154594,31 @@ projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a 
   `a_narrow_plane_strip_across_a_nurbs_cylinder_keeps_its_arcs` (the general method, right before too), and
   `narrow_kerf` in both modes, a `2e-5` kerf in a rod that was `Defect(LooseSection)`.
 - sampled: none. retries: none. The pin was not asked; the truth is the closed form.
+
+## PF7493 as built (12-24, far-corner-1, bridge-seam-2): a bridge between two imported rims, offset
+
+A sheet that is one B-spline face, a cubic through 41 stations round each of two rims of radius 8, was refused by any offset ("no exact pcurves on
+the offset surface", `LoopOpen`). The lower rim's half circles end 1e-6 apart; whole circles were refused the same, so the gap plays no part.
+
+- **Causes.** (a) On a procedural offset the loops writer dropped a spline edge onto the surface instead of taking the uv curve it was given. A drop finds
+  one end of a closed surface for both sides of its seam. (b) The cubic does not close smoothly: it turns by 1.4e-3 at the seam, so the
+  offset by `d` parts the seam's two sides by `1.4e-3 d`, 2.8e-5 at 0.02. That is past the zone, and one edge could not hold both.
+- **Fix.** `scx-brep` `Draft::item` keeps a given uv curve on an offset surface, as it does on a NURBS face (not on a blend's, whose net records its closure). `scx-offset` `Sheet::seams` asks of each seam whether
+  the image by its second use stays within two zones of the image by its first; where not, each side is its own edge and `corners` parts the vertices.
+  The two sides are images of one source edge, so they are a seam of the stitch that already follows (PF7474, `stitch_along`): `scx-stitch` `own` joins a sheet's own open edges
+  along the seams that name it twice, at the caller's tolerance, the gap the edge's accuracy, or leaves the sheet open. `scx-stitch`
+  `Build::followed`: a join keeps the uv curves of an offset face whose images stay within the join's distance of the kept curve, with the certified gap.
+- **The check (`scx-check` `health.rs` `held_by_seam`).** Moved outward the seam's two sides pass each other, and the surface alone fails two of the pin's tests: its sides run
+  together (`SidesOverlap`, up to about 0.012) and it crosses itself (`SelfIntersecting`). Both are what the seam edge states. Two faces are read at the accuracy
+  recorded where they meet; a face that meets itself at a seam is now read at that seam edge's own accuracy (its uses' bounds where it records none). An overlap is held where
+  both sides are proved within that reach; a crossing where every crossing is: `scx_surface::crossings_beside` clears every pair of boxes of the surface, or bounds the crossings
+  in it beside the seam by the mean value theorem on the definition (`health/seam.rs`: the depths into the two sides add up to at most their lap, and each is about half of it by the sides'
+  angle). No flag and no seam left out: what is not proved keeps its finding. Only offset surfaces are read so.
+- **Left open.** Where the caller's tolerance is under the gap, an inward offset is an open sheet; an outward one would run through itself, and is refused,
+  `OffsetSheetsError::SidesCross`.
+- **Pin.** `surfaces.rs` `offset_faces_sewn` moves each face alone and stitches at `max(tolerance, body's)`; `offset_surface_rail` and `edit_glue_edges` keep the uv
+  curves. The same shape; that the gap is certified first is ours. On this net (pin bce254529d, `solidcore_ops::offset::offset_sheet`): 0.001 is built and its check names the
+  sides' overlap (`SmSurface` test 6); 0.008, 0.012, 0.02 and 1 are refused; -0.02 is `bug:bridge-offset-inward-broken-loop`.
+- **Tests.** `offset_bridge_seam.rs`: +-0.001 to +-0.2 and 1 at 0.01 (one seam edge that records `d` times the turn), -1 at 1e-3 (open, four edges), 1 at 1e-3 (refused by
+  name), all clean under Full, areas `10 (2 pi (8 + d) - d turn)`; the bound on the crossing against half the lap, and the one sheet with its seam stating a quarter over that half and 5 % under it.
+- sampled: none. retries: none, the seam is decided before the sheet is written. splits: none.

@@ -9,8 +9,9 @@ use scx_num::extent3d::Extent3d;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 
-use super::crossing::self_crossing;
+use super::crossing::{beside_sides, self_crossing};
 use super::{Flaw, Health, NET_TOL, base_health, net_points, nurbs_health};
 use crate::Surface;
 use crate::procedural::{Definition, Extrusion, Generator, Offset, Procedural, Revolution};
@@ -77,6 +78,22 @@ fn offset(o: &Offset) -> Vec<Flaw> {
         flaws.extend(self_crossing(s, 2.0 * o.bound(), NET_TOL));
     }
     flaws
+}
+
+/// How far the crossings of an offset surface with itself lie from the images of its domain's
+/// two sides across `axis`, the lower and the upper: an upper bound over every crossing there
+/// is, each point of one measured to the side's point at the same parameter along it.
+/// For a crossing [`procedural_health`] names beside a seam whose sides the offset laps, this
+/// says whether it stays within what the seam's edge states (row `PF7493`).
+///
+/// `None` where the crossings are not all proved to lie beside those sides, and for a surface
+/// that is not an offset.
+#[must_use]
+pub fn crossings_beside(p: &Procedural, axis: ParamAxis) -> Option<[f64; 2]> {
+    match p.definition() {
+        Definition::Offset(o) => beside_sides(o, axis, NET_TOL),
+        _ => None,
+    }
 }
 
 fn tangent(n: &NurbsCurve<3>, t: f64, side: Approach) -> Option<Vec3> {

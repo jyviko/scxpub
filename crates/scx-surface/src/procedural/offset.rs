@@ -899,6 +899,15 @@ impl Offset {
         crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
     }
 
+    /// Whether its first partials step inside its domain (the base only once differentiable
+    /// across a knot there).
+    pub(crate) fn has_kinks(&self) -> bool {
+        let src = Source::new(self.def(), self.over);
+        [ParamAxis::U, ParamAxis::V]
+            .into_iter()
+            .any(|axis| !src.kinks(axis).is_empty())
+    }
+
     /// [`Offset::defining_jet`] of a net base's offset, for
     /// [`Procedural::offset_jet_over`](crate::Procedural::offset_jet_over): `None` for any other
     /// base, and for a box of no width on an inner break of the base, whose far side it would

@@ -1130,7 +1130,7 @@ impl KeptSpeeds {
 
 /// Upper bounds of `|S_u|` and `|S_v|` over `uv`: certified, from [`Surface::along`] on the
 /// three axes; `None` where one is not finite.
-pub(super) fn speeds(s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
+pub(crate) fn speeds(s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
     speeds_of(&axis_speeds(s, uv)?)
 }
 

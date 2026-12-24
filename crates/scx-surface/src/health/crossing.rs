@@ -30,6 +30,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 
 use super::Flaw;
+use super::seam::Seam;
+use crate::procedural::Offset;
 use scx_nurbs_surface::closure::{Tol, closes};
 
 /// The deepest split of the domain each way (`2^MAX_DEPTH` boxes a side).
@@ -286,52 +288,100 @@ fn solve_gram(cols: &[Vec3], r: Vec3) -> Option<Vec3> {
     y.is_finite().then_some(y)
 }
 
+/// How the walk over the pairs of boxes ended.
+enum Walk<T> {
+    /// At a floor pair the caller stopped at.
+    At(T),
+    /// Every other pair cleared, or passed at the floor.
+    Through,
+    /// Past [`MAX_PAIRS`].
+    Short,
+}
+
+impl<'s> Net<'s> {
+    /// `s` under test, a direction closed where its ends are within `tol`.
+    fn new(s: &'s NurbsSurface<3>, tol: f64) -> Self {
+        let dir = |axis| {
+            let (lo, hi) = s.knot_vector(axis).ends();
+            Dir {
+                lo,
+                hi,
+                closed: closes(s, axis, Tol::Within(tol)),
+            }
+        };
+        Net {
+            s,
+            u: dir(ParamAxis::U),
+            v: dir(ParamAxis::V),
+        }
+    }
+
+    /// The pairs of boxes, split down to the floor where neither clearing test (at `reach`)
+    /// nor `beside` clears them; `floor` reads each left there, and ends the walk with `Some`.
+    fn walk<T>(
+        &self,
+        reach: f64,
+        mut beside: impl FnMut([Ivl; 2], [Ivl; 2]) -> bool,
+        mut floor: impl FnMut(Cell, Cell) -> Option<T>,
+    ) -> Walk<T> {
+        let mut work = vec![(Cell::ROOT, Cell::ROOT)];
+        let mut pairs = 0_usize;
+        while let Some((a, b)) = work.pop() {
+            pairs += 1;
+            if pairs > MAX_PAIRS {
+                return Walk::Short;
+            }
+            if a == b {
+                // a floor box's own fold is the definition's fold check's
+                if a.depth < MAX_DEPTH && !self.one_to_one(a, a) {
+                    let c = a.children();
+                    for (x, &cx) in c.iter().enumerate() {
+                        work.extend(c.iter().skip(x).map(|&cy| (cx, cy)));
+                    }
+                }
+                continue;
+            }
+            if self.apart(a, b, reach)
+                || self.one_to_one(a, b)
+                || beside(self.cell_box(a), self.cell_box(b))
+            {
+                continue;
+            }
+            if a.depth >= MAX_DEPTH && b.depth >= MAX_DEPTH {
+                if let Some(at) = floor(a, b) {
+                    return Walk::At(at);
+                }
+                continue;
+            }
+            let (split, keep) = if a.depth <= b.depth { (a, b) } else { (b, a) };
+            work.extend(split.children().map(|c| (c, keep)));
+        }
+        Walk::Through
+    }
+}
+
 /// Where the net `s` crosses itself (module docs): [`Flaw::SelfIntersecting`] at the first
 /// crossing found, else `None`. `reach` is how far apart two pieces' images must be to be
 /// apart (the net's bound from what it stands for, twice); `tol` is how close a crossing's
 /// two points must come, and how close the domain's ends must come to be a closed side.
 pub(super) fn self_crossing(s: &NurbsSurface<3>, reach: f64, tol: f64) -> Option<Flaw> {
-    let dir = |axis| {
-        let (lo, hi) = s.knot_vector(axis).ends();
-        Dir {
-            lo,
-            hi,
-            closed: closes(s, axis, Tol::Within(tol)),
-        }
-    };
-    let net = Net {
-        s,
-        u: dir(ParamAxis::U),
-        v: dir(ParamAxis::V),
-    };
-    let mut work = vec![(Cell::ROOT, Cell::ROOT)];
-    let mut pairs = 0_usize;
-    while let Some((a, b)) = work.pop() {
-        pairs += 1;
-        if pairs > MAX_PAIRS {
-            return None;
-        }
-        if a == b {
-            // a floor box's own fold is the definition's fold check's
-            if a.depth < MAX_DEPTH && !net.one_to_one(a, a) {
-                let c = a.children();
-                for (x, &cx) in c.iter().enumerate() {
-                    work.extend(c.iter().skip(x).map(|&cy| (cx, cy)));
-                }
-            }
-            continue;
-        }
-        if net.apart(a, b, reach) || net.one_to_one(a, b) {
-            continue;
-        }
-        if a.depth >= MAX_DEPTH && b.depth >= MAX_DEPTH {
-            if let Some(at) = net.crossing(a, b, tol) {
-                return Some(Flaw::SelfIntersecting { at });
-            }
-            continue;
-        }
-        let (split, keep) = if a.depth <= b.depth { (a, b) } else { (b, a) };
-        work.extend(split.children().map(|c| (c, keep)));
+    let net = Net::new(s, tol);
+    match net.walk(reach, |_, _| false, |a, b| net.crossing(a, b, tol)) {
+        Walk::At(at) => Some(Flaw::SelfIntersecting { at }),
+        Walk::Through | Walk::Short => None,
     }
-    None
+}
+
+/// How far the crossings of the offset `o` with itself lie from the images of its domain's two
+/// sides across `axis`, the first and the last, where every one is proved to lie beside them
+/// ([`Seam`]): each pair of boxes cleared as [`self_crossing`] clears it, or by the seam's own
+/// bound. `None` where a pair is left at the floor, whether or not a crossing is found in it,
+/// or the search is cut short.
+pub(super) fn beside_sides(o: &Offset, axis: ParamAxis, tol: f64) -> Option<[f64; 2]> {
+    let mut seam = Seam::new(o, axis)?;
+    let net = Net::new(o.net(), tol);
+    match net.walk(2.0 * o.bound(), |a, b| seam.holds(a, b), |_, _| Some(())) {
+        Walk::Through => Some(seam.depth),
+        Walk::At(()) | Walk::Short => None,
+    }
 }

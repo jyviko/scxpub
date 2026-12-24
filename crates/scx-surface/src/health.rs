@@ -736,9 +736,12 @@ mod base;
 mod crossing;
 #[path = "health/procedural.rs"]
 mod procedural;
+#[path = "health/seam.rs"]
+mod seam;
+
 #[cfg(test)]
 #[path = "health/tests.rs"]
 mod tests;
 
 pub use base::{crease, creased_at, flat_corner_params, flat_corners, partials_flat};
-pub use procedural::procedural_health;
+pub use procedural::{crossings_beside, procedural_health};

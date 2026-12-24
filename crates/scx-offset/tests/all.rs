@@ -54,6 +54,7 @@ mod offset_apex;
 mod offset_blends;
 mod offset_bore_seam_step;
 mod offset_breakthrough;
+mod offset_bridge_seam;
 mod offset_by_shell;
 mod offset_chamfer_corners;
 mod offset_closed_net;
