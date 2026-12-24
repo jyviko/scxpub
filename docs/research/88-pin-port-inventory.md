@@ -155441,3 +155441,29 @@ well, were still refused as a thin wall.
 - **Open.** The two forms' patches take different rates from the cross round's rib (not traced). A cross round's rib whose ends differ by under 1% is a line in the pin and a plane in scx.
 - **Left undecided by the check** (both bodies stay `known` in the case lab): on the nets one `LoopsCross` where the cut curve's round ends at y = -16, there with that curve rounded alone too; on the analytic body from r 0.2 to 0.35 `FaceFolds` on the corner patch, the search (PF7027) spending all its work on cells beside the point side. It proves no fold, and the patch's normals on a 100 x 100 grid turn by at most 18 degrees between neighbours. The lab point at 0.25 fails on main's own patch as well.
 - sampled: `ThreeTwoRib`, `MixedCorner` (existing), and what `extend_sides` owes. retries: none.
+
+## PF8001 as built (12-24): a mesh cavity that crosses its solid, or touches it
+
+- Case (#34327): a 10 x 10 x 10 prism with a 6 x 6 notch and an inward box partly in the notch. `faceted` and `reconstruct` built 568 mm^3 in 10 of 12 facet orders, a body the
+  Full check finds `FacesCross` in. One vertex, the first, spoke for the whole shell.
+- Now `nesting::met_shells` (the pin's) reads, for each pair of triangles of a cavity and another shell that meet, which side of the shell the cavity is on beside the line. On both
+  sides: it crosses, and is refused (`MeshRefusal::ShellsCross`) unless another solid holds it whole.
+- How deep a crossing must be: the resolution, and what the mesh's own recorded rounding (`TriMesh::accuracy`, a binary STL's) can move two triangles. The pin allows every mesh a text
+  file's rounding, 1.7e-3 mm and growing with the coordinate, so it takes a pocket 1e-3 through a wall for one in it. A crossing that shallow tells no side here: every point of the
+  cavity clear of the other shell is asked, and has to agree.
+- A cavity with no point clear of the other shell lies on it. Each of its triangles but needles then has to lie along one of the other's, all on one side; else it is refused
+  (`MeshRefusal::ShellsMeet`), in every facet order: a box 1.8e-5 mm thick, half of it either side of a wall, has no side.
+- A cavity that touches another shell is made as a solid of its own and taken out of the solid that holds it by the Boolean (`joined`): a pocket whose mouth lies on a face is a recess,
+  its rim one with the face's, 936 mm^3 and Full clean in every facet order. Before, scx refused it in some orders and returned two shells in contact in others (Full: `ShellsTouch`,
+  `FacesCross`). The pin gives 936 in every order; its facets keep the two shells (source), and its body's topology was not looked at. Where two solids and such a cavity meet, the solids are joined too: a bar through the wall of a hollow block, 7060 mm^3.
+- Those bodies say `Form::Joined`, each part with its form and its proof against its own triangles, and state no deviation of the whole (`Proof::Unproven`, `Short::Joined`): the mesh
+  runs on where the parts have something in common and the body does not.
+- `Form::keeps_facets` tells whether any of the body is facets; a caller that matches `Form::Faceted` alone misses a joined one.
+- Decided from the mesh before any body is made. A Boolean that refuses refuses the mesh; there is no way back to the shells in contact.
+- A file in text can round a cavity that touched its wall to one that crosses it by more than the resolution. Nothing in the mesh tells the two apart: it is refused, where the pin builds it. Of the pin's
+  44 rounded files (a cavity on a wall, at 11 angles) 31 build, all 22 of single precision and of 6 digits among them; 6 of 11 with 3 decimals and 7 of 11 with 4 are refused. Their cavity crosses the wall by 1.2e-4 to
+  8.2e-4 mm (3 decimals) and 3.3e-5 to 6.8e-5 (4). The refusal names both shells and that depth. Before, those 13 built in 6 to 10 of 12 facet orders, each body with `FacesCross`, and were refused in the
+  rest. Of the 9 other files with 3 or 4 decimals 5 were clean and 4 had `ShellsTouch`; all 9 are clean now.
+- sampled: none. retries: none. splits: none. slow-downs: the shells are found once more for each mesh, a sort of the sides and one pass over the triangles, and the pairs of
+  triangles whose boxes meet per cavity; `speaker` and `Shells::lies` cost the shell's points times the other's triangles where no point is clear, or where a crossing is shallow. Not measured on this tip.
+- Tests: scx-mesh `tests/faceted.rs` (`a_cavity_*`, `a_pocket_*`), `nesting::tests`, `joined::tests`.
