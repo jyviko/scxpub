@@ -221,7 +221,7 @@ pub(super) fn event(
             Surface::Cone(c)
                 if moving.is_none() && c.frame().z().as_vec().cross(n).length() <= EPS =>
             {
-                return rim(b, id, g, p, n, d, tick);
+                return rim(b, id, g, from, to, d, tick);
             }
             Surface::Cone(_) | Surface::Sphere(_) if moving.is_none() => {
                 return outer_flat(b, id, g, [from, to], d, tick);
@@ -531,8 +531,8 @@ fn rim(
     b: &Brep,
     id: FaceId,
     rim: scx_brep::Face<'_>,
-    p: Point3,
-    n: Vec3,
+    (p, n): Side,
+    to: Side,
     d: f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
@@ -557,6 +557,11 @@ fn rim(
     let far = p.to_vec().length().max(o.to_vec().length());
     let round = EPS * (r + far);
     let near = 0.5 * zone + round;
+    // The rim runs `slope` times as far as the cap does: a cap this much short of a corner
+    // leaves a band under the resolution both ways. The height is enclosed, so nothing is added
+    // for where the bar stands: on a steep taper that would allow a wide band.
+    let steep = Ivl::from(c.slope().abs().max(1.));
+    let close = |over: Ivl| (Ivl::from(-over.lo) * steep).hi <= 0.5 * zone;
     let mut hit = false;
     let mut base = false;
     let mut barrel = false;
@@ -621,11 +626,17 @@ fn rim(
         for v in b.vertices() {
             tick()?;
             let h = (v.point() - p).dot(n);
-            hit |= h < -zone && h - d >= -near;
+            // Over the plane the section cuts at, enclosed: an oblique travel can lose more
+            // to rounding than is left of the band.
+            let over = support::over(v.point(), to);
+            if !over.is_finite() {
+                return None;
+            }
+            hit |= h < -zone && close(over);
             hit |= h.abs() <= near && v.edges().take(4).count() == 4;
             // Exactly one resolution off a vertex the section joins it to
             // an edge at the full allowance, which no check can decide.
-            if h < -zone && ((h - d).abs() - zone).abs() <= round {
+            if h < -zone && (over.mid().abs() - zone).abs() <= round {
                 return None;
             }
         }
