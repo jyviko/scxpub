@@ -604,7 +604,8 @@ which, and it holds only while scx's volume is the recorded one (PF7099). CI's l
 known refusal that now builds, or a known invalid body now valid, as `match` or `ahead`. It never rewrites a truth's V or T, nor a
 known point that records a valid body: a changed one (outcome, volume, area, a measure lost) is judged by a person. A known point
 where the pin's body passes its check but is wrong says so with `pin_wrong SLUG truth V` or `pin_wrong SLUG refuse` (its docs/12 entry; V the true volume; PF7108): it is not a body only the
-pin builds, and a body of scx's there is judged by a person too, never adopted for agreeing with the pin. Whoever finds the pin's
+pin builds, and a body of scx's there is judged by a person too, never adopted for agreeing with the pin. `truth V` may also stand where the
+pin refuses what can be built (PF6877), so that a wrong body of scx's there is not adopted as ahead of the pin. Whoever finds the pin's
 body wrong at a point marks it so in the same branch, its docs/12 entry holding the pin's figure, the truth and how the truth was derived
 outside both kernels (PF7275); with no such derivation the point stays unmarked. A NURBS twin gets its own judgment, never
 its base's. After a repin `scx-lab-pin points refresh` stops where a marked body changed: the new one is judged first. Where the pin's

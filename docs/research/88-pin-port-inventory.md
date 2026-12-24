@@ -160164,3 +160164,54 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Not covered:** a rim in several pieces beside a seam edge that cannot be tilted. It is left as written, as before.
 - Truth: 543,337.98 mm3 by Pappus, at every position of each of the three vertices, with the section as a spline and as a circle.
 - sampled: none. retries: none. slow-downs: none, one certified gap for each rim turned.
+
+## PF6877, PF6884 as built (12-23): blends that built the wrong body on a NURBS twin
+
+- **A slot's half-round end chamfered (PF6877).** The slot is 1.8 wide, the chamfer 1. Its top rail crosses the far side's line at
+  t 4.219 (y 6.33, on the side) and at t 2.064 (y 9.67, back inside the arc). The twin ended at the second: 3837.7845 for 3836.8939.
+  - The trace of the half-circle net was clipped at its domain grown by half, 57 degrees past the end; the crossing is 62 past it. `run_on`
+    asked for more, and the run traced on was clipped at the same place. Such a run is now clipped at the domain grown by all of its
+    size, as the pin doubles its factor where a rail's end is not found (`fillet_geom/p2.rs`).
+    A chamfer by distances that one pair of offsets stands for keeps the half, unless `square_run::square_over` proves the pair right over the
+    longer box itself (a quarter of the reach more than it): one support's net is swept along one direction and the other stands square to it there, both with positive weights
+    and a normal. Nothing inside the domain says it: 17 readings of the wedge missed a turn between two (t2 1254I), and rulings within 2e-7 inside
+    leaned 0.056 past the end, where the basis takes both signs (t2 1257N). So the rulings' differences are carried there by a bound on the sum
+    of the basis' absolute values. The clip stops only the predicted feet (t2 1262W), so it is one march (t2 1268E): it comes to the half's bound as
+    on main and that leg is kept; where the box is proved for the very supports it is on, it goes on from there, each further span read against
+    the box by its own cells, which hold the feet and the stored rail between its stations too (`square_run::inside`). Where a span is not proved in
+    it, or the leg closes at a tangent end or is refused past the half, the leg kept is the answer (`Tracer::march`, `Short::or_on`); nothing is traced again.
+    Any other pair, a support swapped onto a neighbour, and one run on past its face from the start, are as on main.
+    With the longer run-on the case lab's `angled_corner_block`, `rim_chamfer_1_nurbs`, built 71366.2086 for 71386.8904,
+    the wrong body main builds with nurbs off (PF6697). It stays refused, and the point names the truth, so that body is not adopted as ahead of the pin.
+  - A trace that stopped within the tolerance of its edge (PF3176's rule) ends at the crossing beside the stop where there is one, if a rail may end
+    there: on the edge, run on past the vertex, or past the far end by no more than that tolerance (`SideEnd::before_stop`). Else the stop stays.
+  - A wedge's end 9e-6 to 1e-5 wide on nets then finds its crossings. On main it found none, was refused, and was built again on faces
+    made planes (`run_out_flats`). It now stays on the nets. The insert's strip rule (PF6353, PF7133) took rails on stored planes only.
+    On a net it now asks what tangency needs and no more (`strip::beside`): a ball of one radius along a line, and at both ends of
+    the rail one ball touching both supports at their feet. No net is read as a plane, promotion on or off, and the face keeps its net;
+    a test holds it on an end bowed by 1e-8, which no plane fits to a rounding. A
+    round between nets is a net that ends at its rail, where a cylinder's surface goes on past it, so the strip's far edge stands off it
+    by the strip's width. Its lift is proved and recorded as PF7133 has it. Where the ask puts the two the zone itself apart, the lift may
+    pass the zone by the rail's fit and the width a gap is read to, 0.2 % of the zone (`strip::zone_as_built`, as PF6447 allows an edge
+    at the zone, and the edge records it in the same way, `record_at_zone`), and only beside the stretch of the rail the ask decided
+    (`strip_inside::Stretches`); an edge beside another part keeps the bare zone.
+  - **A net may bulge between edges that lie flat.** Every edge within the zone of one line says it of a plane's inside, not of a net's.
+    An end 9e-6 wide whose middle stood 1e-3 out, its edges and the slope along them unchanged, was taken whole: a Full-clean body with the bulge
+    lost. `strip_inside::flat_inside` bounds the trimmed face, by enclosures of its partials over cells the loop's pcurves bound, against the
+    line and its ends. Where that is not proved the blend does not take the face, and the call is refused there (`StripInside`), since the rail and the
+    far edge are one at the zone and close no loop. The loop is the face's own, the sides a collapse takes out of it still in it: a side that
+    bows out has face beyond the straight line between its ends. The inside is held to the zone itself; past it, by the rail's fit, only
+    what lies that near an edge the ask put there. On a periodic net the loop's
+    pieces are first moved by whole periods to lie together, or two rulings on the seam read a turn apart. Finding where the loop passes a slab is charged and capped (65,536 halvings), and a piece that
+    halving does not tell counts whole.
+    PF7192's rule, that no piece of the far side be off the round's own net by more than the resolution, is asked first; there and in the lift the
+    room is `Insert::far_room`, the resolution, and the rail's fit more beside the stretch the ask decided.
+  - The ball at a rail's end is read on the pieces of the net between the rail and the way square to it on the face's side, told by the edge, the
+    feet and the ball's side, not by which way uv counts. A side that leaves the end at more than a right angle has the face on more pieces, which are not read here.
+- **A round down to the block's bottom edge (PF6884, 3314#5).** Cured by row PF6447 (`Insert::rest_on_edges`); a test here holds it
+  on the twin with geometry promotion disabled.
+- **A ball pocket's rim chamfered (PF6876, 32020): open, with row PF6008.** Both are one rule, a chamfer's size on a net whose section
+  has no closed form, read on the straight section: 3.8 is built 2.94 by 2.21.
+- Right already on main: 14073 r1#3. Undecided and right: pt-1c163c6a and pt-d60cc5d5, whose operands stand 1e-5 apart, the tolerance.
+- pin-shape: none. sampled: none new. retries: none new; the run traced on is row PT10b's.
+- perf: a run traced on may go further; a net strip reads its inside, one cell where the net is written flat.

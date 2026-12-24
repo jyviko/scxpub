@@ -2498,7 +2498,7 @@ impl Blend {
     /// that would cut the step to one `left_out` holds of is passed over: that bound alone,
     /// so another of the same support, further on, still cuts the step (row PF7426).
     ///
-    /// The extended domain is the whole support's, grown by [`SURFACE_EXTENSION`] of its
+    /// The extended domain is the whole support's, grown by `share` of its
     /// size at each corner: the pin grows its base surface's natural domain
     /// (`SetupOffsetExtension` on `natural_uv_domain_if_built`), the face's whole surface.
     /// A piece the march cut at a knot line ([`Blend::piece`]) is part of that surface,
@@ -2507,6 +2507,9 @@ impl Blend {
     /// on the F20 chamfer's net (u over 13.93..15.716) leave its face at 15.5297 on the
     /// piece over 15.700..15.716, whose own box ends 0.008 past the face, where the pin's
     /// ends 0.89 past it (row PF5642).
+    ///
+    /// `share` is the growth's share of the domain, per march: [`SURFACE_EXTENSION`], or the
+    /// whole domain on a run traced on to where a rail ends (row PF6877).
     ///
     /// The clip also names the bound that cut the step last ([`ExtensionLimit`]), as the pin
     /// keeps the surface index and the iso side its clipped step lands on: support 0's axes
@@ -2518,19 +2521,21 @@ impl Blend {
         h: f64,
         which: [bool; 2],
         left_out: impl Fn(f64) -> bool,
+        share: f64,
     ) -> ExtensionClip {
         let at = k.near().uv.map(|p| [p.x, p.y]);
         let ahead = k.ahead(h).map(|q| [q.x, q.y]);
-        clip_to_domains(self.trace_domains(), at, ahead, h, which, left_out)
+        clip_to_domains(self.trace_domains(share), at, ahead, h, which, left_out)
     }
 
     /// Each support's extended domain, `[u, v]` each `[lo, hi]` ([`Blend::clip_to_extension`]):
     /// the whole support's (before any cut at a knot line), grown as the pin grows its base
     /// surface's natural domain ([`extended`]).
-    fn trace_domains(&self) -> [[[f64; 2]; 2]; 2] {
+    #[must_use]
+    pub fn trace_domains(&self, share: f64) -> [[[f64; 2]; 2]; 2] {
         self.whole_supports()
             .each_ref()
-            .map(|s| extended(s.surface()))
+            .map(|s| extended(s.surface(), share))
     }
 
     /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
@@ -3095,11 +3100,11 @@ mod tests;
 pub const SURFACE_EXTENSION: f64 = 0.5;
 
 /// `s`'s extended domain along each axis, `[lo, hi]` ([`Blend::clip_to_extension`]): its own
-/// domain grown at each corner by [`SURFACE_EXTENSION`] of its size, infinite where a
+/// domain grown at each corner by `share` of its size, infinite where a
 /// direction holds every value. At a corner where a side of constant `u` collapses only `v`
 /// grows; where only a side of constant `v` collapses only `u` grows (the pin's corner
 /// `IsSingularity` test).
-fn extended(s: &Surface) -> [[f64; 2]; 2] {
+fn extended(s: &Surface, share: f64) -> [[f64; 2]; 2] {
     use scx_num::domain::ParamDomain;
     use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
     let d = s.domain();
@@ -3110,7 +3115,7 @@ fn extended(s: &Surface) -> [[f64; 2]; 2] {
     let (lo, hi) = (corner(UMin, VMin), corner(UMax, VMax));
     let axis = |p: ParamDomain, grow_lo: bool, grow_hi: bool| match p {
         ParamDomain::Bounded(e) => {
-            let by = SURFACE_EXTENSION * e.length();
+            let by = share * e.length();
             [
                 if grow_lo { e.min() - by } else { e.min() },
                 if grow_hi { e.max() + by } else { e.max() },

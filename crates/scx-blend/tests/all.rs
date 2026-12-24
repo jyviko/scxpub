@@ -261,6 +261,7 @@ mod notch_wall_rim;
 mod nurbs_ball_mitre;
 mod nurbs_rim_chamfer;
 mod nurbs_support;
+mod nurbs_twin_ends;
 mod nx1_overhang;
 mod nx1_side_edges;
 mod octahedron_mitres;

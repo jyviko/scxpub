@@ -57,7 +57,9 @@
 //! passes it (PF7108, PF7275): SLUG the docs/12 entry, which holds the pin's figure, V and how V,
 //! the true volume (mm^3), was derived outside both kernels; `pin_wrong SLUG refuse` where nothing
 //! is to be built. The point is scx's gap, not a body only the pin builds, and a valid body of
-//! scx's there is judged by hand, never adopted for agreeing with the pin.
+//! scx's there is judged by hand, never adopted for agreeing with the pin. With `truth V` it may
+//! also stand where the pin refuses what can be built (PF6877): a valid body of scx's there is
+//! then held against V by hand, not adopted as ahead of the pin.
 //!
 //! A point with evidence against a kernel's body says how it was judged (PF7075): `wrong scx`,
 //! `wrong pin` or `wrong scx pin` where the body is known to be the wrong solid, from the note,
@@ -676,8 +678,8 @@ pub struct TestPoint {
     pub values: Point,
     /// The pin's recorded answer.
     pub pin: Answer,
-    /// Why the pin's body is wrong, where it is though its check passes it: at a known point only
-    /// (a truth or a refusal names its own).
+    /// Why the pin's answer is wrong, where its check passes its body or it refuses what can be
+    /// built: at a known point only (a truth or a refusal names its own).
     pub pin_wrong: Option<PinWrong>,
     /// What scx is expected to do.
     pub expect: Expect,
@@ -963,9 +965,11 @@ impl Draft {
         if matches!(expect, Expect::Known(_)) && self.row.is_none() {
             return Err(at("a known failure is owned by a row: a row line"));
         }
-        if self.pin_wrong.is_some() && !(matches!(expect, Expect::Known(_)) && pin.valid()) {
+        if self.pin_wrong.as_ref().is_some_and(|w| {
+            !matches!(expect, Expect::Known(_)) || (!pin.valid() && w.truth.is_none())
+        }) {
             return Err(at(
-                "a pin_wrong line is for a known failure where the pin's body passes its check",
+                "a pin_wrong line is for a known failure, and names a truth where the pin's body does not pass its check",
             ));
         }
         if self.pin_wrong.is_some() && self.judged.contains_key(&Kernel::Pin) {
@@ -1845,7 +1849,7 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                     |v| format!("the truth is {v}: judge it by hand and write `expect truth`"),
                 );
                 Status::Regressed(format!(
-                    "scx builds now ({}), and the pin's body is wrong (docs/12 {}): {to}",
+                    "scx builds now ({}), and the pin's answer is wrong (docs/12 {}): {to}",
                     describe(answer),
                     w.bug
                 ))
@@ -2454,12 +2458,44 @@ mod tests {
             },
             TestPoint {
                 pin: refused(3, "NoRoom"),
+                pin_wrong: Some(PinWrong {
+                    bug: "a-slug".to_string(),
+                    truth: None,
+                }),
                 ..p
             },
         ] {
             let e = PointFile::parse(&file(bad).to_text()).unwrap_err();
             assert!(e.contains("pin_wrong"), "{e}");
         }
+    }
+
+    /// PF6877: where the pin refuses and the truth is derived, a wrong body of scx's is not
+    /// ahead of the pin.
+    #[test]
+    fn a_wrong_body_where_the_pin_refuses_is_not_ahead() {
+        let mut p = point(
+            refused(3, "TooLarge"),
+            Expect::Known(refused(3, "blend_too_large")),
+        );
+        assert!(matches!(
+            judge(&p, &clean(8.0)),
+            Status::Fixed(Agreement::Ahead)
+        ));
+        p.pin_wrong = Some(PinWrong {
+            bug: "a-slug".to_string(),
+            truth: Some(9.5),
+        });
+        assert!(matches!(judge(&p, &clean(8.0)), Status::Regressed(_)));
+        assert!(matches!(
+            judge(&p, &refused(3, "blend_too_large")),
+            Status::Holds
+        ));
+        let f = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![p],
+        };
+        assert_eq!(PointFile::parse(&f.to_text()), Ok(f));
     }
 
     #[test]
