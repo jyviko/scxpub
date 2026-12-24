@@ -296,3 +296,108 @@ fn planes_beside_a_round_about_a_post_move_with_their_corner() {
         }
     }
 }
+
+/// The block whose side and top lean, `side` and `end` moved in by so much, with an upright post
+/// out of the side; the top's edges with the post and with the side below it rounded at 0.5.
+fn leaning_block_and_post([side, end]: [f64; 2], cx: &mut Cx<'_>) -> Brep {
+    let lean_side = Vec3::new(-0.999_775_7, 0., -0.021_178_5);
+    let lean_top = Vec3::new(0., 0.011_506_7, 0.999_933_8);
+    let make = |f: &Frame, c: [f64; 3], cx: &mut Cx<'_>| scx_make::block(f, c.map(mm), cx).unwrap();
+    let base = Frame::new(Point3::new(-14., -11. + end, -6.), Vec3::Z, Vec3::X).unwrap();
+    let mut body = make(&base, [22., 23. - end, 20.], cx).body;
+    // Both cuts are blocks standing on their plane, large enough to take all beyond it.
+    for (at, n) in [
+        (Point3::new(-10.54, 0., 9.87) - lean_side * side, lean_side),
+        (Point3::new(0., 0., 9.87), lean_top),
+    ] {
+        let x = Vec3::Y.cross(n);
+        let corner = at - x * 40. - n.cross(x) * 40.;
+        let cut = make(&Frame::new(corner, n, x).unwrap(), [80., 80., 30.], cx).body;
+        body = scx_boolean::boolean(&body, &cut, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+    }
+    let foot = Point3::new(-10.556_562_5, 3.083_025, -1.4625);
+    let axis = Frame::new(foot, Vec3::Z, Vec3::X).unwrap();
+    let post = scx_make::cylinder(&axis, mm(6.944_437_5), mm(12.9625), cx).unwrap();
+    let sharp = scx_boolean::boolean(&body, &post.body, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let on = |e: &scx_brep::Edge<'_>, n: Vec3| {
+        e.fins().any(|g| {
+            matches!(sharp.face(g.face).unwrap().surface(), Surface::Plane(p)
+                if p.frame().z().as_vec().dot(n).abs() > 1. - 1e-6)
+        })
+    };
+    let round = |e: &scx_brep::Edge<'_>| {
+        e.fins()
+            .any(|g| matches!(sharp.face(g.face).unwrap().surface(), Surface::Cylinder(_)))
+    };
+    let edges: Vec<_> = sharp
+        .edges()
+        .filter(|e| {
+            on(e, lean_top)
+                && (round(e) || (on(e, lean_side) && e.bounding_box().unwrap().max().y < 0.))
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 3);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(0.5)),
+        section: Section::Circle,
+    };
+    blend_with(&sharp, &[ask], &BlendOptions::default(), cx)
+        .unwrap()
+        .done
+        .body
+}
+
+/// PF8238, the walls of outside PR #387's reproduction: the top leans against the post, so the bent
+/// round is a rolling blend, and the post's seam cuts it in two. Each move gives the moved block
+/// rounded afresh.
+#[test]
+fn planes_beside_a_rolling_round_in_two_pieces_move_with_their_corner() {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = leaning_block_and_post([0., 0.], cx);
+    let bent = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Procedural(_));
+    assert_eq!(body.faces().filter(bent).count(), 2);
+    let plane = |n: Vec3, at: Point3| {
+        body.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().dot(n).abs() > 1. - 1e-6
+                        && (p.frame().origin() - at).dot(n).abs() < 1e-6)
+            })
+            .unwrap()
+            .id()
+    };
+    let lean = Vec3::new(-0.999_775_7, 0., -0.021_178_5);
+    let side = (plane(lean, Point3::new(-10.54, 0., 9.87)), lean * -0.5);
+    let end = (plane(Vec3::Y, Point3::new(0., -11., 0.)), Vec3::Y * 0.5);
+    for (moves, to) in [
+        (vec![side], [0.5, 0.]),
+        (vec![end], [0., 0.5]),
+        (vec![side, end], [0.5, 0.5]),
+        (vec![end, side], [0.5, 0.5]),
+    ] {
+        let with: Vec<_> = moves
+            .iter()
+            .map(|&(id, by)| {
+                let s = body.face(id).unwrap().surface();
+                (id, s.transformed(&Affine::translation(by)).unwrap().0)
+            })
+            .collect();
+        let moved = direct::replace_faces(&body, &with, cx).unwrap();
+        let fresh = leaning_block_and_post(to, cx);
+        let (v, truth) = (volume(&moved.body), volume(&fresh));
+        assert!((v - truth).abs() < 1e-6, "{to:?}: {v} {truth}");
+        assert_eq!(moved.body.faces().len(), fresh.faces().len());
+        assert_eq!(moved.body.edges().len(), fresh.edges().len());
+        let full = scx_check::check(&moved.body, cx, scx_check::Scope::Full).unwrap();
+        assert!(full.is_clean(), "{to:?}: {full:?}");
+    }
+}
