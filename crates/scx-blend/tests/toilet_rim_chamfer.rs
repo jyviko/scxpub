@@ -167,9 +167,10 @@ fn off_edges(body: &Brep, p: Point3) -> f64 {
 /// 21689.722. The pin (and main before `PF4992`) held the 8 in the tangent planes at the
 /// feet: offsets 2.021 there, 21705.537. The runs are sampled (the rim's seam,
 /// `Owed::TraceAtSeam`; the section's length, `Owed::ChamferAlong`): only sampled warnings.
-/// The two pieces on the top plane have straight sections at one wedge, so each is the exact 45
-/// degree cone about the hole's axis (row `PF1992`), a face an arc; held by the pin's law they
-/// were one net keeping that cone (rows `PF4993`, `PF5146`, the pin's `keep_circle_chord`).
+/// The two pieces on the top plane have straight sections at one wedge and run over arcs of one
+/// circle, so they are one face on the exact 45 degree cone about the hole's axis (row `PF1992`);
+/// held by the pin's law they were one net keeping that cone (rows `PF4993`, `PF5146`, the pin's
+/// `keep_circle_chord`).
 #[test]
 fn the_toilet_rim_chamfer_is_8_from_the_rim() {
     let (b, rim) = toilet();
@@ -217,20 +218,21 @@ fn the_toilet_rim_chamfer_is_8_from_the_rim() {
         let off = off_edges(&made, foot);
         assert!(off < 1e-6, "{foot:?} {off}");
     }
-    // the two arcs on the top plane, each an exact cone from the circle r 13 on the top, a face
-    // an arc as a hole's rim in a plate takes (`nurbs_rim_chamfer`): `y` from 12 to 25 and from
-    // 25 to 38, both to where they meet the round at `x = 10`
-    let mut arcs = cones(&made, &cx);
-    arcs.sort_by(|a, b| a.0.min().y.total_cmp(&b.0.min().y));
-    assert_eq!(arcs.len(), 2, "{arcs:?}");
-    for ((over, off, netted), y) in arcs.iter().zip([[12.0, 25.0], [25.0, 38.0]]) {
-        let (lo, hi) = (over.min(), over.max());
-        assert!(!netted && *off <= 0.0, "{arcs:?}");
-        assert!(
-            (lo.y - y[0]).abs() < 1e-4 && (hi.y - y[1]).abs() < 1e-4 && (hi.x - 23.0).abs() < 1e-4,
-            "{arcs:?}"
-        );
-    }
+    // the two arcs on the top plane, one exact cone from the circle r 13 on the top, over `y` from
+    // 12 to 38, at both ends to where it meets the round at `x = 10`
+    let arcs = cones(&made, &cx);
+    let [(over, off, netted)] = arcs[..] else {
+        panic!("{arcs:?}");
+    };
+    let (lo, hi) = (over.min(), over.max());
+    assert!(!netted && off <= 0.0, "{arcs:?}");
+    assert!(
+        (lo.x - 10.0).abs() < 1e-4
+            && (lo.y - 12.0).abs() < 1e-4
+            && (hi.y - 38.0).abs() < 1e-4
+            && (hi.x - 23.0).abs() < 1e-4,
+        "{arcs:?}"
+    );
 }
 
 /// Row `PF7288`: the same rim, each spline edge of it with a double knot `1.3e-8` inside both its

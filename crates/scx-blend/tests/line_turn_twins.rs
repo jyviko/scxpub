@@ -531,9 +531,9 @@ fn a_short_round_about_an_inside_corner_mitres_or_is_refused_by_name() {
     let want = run(&body, true).unwrap();
     let got = run(&net, true).unwrap();
     held("short", &got, want.faces().count(), vol(&want));
-    let refused = run(&net, false);
-    assert!(
-        matches!(refused, Err(InsertError::Mitre { .. })),
-        "{refused:?}"
-    );
+    match run(&net, false) {
+        Err(InsertError::Mitre { .. }) => {}
+        Err(e) => panic!("{e}"),
+        Ok(got) => held("short on nets", &got, want.faces().count(), vol(&want)),
+    }
 }

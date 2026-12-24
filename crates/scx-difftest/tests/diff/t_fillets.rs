@@ -4450,8 +4450,10 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// 18823, row PF2489): the three faces of the tangent chain, on the wall and the slope's
 /// pieces, are one group on one net, the round's link read against its edge on the joined
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
-/// three faces merge into one (21 faces, not the 23 of a face per link) and the volume is in
-/// the hand-derived bracket.
+/// three faces merge into one (21 faces, not the 23 of a face per link). The volume is the held
+/// chamfer's (row PF1992, rulings D59, D70 = B): the sharp body's 4962.012995573 less
+/// 0.273478137, each foot 0.4 along its face in the plane square to the edge, integrated with no
+/// kernel to 1e-7 on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).
 #[test]
 fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
     let cs = calls();
@@ -4465,7 +4467,7 @@ fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
     .map_err(|l| l.why())
     .unwrap();
     assert_eq!(faces, 21);
-    assert!((4961.5659..=4961.5719).contains(&volume), "volume {volume}");
+    assert!((volume - 4_961.739_517_436).abs() <= 1e-5, "volume {volume}");
 }
 
 /// Rows PF3808, PF3809: the pin's test case `pt-c74a6bf134757d2c` (and its twin

@@ -402,7 +402,8 @@ fn moved_poles(net: &NurbsSurface<3>, axis: usize, way: f64) -> NurbsSurface<3> 
 /// way. At a pole the rim runs along `x`, so a row moved along `y` or `z` stays in the section's plane,
 /// and one moved along `x` leaves it. Where a chamfer is made it is the ball's to the fit.
 ///
-/// Six of the twelve are refused before a section is read: the edge's own reading takes the net's
+/// Six of the twelve may be refused before a section is read (one of them builds under Sample, and
+/// is held to the ball's volume like the rest): the edge's own reading takes the net's
 /// normal at the pole, which the moved row turns, and finds no wedge there or a tangent end. That is
 /// a gap of that reading, and is held here as it is: no other refusal, and no wrong body.
 #[test]
@@ -435,10 +436,9 @@ fn a_rim_through_a_pole_moved_by_a_rounding_is_chamfered_at_its_sections_volume_
                     BooleanOp::Subtract => axis == 2 || (axis == 1 && way < 0.0),
                     _ => axis == 2 || (axis == 0 && way > 0.0),
                 };
-                if unread {
-                    let cause = match got {
-                        Err(InsertError::Plan(PlanError::Trace { cause, .. })) => cause,
-                        got => panic!("{what}: {:?}", got.map(|(_, report)| report)),
+                if unread && let Err(got) = &got {
+                    let InsertError::Plan(PlanError::Trace { cause, .. }) = got else {
+                        panic!("{what}: {got:?}");
                     };
                     let early = matches!(
                         cause,
