@@ -7919,3 +7919,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, read): `fillet_variable_ordered` takes one edge and `fillet_variable_chain_from` one chain, each with one law and one start. The lab asks them where the round is one edge or one chain, and else records its own `lab_no_call_law_on_each_chain`, with the comparison undecided. Its kernel's fillet session takes a law per edge (`variable-law-corner-stretched-law`); the lab does not run it. The four edges one feature after another are another shape, each law stretched over what the last round left: 78425.091045.
 - scx (PF8126): builds the cases above in one blend. Other groups are still open (PF8159, PF8160, PF8161).
 - Row: none. Evidence: crates/scx-lab/tests/variable_fillets.rs `a_law_on_each_chain_fills_the_balls_volume`, `three_law_rounds_at_once_end_on_one_ball`.
+
+### `net-ball-cut-a-hair-past-its-poles`
+
+**A ball given as a net, its centre on a block's top and its axis turned a hair off it, is cut from the block or joined to it at a wrong volume, at some places of its seam.**
+- Input: the block 5 x 5 x 5 under `z = 0`, a ball of radius 0.975 about the middle of its top, turned to a net (`turn_to_nurbs`), its axis `(cos t, 0, sin t)`, its seam turned `s` about the axis from `+y`.
+- Truth: 125 less or plus `2 pi 0.975^3 / 3 = 1.94121`.
+- solidcore (pin d917cbe37f, the application's fixes on, run): joined at `t = 2e-5`: 1.941 short at `s` 0 and pi, 1.915 short at -pi/2, 1.222 short at 2.0; at `t = 1e-5`, `s` -pi/2, 1.915 short. Subtracted: 3.882 too much
+  left at `t = 1e-5`, `s` 0.4; 2.237 too little at `t = 6e-5`, `s` 0. Its own check has findings on each of the seven. Of 84 such cuts it refuses two more and gives one whose volume it cannot read.
+- Not looked for: the cause.
+- scx (PF8192): the closed-form volume and Full clean at six of the seven; the subtraction at `t = 1e-5`, `s` 0.4 is refused (PF8194).
+- Evidence: `crates/scx-boolean/tests/half_net_balls.rs` `a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them` (cuts of this family; the pin's figures are from a probe). Seen: pin d917cbe37f.
