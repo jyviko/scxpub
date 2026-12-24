@@ -184,6 +184,17 @@ fn two_prod_split(a: f64, b: f64) -> (f64, f64) {
     (p, e + 0.0)
 }
 
+/// Whether `q` is `w p` exactly. The residual of a product is itself exact only clear of
+/// underflow, so a smaller product that is not zero by a zero factor is not shown to be.
+#[must_use]
+pub fn exact_product(w: f64, p: f64, q: f64) -> bool {
+    if p == 0.0 || w == 1.0 {
+        return q == p;
+    }
+    let (product, rest) = two_prod(w, p);
+    product == q && rest == 0.0 && product.abs() > 1e-250 && product.is_finite()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

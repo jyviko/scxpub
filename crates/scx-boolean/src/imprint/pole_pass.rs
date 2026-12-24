@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{EdgeId, EdgeUse, UseGeom, VertexId};
 use scx_curve::Curve2;
+use scx_num::eft::exact_product;
 use scx_num::frame::Sense;
 use scx_nurbs_surface::Boundary;
 use scx_surface::Surface;
@@ -28,6 +29,10 @@ pub(super) enum PoleSide {
 
 /// The coordinate the whole of `curve` holds, in its stored numbers: whether it is `u`, and its
 /// value. `None` for a curve that moves in both, by however little, or in neither.
+///
+/// A rational curve is the quotient of its stored numerators and weights, so equal control
+/// coordinates `k` do not hold it: each numerator must be `k` times its weight exactly. One rounded
+/// is not shown to be held (weights 1, 1.5, 1 at `k = 1 + 2^-52` leave `k` by a fifth of that).
 fn held(curve: &Curve2) -> Option<(bool, f64)> {
     let (u, v) = match curve {
         Curve2::Line(l) => {
@@ -38,7 +43,16 @@ fn held(curve: &Curve2) -> Option<(bool, f64)> {
             let all = |k: usize| {
                 let mut at = n.points().iter().map(|p| p.get(k).copied());
                 let first = at.next().flatten()?;
-                at.all(|x| x == Some(first)).then_some(first)
+                let exact = || {
+                    let rational = n.weights().zip(n.weighted_points());
+                    rational.is_none_or(|(w, q)| {
+                        w.len() == q.len()
+                            && w.iter().zip(q).all(|(&w, q)| {
+                                q.get(k).is_some_and(|&q| exact_product(w, first, q))
+                            })
+                    })
+                };
+                (at.all(|x| x == Some(first)) && exact()).then_some(first)
             };
             (all(0), all(1))
         }
@@ -55,7 +69,7 @@ fn held(curve: &Curve2) -> Option<(bool, f64)> {
 /// is not shown.
 ///
 /// A ball's two poles are two points and a cone has one, so at one vertex a line of constant `v`
-/// is that pole's. A net's side is the end of its range the pcurve holds, exactly, the side being
+/// is that pole's: this names the pass of a valid edge, and shows nothing of the edge's lift. A net's side is the end of its range the pcurve holds, exactly, the side being
 /// one point; a revolution's is the pole at that very `v`. A torus's one pole stands at both ends
 /// of its `v` and is never named.
 pub(super) fn pole_side(surface: &Surface, u: &EdgeUse) -> Option<PoleSide> {
@@ -156,7 +170,8 @@ impl Poles {
 
     /// The collapsed edge a cycle passes at `v` between the uses `arrives` and `leaves`: the one
     /// the face's loop has beside either of them, so a pass no cut reaches keeps its own edge and
-    /// a cut one's parts are both its; between two cuts, the vertex's first.
+    /// a cut one's parts are both its. Between two cuts neither use names a pass; by convention it
+    /// is the vertex's first, which such a pass's edge then gives as its origin.
     pub(super) fn pass(&self, v: VertexId, arrives: Use, leaves: Use) -> Option<Use> {
         let first = self.first.get(&v)?;
         let own = |u: Option<&Use>| u.copied().filter(|u| self.vertex(u.0) == Some(v));
@@ -265,6 +280,27 @@ mod tests {
         let at = UseGeom::Point(Point2::new(0.5, 0.0));
         let point = EdgeUse::new(EdgeId::from_raw(0), Sense::Forward, at);
         assert_eq!(pole_side(&s, &point), None);
+    }
+
+    /// A rational pcurve with every `v` control at `k`. At `k = 1` its numerators are exact and it
+    /// holds the side; at `k = 1 + 2^-52` the middle one is rounded, and it leaves it.
+    #[test]
+    fn a_rational_curve_holds_a_side_only_by_exact_numerators() {
+        let along = |k: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, k], [0.5, k], [1.0, k]];
+            let c = NurbsCurve::<2>::new(knots, points, Some(vec![1.0, 1.5, 1.0])).unwrap();
+            pass(Curve2::Nurbs(Arc::new(c)))
+        };
+        for (k, side) in [
+            (1.0, Some(PoleSide::Net(Boundary::VMin))),
+            (1.0 + f64::EPSILON, None),
+        ] {
+            let s = pinched(k, 2.0, false);
+            assert_eq!(pole_side(&s, &along(k)), side, "{k:e}");
+            let held = Some(PoleSide::Net(Boundary::VMin));
+            assert_eq!(pole_side(&s, &line([0.0, k], [1.0, k])), held, "{k:e}");
+        }
     }
 
     /// A ball's two poles by the line's own side; a horn torus's one, at both ends of `v`, never.
