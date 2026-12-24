@@ -4146,7 +4146,7 @@ Evidence: `scx_algo::krawczyk::tests::an_unbounded_entry_proves_no_contraction`;
 - Input: a plate 10 thick whose one spline side is rounded on top by a curvature-continuous round of 2; the outline of its flat top raised and joined (case lab `spline_plate`, points `arch_curvature_nurbs` and `s_curvature_nurbs`, Sample).
 - Truth: none settled. The raised body stands on the flat top, so the join exists and is the plate plus the prism. But solidcore's image of the plate is not exact: its round is a fitted net, so the two inputs differ within that fit, and no rule here says how much of it the join must take.
 - solidcore: `Refused` on both sides. From the plain faces it builds both, valid by its own check: 20957.759031 (arch) and 14762.695062 (s), 9 faces each.
-- scx: refuses both forms (`ssi_pair`, row PF7660), the NURBS form of the `s` plate as `nurbs` (row PF7771).
+- scx: builds both from the plain faces, 20957.758629 (arch) and 14762.694795 (s), 8 faces each (row PF7660). Of the NURBS forms it builds the arch, 20957.758491, with 11 faces (row PF7546), and refuses the `s` plate as `nurbs` (row PF7771).
 - Cause not traced. Seen: pin bce254529d.
 
 ## Fixed in solidcore

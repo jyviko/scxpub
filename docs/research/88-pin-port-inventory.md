@@ -153430,4 +153430,5 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   `a_prism_under_the_flat_top_beside_a_curvature_round_of_radius_2_is_refused` for row PF7839, which owns the cost.
 - Tests: `tangent_along` `a_smooth_rounds_net_stands_clear_of_a_flat_face_on_its_rail`,
   `rows_in_the_plane_whose_stored_numerators_leave_it_prove_nothing`, `rational_rows_in_the_plane_near_the_origin_are_proved_clear`;
-  `scx-blend` `plate_extended_up`.
+  `scx-blend` `plate_extended_up`; the case lab's `spline_plate` points `arch_curvature` and `s_curvature`, now a match with solidcore in volume
+  and area, 8 faces for its 9. The arch's NURBS twin builds with 11 faces (PF7546); the `s` plate's is still refused (PF7771).
