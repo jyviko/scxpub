@@ -561,22 +561,30 @@ pub fn restriction_error(
         }
         let mut least = f64::INFINITY;
         for h in a.net.iter().chain(&b.net) {
-            least = least.min(held(h, 3).lo);
-        }
-        if least.is_nan() || least <= 0.0 {
-            return None;
+            let w = held(h, 3);
+            // Not a number is skipped by `min` and `max`: nothing is proved with one.
+            if !w.is_finite() || w.lo <= 0.0 {
+                return None;
+            }
+            least = least.min(w.lo);
         }
         let mut off = [0.0_f64; 3];
         for (k, off) in off.iter_mut().enumerate() {
-            let size = b
-                .net
-                .iter()
-                .map(|h| (held(h, k) / held(h, 3)).mag())
-                .fold(0.0, f64::max);
+            let mut size = 0.0_f64;
+            for h in &b.net {
+                let q = held(h, k) / held(h, 3);
+                if !q.is_finite() {
+                    return None;
+                }
+                size = size.max(q.mag());
+            }
             for (x, y) in a.net.iter().zip(&b.net) {
                 let way = (held(x, k) - held(y, k)).mag();
                 let lean = (held(x, 3) - held(y, 3)).mag();
                 let d = (Ivl::from(way) + Ivl::from(size) * Ivl::from(lean)) / Ivl::from(least);
+                if !d.is_finite() {
+                    return None;
+                }
                 *off = off.max(d.hi);
             }
         }
