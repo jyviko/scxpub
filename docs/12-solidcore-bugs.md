@@ -140,6 +140,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
 - [`leaning-sweep-walls-cross`](#leaning-sweep-walls-cross): a long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.
+- [`rail-sized-leaning-walls-cross`](#rail-sized-leaning-walls-cross): a leaning profile beside its path, sized fast by a rail, is built though its walls run through each other.
+- [`rail-corner-one-wall`](#rail-corner-one-wall): a sweep sized by a guide rail with a corner has one wall across the corner, which rounds it off.
+- [`leaning-sweep-folds-unread`](#leaning-sweep-folds-unread): a leaning profile whose walls run back through its own sections is built and called clean.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 - [`net-edit-through-a-wall-kept`](#net-edit-through-a-wall-kept): a face's control point moved so the face passes a little through another builds a body that crosses itself, and the check calls it valid.
@@ -1678,6 +1681,27 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - A drawn helix too (PF6371, user case 19 R19f, pin17 as SolidCraft runs it): the star section (area 120.677966735) along the 3D fit spline through 49 points of half a turn of radius 20, pitch 40. The spline leaves 1.79 degrees off the profile's normal and its end spans bend up to twice as hard as the helix, so at the first and last inner fit points the walls crease, by up to 15.6 and 2.4 degrees at the spikes' tips. Truth A L cos(lean) = 7953.381606. The pin: 18 faces, one skin over both creases, 7953.381180. scx: 50 faces (an edge at those two, none at the 45 between, where the walls turn by 0.06 degrees at most); it cut at all 47 before (770 faces, 7953.381553).
 - Evidence: research 88, "PF2847 as built" and "PF2862 as built"; the probes of cs-review-2 (12-11).
 - Seen: current pin.
+- The same under a law that changes nothing (PF6801): a disc of radius 1.54 leaning 70 degrees on a line of 3 into a cubic
+  quarter of radius 5, twist 1e-6 degree or end scale 1 + 1e-9: 3 faces, the volume 1.9e-5 short and the wall 5.2e-3 mm
+  off, its own check clean. With no law it has 4 faces, 3.4e-8 and 5.8e-5 mm. scx cuts the wall at the crease in each.
+
+### `rail-corner-one-wall`
+- Input (PF6801): a square of side 1, square to a straight path of 8, sized by one rail 3 from the path up to 4 and running out
+  from there to 6 at the end.
+- Truth: a bar of 4 and a frustum from 1 to 2 over 4, volume `4 + 4 (1 + 2 + 4) / 3 = 13.33333`; each wall has an edge at 4,
+  where it turns by the angle of tangent 1/8 (7.1 degrees).
+- Pin 6fc7c8262c: 6 faces, one wall across the corner, volume 13.32282 (7.9e-4 short).
+- scx: 10 faces, cut at the corner, the closed form.
+
+### `leaning-sweep-folds-unread`
+- Input (PF6917): a square of half width 1.2 leaning 70 degrees, kept upright to (0, 1, 1), on a line of 3 into a cubic
+  quarter of radius 5; and (PF6802) a lens of half width 2 leaning 16.7 degrees, half length 25, along planar and spatial bows.
+- Truth: the upright square's corner moves back through its own section at 0.031 of the path's speed (closed form, 2001
+  points a span; at 65 degrees the least is +0.066). The lens's walls cross in a triangle mesh of the
+  rotation-minimising sweep at two mesh sizes.
+- Pin 4ea5c83307: builds them (6 faces, volume 21.384493; the lens 4 faces, 1308.917381 on the planar bow) and its own check
+  is clean. No fold test reads a leaning profile there.
+- scx: refuses the square with `LawFault::Crossing`, and the lens, as folding.
 
 ### `leaning-sweep-walls-cross`
 
@@ -1689,6 +1713,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: refused `LawFault::Folds`, naming the bend's radius, the reach and the place (PF6369). Test: `path_sweep::a_leaning_profile_builds_until_its_walls_cross`.
 - Evidence: research 88, "area-lab-star-sweep-3 as built".
 - Seen: current pin.
+
+### `rail-sized-leaning-walls-cross`
+
+**A leaning profile beside its path, sized fast by a rail, is built though its walls run through each other.**
+
+- Input: a profile leaning 30 degrees about x, sized both ways by one rail from (1, 0, 0) to (41, 0, 10), 10 up z along a line or a straight cubic span: the open chain (-1, 1) (1, 1) (1, 2) (-1, 2), and a disc of radius 0.5 at (0, 1.5).
+- Truth: at the height `s` of the path the point `(x, y)` goes to `(m x, m y cos 30, s + y / 2)`, `m = 1 + 4 s`. The chain's first line at `s` = 3/4 and its last at 1/4 both hold (0, 4 cos 30, 1.25): two walls that are no neighbours cross. The disc's points (0, 1) and (0, 2) are one place there, its one wall on itself.
+- solidcore (`sweep_sheet_with`, `sweep_with` and their point path forms, every upstream fix on): builds all four, 3 faces each, no refusal; the disc's volume 3478.854406. Its own check was not run. Sized 1 to 2, where nothing crosses, the disc is the closed form, 15.105548.
+- scx: refused `LawFault::SizedPast` along both paths; sized 1 to 2 all are built. Tests: `scx-make` `sweep_skin::a_leaning_chain_beside_the_path_is_refused_where_its_walls_may_cross`, `scx-paths` `leaning_rails::a_leaning_profile_beside_a_free_form_path_is_refused_where_its_walls_may_cross`.
+- Evidence: research 88, "PF7963 as built" and "PF8122 as built".
+- Seen: pin d917cbe37f.
 
 ### `offset-in-past-profile-no-effect`
 
