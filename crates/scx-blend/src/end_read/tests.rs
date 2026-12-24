@@ -182,8 +182,8 @@ impl Stored {
     }
 
     fn point(self, [u, v]: [f64; 2]) -> [f64; 2] {
-        let u = if self.back[0] { 1.0 - u } else { u };
-        let v = if self.back[1] { 1.0 - v } else { v };
+        let u = if self.back[0] { -u } else { u };
+        let v = if self.back[1] { -v } else { v };
         if self.swap { [v, u] } else { [u, v] }
     }
 
