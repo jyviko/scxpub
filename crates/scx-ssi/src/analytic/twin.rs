@@ -28,7 +28,9 @@
 //!   and a sign, `v` the same or reversed, so the overlap is a rectangle in both `uv`; a
 //!   turn's `u` is a rational parameter of its angle, so the two `u` agree at the rectangle's
 //!   sides and part by a few degrees between. A NURBS net proved a revolution is read as one,
-//!   its own row giving the angle (row PF6060): the net of a turned body and its copy.
+//!   its own row giving the angle (row PF6060): the net of a turned body and its copy. Two whose
+//!   generators have different ends are compared over the stretch both hold, and are answered
+//!   where their windows add nothing past it ([`only_there`]).
 //!
 //! - **screws of one line** ([`one_screwed_line`], PF1577): two sweeps by one screw (the
 //!   motions' records equal) whose generators are lines on one carrier, as the walls two

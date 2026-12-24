@@ -153949,17 +153949,25 @@ well, were still refused as a thin wall.
 - **Route**: for two nets, after the exact coincidence certificate (`certify`) and before the general intersector.
 - **Faces trimmed at different heights** (joined stars of spindles): each face's net is cut at its own face's `v`, so the two generators have different
   ends. Where their whole ranges are not one, both are cut to the stretch they share (`Turning::over`, the cut's rounding counted in the gap) and compared there.
+- **Past that stretch** (review 1243O): the map is used on the stretch only, each window clipped to it, and the answer is given only where nothing past it can meet
+  (`twin::only_there`): no window reaches past it, or at each end one of the two at most runs on and both generators climb their axis all the way
+  (`scx_surface::climb`: every leg of the control polygon, read in enclosures), so heights tell the parts apart up to the readings' own gaps. Else the general
+  method answers. Before that, two generators that agree on a stretch and part past it, or cross past it, were taken for one surface with corners alone checked.
 - **A joined face's pole**: two wedges at a spindle's tip, joined across the other copy's seam, gave the merged loop one wedge's pole pcurve
-  (`pcurve_pole_needs_edge`). On a surface with a period the merge now leaves poles to the writer, which places them from the uses either side as it does an
-  elementary surface's.
+  (`pcurve_pole_needs_edge`). Where the surface has a period along the pole's own line the merge now leaves the pole to the writer, which places it from the uses
+  either side as it does an elementary surface's. Any other pole keeps the pcurve it had.
 - **Not read**: `same_surface` still tells two nets apart unless they are equal; nets whose generators have different knots over the stretch they share.
 - Tests: scx-surface `a_turn_s_angle_is_its_point_s`, scx-ssi `the_nets_of_a_revolution_and_its_turned_copy_cover_each_other`,
-  `nets_of_one_revolution_cut_at_different_heights_cover_their_common_stretch`, scx-make
+  `nets_of_one_revolution_cut_at_different_heights_cover_their_common_stretch`, `generators_that_agree_on_a_common_stretch_only_are_not_one_surface`, scx-make
   `a_spindles_net_turned_about_its_own_axis_is_one_body`.
 - **Debts that went away**: two walls that are nets of one round cylinder and share whole sides, or face each other over parts of each, were
   joined on the pin's sampled steps and owed `BoundaryCurve` or `CoincidentPatches`. They are proved now and owe nothing. Two such walls of
   more than half a turn with one normal still owe `CoincidentPatches`, as before. Walls dented in their middles are no revolution and are
   marked as before (scx-boolean `walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`,
   `curved_walls_that_coincide_over_part_of_each`).
-- Cost: one pass over each net of a pair of nets the certificate left; not measured.
+- Cost, op only, user instructions on one core, before (c0b00dd263) and after (bc98a6e780), pin bce254529d: no rise at 0.001 G on four corpus calls under Sample and
+  Prove. 1615-crossed-lofted-tubes#6 (reads both nets, no answer) 0.312 / 0.422 G, pin 0.103; 1140-loft-hollow-tube-bands-halved-and-joined#6 (16 pairs, a net is no
+  revolution) 1.608 / 7.324, pin 3.525; 1856-disk-and-36-twisted-lofted-blades-joined#108 (4 pairs) 1.743 / 1.254, pin 14.159;
+  1865-tube-and-sector-meeting-along-cylinder-walls#6 (none) 0.026 / 0.023, pin 0.266. That is the cost of asking. No call of that corpus is answered here, so the
+  cost of an answer is not measured.
 - sampled: none. retries: none. No pin function was ported.
