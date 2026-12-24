@@ -2218,7 +2218,7 @@ struct Memo {
     segments: BTreeMap<(bool, u64, u64, u64), Segment>,
     /// The segments read with both their end roots dropped and no proof that a curve does not
     /// leave the one end and come back at the other ([`EdgeLine::keeps_sign`]): unread, but
-    /// for a node square's, read by a square within the tolerance ([`Memo::node_edges`]).
+    /// for a node square's, read by a square within half the tolerance ([`Memo::node_edges`]).
     unproved: BTreeSet<(bool, u64, u64, u64)>,
     /// The edges of the node squares ([`Class::Node`]) of the assembly being read, by line.
     /// Such a square is within half the tolerance, so the two ends of a segment of its edge
@@ -2227,16 +2227,19 @@ struct Memo {
     ///
     /// What that can lose, and where it lies. A curve lost at a segment crosses it twice. It
     /// is on the one side in a node square, on the other in a node square or in a graph square
-    /// whose box is within the tolerance ([`Cell::square_arcs`]), and a graph square's other
+    /// whose box is within half the tolerance ([`Cell::square_arcs`]), and a graph square's other
     /// edges are read only where proved. So every point of a lost piece is within one
     /// tolerance of the box of a node group, and where it runs through several squares its two
     /// tracks cross each segment between them, at most half the tolerance apart. Its length is
-    /// not bounded by the tolerance, but the answer's own bound holds it, to one tolerance:
-    /// - a group with a node: its chords state the box's diagonal ([`Cell::node_arcs`]), at
-    ///   most the tolerance and twice the rounding's floor, or, where the rules prove the node
-    ///   of a wider box, the reach they prove it with, which holds the box;
-    /// - a group on the rim that reads no crossing and is dropped: the piece is within that
-    ///   first width, and one tolerance, of the rim.
+    /// not bounded by the tolerance. Each point of it is in a square with such an edge, so in
+    /// a group or a graph square beside one ([`Cell::beside`]). The box of both is judged:
+    /// - a group with a node ([`Cell::node_arcs`]): where that box is within the tolerance the
+    ///   point is within the coincidence of the node; else the chords state the box's diagonal;
+    /// - a group on the rim that reads no crossing is dropped only where the box is within the
+    ///   tolerance.
+    ///
+    /// A group on a cell's inner edge left to the floor join ([`CellOut::joins`]) states no
+    /// bound of its own: it is refused where no floor joins it.
     node_edges: BTreeMap<(bool, u64), Vec<[u64; 2]>>,
     /// The corners, as grid points, of the squares whose zero set is a span of the rim
     /// ([`Class::Rim`], [`Class::Corner`]): a traced chain continues the rim run there.
@@ -2268,7 +2271,7 @@ impl Memo {
     }
 
     /// Whether the segment `key` as read is to be taken ([`Memo::unproved`]) by a square,
-    /// `small` where its box is within the tolerance.
+    /// `small` where its box is within half the tolerance, as a node square's is.
     fn takes(&self, key: (bool, u64, u64, u64), small: bool) -> bool {
         let (horizontal, line, a, b) = key;
         !self.unproved.contains(&key)
@@ -2356,7 +2359,7 @@ impl<R: Rules> Cell<'_, R> {
     }
 
     /// The crossings of the segment `[a, b]` of the line `line` (grid units), along it, read
-    /// for a square whose box is within the tolerance (`small`) or not ([`Memo::takes`]).
+    /// for a square whose box is within half the tolerance (`small`) or not ([`Memo::takes`]).
     fn segment(
         &self,
         memo: &mut Memo,
@@ -3118,7 +3121,7 @@ impl<R: Rules> Cell<'_, R> {
             let small = match boxes.get(k) {
                 Some(Some(b)) => diagonal(b),
                 _ => self.size(q),
-            } <= self.tol;
+            } <= 0.5 * self.tol;
             match self.square_arcs(q, *over_s, small, memo, &cuts) {
                 Some(found) => {
                     for a in &found {
@@ -3269,11 +3272,16 @@ impl<R: Rules> Cell<'_, R> {
                 }
             }
             // What a segment of the group's edges taken unproved may hide (row PF7363) lies in
-            // the group's squares or in the graph squares that take the segment with them: the
-            // group's chords state the box of both, so every point of a piece lost there is
-            // within the bound of each of them.
-            let beside = Self::beside(&members, nodes, read, memo);
-            let with_beside = |b: Extent3d| beside.map_or(b, |x| b.union(x));
+            // the group's squares or in the graph squares that take the segment with them. The
+            // node and the group's crossings lie in the box of both, so every point of a piece
+            // lost there is within its diagonal of each of them.
+            let beside = self.beside(&members, nodes, read, memo);
+            let with_beside = |b: Extent3d| {
+                beside.map_or_else(
+                    || diagonal(&b),
+                    |(x, more)| up(diagonal(&x.map_or(b, |x| b.union(x))) + more),
+                )
+            };
             let mut ring_uv = None;
             let mut reached = bbox;
             let blind = seen.is_empty();
@@ -3358,7 +3366,7 @@ impl<R: Rules> Cell<'_, R> {
                     }
                     // The curves lost are within that box: only one within the tolerance is
                     // dropped, no rounding floor added to it.
-                    Ring::Empty if blind && rimmed && diagonal(&with_beside(bbox)) <= self.tol => {
+                    Ring::Empty if blind && rimmed && with_beside(bbox) <= self.tol => {
                         continue;
                     }
                     Ring::Empty | Ring::Refused if blind => return Ok(Err(bbox)),
@@ -3401,8 +3409,11 @@ impl<R: Rules> Cell<'_, R> {
                     }
                 }
             }
-            if beside.is_some() {
-                err = err.max(diagonal(&with_beside(reached)));
+            // Within the tolerance of the node and of each crossing, a lost piece is within the
+            // coincidence of the answer; past it the chords' bound holds it.
+            let held = with_beside(reached);
+            if beside.is_some() && held > self.tol {
+                err = err.max(held);
             }
             let outer: Vec<Crossing> = seen
                 .values()
@@ -3486,14 +3497,16 @@ impl<R: Rules> Cell<'_, R> {
     }
 
     /// The box of the graph squares that share with the node squares `members` a segment not
-    /// proved to hide no curve ([`Memo::unproved`]), or `None` where there is none. Such a
-    /// square takes the segment only where its own box is within the tolerance.
+    /// proved to hide no curve ([`Memo::unproved`]), and the largest size of those with no box,
+    /// or `None` where no square does. Such a
+    /// square takes the segment only where its own box is within half the tolerance.
     fn beside(
+        &self,
         members: &[usize],
         nodes: &[(Square, Extent3d)],
         read: &GraphRead<'_>,
         memo: &Memo,
-    ) -> Option<Extent3d> {
+    ) -> Option<(Option<Extent3d>, f64)> {
         let on = |[s0, s1, t0, t1]: [u64; 4], key: &(bool, u64, u64, u64)| {
             let &(horizontal, line, a, b) = key;
             if horizontal {
@@ -3512,15 +3525,18 @@ impl<R: Rules> Cell<'_, R> {
                     .any(|(q, _)| on(q.grid(), key))
             })
             .collect();
-        if shared.is_empty() {
-            return None;
+        let mut found = None;
+        for (k, (q, _)) in read.squares.iter().enumerate() {
+            if !shared.iter().any(|key| on(q.grid(), key)) {
+                continue;
+            }
+            let (all, more) = found.get_or_insert((None::<Extent3d>, 0.0_f64));
+            match read.boxes.get(k) {
+                Some(&Some(b)) => *all = Some(all.map_or(b, |x| x.union(b))),
+                _ => *more = more.max(self.size(q)),
+            }
         }
-        read.squares
-            .iter()
-            .zip(read.boxes)
-            .filter(|((q, _), _)| shared.iter().any(|key| on(q.grid(), key)))
-            .filter_map(|(_, b)| *b)
-            .reduce(Extent3d::union)
+        found
     }
 
     /// The crossings of a node square's four edges, or `None` where one is not decided.
@@ -3814,7 +3830,7 @@ impl<R: Rules> Cell<'_, R> {
     }
 
     /// The arcs of one graph square (module docs), or `None` when its crossings do not
-    /// make a graph (it is split). `small`: its box is within the tolerance. Until it is, an
+    /// make a graph (it is split). `small`: its box is within half the tolerance. Until it is, an
     /// edge shared with a node square is read only where it is proved ([`Memo::node_edges`]).
     fn square_arcs(
         &self,
