@@ -465,8 +465,18 @@ impl BlendFace {
         tol: f64,
         budget: &mut Budget,
     ) -> Result<bool, Exhausted> {
-        let held = self.sampled.and_then(|b| b.owes()) == Some(Owed::ChamferAlong);
-        if !held || !matches!(self.surface, Surface::Procedural(_)) {
+        // what the net is of, not which debt its trace left: a held chamfer's sections
+        let held = match &self.surface {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => {
+                    let size = b.base().blend().size();
+                    matches!(size, scx_surface::blend::Size::Chords(_))
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !held {
             return Ok(false);
         }
         let [p, q] = [rib.over.min(), rib.over.max()].map(|t| rib.on_blend.point(t));
@@ -12447,7 +12457,8 @@ fn within<'a>(
 /// Whether `blend` is a held chamfer turned about its spine's axis (row PF1992 R2, ruled
 /// 1221zzOP (a)): a chord section held by fixed setbacks or chords on a circle spine, each
 /// support turned about the circle's axis (a plane square to it, a coaxial cylinder, cone or
-/// torus, a sphere centred on it, each to `tol`). The held feet then stand the same way off
+/// torus, a sphere centred on it, each to `tol` as far out as the chamfer reaches), and every face a
+/// support was rolled off with it, whose stretch is part of the length held (t2 1245C). The held feet then stand the same way off
 /// the edge at every station, so every section is the meridian's one chord turned about the
 /// axis, whatever the net that is fitted through them (PF5146: the held chamfer is built as
 /// its net, never as the class's surface).
@@ -12466,12 +12477,39 @@ fn held_revolution(blend: &Blend, tol: f64) -> bool {
         let d = p - o;
         (d - a * d.dot(a)).length() <= tol
     };
-    blend.supports().iter().all(|s| match s.surface() {
+    // how far a leaning axis carries the farthest point the sections reach
+    let asked = match blend.size() {
+        DefSize::Chords(d) | DefSize::Setbacks(d) => d.iter().map(|d| d.mm().abs()).sum::<f64>(),
+        _ => return false,
+    };
+    let reach = spine.radius().mm() + asked;
+    let straight = |s: &Surface| {
+        let z = match s {
+            Surface::Plane(p) => Vec3::from(p.frame().z()),
+            Surface::Cylinder(c) => Vec3::from(c.frame().z()),
+            Surface::Cone(c) => Vec3::from(c.frame().z()),
+            Surface::Torus(t) => Vec3::from(t.frame().z()),
+            _ => return true,
+        };
+        z.cross(a).length() * reach <= tol
+    };
+    let turned = |s: &Surface| match s {
         Surface::Sphere(b) => on_axis(b.frame().origin()),
         Surface::Torus(t) => {
             Vec3::from(t.frame().z()).cross(a).length() <= EFF_ZERO && on_axis(t.frame().origin())
         }
         other => crate::meridian::coaxial(other, o, a, tol),
+    };
+    blend.supports().iter().all(|s| {
+        let mut faces = vec![s.surface()];
+        for lead in s.leads() {
+            let mut lead = Some(lead);
+            while let Some(l) = lead {
+                faces.push(&*l.surface);
+                lead = l.before.as_deref();
+            }
+        }
+        faces.into_iter().all(|f| straight(f) && turned(f))
     })
 }
 
@@ -15951,5 +15989,60 @@ mod far_tests {
         assert!(read(&mut all).unwrap().is_some());
         let short = read(&mut Budget::new(0));
         assert!(matches!(short, Err(crate::flat::Halt::Exhausted(_))));
+    }
+
+    /// t2 1245C: a held chamfer about a hole's rim is one section turned about the hole's axis only
+    /// where every face its length runs over is: the plate rolled off a coaxial ring is, one rolled
+    /// off a cylinder beside the axis is not, first or earlier in the chain, nor one whose axis leans.
+    #[test]
+    fn a_chamfer_off_a_face_beside_the_axis_is_no_revolution() {
+        use scx_surface::blend::{Blend, RolledOff, Section, Side, Size, Support};
+        use scx_surface::{Cylinder, Plane};
+        use std::sync::Arc;
+        let mm = Length::from_mm;
+        let bar = |x: f64, lean: f64, r: f64| {
+            let axis = Vec3::new(lean, 0.0, 1.0);
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), axis, Vec3::Y).unwrap();
+            Surface::Cylinder(Cylinder::new(at, mm(r), Sense::Forward).unwrap())
+        };
+        let rim = Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+        let off = |face: Surface, before: Option<RolledOff>| RolledOff {
+            surface: Arc::new(face),
+            seam: Curve::Circle(Circle::new(Frame::WORLD, mm(5.2), Sense::Forward).unwrap()),
+            span: [0.0, 1.0],
+            seed: Point2::new(0.0, 0.0),
+            on: [None; 2],
+            fin: Sense::Forward,
+            vertex: None,
+            before: before.map(Arc::new),
+        };
+        let revolves = |lead: Option<RolledOff>, wall: Surface| {
+            let rail =
+                Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+            let plate = Surface::Plane(Plane::new(Frame::WORLD));
+            let plate = Support::new(Arc::new(plate), Side::Front, rail.clone());
+            let plate = match lead {
+                Some(lead) => plate.led_by(lead),
+                None => plate,
+            };
+            let blend = Blend::new(
+                [plate, Support::new(Arc::new(wall), Side::Front, rail)],
+                Curve::Circle(rim),
+                Size::Chords([mm(1.0); 2]),
+                Section::Chord,
+            );
+            held_revolution(&blend.unwrap(), 1e-5)
+        };
+        let hole = || bar(0.0, 0.0, 5.0);
+        let (ring, beside) = (off(bar(0.0, 0.0, 5.2), None), off(bar(0.5, 0.0, 5.2), None));
+        assert!(revolves(None, hole()));
+        assert!(revolves(Some(ring.clone()), hole()));
+        assert!(!revolves(Some(beside.clone()), hole()));
+        assert!(!revolves(
+            Some(off(bar(0.0, 0.0, 5.2), Some(beside))),
+            hole()
+        ));
+        assert!(revolves(Some(off(bar(0.0, 0.0, 5.2), Some(ring))), hole()));
+        assert!(!revolves(None, bar(0.0, 1e-4, 5.0)));
     }
 }
