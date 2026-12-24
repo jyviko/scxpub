@@ -54,7 +54,7 @@ use super::loops::{Seed, Side, Site, Survey};
 use super::march::{Along, Rule, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
-use super::region::{Region, may_share};
+use super::region::{Region, SidesSay, sides_say};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, in_contact,
@@ -415,7 +415,7 @@ pub(super) fn rim_stretch(
     // of the pair fill curves and areas, which the survey halves without end (a notch's top 1e-8
     // off a sheet's wall, cut by the wall's seam: over 60 s, or a refusal once it reached one it
     // could not decide). Chosen up front, by a side's point inside the other patch
-    // ([`may_share`]), for patches that are NURBS as given, whose region is proved
+    // ([`sides_say`]), for patches that are NURBS as given, whose region is proved
     // ([`Region::of`]); a closed form's image keeps the search first, which answers pairs of
     // spheres that the sides' answer leaves unresolved.
     //
@@ -426,7 +426,17 @@ pub(super) fn rim_stretch(
     // perf: such a pair's sides are read here rather than after the survey, and are not read
     // again; one with no region (a side touching along the other to second order) pays them
     // before a survey that might have answered without.
-    if pair.own && may_share(pair.s, pair.e, tol) {
+    //
+    // So are, under the sampled rule, two patches that touch along a side of both (row PF8168):
+    // every point of it is a critical point of the pair, and the survey halves along all of it
+    // only to refuse the pair, which the sides then answer.
+    let first = pair.own
+        && match sides_say(pair.s, pair.e, tol) {
+            SidesSay::MayShare => true,
+            SidesSay::Tangent => rule.samples(),
+            SidesSay::Nothing => false,
+        };
+    if first {
         let found = match pair.rims(budget, stop)? {
             Some(found) if found.undecided.is_empty() => found,
             found => {
@@ -451,6 +461,21 @@ pub(super) fn rim_stretch(
             .as_ref()
             .map_or_else(|| pair.touching(&found), Region::witness);
         let Some(at) = at else {
+            // A side read tangent answers the pair here, before the survey, as the pin traces
+            // its boundary start points before it searches the interior (`do_trace`; two pairs
+            // of oval walls that meet along the line their seams share spent 1.3M units in the
+            // survey). With no answer the pair goes to the survey as before.
+            // perf: a pair the sides do not answer builds from them twice.
+            if rule.samples() && found.stretches.iter().any(|s| s.kind == Kind::Tangent) {
+                match pair.answer_beside(found.clone(), None, budget, stop) {
+                    Ok((t, owed)) => {
+                        let off = sides.images.map(|i| i.map(|(_, d)| d));
+                        return Ok(Ok(Ok((widened(t, off), owed))));
+                    }
+                    Err(Cut::Undecided) => {}
+                    Err(Cut::End(e)) => return Err(e),
+                }
+            }
             sides.found = Found::Apart(found);
             return Ok(Err(sides));
         };
@@ -2161,7 +2186,10 @@ mod once_tests {
             let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
             let images = Sides::imaged(s, e).images;
             let pair = Pair::of(s, &images, e, acc, res, tol, Rule::CERTIFIED);
-            assert!(pair.own && may_share(pair.s, pair.e, tol), "{case}");
+            assert!(
+                pair.own && sides_say(pair.s, pair.e, tol) == SidesSay::MayShare,
+                "{case}"
+            );
 
             let mut once = Budget::unlimited();
             let found = pair.rims(&mut once, &stop).unwrap().unwrap();

@@ -4644,6 +4644,10 @@ struct Join {
     accuracy: Option<Arc<Recorded>>,
     /// Whether `gone` was read [`backwards`]: its uses' pcurves run the other way.
     turned: bool,
+    /// Whether both edges are pieces of the one curve, in one parameter, and the joined edge's
+    /// record is true of both ([`Recorded::larger_covers`]): what each states of its curve it
+    /// states of the joined one.
+    one_curve: bool,
 }
 
 /// The one line two pieces of line lie on, `a` running into their vertex and `b` out of it,
@@ -4762,6 +4766,13 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     }
     // What the joined edge claims covers both pieces ([`joined_accuracy`]).
     let accuracy;
+    let one_curve = !turned
+        && c0 == c1
+        && Recorded::larger_covers(
+            first.accuracy(),
+            second.accuracy(),
+            ops.a.resolution().zone(),
+        );
     let (curve, interval) = if c0 == c1 {
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
@@ -4799,6 +4810,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         faces: fa.into_iter().map(|f| f.0).collect(),
         accuracy,
         turned,
+        one_curve,
     })
 }
 
@@ -4917,7 +4929,15 @@ fn apply_join(
         // keeps the two pieces' pcurves run on, where they are one pcurve (PF4492): decided
         // from the face's uses, before the face is written.
         if !j.turned {
-            m.draft.kept_run_on(kept, &pieces, j.keep, j.gone, &doc);
+            m.draft.kept_run_on(
+                view.surface(),
+                kept,
+                &pieces,
+                j.keep,
+                j.gone,
+                j.one_curve,
+                &doc,
+            );
         }
         taken.push((f, pieces));
         match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {
