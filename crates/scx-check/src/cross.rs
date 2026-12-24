@@ -722,6 +722,8 @@ mod ruling;
 mod side;
 mod wedge;
 
+pub(crate) use self::band::speeds;
+
 /// The uv box a pair asks of face `f`: its [`Face::uv_box`], the hull of its pcurves'
 /// enclosures, unless `f` is on a torus and that box spans more than a turn in either
 /// direction, which no region on one chart does: a pcurve charted on a torus is enclosed
@@ -3634,7 +3636,7 @@ fn crossing_tolerance(
         return None;
     }
     let across = |s: &Surface, e: Extent2d| {
-        let [du, dv] = band::speeds(s, e)?;
+        let [du, dv] = speeds(s, e)?;
         Some((du * (e.x_max() - e.x_min())).min(dv * (e.y_max() - e.y_min())))
     };
     let width = across(s[0], ea)?.min(across(s[1], eb)?);
@@ -3674,7 +3676,7 @@ fn part_beside(s: &Surface, e: Extent2d, near: &Extent3d, by: f64) -> Option<Ext
         let m = c.mid();
         let (lo, hi) = (c.min(), c.max());
         // the longer side in space
-        let [du, dv] = band::speeds(s, c)?;
+        let [du, dv] = speeds(s, c)?;
         let halves = if du * (hi.x - lo.x) >= dv * (hi.y - lo.y) {
             [
                 Extent2d::from_bounds(lo.x, lo.y, m.x, hi.y),

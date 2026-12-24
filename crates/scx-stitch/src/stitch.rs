@@ -112,7 +112,7 @@ pub fn stitch_within(
 }
 
 /// An edge that two sheets given to [`stitch_along`] both have: the same edge of the body the
-/// sheets were made from, once on each.
+/// sheets were made from, once on each; or one that a single sheet has twice, named twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seam {
     /// The two sheets, by their places in the sheets given.
@@ -140,8 +140,8 @@ impl Seam {
 /// proved so and their faces' order round it is. Any other edge with more than one possible
 /// partner stays open, no end of it merged for it, and is [`Left::Ambiguous`](crate::Left).
 ///
-/// A sheet's own short edges are squeezed away as [`stitch`] does; its own open edges are not
-/// joined.
+/// A sheet's own short edges are squeezed away as [`stitch`] does; two of its own open edges are
+/// joined only along a seam that names the sheet twice (a closed face's two sides, row PF7493).
 ///
 /// # Errors
 ///
@@ -291,12 +291,26 @@ fn stitched_on(
     // Each sheet with a pair of its own is sewn by its own pass first (the 12-06 PF1467
     // ruling): sheet 0's pass is composed into the result's changes like its slivers. The
     // pairs are found once; only a sheet's own pass makes them be found again.
-    let own_sheets: BTreeSet<Operand> = found
+    let (within, seams) = match seams {
+        Some(all) => {
+            let (own, between): (Vec<Seam>, Vec<Seam>) =
+                all.iter().partition(|s| s.sheets[0] == s.sheets[1]);
+            (own, Some(between))
+        }
+        None => (Vec::new(), None),
+    };
+    let seams = seams.as_deref();
+    let mut own_sheets: BTreeSet<Operand> = found
         .iter()
         .filter(|&&(i, j)| same_sheet(&items, i, j))
         .filter(|&&(i, j)| seams.is_none() || short_ends(sheets, &items, i, j))
         .filter_map(|&(i, _)| items.get(i).map(|it| it.operand))
         .collect();
+    own_sheets.extend(
+        (0..n)
+            .map(Operand::from_raw)
+            .filter(|o| within.iter().any(|s| s.sheets[0] == o.index())),
+    );
     let mut sewn_own: Vec<Option<Own>> = Vec::with_capacity(sheets.len());
     for (i, s) in (0..n).zip(sheets) {
         let operand = Operand::from_raw(i);
@@ -304,10 +318,18 @@ fn stitched_on(
             sewn_own.push(None);
             continue;
         }
+        let along: Vec<Seam> = within
+            .iter()
+            .filter(|m| m.sheets[0] == operand.index())
+            .map(|m| Seam {
+                sheets: [0, 0],
+                edges: m.edges,
+            })
+            .collect();
         let own = crate::own::own(
             s,
             operand,
-            (gap, seams.is_some()),
+            (gap, seams.map(|_| along.as_slice())),
             zone,
             *cx.doc,
             cx.settings.proofs,
