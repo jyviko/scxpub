@@ -156682,12 +156682,16 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Pairing: points at one share of the rings' lengths are joined, as in the pin. Rings that do so on their own parameters within the zone keep their exact forms; the others are refitted
   through a table of their lengths. The table only chooses pairs. Every ring and curve across is proved on the finished surface, so a pairing no refit follows is refused,
   `PastTolerance` with the bound reached; an uneven one gives a surface that still holds every curve.
-- Rings cut alike share their knots: those within the zone along the ring are moved to one value in the working form, and the bound is taken against the ring as given. A seam within
+- Rings cut alike share their knots: those within the zone along the ring are moved to one value in the working form, and the bound is taken against the ring as given. A ring's ends may be
+  up to the zone apart, and a cut one is joined there at their middle: the certificate runs on the ring before the cut, its stretches parted at that joint, so both ends count. A circle is
+  turned to its seam, and the closed-form gap between the two circles is added (`rings::Given`). A seam within
   the zone of a joint is that joint.
 - Open networks too: curves given out of their order across the others are put in it (the pin's `build`); before, `PatchRefusal::Order`. Curves that no one order fits still are refused so.
-- Refused by name: closed curves both ways, a closed curve beside an open one, G1 or G2 on a ring or on a curve across a tube.
+- Refused by name: closed curves both ways, a closed curve beside an open one, G1 or G2 on a ring or on a curve across a tube. `seamed` refuses an open ring
+  (`PatchRefusal::Open`), and only it makes a `Seamed`.
 - Not needed: the pin's `curve_closed_face_gap_bound`. `scx_surface::curve_surface_gap` bounds a ring from a tube within twice the zone wherever the ring starts (tested).
 - Instructions of the call, release, pin c72e97cac7 against scx, scx's with its face: two circles and four lines 64.4M, 39.2M; two circles 8.8M, 6.1M; three half circles out of order
   47.9M, 7.4M; corners of 5 with two lines 103.9M, 34.7M. The pin refuses corners of 3 with lines and of 0.5 (docs/12 `rings-with-tight-corners-refused`).
 - sampled: none. retries: none. slow-downs: the crossings are searched twice, on the rings as given and as cut (`// perf:` at `network`). splits: none.
-- Tests: scx-surfacing `tests/sc_closed_rings.rs`; scx-make `tests/gordon.rs` `curves_given_out_of_order_are_the_square`, `crossings_in_no_one_order_are_refused`.
+- Tests: scx-surfacing `tests/sc_closed_rings.rs`; scx-make `tests/gordon.rs` `curves_given_out_of_order_are_the_square`, `crossings_in_no_one_order_are_refused`,
+  `a_rings_bound_covers_the_ends_it_was_given`, `an_open_curve_is_no_ring`.

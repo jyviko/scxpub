@@ -2711,7 +2711,7 @@ impl Network {
         stop: &Stop,
     ) -> Result<Vec<SpanBound>, PatchError> {
         let mut out = Vec::with_capacity(self.us.len() + self.vs.len());
-        for (c, &v) in self.us.iter().zip(&self.v_at) {
+        for (k, (c, &v)) in self.us.iter().zip(&self.v_at).enumerate() {
             // across one v-curve a u-curve runs whole, its own parameter the surface's
             let mut at = nodes(&self.u_at);
             if self.round.is_some() {
@@ -2723,15 +2723,7 @@ impl Network {
                 at.dedup();
             }
             let nodes: Vec<(f64, f64)> = at.iter().map(|&u| (u, u)).collect();
-            out.push(bound(
-                surface,
-                c,
-                &nodes,
-                |x| [x, v],
-                accuracy,
-                budget,
-                stop,
-            )?);
+            out.push(self.bound_u(k, c, surface, &nodes, v, accuracy, budget, stop)?);
         }
         for (d, &u) in self.vs.iter().zip(&self.u_at) {
             // across one held u-curve a v-curve runs whole, its own parameter the surface's
@@ -2747,6 +2739,30 @@ impl Network {
             )?);
         }
         Ok(out)
+    }
+
+    /// [`bound`] of the u-curve `k`, `c`, at the parameter `v`: a ring's is of the ring as it
+    /// was given, not as it was cut ([`rings::Given`]).
+    #[allow(clippy::too_many_arguments)]
+    fn bound_u(
+        &self,
+        k: usize,
+        c: &Strand,
+        surface: &NurbsSurface<3>,
+        nodes: &[(f64, f64)],
+        v: f64,
+        accuracy: Accuracy,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<SpanBound, PatchError> {
+        match &self.round {
+            Some(r) => r
+                .given
+                .get(k)
+                .ok_or(defect("a ring as given"))?
+                .bound(c, surface, nodes, v, accuracy, budget, stop),
+            None => bound(surface, c, nodes, |x| [x, v], accuracy, budget, stop),
+        }
     }
 }
 
@@ -2896,9 +2912,9 @@ fn refit(
         // perf: SD150. At a strength the placements bend, and the certificate halves each piece
         // between nodes until the linear correspondence is within the zone (about 64% of the
         // PF1822 coons op, 12.9x the pin, which checks by samples).
-        for ((c, map), &v) in net.us.iter().zip(&u_maps).zip(&net.v_at) {
+        for (k, ((c, map), &v)) in net.us.iter().zip(&u_maps).zip(&net.v_at).enumerate() {
             let nodes = mapped(map, &u_sites, &surface, ParamAxis::U, c);
-            let b = bound(&surface, c, &nodes, |x| [x, v], accuracy, budget, stop)?;
+            let b = net.bound_u(k, c, &surface, &nodes, v, accuracy, budget, stop)?;
             round = worse(round, b);
             bounds.push(b);
             if !within(&[b], zone) {

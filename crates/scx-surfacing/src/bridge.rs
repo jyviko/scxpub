@@ -2317,8 +2317,8 @@ fn tube_of(
     }
     let seamed = scx_make::seamed(&rings, &lines, cx).map_err(BridgeError::Patch)?;
     for (sides, order, at) in [
-        (&seamed.rings, &seamed.ring_order, at),
-        (&seamed.across, &seamed.across_order, across_at),
+        (seamed.rings(), seamed.ring_order(), at),
+        (seamed.across(), seamed.across_order(), across_at),
     ] {
         for (s, k) in sides.iter().zip(order) {
             refuse_corners(core::slice::from_ref(s), at + k)?;

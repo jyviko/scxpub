@@ -31,9 +31,10 @@
 //! anything is built; [`tube`] keeps that order and refuses crossings that disagree with it.
 
 use super::{
-    BREAK_GAP, Budget, Cx, Extent1d, GordonFaces, KnotVector, MAX_CURVES, Made, Monotone, Network,
-    NurbsCurve, PatchError, PatchRefusal, PatchSide, Point3, Stop, Strand, collapsed, common,
-    crossings, defect, end_at, homogeneous, strand, surface_face, target, unit, unit_of,
+    Accuracy, BREAK_GAP, Budget, Cx, Extent1d, GordonFaces, KnotVector, Length, MAX_CURVES, Made,
+    Monotone, Network, Node, NurbsCurve, NurbsSurface, PatchError, PatchRefusal, PatchSide, Point2,
+    Point3, SpanBound, SpanCertificate, Stop, Strand, collapsed, common, crossings, defect, end_at,
+    homogeneous, strand, surface_face, target, unit, unit_of, worse,
 };
 use crate::patch::{ArcForm, at, ends, form_of, raw_form};
 use scx_brep::Document;
@@ -57,16 +58,171 @@ const RING_SAMPLES: usize = 32;
 const NEAREST_STEPS: usize = 80;
 
 /// The curves of a tube, each ring cut at its seam and turned, both families in order.
+/// Made only by [`seamed`], so what it holds is one ring or curve for each one given, and
+/// each order names every one of them once.
 #[derive(Debug, Clone)]
 pub struct Seamed {
-    /// The rings, along the curves across.
-    pub rings: Vec<PatchSide>,
+    rings: Vec<PatchSide>,
+    /// How far each of `rings` stands for the ring it was cut from.
+    given: Vec<Given>,
+    across: Vec<PatchSide>,
+    ring_order: Vec<usize>,
+    across_order: Vec<usize>,
+}
+
+impl Seamed {
+    /// The rings as cut, along the curves across.
+    #[must_use]
+    pub fn rings(&self) -> &[PatchSide] {
+        &self.rings
+    }
+
     /// The curves across, round the rings; the first is the seam.
-    pub across: Vec<PatchSide>,
-    /// Which of the rings given each of `rings` is.
-    pub ring_order: Vec<usize>,
-    /// Which of the curves across given each of `across` is.
-    pub across_order: Vec<usize>,
+    #[must_use]
+    pub fn across(&self) -> &[PatchSide] {
+        &self.across
+    }
+
+    /// Which of the rings given each of [`Self::rings`] is.
+    #[must_use]
+    pub fn ring_order(&self) -> &[usize] {
+        &self.ring_order
+    }
+
+    /// Which of the curves across given each of [`Self::across`] is.
+    #[must_use]
+    pub fn across_order(&self) -> &[usize] {
+        &self.across_order
+    }
+}
+
+/// A ring as it was given, beside the ring as cut that stands for it in the network. The
+/// surface is proved against this one: a ring's ends may be up to the zone apart, and the cut
+/// ring, joined there at one point, has neither of them.
+#[derive(Debug, Clone)]
+pub(super) enum Given {
+    /// The ring was not cut.
+    Same,
+    /// `form` was cut at its parameter `from`: the cut ring runs from there to the form's end,
+    /// then from its start, or the same backwards where `back`.
+    Cut {
+        form: Box<NurbsCurve<3>>,
+        from: f64,
+        back: bool,
+    },
+    /// A circle turned to its seam: every point of the one given is within `gap` of it.
+    Turned { gap: f64 },
+}
+
+/// A stretch of a ring as given: its parameters at both ends, each with the surface's.
+type Stretch = [(f64, f64); 2];
+
+impl Given {
+    /// The proved bound of the given ring's distance from `surface`: `strand` the ring as cut,
+    /// its `nodes` `(u, s)` the surface's parameter and the strand's unit parameter, from 0 to
+    /// 1, along the surface's curve at `v`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn bound(
+        &self,
+        strand: &Strand,
+        surface: &NurbsSurface<3>,
+        nodes: &[(f64, f64)],
+        v: f64,
+        accuracy: Accuracy,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<SpanBound, PatchError> {
+        let limit = accuracy.length().mm();
+        let (form, from, back) = match self {
+            Self::Same => {
+                return super::bound(surface, strand, nodes, |x| [x, v], accuracy, budget, stop);
+            }
+            Self::Turned { gap } => {
+                let got = super::bound(surface, strand, nodes, |x| [x, v], accuracy, budget, stop)?;
+                return Ok(match got {
+                    SpanBound::Bounded(x) if *gap > 0.0 => {
+                        SpanBound::Bounded(Length::from_mm((x.mm() + gap).next_up()))
+                    }
+                    got => got,
+                });
+            }
+            Self::Cut { form, from, back } => (form, *from, *back),
+        };
+        let mut certificate = SpanCertificate::new(surface, form);
+        let mut out = SpanBound::Bounded(Length::from_mm(0.0));
+        let node = |(x, t): (f64, f64)| Node {
+            t,
+            uv: Point2::new(x, v),
+        };
+        for [a, b] in stretches(form, from, back, nodes)? {
+            let got = certificate.bound(node(a), node(b), accuracy, budget, stop)?;
+            out = worse(out, got);
+            if !matches!(out, SpanBound::Bounded(x) if x.mm() <= limit) {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The stretches of the ring `form`, cut at `from`, between the `nodes` `(x, s)` of the ring as
+/// cut, `s` its unit parameter. They cover the whole of `form`'s domain: from `from` to its end
+/// and from its start to `from`, the stretch the old joint lies in parted there. The pairing
+/// inside is straight, which any pairing may be ([`SpanCertificate`]).
+fn stretches(
+    form: &NurbsCurve<3>,
+    from: f64,
+    back: bool,
+    nodes: &[(f64, f64)],
+) -> Result<Vec<Stretch>, PatchError> {
+    let (lo, hi) = (form.domain().min(), form.domain().max());
+    let width = hi - lo;
+    let ends = (nodes.first().map(|n| n.1), nodes.last().map(|n| n.1));
+    if ends != (Some(0.0), Some(1.0)) || !(lo < from && from < hi) {
+        return Err(defect("a cut ring's nodes from end to end"));
+    }
+    // how far round from the cut the old joint is
+    let joint = (hi - from) / width;
+    // the parameter a share `y` of the way round from the cut, before the joint and after it
+    let before = |y: f64| {
+        if y >= joint {
+            hi
+        } else {
+            (from + y * width).clamp(from, hi)
+        }
+    };
+    let after = |y: f64| {
+        if y <= joint {
+            lo
+        } else if y >= 1.0 {
+            from
+        } else {
+            (lo + (y - joint) * width).clamp(lo, from)
+        }
+    };
+    let mut out = Vec::with_capacity(nodes.len());
+    for w in nodes.windows(2) {
+        let &[(xa, sa), (xb, sb)] = w else {
+            return Err(defect("a pair of nodes"));
+        };
+        // always the way the given ring runs
+        let [(x0, y0), (x1, y1)] = if back {
+            [(xb, 1.0 - sb), (xa, 1.0 - sa)]
+        } else {
+            [(xa, sa), (xb, sb)]
+        };
+        if y1 <= joint {
+            out.push([(x0, before(y0)), (x1, before(y1))]);
+        } else if y0 >= joint {
+            out.push([(x0, after(y0)), (x1, after(y1))]);
+        } else {
+            let x = x0 + (x1 - x0) * ((joint - y0) / (y1 - y0));
+            let x = x.clamp(x0.min(x1), x0.max(x1));
+            out.push([(x0, before(y0)), (x, hi)]);
+            out.push([(x, lo), (x1, after(y1))]);
+        }
+    }
+    Ok(out)
 }
 
 /// What the network does to a closed curve: the maps of the rings and where their refits break.
@@ -77,6 +233,8 @@ pub(super) struct Round {
     pub(super) base: Vec<f64>,
     /// Whether the rings keep pace with one another on their own parameters.
     pub(super) paced: bool,
+    /// Each ring as it was given.
+    pub(super) given: Vec<Given>,
 }
 
 /// Whether `side` (curve `k`) is a ring: its ends within the zone of each other, and not one
@@ -297,14 +455,15 @@ fn at_joint(c: &NurbsCurve<3>, s: f64, zone: f64) -> Result<f64, PatchError> {
 
 /// The ring `side` (its form `c`) cut to run from its unit parameter `s`, the other way round
 /// where `back`. A whole circle is the same circle from another angle, its form as even as
-/// before; another curve is cut there and joined at its old start.
+/// before; another curve is cut there and joined at its old start, its ends at their middle.
+/// With it, how the ring given is read from the cut one.
 fn cut_at(
     side: &PatchSide,
     c: &NurbsCurve<3>,
     s: f64,
     back: bool,
     zone: f64,
-) -> Result<PatchSide, PatchError> {
+) -> Result<(PatchSide, Given), PatchError> {
     let s = at_joint(c, s, zone)?;
     let p = point(c, s)?;
     let own_start = p.distance(point(c, 0.0)?) <= zone;
@@ -316,8 +475,8 @@ fn cut_at(
         }
         _ => None,
     };
-    let cut = if own_start {
-        side.clone()
+    let (cut, given) = if own_start {
+        (side.clone(), Given::Same)
     } else if let Some(k) = circle {
         let f = k.frame();
         let d = p - f.origin();
@@ -337,9 +496,14 @@ fn cut_at(
             side.curve.point(from) - f.origin(),
         )
         .ok_or(defect("a circle's frame"))?;
-        let k = Circle::new(f, k.radius(), k.sense()).map_err(|_| defect("a circle turned"))?;
+        let turned =
+            Circle::new(f, k.radius(), k.sense()).map_err(|_| defect("a circle turned"))?;
+        let gap = scx_curve::circle_gap::arc_gap(k, side.interval, &turned);
         let over = Extent1d::new(0.0, turn).ok_or(defect("a circle's turn"))?;
-        PatchSide::new(Curve::Circle(k), over)
+        (
+            PatchSide::new(Curve::Circle(turned), over),
+            Given::Turned { gap },
+        )
     } else {
         let d = c.domain();
         let t = d.min() + (d.max() - d.min()) * s;
@@ -351,14 +515,21 @@ fn cut_at(
             .joined(&part(d.min(), t)?, zone)
             .map_err(PatchError::Compatible)?;
         let over = whole.domain();
-        PatchSide::new(Curve::Nurbs(Arc::new(whole)), over)
+        (
+            PatchSide::new(Curve::Nurbs(Arc::new(whole)), over),
+            Given::Cut {
+                form: Box::new(c.clone()),
+                from: t,
+                back,
+            },
+        )
     };
     if !back {
-        return Ok(cut);
+        return Ok((cut, given));
     }
     let over = Extent1d::new(-cut.interval.max(), -cut.interval.min())
         .ok_or(defect("a ring turned round"))?;
-    Ok(PatchSide::new(cut.curve.reversed(), over))
+    Ok((PatchSide::new(cut.curve.reversed(), over), given))
 }
 
 /// Whether the ring `b` runs against `a`: its points at the same share of its length from its
@@ -381,6 +552,7 @@ fn runs_against(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Result<bool, PatchError
 /// # Errors
 ///
 /// [`PatchError::Refused`]: fewer than two rings or more than [`MAX_CURVES`] of either; a
+/// ring that is open ([`PatchRefusal::Open`]); a
 /// curve across that meets a ring nowhere, twice or along a stretch; curves across that three
 /// or more of them meet in another order round one ring than round the first
 /// ([`PatchRefusal::Order`]). Curves are counted with the rings first. The forms' errors and the
@@ -418,6 +590,7 @@ fn seamed_within(
         .enumerate()
         .map(|(l, s)| form_of(m + l, s, zone, false, ArcForm::Exact))
         .collect::<Result<_, _>>()?;
+    closed(&cu, zone)?;
     let met = meets(&cu, &dv, zone, budget, stop)?;
     let (mut ring_order, mut across_order): (Vec<usize>, Vec<usize>) =
         ((0..m).collect(), (0..n).collect());
@@ -440,6 +613,7 @@ fn seamed_within(
         }
     }
     let mut out: Vec<PatchSide> = Vec::with_capacity(m);
+    let mut given: Vec<Given> = Vec::with_capacity(m);
     let mut before: Option<NurbsCurve<3>> = None;
     for &k in &ring_order {
         let (Some(side), Some(c)) = (rings.get(k), cu.get(k)) else {
@@ -447,6 +621,7 @@ fn seamed_within(
         };
         if is_point(k) {
             out.push(side.clone());
+            given.push(Given::Same);
             continue;
         }
         let s = match (get(k, 0), &before) {
@@ -454,7 +629,7 @@ fn seamed_within(
             (None, Some(b)) => nearest(c, point(b, 0.0)?)?,
             (None, None) => 0.0,
         };
-        let mut cut = cut_at(side, c, s, false, zone)?;
+        let (mut cut, mut own) = cut_at(side, c, s, false, zone)?;
         let back = if n >= 3 {
             let at: Vec<f64> = across_order.iter().skip(1).map(|&l| round(k, l)).collect();
             if at.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
@@ -470,10 +645,11 @@ fn seamed_within(
             false
         };
         if back {
-            cut = cut_at(side, c, s, true, zone)?;
+            (cut, own) = cut_at(side, c, s, true, zone)?;
         }
         before = Some(raw_form(k, &cut, ArcForm::Exact)?);
         out.push(cut);
+        given.push(own);
     }
     let across = across_order
         .iter()
@@ -481,10 +657,23 @@ fn seamed_within(
         .collect();
     Ok(Seamed {
         rings: out,
+        given,
         across,
         ring_order,
         across_order,
     })
+}
+
+/// [`PatchRefusal::Open`] for the first of the `rings` whose ends are further apart than the
+/// `zone`.
+fn closed(rings: &[NurbsCurve<3>], zone: f64) -> Result<(), PatchError> {
+    for (k, c) in rings.iter().enumerate() {
+        let [a, b] = ends(c)?;
+        if a.distance(b) > zone {
+            return Err(PatchError::Refused(PatchRefusal::Open(k)));
+        }
+    }
+    Ok(())
 }
 
 /// Each ring's crossing with each curve across: at a point standing for a ring, the end of the
@@ -659,6 +848,8 @@ fn network(
         .enumerate()
         .map(|(l, x)| form_of(m + l, x, zone, false, ArcForm::Exact))
         .collect::<Result<_, _>>()?;
+    // the document may be another than the one the rings were cut in
+    closed(&cu, zone)?;
     let apex: Vec<bool> = cu.iter().map(|c| collapsed(c, zone)).collect();
     let points = apex.iter().filter(|p| **p).count();
     if points > 1 || (points == 1 && n == 0) {
@@ -832,7 +1023,12 @@ fn network(
                 .chain((n > 0).then_some(n))
                 .collect(),
         ],
-        round: Some(Round { maps, base, paced }),
+        round: Some(Round {
+            maps,
+            base,
+            paced,
+            given: s.given.clone(),
+        }),
     })
 }
 

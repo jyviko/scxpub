@@ -477,6 +477,8 @@ pub enum PatchRefusal {
     Interval(usize),
     /// A side's two ends are within the zone of each other.
     Closed(usize),
+    /// A ring round a tube ([`tube`]) whose ends are further apart than the zone.
+    Open(usize),
     /// An n-sided patch of fewer than [`MIN_SIDES`] or more than [`MAX_SIDES`] sides.
     Count {
         /// The number given.
@@ -879,6 +881,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::Gap { .. }) => "patch_gap",
             Self::Refused(PatchRefusal::Interval(_)) => "patch_interval",
             Self::Refused(PatchRefusal::Closed(_)) => "patch_closed_side",
+            Self::Refused(PatchRefusal::Open(_)) => "patch_open_ring",
             Self::Refused(PatchRefusal::Count { .. }) => "patch_side_count",
             Self::Refused(PatchRefusal::Curves { .. }) => "patch_curve_count",
             Self::Refused(PatchRefusal::Crossings { .. }) => "patch_crossings",
