@@ -1,3 +1,4 @@
+doubt acid_4_bored_cube pair
 doubt angled_corner_block rim_chamfer_0_25
 doubt angled_corner_block rim_chamfer_0_25_nurbs
 doubt angled_corner_block rim_chamfer_0_5
@@ -548,6 +549,7 @@ scx variable_fillets ratio_step_closed_nurbs
 scx wedge_dimple_notch curves_chamfer
 scx wedge_dimple_notch wide_chamfer_1_5
 scx wedge_dimple_notch wide_chamfer_2
+undecided acid_4_bored_cube pair
 undecided angled_corner_block rim_chamfer_0_25
 undecided angled_corner_block rim_chamfer_0_25_nurbs
 undecided concave_square_loft design

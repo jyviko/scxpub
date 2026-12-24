@@ -86,7 +86,8 @@
 //!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
 //!   (each kernel's own default when not given);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, seams, rails, smooth, reduced})`, `show(shape)`,
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, seams, rails, smooth, reduced})`, `show(shape)`,
+//!   `solids` how many solids the body is, `volume: [v, tol]` its volume and how closely that is known (mm³), derived outside both kernels,
 //!   `seams` how many curve edges are proved G2 with no crease above 1e-9 rad witnessed, every other one a crease ([`crate::case::Expect::seams`]),
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
 //!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `smooth` a free corner's tangency gate
@@ -391,6 +392,22 @@ impl State {
     }
 }
 
+/// `expect`'s `volume: [v, tol]`: a volume and an allowance above 0.
+fn volume_of(v: &Dynamic) -> Fallible<(f64, f64)> {
+    let Some(a) = v.read_lock::<Array>() else {
+        return fail("expect volume: not [v, tol]".to_string());
+    };
+    let [volume, tol] = a.as_slice() else {
+        return fail("expect volume: not [v, tol]".to_string());
+    };
+    let volume = finite(num(volume, "expect volume")?, "expect volume")?;
+    let tol = finite(num(tol, "expect volume tol")?, "expect volume tol")?;
+    if tol <= 0.0 {
+        return fail(format!("expect volume tol: {tol} is not above 0"));
+    }
+    Ok((volume, tol))
+}
+
 fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
     let mut e = Expect {
         node,
@@ -402,7 +419,7 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 "clean" => e.clean = true,
                 other => return fail(format!("expect check: {other} is not \"clean\"")),
             },
-            "faces" | "edges" | "vertices" | "seams" => {
+            "faces" | "edges" | "vertices" | "solids" | "seams" => {
                 let n = v
                     .as_int()
                     .ok()
@@ -411,10 +428,12 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 match k.as_str() {
                     "faces" => e.faces = Some(n),
                     "edges" => e.edges = Some(n),
+                    "solids" => e.solids = Some(n),
                     "seams" => e.seams = Some(n),
                     _ => e.vertices = Some(n),
                 }
             }
+            "volume" => e.volume = Some(volume_of(v)?),
             "rails" => {
                 let Some(r) = v.read_lock::<Map>() else {
                     return fail("expect rails: not a map of path, angle and tol".to_string());
