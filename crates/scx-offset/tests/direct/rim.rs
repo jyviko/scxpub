@@ -450,3 +450,60 @@ fn an_oblique_translation_passes_only_what_it_surely_passes() {
         }
     }
 }
+
+/// The same land standing on the z axis and `2^17` beside it. The cap stops `2^-30` short of the
+/// land's far circle, which leaves it `2^-15` wide, over three times the resolution: it has not
+/// been passed, wherever the shaft stands.
+#[test]
+fn a_steep_land_is_passed_or_not_wherever_the_shaft_stands() {
+    let two = |n: i32| scx_num::fmath::powi(2., n);
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let h = two(-12) - two(-31);
+    for x in [0., two(17)] {
+        let f = Frame::new(Point3::new(x, 0., 0.), -Vec3::Y, Vec3::X).unwrap();
+        let b = turned_in(
+            &f,
+            &[
+                [0., -h - 10.],
+                [10., -h - 10.],
+                [10., -h],
+                [10. - 32768. * h, 0.],
+                [0., 0.],
+            ],
+            cx,
+        );
+        let cap = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.))
+            .unwrap();
+        for (by, gone) in [(-h + two(-30), false), (-h - 0.25, true)] {
+            let v = Vec3::Z * by;
+            let to = cap
+                .surface()
+                .transformed(&Affine::translation(v))
+                .unwrap()
+                .0;
+            for made in [
+                direct::move_faces(&b, &[cap.id()], Motion::Translate(v), cx),
+                direct::move_faces(&b, &[cap.id()], Motion::Offset(mm(by)), cx),
+                direct::replace_faces(&b, &[(cap.id(), to)], cx),
+            ] {
+                if !gone {
+                    // The land stays, and is too low to be built.
+                    assert!(made.is_err(), "{by:e} at {x:e}");
+                    continue;
+                }
+                let made = made.unwrap();
+                assert_eq!(made.body.faces().len(), 3, "{by:e} at {x:e}");
+                let want = 100. * core::f64::consts::PI * (10. + h + by);
+                assert!(
+                    (valid(&made.body, cx) - want).abs() < 1e-6,
+                    "{by:e} at {x:e}"
+                );
+                no_tool(&made.changes);
+            }
+        }
+    }
+}

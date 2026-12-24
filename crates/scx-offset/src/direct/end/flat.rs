@@ -557,9 +557,11 @@ fn rim(
     let far = p.to_vec().length().max(o.to_vec().length());
     let round = EPS * (r + far);
     let near = 0.5 * zone + round;
-    // Along the axis the rim runs `slope` times as far as the cap does: a cap this near a
-    // corner leaves a band under the resolution both ways.
-    let close = 0.5 * zone / c.slope().abs().max(1.) + round;
+    // The rim runs `slope` times as far as the cap does: a cap this much short of a corner
+    // leaves a band under the resolution both ways. The height is enclosed, so nothing is added
+    // for where the bar stands: on a steep taper that would allow a wide band.
+    let steep = Ivl::from(c.slope().abs().max(1.));
+    let close = |over: Ivl| (Ivl::from(-over.lo) * steep).hi <= 0.5 * zone;
     let mut hit = false;
     let mut base = false;
     let mut barrel = false;
@@ -630,7 +632,7 @@ fn rim(
             if !over.is_finite() {
                 return None;
             }
-            hit |= h < -zone && over.lo >= -close;
+            hit |= h < -zone && close(over);
             hit |= h.abs() <= near && v.edges().take(4).count() == 4;
             // Exactly one resolution off a vertex the section joins it to
             // an edge at the full allowance, which no check can decide.
