@@ -160589,14 +160589,19 @@ rim, or short of it by as much as keeps their places within two zones (cone 3.9e
 `t` past the rim the curved ends come back to the straight one at `s^2 = 2 t / k`: the crossing itself. The step back is
 `s^2 = crossing + zone / k`, `k` the largest bend, so past the rim the body is the exact one but for that last turn, and short of it the film
 thinner than the resolution goes. A new vertex stands midway between its ends and records their distance where that is past the zone
-(at most 1.32e-5 in the table; the one vertex held up to 4.4e-3). An edge whose record the imprint raised only to reach the one vertex gets the
-one it had back (`Imprint::ends_raised`). `Removed`: area `8 s w`, `w` the farthest a trimmed span stands from the straight end (under
-three zones, else the corner is left), bound area times zone; the film's cross-section is at most `w^2 / 2` over `2 s`.
+(at most 1.32e-5 in the table; the one vertex held up to 4.4e-3 there). An edge whose record the imprint raised only to reach the one vertex gets the
+one it had back (`Imprint::ends_raised`), where its far end needs nothing past the zone by `reaching`'s own reading.
+
+The step is the first derivative's, so what it reaches is enclosed at the stored parameter (`Tangent::taken`): each span goes away from the
+contact all along, starts no more than the zone behind it and ends within the zone of `s`; a conic that runs on or turns inside the step is
+left. `Removed`: area `8 r w`, `r` the farthest a span reaches, `w` the farthest it stands from the straight end (under three zones, else the
+corner is left), bound area times zone; the film's cross-section is at most `w^2 / 2` over `2 r`. The cuts of an edge between two contacts are
+read together: where they leave no piece longer than the zone, both contacts stay.
 Where main also records the one vertex's disc (`Collapsed`, cone from 3e-6 past the rim), that record and its warnings stay: wider than what is gone.
 
 What decides, all read from the finished corner: six edge ends on pieces of both operands; two straight, the rest conics; two planes at each
-straight edge, the third edge of the end on their material side (two hollows meeting inside material stay); and the two parts joined without the
-contact, across edges of two fins or as two shells of one solid region. A contact that alone holds two parts stays one vertex with its one
+straight edge, the third edge of the end on their material side by an enclosed distance (two hollows meeting inside material stay); and the two parts joined without the
+contact, across edges of two fins or by a solid region both their faces bound. A contact that alone holds two parts stays one vertex with its one
 finding, as `sole_links` rules for a line (PF3057). Every rule but a union's asks it, so the order of the cuts and an intersection give one
 answer. Where a later cut parts what was joined at an earlier one, the earlier opening stays, as with lines.
 

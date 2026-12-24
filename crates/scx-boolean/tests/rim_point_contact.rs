@@ -288,3 +288,32 @@ fn two_hollows_that_meet_at_a_point_are_left() {
         assert!((v - truth).abs() < 1e-6, "{what}: {v} for {truth}");
     });
 }
+
+/// The same bar inside a hollow box, grown from one of the hollow's walls or from two that face each other,
+/// the hole cut last. From one, the far post is left standing free in the hollow, on a shell of its own: the
+/// contact is its only link and stays. From two, both posts are the box's, on its inner shell: opened.
+#[test]
+fn a_bar_in_a_hollow_is_opened_where_both_its_posts_hold_to_the_box() {
+    each(|hole, proofs, cx| {
+        let (rim, rims) = hole.rim();
+        let (near, far) = (22. - rim, 22.5);
+        let bar = block([near, 5., 0.], [far, 15., 5.], cx);
+        let tool = hole.tool(cx);
+        for (wall, parts) in [(18., 2), (14., 1)] {
+            let outer = block([0., 0., -15.], [40., 25., 20.], cx);
+            let hollow = block([10., 6., -8.], [34., wall, 13.], cx);
+            let hollow = cut(&hollow, &bar, BooleanOp::Subtract, cx).body;
+            let boxed = cut(&outer, &hollow, BooleanOp::Subtract, cx).body;
+            let what = format!("{hole:?} {proofs:?} {wall}");
+            let out = cut(&boxed, &tool, BooleanOp::Subtract, cx);
+            let (pinched, opened) = if parts == 2 { (rims, 0) } else { (0, rims) };
+            assert_eq!(pinches(&out.body, &what, cx), pinched, "{what}");
+            assert_eq!((out.warned, solids(&out.body)), (opened, parts), "{what}");
+            let long = wall.min(15.) - 6.;
+            let truth = 35000. - 24. * 21. * (wall - 6.) + (far - near) * 5. * long
+                - hole.between(-rim, 0.5);
+            let v = volume(&out.body);
+            assert!((v - truth).abs() < 1e-5, "{what}: {v} for {truth}");
+        }
+    });
+}

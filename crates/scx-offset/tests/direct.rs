@@ -5597,6 +5597,8 @@ fn a_bevel_can_pass_the_end_of_a_round_and_return() {
         let target = bevel(to, cx);
         compare(&b, &target, cx);
         from = to;
+    }
+}
 
 /// The far plane x = 21 touches the small end of a cone and the
 /// cylindrical part of a countersink. At a spherical opening it
