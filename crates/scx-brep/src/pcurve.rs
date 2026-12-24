@@ -4929,13 +4929,14 @@ pub enum FitCause {
         /// The distance.
         within: f64,
     },
-    /// The curve is off the surface past the aim, by `bracket`.
+    /// The curve is off the surface by `bracket`, whose lower end reached the fit's cutoff within its
+    /// search's width ([`PcurveFitError::OffSurface`]), or is past D10's sum.
     OffSurface {
         /// The distance's bracket.
         bracket: Bracket,
     },
-    /// Whether the curve is off the surface past the aim is not decided: `bracket` holds the
-    /// aim ([`PcurveFitError::AtAim`]).
+    /// Whether the curve is off the surface is not decided: `bracket` holds the threshold it was
+    /// asked at, the fit's cutoff ([`PcurveFitError::AtAim`]) or D10's sum.
     AtAim {
         /// The distance's bracket.
         bracket: Bracket,
@@ -5059,13 +5060,15 @@ impl fmt::Display for FitCause {
             Self::Aim { within } => write!(f, "aim {within} is not a positive distance"),
             Self::OffSurface { bracket } => write!(
                 f,
-                "curve is off the surface by {}..{} mm, past the aim",
+                "curve is off the surface by {}..{} mm, which reaches the fit's cutoff within its \
+                 search width",
                 bracket.lower(),
                 bracket.upper()
             ),
             Self::AtAim { bracket } => write!(
                 f,
-                "curve is {}..{} mm off the surface, not decided against the aim between them",
+                "curve is {}..{} mm off the surface: the fit could not decide at its working \
+                 threshold",
                 bracket.lower(),
                 bracket.upper()
             ),

@@ -159133,8 +159133,9 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
 - **Change (`gap.rs`, `Search::run`):** the guard `Aim::Against` has for a point whose own upper end holds the bracket (row PF7383) holds for
   `Aim::Decide` too, where that point also keeps the bracket wider than its width: it ends `Short::Precision` with the bracket reached.
   A search that ends by its aim before the guard's work is spent answers as before.
-- `off_surface` answers such a bracket, the aim in it and no wider than an eighth of it, `PcurveFitError::AtAim`: not decided. It is
-  no answer that the curve is off the surface; `OffSurface` keeps to a lower end past the aim, or at it to two millionths.
+- `off_surface` asks at a cutoff a millionth of the aim under it. It answers such a bracket, the cutoff in it and no wider than an eighth
+  of it, `PcurveFitError::AtAim`: not decided at the fit's working threshold. It is no answer that the curve is off the surface.
+  `OffSurface` keeps to a lower end that reached the cutoff within the search's width: past the aim, or at it to two millionths.
   The writer (`Fitter::fit`) takes the larger fit's aim from the bracket's upper end in both cases (D10's third part); that fit has its own bound.
   `imprint_curves` answers it `CutUnsupported::Undecided`, the general intersector's rims `Undecided`, a hole's flat edge `Unproved`;
   the writer's own question against D10's sum (`off_by`) is `FitCause::AtAim` where its bracket holds the sum, no longer `OffSurface`.

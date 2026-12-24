@@ -716,9 +716,10 @@ fn a_line_off_a_cylinder_by_the_aim_is_not_searched_to_the_cap() {
 }
 
 /// PF8341: a line off a net cylinder's wall by the aim itself, with no budget limit: a net's
-/// points are read more coarsely than the fit asks, so whether the line is off past the aim is
-/// left undecided, never called off the surface, and the bracket holds the distance. A thousandth
-/// past the aim it is off, by a lower end past it; a thousandth under it, it is fitted.
+/// points are read more coarsely than the fit asks, so whether the line is off is left undecided,
+/// never called off the surface: the bracket holds the fit's cutoff, a millionth of the aim under
+/// it, and the distance. A thousandth past the aim it is off, by a lower end past it; a thousandth
+/// under it, it is fitted.
 #[test]
 fn a_line_off_a_net_by_the_aim_is_undecided_not_off_the_surface() {
     let (r, h, aim) = (5.0, 60.0, 5e-6);
@@ -741,8 +742,13 @@ fn a_line_off_a_net_by_the_aim_is_undecided_not_off_the_surface() {
     let PcurveFitError::AtAim { bracket } = e else {
         panic!("{e:?}");
     };
+    let cutoff = aim * (1.0 - AT_AIM);
     assert!(
-        bracket.lower() <= aim && aim <= bracket.upper() + 1e-14 && bracket.width() < 1e-9,
+        bracket.lower() <= cutoff && cutoff < bracket.upper(),
+        "{bracket:?}"
+    );
+    assert!(
+        aim <= bracket.upper() + 1e-14 && bracket.width() < 1e-9,
         "{bracket:?}"
     );
     let e = fit(1.001 * aim).unwrap_err();
