@@ -34,8 +34,7 @@ point ball_rounds_nurbs
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point bore_ball
-  note Measured failure: scx refuses the shell, the pin builds it. Cause 2, the bore: no rounds. Derived volume 20912.214, allowance 0.1.
-  row PF7689
+  note The smallest body the bore had scx refuse before PF7689 (cause 2): no rounds. Derived volume 20912.214, allowance 0.1.
   mode sample
   param ball yes
   param bore yes
@@ -45,11 +44,10 @@ point bore_ball
   param top 0.0
   param wall 1.0
   pin {"area":42568.75413650054,"edges":109,"faces":42,"outcome":"valid","rank":4,"vertices":73,"volume":20912.219079723607}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":5,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  expect match
 
 point bore_ball_nurbs
-  note NURBS twin of bore_ball. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Measured failure: scx refuses the shell, the pin builds it. Cause 2, the bore: no rounds. Derived volume 20912.214, allowance 0.1.
+  note NURBS twin of bore_ball. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: The smallest body the bore had scx refuse before PF7689 (cause 2): no rounds. Derived volume 20912.214, allowance 0.1.
   row PF7836
   mode sample
   param ball yes
@@ -62,6 +60,8 @@ point bore_ball_nurbs
   pin {"area":42568.7540787123,"edges":109,"faces":42,"outcome":"valid","rank":4,"vertices":73,"volume":20912.219079723694}
   expect known
   scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":5,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  twin scx PF7836 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point bore_ball_rounds
   note Measured failure: scx refuses the shell, the pin builds it. The acid test's stage 5: bore, sphere and rounds. Derived volume 20897.399, allowance 2 (the rounds' ends are left out).

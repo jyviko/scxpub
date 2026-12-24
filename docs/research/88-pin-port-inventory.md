@@ -161642,4 +161642,8 @@ A mirrored cone's face could not be moved at all: `replace::placed_within` read 
   cause; it is not proved.
 - Bores by their distance from the waists, no ball: 0.01 inside builds, 20919.191847 (by integral 20919.1944); 5e-7 inside, touching and
   0.001 across are refused (`TopologyChanges`, `NonManifold`, `ClosedTraced`).
+- **Not done.** The rounded tower builds under Prove only. Under Sample its rounds are not dropped and the shell is refused
+  (`Blend { why: Chain }`), so the lab's `ball_rounds` and `bore_ball_rounds`, recorded under Sample, stay known failures of PF7689.
+  `bore_ball` matches the pin. The lab's case left one short ball edge unrounded, parted from its neighbour by the ball's seam; it is
+  picked now.
 - Tests: `scx-offset/tests/acid_tower_shells.rs`. Sampled: none new. Retries: none.
