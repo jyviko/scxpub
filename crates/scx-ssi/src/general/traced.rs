@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Cert, Claim, Method, Owed, Reads};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 
 use super::net::up;
+use super::touch_end::AtRim;
 use crate::analytic::{Contact, Overlap};
 
 /// Where two surfaces meet within their extents, traced by the general method: curves,
@@ -210,38 +212,87 @@ pub struct Branch {
 }
 
 impl Branch {
-    /// Where the curve crosses the sphere of radius `r` about `at`, from `at`: read between its points
-    /// at its knots and halfway between them, each crossing halved down to a thousandth of `r`.
-    pub(super) fn crosses(&self, at: Point3, r: f64) -> Vec<Vec3> {
+    /// Where the curve crosses the sphere of radius `r` about `at`, every time it does: each piece
+    /// between two knots is halved until its control points prove it wholly inside, wholly outside, or
+    /// only nearing `at` or only leaving it, which has one crossing where its ends lie on either side
+    /// and none where they do not. `None` for a rational curve, and where a part a millionth of `r`
+    /// long is none of these (one that touches the sphere).
+    // perf: only the pieces that come within their own length of the sphere are halved.
+    pub(super) fn crosses(&self, at: Point3, r: f64) -> Option<Vec<AtRim>> {
+        type Iv3 = [Ivl; 3];
+        let dot = |[a, b, c]: Iv3, [x, y, z]: Iv3| a * x + b * y + c * z;
+        let less = |[a, b, c]: Iv3, [x, y, z]: Iv3| [a - x, b - y, c - z];
+        let iv = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
+        let c = Curve::Nurbs(self.curve.clone());
+        let out = |t: f64| c.point(t) - at;
+        let far = |t: f64| out(t).length() > r;
+        let centre = [at.x, at.y, at.z].map(Ivl::from);
+        let square = Ivl::from(r).square();
         let mut ts = self.curve.knot_vector().knots().to_vec();
         ts.dedup();
-        let c = Curve::Nurbs(self.curve.clone());
-        let mids = ts.iter().zip(ts.iter().skip(1)).map(|(a, b)| 0.5 * (a + b));
-        let mut all: Vec<f64> = mids.chain(ts.iter().copied()).collect();
-        all.sort_by(f64::total_cmp);
-        let out = |t: f64| c.point(t) - at;
+        let mut left: Vec<(f64, f64)> =
+            ts.iter().copied().zip(ts.iter().copied().skip(1)).collect();
+        left.reverse();
         let mut found = Vec::new();
-        for (&lo, &hi) in all.iter().zip(all.iter().skip(1)) {
-            let (mut lo, mut hi) = (lo, hi);
-            let inside = |t: f64| out(t).length() <= r;
-            let starts = inside(lo);
-            if starts == inside(hi) {
+        while let Some((lo, hi)) = left.pop() {
+            let ps: Vec<Iv3> = (self.curve.bezier_points(lo, hi)?.into_iter())
+                .map(|p| less(p, centre))
+                .collect();
+            if ps.iter().all(|&p| dot(p, p).hi < square.lo) {
                 continue;
             }
-            loop {
-                let m = 0.5 * (lo + hi);
-                if (out(hi) - out(lo)).length() <= 1e-3 * r || m <= lo || m >= hi {
-                    break;
-                }
-                if inside(m) == starts {
-                    lo = m;
-                } else {
-                    hi = m;
+            let m = 0.5 * (lo + hi);
+            // past the plane that touches the sphere on the way to the piece
+            if let Some(way) = out(m).normalized().map(|w| iv(Vec3::from(w))) {
+                let r = Ivl::from(r) * dot(way, way).sqrt();
+                if ps.iter().all(|&p| dot(p, way).lo > r.hi) {
+                    continue;
                 }
             }
-            found.push(out(hi));
+            // half the rate of the distance's square is a mean of these products, with weights
+            // above 0, at every parameter
+            let steps: Vec<Iv3> = (ps.iter().zip(ps.iter().skip(1)))
+                .map(|(&a, &b)| less(b, a))
+                .collect();
+            let all = |sign: f64| {
+                ps.iter().all(|&p| {
+                    steps
+                        .iter()
+                        .all(|&s| (Ivl::from(sign) * dot(p, s)).lo > 0.0)
+                })
+            };
+            if all(1.0) || all(-1.0) {
+                if far(lo) != far(hi) {
+                    found.push(self.one_crossing(at, r, (lo, hi)));
+                }
+                continue;
+            }
+            if (out(hi) - out(lo)).length() <= 1e-6 * r || m <= lo || m >= hi {
+                return None;
+            }
+            left.extend([(m, hi), (lo, m)]);
         }
-        found
+        Some(found)
+    }
+
+    /// The one crossing of that sphere over `lo..hi`, whose ends lie on either side of it, halved
+    /// down to a thousandth of `r`.
+    fn one_crossing(&self, at: Point3, r: f64, (mut lo, mut hi): (f64, f64)) -> AtRim {
+        let c = Curve::Nurbs(self.curve.clone());
+        let out = |t: f64| c.point(t) - at;
+        let starts = out(lo).length() > r;
+        loop {
+            let near = (out(hi) - out(lo)).length();
+            let m = 0.5 * (lo + hi);
+            if near <= 1e-3 * r || m <= lo || m >= hi {
+                return AtRim::between(out(lo), out(hi));
+            }
+            if (out(m).length() > r) == starts {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
     }
 }
 

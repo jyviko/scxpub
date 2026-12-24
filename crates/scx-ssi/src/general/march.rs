@@ -184,7 +184,7 @@ use super::net::up;
 use super::rim_curves::{band, on_branch, stands_for, strip_foot};
 use super::rims;
 use super::sampled;
-use super::touch_end::{self, Arm, Clear, Corner, Hairpin, Strip, TouchEnd};
+use super::touch_end::{self, Arm, AtRim, Clear, Corner, Hairpin, Strip, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
 
@@ -1611,7 +1611,7 @@ pub(super) fn by_each_arm(
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],
     t: &TouchEnd,
-    rim: &[Vec3],
+    rim: &[AtRim],
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -3453,18 +3453,17 @@ impl March<'_, '_> {
         out
     }
 
-    /// Whether the points `rim`, from stated end `t`, where the curves found cross the rim of its proved
-    /// disc, are one by each of the arms `inside` and no more, each being the arm's of the four that
-    /// is nearest it: the rim has one curve across it an arm ([`TouchEnd::held`]), so no curve over
-    /// the disc is then missing.
-    fn one_by_each(&self, t: &TouchEnd, inside: &[Vec3], rim: &[Vec3]) -> bool {
+    /// Whether the crossings `rim` of the rim of stated end `t`'s proved disc by the curves found are
+    /// one by each of the arms `inside` and no more, each being the arm's of the four that it is proved
+    /// nearest to ([`AtRim::arm`]): the rim has one curve across it an arm ([`TouchEnd::held`]).
+    fn one_by_each(&self, t: &TouchEnd, inside: &[Vec3], rim: &[AtRim]) -> bool {
         let Some((dirs, _)) = self.state(t.uv).and_then(|st| null_directions(&st)) else {
             return false;
         };
         let mut left = inside.to_vec();
-        for out in rim {
-            let arm = (dirs.iter()).max_by(|x, y| x.dot(*out).total_cmp(&y.dot(*out)));
-            let Some(i) = arm.and_then(|arm| left.iter().position(|w| w == arm)) else {
+        for at in rim {
+            let arm = at.arm(&dirs);
+            let Some(i) = arm.and_then(|arm| left.iter().position(|w| *w == arm)) else {
                 return false;
             };
             left.swap_remove(i);
@@ -3475,9 +3474,14 @@ impl March<'_, '_> {
     /// Where the arcs `runs` cross the rim of stated end `t`'s proved disc, from the end: between a
     /// vertex inside it and one outside, the curve's points halfway are taken until the two are a
     /// tenth of the disc apart, since a step of the walk may be many times as long as the disc is
-    /// wide and the curve turn on it. `None` where no point is found halfway.
+    /// wide and the curve turn on it, and on until they are proved by one arm ([`AtRim::arm`]) or a
+    /// resolution apart. `None` where no point is found halfway.
     // perf: up to log2(step / held) + 4 points of the curve a crossing, beside a stated end alone.
-    fn rim_of_disc(&mut self, t: &TouchEnd, runs: &[Run]) -> Result<Option<Vec<Vec3>>, SsiError> {
+    fn rim_of_disc(&mut self, t: &TouchEnd, runs: &[Run]) -> Result<Option<Vec<AtRim>>, SsiError> {
+        let Some((dirs, _)) = self.state(t.uv).and_then(|st| null_directions(&st)) else {
+            return Ok(None);
+        };
+        let between = |p: &Vert, q: &Vert| AtRim::between(p.p - t.point, q.p - t.point);
         let inside = |v: &Vert| (v.p - t.point).length() <= t.held;
         let mut out = Vec::new();
         for run in runs {
@@ -3487,7 +3491,12 @@ impl March<'_, '_> {
                     continue;
                 }
                 let (mut p, mut q) = (*p, *q);
-                while (q.p - p.p).length() > 0.1 * t.held {
+                loop {
+                    let apart = (q.p - p.p).length();
+                    let told = apart <= self.res || between(&p, &q).arm(&dirs).is_some();
+                    if apart <= 0.1 * t.held && told {
+                        break;
+                    }
                     let Some(m) = self.mid_vert(&p, &q.arriving())? else {
                         return Ok(None);
                     };
@@ -3497,7 +3506,7 @@ impl March<'_, '_> {
                         q = m;
                     }
                 }
-                out.push(if starts { q.p } else { p.p } - t.point);
+                out.push(between(&p, &q));
             }
         }
         Ok(Some(out))

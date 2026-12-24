@@ -154,6 +154,37 @@ impl TouchEnd {
     }
 }
 
+/// A crossing of the rim of a stated end's disc by a curve found, from the end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AtRim {
+    /// A point by it.
+    out: Vec3,
+    /// How far from that the crossing is at most.
+    near: f64,
+}
+
+impl AtRim {
+    /// The crossing on a short arc of the curve from `p` to `q`, one inside the rim and one outside:
+    /// within the chord's length of its middle, half of that for what the arc stands off it.
+    pub(crate) fn between(p: Vec3, q: Vec3) -> Self {
+        Self {
+            out: p + (q - p) * 0.5,
+            near: (q - p).length(),
+        }
+    }
+
+    /// The direction of `dirs` nearest the crossing, wherever within its reach it is; `None` where a
+    /// line halfway between two of them comes that near: whose it is is then not decided.
+    pub(crate) fn arm(&self, dirs: &[Vec3; 4]) -> Option<Vec3> {
+        let first = (dirs.iter()).max_by(|x, y| x.dot(self.out).total_cmp(&y.dot(self.out)))?;
+        let nearer = |w: &Vec3| {
+            let by = *first - *w;
+            w == first || by.dot(self.out) > by.length() * self.near
+        };
+        dirs.iter().all(nearer).then_some(*first)
+    }
+}
+
 /// The common tangency at the unresolved square of middle `at` and size `size`, and how the
 /// surfaces meet there, at resolution `res` (module docs); `None` where no contact is proved.
 ///
