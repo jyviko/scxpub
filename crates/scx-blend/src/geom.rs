@@ -698,8 +698,8 @@ pub struct Rib {
     /// gap of the curve's distance from the surface ([`scx_brep::chart_gap`]), as a
     /// Boolean's section records them (`QK3c`). Both of the rib's uses record it (01 §2.1:
     /// a form not exact on its surface carries a bound, even inside the resolution, so the
-    /// volume closes the gap between the two faces). `None` for a closed-form or marched
-    /// rib.
+    /// volume closes the gap between the two faces). For a closed form that states its distance from the
+    /// surfaces, the enclosed gaps of the pcurves written for it. `None` for an exact or marched rib.
     pub(crate) stands: Option<Length>,
     /// A tangent end's rib solved at the end surface's standoff `lambda0` from that end
     /// (`rib_march::Standoff`, the pin's `TangentEndRib::standoff`): its pcurve on the end
@@ -2045,7 +2045,7 @@ pub(crate) fn passes_over(
     ) {
         return failed;
     }
-    let Some(own) = plan.chains().get(chain).and_then(|c| c.trace()) else {
+    let Some(own) = plan.chains().get(chain) else {
         return failed;
     };
     // an End refused at its own vertex already names its fit (`end_fit`); the least is still
@@ -2062,10 +2062,10 @@ pub(crate) fn passes_over(
         (Err(e), _) => return e,
     };
     for (i, other) in plan.chains().iter().enumerate() {
-        let Some(trace) = other.trace().filter(|_| i != chain) else {
+        if i == chain {
             continue;
-        };
-        match least_over_end(body, plan, trace, budget, stop) {
+        }
+        match least_over_end(body, plan, other, budget, stop) {
             Ok(Some(found)) if found.0 < least.0 => least = found,
             Ok(_) => {}
             Err(e) => return e,
@@ -2075,8 +2075,13 @@ pub(crate) fn passes_over(
     GeomError::PassesOverEndFace { edge, face, fits }
 }
 
-/// The least fit over the Ends of `trace` whose run-out rail passes over its end face
+/// The least fit over the Ends of `planned` whose run-out rail passes over its end face
 /// ([`passes_over`]), with that End's edge and end face; `None` where no End's does.
+///
+/// A rail the plan read leaving its face at an End ([`Leave`]) ends there, on the face it
+/// leaves onto: it does not pass over the End's face, whatever the balls along that face say,
+/// and is not judged (row `PF7972`: a round that runs down past the foot of its side, whose
+/// cut did not settle there, was reported as too large).
 ///
 /// # Errors
 ///
@@ -2085,12 +2090,14 @@ pub(crate) fn passes_over(
 fn least_over_end(
     body: &Brep,
     plan: &Plan,
-    trace: &crate::trace::Trace,
+    planned: &crate::Planned,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, EdgeId, FaceId)>, GeomError> {
     let mut least: Option<(f64, EdgeId, FaceId)> = None;
-    for run in trace.runs() {
+    let runs = planned.trace().map_or(&[][..], crate::trace::Trace::runs);
+    for (i, run) in runs.iter().enumerate() {
+        let leaves = planned.leaves().get(i).map_or(&[][..], Vec::as_slice);
         let e = run.sole();
         let Some(edge) = body.edge(e) else {
             continue;
@@ -2103,7 +2110,7 @@ fn least_over_end(
             (edge.start().id(), interval.min()),
             (edge.end().id(), interval.max()),
         ];
-        for (v, t_v) in ends {
+        for (end, (v, t_v)) in ends.into_iter().enumerate() {
             let f = match plan.corner(v).map(crate::Corner::kind) {
                 Some(CornerKind::End(EndKind::RunsOut)) => {
                     crate::runout::end_face(body, plan, v, e)
@@ -2115,6 +2122,9 @@ fn least_over_end(
                 continue;
             };
             for k in 0..2 {
+                if leaves.iter().any(|l| l.rail == k && l.end == end) {
+                    continue;
+                }
                 match crate::runout::over_end_fit(body, run, e, k, f, v, t_v, tol, budget, stop) {
                     Ok(Some(fits)) if fits > 0.0 && least.is_none_or(|(l, ..)| fits < l) => {
                         least = Some((fits, e, f));
@@ -6007,7 +6017,7 @@ struct CutPiece {
     /// edge records, [`Rib::sampled`]; row PF1568) and, where the tracing took a retry
     /// (PF1216: [`Owed::ScxRetry`], the branch written by the dense cubic after the march's
     /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. `None`
-    /// for a closed form's piece, which is exact.
+    /// for a closed form's piece.
     traced_bound: Option<(CurveBound, Option<Owed>)>,
     /// Where the tracing's sampled arm ran (the decision site `MarchCert`, row PF3784, under
     /// [`Proofs::Sample`]): the basis its mark records, `Basis::Decided` owing
@@ -6015,6 +6025,10 @@ struct CutPiece {
     decided: Option<Basis>,
     /// A traced piece's pcurves' certified distance from its curve ([`Rib::stands`]).
     stands: Option<Length>,
+    /// How far a closed form that is not the section stands from the two surfaces
+    /// ([`scx_ssi::analytic::IntersectionCurve::on_surfaces`]): the rib's edge records it, and its
+    /// uses the gaps of the pcurves written for it. `None` for a trace and for an exact piece.
+    walls: Option<Length>,
 }
 
 impl Ctx<'_> {
@@ -6165,6 +6179,33 @@ impl Ctx<'_> {
     /// it needs no bound of the net's.
     fn closes_on(&self, s: &Support, face: FaceId, curve: &Curve, over: Extent1d) -> bool {
         self.swap(face).is_none() && pcurve_of(curve, s.surface(), over, self.res).is_ok()
+    }
+
+    /// The certified same-parameter gap of a closed form's use, with what evaluating its two curves
+    /// rounds by: in closed form for a cylinder's sinusoid, whose bound is of its rounding, and searched for
+    /// any other form ([`enclosed`]).
+    // perf: a search only for a use of a curve that states a distance from its surfaces, none for a
+    // cylinder's (row PF7179)
+    fn use_gap(
+        &self,
+        surface: &Surface,
+        pc: &Curve2,
+        curve: &Curve,
+        over: Extent1d,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Length, GeomError> {
+        let gap = match (surface, pc) {
+            (Surface::Cylinder(wall), Curve2::AngleWave(wave)) => {
+                scx_surface::wave_gap(wall, wave, curve)
+                    .ok_or(GeomError::Tolerance)?
+                    .mm()
+            }
+            _ => enclosed(surface, pc, curve, over, self.tol, budget, self.stop)
+                .map_err(|e| self.off(face, self.tol, e))?,
+        };
+        let rounding = scx_surface::standing_rounding(curve, surface, over);
+        Ok(Length::from_mm(round_up(gap + rounding)))
     }
 
     /// The same-parameter gap of a closed form `pc` to a sampled net's row `curve` on `surface`,
@@ -9883,8 +9924,10 @@ impl Ctx<'_> {
             // both surfaces (row PF1568; recording none would claim it exact), Certified, or
             // Sampled owing the tracing's own retry where it took one (PF1216), or Decided
             // where the march's sampled arm took its spans (MarchCert, PF3784; a Decided basis
-            // dominates the join)
+            // dominates the join). A closed form off its surfaces records what was enclosed of it, and
+            // on its uses the gaps of these pcurves, whose own chart it need not run along
             let sampled = match piece.traced_bound {
+                None => piece.walls.map(on_walls).transpose()?,
                 Some((bound, owed)) => Some(Arc::new(Recorded {
                     acc: Accuracy::new(bound.to_surfaces()).ok_or(GeomError::Tolerance)?,
                     basis: {
@@ -9895,7 +9938,13 @@ impl Ctx<'_> {
                         piece.decided.map_or(basis, |d| d.join(basis))
                     },
                 })),
-                None => None,
+            };
+            let stands = if piece.walls.is_none() {
+                piece.stands
+            } else {
+                let on = self.use_gap(surface, &on_blend, &piece.curve, over, f, budget)?;
+                let end = self.use_gap(fs, &on_face, &piece.curve, over, f, budget)?;
+                Some(on.max(end))
             };
             return Ok(Rib {
                 curve: piece.curve,
@@ -9904,7 +9953,7 @@ impl Ctx<'_> {
                 on_face: Some(on_face),
                 sampled,
                 grown,
-                stands: piece.stands,
+                stands,
                 standoff: None,
                 corner: None,
             });
@@ -10294,10 +10343,14 @@ impl Ctx<'_> {
         // resolution is always one, so `self.res` is never taken
         let fine = Resolution::new(self.res.approx()).unwrap_or(self.res);
         match analytic::intersect(surface, re, fs, fe, [Accuracy::ZERO; 2], fine) {
-            // A near pair's curve ([`IntersectionCurve::near`]) is the general one's to cut: a
-            // rib records no distance from the section.
+            // A near pair's curve ([`IntersectionCurve::near`]) is the general one's to cut, but
+            // where the closed form proves how far it stands from the two surfaces: that is what
+            // a rib records, as a traced one's (two rounds of one radius, their axes a rounding
+            // apart, meet in ellipses on both to that rounding; a trace stands further off).
             Closed::Solved(Intersection::Pieces { curves, .. })
-                if curves.iter().all(|c| c.near == Length::ZERO) =>
+                if curves
+                    .iter()
+                    .all(|c| c.near == Length::ZERO || c.on_surfaces.is_some()) =>
             {
                 Ok(curves
                     .into_iter()
@@ -10308,6 +10361,7 @@ impl Ctx<'_> {
                         traced_bound: None,
                         decided: None,
                         stands: None,
+                        walls: p.on_surfaces,
                     })
                     .collect())
             }
@@ -10379,6 +10433,7 @@ impl Ctx<'_> {
                         traced_bound: Some((c.curve, retried)),
                         decided,
                         stands: Some(Length::from_mm(stands)),
+                        walls: None,
                     });
                 }
                 Ok(out)
@@ -11424,6 +11479,21 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
         Some(ExactRound::Cylinder(k)) => Some(*k.frame()),
         _ => None,
     };
+    // a run on its fitted centre curve at the edge's own angle (row PF7073): the rail is the
+    // circle about the round's axis itself, not a copy of the fit, so it is one circle with
+    // the rail of the round's next piece
+    if let (Some(f), Some(spine @ Curve::Nurbs(_))) = (about, single)
+        && !(run.rolls_on(0) || run.rolls_on(1))
+        && let Some(curve) = crate::closed::arc_about(
+            (f.origin(), f.z().as_vec()),
+            foot,
+            t0,
+            spine.point(over.max()) - spine.point(over.min()),
+        )
+        && holds(&curve)
+    {
+        return Some(curve);
+    }
     if let Some(f) = about
         && !(run.rolls_on(0) || run.rolls_on(1))
         && let Some(curve) = single.and_then(|s| {
@@ -11463,6 +11533,20 @@ pub(crate) enum Off {
     Exhausted(Exhausted),
     /// The search was stopped.
     Stopped,
+}
+
+/// The record of a closed form enclosed within `off` of both its surfaces
+/// ([`scx_ssi::analytic::IntersectionCurve::on_surfaces`]).
+fn on_walls(off: Length) -> Result<Arc<Recorded>, GeomError> {
+    Ok(Arc::new(Recorded {
+        acc: Accuracy::new(off).ok_or(GeomError::Tolerance)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: off,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    }))
 }
 
 /// The record of a `curve` over `over` proved within `tol` of each surface at its pcurve
@@ -13501,6 +13585,64 @@ mod tests {
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// Row `PF7972`: the column (10 x 10, to z 30) on the front of a 20 mm cube whose top front
+    /// edge is rounded 9. A round of the column's upright edge runs on down its side, past the
+    /// side's foot, to the cube's round, at every size to 10. Its rail does not end along the
+    /// cube's top, which is all the judgement of the size reads: on planes a failure within the
+    /// fit margin of 10 was reported as a size over 9.99, on exact NURBS faces one at any size
+    /// as a size over 0.99. It keeps its own cause.
+    #[test]
+    fn a_failure_of_a_round_that_runs_on_past_its_end_face_is_not_a_size() {
+        use crate::{BlendAsk, GeomError, Size};
+        use scx_brep::op::PlainCx;
+        use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let block = |z: f64, size: [f64; 3]| {
+            let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let made = scx_make::block(&at, size.map(mm), &mut PlainCx::new().cx(&doc));
+            made.unwrap().body
+        };
+        let edge_at = |b: &Brep, p: Point3| -> EdgeId {
+            let middle = |e: &scx_brep::Edge<'_>| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                (curve.point(interval.mid()) - p).length() < 1e-6
+            };
+            b.edges().find(middle).unwrap().id()
+        };
+        let ask = |e: EdgeId, r: f64| BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let cube = block(0.0, [20.0; 3]);
+        let front = ask(edge_at(&cube, Point3::new(10.0, 0.0, 20.0)), 9.0);
+        let cube = crate::blend(&cube, &[front], &mut PlainCx::new().cx(&doc)).unwrap();
+        let body = scx_boolean::boolean(
+            &cube.done.body,
+            &block(10.0, [10.0, 10.0, 20.0]),
+            scx_boolean::BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let nets = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for (b, sizes) in [(&body, [2.0, 9.0, 9.9999]), (&nets, [2.0, 5.0, 9.0])] {
+            let edge = edge_at(b, Point3::new(10.0, 10.0, 25.0));
+            let face = b.edge(edge).unwrap().fins().next().unwrap().face;
+            let tol = b.resolution().approx();
+            for r in sizes {
+                let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+                let plan = crate::plan::plan(b, &[ask(edge, r)], tol, budget, &stop).unwrap();
+                let failed = GeomError::RibNeedsGeneral { edge, face };
+                let told = super::passes_over(b, &plan, 0, failed, budget, &stop);
+                assert_eq!(told, failed, "round {r}");
+            }
+        }
+    }
 
     /// Row `PF6613`: an edge that is the upper half of a net quarter circle of radius 50 lies
     /// within 35.36 of its axis, whatever the curve does below the edge; the whole quarter does

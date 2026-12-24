@@ -36,7 +36,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Intersection, Overlap};
 use scx_ssi::general::{CurveBound, SharedRegion};
-use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Surface, SurfaceKind};
+use scx_surface::{Closed, Cylinder, Plane, RecognizeKinds, Sphere, Surface, SurfaceKind};
 
 use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::{SAME_SPHERE_LATTICE, in_both, widened};
@@ -68,7 +68,36 @@ struct Sided<'r> {
 
 /// The readings of an operation's faces: each NURBS face is read once.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub(crate) struct Readings(BTreeMap<(Side, FaceId), Option<Reading>>);
+pub(crate) struct Readings(BTreeMap<(Side, FaceId), Read>, Balls);
+
+/// Whether two faces are asked for one ball ([`Readings::one_ball`]): only where the operation
+/// promotes geometry (row `PF6194`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Balls {
+    #[default]
+    Unread,
+    Read,
+}
+
+/// What a NURBS face is proved to be.
+#[derive(Debug, Clone, PartialEq)]
+enum Read {
+    /// A plane, a cylinder or a torus, as the closed forms are asked of it.
+    As(Reading),
+    /// A ball within the bound (in mm): read only for whether another face lies on that ball
+    /// too ([`Readings::one_ball`]); its sections are its net's.
+    Ball(Sphere, f64),
+    Neither,
+}
+
+impl Read {
+    const fn reading(&self) -> Option<&Reading> {
+        match self {
+            Self::As(r) => Some(r),
+            Self::Ball(..) | Self::Neither => None,
+        }
+    }
+}
 
 /// The closed forms' answer to a pair of faces, at least one of them read.
 pub(crate) struct Answer {
@@ -108,6 +137,12 @@ impl Reading {
 }
 
 impl Readings {
+    /// No face read yet; `promotes` is the caller's `Cx::promotes`.
+    pub(crate) fn promoting(promotes: bool) -> Self {
+        let balls = if promotes { Balls::Read } else { Balls::Unread };
+        Self(BTreeMap::new(), balls)
+    }
+
     /// The reading of NURBS face `face` of `side`, read once (PF2242: stage 2's edge-face
     /// test asks it too). `None` for a face that is no NURBS face or reads as neither.
     ///
@@ -129,7 +164,71 @@ impl Readings {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => e.insert(read(ops, side, face, budget, stop)?),
         }
-        .as_ref())
+        .reading())
+    }
+
+    /// Two faces on one ball, at least one of them a net proved to be it (a net whose whole ball
+    /// holds a round's narrow ring: PF6508, PF6451): the region they share, as
+    /// [`crate::faceface::same_sphere`] finds it for two analytic ones. The centres `d` apart, the
+    /// radii differing by `dr` and the nets' bounds `g`, the faces are one surface within the
+    /// coincidence where `d + dr + g <= reach`. `None` for any other pair, where no lattice point
+    /// is in both, and where the operation promotes no geometry (row `PF6194`): the general
+    /// intersection answers then.
+    ///
+    /// # Errors
+    ///
+    /// [`read`]'s; the feet's.
+    // perf: the nets' readings are those the closed forms were asked by, read once; the lattice
+    // only for two faces on one ball.
+    pub(crate) fn one_ball(
+        &mut self,
+        ops: Operands<'_>,
+        faces: [Face<'_>; 2],
+        own: [&Extent2d; 2],
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<SharedRegion>, BooleanError> {
+        let nets = faces
+            .iter()
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        if self.1 == Balls::Unread || !nets {
+            return Ok(None);
+        }
+        let mut balls = Vec::with_capacity(2);
+        // the analytic side first: a net beside anything but a ball is not read for this
+        let mut sides = [(Side::A, faces[0]), (Side::B, faces[1])];
+        sides.sort_by_key(|(_, f)| matches!(f.surface(), Surface::Nurbs(_)));
+        for (side, face) in sides {
+            let ball = match face.surface() {
+                Surface::Sphere(s) => Some((*s, 0.0)),
+                Surface::Nurbs(_) => {
+                    let _ = self.of(ops, side, face, budget, stop)?;
+                    match self.0.get(&(side, face.id())) {
+                        Some(Read::Ball(s, gap)) => Some((*s, *gap)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let Some(ball) = ball else {
+                return Ok(None);
+            };
+            balls.push(ball);
+        }
+        let [(p, g), (q, h)] = balls[..] else {
+            return Ok(None);
+        };
+        let apart = (p.frame().origin() - q.frame().origin()).length()
+            + (p.radius().mm() - q.radius().mm()).abs();
+        // a sum that is no number is no proof
+        let one = apart + g + h <= reach;
+        if !one {
+            return Ok(None);
+        }
+        in_both(faces, own, budget, |budget, turned, uv| {
+            on_other(faces, reach, turned, uv, budget, stop)
+        })
     }
 
     /// Reads each NURBS face of the pair not read yet, the second only where the first
@@ -152,7 +251,7 @@ impl Readings {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(read(ops, side, face, budget, stop)?),
             };
-            if r.is_none() {
+            if r.reading().is_none() {
                 return Ok(());
             }
         }
@@ -168,7 +267,7 @@ impl Readings {
         uv: &'r Extent2d,
     ) -> Option<(Sided<'r>, f64)> {
         match face.surface() {
-            Surface::Nurbs(_) => self.0.get(&(side, face.id()))?.as_ref().map(|r| {
+            Surface::Nurbs(_) => self.0.get(&(side, face.id()))?.reading().map(|r| {
                 (
                     Sided {
                         surface: &r.surface,
@@ -241,9 +340,14 @@ impl Readings {
         };
         let (mut shared, mut touch) = (None, None);
         let met = match met {
-            // A nodal pair's lobes are fitted curves, a little off both surfaces.
+            // An exact nodal pair's lobes are fitted curves, a little off both surfaces, and do
+            // not say how far. A curve that does (two crossing cylinders', PF7179; a torus's by a plane
+            // off its inner equator by a rounding, PF7509) is taken at that
+            // and the faces' gaps (`Found::read`).
             Intersection::Pieces { ref curves, .. }
-                if curves.iter().any(|c| matches!(c.curve, Curve::Nurbs(_))) =>
+                if curves
+                    .iter()
+                    .any(|c| matches!(c.curve, Curve::Nurbs(_)) && c.near == Length::ZERO) =>
             {
                 return Ok(None);
             }
@@ -710,6 +814,25 @@ fn round_uv(
     Ok(Some(moved))
 }
 
+/// The uv on one of `faces` of the other's point at `uv` (the second's where `turned`), where it is
+/// within `reach` of it.
+fn on_other(
+    [fa, fb]: [Face<'_>; 2],
+    reach: f64,
+    turned: bool,
+    uv: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, BooleanError> {
+    let (from, to, side) = if turned {
+        (fb, fa, Side::A)
+    } else {
+        (fa, fb, Side::B)
+    };
+    let (foot, _, d) = surface_foot(to, side, from.surface().point(uv), budget, stop)?;
+    Ok((d <= reach).then_some(foot))
+}
+
 /// The region a coincident pair shares as points inside both faces ([`in_both`]), side
 /// `read` a net read round a cylinder that has no polygon in its own uv ([`round_pieces`]).
 /// Where no lattice point lies inside both faces but one inside a face is proved outside the
@@ -731,13 +854,7 @@ fn points_in_both(
 ) -> Result<Own, BooleanError> {
     let [fa, fb] = faces;
     let mut to_other = |budget: &mut Budget, turned: bool, uv: Point2| {
-        let (from, to, side) = if turned {
-            (fb, fa, Side::A)
-        } else {
-            (fa, fb, Side::B)
-        };
-        let (foot, _, d) = surface_foot(to, side, from.surface().point(uv), budget, stop)?;
-        Ok((d <= reach).then_some(foot))
+        on_other(faces, reach, turned, uv, budget, stop)
     };
     let region = in_both(faces, own, budget, &mut to_other)?;
     let touching = Touching {
@@ -986,19 +1103,19 @@ fn on_both(
     Ok(None)
 }
 
-/// The plane, cylinder or torus `face`, a NURBS face, is within [`Resolution::approx`] over its uv
-/// box; `None` where none is proved.
+/// The plane, cylinder, torus or ball `face`, a NURBS face, is within [`Resolution::approx`] over
+/// its uv box.
 fn read(
     ops: Operands<'_>,
     side: Side,
     face: Face<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Reading>, BooleanError> {
+) -> Result<Read, BooleanError> {
     let body = ops.of(side);
     let res: Resolution = ops.a.resolution();
     let (Some(acc), Ok(view)) = (Accuracy::new(res.approx()), face_surface(body, face.id())) else {
-        return Ok(None);
+        return Ok(Read::Neither);
     };
     // A plane, a cylinder or a torus is read ([`placed`]); a cone is not, so the recognizer
     // never pays a cone's certificate (SD13: a whole NURBS torus cut by a plane is the closed
@@ -1015,19 +1132,20 @@ fn read(
         }
         Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
         Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
-        Ok(_) | Err(_) => return Ok(None),
+        Ok(_) | Err(_) => return Ok(Read::Neither),
     };
     let gap = found.deviation.mm();
-    Ok(
-        placed(face.surface(), view.domain(), &found.surface).map(|(surface, over, open)| {
-            Reading {
-                surface,
-                over,
-                open,
-                gap,
-            }
-        }),
-    )
+    if let Surface::Sphere(ball) = found.surface {
+        return Ok(Read::Ball(ball, gap));
+    }
+    Ok(placed(face.surface(), view.domain(), &found.surface)
+        .map(|(surface, over, open)| Reading {
+            surface,
+            over,
+            open,
+            gap,
+        })
+        .map_or(Read::Neither, Read::As))
 }
 
 /// The plane or cylinder `on`, a box in its uv holding the image of the net `s` over `uv`,

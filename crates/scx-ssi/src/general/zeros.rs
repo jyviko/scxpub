@@ -536,7 +536,9 @@ pub(super) trait Rules: Sized {
     /// A crossing node proved in a group of node squares with box `bbox` wider than the
     /// tolerance (row PF2513, [`Cell::node_arcs`]): the node's point in the cell's uv where
     /// the rules prove a common tangency of the two surfaces whose relative curvature is
-    /// indefinite inside `bbox`; `None` where they prove none.
+    /// indefinite inside `bbox`, and how far past `bbox` the surface's point there lies at
+    /// most; `None` where they prove none. The point lies in the cell itself, its edges
+    /// with it: the chords to it are bounded by the cell's second partials.
     ///
     /// # Errors
     ///
@@ -547,7 +549,7 @@ pub(super) trait Rules: Sized {
         _bbox: &Extent3d,
         _budget: &mut Budget,
         _stop: &Stop,
-    ) -> Result<Option<Point2>, Halt<Self::Error>> {
+    ) -> Result<Option<(Point2, f64)>, Halt<Self::Error>> {
         Ok(None)
     }
 
@@ -1447,6 +1449,10 @@ pub(super) struct ArcOut {
     net: f64,
     /// The surface's second-partial bound over its cell.
     d2: f64,
+    /// Its cell, in uv: `d2` bounds a chord's sag only where both its ends lie in it. Past an
+    /// edge that is a knot line the surface may run at another speed, and a chord over the
+    /// line is off it to the first order of its length, whatever the second partials are.
+    cell: Extent2d,
 }
 
 /// A bound of the sag from the surface of its uv chord from `a` to `b`, by `d2` the
@@ -2720,7 +2726,7 @@ impl<R: Rules> Cell<'_, R> {
             else {
                 continue;
             };
-            let err = diagonal(&bbox);
+            let mut err = diagonal(&bbox);
             // A group of saddle squares wider than the tolerance: the field's rounding
             // leaves the squares near a tangent node signless over its floor, about
             // `sqrt(rounding / |lambda|)` (research 73 §26.2 decision 7), which can pass the
@@ -2745,15 +2751,16 @@ impl<R: Rules> Cell<'_, R> {
             // rim): the node is that point, every chord from the group's edges to it lies in
             // the box, so within `err` of the zero set as before. Decided from the group's
             // width before any arc is made; any other wide group stays refused.
-            let wide = err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f);
-            let proved = if wide {
-                match self.rules.wide_node(self, &bbox, budget, stop)? {
-                    Some(at) => Some(at),
-                    None => return Ok(Err(bbox)),
+            let too_wide =
+                |err: f64| err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f);
+            let wide = too_wide(err);
+            let mut proved = None;
+            if wide {
+                proved = self.rules.wide_node(self, &bbox, budget, stop)?;
+                if proved.is_none() {
+                    return Ok(Err(bbox));
                 }
-            } else {
-                None
-            };
+            }
             // A crossing seen from two squares of the group is inside it.
             let mut seen: BTreeMap<PortKey, (usize, Crossing)> = BTreeMap::new();
             for &k in &members {
@@ -2762,7 +2769,6 @@ impl<R: Rules> Cell<'_, R> {
                 }
             }
             let mut ring_uv = None;
-            let mut err = err;
             let blind = seen.is_empty();
             let group: Vec<&Square> = members
                 .iter()
@@ -2867,15 +2873,17 @@ impl<R: Rules> Cell<'_, R> {
                                 .map(|r| ring_uv.map_or(r, |u: Extent2d| u.union(r)));
                         }
                         // The chords now run across the ring: judged by the grown box as
-                        // the group is by its own above. A node the rules proved (row
-                        // PF2513) is taken past that as the wide group is: its chords lie in
-                        // the grown box, `err` its diagonal.
+                        // the group is by its own above, and taken past that as the wide
+                        // group is, where the rules prove its node in that box (rows PF2513,
+                        // PF7503: Viviani's 1000 mm out, whose group is within the tolerance
+                        // and its ring not): its chords lie in the grown box, `err` its
+                        // diagonal.
                         err = diagonal(&grown);
-                        if proved.is_none()
-                            && err > self.tol
-                            && floor.is_none_or(|f| err > self.tol + 2.0 * f)
-                        {
-                            return Ok(Err(grown));
+                        if proved.is_none() && too_wide(err) {
+                            proved = self.rules.wide_node(self, &grown, budget, stop)?;
+                            if proved.is_none() {
+                                return Ok(Err(grown));
+                            }
                         }
                         taken.extend(ring);
                     }
@@ -2910,7 +2918,9 @@ impl<R: Rules> Cell<'_, R> {
                     }
                 }
             }
-            let at = proved.unwrap_or_else(|| self.uv_at(st));
+            let at = proved.map_or_else(|| self.uv_at(st), |(at, _)| at);
+            // A proved node's place may lie past the box by its rounding.
+            let err = proved.map_or(err, |(_, past)| up(err + past));
             let key = PortKey {
                 cell: self.id,
                 horizontal: false,
@@ -2939,6 +2949,7 @@ impl<R: Rules> Cell<'_, R> {
                     sag: 0.0,
                     net: chord_net(uv, at, self.d2),
                     d2: self.d2,
+                    cell: self.uv,
                 });
             }
         }
@@ -3630,6 +3641,7 @@ impl<R: Rules> Cell<'_, R> {
             sag,
             net,
             d2: self.d2,
+            cell: self.uv,
         })
     }
 
@@ -4199,13 +4211,255 @@ pub(super) fn link(
     ports: &BTreeMap<PortKey, Port>,
     touched: &[Extent2d],
 ) -> Result<Vec<Chain>, StallAt> {
-    let unresolved_at = |uv: Point2, size: f64| StallAt {
+    let paired = pair(ne, arcs, ports, touched);
+    match paired.crowds.first() {
+        Some(c) => Err(c.stall),
+        None => chains(ne, arcs, ports, touched, &paired.pairs),
+    }
+}
+
+/// How [`link_at_nodes`] halts: at a refused port, or with the node proof's own error.
+pub(super) enum LinkHalt<E> {
+    Stall(StallAt),
+    Rule(E),
+}
+
+/// A crossing node proved at a crowd of ports: its uv, a bound of how far in space the
+/// crowd's points lie from its point there, and which of the proof's nodes it is.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ProvedNode {
+    pub(super) uv: Point2,
+    pub(super) far: f64,
+    pub(super) id: usize,
+}
+
+/// What proves the nodes [`link_at_nodes`] joins crowds to.
+pub(super) trait NodeProof {
+    type Error;
+
+    /// The crossing node whose reach holds the points `uvs`; `None` where none is proved.
+    fn node(&mut self, uvs: &[Point2]) -> Result<Option<ProvedNode>, Self::Error>;
+
+    /// `node` placed at `uv` instead, where the surface's point there is the node's to its
+    /// rounding, `far` raised by the step; `None` where it is another point.
+    fn placed(&self, node: &ProvedNode, uv: Point2) -> Option<ProvedNode>;
+
+    /// Whether the chains that end at `node`, each its vertices outward from it, lie one in
+    /// each of the four sectors about it that hold one branch each.
+    fn one_each(
+        &mut self,
+        node: &ProvedNode,
+        arms: &[Vec<(Point2, f64)>],
+    ) -> Result<bool, Self::Error>;
+}
+
+/// [`link`], where the crossings no pairing tells apart may be a crossing node's (row
+/// PF7503: Viviani's double point on a net's knot lines, where the pieces meet). Branches
+/// that cross are not paired across an edge: as the pin joins each cell's branches to the
+/// cell's own saddle point and ends the curves there by place (`trace2d::crossing`,
+/// `intersect::join_arcs`), a crowd at which `proof` proves a crossing node, from the places
+/// of the crowd's ports and of the pieces' node squares beside them, is joined to that one
+/// node by chords, as [`Cell::node_arcs`] joins a group's crossings inside a piece. Every
+/// point of a chord is within its port's distance from the node of the port, a point of the
+/// zero set to its own bound: the chord's bound is the two together, and goes into the
+/// branch's. A chord's sag from the surface is bounded by its own cell's second partials, so
+/// the node must lie in the cell of every arc joined to it, their common corner or edge
+/// where it is proved to its rounding there ([`NodeProof::placed`]): one past a cell's edge
+/// keeps the crowd refused. The node must lie inside the extent, and the chains that end at it lie one in
+/// each sector the proof gives ([`NodeProof::one_each`]): a missing branch, or a fifth end,
+/// keeps the crowd refused, as does a node not proved.
+///
+/// The new nodes are added to `ports`, past every other, in place of the pieces' own there.
+// perf: one node proof per crowd, asked only where the link was refused before.
+pub(super) fn link_at_nodes<N: NodeProof>(
+    ne: &Extent2d,
+    arcs: &mut Vec<ArcOut>,
+    ports: &mut BTreeMap<PortKey, Port>,
+    touched: &[Extent2d],
+    proof: &mut N,
+) -> Result<Vec<Chain>, LinkHalt<N::Error>> {
+    let paired = pair(ne, arcs, ports, touched);
+    let mut made: Vec<(PortKey, ProvedNode, StallAt)> = Vec::new();
+    for (k, crowd) in paired.crowds.iter().enumerate() {
+        let places: Vec<Port> = (crowd.ports.iter())
+            .chain(&crowd.nodes)
+            .filter_map(|key| ports.get(key).copied())
+            .collect();
+        let points: Vec<Point2> = places.iter().map(|p| p.0).collect();
+        let proved = proof.node(&points).map_err(LinkHalt::Rule)?;
+        let placed = proved.and_then(|n| {
+            let uv = shared_cell(arcs, crowd)?.clamp_point(n.uv);
+            if uv == n.uv {
+                Some(n)
+            } else {
+                proof.placed(&n, uv)
+            }
+        });
+        let Some(at) = placed.filter(|n| !on_rim(ne, touched, n.uv)) else {
+            return Err(LinkHalt::Stall(crowd.stall));
+        };
+        let reach = places.iter().fold(0.0_f64, |m, (p, s, _)| {
+            m.max((p.x - at.uv.x).abs() + (p.y - at.uv.y).abs() + s)
+        });
+        let key = PortKey {
+            cell: usize::MAX,
+            horizontal: false,
+            line: NODE_LINE,
+            a: 0,
+            b: 0,
+            index: k,
+        };
+        join_crowd(arcs, crowd, key, &at);
+        for n in &crowd.nodes {
+            ports.remove(n);
+        }
+        ports.insert(key, (at.uv, reach, [f64::INFINITY; 2]));
+        made.push((key, at, crowd.stall));
+    }
+    let out = chains(ne, arcs, ports, touched, &paired.pairs).map_err(LinkHalt::Stall)?;
+    for (key, at, stall) in made {
+        let root = ports.keys().position(|k| *k == key).map(Open::Node);
+        let mut arms = Vec::new();
+        for c in &out {
+            let [first, last] = c.ends.map_or([None; 2], |e| e.map(Some));
+            if first == root {
+                arms.push(c.verts.clone());
+            }
+            if last == root {
+                arms.push(c.verts.iter().rev().copied().collect());
+            }
+        }
+        if !proof.one_each(&at, &arms).map_err(LinkHalt::Rule)? {
+            return Err(LinkHalt::Stall(stall));
+        }
+    }
+    Ok(out)
+}
+
+/// The vertices a chord to the crowd's node replaces or starts from at the end `end` of `a`:
+/// the arc's tip there and the vertex beside it.
+fn tip_of(a: &ArcOut, end: usize) -> (usize, usize) {
+    let last = a.verts.len().saturating_sub(1);
+    if end == 0 {
+        (0, last.min(1))
+    } else {
+        (last, last.saturating_sub(1))
+    }
+}
+
+/// The uv box, of no width where cells only share an edge or a corner, that lies in the cell
+/// of every arc [`join_crowd`] draws a chord for; `None` where there is none, or where a
+/// chord would start outside its arc's cell.
+fn shared_cell(arcs: &[ArcOut], crowd: &Crowd) -> Option<Extent2d> {
+    let mut shared: Option<Extent2d> = None;
+    for a in arcs {
+        for (end, port) in a.ports.iter().enumerate() {
+            let (tip, near) = tip_of(a, end);
+            let start = if crowd.nodes.contains(port) {
+                near
+            } else if crowd.ports.contains(port) {
+                tip
+            } else {
+                continue;
+            };
+            let &(from, _) = a.verts.get(start)?;
+            if !a.cell.contains_point(from, 0.0) {
+                return None;
+            }
+            shared = Some(match shared {
+                Some(s) => s.intersect(a.cell)?,
+                None => a.cell,
+            });
+        }
+    }
+    shared
+}
+
+/// Joins the ports of `crowd` to the node `at`, named `key`, by chords, and ends the chords
+/// of the pieces' own node squares there at it ([`link_at_nodes`]). Every chord lies in its
+/// arc's cell ([`shared_cell`]).
+fn join_crowd(arcs: &mut Vec<ArcOut>, crowd: &Crowd, key: PortKey, at: &ProvedNode) {
+    let mut chords = Vec::new();
+    for a in arcs.iter_mut() {
+        for end in 0..2 {
+            let (tip, near) = tip_of(a, end);
+            let (Some(port), Some(&(uv, err)), Some(&(from, bound))) =
+                (a.ports.get_mut(end), a.verts.get(tip), a.verts.get(near))
+            else {
+                continue;
+            };
+            if crowd.nodes.contains(port) {
+                *port = key;
+                a.net = a.net.max(chord_net(from, at.uv, a.d2));
+                if let Some(v) = a.verts.get_mut(tip) {
+                    *v = (at.uv, up(at.far + bound.max(err)));
+                }
+            } else if crowd.ports.contains(port) {
+                let bound = up(at.far + err);
+                chords.push(ArcOut {
+                    verts: vec![(uv, bound), (at.uv, bound)],
+                    ports: [*port, key],
+                    sag: 0.0,
+                    net: chord_net(uv, at.uv, a.d2),
+                    d2: a.d2,
+                    cell: a.cell,
+                });
+            }
+        }
+    }
+    arcs.extend(chords);
+}
+
+/// Whether two numbers are one within the rim's rounding ([`RIM_ULPS`]).
+fn at_ulps(x: f64, b: f64) -> bool {
+    (x - b).abs() <= RIM_ULPS * f64::EPSILON * b.abs().max(1.0)
+}
+
+/// Whether a port is on the rim, or within its rounding: an extent a few ulps past a net
+/// knot leaves a sliver piece beyond the knot, and a port on the knot is then where the curve
+/// leaves the extent (`BO32b`); the sliver's own arc is of no length. A port inside the box of
+/// a sliver floor proved a touch (row PF2606: a torus face's extent 1.6e-14 below its rim
+/// circle's knot) ends there too; the caller answers or refuses its chain by that box.
+fn on_rim(ne: &Extent2d, touched: &[Extent2d], uv: Point2) -> bool {
+    at_ulps(uv.x, ne.x_min())
+        || at_ulps(uv.x, ne.x_max())
+        || at_ulps(uv.y, ne.y_min())
+        || at_ulps(uv.y, ne.y_max())
+        || touched.iter().any(|b| b.contains_point(uv, 0.0))
+}
+
+/// The refusal at the uv `uv` of a port, of size `size`.
+const fn unresolved_at(uv: Point2, size: f64) -> StallAt {
+    StallAt {
         why: StallWhy::Unresolved,
         uv,
         size,
         bbox: None,
         knot: None,
-    };
+    }
+}
+
+/// The ports across the pieces' edges that are one crossing, and the crowds left.
+struct Paired {
+    pairs: Vec<[PortKey; 2]>,
+    crowds: Vec<Crowd>,
+}
+
+/// Ports within the slack of one another, by any chain of such pairs, that no rule pairs,
+/// with the pieces' nodes beside them, and the refusal where they stay unpaired.
+struct Crowd {
+    ports: Vec<PortKey>,
+    nodes: Vec<PortKey>,
+    stall: StallAt,
+}
+
+/// Pairs the ports either side of the pieces' edges ([`link`]).
+fn pair(
+    ne: &Extent2d,
+    arcs: &[ArcOut],
+    ports: &BTreeMap<PortKey, Port>,
+    touched: &[Extent2d],
+) -> Paired {
     // The ports in key order, read by position: the pairings below compare every pair.
     let entries: Vec<(PortKey, Port)> = ports.iter().map(|(k, v)| (*k, *v)).collect();
     let keys: Vec<PortKey> = entries.iter().map(|(k, _)| *k).collect();
@@ -4219,41 +4473,11 @@ pub(super) fn link(
         }
     }
     let info = |i: usize| entries.get(i).copied();
-    // On the rim, or within its rounding: an extent a few ulps past a net knot leaves a
-    // sliver piece beyond the knot, and a port on the knot is then where the curve leaves
-    // the extent (BO32b); the sliver's own arc is of no length. A port inside the box of a
-    // sliver floor proved a touch (row PF2606: a torus face's extent 1.6e-14 below its rim
-    // circle's knot) ends there too; the caller answers or refuses its chain by that box.
-    let at = |x: f64, b: f64| (x - b).abs() <= RIM_ULPS * f64::EPSILON * b.abs().max(1.0);
-    let on_rim = |uv: Point2| {
-        at(uv.x, ne.x_min())
-            || at(uv.x, ne.x_max())
-            || at(uv.y, ne.y_min())
-            || at(uv.y, ne.y_max())
-            || touched.iter().any(|b| b.contains_point(uv, 0.0))
-    };
+    let at = at_ulps;
+    let on_rim = |uv: Point2| on_rim(ne, touched, uv);
     let outer = |k: &PortKey| k.line == 0 || k.line == 1_u64 << MAX_LEVEL;
     let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);
-    let mut parent: Vec<usize> = (0..keys.len()).collect();
-    // One node seen from two cells (it lies on their common edge) is one node.
     let nodes: Vec<usize> = (0..keys.len()).filter(|&i| is_node(i)).collect();
-    for (at_i, &i) in nodes.iter().enumerate() {
-        let Some((ki, (pi, si, _))) = info(i) else {
-            continue;
-        };
-        for &j in nodes.iter().skip(at_i + 1) {
-            let Some((kj, (pj, sj, _))) = info(j) else {
-                continue;
-            };
-            let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
-            if kj.cell != ki.cell && d <= si + sj {
-                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-                if let Some(p) = parent.get_mut(ri.max(rj)) {
-                    *p = ri.min(rj);
-                }
-            }
-        }
-    }
     // The port at an arc's other end, by port.
     let mut other: Vec<Option<usize>> = vec![None; keys.len()];
     for a in arcs {
@@ -4277,11 +4501,55 @@ pub(super) fn link(
         let hi = a[0].max(a[1]).min(s[0].max(s[1]));
         lo < hi
     };
+    let mut pairs: Vec<[usize; 2]> = Vec::new();
+    let mut crowds: Vec<Crowd> = Vec::new();
+    let mut crowded = vec![false; keys.len()];
+    // The crowd of port `i`, refused there: its ports leave the pairing.
+    let mut crowd_at = |i: usize, crowded: &mut [bool]| {
+        let apart = |p: Point2, q: Point2| (p.x - q.x).abs() + (p.y - q.y).abs();
+        let mut members = vec![i];
+        let mut next = 0;
+        while let Some((_, (p, s, _))) = members.get(next).and_then(|&m| info(m)) {
+            next += 1;
+            for &j in &ends {
+                let near =
+                    info(j).is_some_and(|(_, (q, t, _))| !on_rim(q) && apart(p, q) <= s.max(t));
+                if near && !members.contains(&j) {
+                    members.push(j);
+                }
+            }
+        }
+        // A piece's own node there: an arc of the crowd's ends at it, or it lies beside one.
+        let beside = |n: usize| {
+            let joined = |m: usize| other.get(m).copied().flatten() == Some(n);
+            info(n).is_some_and(|(_, (pn, sn, _))| {
+                members.iter().any(|&m| {
+                    joined(m) || info(m).is_some_and(|(_, (p, s, _))| apart(p, pn) <= s + sn)
+                })
+            })
+        };
+        let key = |x: &usize| keys.get(*x).copied();
+        crowds.push(Crowd {
+            nodes: (nodes.iter().filter(|&&n| beside(n)))
+                .filter_map(key)
+                .collect(),
+            ports: members.iter().filter_map(key).collect(),
+            stall: info(i).map_or_else(
+                || unresolved_at(ne.mid(), 0.0),
+                |(_, (p, s, _))| unresolved_at(p, s),
+            ),
+        });
+        for m in members {
+            if let Some(c) = crowded.get_mut(m) {
+                *c = true;
+            }
+        }
+    };
     for &i in &ends {
         let Some((ki, (pi, si, span_i))) = info(i) else {
             continue;
         };
-        if on_rim(pi) || bridged.get(i) == Some(&true) {
+        if on_rim(pi) || bridged.get(i) == Some(&true) || crowded.get(i) == Some(&true) {
             continue;
         }
         let mut found = Vec::new();
@@ -4309,7 +4577,8 @@ pub(super) fn link(
                 })
             });
             if found.is_empty() {
-                return Err(unresolved_at(pi, si));
+                crowd_at(i, &mut crowded);
+                continue;
             }
             // Knots closer together than the slack (a net whose knot vector holds a few
             // distinct values within ulps of one knot, e.g. 0.2499999999999984 and
@@ -4498,21 +4767,66 @@ pub(super) fn link(
         }
         match found.as_slice() {
             [] => {}
-            [j] => {
-                if bridged.get(*j) == Some(&true) {
-                    return Err(unresolved_at(pi, si));
-                }
-                let (ri, rj) = (root(&mut parent, i), root(&mut parent, *j));
-                if let Some(slot) = parent.get_mut(rj) {
-                    *slot = ri;
-                }
+            [j] if bridged.get(*j) != Some(&true) => {
+                pairs.push([i, *j]);
                 for x in [i, *j] {
                     if let Some(b) = bridged.get_mut(x) {
                         *b = true;
                     }
                 }
             }
-            _ => return Err(unresolved_at(pi, si)),
+            _ => crowd_at(i, &mut crowded),
+        }
+    }
+    // A pair made before its crowd was met is the crowd's.
+    let pairs = (pairs.iter())
+        .filter(|p| !p.iter().any(|&x| crowded.get(x) == Some(&true)))
+        .filter_map(|&[i, j]| Some([keys.get(i).copied()?, keys.get(j).copied()?]))
+        .collect();
+    Paired { pairs, crowds }
+}
+
+/// The chains of `arcs` joined through the ports `pairs` pairs.
+fn chains(
+    ne: &Extent2d,
+    arcs: &[ArcOut],
+    ports: &BTreeMap<PortKey, Port>,
+    touched: &[Extent2d],
+    pairs: &[[PortKey; 2]],
+) -> Result<Vec<Chain>, StallAt> {
+    let entries: Vec<(PortKey, Port)> = ports.iter().map(|(k, v)| (*k, *v)).collect();
+    let keys: Vec<PortKey> = entries.iter().map(|(k, _)| *k).collect();
+    let index: BTreeMap<PortKey, usize> = keys.iter().enumerate().map(|(i, k)| (*k, i)).collect();
+    let info = |i: usize| entries.get(i).copied();
+    let on_rim = |uv: Point2| on_rim(ne, touched, uv);
+    let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);
+    let mut parent: Vec<usize> = (0..keys.len()).collect();
+    // One node seen from two cells (it lies on their common edge) is one node.
+    let nodes: Vec<usize> = (0..keys.len()).filter(|&i| is_node(i)).collect();
+    for (at_i, &i) in nodes.iter().enumerate() {
+        let Some((ki, (pi, si, _))) = info(i) else {
+            continue;
+        };
+        for &j in nodes.iter().skip(at_i + 1) {
+            let Some((kj, (pj, sj, _))) = info(j) else {
+                continue;
+            };
+            let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
+            if kj.cell != ki.cell && d <= si + sj {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                if let Some(p) = parent.get_mut(ri.max(rj)) {
+                    *p = ri.min(rj);
+                }
+            }
+        }
+    }
+    for [i, j] in pairs {
+        let (Some(&i), Some(&j)) = (index.get(i), index.get(j)) else {
+            continue;
+        };
+        let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+        if let Some(slot) = parent.get_mut(rj) {
+            *slot = ri;
         }
     }
     // Incidence by root.

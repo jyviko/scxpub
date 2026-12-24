@@ -514,6 +514,7 @@ impl Rests {
 #[derive(Debug)]
 pub(crate) struct Sampling {
     proofs: Proofs,
+    promotes: bool,
     taken: Vec<Taken>,
     refused: Vec<Site>,
 }
@@ -527,9 +528,17 @@ impl Sampling {
     pub(crate) const fn new(proofs: Proofs) -> Self {
         Self {
             proofs,
+            promotes: false,
             taken: Vec::new(),
             refused: Vec::new(),
         }
+    }
+
+    /// These sites with the caller's `Cx::promotes` (row `PF6194`): whether a net proved a ball is
+    /// taken as lying on it ([`Readings::one_ball`]). Off until asked.
+    pub(crate) const fn promoting(mut self, promotes: bool) -> Self {
+        self.promotes = promotes;
+        self
     }
 
     /// The answer of a decision `d` of this stage's mode: where its sampled arm ran, the
@@ -1295,7 +1304,7 @@ pub(crate) fn interferences(
     touched.2 = OwnCrossings::of(ops, pairs, budget, stop)?;
     let rails = given.rails(ops, sampling.proofs, budget, stop)?;
     let mut found = Found::default();
-    let mut readings = Readings::default();
+    let mut readings = Readings::promoting(sampling.promotes);
     let mut run = |found: &mut Found| -> Result<(), BooleanError> {
         for c in candidates(ops, &touched) {
             stop.check()?;

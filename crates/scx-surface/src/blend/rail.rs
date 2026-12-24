@@ -71,8 +71,8 @@ const MARGIN: f64 = 1.0 / 1_048_576.0;
 /// [`RailKnot::rate`].
 const PROBE: f64 = 1.0 / 1024.0;
 
-/// The relative step of the central differences a sampled rail knot takes its derivative
-/// by ([`Blend::rail_knot_sampled`]).
+/// The step of the central differences a sampled rail knot takes its derivative by, a share
+/// of the spine parameter's unit ([`super::Spine::unit`]) and `|t|` ([`Blend::rail_knot_sampled`]).
 const SAMPLED_STEP: f64 = 1.0 / 1_048_576.0;
 
 /// Where across a span a sampled rail span solves the station it measures its deviation
@@ -2146,7 +2146,7 @@ impl Blend {
         side: Approach,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
     ) -> Result<[f64; 4], E> {
-        let d = SAMPLED_STEP * (1.0 + t.abs());
+        let d = SAMPLED_STEP * (self.spine().unit() + t.abs());
         // which way the difference reads: +1 above a turning knot (or at it from above),
         // -1 below it, none (central) away from one
         let one_sided = self

@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point one_turned_45
   note A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart.

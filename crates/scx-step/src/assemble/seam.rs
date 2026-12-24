@@ -39,7 +39,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Closest, Definition, Generator, PcurveError, Pole, Revolution, Sphere, Surface, pcurve_of,
+    Closest, Definition, Generator, PcurveError, Pole, Revolution, Surface, pcurve_of,
 };
 use std::sync::Arc;
 
@@ -50,9 +50,12 @@ use about::{
     winds,
 };
 
+use outside::Outside;
+
 mod about;
 mod bands;
 mod lunes;
+mod outside;
 mod round_slit;
 mod slit;
 
@@ -1546,13 +1549,36 @@ impl Assembler<'_> {
                 if self.sphere_round_slit(fi, entity, &surface, &nat, &inner, work)? {
                     return Ok(());
                 }
-                // A sphere face that is the outside of its one loop: seated so the loop winds
-                // round the new axis, it gets its seam to the lower pole as a cap does.
-                if let Some(seated) = self.sphere_outside(fi, &surface, &nat, &lifted, work)
-                    && let Some(f) = self.faces.get_mut(fi)
-                {
-                    f.surface = seated;
-                    f.given.clear();
+                // A sphere face that is the outside of its loops: seated so one of them winds
+                // round the new axis, it gets its seam to the lower pole as a cap does; or,
+                // where no seat has room for that, the sphere's own seam as its outer bound.
+                match self.sphere_outside(&surface, fi, &nat, &lifted) {
+                    Some(Outside::Seated(seated)) => {
+                        if let Some(f) = self.faces.get_mut(fi) {
+                            f.surface = seated;
+                            f.given.clear();
+                        }
+                        return self.seam_face(fi, work);
+                    }
+                    Some(Outside::Meridian(u)) => {
+                        let Some(seam) = self.whole_meridian(&surface, &mut points, u)? else {
+                            return wait(Waits::Seamless);
+                        };
+                        return self.add_seam(fi, entity, seam);
+                    }
+                    None => {}
+                }
+                // A face on a revolution closed at both poles that is the outside of its loops:
+                // the revolution's own seam is its outer bound.
+                if let Some(u) = self.revolved_outside(&surface, fi, &nat) {
+                    let Some(seam) = self.whole_meridian(&surface, &mut points, u)? else {
+                        return wait(Waits::Seamless);
+                    };
+                    return self.add_seam(fi, entity, seam);
+                }
+                // One that says it is the outside of its one rim where a face beside it that is
+                // right itself says the rim is written the wrong way round: the rim turned.
+                if self.turn_contradicted_rim(&surface, fi, &nat) {
                     return self.seam_face(fi, work);
                 }
                 // A torus face that is the outside of its loops: the torus less what they
@@ -1569,7 +1595,7 @@ impl Assembler<'_> {
                 return Ok(());
             }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
-                self.whole_sphere(&surface, &mut points, 0.0)?
+                self.whole_meridian(&surface, &mut points, 0.0)?
             }
             // A sphere less holes that all miss its seam, as OpenCASCADE writes a ball with
             // holes: a `VERTEX_LOOP` at a pole and one loop per rim, none winding round the
@@ -1577,7 +1603,7 @@ impl Assembler<'_> {
             // meridian from pole to pole clear of them all is its outer bound.
             [] if matches!(surface, Surface::Sphere(_)) && self.at_poles(&points, &ps) => {
                 match self.clear_meridian(&surface, &nat, &points) {
-                    Some(u) => self.whole_sphere(&surface, &mut points, u)?,
+                    Some(u) => self.whole_meridian(&surface, &mut points, u)?,
                     None => return wait(Waits::VertexLoop),
                 }
             }
@@ -1694,60 +1720,6 @@ impl Assembler<'_> {
         None
     }
 
-    /// The sphere of face `fi` seated to make it the outside of its one loop (the pin's
-    /// `complete_sphere_outside`, #15046, #25090), or `None` to leave the face as read. A loop
-    /// that winds round neither the axis nor a pole encloses a patch, and run clockwise about
-    /// the sphere's outward normal it bounds all the rest of the sphere: a ball written as two
-    /// faces sharing one loop, a cap and the rest round it, has the rest so, and read as the
-    /// cap turned over it comes in with both faces on the cap. The face is taken as the rest
-    /// only where a face beside it settles the loop's way round ([`Self::patch_beside`]): one
-    /// on the same sphere facing the same way, or a plane whose loops are proved the right way
-    /// round (a ball cut flat). Its sphere is then turned about its centre (the same surface):
-    /// the axis towards the loop's mean point, so the upper pole is inside the patch, and the
-    /// x axis through the loop's first vertex. The loop must then run once round the new axis
-    /// the way `u` falls, read from its exact pcurves ([`Self::lift`]): the face holds the lower
-    /// pole and the seam pass gives it its seam there.
-    fn sphere_outside(
-        &self,
-        fi: usize,
-        surface: &Surface,
-        nat: &[Vec<(EdgeId, Sense)>],
-        lifted: &[Lifted],
-        work: &mut Work<'_>,
-    ) -> Option<Surface> {
-        let Surface::Sphere(sphere) = surface else {
-            return None;
-        };
-        let ([l], [lift]) = (nat, lifted) else {
-            return None;
-        };
-        let centre = sphere.frame().origin();
-        let (radius, reach) = (sphere.radius().mm(), self.allowance());
-        let same = |g: &Surface| {
-            matches!(g, Surface::Sphere(o)
-                if (o.frame().origin() - centre).length() <= reach
-                    && (o.radius().mm() - radius).abs() <= reach)
-        };
-        if !self.patch_beside(fi, same) {
-            return None;
-        }
-        let mut sum = Vec3::default();
-        let mut n = 0.0;
-        for u in &lift.uses {
-            let curve = &self.edge_in(u.edge)?.curve;
-            for &t in &u.ts {
-                sum += curve.point(t) - centre;
-                n += 1.0;
-            }
-        }
-        let up = sum * (1.0 / n);
-        let start = self.point_of(lift.uses.first()?.start)? - centre;
-        let frame = Frame::new(centre, up, start)?;
-        let seated = Surface::Sphere(Sphere::new(frame, sphere.radius(), sphere.sense()).ok()?);
-        let again = self.lift(l, &seated, &poles(&seated), work)?;
-        (again.turns == [-1, 0]).then_some(seated)
-    }
-
     /// Where the seams of the torus of face `fi` go when the face is the outside of its
     /// loops (the pin's `complete_outsides` for a torus, #17930, #20550), or `None` to leave
     /// the face as read. On a torus, closed both ways, a loop that winds round neither way
@@ -1759,7 +1731,7 @@ impl Assembler<'_> {
     /// where the pin integrates 16 samples a use), and a face beside it must settle the way
     /// round ([`Self::patch_beside`]): one on a torus facing the same way (this torus, or
     /// another, as two rings joined are each the torus less the disc inside the other), or a
-    /// plane whose loops are proved the right way round. Not a sphere: a torus beside a
+    /// plane, a cylinder or a cone whose loops are proved the right way round. Not a sphere: a torus beside a
     /// sphere would be completed alone, and the pair stays as read, as in the pin.
     ///
     /// The seams go through the middle of the widest stretch of `u` and of `v` the loops
@@ -1796,7 +1768,16 @@ impl Assembler<'_> {
                 return Ok(None);
             }
         }
-        if !self.patch_beside(fi, |g| matches!(g, Surface::Torus(_))) {
+        let mine: Vec<(EdgeId, Sense)> = self
+            .faces
+            .get(fi)
+            .into_iter()
+            .flat_map(|f| f.loops.iter().flatten().copied())
+            .collect();
+        if !self.patch_beside(fi, &mine, |g| match g {
+            Surface::Torus(t) => Some(t.sense() == torus.sense()),
+            _ => None,
+        }) {
             return Ok(None);
         }
         let (major, minor) = (torus.major().mm(), torus.minor().mm());
@@ -1859,57 +1840,6 @@ impl Assembler<'_> {
             near.extend(proved);
         }
         Ok(near)
-    }
-
-    /// A face sharing an edge with face `fi` settles its loops' way round (the pin's
-    /// `patch_beside`): it lies on a surface `same` takes for face `fi`'s and faces the same
-    /// way, or it lies on a plane whose loops are the right way round
-    /// ([`Self::plane_settled`]) and runs every edge it shares with face `fi` against face
-    /// `fi`, as two faces of a closed shell run an edge they share.
-    fn patch_beside(&self, fi: usize, same: impl Fn(&Surface) -> bool) -> bool {
-        let Some(f) = self.faces.get(fi) else {
-            return false;
-        };
-        let mine: Vec<(EdgeId, Sense)> = f.loops.iter().flatten().copied().collect();
-        let mut planes = Vec::new();
-        for (gi, g) in self.faces.iter().enumerate() {
-            let beside = g
-                .loops
-                .iter()
-                .flatten()
-                .any(|&(e, _)| mine.iter().any(|&(m, _)| m == e));
-            if gi == fi || !beside {
-                continue;
-            }
-            if g.natural == f.natural && same(&g.surface) {
-                return true;
-            }
-            if matches!(g.surface, Surface::Plane(_)) {
-                planes.push(gi);
-            }
-        }
-        planes.into_iter().any(|gi| {
-            let Some(g) = self.faces.get(gi) else {
-                return false;
-            };
-            let against: Vec<bool> = g
-                .loops
-                .iter()
-                .flatten()
-                .flat_map(|&(ge, gs)| {
-                    mine.iter()
-                        .filter(move |&&(e, _)| e == ge)
-                        .map(move |&(_, s)| s != gs)
-                })
-                .collect();
-            !against.is_empty() && against.iter().all(|&a| a) && self.plane_settled(gi)
-        })
-    }
-
-    /// Face `gi`, on a plane, has its loops the right way round (the pin's `plane_settled`,
-    /// [`Self::plane_way`]).
-    fn plane_settled(&self, gi: usize) -> bool {
-        self.plane_way(gi) == Some(true)
     }
 
     /// Whether face `gi`, on a plane, has its loops the right way round: written about the
@@ -2031,18 +1961,18 @@ impl Assembler<'_> {
         blocked.widest_clear().map(|a| frame.u_at(a))
     }
 
-    /// A sphere bounded by points alone, or by points and loops a meridian at `u` misses: that
-    /// meridian, from the south pole to the north.
-    fn whole_sphere(
+    /// A surface closed at two poles (a sphere, or a revolution whose generator ends on its
+    /// axis) bounded by points alone, or by points and loops a meridian at `u` misses: that
+    /// meridian, from the lower pole to the upper.
+    fn whole_meridian(
         &mut self,
         surface: &Surface,
         points: &mut Vec<VertexId>,
         u: f64,
     ) -> Result<Option<Seam>> {
-        let Surface::Sphere(s) = surface else {
+        let [south, north] = poles(surface)[..] else {
             return Ok(None);
         };
-        let [south, north] = s.poles();
         let Some((curve, interval)) = seam_curve(
             surface,
             Point2 { x: u, y: south.v },
@@ -3297,6 +3227,7 @@ mod tests {
     use super::*;
     use scx_curve::Circle2;
     use scx_num::frame::Frame2;
+    use scx_surface::Sphere;
 
     /// The upper half of a sphere of radius 5 about `(1, 2, 0)` as its rational B-spline,
     /// closed round its axis, its top row of control points (one point, the pole) spread to a

@@ -4770,12 +4770,18 @@ impl Found {
         for (c, _) in &mut found.curves {
             c.pcurves = [None, None];
         }
-        let stated = answer.bound().map(|curve| Stated {
-            curve,
-            on_surface: [0.0; 2],
-            definitions: None,
-        });
-        found.stated.fill(stated);
+        // A curve standing `near` off the reading's section stands that and the gap off the nets.
+        let bound = answer.bound();
+        for ((c, _), stated) in found.curves.iter().zip(&mut found.stated) {
+            *stated = bound.map(|curve| Stated {
+                curve: match curve {
+                    CurveBound::ToIntersection(d) => CurveBound::ToIntersection(d + c.near),
+                    CurveBound::ToSurfaces(d) => CurveBound::ToSurfaces(d + c.near),
+                },
+                on_surface: [0.0; 2],
+                definitions: None,
+            });
+        }
         Some(found)
     }
 
@@ -7515,6 +7521,10 @@ fn pairs<'o>(
             }
         } else if let Some(region) =
             same_sphere([sa, sb], [face_a, face_b], [&ua, &ub], reach, budget)?
+        {
+            Found::shared(region)
+        } else if let Some(region) =
+            readings.one_ball(ops, [face_a, face_b], [&ua, &ub], reach, budget, stop)?
         {
             Found::shared(region)
         } else {

@@ -434,7 +434,9 @@ fn round_at(
 /// Empty where there is none, where an ask is not a circular round of one radius, or where
 /// fewer than three edges are asked (four, or three with a closed one). The work is a count
 /// of each asked edge's vertices' edge ends; only a vertex of four asked edge ends at one
-/// radius reads its faces' planes, its edges' directions and its edges' convexity.
+/// radius reads its faces' planes, its edges' directions and its edges' convexity. `promotes`
+/// ([`Cx::promotes`]) is whether a net at a vertex may be read as a ball or plane, for whether two
+/// of a ball's rims touch there.
 ///
 /// # Errors
 ///
@@ -443,6 +445,7 @@ pub(crate) fn plan(
     body: &Brep,
     asks: &[BlendAsk],
     acc: Accuracy,
+    promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Touching>, PlanError> {
@@ -486,7 +489,10 @@ pub(crate) fn plan(
             };
             // two rim circles of a ball: their rounds meet in a sharp line, continuous from the
             // smaller balls (decision D97, row PF6404), where the pin rolls the ball on
-            if crate::crease::rims_touch(body, v, body.resolution().approx().mm()).is_some() {
+            let tol = body.resolution().approx().mm();
+            let mut nets = crate::crease::Nets::new(promotes);
+            nets.read_beside(body, ends.iter().map(|x| x.edge), tol, budget, stop)?;
+            if crate::crease::rims_touch(body, &nets, v, tol).is_some() {
                 continue;
             }
             let Some(round) = round_at(body, v, &edges, radius, acc, budget, stop)? else {
@@ -688,7 +694,7 @@ pub(crate) fn first(
         return Ok(None);
     };
     let mut budget = cx.budget();
-    let rounds = plan(body, asks, acc, &mut budget, cx.stop);
+    let rounds = plan(body, asks, acc, cx.promotes(), &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used());
     let rounds = rounds.map_err(InsertError::Plan)?;
     if rounds.is_empty() {

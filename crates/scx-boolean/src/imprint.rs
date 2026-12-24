@@ -65,6 +65,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_ssi::general::CurveBound;
 use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_surface_gap_then};
 
@@ -4421,7 +4422,24 @@ impl Fan {
     /// elsewhere, `off` the uv point of some point a little along a half-edge leaving it.
     fn new(surface: &Surface, point: Point3, at: Point2, pole: bool, off: Option<Point2>) -> Self {
         let domain = surface.domain();
-        let seams = [domain.u.period(), domain.v.period()];
+        // A net that closes across its ends without recording a period has a seam all the same:
+        // a curve tangent to it at the pole has its tangent's place at one end of the domain
+        // and its chord's at the other (row PF4788, a ball's net).
+        // perf: such a net's closure is proved once more for each such vertex.
+        let net = match surface {
+            Surface::Nurbs(net) => Some(&**net),
+            Surface::Procedural(p) => p.exact_net(),
+            _ => None,
+        };
+        let closed = |axis| {
+            let net = net.filter(|n| n.closes(axis))?;
+            let (a, b) = net.knot_vector(axis).ends();
+            Some(b - a)
+        };
+        let seams = [
+            domain.u.period().or_else(|| closed(ParamAxis::U)),
+            domain.v.period().or_else(|| closed(ParamAxis::V)),
+        ];
         let mut fan = Self {
             point,
             at,
@@ -4923,5 +4941,57 @@ mod loops_error_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pole_fans {
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::Surface;
+
+    use super::Fan;
+
+    /// A closed double cone's half on a net, apex at the origin: a square of side 2 at `z = 1`
+    /// drawn to a point, closed across `u` with no period recorded.
+    fn tent() -> Surface {
+        let ring = [
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+        ];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [[0.0, 0.0, 0.0], [x, y, 1.0]])
+            .collect();
+        let u = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+        assert!(net.period(ParamAxis::U).is_none(), "no period is recorded");
+        Surface::from(net)
+    }
+
+    /// Places either side of the seam of a net that closes without a period are near each other
+    /// round the pole: a curve tangent to the seam has its tangent's place at one end of the
+    /// domain and its chord's at the other.
+    #[test]
+    fn a_closed_nets_places_wrap_at_its_seam() {
+        let fan = Fan::new(
+            &tent(),
+            Point3::ORIGIN,
+            Point2::ORIGIN,
+            true,
+            Some(Point2::new(0.0, 0.1)),
+        );
+        assert_eq!(fan.period, Some(1.0));
+        let (past, before) = (fan.key(0.004, 0.996).1, fan.key(0.996, 0.004).1);
+        let (near, far) = (past.min(before), past.max(before));
+        assert!(
+            (near - 0.008).abs() < 1e-12 && (far - 0.992).abs() < 1e-12,
+            "{near} {far}"
+        );
     }
 }

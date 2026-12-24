@@ -1204,15 +1204,25 @@ pub enum InsertError {
     /// A size too large for the body: a chamfer too wide for the others at its corner (the
     /// mitre point of their planes lies outside the corner, so neither the facet nor the
     /// mitre closes it, row `BL43`), or a blend whose faces overlap or leave the part (rows
-    /// `BL42`). `fits` is the largest size of `edge`'s ask ([`Size::scale`]) that builds, the
-    /// asks held in their ratios. Where rounds' bands meet or a rail leaves its faces it is
-    /// the pin's fit of that cause, read at stations ([`FIT_BASIS`](crate::FIT_BASIS));
-    /// otherwise the blend was built at it to find it. Made by [`InsertError::too_large`].
+    /// `BL42`). `fits` is a size of `edge`'s ask ([`Size::scale`]) for which the blend was built, or 0.
+    /// Asks of one size build with every one at it. Asks of several sizes build, with `edge`'s
+    /// at `fits`, in at least one of two readings, tried in this order:
+    /// - every ask scaled by the same factor, their ratios held;
+    /// - the larger asks brought down, or the others held, never both tried: where the named
+    ///   ask and a matching ask of the same kind each have one length, the matching ask's own
+    ///   size being `fits` (unequal rounds on a smooth chain), every larger ask of that kind is
+    ///   brought down to `fits` (radii 0.6, 0.4 and 0.6 name 0.4 for 0.4 three times over),
+    ///   whatever asks of another kind or of two lengths stand beside them; everywhere else the
+    ///   other asks stay as they were given.
+    ///
+    /// Which of the two built is not said, nor that `fits` is the largest size that builds: where
+    /// rounds' bands meet or a rail leaves its faces, `fits` is the pin's fit of that cause, read
+    /// at stations ([`FIT_BASIS`](crate::FIT_BASIS)). Made by [`InsertError::too_large`].
     TooLarge {
         /// An edge of the ask that limits: for a corner, the chamfer's.
         edge: EdgeId,
-        /// The largest size that builds, in mm; 0 where none is named: the blend of one
-        /// size was built at its fit and refused ([`blend_with`], the pin's #27797).
+        /// A size that builds, in mm, as read above; 0 where none is named: the blend was
+        /// built at its fit and refused ([`blend_with`], the pin's #27797).
         fits: f64,
         /// Where the bound is, where the fit names it: the face a rail runs off or the
         /// bands meet on (the pin's `FaceFit` and `BandFit`, #24997).
@@ -1320,6 +1330,8 @@ impl InsertError {
                         step:
                             crate::mixed::ThreeTwoStep::UnblendedNotLine { .. }
                             | crate::mixed::ThreeTwoStep::Folded { .. }
+                            | crate::mixed::ThreeTwoStep::SenseUndecided { .. }
+                            | crate::mixed::ThreeTwoStep::FlatCorner { .. }
                             | crate::mixed::ThreeTwoStep::SplitAcrossPasses { .. },
                     }),
                 ..
@@ -2688,8 +2700,10 @@ enum FitIn {
 /// alone, at that fit (the same options): once, but for the case below. Where it builds, `refused`
 /// stands; where it is refused for any cause (a ball standing still at the fit included,
 /// row `PF3315`), `refused` names no size ([`unnamed`]), keeping its edge, face and site.
-/// Any other refusal is `refused` as it is. A stop or an exhausted budget of the build is
-/// the answer.
+/// A refusal as too large of asks of several sizes, or of a size of two numbers, is built the
+/// same way in the two readings such a size has ([`of_several_sizes`], row `PF7080`), and names
+/// it where either builds: a fit read on two of the edges says nothing of the others. Any other
+/// refusal is `refused` as it is. A stop or an exhausted budget of the build is the answer.
 ///
 /// Not a retry: the answer is always the refusal; the build only decides whether the size
 /// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
@@ -2712,7 +2726,9 @@ enum FitIn {
 // reaching here as itself (PF3394: the bridged block's round 1e-5 under its bound 46.8M ->
 // 85.6M instructions, the pin 376.9M), measured in its 88 section. A ball folding round rounds
 // of its own ask (PF7081): two to seven blends on the torus's corner, all but the last stopping
-// at the folding.
+// at the folding. Asks of several sizes (PF7080): one blend more, or two where the first reading
+// does not build (the wall 2 wide, instructions under Sample / Prove: two chamfers 0.5M -> 4.9M /
+// 7.1M, the pin 31M; four, both readings refused, 1.0M -> 2.9M, the pin 59M).
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2721,7 +2737,17 @@ fn fit_named_if_built(
     cx: &mut Cx<'_>,
 ) -> InsertError {
     let Some(mut at) = NamedSize::of(asks, &refused) else {
-        return refused;
+        let Some(readings) = of_several_sizes(asks, &refused) else {
+            return refused;
+        };
+        for each in readings {
+            match blend_given(body, &each, opts, cx) {
+                Ok(_) => return refused,
+                Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return e,
+                Err(_) => {}
+            }
+        }
+        return unnamed(refused);
     };
     let began = Began::now(cx);
     let mut size = at.fits;
@@ -2746,6 +2772,83 @@ fn fit_named_if_built(
         size = met;
     }
     unnamed(refused)
+}
+
+/// The two readings of the size [`InsertError::TooLarge`] names for asks of no one size
+/// ([`NamedSize::of`]), as the asks to build (row `PF7080`): every ask in the ratio of that size
+/// to the one its edge is asked at (two chamfers' bands that meet), then its edge's ask alone at
+/// it, the others held (a chamfer too wide for the others at its corner, [`corner::too_large`]).
+/// Where the named ask and a matching ask of the same kind each have one length, the size named
+/// being the matching ask's own, the second is every larger ask of that kind brought down to
+/// it, whatever other asks stand beside them: unequal rounds joined on a smooth chain,
+/// which build on one radius ([`unequal_join_fit`]), and two larger ones beside one smaller do
+/// not with one of them alone. Both have the edge named at the size named, its largest
+/// length at that number itself ([`corner::size_at`]): a body built with that edge at another
+/// size says nothing of it.
+/// `None` where `refused` is another refusal, names no size, or the asks are of one size; empty
+/// where there is nothing to build: an edge of none of the asks, a size not under the one asked
+/// (which is refused itself). A reading with a law to scale is left out.
+fn of_several_sizes(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<Vec<BlendAsk>>> {
+    let InsertError::TooLarge { edge, fits, .. } = *refused else {
+        return None;
+    };
+    let one = |s: &crate::Size| {
+        use crate::{Chamfer, Size};
+        matches!(
+            s,
+            Size::Radius(_) | Size::ChordWidth(_) | Size::Chamfer(Chamfer::Equal(_))
+        )
+    };
+    let first = &asks.first()?.size;
+    if fits <= 0.0 || (one(first) && asks.iter().all(|a| a.size == *first)) {
+        return None;
+    }
+    let Some(named) = asks.iter().position(|a| a.edges.contains(&edge)) else {
+        return Some(Vec::new());
+    };
+    let of_edge = &asks.get(named)?.size;
+    let k = fits / of_edge.scale().mm();
+    if k >= 1.0 {
+        return Some(Vec::new());
+    }
+    // the smaller ask's own size, not one scaled to it: a rounding apart is unequal again
+    let alike = |s: &crate::Size| core::mem::discriminant(s) == core::mem::discriminant(of_edge);
+    let own = asks
+        .iter()
+        .map(|a| &a.size)
+        .find(|s| one(of_edge) && one(s) && alike(s) && s.scale().mm() == fits);
+    // the size named itself, not one divided and multiplied back
+    let at_fits = corner::size_at(of_edge, fits);
+    let down = |to: &crate::Size| -> Vec<BlendAsk> {
+        let larger = |a: &BlendAsk| one(&a.size) && alike(&a.size) && a.size.scale().mm() > fits;
+        asks.iter()
+            .map(|a| BlendAsk {
+                size: if larger(a) { to } else { &a.size }.clone(),
+                ..a.clone()
+            })
+            .collect()
+    };
+    let scaled = |alone: bool| -> Option<Vec<BlendAsk>> {
+        asks.iter()
+            .enumerate()
+            .map(|(i, a)| {
+                let size = if i == named {
+                    at_fits.clone()?
+                } else if alone {
+                    a.size.clone()
+                } else {
+                    corner::scaled_size(&a.size, k)?
+                };
+                Some(BlendAsk { size, ..a.clone() })
+            })
+            .collect()
+    };
+    Some(
+        [scaled(false), own.map(down).or_else(|| scaled(true))]
+            .into_iter()
+            .flatten()
+            .collect(),
+    )
 }
 
 /// The most sizes [`fit_named_if_built`] builds for one refusal: on the torus's corner two to
@@ -6286,9 +6389,18 @@ fn blend_turned(
         // not size, and the overflow goes on as before, as does one whose bands do not meet.
         // perf: the bands' search runs once on such a refusal, only where two asked edges
         // share a face and no vertex (measured in the PF4208 slice's 88 section)
-        // (a chamfer's foot judged for the wall's route, row PF6951, goes there as it is)
+        // (a chamfer's foot judged for the wall's route, row PF6951, goes there as it is; so
+        // does a lens between two rounds of one ball, row PF7547: how far they run together is
+        // measured there, and the bands' fit is of walls, not of the ball between two rims)
         Err(e @ InsertError::Unrolled { .. })
-            if wall_stopped(asks, &e, opts).is_none() && bands_share_a_face(body, asks) =>
+            if !matches!(
+                &e,
+                InsertError::Unrolled {
+                    why: RollWhy::LensUnresolved { .. },
+                    ..
+                }
+            ) && wall_stopped(asks, &e, opts).is_none()
+                && bands_share_a_face(body, asks) =>
         {
             match walls_meeting(body, asks, carry, cx)? {
                 Some(refused) => return Err(refused),
@@ -8234,7 +8346,55 @@ fn bands_meetings(
     found.extend(chamfer_bands_meet(
         body, asks, &chamfers, every, budget, cx.stop,
     )?);
+    past_rims(body, asks, &mut found, budget, cx)?;
     Ok(found)
+}
+
+/// Drops of `found` the meetings of a groove's junction round with the round of the groove's
+/// own rim: the rim's round gives way to the junction's there ([`crate::groove_ring::merging`],
+/// row `PF6364`), so both build past it and it bounds neither size. Named, it hid what does
+/// refuse the blend (row `PF7080`: the top edges' rounds crossing, refused as 0.6687 of the
+/// groove's, at which they still cross).
+// perf: plans the blend once more, only on a refusal where two bands meet on a torus or a NURBS
+// face (PF7080, the groove's rim and junction at 1 with the top edges at 5, instructions with the
+// band test before the turns: 20.0G -> 20.6G under Sample, 46.9G -> 49.1G under Prove, the pin
+// 80.6G)
+fn past_rims(
+    body: &Brep,
+    asks: &[BlendAsk],
+    found: &mut Vec<Meeting>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let curved = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Torus(_) | Surface::Nurbs(_)))
+    };
+    if !found.iter().any(|m| curved(m.site.face)) {
+        return Ok(());
+    }
+    let planned = crate::plan::plan_after(
+        body,
+        asks,
+        Earlier::default(),
+        cx.doc.resolution().approx(),
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+    );
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        // no plan, so no round gives way: every meeting bounds
+        Err(_) => return Ok(()),
+    };
+    match crate::groove_ring::merging(body, &plan, asks, budget, cx) {
+        Ok(Some(with)) => found.retain(|m| !with.gives_way(&plan, m.edges)),
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Ok(None) | Err(_) => {}
+    }
+    Ok(())
 }
 
 /// Row `PF4209`: the least meeting of `found` past the bands rule B builds. Equal bands that
@@ -9203,7 +9363,7 @@ fn rims_give_way(
     for (i, a) in asks.iter().enumerate() {
         let chains = plan.chains().iter().enumerate();
         let edges: Vec<EdgeId> = chains
-            .filter(|(k, c)| !with.junctions.contains(k) && c.ask() == i)
+            .filter(|(k, c)| !with.junctions.contains_key(k) && c.ask() == i)
             .flat_map(|(_, c)| links(c))
             .collect();
         if !edges.is_empty() {
@@ -11478,7 +11638,8 @@ fn room_left(
     let room = corner::saddle::ROOM * body.resolution().approx().mm();
     let read = |c: &&corner::saddle::SaddleCorner| saddle.rolled || c.nets;
     for c in saddle.corners.iter().filter(read) {
-        for run in &c.runs {
+        // a crease's corner has one run (row PF7351)
+        for run in c.runs.iter().filter(|r| !r.is_empty()) {
             let left: f64 = run.iter().flat_map(|&e| left_of(done, e)).map(least).sum();
             if left <= room {
                 return Err(InsertError::RollRefused {
@@ -11765,11 +11926,8 @@ fn saddle_ahead(
     );
     let found = match plan {
         // a corner the passes refuse beside nets does not go ahead (row PF7566)
-        Ok(plan) => {
-            corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop).map(|s| {
-                s.is_some_and(|s| corner::saddle::refused_beside_nets(&plan, asks, &s).is_none())
-            })
-        }
+        Ok(plan) => corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop)
+            .map(|s| s.is_some_and(|s| corner::saddle::larger_first(body, &plan, asks, s).is_ok())),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(false),
@@ -11954,7 +12112,7 @@ fn disputed_refusal(
 /// the corner's own proofs rule out (scx's defect, not a refusal of the input);
 /// [`InsertError::RollRefused`] where a rolled corner's is, or that of a corner beside nets;
 /// [`InsertError::ViaSetback`] at a corner refused beside a net
-/// ([`corner::saddle::refused_beside_nets`]).
+/// ([`corner::saddle::larger_first`]).
 fn saddle_first(
     body: &Brep,
     plan: &Plan,
@@ -11983,15 +12141,15 @@ fn saddle_first(
     let Some(saddle) = rolled.or(saddle) else {
         return Ok(None);
     };
-    // the tight corner is not built beside a net yet (rows PF7351, PF7558), and the setback fill
-    // in its place is another solid than the one asked
-    if let Some(vertex) = corner::saddle::refused_beside_nets(plan, asks, &saddle) {
-        return Err(InsertError::ViaSetback {
+    // beside nets a smaller odd round goes second, along the crease of the larger two (row
+    // PF7351); where the corners' orders do not agree the fill in its place is another solid
+    let saddle = corner::saddle::larger_first(body, plan, asks, saddle).map_err(|vertex| {
+        InsertError::ViaSetback {
             vertex,
             event: CornerEvent::Ball,
             why: SetbackWhy::UnequalSizes,
-        });
-    }
+        }
+    })?;
     let done = saddle_passes(body, plan, asks, opts, &saddle, cx, budget)?;
     // what the choice of the passes rests on, on the body: each pass traced its rounds again
     let mark = cx.scratch.owed_mark();
@@ -12135,6 +12293,8 @@ fn saddle_passes(
                         });
                     match mitre {
                         Some(mitre) => vec![mitre],
+                        // beside nets the one pass is another solid (row PF7351)
+                        None if c.nets => Vec::new(),
                         None => return Ok(None),
                     }
                 }
@@ -12502,6 +12662,10 @@ fn arc_runs_on(at: &Brep, arcs: &[EdgeId], pieces: &[Vec<EdgeId>; 2], radius: f6
     };
     let from = |run: &[EdgeId], arc: EdgeId| run.iter().any(|&e| joined(e, arc));
     let [pa, pb] = pieces;
+    // a crease runs on from its one edge and closes at its other end (row PF7351)
+    if pb.is_empty() {
+        return from(pa, head);
+    }
     let ends = (from(pa, head) && from(pb, tail)) || (from(pb, head) && from(pa, tail));
     ends && arcs
         .windows(2)
@@ -15310,6 +15474,8 @@ fn once_routed(
     let reach = vertex_reach(tol, bound);
     let mut extra = Vec::new();
     let mut points = Vec::new();
+    // what a corner's side face, extended, owes (row PF7352)
+    let mut rests: Vec<Owed> = Vec::new();
     for (v, route) in routes {
         let solve = |cause| match cause {
             CornerError::NearStraight { sine, drift } => InsertError::NearStraight {
@@ -15414,7 +15580,8 @@ fn once_routed(
             CornerRoute::ThreeTwo { edges } => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::corner(
-                    body, plan, asks, &mut all, *v, *edges, tolerance, res, budget, cx.stop,
+                    body, plan, asks, &mut all, *v, *edges, tolerance, res, &mut rests, budget,
+                    cx.stop,
                 )
                 .map_err(solve)?;
                 extra.extend(solved.faces);
@@ -15435,7 +15602,8 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::End(EndKind::OnRound { round })) => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::after(
-                    body, plan, &mut all, *v, *round, tolerance, res, budget, cx.stop,
+                    body, plan, asks, &mut all, *v, *round, tolerance, res, &mut rests, budget,
+                    cx.stop,
                 )
                 .map_err(solve)?;
                 extra.extend(solved.faces);
@@ -15595,7 +15763,7 @@ fn once_routed(
         splits: Vec::new(),
         gone: Vec::new(),
         railed: Vec::new(),
-        rests: Mutex::new(Vec::new()),
+        rests: Mutex::new(rests),
         at_zone: Vec::new(),
         pieces: Vec::new(),
         collapsed: Vec::new(),
@@ -15787,23 +15955,31 @@ fn creased(
             })
         };
         // the round's faces, each once: a face has a record for every edge it is over. One that
-        // another run's edge is over too is no strip of this run
-        let mut pieces: Vec<(FaceId, &Blend)> = Vec::new();
+        // another run's edge is over too is joined with that run's round, and its ball is its own
+        // net's: this run's covers only a part of it (row `PF7073`). It is read, never cut
+        let mut pieces: Vec<(FaceId, Blend)> = Vec::new();
+        let mut joined: Vec<FaceId> = Vec::new();
         for m in made.iter().filter(|m| run.covers(m.edge)) {
             if pieces.iter().any(|p| p.0 == m.face) {
                 continue;
             }
             let own = made.iter().all(|x| x.face != m.face || run.covers(x.edge));
-            let Some(blend) = m.blend.rolled().filter(|_| own) else {
-                return Err(refused());
+            let blend = if own {
+                m.blend.rolled().cloned()
+            } else {
+                joined.push(m.face);
+                crate::ball_crease::rolled_by(&draft, m.face)
             };
-            pieces.push((m.face, blend));
+            pieces.push((m.face, blend.ok_or_else(refused)?));
         }
         if pieces.is_empty() {
             return Err(refused());
         }
         let cut = crate::ball_crease::folding(&draft, &pieces, budget, cx.stop).and_then(
             |(face, rest)| {
+                if joined.contains(&face) {
+                    return Err(crate::ball_crease::NoCrease::Face);
+                }
                 let of = (face, rest.as_slice());
                 let half =
                     crate::ball_crease::cut(&mut draft, of, run, &runs, tol, budget, cx.stop)?;
@@ -19890,12 +20066,20 @@ impl Insert<'_> {
     /// the two rails within `tol` and 15 samples (and one per piece the meetings cut) with up
     /// to four drops each on the run's edges and the band's rail, closed form for lines and
     /// circles.
+    ///
+    /// `past_ends`: the rails are known to meet past free ends of their edges, for turns to
+    /// build ([`crossing_in_turns`]), and what is asked is whether any other two bands cross. An
+    /// overlap that runs from such a meeting is passed over: a piece of the rail every one of
+    /// whose crossings ([`InBand::meets`](crate::touch::InBand::meets)) lies past free ends of
+    /// both edges. It is that meeting that is passed over, not its pair: the same two bands
+    /// overlapping anywhere else, and every other pair, are judged as ever.
     fn bands_clear(
         &mut self,
         all: &[Vec<BlendFace>],
+        past_ends: bool,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let body = self.body;
+        let (body, reach) = (self.body, self.reach);
         let faces: Vec<(usize, usize, &BlendFace)> = all
             .iter()
             .enumerate()
@@ -20025,6 +20209,11 @@ impl Insert<'_> {
                                 | TouchError::Stopped => InsertError::Stopped,
                             })?;
                         let edges = [a.sole(), b.sole()];
+                        // an overlap that runs from meetings past free ends of both edges alone
+                        let runs_past = |x: &crate::touch::InBand| {
+                            let free = |e, q| past_free_end(body, e, &blended, q, reach);
+                            past_ends && x.runs_from(|q| edges.iter().all(|&e| free(e, q)))
+                        };
                         // whether a sample inside the band lies on rail `a`'s face
                         let mut counted = false;
                         for x in &inside {
@@ -20040,6 +20229,9 @@ impl Insert<'_> {
                                 continue;
                             }
                             counted = true;
+                            if runs_past(x) {
+                                continue;
+                            }
                             if let Some(end) = x.past_end {
                                 match self.past_end_band(
                                     &faces,
@@ -20279,8 +20471,26 @@ impl Insert<'_> {
                     _ => InsertError::Full,
                 }
             }
-        })?;
-        self.bands_clear(all, budget)?;
+        });
+        // crossings past free ends are built in turns only where no other two bands cross: the
+        // pin's one test judges every pair before it notes them (`geometry_bands_clear_other_rails`)
+        // perf: PF7080: the band test on such a refusal, before the turns; it saves both orders
+        // of them where it finds a crossing
+        if let Err(InsertError::BandsCross { past_ends, .. }) = &meetings
+            && !past_ends.is_empty()
+        {
+            match self.bands_clear(all, true, budget) {
+                // near free ends or past them, for the turns too
+                Err(InsertError::BandsCross {
+                    past_ends: p,
+                    near_ends: n,
+                    ..
+                }) if !(p.is_empty() && n.is_empty()) => {}
+                other => other?,
+            }
+        }
+        let meetings = meetings?;
+        self.bands_clear(all, false, budget)?;
         // a pair that meets at no vertex has none to record what it owes: each rail's own
         // first one does
         for rail in meetings.open.into_iter().flatten() {
@@ -30666,7 +30876,7 @@ pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
         basis: Basis::Certified(Cert {
             claim: Claim::PcurveOnSurface,
             bound: length,
-            method: Method::Krawczyk,
+            method: Method::Interval,
             reads: Reads::NONE,
         }),
     }))
@@ -32483,6 +32693,91 @@ mod tests {
             }
             let off = at(30.0) + Vec3::new(0.0, 0.0, 1.0);
             assert_eq!(through(off, at(-30.0)), [true; 2], "body {n}: no place");
+        }
+    }
+
+    /// Row PF7080 (t2 1230J): a size named for asks of several sizes is judged on bodies with
+    /// its own edge at that size. An edge chamfered 2 by 1, with chamfers of 1 and 3 beside it
+    /// and 1 named on it: not the 3 brought down to 1 with the first left at 2. A single length
+    /// is at the number named to the bit (`0.1 / 0.3 * 0.3` is not 0.1), and every larger one of
+    /// its kind at a smaller ask's own size.
+    #[test]
+    fn a_size_named_is_built_with_its_edge_at_it() {
+        use super::{InsertError, of_several_sizes};
+        use crate::{BlendAsk, Chamfer, Size};
+        use scx_brep::{EdgeId, FaceId};
+        use scx_num::units::Length;
+        use scx_surface::blend::Section;
+
+        let mm = Length::from_mm;
+        let edge = |i: usize| EdgeId::from_raw(u32::try_from(i).unwrap());
+        let readings = |sizes: &[Size], fits: f64| -> Vec<Vec<Size>> {
+            let ask = |(i, size): (usize, &Size)| BlendAsk {
+                edges: vec![edge(i)],
+                size: size.clone(),
+                section: Section::Chord,
+            };
+            let asks: Vec<BlendAsk> = sizes.iter().enumerate().map(ask).collect();
+            let refused = InsertError::too_large(edge(0), fits);
+            let got = of_several_sizes(&asks, &refused).unwrap();
+            let sizes = |a: Vec<BlendAsk>| a.into_iter().map(|a| a.size).collect();
+            got.into_iter().map(sizes).collect()
+        };
+        let equal = |d: f64| Size::Chamfer(Chamfer::Equal(mm(d)));
+        let two = |first: f64, second: f64| {
+            Size::Chamfer(Chamfer::Distances {
+                first: mm(first),
+                second: mm(second),
+                along: FaceId::from_raw(0),
+            })
+        };
+        assert_eq!(
+            readings(&[two(2.0, 1.0), equal(1.0), equal(3.0)], 1.0),
+            [
+                vec![two(1.0, 0.5), equal(0.5), equal(1.5)],
+                vec![two(1.0, 0.5), equal(1.0), equal(3.0)],
+            ]
+        );
+        let round = |r: f64| Size::Radius(mm(r));
+        assert_eq!(
+            readings(&[round(0.6), round(0.4), round(0.6)], 0.4)[1],
+            [round(0.4), round(0.4), round(0.4)]
+        );
+        for got in readings(&[round(0.3), round(0.7)], 0.1) {
+            assert_eq!(got[0].scale().mm().to_bits(), 0.1_f64.to_bits());
+        }
+        // `1.0 / 49.0 * 49.0` is the float under 1: the largest length is the one named, on
+        // either face and on both
+        let along = FaceId::from_raw(0);
+        let offsets = |first: f64, second: f64| {
+            Size::Chamfer(Chamfer::Offsets {
+                first: mm(first),
+                second: mm(second),
+                along,
+            })
+        };
+        let angle = |d: f64| {
+            Size::Chamfer(Chamfer::DistanceAngle {
+                distance: mm(d),
+                angle: 0.5,
+                along,
+            })
+        };
+        let small = 20.0 * (1.0 / 49.0);
+        for (asked, named) in [
+            (two(49.0, 20.0), two(1.0, small)),
+            (two(20.0, 49.0), two(small, 1.0)),
+            (two(49.0, 49.0), two(1.0, 1.0)),
+            (offsets(49.0, 20.0), offsets(1.0, small)),
+            (offsets(20.0, 49.0), offsets(small, 1.0)),
+            (offsets(49.0, 49.0), offsets(1.0, 1.0)),
+            (angle(49.0), angle(1.0)),
+        ] {
+            let got = readings(&[asked, equal(3.0)], 1.0);
+            assert_eq!(got.len(), 2);
+            for g in got {
+                assert_eq!(g[0], named);
+            }
         }
     }
 

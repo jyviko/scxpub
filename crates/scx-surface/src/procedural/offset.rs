@@ -115,9 +115,10 @@ use super::dual::D1;
 use super::series::{self, Ser, SeriesPoint};
 use crate::Surface;
 use crate::approximate::{
-    ApproximateError, Approximation, BoxJet, Ended, NetBound, SurfaceAim, SurfaceFn, approximate,
-    approximate_budgeted, approximate_by_pieces, approximate_by_pieces_budgeted,
-    approximate_deferred, net_bound, net_bound_by_pieces, net_gap, net_gap_by_pieces,
+    ApproximateError, Approximation, BoxJet, Ended, KeepCell, NetBound, NetCells, SurfaceAim,
+    SurfaceFn, approximate, approximate_budgeted, approximate_by_pieces,
+    approximate_by_pieces_budgeted, approximate_deferred, net_bound, net_bound_by_pieces, net_gap,
+    net_gap_about, net_gap_by_pieces,
 };
 use crate::error::SurfaceError;
 
@@ -1064,6 +1065,47 @@ impl Offset {
                 Ok(outward(gap, apart))
             }
             None => net_gap(&source, &self.net, self.aim, budget, stop),
+        }
+    }
+
+    /// The pieces [`Offset::net_gap_about`] proves one by one; `None` where the net has none.
+    pub(crate) fn net_cells(&self) -> Option<NetCells> {
+        NetCells::of(&Source::new(self.def(), self.net.domain()), &*self.net).ok()
+    }
+
+    /// [`Offset::net_gap`] over the cells of the net that meet one of `boxes` alone (row PF7877):
+    /// how far the net lies from the definition at the parameters in them, the largest of the
+    /// cells' bounds, each taken through `keep` ([`net_gap_about`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Offset::net_gap`].
+    pub(crate) fn net_gap_about(
+        &self,
+        cells: (&NetCells, &[Extent2d]),
+        keep: &KeepCell<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, ApproximateError> {
+        let source = Source::new(self.def(), self.net.domain());
+        match source.polynomial(&self.net, self.aim) {
+            Some((polynomial, apart, within)) => {
+                let whole: &KeepCell<'_> =
+                    &|at, budget, prove| keep(at, budget, &mut |b| Ok(outward(prove(b)?, apart)));
+                net_gap_about(
+                    &source,
+                    true,
+                    &polynomial,
+                    cells,
+                    within,
+                    whole,
+                    budget,
+                    stop,
+                )
+            }
+            None => net_gap_about(
+                &source, false, &self.net, cells, self.aim, keep, budget, stop,
+            ),
         }
     }
 

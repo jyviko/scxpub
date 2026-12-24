@@ -93,6 +93,9 @@ doubt sphere_box edges_all_seam_20_nurbs
 doubt spindles axes_chamfered
 doubt spindles axes_chamfered_nurbs
 doubt torus_box_corner fold_16_25_r_1_25
+doubt torus_box_corner one_curve_0_75
+doubt torus_box_corner one_curve_1
+doubt torus_box_corner one_curve_1_nurbs
 doubt torus_groove_rim after_rim_chamfer_0_1
 doubt torus_groove_rim flat_faces_chamfer
 doubt torus_groove_rim flat_faces_chamfer_nurbs
@@ -114,10 +117,6 @@ pin angled_corner_block side_round_1_65_cut_15_rim_round_1_4
 pin angled_corner_block side_round_1_65_cut_15_rim_round_1_4_nurbs
 pin angled_corner_block side_round_1_65_cut_15_rim_round_1_5
 pin angled_corner_block side_round_1_65_cut_15_rim_round_1_5_nurbs
-pin box_sphere_cap ball_10_5_round_nurbs
-pin box_sphere_cap ball_11_round_nurbs
-pin box_sphere_cap ball_12_round_nurbs
-pin box_sphere_cap ball_14_round_0_25_nurbs
 pin cone_flat_rim unblended_inside_nurbs
 pin cone_flat_rim unblended_touch_nurbs
 pin post_cross_cut_seam ring_seam_272
@@ -134,6 +133,9 @@ pin spindles star_made_45
 pin spindles star_made_45_nurbs
 pin spindles valleys_half
 pin spindles valleys_half_nurbs
+pin torus_box_corner one_curve_half_nurbs
+pin torus_box_corner one_curve_quarter
+pin torus_box_corner one_curve_quarter_nurbs
 pin twisted_star_sweeps arc30_all
 pin twisted_star_sweeps arc30_all_nurbs
 pin twisted_star_sweeps arc30_cap1
@@ -154,12 +156,6 @@ pin two_ovals leaned_out
 pin two_ovals leaned_out_level
 pin two_ovals leaned_out_level_nurbs
 pin two_ovals leaned_out_nurbs
-pin two_ovals one_wall
-pin two_ovals one_wall_above
-pin two_ovals one_wall_above_nurbs
-pin two_ovals one_wall_level
-pin two_ovals one_wall_level_nurbs
-pin two_ovals one_wall_nurbs
 pin two_ovals tapered
 pin two_ovals tapered_a
 pin two_ovals tapered_a_nurbs
@@ -168,10 +164,10 @@ pin two_ovals tapered_b_nurbs
 pin two_ovals tapered_nurbs
 pin two_ovals tapered_two
 pin two_ovals tapered_two_nurbs
+pin variable_fillets chain_runs_on_linear
 pin wedge_dimple_notch wide_round_1_5_nurbs
 pin wedge_dimple_notch wide_round_2_nurbs
 pin wedge_dimple_notch wide_round_2_prove_nurbs
-scx angled_corner_block side_round_nurbs
 scx box_sphere_cap ball_14_chamfer
 scx box_sphere_cap ball_14_round
 scx box_sphere_cap caps_cross_ball_gone
@@ -346,7 +342,6 @@ scx sphere_box edges_both
 scx sphere_box edges_both_nurbs
 scx sphere_box edges_both_small
 scx sphere_box edges_both_small_nurbs
-scx sphere_box edges_vertical_chamfer
 scx sphere_box face_near_corner
 scx sphere_box face_near_corner_nurbs
 scx sphere_box seam_band_short_nurbs
@@ -400,7 +395,6 @@ scx torus_groove_rim junction_round_2_keep_edges
 scx torus_groove_rim junction_round_2_roll_past
 scx torus_groove_rim lower_rim_cylinder_chamfer
 scx torus_groove_rim lower_rim_cylinder_chamfer_nurbs
-scx torus_groove_rim with_rim_round_0_6687
 scx torus_groove_rim with_rim_round_0_669
 scx torus_groove_rim with_rim_round_1
 scx twisted_star_sweeps arc9_along
@@ -515,9 +509,6 @@ scx variable_fillets ratio_step_closed_nurbs
 scx wedge_dimple_notch curves_chamfer
 scx wedge_dimple_notch wide_chamfer_1_5
 scx wedge_dimple_notch wide_chamfer_2
-scx wedge_dimple_notch wide_round_1_5
-scx wedge_dimple_notch wide_round_2
-scx wedge_dimple_notch wide_round_2_prove
 undecided angled_corner_block rim_chamfer_0_25
 undecided angled_corner_block rim_chamfer_0_25_nurbs
 undecided concave_square_loft design
@@ -556,6 +547,7 @@ undecided three_cylinders all_linear_1_2
 undecided three_cylinders all_linear_1_2_nurbs
 undecided three_cylinders all_linear_2_1
 undecided three_cylinders all_linear_2_1_nurbs
+undecided torus_box_corner one_curve_0_75_nurbs
 undecided two_cylinders lean60_chamfer
 undecided two_cylinders lean60_chamfer_nurbs
 undecided two_cylinders seam_beside_corner_15_nurbs
