@@ -462,10 +462,19 @@ impl Slit<'_> {
             Some(Operand::from_raw(1)),
             &united.changes,
         ));
+        // and the union itself
+        said.append(&mut united.report.warnings);
         let changes = one
             .changes
             .reunite(&other.changes, united.changes, &united.body);
-        let done = Done::new(united.body, changes, united.report);
+        let mut done = Done::new(united.body, changes, united.report);
+        let seamed = super::host_seam::put_back(body, &done.body, host, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        if let Some(seamed) = seamed {
+            said = carried(&said, None, &seamed.changes);
+            done = done.then(seamed);
+            super::host_seam::name(body, host, &mut done);
+        }
         Ok(Some(Trimmed {
             done,
             said,

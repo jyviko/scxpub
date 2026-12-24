@@ -349,6 +349,83 @@ fn an_untilted_slit_is_trimmed_on_its_mirror() {
     }
 }
 
+/// A slit turned 0.001 degrees, at `0.9999 s*` under Prove: one wall's bevel ends 1.6e-5 from the
+/// corner it shares with the other's, past the zone, and it was returned with nothing on the
+/// corner to say so (the full check's `LooseEdge`; review 1241J). The corner states how far the
+/// farthest edge ends from it, and the edge's own record is not what reaches across.
+///
+/// Truth: `union_truth.py` at 200 1000 for the slit turned by that much, not for the untilted one.
+#[test]
+fn a_corner_a_bevel_ends_off_says_how_far() {
+    let (z_a, half, tilt, want) = (6.15, 5.0, 0.001, 69_018.934_710);
+    let s = 0.9999 * (10.0 + z_a) * fmath::tan(f64::to_radians(half));
+    let body = grooved_turned(true, z_a, half, tilt, Proofs::Prove);
+    let (out, _) = chamfer_under(&body, &rims(&body), s, Proofs::Prove).unwrap();
+    at_option_f("turned 0.001", &out, half, s, want);
+    let zone = out.resolution().zone().mm();
+    let stated = |r: Option<&scx_num::cert::Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+    let mut far = 0.0_f64;
+    for e in out.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        for (v, t) in [(e.start(), interval.min()), (e.end(), interval.max())] {
+            let gap = v.point().distance(curve.point(t));
+            far = far.max(gap);
+            assert!(
+                gap <= stated(v.accuracy()).max(zone),
+                "{:?} ends {gap} from {:?}",
+                e.id(),
+                v.id()
+            );
+        }
+    }
+    // the case is still the one it was found on: an end past the zone
+    assert!(far > zone, "{far}");
+}
+
+/// The torus's own seams stay where they are (the seam ruling of 12-22). Each wall's cut goes right
+/// through the tube, so its part has no use for the circle round the tube at the back of the
+/// ring, which no cut comes near; the two united had a piece of a bevel's rail (s 0.3) or a loop
+/// beside the slit (1.2) as the torus's cut instead. While the torus still closes along the
+/// ring, all that cuts it is its own two circles, the one at the back whole. Where the
+/// bevels run round (1.5) it does not close that way: their rails are its edges, that circle may go,
+/// and still nothing but its own circles cuts it.
+#[test]
+fn a_turned_slit_leaves_the_toruss_own_seams() {
+    for (s, closes) in [(0.3, true), (1.2, true), (1.5, false)] {
+        let body = grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample);
+        let (out, _) = chamfer_under(&body, &rims(&body), s, Proofs::Sample).unwrap();
+        // the torus's edges with torus on both sides
+        let cuts = |b: &Brep| {
+            let torus = |f| matches!(b.face(f).unwrap().surface(), Surface::Torus(_));
+            b.edges()
+                .filter(|e| e.fins().all(|x| torus(x.face)))
+                .filter_map(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => Some((curve.clone(), interval)),
+                    EdgeShape::Collapsed => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let own = cuts(&body);
+        let left = cuts(&out);
+        for (c, over) in &left {
+            let known = own.iter().any(|(o, _)| o == c);
+            assert!(known, "s {s}: cut from {:?}", c.point(over.min()));
+        }
+        // the circle at the back stands in the plane x = 0
+        let back = left.iter().filter(|(c, over)| {
+            [0.1, 0.4, 0.8]
+                .iter()
+                .all(|k| c.point(over.min() + k * over.length()).x.abs() < 1e-9)
+        });
+        let whole: f64 = back.map(|(_, over)| over.length()).sum();
+        if closes {
+            assert!((whole - 2.0 * PI).abs() < 1e-9, "s {s}: {whole}");
+        }
+    }
+}
+
 /// Row `PF7435`: the turned slits at and past the wrap. The volumes come out within 2.6e-4 of the truth, but the
 /// torus against a bevel whose rail closes is not decided: by the full check at 15 and 20 degrees,
 /// and at 5 by the union itself or the check, whichever slab the walls were cut by. Untilted

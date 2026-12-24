@@ -66,6 +66,7 @@
 //! NURBS images of a torus, a coil's helicoidal walls) is the blend's.
 
 mod host;
+mod host_seam;
 
 use std::sync::Arc;
 
@@ -125,6 +126,9 @@ pub enum GrooveTipError {
     /// A wall's whole-rim chamfer keeps one offset where its faces' angle changes along the
     /// rim, so its distance is not held (row `PF1992`).
     NotHeld,
+    /// The host's own seam, which a wall's cut took out of its part, was not put back in their
+    /// union: a cut that stood in for it did not come out (row `PF7095`).
+    Seam,
     /// The cut's result is not sound at `at`: a vertex whose faces fall in more than one
     /// piece, or two of the strip's faces that cross (row `PF6219`, the Boolean on the thin
     /// strip past `s*`).
@@ -154,6 +158,7 @@ impl GrooveTipError {
             Self::RimLoop(None)
             | Self::SlabSide
             | Self::NotHeld
+            | Self::Seam
             | Self::Broken { .. }
             | Self::Unresolved { .. } => ErrorKind::Unsupported,
         }
@@ -177,6 +182,7 @@ impl core::fmt::Display for GrooveTipError {
             Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
             Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
             Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
+            Self::Seam => write!(f, "the host's own seam is not put back"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
             Self::Unresolved { .. } => {
                 write!(f, "whether the cut's strip faces cross is not decided")
