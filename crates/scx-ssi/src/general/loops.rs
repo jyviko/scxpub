@@ -882,19 +882,17 @@ impl<'s> Survey<'s> {
             // isolates it, so the pair is refused unless halving proves it apart.
             Err(e @ SsiError::Unresolved { .. }) => match self.apart_or(p, e, budget, stop) {
                 Err(e @ SsiError::Unresolved { at, size }) => {
-                    let judged = node.map_or(Judged::Refused, |n| n(p, at, size.mm(), budget));
+                    let mut node = node;
+                    let judged = (node.as_deref_mut())
+                        .map_or(Judged::Refused, |n| n(p, at, size.mm(), budget));
                     // The judge answers no when the work ran out in it: that is what ended the
                     // part, not the refusal.
                     budget.charge(0)?;
                     match judged {
                         Judged::Refused => return Err(e),
                         Judged::Node => {}
-                        // The larger piece first, as far as the resolution.
-                        // perf: the critical solve again on each half that holds the square, down
-                        // to the stated node's disc; only beside a stated node.
                         Judged::Halve => {
-                            let wider = p.b.bbox.max_length() > p.a.bbox.max_length();
-                            return self.split(p, usize::from(wider), budget, stop);
+                            return self.halved_to(p, node, (at, size.mm()), budget, stop);
                         }
                     }
                 }
@@ -903,6 +901,43 @@ impl<'s> Survey<'s> {
             Err(e) => return Err(e),
         }
         Ok(Vec::new())
+    }
+
+    /// The parts of `p`, whose undecided square of middle `at` and size `size` is a stated node's
+    /// ([`Judged::Halve`]), in order: the larger piece halved, and each half that holds the square
+    /// again, until the node answers for it. The halves beside it are parts as they are.
+    // perf: a judge's test a level, 17 levels for a round of 0.25; the critical solve is asked only of
+    // the parts returned, not of each half on the way (0.1G each there).
+    ///
+    /// # Errors
+    ///
+    /// As [`Survey::split`], [`SsiError::Unresolved`] where the resolution is reached first.
+    fn halved_to(
+        &self,
+        p: &PiecePair,
+        mut node: Option<&mut Judge<'_>>,
+        (at, size): (Point3, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<PiecePair>, SsiError> {
+        let halves = |q: &PiecePair, budget: &mut Budget| {
+            let wider = q.b.bbox.max_length() > q.a.bbox.max_length();
+            self.split(q, usize::from(wider), budget, stop)
+        };
+        let mut out = Vec::new();
+        let mut left = halves(p, budget)?;
+        left.reverse();
+        while let Some(q) = left.pop() {
+            let holds = [&q.a, &q.b].iter().all(|x| x.bbox.contains_point(at, 0.0));
+            let on = holds
+                && (node.as_deref_mut()).is_some_and(|n| n(&q, at, size, budget) == Judged::Halve);
+            if on {
+                left.extend(halves(&q, budget)?.into_iter().rev());
+            } else {
+                out.push(q);
+            }
+        }
+        Ok(out)
     }
 
     /// The plan of one pair (`None` when halving proves it apart before the critical
