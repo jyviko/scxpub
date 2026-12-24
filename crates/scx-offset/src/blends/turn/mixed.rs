@@ -682,15 +682,17 @@ pub(super) fn prepare(
     // that a body recorded then moves too. The edit lays it as today's.
     // perf: PF8439: a patch that is not today's costs a second round of
     // the sharp body before it is moved or refused; today's costs none.
-    if !recreated(body, &c, &carried, &sharp, MixedPatch::Current, cx, budget)?
-        && !(two_laws(body, &run)
-            && match recreated(body, &c, &carried, &sharp, MixedPatch::PlaneRib, cx, budget) {
-                Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
-                // the older one builds none here, so the patch is not its
-                Err(_) => false,
-                Ok(same) => same,
-            })
-    {
+    let mut known = recreated(body, &c, &carried, &sharp, MixedPatch::Current, cx, budget)?;
+    if !known && two_laws(body, &run) {
+        let older = MixedPatch::PlaneRib;
+        known = match recreated(body, &c, &carried, &sharp, older, cx, budget) {
+            Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+            // the older one builds none here, so the patch is not its
+            Err(_) => false,
+            Ok(same) => same,
+        };
+    }
+    if !known {
         return Err(unsupported(c.patch, BlendWhy::OtherPatch));
     }
     sharp.report = sharp.report.plus_work(budget.used() - before);
