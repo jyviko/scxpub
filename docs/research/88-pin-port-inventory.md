@@ -159370,3 +159370,8 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
 - A settled face for which no seam is found is refused as waiting for one (`step_waits_seamless`), and never turned over when it is written: turned, it lay over the faces beside it and a right file was refused as folded.
 - Not changed: holed and slit faces, loose points, a lone face, tori, revolutions, spheres written as NURBS.
 - `kin_overlaps` is gone from the sphere route; the run's point test takes its place.
+- **Measured.** 696 made files (a ball in octants, and cut flat, six frames): all right; before, up to 141 closed wrong bodies, some of files that contradict themselves; the pin 171 wrong and 33 refused. The 897 ways to group the
+  octants into faces, any of them reversed or with one `same_sense` wrong, a sample of 25980: 24278 read as the ball and 1702 are refused, none a wrong body. Main reads none of those 1702 right either, and over 400 as closed wrong bodies.
+- **Open.** 15 of the groupings are refused with nothing wrong in the file, as before this row: a C-shaped face, near or on a pole of its sphere, for which no seam is found.
+- Cost, instructions of reading, building and measuring one file, before and after: a ball in octants 148.0M / 147.9M, on a leaning frame 2184.5M / 2219.5M; a cut ball 50.4M / 50.5M, in halves 78.3M / 79.6M.
+- sampled: none. retries: none.
