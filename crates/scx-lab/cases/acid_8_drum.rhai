@@ -30,7 +30,7 @@
 // off the void at once. Before, the ring went hole by hole and took about twice the pin's time, and
 // the five rings with the bosses were refused as if no wall of 2 fitted.
 
-describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and seven bosses, shelled closed. Fails today: nurbs on with two bores or more, or with bosses (PF7739, PF7742, PF7835, PF7836); keeping the lower half (PF8275)");
+describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and seven bosses, shelled closed. Fails today: nurbs on with two bores or more, or with bosses (PF7739, PF7742, PF7835, PF7836)");
 
 let holes  = choice("holes", "one", ["none", "one", "two", "three", "every_second", "ring", "five_rings"]);
 let bosses = choice("bosses", "no", ["no", "yes"]);
@@ -85,7 +85,6 @@ if wall > 0.0 {
     }
     show(out);
     if half != "whole" {
-        // PF8275: the lower half is refused, with any holes or none; the upper half builds.
         // stage 6: the drum cut through at z 61 opens the void; the test keeps both sides, the lab one at a time
         let cut = sheet(frame([-60.0, -60.0, 61.0], x, [0.0, 0.0, -1.0]), line(120.0), 120.0);
         out = split(out, cut, [49.0, 0.0, if half == "upper" { 90.0 } else { 40.0 }]);
