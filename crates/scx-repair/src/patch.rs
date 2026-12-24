@@ -581,9 +581,8 @@ pub fn crown_sheet(
         return Err(refuse(PatchCause::Crown { crown }));
     }
     let mut faces = sheet.faces();
-    let one = match (faces.next(), faces.next()) {
-        (Some(face), None) => face,
-        _ => return Err(refuse(PatchCause::NotOneLoop { edges: Vec::new() })),
+    let (Some(one), None) = (faces.next(), faces.next()) else {
+        return Err(refuse(PatchCause::NotOneLoop { edges: Vec::new() }));
     };
     let [outline] = one.record().loops.as_slice() else {
         let edges = one.uses().map(|u| u.edge().id()).collect();
