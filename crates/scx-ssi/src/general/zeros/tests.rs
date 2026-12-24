@@ -1479,12 +1479,13 @@ fn an_edge_hides_no_curve_where_monotone_or_within_the_coincidence() {
 /// Two roots within one end's window of an edge, a curve between them 13 to 1500 tolerances
 /// deep (row PF7363, review 1237B): `v = C (u - a) (b - u)`, `b` 2^-19, a fifth of the
 /// tolerance, and `a` the corner or a quarter of it. The two were dropped as one place, and no
-/// section answered. In each reading, and at either end of the edge, the one chain is
+/// section answered. `a` a little before the corner leaves one root in the window, the curve
+/// coming in by the side beside the corner. In each reading, and at either end of the edge, the one chain is
 /// answered, from root to root and to the top between them.
 #[test]
 fn two_roots_in_one_ends_window_keep_the_curve_between_them() {
     let b = 1.0 / f64::from(1_u32 << 19);
-    for a in [0.0, 0.25 * b] {
+    for a in [0.0, 0.25 * b, -b / 4096.0] {
         for power in [28, 34] {
             let c = 2.0_f64.powi(power);
             let along = [
@@ -1508,7 +1509,7 @@ fn two_roots_in_one_ends_window_keep_the_curve_between_them() {
                         .collect();
                     let ends = [chain[0], chain[chain.len() - 1]];
                     for (end, x) in [
-                        (ends[0][0].min(ends[1][0]), a),
+                        (ends[0][0].min(ends[1][0]), a.max(0.0)),
                         (ends[0][0].max(ends[1][0]), b),
                     ] {
                         assert!((end - x).abs() < 1e-9, "{name}: {ends:?}");
@@ -1672,5 +1673,42 @@ fn a_group_reading_no_crossing_on_the_rim_is_dropped_only_within_the_tolerance()
         assert!(1.2e-5 < 1e-5 + 2.0 * floor, "{floor}");
         let got = node_verts(g.clone(), uv, true, &[node], &[]);
         assert_eq!(got.map(|v| v.len()), dropped.then_some(0), "{size}");
+    }
+}
+
+/// Two roots in the window of each end of one edge (row PF7363, review 1237B):
+/// `v = -C u (u - d) (1 - u) (1 - u - d)`, `d` 2^-19, a section at each corner and none
+/// between. Both are answered, to their tops.
+#[test]
+fn two_roots_at_each_end_of_an_edge_keep_both_curves() {
+    let d = 1.0 / f64::from(1_u32 << 19);
+    for power in [28, 34] {
+        let c = 2.0_f64.powi(power);
+        let (p, q) = ([0.0, -0.5 * d, 1.0 - d], [1.0 - d, -0.5 * d, 0.0]);
+        let along = [
+            c * p[0] * q[0],
+            c * 0.5 * (p[0] * q[1] + p[1] * q[0]),
+            c * (p[0] * q[2] + 4.0 * p[1] * q[1] + p[2] * q[0]) / 6.0,
+            c * 0.5 * (p[1] * q[2] + p[2] * q[1]),
+            c * p[2] * q[2],
+        ];
+        let top = 0.25 * c * d * d;
+        let rows: Vec<Vec<f64>> = along.iter().map(|&x| vec![x, x + 1.0]).collect();
+        for (name, how, f) in readings(&rows, 0.0) {
+            let chains =
+                unit_chains(f, how).unwrap_or_else(|at| panic!("2^{power} {name}: {at:?}"));
+            assert_eq!(chains.len(), 2, "2^{power} {name}: {chains:?}");
+            let mut low = 0;
+            for chain in &chains {
+                low += usize::from(chain[0][0] < 0.5);
+                let high = chain.iter().map(|p| p[1]).fold(0.0, f64::max);
+                assert!(
+                    (top - high).abs() <= 2e-5,
+                    "2^{power} {name}: {high} of {top}"
+                );
+                assert!(chain.iter().all(|p| p[0].min(1.0 - p[0]) <= d + 1e-9));
+            }
+            assert_eq!(low, 1, "2^{power} {name}");
+        }
     }
 }
