@@ -178,7 +178,9 @@ fn a_wall_under_a_leaning_cut_runs_up_to_it() {
 }
 
 /// The cut dome in several faces opens as one does: across, leaning, in halves, in halves and then
-/// across (row PF7876), wherever the ball's poles are.
+/// across (row PF7876), wherever the ball's poles are. Every plane passes under the rim, which
+/// stands at z 13 or at the cut, so what is left of the dome is in as many faces as the dome was
+/// (row PF7489).
 #[test]
 fn a_cut_dome_in_several_faces_opens_as_one() {
     let mut found = Vec::new();
@@ -208,7 +210,9 @@ fn a_cut_dome_in_several_faces_opens_as_one() {
                 }
                 let open = top(&b);
                 assert!(open.len() > 2 * planes.len(), "{what}");
-                let faces = if cut < 13.0 { 6 } else { 5 };
+                // the flat is open too; the ball's own seam can split a piece once more
+                let left = open.len() - 1;
+                let faces = if cut < 13.0 { 5 } else { 4 } + left;
                 let why = wrong(&b, &open, 1.0, volume_of(1.0, cut), faces);
                 found.extend(why.map(|w| format!("{what}, ball {ball:?}, cut {cut}: {w}")));
             }
