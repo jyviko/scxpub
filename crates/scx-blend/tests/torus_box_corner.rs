@@ -751,14 +751,13 @@ fn one_upright_and_one_cut_curve_of_a_torus_box_round_together() {
             assert_eq!(found.class, Class::Solid, "{r} {nets}");
             assert!(found.list.is_empty(), "{r} {nets}: {:?}", found.list);
             // what the check leaves undecided: on the nets a crossing at the cut curve's other
-            // end, rounded alone too; on the analytic body at 0.25 the search for a fold in the
-            // corner's patch, which ends out of work beside its point side
+            // end, rounded alone too. The search for a fold in the corner's patch ends on both
+            // (row `PF7199`; on the analytic body at 0.25 it ran out of work beside the point side)
             let open: Vec<bool> = found
                 .undecided
                 .iter()
                 .map(|u| match u {
                     scx_check::Undecided::LoopsCross { near, .. } => nets && near.y < -15.0,
-                    scx_check::Undecided::FaceFolds { .. } => !nets && r < 0.5,
                     _ => false,
                 })
                 .collect();
@@ -768,6 +767,14 @@ fn one_upright_and_one_cut_curve_of_a_torus_box_round_together() {
                 found.undecided
             );
             assert!(open.len() <= 1, "{r} {nets}: {:?}", found.undecided);
+            assert!(
+                !found
+                    .unchecked
+                    .iter()
+                    .any(|(_, o)| *o == scx_num::cert::Owed::BlendFaceFold),
+                "{r} {nets}: {:?}",
+                found.unchecked
+            );
             assert_eq!(b.faces().count(), 8, "{r} {nets}");
             let v = vol(&b);
             assert!((v - pin).abs() < 1e-4, "{r} {nets}: {v} against {pin}");

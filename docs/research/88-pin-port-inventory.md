@@ -155541,4 +155541,6 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - Why they stay open: a cell is halved across its already tiny parameter (1e-10 mm by 1.6e-2 mm) and never along its length, so one that straddles the trim never parts from
   the net past it. Halving the longer side there ends the search on all of them but one kind, in 100,000 to 310,000 units a face against a limit near 121,000; the one,
   at a crease's tip where the section's speed goes to nearly 0, is open after 1,938,000. Left for a row of its own.
+- The mended cone also ends the search on a stored net that ran out of work: the corner's patch of `torus_box_corner` `one_curve_quarter` (PF7352), now a match with the pin.
+  Its NURBS twin stays as it was, one crossing undecided, so the pair's verdicts differ and are recorded as the 0.5 pair's are.
 - slow-downs: such a face spends its whole limit, near 121,000 units, before it is owed (sixteen faces on the torus corner's round).

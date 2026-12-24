@@ -255,7 +255,7 @@ point one_curve_half_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, so the same rounds must build on both
 
 point one_curve_quarter
-  note One upright and one cut curve rounded 0.25 in one blend. Both build it, scx 8 faces, the pin 9, 8e-6 mm3 apart; the check's fold search on the corner patch ends out of work beside its point side; the point fails on main's own patch too. No true volume is derived.
+  note One upright and one cut curve rounded 0.25 in one blend. Both build it, scx 8 faces, the pin 9, 8e-6 mm3 apart. The check's fold search on the corner patch ran out of work beside its point side until PF7199. No true volume is derived.
   row PF7352
   mode sample
   param edges one_curve
@@ -263,8 +263,7 @@ point one_curve_quarter
   param nurbs off
   param r 0.25
   pin {"area":3878.245703370688,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7588.332200178275}
-  expect known
-  scx {"area":3878.2455181470996,"edges":23,"faces":8,"outcome":"invalid","rank":1,"vertices":14,"volume":7588.332207730625}
+  expect match
 
 point one_curve_quarter_nurbs
   note NURBS twin of one_curve_quarter: one upright and one cut curve rounded 0.25 in one blend. Both build it, scx 8 faces, the pin 9, 7e-6 mm3 apart; the check leaves one crossing undecided where the cut curve's round ends at y = -16, as with that curve rounded alone. No true volume is derived.
@@ -277,3 +276,5 @@ point one_curve_quarter_nurbs
   pin {"area":3878.245702835159,"edges":25,"faces":9,"outcome":"valid","rank":4,"vertices":16,"volume":7588.332200178505}
   expect known
   scx {"area":3878.245569708974,"edges":24,"faces":8,"outcome":"invalid","rank":1,"vertices":15,"volume":7588.332192730789}
+  twin scx PF7352 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same rounds must build on both
