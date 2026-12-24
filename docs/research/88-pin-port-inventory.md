@@ -161201,9 +161201,11 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   the plate is raised past it (71500).
 - **Also kept.** A pin standing on the floor; a hole down the boss; a slot through the boss, as a bore is, whether
   the plate stops in it or passes it; the ring a tube cuts in its plate.
-- **Refused.** `TopologyChanges` where the top or floor reaches out past the face's own outline (an
+- **Refused** as `PassesEnd` (PF8465) where the top or floor reaches out past the face's own outline (an
   arm over the plate's side), and where a cut comes near another solid of the body.
 - **Round holes.** `direct/pull.rs` cut the footprint past a round hole's end (36282.7433 for
-  36000). A cut is now refused where a side it made in a hole of the face still stands after it, so
+  36000). A cut is now refused, `PassesEnd`, where a side it made in a hole of the face still stands after it, so
   a chamber under the hole and a drill's tip are found too, until the hole's end goes along (PF8500).
   A hole through a post that ends where the post does is not asked: its pin stays (D129).
+- **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
+  `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one.

@@ -9,14 +9,14 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, FaceSide};
-use scx_local::Motion;
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
+use scx_offset::{Join, OffsetError, direct, offset_faces};
 use scx_surface::Surface;
 
 fn mm(x: f64) -> Length {
@@ -346,8 +346,7 @@ fn a_top_moved_past_a_round_holes_floor_is_refused() {
     moved(&tube, 40., -25., 1600. * 20. - PI * (36. - 9.) * 5.);
 }
 
-/// Neither command builds the top face at `z` moved up by `by`. Offset Face may name the band that
-/// closes first and the room there is.
+/// Neither command builds the top face at `z` moved up by `by`, and both say why.
 fn refused(b: &Brep, z: f64, by: f64) {
     let (f, by) = (top(b, z), mm(by));
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -360,11 +359,10 @@ fn refused(b: &Brep, z: f64, by: f64) {
         for said in [offset, moved] {
             assert!(
                 matches!(
-                    said,
-                    Some(
-                        OffsetError::FaceCloses { .. }
-                            | OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
-                    )
+                    &said,
+                    Some(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                        MoveRefusal::PassesEnd { faces }
+                    )))) if faces == &[f]
                 ),
                 "{said:?}"
             );

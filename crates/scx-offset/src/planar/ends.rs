@@ -31,13 +31,14 @@
 //!   slot through a boss. The boss goes on over it, and the slot is left as a void, as a bore
 //!   is. Where the move cuts, what lies past the floor goes in any case.
 //!
-//! **Refused** ([`topology`]): a joined tread that reaches out past the moved face's own
+//! **Refused** ([`MoveRefusal::PassesEnd`]): a joined tread that reaches out past the moved face's own
 //! outline (a boss with an arm over the plate's side), which moved whole would take along
 //! what the face never sweeps.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, Face, FaceId, FaceSide, Loop, RegionId, Use};
+use scx_local::{LocalRefusal, MoveRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -46,8 +47,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 
 use super::{
-    Arranged, Cover, In, SAME_DIR, SQUARE, arrange, clip, exhausted, get, inputs, sampled,
-    topology, wind,
+    Arranged, Cover, In, SAME_DIR, SQUARE, arrange, clip, exhausted, get, inputs, sampled, wind,
 };
 use crate::error::OffsetError;
 
@@ -59,7 +59,7 @@ type At = (FaceId, usize);
 ///
 /// # Errors
 ///
-/// [`topology`] where a face that goes along reaches past the moved face's outline, or the
+/// [`MoveRefusal::PassesEnd`] where a face that goes along reaches past the moved face's outline, or the
 /// cut comes to another solid of the body; [`OffsetError::Exhausted`];
 /// [`OffsetError::Stopped`].
 pub(crate) fn past_ends(
@@ -85,7 +85,7 @@ pub(crate) fn past_ends(
         let Some(front) = Front::of(body, &ins, f, tol) else {
             continue;
         };
-        for (g, d) in front.joined(asks, budget, stop)? {
+        for (g, d) in front.joined(budget, stop)? {
             let far = along.entry(g).or_insert(d);
             if d * front.way > *far * front.way {
                 *far = d;
@@ -169,15 +169,10 @@ impl<'b> Front<'b> {
 
     /// The treads that join the front, each with its distance along its normal to the front's
     /// target. Every inner loop is its own gap.
-    fn joined(
-        &self,
-        asks: &[(FaceId, Length)],
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Vec<(FaceId, f64)>, OffsetError> {
+    fn joined(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<(FaceId, f64)>, OffsetError> {
         let mut all: Vec<(FaceId, f64)> = Vec::new();
         for gap in self.face.loops().filter(|l| !outer(*l)) {
-            for (tread, d) in self.climbed(gap, asks, budget, stop)? {
+            for (tread, d) in self.climbed(gap, budget, stop)? {
                 if !all.iter().any(|a| a.0 == tread) {
                     all.push((tread, d));
                 }
@@ -186,7 +181,7 @@ impl<'b> Front<'b> {
         if all.is_empty() {
             return Ok(all);
         }
-        self.alone(asks)?;
+        self.alone()?;
         Ok(all)
     }
 
@@ -195,7 +190,6 @@ impl<'b> Front<'b> {
     fn climbed(
         &self,
         gap: Loop<'b>,
-        asks: &[(FaceId, Length)],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<(FaceId, f64)>, OffsetError> {
@@ -232,7 +226,7 @@ impl<'b> Front<'b> {
                 if level <= own + self.tol
                     && goes < self.travel - self.tol
                     && !self.stands_on(own)
-                    && self.takes(gap, face, own, asks, budget, stop)?
+                    && self.takes(gap, face, own, budget, stop)?
                 {
                     out.push((id, self.me.h + self.me.d - g.h));
                     // One face with the front now: it goes on from every loop.
@@ -304,7 +298,6 @@ impl<'b> Front<'b> {
         gap: Loop<'b>,
         face: Face<'b>,
         own: f64,
-        asks: &[(FaceId, Length)],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, OffsetError> {
@@ -339,7 +332,7 @@ impl<'b> Front<'b> {
                 .iter()
                 .any(|&q| on(q) && outline.iter().all(|l| wind(l, q) == 0))
         {
-            return Err(topology(asks));
+            return Err(self.refused());
         }
         Ok(taken)
     }
@@ -405,9 +398,15 @@ impl<'b> Front<'b> {
             .collect()
     }
 
+    /// The refusal of the move: it passes an end that cannot go along.
+    fn refused(&self) -> OffsetError {
+        let faces = vec![self.me.id];
+        OffsetError::Local(LocalRefusal::Move(MoveRefusal::PassesEnd { faces }).into())
+    }
+
     /// Refuses a cut that comes to another solid of the body: the fill rule would cut it too,
     /// though nobody picked it. Read by boxes, so it may refuse one it only passes near.
-    fn alone(&self, asks: &[(FaceId, Length)]) -> Result<(), OffsetError> {
+    fn alone(&self) -> Result<(), OffsetError> {
         if self.way > 0.0 {
             return Ok(());
         }
@@ -425,7 +424,7 @@ impl<'b> Front<'b> {
             _ => true,
         };
         if self.body.faces().any(|f| solid_of(f) != own && meets(f)) {
-            return Err(topology(asks));
+            return Err(self.refused());
         }
         Ok(())
     }

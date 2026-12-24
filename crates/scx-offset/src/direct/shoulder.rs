@@ -456,7 +456,10 @@ pub(super) fn advance_over(
         let faces = &made.changes.faces;
         let created = faces.created.iter().any(|c| c.1.iter().any(stands));
         if created || faces.merged.iter().any(|m| m.taken.iter().any(stands)) {
-            return Err(invalid());
+            let refused = scx_local::MoveRefusal::PassesEnd { faces: vec![id] };
+            return Err(OffsetError::Local(
+                scx_local::LocalRefusal::Move(refused).into(),
+            ));
         }
         (made, caps)
     };
