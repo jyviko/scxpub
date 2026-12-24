@@ -173,7 +173,8 @@ pub(super) fn all(
 #[derive(Clone, Copy)]
 enum Support {
     Plane(Point3, Vec3),
-    /// About the axis through the point, of this radius.
+    /// About the axis through the point, of this radius: below 0 for the wall of a hole, whose
+    /// outward normal points to the axis.
     Round(Point3, Vec3, f64),
 }
 
@@ -211,8 +212,6 @@ struct Meeting<'a> {
     /// What the line is: where these two meet. A section is square to `across`.
     supports: [Support; 2],
     across: Vec3,
-    /// How far the bevel travels for each unit its slower rail does.
-    rate: f64,
     /// The faces the bevel ends on.
     ends: [scx_brep::Face<'a>; 2],
 }
@@ -221,7 +220,18 @@ impl Meeting<'_> {
     /// How far the line stands proud of the asked plane in the section through the point `off`
     /// from `p`, a rounded point of it. The step from there onto the two stored supports is
     /// enclosed with it, so what rounding lost in finding the point is not lost here.
-    fn over(&self, target: &super::rim::Target, p: Point3, off: Vec3) -> Option<Ivl> {
+    ///
+    /// With it, the most the line may stand proud while no more than `length` is left of either
+    /// rail. The asked plane's own slope on each support gives that: its normal may differ from
+    /// the old one by rounding, which on a shallow bevel can be most of the slope. `None` where
+    /// it does not surely lie between the two supports as a bevel.
+    fn over(
+        &self,
+        target: &super::rim::Target,
+        p: Point3,
+        off: Vec3,
+        length: f64,
+    ) -> Option<(Ivl, f64)> {
         if !off.length().is_finite() {
             return None;
         }
@@ -235,8 +245,11 @@ impl Meeting<'_> {
         let reach = reach.hi.max(1e-150);
         // A round support bends away by the step's own square. Where that adds less than the
         // step again, there is one within twice the length.
-        let round = |s: &Support| matches!(s, Support::Round(..));
-        let bend = if self.supports.iter().any(round) {
+        let radius = match self.supports[1] {
+            Support::Round(_, _, r) => Some(r),
+            Support::Plane(..) => None,
+        };
+        let bend = if radius.is_some() {
             let most = (Ivl::from(reach).square() * Ivl::from(2.) / det).mag();
             if (Ivl::from(most) * f.norm()).hi > reach {
                 return None;
@@ -248,7 +261,25 @@ impl Meeting<'_> {
         let out = target.out();
         let step = one * e.dot(out) + (two + bend) * f.dot(out);
         let over = target.under(p, off) + step;
-        over.is_finite().then_some(over)
+        // The rails run along `f` and `e`. On a round support `e` turns with the step, and the
+        // wall of a hole bends back towards the plane.
+        let (e, outward, bent) = match radius {
+            Some(r) => {
+                let near = Ivl::new(-2. * reach, 2. * reach);
+                let e = h.map(|x| x + near).cross(across);
+                (e, r.signum(), (-length / r).max(0.))
+            }
+            None => (e, 1., 0.),
+        };
+        let det = g.dot(e);
+        let (on_two, on_one) = (e.dot(out), f.dot(out));
+        if (on_two / det).lo <= 0. || (on_one / det * Ivl::from(outward)).lo <= 0. {
+            return None;
+        }
+        let one = Ivl::from(on_one.mig()) / f.norm();
+        let two = Ivl::from(on_two.mig()) / e.norm() - Ivl::from(bent);
+        let most = (Ivl::from(one.lo.min(two.lo)) * Ivl::from(length)).lo;
+        over.is_finite().then_some((over, most))
     }
 
     /// Whether the asked plane reaches the line everywhere between the bevel's two ends. The
@@ -256,8 +287,8 @@ impl Meeting<'_> {
     /// the whole line: the plane is held against the line itself at both ends.
     ///
     /// What rounding leaves open counts against the bevel's going, all of it. What may be left
-    /// of the bevel is a length: half the zone along either rail, where it is too narrow to
-    /// stay. A circular end can run arbitrarily fast near a tangency, so a millionth of the
+    /// of the bevel is a length: half the zone along either rail, so no more than a zone from
+    /// rail to rail. A circular end can run arbitrarily fast near a tangency, so a millionth of the
     /// zone in travel bounds it as well.
     fn reached(
         &self,
@@ -271,10 +302,11 @@ impl Meeting<'_> {
             let q = self.on + self.along * t;
             // How far the bevel had to go here, and the most the plane can leave of it.
             let far = q.dot(n) * way;
-            self.over(target, p, q).is_some_and(|over| {
-                let left = if way > 0. { over.hi } else { -over.lo };
-                far > zone && left <= (zone * 1e-6).min(zone * 0.5 * self.rate)
-            })
+            self.over(target, p, q, zone * 0.5)
+                .is_some_and(|(over, most)| {
+                    let left = if way > 0. { over.hi } else { -over.lo };
+                    far > zone && left <= most.min(zone * 1e-6)
+                })
         };
         self.ends.iter().all(|&end| {
             crossings(p + self.on, self.along, end).is_some_and(|ts| ts.into_iter().all(past))
@@ -387,7 +419,6 @@ fn rail_meeting<'a>(
         along,
         supports: [Support::Plane(x, u), Support::Plane(y, v)],
         across: along,
-        rate: n.cross(u).length().min(n.cross(v).length()),
         ends,
     })
 }
@@ -451,9 +482,118 @@ fn axial_meeting<'a>(
     Some(Meeting {
         on: on - along * on.dot(along),
         along,
-        supports: [Support::Plane(x, u), Support::Round(origin, axis, r)],
+        supports: [
+            Support::Plane(x, u),
+            Support::Round(origin, axis, r * sign * c.sense().sign()),
+        ],
         across: axis,
-        rate: n.cross(u).length().min(n.cross(to).length() / r),
         ends,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_brep::{Brep, Document, FaceId, op::PlainCx};
+    use scx_num::{
+        frame::Frame,
+        units::Length,
+        vector3d::{Point3, Vec3},
+    };
+    use scx_surface::{Plane, Surface};
+
+    use super::super::{Request, rim};
+    use super::{Meeting, Support};
+
+    /// A pin about the z axis through y = 1000: its wall is a round end across the y axis, and a
+    /// plane face of the block beside it a flat one.
+    fn ends() -> [(Brep, FaceId); 2] {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(0., 1000., -5.), Vec3::Z, Vec3::X).unwrap();
+        let pin = scx_make::cylinder(&at, mm(100.), mm(10.), cx).unwrap().body;
+        let block = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+            .unwrap()
+            .body;
+        let wall = pin
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let flat = block
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y.abs() > 0.5)
+            })
+            .unwrap()
+            .id();
+        [(pin, wall), (block, flat)]
+    }
+
+    /// Whether the plane through `(0, 0, -short)` with normal `(-slope, 0, 1)` reaches the y axis
+    /// for a bevel of slope `old` through `(0, 0, -deep)`.
+    fn reached(supports: [Support; 2], [old, deep]: [f64; 2], [slope, short]: [f64; 2]) -> bool {
+        let ends = ends();
+        let id = ends[0].1;
+        let p = Point3::new(0., 0., -deep);
+        let n = Vec3::new(-old, 0., 1.);
+        let at = Point3::new(0., 0., -short);
+        let asked = Frame::new(at, Vec3::new(-slope, 0., 1.), Vec3::Y).unwrap();
+        let asked = [(id, Surface::Plane(Plane::new(asked)))];
+        let target = rim::target(Request::Supports(&asked), 0, id, p, n).unwrap();
+        let meeting = Meeting {
+            on: Vec3::Z * deep,
+            along: Vec3::Y,
+            supports,
+            across: Vec3::Y,
+            ends: ends.each_ref().map(|(b, id)| b.face(*id).unwrap()),
+        };
+        let zone = Document::default().resolution().zone().mm();
+        meeting.reached(&target, p, n, 1., zone)
+    }
+
+    /// What is left of a bevel 2e9 wide is read by the slope of the plane asked for. The old
+    /// one is over three times as steep, and by it one and a half zones of the top would count
+    /// as half of one.
+    #[test]
+    fn what_is_left_of_a_rail_is_read_by_the_asked_slope() {
+        let top = Support::Plane(Point3::ORIGIN, Vec3::Z);
+        let side = Support::Plane(Point3::ORIGIN, Vec3::new(-0.6, 0., 0.8));
+        for (old, asked, gone) in [
+            (2e-14, [6e-15, 9e-20], false),
+            (2e-14, [6e-15, 2e-20], true),
+            (2e-14, [2e-14, 9e-20], true),
+            (2e-14, [2e-14, 1.1e-19], false),
+            // Turned past the top it is no bevel, however far it stands out.
+            (1e-14, [-1e-15, 0.], false),
+            (1e-14, [-1e-15, -1e-6], false),
+        ] {
+            let got = reached([side, top], [old, 4e-5], asked);
+            assert_eq!(got, gone, "{old:e} {asked:?}");
+        }
+    }
+
+    /// The same on a round support whose tangent at the line is that top: a rail of half a
+    /// zone, on a bar and in a hole of radius 10. The wall of a hole bends back.
+    #[test]
+    fn what_is_left_of_a_round_rail_is_read_by_the_asked_slope() {
+        let side = Support::Plane(Point3::ORIGIN, Vec3::new(-0.6, 0., 0.8));
+        let bar = Support::Round(Point3::new(0., 0., -10.), Vec3::Y, 10.);
+        let hole = Support::Round(Point3::new(0., 0., 10.), Vec3::Y, -10.);
+        for (support, slope, short, gone) in [
+            (bar, 1e-6, 4e-12, true),
+            (bar, 1e-6, 6e-12, false),
+            (hole, 1e-6, 2e-12, true),
+            (hole, 1e-6, 4e-12, false),
+            (bar, 1e-7, 0., true),
+            // Within half a zone the wall has bent past a plane this shallow.
+            (hole, 1e-7, 0., false),
+        ] {
+            let old = [slope, 4e-5];
+            let got = reached([side, support], old, [slope, short]);
+            assert_eq!(got, gone, "{slope:e} {short:e}");
+        }
+    }
 }
