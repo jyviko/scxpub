@@ -159414,3 +159414,30 @@ without a word (522.5965921 for 522.3286475; flat -8, radius 0.3).
 - **PF7933.** Where the flat passes the axis, or nearly, the upright round runs up to the cap and the
   rim round ends on it. The cap's move builds, to the volumes worked out. The flat's own move, alone
   or with the cap, is refused by name (`BlendWhy::Chain`).
+## PF8318 as built (2026-12-24): a loop beside a ball's pole is read off trees
+
+A capsule's wall moved in by 1 with the ball's pole 6e-6 to 1e-5 off the new rim took 3 to 5 s, nearly all in `scx-local` `loops::uv_boxes_apart`. Beside the pole a loop is halved into as many as 28 000 to 32 000 pieces. Two things there cost the square of that:
+
+- `one_way` walked every piece between each two whose boxes meet and that no run covers. It now asks a tree over the ring's tangent enclosures (`Tangents`), each node the hull of those under it, and opens a node only where its hull does not decide; broken joints are counted by a running sum. The answer is the walk's: the interval product by a point and the sum are inclusion monotone as computed.
+- The seam is a line along `v` there, one run of many thousand pieces whose boxes all overlap in `u`, so the sorted sweep met up to 310 million pairs only to find each of one run. A tree over the boxes (`Boxes`) gives the pairs that meet, and leaves out two nodes whose pieces are all of one run, which settle nothing.
+
+The stop flag is polled each round, at each node opened and at each pair met; `loops_hold` and the verdicts it reads carry it and answer `LocalError::Stopped`.
+
+Instructions (user) of the move alone, release, one core, `examples/pole_beside_rim` of `scx-bench`; the seam a quarter turn either way (+, -); the pin at d917cbe37f:
+
+| over the rim's plane | seam | before | after | pin |
+|---|---|---|---|---|
+| 6.4e-6 | + | 121.90 G | 1.083 G | refuses, 35.3 G |
+| 6.4e-6 | - | 121.83 G | 1.021 G | refuses, 36.4 G |
+| 8e-6 | + | 116.69 G | 1.060 G | 23.26 G |
+| 8e-6 | - | 116.63 G | 0.998 G | refuses, 39.1 G |
+| 1e-5 | + | 39.87 M | 40.13 M | 23.18 G |
+| 1e-5 | - | 200.35 G | 1.247 G | refuses, 58.0 G |
+| 1.5e-5 | + | 38.20 M | 38.44 M | 23.23 G |
+| 1.5e-5 | - | 96.00 G | 0.893 G | 30.09 G |
+| 8e-5 | + | 34.36 M | 34.53 M | 23.12 G |
+| 8e-5 | - | 39.14 G | 0.495 G | 22.01 G |
+
+- slow-downs: moves whose loops need few pieces cost up to 0.7% more (1e-5 +: 39.87 M to 40.13 M), for the trees.
+- retries: none. sampled: none new.
+- Tests (`loops::tests`): `a_stretch_is_one_way_by_the_tree_where_it_is_piece_by_piece` and `the_boxes_that_meet_are_the_same_by_the_tree` hold the trees to the walk and to every pair; `a_set_stop_ends_the_reading_of_a_loop`.

@@ -473,7 +473,7 @@ pub fn replace_faces(
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
     let (mut done, found) = themselves_resolved(done, &touched, cx)?;
-    loops_hold_read(&done.body, &touched, &found.read)?;
+    loops_hold_read(&done.body, &touched, &found.read, cx.stop)?;
     // a face asked to take the surface it has changes nothing: named (07 §12 rule 4, row
     // `PF3129`), decided from the asks as the replacement reads them
     let unchanged = with
@@ -991,7 +991,7 @@ pub(crate) fn replace_carrying(
         Some(r) => done.then(r.kind()),
         None => done,
     };
-    loops_hold(&done.body, &touched)?;
+    loops_hold(&done.body, &touched, cx.stop)?;
     Ok(done)
 }
 
@@ -1176,8 +1176,14 @@ fn replace_parted(
         Crossings::Refused
     };
     let (done, touched) = replace_core(&parted.body, with, known, cx)?;
-    judge_loops(&done.body, &parted.shared, Judge::Proved, crossings)?;
-    judge_loops(&done.body, &touched, Judge::Seen, crossings)?;
+    judge_loops(
+        &done.body,
+        &parted.shared,
+        Judge::Proved,
+        crossings,
+        cx.stop,
+    )?;
+    judge_loops(&done.body, &touched, Judge::Seen, crossings, cx.stop)?;
     let changes = parted.changes.then(done.changes, &done.body, |o| o);
     Ok((Done::new(done.body, changes, done.report), touched))
 }
@@ -1876,13 +1882,18 @@ pub(crate) const LOOP_BOX_PAD: f64 = 8.0;
 /// checked here. Faces whose loops' boxes and joints stand apart
 /// ([`loops_apart`]) are cleared without the exact check. A plane face whose loops pass a
 /// vertex more than once is judged with those corners cut ([`touches_hold`]).
-pub(crate) fn loops_hold(made: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
+pub(crate) fn loops_hold(
+    made: &Brep,
+    faces: &BTreeSet<FaceId>,
+    stop: &Stop,
+) -> Result<(), LocalError> {
     judged(
         made,
         faces,
         Judge::Seen,
         Crossings::Refused,
         &BTreeMap::new(),
+        stop,
     )
 }
 
@@ -1892,8 +1903,9 @@ pub(crate) fn loops_hold_read(
     made: &Brep,
     faces: &BTreeSet<FaceId>,
     read: &BTreeMap<FaceId, Verdict>,
+    stop: &Stop,
 ) -> Result<(), LocalError> {
-    judged(made, faces, Judge::Seen, Crossings::Refused, read)
+    judged(made, faces, Judge::Seen, Crossings::Refused, read, stop)
 }
 
 /// What [`judge_loops`] makes of a plane face whose loops cross one another.
@@ -1922,8 +1934,9 @@ pub(crate) fn judge_loops(
     faces: &BTreeSet<FaceId>,
     bar: Judge,
     crossings: Crossings,
+    stop: &Stop,
 ) -> Result<(), LocalError> {
-    judged(made, faces, bar, crossings, &BTreeMap::new())
+    judged(made, faces, bar, crossings, &BTreeMap::new(), stop)
 }
 
 /// [`judge_loops`], with a face of `read` taken by its [`Verdict`] there, read off `made`.
@@ -1933,6 +1946,7 @@ fn judged(
     bar: Judge,
     crossings: Crossings,
     read: &BTreeMap<FaceId, Verdict>,
+    stop: &Stop,
 ) -> Result<(), LocalError> {
     let unsure = |f: FaceId| match bar {
         Judge::Seen => Ok(()),
@@ -1944,10 +1958,10 @@ fn judged(
             continue;
         };
         if !matches!(face.surface(), Surface::Plane(_)) {
-            let verdict = read
-                .get(&f)
-                .cloned()
-                .unwrap_or_else(|| curved_verdict(face, made.resolution()));
+            let verdict = match read.get(&f) {
+                Some(v) => v.clone(),
+                None => curved_verdict(face, made.resolution(), stop)?,
+            };
             match verdict {
                 Verdict::Holds => {}
                 Verdict::Unsure => unsure(f)?,
@@ -2005,24 +2019,33 @@ pub(crate) enum Verdict {
 /// [`Verdict`] of `face`, not on a plane: its uv loops read, or where they cannot be, their
 /// boxes ([`uv_boxes_apart`]). Which uv loop is outer is the record's order, not the
 /// surface's, so only a crossing is judged.
-pub(crate) fn curved_verdict(face: Face<'_>, res: Resolution) -> Verdict {
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] once `stop` is set.
+pub(crate) fn curved_verdict(
+    face: Face<'_>,
+    res: Resolution,
+    stop: &Stop,
+) -> Result<Verdict, LocalError> {
     let f = face.id();
     let zone = res.zone().mm();
     let Some(mut loops) = uv_loops(face, zone) else {
-        return match uv_boxes_apart(face, zone) {
+        let read = uv_boxes_apart(face, zone, stop).map_err(|_| LocalError::Stopped)?;
+        return Ok(match read {
             BoxVerdict::Apart => Verdict::Holds,
             BoxVerdict::Near => Verdict::Refused(ReplaceRefusal::LoopsCross { face: f }),
             BoxVerdict::NearItself => {
                 Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f })
             }
             BoxVerdict::Unchecked => Verdict::Refused(ReplaceRefusal::LoopsUnchecked { face: f }),
-        };
+        });
     };
     if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * zone) {
-        return Verdict::Holds;
+        return Ok(Verdict::Holds);
     }
     let outer = loops.remove(0);
-    match Region::new(outer, loops, res) {
+    Ok(match Region::new(outer, loops, res) {
         Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
             if a.in_loop == b.in_loop =>
         {
@@ -2035,17 +2058,27 @@ pub(crate) fn curved_verdict(face: Face<'_>, res: Resolution) -> Verdict {
             Verdict::Holds
         }
         Err(_) => Verdict::Unsure,
-    }
+    })
 }
 
 /// [`curved_verdict`] of `f` where it is a face of one loop not on a plane, the faces
 /// [`crate::crossing::itself`] reads for a loop crossing itself; `None` for any other face.
-pub(crate) fn one_loop_verdict(made: &Brep, f: FaceId) -> Option<Verdict> {
-    let face = made.face(f)?;
+///
+/// # Errors
+///
+/// As [`curved_verdict`].
+pub(crate) fn one_loop_verdict(
+    made: &Brep,
+    f: FaceId,
+    stop: &Stop,
+) -> Result<Option<Verdict>, LocalError> {
+    let Some(face) = made.face(f) else {
+        return Ok(None);
+    };
     if matches!(face.surface(), Surface::Plane(_)) || face.loops().len() != 1 {
-        return None;
+        return Ok(None);
     }
-    Some(curved_verdict(face, made.resolution()))
+    curved_verdict(face, made.resolution(), stop).map(Some)
 }
 
 /// Whether plane face `f` still bounds a region where its loops pass a vertex more than once,
