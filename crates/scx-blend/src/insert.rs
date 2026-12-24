@@ -15954,6 +15954,15 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // a blend wider than the bevel its edge ends on, the rail run out past it (row PF8133): the
+    // crease trim caps it where the bevel ends, decided here from the sections
+    if two.is_none()
+        && built
+        && let Some(made) = crate::crease::past_narrow(body, plan, asks, budget, cx)?
+    {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row
     let plane = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {

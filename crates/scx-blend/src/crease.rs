@@ -806,6 +806,141 @@ pub(crate) fn meet(
     take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
+/// Convex blends one of whose ends lies on a planar end face narrower than the blend, its rail
+/// run out past that face ([`EndKind::RunsOut`]) and the cap past it ([`crate::narrow_end`], row
+/// `PF8133`): the route is the crease trim's, whose end cut is that cap, decided here up front
+/// from the sections; its refusals are the answer. A rail that goes on to leave its face is an
+/// overflow already ([`leaves`]) and takes the same trim, so the end does not turn on how far
+/// the trace ran past the vertex. `None` where no end is such a one, a chain is concave or not
+/// the trim's: the insert then answers as before.
+///
+/// # Errors
+///
+/// As [`crease`].
+pub(crate) fn past_narrow(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Creased>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    if !plan.overflows().is_empty()
+        || plan.chains().iter().any(|c| c.bend() != Bend::Convex)
+        || !crease_shaped(body, plan, tol)
+    {
+        return Ok(None);
+    }
+    let mut flats = Flats::default();
+    for c in plan.corners() {
+        let ([e], Some(vx)) = (c.blended(), body.vertex(c.vertex())) else {
+            continue;
+        };
+        let v = c.vertex();
+        if c.kind() != CornerKind::End(EndKind::RunsOut)
+            || plan.meets(*e, v)
+            || plan.rolled_over().iter().any(|r| r.edge == *e)
+        {
+            continue;
+        }
+        let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+        es.sort_unstable();
+        es.dedup();
+        let Some(g) = end_face(body, *e, &es) else {
+            continue;
+        };
+        if !crate::narrow_end::runs_past(body, *e, v, g, tol) {
+            continue;
+        }
+        let Some((chain, ask)) = plan
+            .chains()
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.chain().links().iter().any(|l| l.covers(*e)))
+            .map(|(k, p)| (k, p.ask()))
+        else {
+            continue;
+        };
+        let Some(asked) = asks.get(ask) else {
+            continue;
+        };
+        // a curved end face cuts the blend itself, whatever lies past it
+        if flats.outward(body, g, budget, cx)?.is_none() {
+            continue;
+        }
+        // perf: PF8133: where a run-out's end face runs on past the vertex, its section read
+        budget.charge(1)?;
+        let nets = Nets::default();
+        let Ok(r) = section(
+            body, chain, ask, asked, *e, false, &nets, &mut flats, budget, cx,
+        )?
+        else {
+            continue;
+        };
+        let cap = loop {
+            match narrow_cap(
+                body,
+                plan,
+                &r,
+                (v, vx.point()),
+                g,
+                (&flats, cx.promotes()),
+                tol,
+            ) {
+                Ok(cap) => break cap,
+                Err(face) => {
+                    flats.plane(body, face, chain, budget, cx)?;
+                    if !flats.tried(face) {
+                        break None;
+                    }
+                }
+            }
+        };
+        if cap.is_some() {
+            let overflow = Overflow::End {
+                chain,
+                vertex: v,
+                face: g,
+                met: None,
+            };
+            return crease(body, plan, asks, overflow, budget, cx).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// The cap of the straight blend `r` run on across its end face `g` at `v`
+/// ([`crate::narrow_end::run_out`]); `None` for a turned round, or an end that meets another
+/// chamfer of the same request, which is cut on the end face's plane, the corner of both (row
+/// PF7628): a cap past it would stand proud of the other chamfer.
+///
+/// # Errors
+///
+/// A NURBS face to read as a plane first.
+fn narrow_cap(
+    body: &Brep,
+    plan: &Plan,
+    r: &Round,
+    (v, at): (VertexId, Point3),
+    g: FaceId,
+    flats: (&Flats, bool),
+    tol: f64,
+) -> Result<Option<crate::narrow_end::RunOut>, FaceId> {
+    if r.turned.is_some() || plan.meets(r.edge, v) {
+        return Ok(None);
+    }
+    let (d, [f0, f1], circle) = at_end(r, v);
+    let [g0, g1] = r.faces;
+    let sec = crate::narrow_end::EndSection {
+        vertex: (v, at),
+        out: -d,
+        feet: [(f0, g0), (f1, g1)],
+        edge: r.edge,
+        round: circle.is_some(),
+    };
+    crate::narrow_end::run_out(body, &sec, g, flats, tol)
+}
+
 /// Concave turned rounds whose rail runs off a plane square to the axis across a convex rim
 /// partway along an arc and back onto it (row PF6346: a box standing on a sphere, its foot
 /// rounds' rails over the box's top edge where the sphere rises highest under it, the pin's
@@ -2326,7 +2461,7 @@ fn cut_rounds(
                     &rounds,
                     r,
                     (v, ahead),
-                    &flats,
+                    (&flats, cx.promotes()),
                     &tangents,
                     held.as_ref(),
                     tol,
@@ -5102,7 +5237,7 @@ fn end_cut(
     rounds: &[Round],
     r: &Round,
     (v, ahead): (VertexId, bool),
-    flats: &Flats,
+    (flats, promotes): (&Flats, bool),
     tangents: &[(FaceId, Vec3)],
     held: Option<&(FaceId, Surface, f64)>,
     tol: f64,
@@ -5344,8 +5479,9 @@ fn end_cut(
             if law && (into || (p.is_none() && !one_size)) {
                 return Err(RollWhy::Section);
             }
-            // a chamfer wider than its end face runs on across it and is capped where that face
-            // ends (row PF2702, beyond the pin: [`crate::narrow_end`]): a plane cut past `v`,
+            // a blend wider than its end face, a chamfer or a round (row PF8133), runs on
+            // across it and is capped where that face ends (row PF2702, beyond the pin:
+            // [`crate::narrow_end`]): a plane cut past `v`,
             // its region reaching no farther than the end face's own edge from `v`. A convex
             // chain's only: a concave chain's region is added under the faces over its end,
             // which a cap on the face beyond would leave standing proud of a lower end face
@@ -5355,35 +5491,23 @@ fn end_cut(
                 .chains()
                 .get(r.chain)
                 .is_some_and(|c| c.bend() == Bend::Convex);
-            // an end that meets another chamfer of the same request is cut on the end face's
-            // plane, the corner of both (row PF7628): a cap past it would stand proud of the
-            // other chamfer
             if convex
-                && !plan.meets(r.edge, v)
-                && let (None, (d, feet, None)) = (r.turned, at_end(r, v))
+                && let Some(cap) = narrow_cap(body, plan, r, (v, at), *g, (flats, promotes), tol)
+                    .map_err(|face| RollWhy::NotPlane { face })?
             {
-                let ([f0, f1], [g0, g1]) = (feet, r.faces);
-                let sec = crate::narrow_end::EndSection {
-                    vertex: (v, at),
-                    out: -d,
-                    feet: [(f0, g0), (f1, g1)],
-                    edge: r.edge,
-                };
-                if let Some(cap) = crate::narrow_end::run_out(body, &sec, *g, tol) {
-                    return Ok(Cut {
-                        at: cap.at,
-                        normal: cap.normal,
-                        past: None,
-                        cliff: None,
-                        on: cap.on,
-                        gap: None,
-                        crossing: None,
-                        wall: None,
-                        beside: None,
-                        end_wall: None,
-                        touches: false,
-                    });
-                }
+                return Ok(Cut {
+                    at: cap.at,
+                    normal: cap.normal,
+                    past: None,
+                    cliff: None,
+                    on: cap.on,
+                    gap: None,
+                    crossing: None,
+                    wall: None,
+                    beside: None,
+                    end_wall: None,
+                    touches: false,
+                });
             }
             // a turned round's rail running out on a plane along its axis is capped on that
             // plane as any turned round's end ([`turned_cap`], row PF5936: a dimple's torus

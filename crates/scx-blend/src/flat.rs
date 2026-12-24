@@ -828,9 +828,16 @@ impl Flats {
         if let Some(n) = crate::runout::outward(body, face) {
             return Ok(Some(n));
         }
-        let Some(p) = self.plane(body, face, 0, budget, cx)? else {
-            return Ok(None);
-        };
+        self.plane(body, face, 0, budget, cx)?;
+        Ok(self.facing(body, face))
+    }
+
+    /// [`Self::outward`] of a face read already: a plane, or a NURBS face read and proved one.
+    pub(crate) fn facing(&self, body: &Brep, face: FaceId) -> Option<Vec3> {
+        if let Some(n) = crate::runout::outward(body, face) {
+            return Some(n);
+        }
+        let p = self.get(face)?;
         // the plane faces the way the net does over the face
         let net = || -> Option<Vec3> {
             let f = body.face(face)?;
@@ -841,7 +848,24 @@ impl Flats {
             let solid = f.shell(scx_brep::FaceSide::Front).region().is_solid();
             Some(if solid { -z } else { z })
         };
-        Ok(net())
+        net()
+    }
+
+    /// [`Self::facing`], or the face to read first ([`Self::plane`]): a NURBS face not asked yet,
+    /// where the operation `promotes` nets to the planes they are.
+    pub(crate) fn facing_read(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        promotes: bool,
+    ) -> Result<Option<Vec3>, FaceId> {
+        let net = body
+            .face(face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        if promotes && net && !self.tried(face) {
+            return Err(face);
+        }
+        Ok(self.facing(body, face))
     }
 
     /// Adds to `with` the NURBS planes at the ends of `edges`, as [`Self::at_ends`], each a

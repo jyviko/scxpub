@@ -13,7 +13,7 @@
 //!   blend ends at a vertex `v'` inside the blend's band on `G`. That is, `v'` lies past `v`
 //!   along the run-out direction `t` (the edge's tangent at `v`, away from it) by `d > tol`,
 //!   and its foot in `v`'s section plane lies on the section's leg from the edge to the foot
-//!   on `G`, within `tol` of it and short of the foot.
+//!   on `G`, within `tol` of it, more than `tol` from the edge's line and short of the foot.
 //! - `E` faces out along `t`. A wall facing the chain, which the edge runs into (a window's side
 //!   under its ceiling), is no end of the part: the material goes on beside it, and a blend run
 //!   on past it would notch that material (row `PF6539`). There the pin's cut on `E`'s plane
@@ -30,7 +30,12 @@
 //!   `d c >= s sqrt(1 - c^2)`. A face along the run-out (`c = 0`) never caps. The cap lies
 //!   flush on `F` and adds no plane of its own.
 //! - (2) Otherwise the cap is the plane through `v'` square to `t`: the blend ends flat
-//!   where `E` ends.
+//!   where `E` ends. A round takes it only where `F` turns back out of `E`, so that the body
+//!   goes on past `E` as a narrower end (row `PF8133`, the pin's `narrow_end_cap_section`,
+//!   #33634), and either cap only past an `E` known to be a plane: a curved end cuts the round
+//!   itself. Where `F` turns away from the round instead, nothing of the body stands beside
+//!   the run-out, and a cap would leave a stub of the edge's corner: the round runs on there
+//!   ([`crate::crease`]'s `line_cap`).
 //! - (3) Where no edge of `E` from `v` ends inside the band, or the face beyond is not one
 //!   plane square to `G` or leaning back, the pin's cut on `E`'s plane stands (the caller's).
 //! - An end that meets another chamfer of the same request across `E`
@@ -43,7 +48,8 @@
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::runout::outward;
+use crate::flat::Flats;
+use crate::runout::leaving;
 
 /// The cosine past which the face beyond the end face bevels the support (module docs): no
 /// more than two unit normals' rounding, so only a face square to the support or leaning back
@@ -72,22 +78,44 @@ pub(crate) struct EndSection {
     pub(crate) feet: [(Vec3, FaceId); 2],
     /// The chain's edge ending at `v`.
     pub(crate) edge: EdgeId,
+    /// Whether the section is a round's, which the caller runs on past the whole body.
+    pub(crate) round: bool,
 }
 
 /// The cap at `sec`'s vertex where the end face `end` is narrower than the blend (module
 /// docs, rules 1 and 2); `None` where it is not (rule 3: the caller's cut on `end`'s plane).
-pub(crate) fn run_out(body: &Brep, sec: &EndSection, end: FaceId, tol: f64) -> Option<RunOut> {
+///
+/// # Errors
+///
+/// A NURBS face to read as a plane first ([`Flats::plane`]), where the operation `promotes` nets
+/// to the planes they are: asked again, the answer is a plane's (row `PF8133`).
+pub(crate) fn run_out(
+    body: &Brep,
+    sec: &EndSection,
+    end: FaceId,
+    (flats, promotes): (&Flats, bool),
+    tol: f64,
+) -> Result<Option<RunOut>, FaceId> {
+    let facing = |f: FaceId| flats.facing_read(body, f, promotes);
     let (v, pv) = sec.vertex;
     let t = sec.out;
     // a wall the edge runs into (its concave side edge under a convex blend) is no narrow end:
     // the body goes on past it, and the blend is cut on its plane carried on (row PF6539)
-    if outward(body, end).is_some_and(|n| n.dot(t) <= 0.0) {
-        return None;
+    let out = facing(end)?;
+    if out.is_some_and(|n| n.dot(t) <= 0.0) {
+        return Ok(None);
+    }
+    // a round is capped past a planar end face alone: a curved one, or a net not read as a
+    // plane, cuts it itself, whatever lies past it (row PF8133)
+    if sec.round && out.is_none() {
+        return Ok(None);
     }
     let square = |w: Vec3| w - t * w.dot(t);
     let [(f0, _), (f1, _)] = sec.feet;
     let s = (f0 - f1).length().max(f0.length()).max(f1.length());
-    let vx = body.vertex(v)?;
+    let Some(vx) = body.vertex(v) else {
+        return Ok(None);
+    };
     for e in vx.edges() {
         if e.id() == sec.edge {
             continue;
@@ -119,12 +147,13 @@ pub(crate) fn run_out(body: &Brep, sec: &EndSection, end: FaceId, tol: f64) -> O
             continue;
         }
         let lam = p.dot(w) / ww;
-        if !(lam > 0.0 && lam < 1.0 && (p - w * lam).length() <= tol) {
+        // a far end in line with the blended edge leaves the band no width there
+        if !(lam > 0.0 && lam < 1.0 && p.length() > tol && (p - w * lam).length() <= tol) {
             continue;
         }
         // the faces at v' other than `end` and `G`
         let mut beyond: Vec<FaceId> = Vec::new();
-        for e2 in body.vertex(far)?.edges() {
+        for e2 in body.vertex(far).iter().flat_map(|x| x.edges()) {
             for f in e2.fins() {
                 if f.face != end && f.face != g && !beyond.contains(&f.face) {
                     beyond.push(f.face);
@@ -135,21 +164,55 @@ pub(crate) fn run_out(body: &Brep, sec: &EndSection, end: FaceId, tol: f64) -> O
         // that bevels `G`'s edge there (another blend ending on `E`, built before) meets this
         // blend past `E`, which the pin's cut on `E`'s plane settles (rule 3)
         let [f] = beyond.as_slice() else {
-            return None;
+            return Ok(None);
         };
-        let (nf, ng) = (outward(body, *f)?, outward(body, g)?);
+        let (Some(nf), Some(ng)) = (facing(*f)?, facing(g)?) else {
+            return Ok(None);
+        };
         if nf.dot(ng) > BEVEL {
-            return None;
+            return Ok(None);
         }
         // (1) the body's own face beyond `end` at v', crossing the run-out
         let c = nf.dot(t).abs();
         let on_face = (c > 0.0 && d * c >= s * (1.0 - c * c).max(0.0).sqrt()).then_some((*f, nf));
         // (2) otherwise the plane through v' square to the run-out
+        if sec.round && on_face.is_none() && !out.is_some_and(|n| goes_on(body, n, *f, g, far)) {
+            return Ok(None);
+        }
         let (on, mut normal) = on_face.map_or((None, t), |(f, n)| (Some(f), n));
         if normal.dot(t) > 0.0 {
             normal *= -1.0;
         }
-        return Some(RunOut { at: q, normal, on });
+        return Ok(Some(RunOut { at: q, normal, on }));
     }
-    None
+    Ok(None)
+}
+
+/// Whether the end face `end` of the asked `edge` at its vertex `v` runs on past `v` along a
+/// face of the edge, by more than `tol`: without it no size of blend is wider than the face
+/// ([`run_out`]). The topology and one tangent only, so that most ends are told before their
+/// section is read.
+pub(crate) fn runs_past(body: &Brep, edge: EdgeId, v: VertexId, end: FaceId, tol: f64) -> bool {
+    let (Some(e), Some(vx), Some(d)) = (body.edge(edge), body.vertex(v), leaving(body, edge, v))
+    else {
+        return false;
+    };
+    vx.edges().filter(|x| x.id() != edge).any(|x| {
+        let on = |f: FaceId| x.fins().any(|u| u.face == f);
+        let [a, b] = x.ends();
+        on(end)
+            && e.fins().any(|u| on(u.face))
+            && body
+                .vertex(if a == v { b } else { a })
+                .is_some_and(|w| (vx.point() - w.point()).dot(d) > tol)
+    })
+}
+
+/// Whether the body goes on past the end face at its vertex `far`, a narrower end beside the
+/// blend: the face `f` beyond leaves it there on its outer side, `n`, along its edge on `g`.
+fn goes_on(body: &Brep, n: Vec3, f: FaceId, g: FaceId, far: VertexId) -> bool {
+    body.vertex(far).iter().flat_map(|v| v.edges()).any(|e| {
+        let on = |x: FaceId| e.fins().any(|u| u.face == x);
+        on(f) && on(g) && leaving(body, e.id(), far).is_some_and(|w| w.dot(n) > 0.0)
+    })
 }

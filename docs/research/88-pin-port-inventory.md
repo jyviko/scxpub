@@ -158694,3 +158694,25 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
   the two boxes 9915.150242 to 9915.260847 (8 of the 10 corners change, the 2 square ones do not).
 - Pin: no counterpart; it refuses such corners (CornerUnsupported).
 - sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.
+## PF8133 as built (12-24): a blend wider than the bevel its edge ends on stops at the bevel's foot
+
+- Case (SolidCraft, their #33634): a tab with 45 degree bevels 3 long down to a 2 x 14 end, both long bottom edges rounded 5.018. scx kept 24,918.597184: the round went on along the narrow
+  end. Right, and the pin since e7db481fbc: 24,919.717129.
+- Causes, three:
+  1. `crease.rs` `end_cut` asked `narrow_end::run_out` (PF2702) for sections without a circle alone, so a round went on to `line_cap`, which cut it on the bevel's plane or ran it on past the
+     body, by its size.
+  2. Where the trace stopped before the rail left the narrow end's far side, the plan has no overflow and the insert cut the blend on the bevel's plane, a chamfer too: with the end 10 long, a
+     round or an equal chamfer of 3.2 to 4.3 was wrong and one of 4.6 right. `crease::past_narrow` now takes those ends to the crease trim, decided from the sections before anything is built.
+  3. The rule read planes only. Nets that promotion reads as planes ran on in the same way, chamfers too, by up to 90 mm^3; `run_out` now has the trim read them first.
+- A round takes the square cap (rule 2) only where the face past the bevel turns back out of it (`goes_on`), as the pin asks a concave edge there. Elsewhere it runs on as before, with no stub
+  of the edge's corner. The cap on a front face that crosses the run-out (rule 1) is as for a chamfer: r 5.018 beside a front face 1.5 wide was refused, r 6 went on into the end past it.
+- The two caps differ: rule 1 cuts flush on the plane of the far face itself, whatever its lean; rule 2 has no such face and stops square to the run-out at the far vertex.
+- A round takes either only past an end face known to be a plane, promotion on or off. A curved end cuts the round itself: a quarter circle with a flat front past it was capped on that front, 0.183270 mm^3 short at r 4
+  (`a_flat_face_past_a_curved_end_does_not_cut_the_round`). Chamfers are as before.
+- Not covered: with promotion off a blend this wide on nets is refused as before ("the round on the wall along the edge is not built"), and so is a G2 round of both edges. A plan that also
+  holds a concave chain is not the crease trim's and keeps the bevel's plane where its trace stops short (row PF8295).
+- splits: rule 2 for a round asks that the part goes on; for a chamfer it does not (PF2702, a test holds its stub). Not added here for chamfers, reported.
+- sampled: none. retries: none. slow-downs: where a run-out's end face goes on past the vertex, the end's section is read once more (`// perf:` at the site).
+- Changed truths: the pin's sheared step (`round_end_past_side_edge.rs`, r 2.5 to 6: `run_out.rs`, and `t_blend_replay` at r 3) keeps the corner between the riser's foot and its plane carried
+  on, 0.014048 mm^3 at r 3, as the pin's own test asks since #33634.
+- Tests: `scx-blend/tests/narrow_end_round.rs`, `run_out.rs`, closed forms.
