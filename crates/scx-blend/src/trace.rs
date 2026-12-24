@@ -6410,13 +6410,27 @@ fn run<R: Reach>(
     // shallow angle later than the reach ([`room::side_reach`])
     let held_feet = matches!(size, DefSize::Chords(_));
     let to_side = vertices.map(|v| if held_feet { to_side(v) } else { 0.0 });
+    // that and the run on past a net's open end go farther than the trace's own reach, but no
+    // farther than the turn an open arc leaves between its ends, half of it where both ends are
+    // open: a turn on, the spine is itself again, and a rail that has not met its side edge
+    // would meet it there on another turn. A side that leaves along the edge's tangent asks for
+    // its whole length
+    let turn = crate::runout::open_turn(body, e, [None, None], [ta, tb]).map(|gap| {
+        if joins.iter().any(Option::is_some) {
+            gap
+        } else {
+            0.5 * gap
+        }
+    });
+    let within_turn = |by: f64| turn.map_or(by, |turn| by.min(turn));
     let limit =
         |join: Option<VertexId>, across: bool, t: f64, dir: f64, [crossing, side]: [f64; 2]| {
             match join {
                 Some(_) if !across => t,
                 _ if still(t) => t,
                 _ => {
-                    let by = search_reach(reach, crossing).max(side) / speed(t);
+                    let own = search_reach(reach, crossing) / speed(t);
+                    let by = own.max(within_turn(side / speed(t)));
                     t + dir * closing.map_or(by, |c| c.min(by))
                 }
             }
@@ -6441,14 +6455,18 @@ fn run<R: Reach>(
         let diag = (b.max() - b.min()).length();
         1.5 * diag + 2.0 * reach.max(along)
     });
-    let cap = |join: Option<VertexId>, across: bool, t: f64, dir: f64| match join {
+    let cap = |join: Option<VertexId>, across: bool, t: f64, dir: f64, lim: f64| match join {
         Some(_) if !across => t,
         _ if still(t) => t,
-        _ => closing.map_or_else(|| t + dir * room_bound / speed(t), |c| t + dir * c),
+        _ => {
+            let by =
+                closing.unwrap_or_else(|| within_turn(room_bound / speed(t)).max((lim - t).abs()));
+            t + dir * by
+        }
     };
     let mut caps = [
-        cap(start_join, across[0], ta, -1.0),
-        cap(end_join, across[1], tb, 1.0),
+        cap(start_join, across[0], ta, -1.0, lims[0]),
+        cap(end_join, across[1], tb, 1.0, lims[1]),
     ];
     // run on past an open end (row `PT10b`), no further than an arc's closing extension,
     // or than the turn an open arc leaves where the runs at its two ends share it (row
