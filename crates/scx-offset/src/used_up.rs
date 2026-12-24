@@ -20,6 +20,9 @@
 //! the corners passed. Where no edge goes on, the face has closed, and the planes that stand
 //! there say so: a sum of their rows, none taken less than zero times, is `t` alone
 //! ([`sum_of`]). Where no such sum is found the corner was not made out, and nothing is told.
+//! That sum is a check in floating point for the warning alone. It is no proof of closure and
+//! must not be what a face is taken off a body by: what it leaves over, up to [`SUM`], times a
+//! way along the plane that nothing here bounds, is a distance nobody has looked at.
 //!
 //! **Which planes.** Of a convex body all of them: the offset is the meet of the moved
 //! half-spaces. Of any other body those across the face's own edges, each on the side the
@@ -237,8 +240,9 @@ fn walked(cuts: &[Cut], eps: f64, end: f64) -> Option<(Vec3, f64)> {
 }
 
 /// `to` as a sum of at most three of `rows`, none taken less than zero times: which, and how
-/// many times each. If one exists at all, one of at most three rows does. So nothing on the
-/// right side of the rows (`row . x <= c`) goes farther along `to` than the same sum of the `c`.
+/// many times each. If one exists at all, one of at most three rows does. Were the sum exact,
+/// nothing on the right side of the rows (`row . x <= c`) would go farther along `to` than the
+/// same sum of the `c`; within [`SUM`] it is a numerical check, for a warning only.
 fn sum_of(rows: &[Vec3], to: Vec3) -> Option<Vec<(usize, f64)>> {
     let shown = |sum: Vec<(usize, f64)>| {
         let made = sum

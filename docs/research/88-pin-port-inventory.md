@@ -152347,11 +152347,11 @@ The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one wa
 - **Where.** Where the faces that met over the lost one meet in the result: the nearest corner of three or more, else the middle of the nearest edge of two. Where they
   no longer meet, where the face closed. `reached` is `None` where other faces of the ask carried that place back past where the face began.
 - **Four routes state it:** the passes (`scx-local` `passes.rs`, the first closing height or the landing), the band taken out (`scx-offset` `closes.rs`), an empty lens
-  or strip (`lens.rs`: a four-sided top is one; `after` from the closed form of its neighbours' meet on a plane face, `None` on a curved one), and the
+  or strip (`lens.rs`: a four-sided top is one; `after` from the closed form of its neighbours' meet on a plane face, `None` on a curved one and beside a ball that moves or whose cutting plane does, whose circle does not shrink evenly), and the
   winding rule (`used_up.rs`), which solves the end of the move alone and keeps no distance. There the closing is the largest `t` at which the face's plane still has
   a point on the right side of the others: a linear programme in three unknowns, walked from a corner of the face, `t` growing at every step. A convex body gives all
   its planes, any other the planes across the face's own edges; there `after` is told only where the result shows those faces meeting.
-  The walk ends on a certificate: the planes at the last corner, summed with no negative weight, bound `t` there (`sum_of`). A corner whose planes do not is not made out, and nothing is said.
+  The walk ends on a numerical check: the planes at the last corner, summed with no negative weight, are `t` alone within 1e-9 (`sum_of`). Else the corner is not made out, and nothing is said. It serves the warning only and proves no deletion.
 - **Every public move says it:** `move_faces`, and `move_faces_unread`, `_alone` and `_through`, whose callers are operations made of such steps. A direct edit so carries what its steps say until slice 3
   says it once on its own body; a step raised past the end and cut back can name a place past the cut. A round drops the step's report.
 - **Wrong as before, not touched here (row PF7962):** a tapered top of three or five sides pushed past its point comes back with a second cone.
