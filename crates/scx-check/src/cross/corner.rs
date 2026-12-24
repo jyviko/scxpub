@@ -3044,9 +3044,21 @@ impl<'a> Rims<'a> {
                 left = left.checked_sub(1)?;
                 let p = pc.enclose_over(a, b);
                 // A piece too long to enclose is halved as one seen too wide.
-                let at = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
-                    .and_then(|uv| plane_of(s, uv, m.v, self.axes));
-                if let Some(at) = at {
+                let image = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
+                    .and_then(|uv| s.box_over(uv));
+                // Past the ball in space, as an edge's pieces are ([`leaving`]): on a face
+                // steep over the plane a far piece may lie over the vertex.
+                if let Some(b) = &image
+                    && let near = [
+                        Ivl::new(b.x_min(), b.x_max()),
+                        Ivl::new(b.y_min(), b.y_max()),
+                        Ivl::new(b.z_min(), b.z_max()),
+                    ]
+                    && box_lower(m.v, &near) > m.r
+                {
+                    continue;
+                }
+                if let Some(at) = image.and_then(|b| plane_box(b, m.v, self.axes)) {
                     let (px, py) = (
                         Ivl::new(at.x_min(), at.x_max()),
                         Ivl::new(at.y_min(), at.y_max()),
