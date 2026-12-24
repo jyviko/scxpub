@@ -155488,7 +155488,8 @@ sampled: none new. retries: none. pin-shape: none.
 - PF7108's crease: a round that folds may be in pieces, and one that does not fold can now be one face with the next edge's round. `insert.rs` `creased` refused every such piece. It reads the piece by the ball its own net was
   written from (`rolled_by`, on the joined spine) and still cuts only a piece of the run's own.
 - Cost, the example run whole (make, blend, volume), Sample, release, one core, G instructions, main 4a0e72727e then this: 0 degrees 2.200, 2.212; 25 degrees 2.714, 2.683; 45 degrees 3.092, 3.098;
-  the refusal at 20 degrees 4.120, 4.178 (1.4% more). The branch figures hold PF7072's change too. Prove and the pin were not measured.
+  the refusal at 20 degrees 4.120, 4.178 (1.4% more). The branch figures hold PF7072's change too.
+  The op alone, main 1044a3ad73 then this then solidcore, Sample: 0 degrees 1.525, 1.481, 9.143; 45 degrees 2.309, 2.308, 9.936. Prove: 24.135, 24.138, 162.572; 4.853, 4.887, 154.533; 25 degrees 10.099, 10.380 (solidcore refuses).
 - Open: on NURBS supports at 45 degrees one rail is still in two pieces (26, 56, 31). At 16 degrees, with PF7074, two rails are.
 - Tests: `sphere_box_one_round.rs`, `ring_over_ball_seam.rs`, `chart.rs`, the points of `box_sphere_cap`.
 - sampled: none new. retries: none. splits: none. pin-shape: departs, the pin keeps the split.
@@ -155721,12 +155722,15 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - `seam/read.rs` `gap_of`: a closed-form rail on a net states no distance between its curve and its pcurve. It is measured, and the piece read once more, so a proved body stays proved.
   The search ends at a sixteenth of the reach: to the width of rounding, a varying round's rail 300 mm up a cone (`law_peak_on_cone_rim.rs`) never ended, where a sixteenth gives 2.8e-9 mm in 5 ms.
 - A crossing whose rail stays within the zone (1e-5) of the seam from there to its end leaves no face between: the seam ends at the rail's end. `stays_within` proves it
-  (`curve_curve_gap`); where it is not proved the end owes `RailEnd`.
+  (`curve_curve_gap`); where it is not proved it refuses. A crossing farther off is a vertex of its own (`exit_vertex`), however short the edge to the rail's end.
+- Two rails' ends are one place only at one vertex of the chain, and one side twice there is a touch, no exit. Two readings are one passage only at the vertex two pieces of the seam share, on one rail, one way. A foot cut of PF7121 on the same seam is left out only where it is the exit's own place, and else refuses.
 - Such an end stands up to the zone off the seam's own curve. Before, only an owed end recorded that. Each records the certified distance now (`cover_ends`), unless it is within the search's own rounding. At PF5806's mitre the vertex still owes `RailBand`, main's own, of the rail that starts there (row PF7568); `RailEnd` hid it. `seam_stays.rs` holds three to the closed form
   `|c x s| / |s| R / (R + r)`, `c` the ball's centre at the mitre and `s` the box's point on the seam: 9.0003e-6, 9.0351e-6 and 9.0002e-6 mm. In two of these tests the rail's end was owed, and is not any more.
 - Tests: `split_slant_rim.rs` (a rail traced at samples owes no rail end at the seam), `sphere_box_seam_exit.rs` (every band of angles, the mirror image, 2000 mm out, Prove), `seam_stays.rs`.
 - sampled: none new. A rail whose own gap alone is in doubt, one traced at samples among them, is measured by proof (`gap_of`); a read still undecided owes `RailEnd`. retries: none. splits: none. slow-downs: one gap search for a closed-form rail on a net read against a seam, one for a crossing beside a mitre.
 - Not on NURBS images: refused at 15, 20, 25, 60 and 285 degrees, as on main (5b4f230ebd), built at 0, 5, 14 and 45 (rows PF7311, PF7559).
-- Open: a rail that only touches the seam is no way out and is passed over, with nothing recorded. No case of a true touch on a kept face was built or looked for (PF7166 joins the loop to the seam there, in the cut).
-- Costs, the example run whole (make, blend, volume), Sample, release, one core, G instructions, main 4a0e72727e then this (counts of a shared core, good to about 2%; this holds PF7072 and PF7073 too): 0 degrees 2.200, 2.234;
+- A rail that touches the seam nearer its foot than the exit is passed over, as that stretch goes; one that touches what is kept refuses. No such body was built: the decision alone is tested (`seam_exit::tests`).
+- With another cut of the same seam: beside a hole PF7087 cuts (`sphere_box_seam_exit.rs`), and with its other end taken by PF7121's foot (`split_seam.rs`, a body main 1044a3ad73 refuses).
+- Named debt, row PF8108 (T): under Prove with the picks reversed and the seam 1.2e-5 to 5e-5 from a mitre, the Full check leaves the two rounds beside it undecided, on main too.
+- Costs, measured before the exit's rules above were tightened; the example run whole (make, blend, volume), Sample, release, one core, G instructions, main 4a0e72727e then this (counts of a shared core, good to about 2%; this holds PF7072 and PF7073 too): 0 degrees 2.200, 2.234;
   25 degrees 2.714, 2.800; 45 degrees 3.092, 3.138. Refused before and built now: 15 degrees 3.819, 2.640; 20 degrees 4.120, 2.818; 285 degrees 3.828, 2.565. Not measured: Prove, the op alone. solidcore refuses.
