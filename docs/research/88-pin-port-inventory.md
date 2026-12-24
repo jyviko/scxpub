@@ -153389,3 +153389,48 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   three values long that dropped a point of the surface, and a foot 1/16 off was proved the nearest. The proof keeps intervals that hold where each piece's net ends (`Ends`) and
   gives up at a piece that would become its edges (`Piece::collapses`). The other searches that halve so are as they were: PF7831.
 - sampled: none new. retries: none; the whole search where the proof fails. splits: none. No pin function was ported.
+
+
+## PF7372 as built (12-23): a round whose contact line touches a hole's mouth
+- A cylinder r 20 x 60 with a blind hole r 0.5 drilled along y at height 58.5, the top rim rounded 2: the contact circle, at 58, touches the
+  mouth. Main built it 0.0636 mm3 short with no error at most places of the drill's start vertex, and refused at the others. The same with a
+  hole r 0.3 at 58.3, and on a block 30 x 20 x 10 with a blind hole r 0.4 at 1.6 from the edge (0.026 mm3 short). A hole r 0.3 down the
+  shaft's top only refused. The range is from about 1.5e-5 past the line to 1e-5 short of it. The Full check does see the wrong bodies (`FacesCross`); the blend raised nothing.
+- What was missing is the space inside the drill and outside the round, 0.0635584 mm3 by integral: the hole's old wall was left standing
+  through the round, and that space counted as removed.
+- Cause: `touch_edges_across` joined the mouth's loop to the rail's at the touch without asking on which side of the rail the mouth lies.
+  The face then has one loop, and `swallowed`, which looks for a loop the strip has taken, has none to look at.
+- Now: a cut whose mouth touches the contact line of a convex round of one size, read out to two zones past it, is kept, decided in
+  `keep_features` before the blend. Where nothing keeps it, `touch_edges_across` refuses a mouth that touches the rail from the strip's
+  side (`Consumed`). `swallowed` asks the middle of each edge as well as the loop's first vertex. Not a seam's middle, which a round's
+  opening may lie over until the seam is cut, nor a pole, which has no place in the chart: asked of those it refused rounds that build right.
+- **Every kept blind cut changes route**: `R0` less the cut's void run out 64 zones past its mouth (`opened_void`), no longer `R0 ∩ B`.
+  With the mouth on the support, the contact line and the rim were two tangent curves on one surface, and `R0 ∩ B` refused at some places
+  of the vertex. Bosses are as they were.
+- The run past the mouth is kept clear of the rest of the part (review 1231J: a shelf 32 zones over the mouth lost 0.000161 mm3 to it).
+  `clear_of` intersects the run (the void run out, less the void) with the part without its cuts, by the Boolean, and takes what it finds
+  out of the tool: a shelf, another solid, a wall a leaning cut's sides grow into. What a concave round, a chamfer or a corner's fill of
+  the same call adds is taken out the same way where its box meets the run's; a convex round adds nothing. No distance is measured, so none is
+  assumed. `mouths` runs out only the faces of a blind cut's own void that lie on the part without the cuts, not a through cut's plug.
+- Where the mouths lie on planes or on a cylinder the part is inside of, between plane, cylinder and cone walls that meet in straight edges,
+  the box of the mouth and the mouth moved holds the run (`run_boxes`); no other face's box meeting it, the run is clear without the Booleans.
+- A kept blind cut beside a concave round of the same call keeps the fill. Main lost it with no error, since `R0 ∩ B` has only what `B` has: the
+  step block with a hole r 0.4 at 1.5 from the edge, edge and foot rounded 2, was 8971.772005942 for 8997.524226335, short by the fill, 30 (4 - π).
+- Main against this at 532 places (4 shapes, 7 turns of the drill, 19 offsets from -1e-3 to 1e-3), each against the part rounded first and drilled after, and Full:
+
+  | | right | wrong in silence | refused |
+  |---|---:|---:|---:|
+  | main | 249 | 132 | 151 |
+  | here | 529 | 0 | 3 |
+
+  All 249 stay right. The three refused are refused on main too: the hole r 0.5 at 4e-5 and 1e-4 past the line at turn 0 and at 1e-4 at turn pi, `Crease`, an undecided span in the Boolean at the crease.
+- The pin (6fc7c8262c) refuses the touch at all seven turns on all four shapes (`PointersInvalid`, `BandFeatureLost`), and builds the round first and the drill after to the volumes here.
+- Cost, instructions of the whole op under Sample (before, now, the pin): hole down the wall 0.279G, 0.729G, 0.749G; down the top 0.200G,
+  0.199G, refused; in the block 0.104G, 0.100G, 0.181G; under a law round 7 -> 9 10.81G, 6.33G; astride a law round 0.2 -> 12.2 17.88G, 8.36G. A law round about a cylinder's side or a rim was not measured again.
+  The clearance (another host, without it and with it): down the wall 0.725G and 0.725G (1.544G by the Booleans), down the top 0.197G and 0.207G, in
+  the block 0.098G and 0.098G. Down the top the shaft's wall has a box that meets the run's, so the Booleans decide. Law rounds: not measured with it.
+- Not read as touching: a law round, and a band round a cylinder along the edge; a mouth that touches there is refused (`Consumed`). A cut through the part is as before.
+- Tests: scx-blend `consumed.rs` `a_mouth_touching_a_rim_round_s_contact_opens_at_every_turn`, `a_mouth_touching_a_straight_round_s_contact_opens_at_every_turn`, against integrals of the round's section over the hole's disc;
+  `a_shelf_over_a_kept_hole_s_mouth_is_not_drilled`, `several_kept_cuts_open_each_at_its_own_mouth`, `a_kept_cut_leaves_a_concave_round_of_its_call_its_fill` against closed forms, and
+  `a_leaning_mouth_beside_a_wall_or_under_a_shelf_cuts_only_itself` against the part rounded first.
+- sampled: none. retries: none. slow-downs: the hole down a wall, 2.6x (SD91's comment).

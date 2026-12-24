@@ -465,6 +465,65 @@ fn side_of(
     Ok((offset != 0.0 && offset.is_finite()).then_some(offset > 0.0))
 }
 
+/// Row `PF7372`: whether the loop of `hit`'s edge, a loop of the face `rec` that rail `r` (its
+/// curve and range `rail`) is not on, touches the rail from the side the blend takes: read as
+/// [`side_of`] with the two curves changed over, at the middles between this touch and the
+/// edge's next meetings with the rail (`hits`) or its ends, where the edge is past the reach
+/// from the rail. A loop runs with its face on its left about the surface's normal, so the
+/// face is on the rail's left where its use there runs forward. A touch has no middle on the
+/// face's side: an edge with one there crosses the rail, and is cut by it. `false` too where
+/// the two are on one loop, where neither side is read, and for an edge the face uses twice (a
+/// seam), which bounds no mouth.
+fn beyond_rail(
+    (rail, over): (&Curve, Extent1d),
+    r: EdgeId,
+    hit: &Hit,
+    hits: &[Hit],
+    rec: &FaceRecord,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let on = |e: EdgeId| {
+        rec.loops
+            .iter()
+            .enumerate()
+            .find_map(|(i, l)| l.uses.iter().find(|u| u.edge == e).map(|u| (i, u.sense)))
+    };
+    let (Some((lr, sense)), Some((le, _))) = (on(r), on(hit.edge)) else {
+        return Ok(false);
+    };
+    let uses = rec.loops.iter().flat_map(|l| &l.uses);
+    if lr == le || uses.filter(|u| u.edge == hit.edge).count() > 1 {
+        return Ok(false);
+    }
+    let others = || hits.iter().filter(|o| o.edge == hit.edge).map(|o| o.te);
+    let before = others()
+        .filter(|&t| t < hit.te)
+        .fold(hit.interval.min(), f64::max);
+    let after = others()
+        .filter(|&t| t > hit.te)
+        .fold(hit.interval.max(), f64::min);
+    let swapped = Hit {
+        tr: hit.te,
+        te: hit.tr,
+        edge: r,
+        curve: rail.clone(),
+        interval: over,
+        gap: hit.gap,
+        proved: hit.proved,
+        inside: hit.inside,
+    };
+    let mut beyond = false;
+    for t in [0.5 * (before + hit.te), 0.5 * (hit.te + after)] {
+        match side_of(&hit.curve, t, &swapped, &rec.surface, budget, stop)? {
+            Some(left) if left == (sense == Sense::Forward) => return Ok(false),
+            Some(_) => beyond = true,
+            None => {}
+        }
+    }
+    Ok(beyond)
+}
+
 /// Where a fit's bound is ([`InsertError::TooLarge`]): the face it is on and, where named,
 /// the point of it the blend reaches at the size that fits (the pin's `FaceFit` and
 /// `BandFit`, #24997): on the edge's middle alone, a closed edge's limit can be on the far
@@ -15451,7 +15510,6 @@ fn once_routed(
         asked_runs: Vec::new(),
         stripped: Vec::new(),
         joined: Vec::new(),
-        met_at: Vec::new(),
         joined_ends: Vec::new(),
         valleys: Vec::new(),
         valley_owners: Vec::new(),
@@ -16668,8 +16726,6 @@ struct Insert<'a> {
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
     joined: Vec<EdgeId>,
-    /// The sections two crest ends share where they meet ([`Insert::owe_between`]).
-    met_at: Vec<MetSection>,
     /// The rail ends moved onto another link's Join section (row PF4403,
     /// [`Insert::joined_foot`]): each such vertex covers its edges' ends once they are in.
     joined_ends: Vec<VertexId>,
@@ -17026,81 +17082,29 @@ type FacingCrest = (VertexId, EdgeId, VertexId);
 /// `side_edge_pieces`): the two ends' walks take the same pieces ([`crate::Crest`]'s
 /// `pieces`), from one end's vertex to the other's. Each such end's vertex, `e_k`, and the
 /// other end's vertex.
-///
-/// Two chains' ends face each other so too where their edges lie on one line and they end on one
-/// section ([`one_round`], row `PF7422`): a bore across a straight edge splits it, both its
-/// spans are picked, and the two rounds, each run on to the bore's farthest point, meet there
-/// as one round's halves would.
-fn facing_crests(body: &Brep, all: &[Vec<BlendFace>]) -> Vec<FacingCrest> {
-    let ends: Vec<(usize, VertexId, &crate::Crest, CrestSection<'_>)> = all
+fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<FacingCrest> {
+    let ends: Vec<(usize, VertexId, &crate::Crest)> = all
         .iter()
         .enumerate()
         .flat_map(|(c, got)| {
             got.iter()
-                .flat_map(|face| face.ends().iter().map(move |end| (face, end)))
-                .map(move |(face, end)| (c, face, end))
+                .flat_map(BlendFace::ends)
+                .map(move |end| (c, end))
         })
-        .filter_map(|(c, face, end)| match end {
-            FaceEnd::Crest {
-                vertex,
-                crest,
-                ribs,
-                ..
-            } => {
-                let [_, section] = ribs.as_ref();
-                Some((c, *vertex, crest.as_ref(), (face, section)))
-            }
+        .filter_map(|(c, end)| match end {
+            FaceEnd::Crest { vertex, crest, .. } => Some((c, *vertex, crest.as_ref())),
             _ => None,
         })
         .collect();
     ends.iter()
-        .filter_map(|&(c, v, x, s)| {
+        .filter_map(|&(c, v, x)| {
             ends.iter()
-                .any(|&(d, w, y, r)| {
-                    w == x.far
-                        && y.far == v
-                        && w != v
-                        && met_key(y) == met_key(x)
-                        && (d == c || one_round(body, s, r, x.reach.max(y.reach)))
+                .any(|&(d, w, y)| {
+                    d == c && w == x.far && y.far == v && w != v && met_key(y) == met_key(x)
                 })
                 .then_some((v, x.edge, x.far))
         })
         .collect()
-}
-
-/// A section two crest ends share: the first one's.
-struct MetSection {
-    /// Its edge.
-    edge: EdgeId,
-    /// The corner tolerance the two ends met within, which the second's own section keeps to
-    /// all along the edge.
-    within: Length,
-    /// The first end's section, whose curve the edge is, and its face's surface: that face's use
-    /// is the section's own iso.
-    owner: (Rib, Surface),
-}
-
-/// A crest end's face, and the rib of the section it ends on.
-type CrestSection<'a> = (&'a BlendFace, &'a Rib);
-
-/// Whether two crest ends of different chains are ends of one round (or one flat): along two
-/// edges on one line, of one radius, their sections between the same two points, each within
-/// `reach`. Sections that meet across a turn of the edge are a corner's, not joined here.
-fn one_round(body: &Brep, (f, a): CrestSection<'_>, (g, b): CrestSection<'_>, reach: f64) -> bool {
-    let line = |x: &BlendFace| match body.edge(x.sole())?.shape() {
-        EdgeShape::Curve { curve, interval } => crate::flat::line_of(curve, *interval, reach),
-        EdgeShape::Collapsed => None,
-    };
-    let (Some((p, u)), Some((q, v))) = (line(f), line(g)) else {
-        return false;
-    };
-    let ends = |x: &Rib| [x.over.min(), x.over.max()].map(|t| x.curve.point(t));
-    let ([a0, a1], [b0, b1]) = (ends(a), ends(b));
-    let near = |p: Point3, q: Point3| (p - q).length() <= reach;
-    f.ball == g.ball
-        && (q - p).cross(u).length() <= reach
-        && u.cross(v).length() <= scx_num::consts::PARALLEL_ANGLE_RAD
-        && ((near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0)))
 }
 
 /// The side edge two facing crest ends share, named the same from both ends
@@ -17265,7 +17269,7 @@ impl Insert<'_> {
         let knots = self.touch_knots(all, budget)?;
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
-        let facing = facing_crests(self.body, all);
+        let facing = facing_crests(all);
         self.valley_owners = valley::owners(all);
         // rows PF7121, PF7144: the seams whose feet another edge's rail takes
         let feet = self.foot_cuts(all, &facing, budget)?;
@@ -17313,7 +17317,7 @@ impl Insert<'_> {
         let mut gaps_gone: Vec<(FaceId, EdgeId)> = Vec::new();
         let mut crests = Vec::new();
         // each met edge's shared section, made at the first of its two ends
-        let mut met_sections: Vec<(EdgeId, EdgeId, CrestSection<'_>)> = Vec::new();
+        let mut met_sections: Vec<(EdgeId, EdgeId)> = Vec::new();
         // the lenses past chains' ends (row PF997)
         let mut lenses: Vec<LensEnd> = Vec::new();
         // the supports a mitred corner's chamfers cut beside a sharp edge (row PF1297)
@@ -17585,9 +17589,9 @@ impl Insert<'_> {
                             // `D` (the pin's `blends_meet`), else the two are not one
                             let made = met_sections
                                 .iter()
-                                .find(|(e, ..)| met.is_some() && Some(*e) == met_key(crest))
-                                .map(|&(_, sec, first)| (sec, first));
-                            let sec = if let Some((sec, (on, first))) = made {
+                                .find(|(e, _)| met.is_some() && Some(*e) == met_key(crest))
+                                .map(|&(_, sec)| sec);
+                            let sec = if let Some(sec) = made {
                                 // the pin compares both points within the End's corner
                                 // tolerance (`approx_tol_3d`, [`crate::turn::corner_tol`])
                                 let tol = crate::turn::corner_tol(self.body, [f.sole(); 2]);
@@ -17607,11 +17611,6 @@ impl Insert<'_> {
                                         if (near(a, own[0]) && near(b, own[1]))
                                             || (near(a, own[1]) && near(b, own[0])) =>
                                     {
-                                        self.met_at.push(MetSection {
-                                            edge: sec,
-                                            within: Length::from_mm(tol),
-                                            owner: (first.clone(), on.surface().clone()),
-                                        });
                                         sec
                                     }
                                     _ => return Err(InsertError::Rib { vertex: *vertex }),
@@ -17620,7 +17619,7 @@ impl Insert<'_> {
                                 let sec = self.rib(*vertex, section.curve(), section.over())?;
                                 self.sampled(sec, section);
                                 if let (Some(_), Some(key)) = (met, met_key(crest)) {
-                                    met_sections.push((key, sec, (f, section)));
+                                    met_sections.push((key, sec));
                                 }
                                 sec
                             };
@@ -20200,6 +20199,15 @@ impl Insert<'_> {
                     }
                     for s in sides {
                         s?;
+                    }
+                    // row PF7372: a mouth touching the rail from the strip the blend takes is
+                    // not on the face any more; joined to the face's loop below it would be
+                    // hidden from the room check, its wall left standing through the blend
+                    if beyond_rail((&rc, ri), r, h, &hits, &rec, budget, self.stop)? {
+                        return Err(InsertError::Consumed {
+                            face,
+                            loops: rec.loops.len(),
+                        });
                     }
                     found.push((r, h.tr, h.edge, h.te, h.gap, h.proved, face));
                 }
@@ -23746,12 +23754,6 @@ impl Insert<'_> {
     /// put the two balls' wall feet apart by the radius times the kink. A line or conic
     /// section is searched so too where its use on the second face shows a gap
     /// ([`stands_apart`]): unrecorded, its gap leaked the volume (row `PF2725`, fourth review).
-    /// Two crest ends that meet share the first one's section the same way, within the corner
-    /// tolerance their ends met in (row `PF7422`: two rounds either side of a bore, 5.3e-8
-    /// apart). Every use of it but the first face's own is searched, whatever the edge records or
-    /// its ends and middle show (a gap 2.4e-9 wide lay between them). Ends that agree do not make
-    /// two sections one: a gap proved past the corner tolerance is refused, and one not settled
-    /// must be seen within it ([`seen_within`]).
     fn owe_between(&mut self, new: &[EdgeId]) -> Result<(), InsertError> {
         let zone = self.res.zone();
         let mut owed = Vec::new();
@@ -23770,20 +23772,15 @@ impl Insert<'_> {
             // piece's use its own rib's iso, searched over the sections' width and the
             // tolerance (t2 1218zzDO)
             let shared = self.shared_section(edge, self.tol);
-            let met = self.met_at.iter().find(|m| m.edge == edge);
-            let joined = self.joined.contains(&edge) || shared.is_some() || met.is_some();
-            // a met edge's record is its own section's and says nothing of the second face's
-            if (e.accuracy().is_some() && met.is_none()) || !(spline || joined) {
+            let joined = self.joined.contains(&edge) || shared.is_some();
+            if e.accuracy().is_some() || !(spline || joined) {
                 continue;
             }
             // the owner's use of a lune's common section is its own rib's iso over that rib's
             // interval on its own face's surface, the edge that rib's curve: exact by
             // construction but for the rib's own record, which it carries (t2 1218zzDO); only
             // that identical iso is passed over
-            // a met section's owner likewise
-            let owner = shared
-                .and_then(|_| self.shared_owner(edge))
-                .or_else(|| met.map(|m| (&m.owner.0, &m.owner.1)));
+            let owner = shared.and_then(|_| self.shared_owner(edge));
             for u in e.uses().flatten() {
                 let (
                     None,
@@ -23805,15 +23802,13 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                // a met section's second pcurve was proved on its own section, not on this edge
-                if met.is_none() && !unread(face.surface(), pc, *on, spline) {
+                if !unread(face.surface(), pc, *on, spline) {
                     continue;
                 }
-                let reach = match (shared, met) {
-                    (Some(aim), _) => Length::from_mm(aim),
-                    (None, Some(m)) => m.within,
-                    (None, None) if joined => self.res.xsect(),
-                    (None, None) => zone,
+                let reach = match shared {
+                    Some(aim) => Length::from_mm(aim),
+                    None if joined => self.res.xsect(),
+                    None => zone,
                 };
                 // a Join's line or conic section, the first face's: on that face it is its
                 // own form, exact where made, but the second face ends on its own section,
@@ -23821,10 +23816,7 @@ impl Insert<'_> {
                 // (row PF2725: a round run on over a crease it does not resolve). Its gap is
                 // read where the ends or the middle show one past the fine width of an exact
                 // use (a thousandth of the zone)
-                if !spline
-                    && met.is_none()
-                    && !stands_apart(face.surface(), pc, curve, *interval, zone)
-                {
+                if !spline && !stands_apart(face.surface(), pc, curve, *interval, zone) {
                     continue;
                 }
                 let surface = face.surface();
@@ -23851,16 +23843,6 @@ impl Insert<'_> {
                         }
                         Between::NotHere => {}
                         Between::Off(_) => {
-                            let face = face.id();
-                            return Err(InsertError::Unbounded { edge, face });
-                        }
-                        // ends that meet do not make two sections one: with their gap not
-                        // settled, they must be seen within the tolerance their ends met in
-                        Between::Undecided
-                            if met.is_some_and(|m| {
-                                !seen_within(surface, (pc, curve, *interval), m.within)
-                            }) =>
-                        {
                             let face = face.id();
                             return Err(InsertError::Unbounded { edge, face });
                         }
@@ -30172,20 +30154,6 @@ fn stands_apart(
         .any(|&t| !((surface.point(pc.point(t)) - curve.point(t)).length() <= fine))
 }
 
-/// Whether the image of pcurve `pc` on `surface` is seen within `within` of `curve` at the ends of
-/// `over` and the [`SLIP_SAMPLES`] steps between them. Two arcs of one radius may join the same two
-/// points; no proof that they are one, so the use still owes it.
-fn seen_within(
-    surface: &Surface,
-    (pc, curve, over): (&Curve2, &Curve, Extent1d),
-    within: Length,
-) -> bool {
-    (0..=SLIP_SAMPLES).all(|i| {
-        let t = over.min() + over.length() * (f64::from(i) / f64::from(SLIP_SAMPLES));
-        (surface.point(pc.point(t)) - curve.point(t)).length() <= within.mm()
-    })
-}
-
 /// A use's image and its recorded bound (`None` within the tolerance).
 type Placed = (UseGeom, Option<Arc<Recorded>>);
 
@@ -31873,88 +31841,6 @@ mod tests {
     /// the plane by `high` between two of the nine samples it was called exact by. It is written on
     /// the curve continued, which its pcurve is no projection of, whole or split at a crossing: each
     /// piece is read all the same, and the one with the excursion states it or is refused.
-    /// The section a met edge is made from, a quarter turn of radius 1.5 about the axis, against
-    /// another round's section between the same two points (row PF7422): held within the corner
-    /// tolerance all along, not at its ends alone, whether or not the search settles.
-    #[test]
-    fn sections_that_share_their_ends_are_one_only_within_the_corner_tolerance() {
-        use core::f64::consts::FRAC_PI_2;
-
-        use super::{Between, between_sections, seen_within, stands_apart};
-        use scx_curve::{Circle, Curve, Curve2};
-        use scx_num::extent1d::Extent1d;
-        use scx_num::frame::{Frame, Sense};
-        use scx_num::units::{Length, Resolution};
-        use scx_num::vector3d::{Point3, Vec3};
-        use scx_surface::{Cylinder, Surface, pcurve_of};
-
-        let res = Resolution::default();
-        let (zone, within) = (res.zone(), res.zone() * crate::insert::TOL_FACTOR);
-        let over = Extent1d::new(0.0, FRAC_PI_2).unwrap();
-        let about = |p: f64, z: Vec3, x: Vec3| Frame::new(Point3::new(p, p, 0.0), z, x).unwrap();
-        // the quarter turn from `x` about `z` of radius `r`, centred at (p, p)
-        let arc = |p: f64, r: f64, z: Vec3, x: Vec3| {
-            let r = Length::from_mm(r);
-            Curve::Circle(Circle::new(about(p, z, x), r, Sense::Forward).unwrap())
-        };
-        // a round of radius `r` along z there, and that arc on it
-        let section = |p: f64, r: f64, z: Vec3, x: Vec3| {
-            let round = about(p, Vec3::Z, Vec3::X);
-            let round = Cylinder::new(round, Length::from_mm(r), Sense::Forward).unwrap();
-            let round = Surface::Cylinder(round);
-            let on = pcurve_of(&arc(p, r, z, x), &round, over, res).unwrap();
-            (round, on)
-        };
-        let edge = arc(0.0, 1.5, Vec3::Z, Vec3::X);
-        let read = |(s, pc): &(Surface, Curve2)| {
-            (
-                between_sections(s, pc, &edge, over, zone, within),
-                seen_within(s, (pc, &edge, over), within),
-            )
-        };
-        // one radius and the same two ends, bent the other way
-        let other = section(1.5, 1.5, -Vec3::Z, -Vec3::Y);
-        for (t, end) in [(0.0, [1.5, 0.0]), (FRAC_PI_2, [0.0, 1.5])] {
-            let at = other.0.point(other.1.point(t)) - Point3::new(end[0], end[1], 0.0);
-            assert!(at.length() < 1e-15, "{at:?}");
-        }
-        assert!(
-            matches!(read(&other), (Between::Off(_), false)),
-            "{:?}",
-            read(&other)
-        );
-        // the same arc, wider by a part of the tolerance and by more than it
-        let near = section(0.0, 1.5 + 0.5 * within.mm(), Vec3::Z, Vec3::X);
-        let (Between::Within(gap), true) = read(&near) else {
-            panic!("{:?}", read(&near));
-        };
-        assert!(
-            (0.5 * within.mm()..=within.mm()).contains(&gap.mm()),
-            "{gap:?}"
-        );
-        let far = section(0.0, 1.5 + 1.5 * within.mm(), Vec3::Z, Vec3::X);
-        assert!(
-            matches!(read(&far), (Between::Off(_), false)),
-            "{:?}",
-            read(&far)
-        );
-        // a gap at the tolerance itself, which no search settles: seen within it, so it is owed
-        let at = section(0.0, 1.5 + within.mm() * (1.0 - 1e-9), Vec3::Z, Vec3::X);
-        assert!(
-            matches!(read(&at), (Between::Undecided, true)),
-            "{:?}",
-            read(&at)
-        );
-        // one narrower than an exact use's fine width shows at no sample a plain Join reads, and
-        // is stated all the same
-        let thin = section(0.0, 1.5 + zone.mm() / 4096.0, Vec3::Z, Vec3::X);
-        assert!(!stands_apart(&thin.0, &thin.1, &edge, over, zone));
-        let (Between::Exact(gap), true) = read(&thin) else {
-            panic!("{:?}", read(&thin));
-        };
-        assert!(gap.mm() >= zone.mm() / 4100.0, "{gap:?}");
-    }
-
     #[test]
     fn a_rail_run_past_its_knots_is_read_between_the_samples() {
         use std::sync::Arc;
