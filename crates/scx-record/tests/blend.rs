@@ -1030,6 +1030,178 @@ fn a_chain_of_leads_past_the_cap_is_not_written() {
     );
 }
 
+/// A chamfer held from the edge with a lead on each support ([`apart`]), each on the side the
+/// versions before 32 defined.
+fn both_led() -> Blend {
+    let [a, _] = held(Some(false)).supports().clone();
+    let [_, b] = held(None).supports().clone();
+    let lead = a.lead().unwrap().clone();
+    let plain = held(None);
+    apart(
+        &Blend::new(
+            [a, b.led_by(lead)],
+            plain.spine().clone(),
+            plain.size().clone(),
+            plain.section(),
+        )
+        .unwrap(),
+    )
+}
+
+/// `led` in both encodings, each support named in `old` with its list of leads as versions 24 to
+/// 31 wrote it, behind a body record's header of `version` where one is given.
+fn spelled(led: &Blend, old: [bool; 2], version: Option<u16>) -> (Vec<u8>, String) {
+    let [a, b] = led.supports();
+    let (mut bytes, mut text) = (Vec::new(), txt(led));
+    if let Some(v) = version {
+        bytes.extend(*b"SCXB");
+        bytes.extend(v.to_le_bytes());
+    }
+    for (s, old) in [a, b].into_iter().zip(old) {
+        if old {
+            let (tag, word) = match s.side() {
+                Side::Front => (4, "front_leads"),
+                Side::Back => (5, "back_leads"),
+            };
+            let (was, words_was) = unsided(s, tag, word, true);
+            bytes.extend(was);
+            assert!(text.contains(&words(s)));
+            text = text.replacen(&words(s), &words_was, 1);
+        } else {
+            bytes.extend(bin(s));
+        }
+    }
+    bytes.extend(&bin(led)[bin(a).len() + bin(b).len()..]);
+    match version {
+        Some(v) => (bytes, format!("SCXB {v} {text}")),
+        None => (bytes, text),
+    }
+}
+
+/// `blend` read from both encodings, behind the header where there is one.
+fn read_spelled(
+    led: &Blend,
+    old: [bool; 2],
+    version: Option<u16>,
+) -> [Result<Blend, ReadError>; 2] {
+    let both = spelled(led, old, version);
+    match version {
+        Some(_) => headed(&both),
+        None => [from_bin(&both.0), from_txt(&both.1)],
+    }
+}
+
+/// Row `PF1992` (t2 1245E): a tag is read only in a record of a version that wrote it, in both
+/// encodings. Leads with their sides (tags 10 and 11) and a narrowing chamfer came with version
+/// 32, a law's arc length with 28; the lists without sides ended with 31. Under any other header
+/// each is refused at its tag, by name; under its own, and with no header, it reads.
+#[test]
+fn a_tag_is_refused_under_a_version_that_did_not_write_it() {
+    let led = both_led();
+    let side = 6 + bin(led.supports()[0].surface()).len();
+    let refused = |b: &Blend, old: [bool; 2], v: u16, record: &str, at: Option<usize>| {
+        let [bytes, text] = read_spelled(b, old, Some(v)).map(Result::unwrap_err);
+        for e in [&bytes, &text] {
+            assert!(
+                matches!(e.cause, ReadCause::BadTag { record: r, .. } if r == record),
+                "{v}: {e:?}"
+            );
+        }
+        if let Some(at) = at {
+            assert_eq!(bytes.at, at, "{v}");
+        }
+    };
+    let reads = |b: &Blend, old: [bool; 2], v: Option<u16>| {
+        for back in read_spelled(b, old, v) {
+            let back = back.unwrap();
+            assert!(same(&back, b), "{v:?}: {back:?}");
+        }
+    };
+    for led in [led.clone(), on_the_back(&led)] {
+        for v in [24, 28, 31] {
+            refused(&led, [false; 2], v, "blend_side", Some(side));
+            // version 31 is a predecessor as the others are: its lists read
+            reads(&led, [true; 2], Some(v));
+        }
+        refused(&led, [true; 2], 32, "blend_side", Some(side));
+        refused(&led, [true; 2], 23, "blend_side", Some(side));
+        reads(&led, [false; 2], Some(32));
+        reads(&led, [false; 2], None);
+    }
+    let narrowing = held(None).narrowing_to([true, false]);
+    for v in [21, 28, 31] {
+        refused(&narrowing, [false; 2], v, "blend_size", None);
+        reads(&held(None), [false; 2], Some(v));
+    }
+    refused(&held(None), [false; 2], 20, "blend_size", None);
+    reads(&narrowing, [false; 2], Some(32));
+    reads(&narrowing, [false; 2], None);
+    let along = square(mapped(LawRound::CrossSection, &[1.0, 1.5]), Section::Circle);
+    refused(&along, [false; 2], 27, "blend_size", None);
+    reads(&along, [false; 2], Some(28));
+}
+
+/// Row `PF1992` (t2 1245E): one blend holds its leads one way. With no header to name the version,
+/// a support whose leads have no side beside one whose lead states the other side is refused at
+/// the second's tag, in both orders and both encodings: read on, the first's missing side was
+/// told from the blend for both supports, and the stated one was replaced without a word. So is
+/// a list without sides on a narrowing chamfer, which only version 32 wrote.
+#[test]
+fn leads_with_and_without_sides_do_not_mix_in_one_blend() {
+    let led = both_led();
+    let turned = |k: usize| {
+        let mut supports = led.supports().clone();
+        let lead = supports[k].lead().unwrap().clone();
+        let fin = match lead.fin {
+            Sense::Forward => Sense::Reversed,
+            Sense::Reversed => Sense::Forward,
+        };
+        supports[k] = supports[k]
+            .clone()
+            .led_only_by(vec![RolledOff { fin, ..lead }]);
+        Blend::new(
+            supports,
+            led.spine().clone(),
+            led.size().clone(),
+            led.section(),
+        )
+        .unwrap()
+    };
+    let non_canonical = |e: &ReadError, record: &str| {
+        assert!(
+            matches!(e.cause, ReadCause::NonCanonical { record: r } if r == record),
+            "{e:?}"
+        );
+    };
+    for (stated, old) in [(1, [true, false]), (0, [false, true])] {
+        let blend = turned(stated);
+        // all stated, the opposite side is kept
+        for back in read_spelled(&blend, [false; 2], None) {
+            assert_eq!(back.unwrap().supports()[stated], blend.supports()[stated]);
+        }
+        let [bytes, text] = read_spelled(&blend, old, None).map(Result::unwrap_err);
+        non_canonical(&bytes, "blend_side");
+        non_canonical(&text, "blend_side");
+        // the second support's tag, behind the first support as it was spelled
+        let [a, b] = blend.supports();
+        let first = if old[0] {
+            unsided(a, 4, "front_leads", true).0.len()
+        } else {
+            bin(a).len()
+        };
+        assert_eq!(bytes.at, first + bin(b.surface()).len());
+        for v in [31, 32] {
+            for e in read_spelled(&blend, old, Some(v)).map(Result::unwrap_err) {
+                assert!(matches!(e.cause, ReadCause::BadTag { .. }), "{v}: {e:?}");
+            }
+        }
+    }
+    let narrowing = led.clone().narrowing_to([true, false]);
+    for e in read_spelled(&narrowing, [true; 2], None).map(Result::unwrap_err) {
+        non_canonical(&e, "blend_size");
+    }
+}
+
 /// `led`, its first support spelled as format versions 21 to 23 spelled it
 /// ([`first_lead_only`]), behind a body record's header of `version`, in both encodings.
 fn old_blend(led: &Blend, version: u16) -> (Vec<u8>, String) {

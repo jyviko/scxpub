@@ -54,7 +54,7 @@ use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::geom::{Record, surface_at};
 use crate::tag::Tag;
 use crate::tags;
-use crate::wire::{Sink, Source, WrittenBy};
+use crate::wire::{FORMAT_VERSION, Sink, Source, WrittenBy};
 
 tags! {
     /// A [`Side`] on the wire, and whether the support is led ([`Support::leads`]): a led
@@ -77,7 +77,7 @@ tags! {
         FrontStanding = 6, "front_standing";
         /// [`SideTag::FrontStanding`] on the back.
         BackStanding = 7, "back_standing";
-        /// Format versions 25 to 28: [`SideTag::FrontLeads`] on a support standing for an
+        /// Format versions 25 to 31: [`SideTag::FrontLeads`] on a support standing for an
         /// analytic surface, which follows the rail, before the list (row `PF6347`).
         FrontLeadsStanding = 8, "front_leads_standing";
         /// [`SideTag::FrontLeadsStanding`] on the back.
@@ -167,6 +167,95 @@ tags! {
     }
 }
 
+/// The format versions, first and last, whose writers spelled a field one way: a tag's, or of a
+/// blend read so far, those that wrote every tag met.
+#[derive(Debug, Clone, Copy)]
+struct Written([u16; 2]);
+
+impl Written {
+    /// Every version.
+    const ANY: Self = Self([1, FORMAT_VERSION]);
+
+    /// This version and every one after it.
+    const fn since(first: u16) -> Self {
+        Self([first, FORMAT_VERSION])
+    }
+
+    /// The versions that wrote both, or `None` where no version did.
+    fn and(self, Self([lo, hi]): Self) -> Option<Self> {
+        let both = [self.0[0].max(lo), self.0[1].min(hi)];
+        (both[0] <= both[1]).then_some(Self(both))
+    }
+
+    /// Refuses `tag`, read at `at`, in a record whose header names a version that did not write
+    /// it: it is no tag of that version ([`ReadCause::BadTag`]). A record read without a header
+    /// names none, and there the tags of one blend are held to each other ([`one_writer`]).
+    fn check<R: Source, T: Tag>(self, r: &R, tag: T, at: usize) -> Result<Self, ReadError> {
+        let [lo, hi] = self.0;
+        if r.version().is_none_or(|v| lo <= v && v <= hi) {
+            return Ok(self);
+        }
+        Err(ReadError::new(
+            at,
+            ReadCause::BadTag {
+                record: T::RECORD,
+                found: tag.code(),
+            },
+        ))
+    }
+}
+
+/// The versions that wrote both `so_far` and the field of `record` read at `at`: refused there
+/// where no one version did ([`ReadCause::NonCanonical`]), as a support with its leads' sides
+/// beside one without them. Read on, the side of one would be told from the blend for both.
+fn one_writer(
+    so_far: Written,
+    next: Written,
+    record: &'static str,
+    at: usize,
+) -> Result<Written, ReadError> {
+    so_far
+        .and(next)
+        .ok_or_else(|| ReadError::new(at, ReadCause::NonCanonical { record }))
+}
+
+impl SideTag {
+    /// The versions that wrote this tag. The one-lead tags are refused by their own cause
+    /// ([`take_one_lead`]).
+    const fn written(self) -> Written {
+        match self {
+            Self::Front | Self::Back => Written::ANY,
+            Self::FrontLed | Self::BackLed => Written([21, 23]),
+            Self::FrontLeads | Self::BackLeads => Written([24, 31]),
+            Self::FrontStanding | Self::BackStanding => Written::since(25),
+            Self::FrontLeadsStanding | Self::BackLeadsStanding => Written([25, 31]),
+            Self::FrontLeadsSided
+            | Self::BackLeadsSided
+            | Self::FrontLeadsSidedStanding
+            | Self::BackLeadsSidedStanding => Written::since(32),
+        }
+    }
+}
+
+impl SizeTag {
+    /// The versions that wrote this tag. Version 20's [`SizeTag::UnledChords`] is refused by its
+    /// own cause in every version.
+    const fn written(self) -> Written {
+        match self {
+            Self::Constant
+            | Self::ChordWidth
+            | Self::Offsets
+            | Self::Law
+            | Self::Setbacks
+            | Self::BallLaw
+            | Self::UnledChords => Written::ANY,
+            Self::Chords => Written::since(21),
+            Self::LawAlong | Self::BallLawAlong => Written::since(28),
+            Self::ChordsNarrowing => Written::since(32),
+        }
+    }
+}
+
 fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
     WriteError::new(w.at(), WriteCause::NoRecord { record })
 }
@@ -179,7 +268,7 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
 /// seam has no record refuses with [`WriteCause::NoRecord`], so a cache replays the operation
 /// rather than store a support without it (row `PF5550`). Format versions 21 to 23 wrote one lead
 /// with no count ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by [`take_one_lead`], and
-/// versions 24 to 28 a list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and, since 25, their
+/// versions 24 to 31 a list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and, since 25, their
 /// standing tags), none with the side of the seam a lead's face lies on: [`take_support`] says so
 /// and [`sided`] reads it from the blend; a support read alone with such a lead is refused
 /// ([`ReadCause::UnsidedLead`]). An empty list is no writer's spelling and is refused
@@ -221,17 +310,30 @@ impl Record for Support {
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        match take_support(r)? {
-            (support, None) => Ok(support),
-            (_, Some(at)) => Err(ReadError::new(at, ReadCause::UnsidedLead)),
+        let read = take_support(r)?;
+        match read.unsided {
+            None => Ok(read.support),
+            Some(at) => Err(ReadError::new(at, ReadCause::UnsidedLead)),
         }
     }
 }
 
-/// A [`Support`], and where its leads are spelled with no side of their seams
-/// ([`RolledOff::fin`]; format versions 21 to 28), the place of the tag that says so: each then
-/// stands with a side not read from the record, which [`sided`] gives it.
-fn take_support<R: Source>(r: &mut R) -> Result<(Support, Option<usize>), ReadError> {
+/// A support [`take_support`] read.
+struct ReadSupport {
+    support: Support,
+    /// Where its side's tag stands.
+    at: usize,
+    /// The versions that wrote that tag.
+    written: Written,
+    /// Where its leads are spelled with no side of their seams ([`RolledOff::fin`]; format
+    /// versions 21 to 31), the place of the tag that says so: each then stands with a side not
+    /// read from the record, which [`sided`] gives it.
+    unsided: Option<usize>,
+}
+
+/// A [`Support`]; a side's tag the header's version did not write is refused
+/// ([`ReadCause::BadTag`]).
+fn take_support<R: Source>(r: &mut R) -> Result<ReadSupport, ReadError> {
     let surface = Surface::take(r)?;
     let at = r.at();
     let tag: SideTag = r.tag()?;
@@ -253,15 +355,7 @@ fn take_support<R: Source>(r: &mut R) -> Result<(Support, Option<usize>), ReadEr
         SideTag::FrontLeadsSidedStanding => (Side::Front, Some(true), true),
         SideTag::BackLeadsSidedStanding => (Side::Back, Some(true), true),
     };
-    if standing && r.version().is_some_and(|v| v < STANDING_SINCE) {
-        return Err(ReadError::new(
-            at,
-            ReadCause::BadTag {
-                record: SideTag::RECORD,
-                found: tag.code(),
-            },
-        ));
-    }
+    let written = tag.written().check(r, tag, at)?;
     let rail = Curve2::take(r)?;
     let support = if standing {
         let claim = take_stand_in(r, &surface)?;
@@ -270,7 +364,12 @@ fn take_support<R: Source>(r: &mut R) -> Result<(Support, Option<usize>), ReadEr
         Support::new(Arc::new(surface), side, rail)
     };
     let Some(has_sides) = led else {
-        return Ok((support, None));
+        return Ok(ReadSupport {
+            support,
+            at,
+            written,
+            unsided: None,
+        });
     };
     let at_list = r.at();
     let leads = if has_sides {
@@ -286,7 +385,12 @@ fn take_support<R: Source>(r: &mut R) -> Result<(Support, Option<usize>), ReadEr
             },
         ));
     }
-    Ok((support.led_by_all(leads), (!has_sides).then_some(at)))
+    Ok(ReadSupport {
+        support: support.led_by_all(leads),
+        at,
+        written,
+        unsided: (!has_sides).then_some(at),
+    })
 }
 
 /// The rest of a led support of format versions 21 to 23, its side's tag read at `at`: the
@@ -303,7 +407,7 @@ fn take_one_lead<R: Source>(
     surface: Surface,
     side: Side,
     at: usize,
-) -> Result<(Support, Option<usize>), ReadError> {
+) -> Result<ReadSupport, ReadError> {
     let first_only = || ReadError::new(at, ReadCause::FirstLeadOnly);
     let start_first = match (r.version(), r.writer()) {
         (Some(21 | 22), _) => false,
@@ -316,7 +420,12 @@ fn take_one_lead<R: Source>(
         return Err(first_only());
     }
     let support = Support::new(Arc::new(surface), side, rail).led_by(lead);
-    Ok((support, Some(at)))
+    Ok(ReadSupport {
+        support,
+        at,
+        written: SideTag::FrontLed.written(),
+        unsided: Some(at),
+    })
 }
 
 /// `blend` with the sides its leads were recorded without (`unsided`: where, [`take_support`]),
@@ -354,9 +463,6 @@ fn unbounded_run(blend: &Blend) -> [f64; 2] {
         }
     })
 }
-
-/// The first format version with a support that stands for an analytic surface (row `PF6347`).
-const STANDING_SINCE: u16 = 25;
 
 /// What a support stands for: the analytic surface, the uv box it was proved over and the
 /// accuracy it was proved within.
@@ -505,7 +611,7 @@ fn take_chain<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     inner.ok_or_else(|| ReadError::new(at, ReadCause::Truncated))
 }
 
-/// A face rolled off as format versions 21 to 28 wrote it: as [`put_lead`] with no side of the
+/// A face rolled off as format versions 21 to 31 wrote it: as [`put_lead`] with no side of the
 /// seam, then the seed, then whether it is rolled off past a joint only and, if so, the joint's
 /// spine parameter and whether past means after it. The side it stands with here is not the
 /// record's ([`sided`] sets it).
@@ -639,11 +745,15 @@ fn put_size<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
     }
 }
 
-/// The size [`put_size`] wrote and the ends it narrows to.
-fn take_size<R: Source>(r: &mut R) -> Result<(Size, [bool; 2]), ReadError> {
+/// The size [`put_size`] wrote and the ends it narrows to, of a blend whose supports the versions
+/// `supports` wrote; a kind the header's version did not write is refused ([`ReadCause::BadTag`]),
+/// and one none of `supports` did ([`one_writer`]).
+fn take_size<R: Source>(r: &mut R, supports: Written) -> Result<(Size, [bool; 2]), ReadError> {
     let mut narrows = [false; 2];
     let at = r.at();
     let kind: SizeTag = r.tag()?;
+    let written = kind.written().check(r, kind, at)?;
+    one_writer(supports, written, SizeTag::RECORD, at)?;
     let mm = Length::from_mm;
     let size = match kind {
         SizeTag::Constant => Size::Constant(mm(r.f64()?)),
@@ -824,16 +934,18 @@ impl Record for Blend {
 }
 
 /// A [`Blend`], and where a support of it was recorded with no side of its leads' seams
-/// ([`take_support`]).
+/// ([`take_support`]). Where one was, no lead of the blend has its side recorded, whatever the
+/// header or without one ([`one_writer`]), so [`sided`] sets none that was read.
 fn take_blend<R: Source>(r: &mut R) -> Result<(Blend, Option<usize>), ReadError> {
-    let (a, first) = take_support(r)?;
-    let (b, second) = take_support(r)?;
+    let (a, b) = (take_support(r)?, take_support(r)?);
+    let supports = one_writer(a.written, b.written, SideTag::RECORD, b.at)?;
+    let unsided = a.unsided.or(b.unsided);
     let spine = Curve::take(r)?;
     let at = r.at();
-    let (size, narrows) = take_size(r)?;
+    let (size, narrows) = take_size(r, supports)?;
     let section = Section::take(r)?;
-    Blend::new([a, b], spine, size, section)
-        .map(|blend| (blend.narrowing_to(narrows), first.or(second)))
+    Blend::new([a.support, b.support], spine, size, section)
+        .map(|blend| (blend.narrowing_to(narrows), unsided))
         .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))
 }
 
