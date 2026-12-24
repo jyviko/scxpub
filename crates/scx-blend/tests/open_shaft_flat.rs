@@ -37,7 +37,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -344,8 +344,8 @@ fn balls_wider_than_the_shaft_name_a_size_near_its_radius() {
 /// back and folds over itself (for 2 its stations at +-22.25276076 degrees meet at (4.53797838,
 /// 0, 10.94328482)): the foot is not progressive there, `|C'|^2 - (F - C) . C'' <= 0`, the
 /// stations' fold test (row `BL44`) read at the chamfer's feet. A hundredth short of it the
-/// chamfer builds and checks clean; a hundredth past it, and at 1 and 2, it is refused as a fold,
-/// wherever the shaft's seam was made and in both modes.
+/// chamfer builds and checks clean; a hundredth past it, and at 1 and 2, it is refused as too
+/// large, wherever the shaft's seam was made and in both modes.
 #[test]
 fn a_chamfer_past_the_flat_s_least_radius_of_curvature_folds() {
     let fold = 5.0 * fmath::sin(8_f64.to_radians());
@@ -366,14 +366,9 @@ fn a_chamfer_past_the_flat_s_least_radius_of_curvature_folds() {
             assert_eq!(counts(&out), [5, 9, 6], "seam {seam} {proofs:?}");
             for d in [1.01 * fold, 1.0, 2.0] {
                 let err = run(d).map(|_| ()).unwrap_err();
+                // too large, and no size named: the fold's own bound is not read
                 assert!(
-                    matches!(
-                        err,
-                        InsertError::Plan(PlanError::Trace {
-                            cause: TraceError::Folds { .. },
-                            ..
-                        })
-                    ),
+                    matches!(err, InsertError::TooLarge { edge, fits, .. } if edge == e && fits == 0.0),
                     "{d} seam {seam} {proofs:?}: {err:?}"
                 );
             }
