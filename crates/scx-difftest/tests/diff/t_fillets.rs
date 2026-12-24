@@ -589,7 +589,7 @@ const DIFFERS: [(&str, &str); 58] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 128] = [
+const TRUTHS: [(&str, usize, f64, f64); 129] = [
     (
         "2893-chamfer-two-distances-elliptical-rim",
         3,
@@ -972,6 +972,7 @@ const TRUTHS: [(&str, usize, f64, f64); 128] = [
     ("pt-416c88890bc0b66b", 0, 2_392.932_493_975, 1e-8),
     ("pt-50744c125cca2ce4", 0, 6_235.540_144_164, 1e-8),
     ("pt-535c0ebe3b8b3b72", 0, 6_235.540_144_164, 1e-8),
+    ("pt-3f7ae0dd18cfc3ea", 0, 211.670_091_700, 2e-8),
     ("pt-580e872f8f129860", 0, 213.278_644_573, 2e-8),
     ("pt-66300e06a28183d2", 0, 9_328.385_133_873, 1e-8),
     ("pt-66cbaf1639d3bf45", 0, 52_424.062_870_841, 1e-8),
