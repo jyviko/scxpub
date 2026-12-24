@@ -154148,6 +154148,11 @@ sampled: none. retries: none.
   - an end `8e-16` off the pole has a place round it good to a wide angle only, so the seam's end and the curve's, `3.3e-4` of a turn apart, met (`meets`), and the pole's edge was written as one whole turn
     and stopped `3.3e-4` short of the next use (`pcurve_pole_needs_edge`, 3 cuts). The turn now ends on its target, and a pass made no turn keeps that step
     (`toward`, `decided_passes`).
+- **The contacts keep their places** (12-24, t2's 1244E). A piece that gave only touches keeps its contacts as a range of the pair's list, for a second reading as a
+  valley where they make no isolated ones. The pole contacts were cut out of that list first, so a later range named other pieces' contacts, or ran off the end: a piece could
+  take another's contact out, unseen by the last reading. They are now marked in the list's own places, and both readings go by the marks. A piece whose every contact is an arc's end
+  is not asked for a valley. By reading: no cut is known that showed it.
 - Its tests: `a_branch_that_ends_past_the_coincidence_of_its_node_is_refused` (scx-ssi, either end of a chain, either side of the coincidence);
   `vivianis_solid_on_two_nets_is_right_or_refused_by_name` (scx-boolean, the nine);
-  `pole_fans` (scx-boolean) and `pole_turns` (scx-brep), the two causes by themselves. The cuts themselves are built only with `PF7503`'s node.
+  `a_pole_contact_taken_out_leaves_the_places_of_the_others` (scx-ssi, nine layouts);
+  `pole_fans` (scx-boolean) and `pole_turns` (scx-brep), the two causes by themselves, and a whole loop on a ball that keeps the step when its turn is taken out. The cuts themselves are built only with `PF7503`'s node.
