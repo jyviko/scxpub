@@ -706,7 +706,7 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
     let f = forward.over(p);
     let n = given.normal_direction_over(*r);
     let jet = |e| given.swept_jet_over(e).map(|j| [j.su, j.sv, j.suv]);
-    if let Some(neg) = normal_sign(&jet, r, f, n, poles) {
+    if let Some(neg) = normal_sign(jet, r, f, n, poles) {
         return Piece::Sign(neg);
     }
     // a torus piece whose box about the world axes is wider than the tube: its field read
@@ -720,7 +720,7 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
             (Some(a), Some(b)) => meet(a, b),
             (a, b) => a.or(b),
         };
-        if let Some(neg) = turned.and_then(|t| normal_sign(&jet, r, t, n, poles)) {
+        if let Some(neg) = turned.and_then(|t| normal_sign(jet, r, t, n, poles)) {
             return Piece::Sign(neg);
         }
     }
