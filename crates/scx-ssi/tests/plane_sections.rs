@@ -1262,6 +1262,42 @@ fn a_plane_face_beside_a_cone_s_touch_line_keeps_its_crossing() {
     }
 }
 
+/// A plane face with one side nearly along the touch line, 0.45 tolerances off it for each unit
+/// of height: by its middle the line's upper half is on the face, `0.9` tolerances out, but from the
+/// height 7.2, where the plane first reaches the cone, to the rim it is `1.4` to `1.8` out. The
+/// crossing on the flank is on the face, and is the answer (row PF7624).
+#[test]
+fn a_plane_side_nearly_along_a_cone_s_touch_line_keeps_the_crossing() {
+    let m = 0.125 - 0.125 * TOL;
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let up = sense.sign();
+        let k = cone(
+            world(),
+            1.0,
+            fmath::atan2(1.0, 8.0),
+            sense,
+            TURN,
+            [0.0, 8.0],
+        );
+        let n = v(1.0, 0.0, -m * up);
+        // The side runs through (1.5, 0, 4) put on the plane, the face on its `y` side.
+        let over = (1.5 - 4.0 * m - 1.0 - 0.9 * TOL) / (1.0 + m * m);
+        let o = p(1.5 - over, 0.0, up * (4.0 + over * m));
+        for side in [1.0, -1.0] {
+            let lean = 0.45 * TOL / (1.0 + m / 8.0);
+            let inward = v(-lean * m, side, -lean * up);
+            let pl = plane_side(frame(o, n, inward), [0.0, 50.0], [-50.0, 50.0]);
+            let name = format!("{sense:?} side {side}");
+            let got = check(&name, &k, &pl, Expect::Generators);
+            let [low, high] = one_crossing(&name, up, &got);
+            assert!((up * low.z - 7.2).abs() < 1e-3, "{name}: {low:?}");
+            assert!((up * high.z - 8.0).abs() <= 1e-9, "{name}: {high:?}");
+            let y = side * (0.4 * TOL - 0.01 * TOL * TOL).sqrt();
+            assert!((high.y - y).abs() <= 1e-9, "{name}: {high:?} not {y}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Planar nets (row PF2068): a plane cut along a knot line or rim of a NURBS net.
 

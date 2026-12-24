@@ -657,8 +657,11 @@ fn touched_end(
 ///
 /// The line stands for the faces' whole meeting only where the extents leave it as long as that
 /// ([`meeting_heights`]). A cone face whose sweep misses the deepest generator, or a plane face
-/// that keeps the flank and not the line, would clip the line away and leave a miss: [`cone`]'s
-/// own section is the answer there.
+/// that keeps the flank and not the line, would clip the line away and leave a miss. Both ends of
+/// the line's run must lie on both faces too: a run is kept by its pieces' middles, so along a side
+/// nearly parallel to it the run may end past that side by more than the tolerance. Between two
+/// ends that hold it holds, its place on the plane being linear and its angle on the cone one, read
+/// at the wider rim as well. Elsewhere [`cone`] reads the pair.
 fn cone_touch(
     k: &Cone,
     se: &Extent2d,
@@ -696,6 +699,9 @@ fn cone_touch(
     let &[run] = runs.as_slice() else {
         return None;
     };
+    if !run.iter().all(|&t| clip.contains(apex + along * t)) {
+        return None;
+    }
     // Half the widest chord the plane cuts from the cone over the heights: its square is
     // `(rho - o) (rho + o)`, `o` the plane's offset from the axis across it, each factor linear.
     let most = |f: fn(f64, f64) -> f64| {
@@ -711,7 +717,10 @@ fn cone_touch(
     {
         return None;
     }
-    found.line(apex, along, Tangent)
+    // The direction checked, not one made a unit again.
+    let line = Shape::Line { o: apex, d: along };
+    found.raws.push(Raw::new(line, Tangent));
+    Some(())
 }
 
 /// The heights along `axes`' axis over which the plane face over `pe` can meet a wall that stays
