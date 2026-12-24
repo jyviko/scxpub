@@ -1197,7 +1197,7 @@ mod tests {
     /// One wall of the slit leaning `lean` radians from upright, its root along y through the
     /// tube at height 6.15.
     fn slit_wall(ring: &Brep, lean: f64) -> Wall {
-        let (sn, c) = scx_num::fmath::sin_cos(lean);
+        let (sn, c) = fmath::sin_cos(lean);
         let root = Point3::new(0.0, 0.0, 6.15);
         // the rim's point over the root, on the wall and the tube's section above (0, 0)
         let axis = Vec3::new(-c, 0.0, -sn);
@@ -1206,8 +1206,8 @@ mod tests {
         for _ in 0..80 {
             let k = 0.5 * (lo + hi);
             let p = on(k);
-            let across = scx_num::fmath::hypot(p.x, p.y + 35.0) - 35.0;
-            if scx_num::fmath::hypot(across, p.z) < 10.0 {
+            let across = fmath::hypot(p.x, p.y + 35.0) - 35.0;
+            if fmath::hypot(across, p.z) < 10.0 {
                 lo = k;
             } else {
                 hi = k;
@@ -1447,7 +1447,7 @@ mod tests {
         assert!(!short.is_empty() && !short.iter().any(held), "{short:?}");
         assert!(!holds(&host, slit.plane(), &short, s, zone));
         let air = |lean: f64, cx: &mut Cx<'_>, budget: &mut Budget| {
-            let (sn, c) = scx_num::fmath::sin_cos(lean);
+            let (sn, c) = fmath::sin_cos(lean);
             let n = Vec3::new(c, 0.0, sn);
             half_space(slit.frame.origin(), n, 120.0, budget, cx).unwrap()
         };
@@ -1481,7 +1481,7 @@ mod tests {
         let torus = Surface::Torus(Torus::new(ring, mm(35.0), mm(10.0), Sense::Forward).unwrap());
         let cylinder = Surface::Cylinder(Cylinder::new(rod, mm(10.0), Sense::Forward).unwrap());
         for (tilt, mirrored) in [(0.0_f64, true), (0.01, false), (15.0, false), (20.0, false)] {
-            let (sn, c) = scx_num::fmath::sin_cos(tilt.to_radians());
+            let (sn, c) = fmath::sin_cos(tilt.to_radians());
             // the bisector's normal, x turned about z; the root's tip on y turned the same
             let (n, tip) = (Vec3::new(c, sn, 0.0), Point3::new(-6.0 * sn, 6.0 * c, 8.0));
             for host in [&torus, &cylinder] {
@@ -1499,7 +1499,7 @@ mod tests {
     #[test]
     fn a_bisector_turned_or_beside_the_centre_is_no_mirror() {
         let mm = Length::from_mm;
-        let (sn, c) = scx_num::fmath::sin_cos(1e-5);
+        let (sn, c) = fmath::sin_cos(1e-5);
         let at = Point3::new(3.0, -2.0, 1.0);
         let on = |z: Vec3, x: Vec3| Frame::new(at, z, x).unwrap();
         let torus = Torus::new(on(Vec3::Z, Vec3::X), mm(35.0), mm(10.0), Sense::Forward);

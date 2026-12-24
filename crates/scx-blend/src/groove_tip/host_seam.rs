@@ -52,7 +52,7 @@ fn seams(part: &Brep, host: &Surface) -> Vec<Seam> {
             EdgeShape::Curve { curve, interval } => Some(Seam {
                 edge: e.id(),
                 curve: curve.clone(),
-                over: interval,
+                over: *interval,
             }),
             EdgeShape::Collapsed => None,
         })

@@ -203,6 +203,7 @@ impl Located for GrooveTipError {
             | Self::RimLoop(_)
             | Self::SlabSide
             | Self::NotHeld
+            | Self::Seam
             | Self::LeavesNone
             | Self::NoConeFace
             | Self::Definition => Vec::new(),

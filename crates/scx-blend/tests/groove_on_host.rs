@@ -402,7 +402,7 @@ fn a_turned_slit_leaves_the_toruss_own_seams() {
             b.edges()
                 .filter(|e| e.fins().all(|x| torus(x.face)))
                 .filter_map(|e| match e.shape() {
-                    EdgeShape::Curve { curve, interval } => Some((curve.clone(), interval)),
+                    EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
                     EdgeShape::Collapsed => None,
                 })
                 .collect::<Vec<_>>()
