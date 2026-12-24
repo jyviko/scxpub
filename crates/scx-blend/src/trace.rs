@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
-use scx_curve::{Curve, Curve2, CurveError, Inversion};
+use scx_curve::{Curve, Curve2, CurveError, INNER_POLE_ZONE, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{DecisionSite, Mark, Owed, Proofs};
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -12584,6 +12584,9 @@ impl<'a> Tracer<'a> {
     /// rail on the cap circles the axis at `R - r`, and the step shrinks with that distance
     /// (3e-6 at 1e-3), where its own shape asks only about a hundred times more.
     ///
+    /// And so is one whose contraction step would leave a rail spans the curve check takes for a
+    /// pole ([`Tracer::steps_on_the_spot`], row `PF7913`).
+    ///
     /// [`own_step`]: Tracer::own_step
     fn contracted(&self, k0: &RailKnot) -> bool {
         let own = self
@@ -12592,7 +12595,30 @@ impl<'a> Tracer<'a> {
         let step = CONTRACTION / k0.row_rate();
         let [a, b] = self.edge_t;
         let leg = (k0.t() - a).abs().max((b - k0.t()).abs());
-        !self.sampled() && (CONTRACTED * step < own || step * (MAX_SPANS as f64) < leg)
+        !self.sampled()
+            && (CONTRACTED * step < own
+                || step * (MAX_SPANS as f64) < leg
+                || self.steps_on_the_spot(k0, step, leg))
+    }
+
+    /// Whether a rail moves by less than two inner poles ([`INNER_POLE_ZONE`]) in a `step` of the
+    /// march from `k0`, though by more than one over the whole `leg`. A certified net has a span a
+    /// step there, and a span of the rail within the zone is a definite fault of its curve
+    /// ([`scx_curve::ShapeTest::InnerPoles`]): a ball of 1.99 run up a side's round of 2 moves its
+    /// rail on the wall by 0.019 mm in 18,500 steps. Two, as a step along the leg is up to a tenth
+    /// under the first one's. A rail that stands still is a point to that test, no such curve.
+    fn steps_on_the_spot(&self, k0: &RailKnot, step: f64, leg: f64) -> bool {
+        let (x, dx) = (k0.x(), k0.velocity());
+        let at = |v: [f64; 4], i: usize| v.get(i).copied().unwrap_or(0.0);
+        self.blend.supports().iter().enumerate().any(|(j, s)| {
+            let uv = Point2::new(at(x, 2 * j), at(x, 2 * j + 1));
+            let jet = s.surface().jet::<1>(uv, ABOVE);
+            let (Some(du), Some(dv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+                return false;
+            };
+            let speed = (du * at(dx, 2 * j) + dv * at(dx, 2 * j + 1)).length();
+            speed * step < 2.0 * INNER_POLE_ZONE && speed * leg > INNER_POLE_ZONE
+        })
     }
 
     fn station_at(

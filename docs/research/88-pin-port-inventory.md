@@ -161578,7 +161578,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   tube of `2 - r` about the side round's centre curve, which leans to the edge: no plane square to the arc's middle holds a centre
   (`trace_station`). The run there goes between the balls on the side round's two long seams (`seam_ball::net_ends`), as it did
   beside exact rounds only; its rail's crossing of the seam goes with it, so that the next link ends at the ball and not at the
-  old corner's plane. The crossing's bound is a stretch of the seam past whose ends the ball stands off the wall's offset to either side.
+  old corner's plane. The ball is proved, its
+  foot on the wall with it, by Krawczyk's test on the seam's parameter and the wall's two (`proved_ball`), and the box of its foot on the
+  net bounds the crossing.
   Only at a joined end whose plane misses both balls. The pin (`point_on_plane_solve`) lets the plane move as it converges.
 - **The chain at 2 beside a fitted side, under Sample** (`blend_rib`; Prove built it). The still ball's face is a sphere, and the joint's
   edge is its neighbour's section: under Sample the neighbour's fitted spine puts it 3.3e-6 mm off the sphere, past the resolution
@@ -161597,9 +161599,12 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   edge. For the outline of the row the integrals give solidcore's figures to 1e-6: 9357.0173491, 9358.4437931 and 9360.0871973.
 - Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall, at every
   radius, as before. With nets it leaves one `FaceFolds` undecided, at every radius, as before.
-- Left: within 0.01 of the side's radius Prove takes 18 to 47 s (0.2 s at 1.9 and at 2), as the rail on the wall is then 0.016 mm long;
-  beside a fitted side the check calls that edge's poles too close (`InnerPoles`) at 1.99. Both were refused before.
-- sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: a pair of nets reads one face's bending
+- **Close to the side's radius under Prove** the wall's rail is some hundredths of a millimetre long, and the certified march's box test
+  holds it to thousands of steps, 87 s at 1.99 on the fitted side; there 4,942 of the rail's spans lay within the check's pole zone
+  (`InnerPoles`). A march whose first step moves a rail by less than two such zones is the pin's sampled trace, as the other
+  contracted ones are (`Tracer::steps_on_the_spot`, `Owed::TraceContraction`, BB1b).
+  Between 1.95 and 1.98 the march is still certified and slow, 13 to 32 s.
+- sampled: `FocalSampled` (as before) on the still ball, `TraceContraction` near the side's radius; no new site. retries: none. slow-downs: a pair of nets reads one face's bending
   at the edge's middle.
 - Tests: scx-blend `strip_beside_round.rs`, the `a_bare_end` tests; `closed.rs` `a_rail_crosses_its_join_s_edge_no_farther_in_than_the_tolerance`, `a_rail_leaves_its_join_s_edge_once` (an edge that
   comes back, the least lean), `a_second_trim_near_a_join_is_read_over_the_whole_rail`, `a_join_is_its_own_edge_s`; `still/net_reach.rs`;

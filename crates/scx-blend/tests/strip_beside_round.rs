@@ -565,10 +565,6 @@ fn a_bare_end_rounded_a_little_narrower_than_its_side_builds() {
     for proofs in MODES {
         let b = bare_side_rounded(proofs, POLES);
         for (r, want) in want {
-            // proved at 1.99 it builds too (the same volume to 3e-6), in 18 s
-            if r > 1.95 && proofs == Proofs::Prove {
-                continue;
-            }
             let what = format!("{proofs:?}, r {r}");
             let out = round(proofs, &b, &bare_end(&b), r).unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_no_fault(&out, &what);
@@ -590,6 +586,9 @@ fn a_bare_end_beside_a_fitted_side_builds_up_to_its_side_s_radius() {
         for (r, want) in [
             (1.7, 10922.687011233),
             (1.9, 10919.541918885),
+            // the wall's rail is 0.019 mm long: a certified march left it thousands of spans too
+            // short for the curve check, on the body with no other fault
+            (1.99, 10918.006721641),
             (2.0, 10917.831526621),
         ] {
             let what = format!("{proofs:?}, r {r}");

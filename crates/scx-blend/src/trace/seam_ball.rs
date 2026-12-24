@@ -402,7 +402,7 @@ pub(super) struct SeamBall {
 /// Where a run that ends at a seam ball (row `PF2076`) crosses its support's smooth seam:
 /// the rail whose face the seam bounds reaches the seam at the ball, tangent to the face
 /// across, which the ball rolls on onto (the pin's trace leaves its support's domain there).
-/// Proved by [`seam_ball`]'s Krawczyk test on the seam's parameter, so it is the plan's
+/// Proved by the Krawczyk test of [`seam_ball`] or [`proved_ball`], so it is the plan's
 /// smooth crossing of that rail at that end ([`crate::Leave`]) without a crossing read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SeamCross {
@@ -969,7 +969,68 @@ const SECANT_STEPS: usize = 32;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_curve::Line;
+    use std::sync::Arc;
+
+    use scx_curve::{Line, Line2};
+
+    /// Row PF7913: a ball of 1 on a net's own edge, the plane `z = 0`'s along x, touches a wall `x = 5`
+    /// that is a net too: its foot is proved at 4, enclosed to rounding, whichever foot on the wall
+    /// it is begun at. Beside a wall the edge runs along, no one ball touches both, and none is
+    /// proved.
+    #[test]
+    fn a_ball_on_a_net_s_seam_is_proved_only_where_there_is_one() {
+        use scx_surface::blend::Side;
+        let net = |p: [[f64; 3]; 4]| {
+            let points = scx_nurbs_surface::Net::new(2, 2, p.to_vec()).unwrap();
+            let kv = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let n = scx_nurbs_surface::NurbsSurface::new(kv(), kv(), points, None).unwrap();
+            let on = Line2::through(Point2::ORIGIN, Point2::new(1.0, 0.0)).unwrap();
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(n))),
+                Side::Front,
+                Curve2::Line(on),
+            )
+        };
+        let floor = net([
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+        ]);
+        let seam = Curve2::Line(Line2::through(Point2::ORIGIN, Point2::new(1.0, 0.0)).unwrap());
+        // its normal is -x
+        let wall = net([
+            [5.0, -5.0, -5.0],
+            [5.0, -5.0, 5.0],
+            [5.0, 5.0, -5.0],
+            [5.0, 5.0, 5.0],
+        ]);
+        let n = wall
+            .surface()
+            .normal(Point2::new(0.5, 0.5), ABOVE)
+            .unwrap()
+            .as_vec();
+        let ow = if n.x < 0.0 { 1.0 } else { -1.0 };
+        for uv in [[0.5, 0.6], [0.45, 0.65]] {
+            let ball =
+                proved_ball([&floor, &wall], &seam, [1.0, ow], [0.41, uv[0], uv[1]]).unwrap();
+            assert!(ball.at.lo <= 0.4 && 0.4 <= ball.at.hi, "{:?}", ball.at);
+            let [x, y, z] = ball.foot;
+            assert!(x.lo <= 4.0 && 4.0 <= x.hi && x.hi - x.lo < 1e-9, "{x:?}");
+            assert!(y.mag().max(z.mag()) < 1e-9);
+            assert!((ball.centre - Point3::new(4.0, 0.0, 1.0)).length() < 1e-9);
+            assert!(ball.tangent.x.abs().max(ball.tangent.z.abs()) < 1e-9);
+        }
+        let beside = net([
+            [0.0, 1.0, -5.0],
+            [0.0, 1.0, 5.0],
+            [10.0, 1.0, -5.0],
+            [10.0, 1.0, 5.0],
+        ]);
+        for ow in [1.0, -1.0] {
+            assert!(proved_ball([&floor, &beside], &seam, [1.0, ow], [0.4, 0.4, 0.6]).is_none());
+        }
+    }
 
     /// Fuzz body b27's edge 28 (row PF2076): the r 3 round's cylinder about the axis through
     /// (3, y, 4.5) along -y, holding a ball of 2.99 inside it (offset tube of radius 0.01),
