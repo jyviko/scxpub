@@ -84,7 +84,7 @@ impl Stretch {
     /// The stretch as an scx segment; `None` for a degree scx has none for.
     fn segment(&self) -> Option<Segment> {
         match self {
-            Self::Piece(p) => Some(segment(*p)),
+            Self::Piece(p) => segment(*p),
             Self::Bezier(c) => {
                 let c: Vec<Point2> = c.iter().map(|q| Point2::new(q[0], q[1])).collect();
                 Segment::bezier(&c)
