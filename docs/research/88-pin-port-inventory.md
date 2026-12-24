@@ -153799,3 +153799,17 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 `a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing`, `half_a_degree_tells_a_piece_from_a_crossing`,
 `sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece`, `sheets_that_lie_together_in_a_small_window_are_coincident`,
 `a_loft_s_strips_beside_a_pleat_are_no_coincident_piece`.
+
+
+## PF7783 as built (12-24)
+
+A blend wider than the face before a wall's foot was cut under the wall on nets with nothing said,
+where stored planes stop on it (PF5612): 1577.5 for 1580 on a stepped bar, 35581.8579 for
+35583.9624 on a bar on a pin. PF6951 mended it: the band is read on the planes promotion proves,
+and a foot not read in closed form is judged, never passed by. This slice adds the tests alone
+(`scx-blend::net_wall_foot`), each size against its closed form.
+
+- The bar's twin builds the planes' size with geometry promotion on, and is refused for the wall by
+  name with it off. The pin's twin, whose wall is a curved net, is refused by name either way: the
+  route into the walls takes no such wall.
+- sampled: none new. retries: none. splits: none. No pin function was ported.
