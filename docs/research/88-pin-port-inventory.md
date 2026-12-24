@@ -158388,8 +158388,7 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - What still needs it with PF7525 in: a corner under a curved cap whose concave group cannot go first, for a corner of both bends elsewhere holds one of its edges. The body tried is a
   step with a pocket in its wall under a cylinder of radius 20, foot, pocket upright, `K` and cap edges asked: the cap rounds take 1.117824 at `K` 0.5, the integral over the ball's
   sections 1.117824, and 1.126497 without this row. The half pipes and steps above go the other way now.
-- With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
-  first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
+- With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930). The foot corner was the setback fill, 0.0532 mm3 over, until row PF8191 (below).
 - sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
 
 ## PF7645 as built (2026-12-24, area-lab-radial-order-2): two faces tangent along a ruling and bending to one side
@@ -161400,3 +161399,19 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+||||||| parent of dbc24e748e (PF8191: the foot corner's tests hold the closed form, and the record)
+
+## PF8191 as built (12-24): a foot corner is rolled whatever cap its upright ends under
+
+- A concave upright `K` rounded larger than its two foot edges goes first (`corner::saddle::saddle`), so the ball at the foot rolls round `K`'s round. It went first only where its other end was
+  a saddle corner too or had no other asked edge, and a corner of both bends was read as one only between stored planes square to `K`. Under a curved or sloping cap whose edges were asked too,
+  `K` stayed in the one pass and the foot corner was the setback fill (`UnequalSizes`), 0.0532 mm3 over at 1 and 0.5, with a clean check.
+- Such a corner is now a companion, as one below the fold is (PF7198): taken only with another saddle corner on its odd edge. The shared face may be of any kind, lean, or have a seam ending at the
+  vertex; each pair edge is read with its run. The room and the arc are read off the first pass's body, and `larger_first` never turns such a corner about.
+- Where `K`'s whole group can go first, `rolled` still takes it as before (`Saddle::held`) and the foot is found in that pass. So the change reaches blends where that group is held back, as
+  by a pocket's corner on the foot edge.
+- Step with a pocket, `K` 1, the other edges 0.5, the volume about the foot against the closed form, both modes: flat, bowed (radius 20) and sloping caps 0 to rounding; before, 0 on
+  the flat one and 5.324e-2 over on the others. On the NURBS twins 5.5e-8 before and after. `Prove` refuses the bowed twin before and after: a rail crosses a knot line.
+- Not covered, by reading: a floor stored as a net with `K` smaller than the foot edges asks for the foot first and the cap last, so beside a curved cap it is refused by name
+  (`ViaSetback`), as it is beside a flat one.
+- sampled: none new. retries: none. Tests: `pass_order::a_foot_corner_is_rolled_round_under_any_top`, `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`.

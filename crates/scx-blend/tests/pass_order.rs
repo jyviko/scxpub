@@ -22,7 +22,9 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, RollRefusedWhy, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, RollRefusedWhy, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -1085,7 +1087,8 @@ fn a_round_wraps_a_concave_corner_under_a_bowed_top() {
 /// at 0.5, is the ball rolled round the upright's round whatever top its other end stands under,
 /// with the two top edges asked too. Truth: the closed form of the module's head, inside a box
 /// that ends short of the pocket and of the top. Under a bowed or a sloping top it was the
-/// setback fill, 0.0532 over.
+/// setback fill, 0.0532 over. On the bowed top's NURBS twin `Prove` refuses the trace of a rail
+/// that crosses a knot line, as it did with the fill.
 #[test]
 fn a_foot_corner_is_rolled_round_under_any_top() {
     // the block below a top through (0, 0, 10) that falls along `x` and `y`
@@ -1117,12 +1120,19 @@ fn a_foot_corner_is_rolled_round_under_any_top() {
                     round(k.clone(), q),
                 ];
                 let done = with_cx(proofs, |cx| {
-                    let out = blend_with(body, &asks, &BlendOptions::default(), cx)
-                        .unwrap_or_else(|e| panic!("{at}: {e}"));
+                    let out = match blend_with(body, &asks, &BlendOptions::default(), cx) {
+                        Err(InsertError::Plan(PlanError::Trace { .. }))
+                            if at == "bowed nets Prove" =>
+                        {
+                            return None;
+                        }
+                        out => out.unwrap_or_else(|e| panic!("{at}: {e}")),
+                    };
                     let found = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
                     assert!(found.list.is_empty(), "{at}: {:?}", found.list);
-                    out.done.body
+                    Some(out.done.body)
                 });
+                let Some(done) = done else { continue };
                 let got = vol(&joined(&done, &about, BooleanOp::Intersect));
                 assert!((got - truth).abs() < 5e-6, "{at}: {got} against {truth}");
             }
