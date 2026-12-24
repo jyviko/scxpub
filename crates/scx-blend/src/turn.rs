@@ -6310,10 +6310,13 @@ fn foot_on(
 /// on its old domain, its parameters kept). Which faces were continued is answered with the
 /// apex.
 ///
-/// The mitre exists where, as between planes, each by more than `reach`: the apex lies between
-/// the odd chamfer's rails; on the pair's side of the support the pair shares; and each
-/// support's crossing of rails on the vertex's side of the third chamfer. All are read at the
-/// points' feet on the surfaces.
+/// It is taken as a mitre where, each by more than `reach`: the apex, projected on the chord
+/// between its nearest points of the odd chamfer's two rails, falls between them (a clearance
+/// along that chord, not from the two supports, which `corner::mixed_ends` measures); it lies on
+/// the side of the support the pair shares that both the pair's other rails are on
+/// ([`beside_shared`]); and each support's crossing of rails is on the vertex's side of the third
+/// chamfer. All are read at the points' feet on the surfaces. The three faces' common point is
+/// checked to lie on each of them, not to be the only one.
 ///
 /// # Errors
 ///
@@ -6412,7 +6415,7 @@ fn mixed_apex(
             return Err(CornerError::Apart { gap });
         }
     }
-    // between the odd chamfer's rails
+    // between the odd chamfer's rails, along the chord of its nearest points there
     let odd_face = face_of(all, at, odd).ok_or(CornerError::Faces)?;
     let mut feet = Vec::with_capacity(2);
     for rail in &odd_face.rails {
@@ -6428,23 +6431,22 @@ fn mixed_apex(
     if !(along > reach && along < width - reach) {
         return Err(CornerError::Shape);
     }
-    // on the pair's side of the support they share: each one's other rail's
-    let [k, _] = shared.rails;
-    let [i, _] = shared.faces;
-    let of = face_of(all, at, i).ok_or(CornerError::Faces)?;
-    let (rail, other) = match k {
-        0 => (&of.rails[0], &of.rails[1]),
-        _ => (&of.rails[1], &of.rails[0]),
-    };
-    let support = body.face(rail.face).ok_or(CornerError::Faces)?;
+    // on the pair's side of the support they share: both ones' other rails'
+    let mut on = None;
+    let mut others = [apex; 2];
+    for ((i, k), foot) in shared.faces.into_iter().zip(shared.rails).zip(&mut others) {
+        let of = face_of(all, at, i).ok_or(CornerError::Faces)?;
+        let (rail, other) = match k {
+            0 => (&of.rails[0], &of.rails[1]),
+            _ => (&of.rails[1], &of.rails[0]),
+        };
+        on = Some(rail.face);
+        let (t, _) = rail_foot(other, apex, budget, stop)?;
+        *foot = other.curve.point(t);
+    }
+    let support = on.and_then(|f| body.face(f)).ok_or(CornerError::Faces)?;
     let support = (support.surface().clone(), support.uv_box());
-    let side = |p: Point3, budget: &mut Budget| {
-        let (_, q, n) = foot_on(&support, p, budget, stop)?;
-        Ok::<_, CornerError>(n.dot(p - q))
-    };
-    let (t, _) = rail_foot(other, apex, budget, stop)?;
-    let (own, apexes) = (side(other.curve.point(t), budget)?, side(apex, budget)?);
-    if !(own.abs() > reach && apexes * own.signum() > reach) {
+    if !beside_shared(&support, others, apex, reach, budget, stop)? {
         return Err(CornerError::Shape);
     }
     // each crossing on the vertex's side of the third chamfer
@@ -6464,6 +6466,31 @@ fn mixed_apex(
         }
     }
     Ok((apex, run_on))
+}
+
+/// Whether `apex` stands off `support`, the one the pair of [`mixed_apex`] shares, by more than
+/// `reach` on the side both `others` do, points of the pair's rails on their other supports.
+/// `false` where either of them is on the support or they stand on its two sides.
+fn beside_shared(
+    support: &(Surface, Option<Extent2d>),
+    others: [Point3; 2],
+    apex: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    let mut off = |p: Point3| {
+        let (_, q, n) = foot_on(support, p, budget, stop)?;
+        Ok::<_, CornerError>(n.dot(p - q))
+    };
+    let at = off(apex)?;
+    for p in others {
+        let own = off(p)?;
+        if !(own.abs() > reach && at * own.signum() > reach) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The point where the three surfaces `s` meet, by Newton's steps from `start` on their
@@ -6550,7 +6577,7 @@ mod tests {
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::fit::{CurveFn, Ended, FitAim, fit_within};
-    use scx_surface::{Cylinder, Plane, Torus};
+    use scx_surface::{Cylinder, Plane, Surface, Torus};
 
     use super::Spines;
 
@@ -6575,6 +6602,56 @@ mod tests {
             .unwrap(),
             Plane::new(top),
         )
+    }
+
+    /// Row `PF7426`: the apex of [`super::mixed_apex`] is held to the side of the shared support
+    /// that both the pair's other rails stand on, whichever comes first: on a plane and on a
+    /// cylinder, neither a second rail grazing the support nor one past it is taken.
+    #[test]
+    fn a_mixed_apex_stands_on_the_side_both_the_pairs_rails_are_on() {
+        let reach = 1e-5;
+        let (_, _, top) = d_top();
+        let up = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let rod = Cylinder::new(up, Length::from_mm(10.0), Sense::Forward).unwrap();
+        // the points `h` off each, over different places of it
+        let off_top = |k: f64, h: f64| Point3::new(k, 2.0 * k, 10.0 + h);
+        let off_rod = |k: f64, h: f64| {
+            let (s, c) = fmath::sin_cos(0.1 * k);
+            Point3::new((10.0 + h) * c, (10.0 + h) * s, k)
+        };
+        let held = |support: Surface, at: &dyn Fn(f64, f64) -> Point3, h: [f64; 3]| {
+            let [a, b, apex] = h;
+            super::beside_shared(
+                &(support, None),
+                [at(1.0, a), at(2.0, b)],
+                at(3.0, apex),
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        for side in [1.0, -1.0] {
+            for (own, other, apex, want) in [
+                (2.0, 1.0, 0.5, true),
+                (2.0, 0.4 * reach, 0.5, false),
+                (2.0, -0.4 * reach, 0.5, false),
+                (2.0, -1.0, 0.5, false),
+                (2.0, 1.0, 0.4 * reach, false),
+                (2.0, 1.0, -0.5, false),
+            ] {
+                for [a, b] in [[own, other], [other, own]] {
+                    let h = [a, b, apex].map(|h| side * h);
+                    assert_eq!(held(Surface::Plane(top), &off_top, h), want, "plane {h:?}");
+                    assert_eq!(held(Surface::Cylinder(rod), &off_rod, h), want, "rod {h:?}");
+                }
+            }
+        }
     }
 
     /// The distances from `p` to the cylinder's axis and to the torus's spine circle.
@@ -6714,7 +6791,7 @@ mod tests {
         let one = |body: &scx_brep::Brep| {
             let round: Vec<_> = body
                 .faces()
-                .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+                .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
                 .map(scx_brep::Face::id)
                 .collect();
             assert_eq!(round.len(), 2);

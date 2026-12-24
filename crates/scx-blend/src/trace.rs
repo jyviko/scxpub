@@ -11555,7 +11555,7 @@ impl<'a> Tracer<'a> {
     /// this blend's rail crosses the other's at the concave corner there (row `PF7426`):
     /// within the first-order estimate ([`concave_crossing`]) and half as far again, the
     /// extension factor's room ([`scx_surface::blend::SURFACE_EXTENSION`]) for a rail that
-    /// bends. Chosen before the march, for its clip alone ([`Blend::clip_to_extension`]): the
+    /// bends: how far to look, no proof that they cross. Chosen before the march, for its clip alone ([`Blend::clip_to_extension`]): the
     /// run's limit and what the corner makes of the rails are not changed.
     fn before_crossing(&self, t: f64, dir: f64) -> bool {
         let k = usize::from(dir > 0.0);
@@ -11747,18 +11747,19 @@ impl<'a> Tracer<'a> {
             //
             // Nor does a bound that stands before the other blend's rail at a concave corner (row
             // PF7426): beside an edge shorter than the radius, the side face's half domain ends
-            // short of where the two blends meet, which the pin refuses there (`TooLarge`). A
-            // support whose bound stands past the crossing is clipped as anywhere.
+            // short of where the two blends meet, which the pin refuses there (`TooLarge`). Each
+            // bound is judged by itself: one past the crossing cuts the step as anywhere, also
+            // on the support whose other bound was passed over.
             let asked = t1 - cur.t();
-            let clipped = [0, 1].map(|j| {
-                if here.past.get(j).copied().unwrap_or(true) || open.get(j).copied().unwrap_or(true)
-                {
-                    return false;
-                }
-                let own = here.blend.clip_to_extension(&cur, asked, [j == 0, j == 1]);
-                own.limit.is_some() && !here.before_crossing(cur.t() + own.h, dir)
-            });
-            let clip = here.blend.clip_to_extension(&cur, asked, clipped);
+            let clip = here.blend.clip_to_extension(
+                &cur,
+                asked,
+                [0, 1].map(|j| {
+                    !here.past.get(j).copied().unwrap_or(true)
+                        && !open.get(j).copied().unwrap_or(true)
+                }),
+                |h| here.before_crossing(cur.t() + h, dir),
+            );
             let bound = clip.limit.map(|l| (cur.t() + clip.h, l));
             if asked * dir > 0.0
                 && bound.is_some_and(|(b, l)| (b - cur.t()) * dir <= 0.0 || at_bound == Some(l))

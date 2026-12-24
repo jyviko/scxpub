@@ -153827,3 +153827,34 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   2496.4721025 as built (Prove), 2496.472093 sampled, its corner on the wall. A test only.
 - Tests: `line_turn_twins::a_rolling_ball_asked_on_a_twin_is_the_planes`, `bowed_wall_mouth`. Pin not asked for either.
 - sampled: none added. retries: none. slow-downs: none known, cost not measured. splits: none.
+
+## PF7426 as built (2026-12-24): corners of plane rounds and chamfers on nets
+
+Cases are NURBS twins with geometry promotion off, unless said otherwise: no face may be read as a plane.
+
+- **Chamfers of both convexities at one corner.** An L 40 x 40 x 40, arms 20, chamfer 4: its three edges at the inside corner, and all its
+  edges, were refused `blend_mitre`. The two chamfers of one convexity run on over the third's wedge and meet it past their own rails, where
+  their nets ended. `turn::mixed_apex` finds the place from the tangent planes, continues the pair's nets across their rails to it
+  (`scx_surface::extend`, the same surface and parameters) with a quarter of the chord to spare, and solves the three faces' common point on them. That
+  point is checked to lie on all three faces, not to be the only such point. It is taken where, projected on the chord between its nearest points of the third
+  chamfer's two rails, it falls between them; where it is on the side of the pair's shared support that both the pair's other rails are on
+  (`turn::beside_shared`); and where each crossing of rails is on the vertex's side of the third. Otherwise it is refused. Now 47941.333333 (11 faces)
+  and 44522.666667 (26), the planes' closed forms.
+- The chord test is not the plane corner's (`corner::mixed_ends`), which measures from the third's two supports: on an oblique wedge the two clearances differ.
+- The pin mitres the same corner on planes it reads off the nets (`blend_corner/chamfer.rs`, #23136). Here it is solved on the faces as they
+  are, so a round wall takes it too: checked against slice integrals. There the upright's rails are read off the body, so its size is not checked by that test.
+- **Beside a curved net that corner stays refused** (`CornerError::ChamferOnNet`, unsupported): the upright between a plane and a round wall is cut to another
+  size on the twin than on the analytic faces, promotion on or off (taken to be PF6008, not traced), so the three chamfered 4 came to 49377.757 against 49327.156, with no
+  finding. A net proved flat is taken; the proof only admits the corner, nothing is built on the plane.
+- **A round shorter than its radius beside an L's inside corner.** Edge 3, `r` 4. The rounds' rails cross 4 past the vertex, but the short one was
+  traced over its side face's domain grown by half (`SURFACE_EXTENSION`), 1.5. A bound of that clip that cuts the step short of the crossing is now passed over
+  (`Tracer::before_crossing`), each bound by itself: the support's other bounds cut the step as before (`clip_to_domains`). The crossing's distance is the plan's estimate from
+  before the trace (`concave_crossing`), taken half as long again: it says how far to look and proves no crossing. The run's limit and the check of the
+  actual crossing are unchanged, and so is every edge with no such corner. Now 34252.353936, the planes' closed form. The pin refuses this twin (`TooLarge`).
+- That holds for rounds alone. For chamfers too it built two groove tips refused before (`groove_tip_in_sphere` narrow and shallow, nets) at the
+  pin's volumes, 4182.792779 and 4141.659857, where the truths are 4182.861817 and 4145.513905: a chamfer's size on nets is wrong (PF6008), and no finding says so.
+- The L's inside turn of two rounds is swept on nets as on planes, 47857.835856, since PF7014; the pin mitres it, 47856.519123.
+- Left: the apex of a pyramid with four equal rounds of 1.5 is filled on a twin (1324.380988, 17 faces; the planes give 1325.079051, 10). Not from this change.
+- Tests: `line_turn_twins`, `turn::tests::a_mixed_apex_stands_on_the_side_both_the_pairs_rails_are_on`,
+  `rail::tests::a_bound_passed_over_leaves_the_others_of_its_support`.
+- sampled: none added. retries: none. slow-downs: the flatness proof, at a corner of three chamfers of both convexities beside a net; not measured. splits: none.
