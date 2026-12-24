@@ -690,12 +690,17 @@ fn construct(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     if let Some(closed) = closes {
+        // End panels between the bevels go with them, though only the bevels were picked.
+        let mut gone = faces.to_vec();
+        let used = closed.iter().flat_map(|c| &c.faces).map(|u| u.face);
+        let picked: BTreeSet<_> = faces.iter().copied().collect();
+        gone.extend(used.filter(|f| !picked.contains(f)));
         let mut budget = cx.budget();
         let mut made = stage(
             cx,
             &mut budget,
             |cx| {
-                scx_local::delete_faces(body, faces, cx).map_err(|error| match error {
+                scx_local::delete_faces(body, &gone, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
                     other => OffsetError::Local(other),
                 })

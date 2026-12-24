@@ -732,6 +732,7 @@ fn replace_judged(
         finish,
         open,
         inverts,
+        passing: true,
         reaches,
         pinches,
         definitions,
@@ -888,6 +889,7 @@ pub fn replace_faces_given(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
+        passing: true,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -917,6 +919,9 @@ pub(crate) struct Known {
     /// Whether an edge whose new ends come in the other order runs the other way
     /// ([`Work::inverts`]).
     pub(crate) inverts: bool,
+    /// Whether an edge the change leaves on its line may close or flip as well
+    /// ([`Work::passing`]).
+    pub(crate) passing: bool,
     /// The margins the caller sizes its faces' sections by ([`replace_faces_opened`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
@@ -978,6 +983,7 @@ pub(crate) fn replace_carrying(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
+        passing: true,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -1445,6 +1451,7 @@ fn replace_core(
         // kept for another run (the seams' second try, `seams_turned_clear`)
         open: known.open.clone(),
         inverts: known.inverts,
+        passing: known.passing,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
         wide: BTreeMap::new(),
@@ -2419,6 +2426,10 @@ pub(crate) struct Work<'a, 'b> {
     /// (`crate::resolve_plane_loops_crossing_themselves`). Elsewhere such an edge does not
     /// close the gap, as before.
     pub(crate) inverts: bool,
+    /// Whether an edge between two faces that stay is looked at too where one of its ends
+    /// passes the other ([`flip`]). Not for a draft: it takes rounds off first and lays them
+    /// on the drafted edges again, and those are then not the edges they were on.
+    pub(crate) passing: bool,
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
@@ -3460,8 +3471,22 @@ impl Work<'_, '_> {
         // or flipped.
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
-        let reshape = self.reshape(&changed, &mut vertices, &decided)?;
+        let reshape = self.reshape(&touched, &changed, &mut vertices, &decided)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
+        // A far end not originally moved can now be part of a
+        // squeeze or a flip. Recut just its incident edges.
+        for e in &gone {
+            for v in body.edge(*e).ok_or_else(|| absent((*e).into()))?.ends() {
+                if moved.insert(v) {
+                    touched.extend(
+                        body.vertex(v)
+                            .ok_or_else(|| absent(v.into()))?
+                            .edges()
+                            .map(scx_brep::Edge::id),
+                    );
+                }
+            }
+        }
         // A kept edge between two kept faces, its curve a traced section that stops short of
         // a moved end (the old cut ended it on the moved face's old surface), is met again
         // over the work box, as a changed edge is: the pin extends both faces and mates the
@@ -7467,6 +7492,7 @@ mod reach_extent_tests {
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
             inverts: false,
+            passing: false,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         }
@@ -7823,6 +7849,7 @@ mod reach_extent_tests {
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),
             inverts: false,
+            passing: false,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         };

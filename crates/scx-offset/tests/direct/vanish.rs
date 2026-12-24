@@ -47,6 +47,35 @@ fn says(out: &Done<Moved>, lost: FaceId, at: [f64; 3], after: f64, asked: f64) {
     assert_eq!(out.report.closed, []);
 }
 
+/// `out`, an offset that stops where `lost` faces of a rim close, bevels and the end panels
+/// between them: every one is said, all after `after`, each event once. Gives the events' first
+/// faces.
+fn says_rim(out: &Done<Moved>, lost: usize, after: f64) -> Vec<FaceId> {
+    let mut told = 0;
+    let mut first = vec![];
+    for w in &out.report.warnings {
+        let (
+            Entity::Face(id),
+            WarningKind::FaceUsedUp {
+                after: Some(a),
+                clear: Some(clear),
+                others,
+                ..
+            },
+        ) = (w.entity, &w.kind)
+        else {
+            panic!("{w:?}")
+        };
+        assert!((a.mm() - after).abs() < 1e-6 && clear.mm() < 1e-6, "{w:?}");
+        assert!(out.changes.faces.kept(id).is_empty());
+        told += 1 + others;
+        first.push(id);
+    }
+    assert_eq!(told, lost, "{:?}", out.report.warnings);
+    assert_eq!(out.report.closed, []);
+    first
+}
+
 #[test]
 fn parallel_motion_reaches_the_sharp_edge_and_stops_there() {
     let d = Document::default();
@@ -468,6 +497,71 @@ fn the_rail_can_end_on_a_cylinder() {
             } else {
                 assert_eq!(out.body.faces().len(), stock.faces().len());
                 assert!((volume - valid(&stock, cx)).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+/// `b` with the plane of face `id` drawn from an origin `by` further along Y, its pcurves moved
+/// to match: the same solid.
+fn recharted(b: &Brep, id: FaceId, by: f64) -> Brep {
+    let mut draft = b.edit();
+    draft
+        .edit_face(id, |r| {
+            let Surface::Plane(plane) = &r.surface else {
+                panic!()
+            };
+            let f = plane.frame();
+            let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+            let m = [-by * x.y, -by * y.y];
+            let origin = f.origin() + Vec3::Y * by;
+            r.surface = Surface::Plane(scx_surface::Plane::new(Frame::new(origin, z, x).unwrap()));
+            for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                let scx_brep::UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+                    panic!()
+                };
+                *curve = if let scx_curve::Curve2::Ellipse(e) = &*curve {
+                    let at = e.frame();
+                    let by = scx_num::vector2d::Vec2::new(m[0], m[1]);
+                    let at = at.moved_to(at.origin() + by);
+                    scx_curve::Curve2::Ellipse(
+                        scx_curve::Ellipse2::new(at.unwrap(), e.semi_x(), e.semi_y(), e.sense())
+                            .unwrap(),
+                    )
+                } else {
+                    scx_brep::pcurve::shifted(curve, m, [Some(1.); 2]).unwrap()
+                };
+            }
+        })
+        .unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A bevel from a block's corner to a boss, its short ridge on -x + z = 19 near y = 10. The asked
+/// plane is turned by 1.2e-14 and stops 1.6e-5 short of the whole ridge, yet 2^31 out along Y,
+/// where the bevel's own origin may lie, it stands past it. Only the ridge counts.
+#[test]
+fn a_bevel_ending_on_a_cylinder_is_measured_at_its_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (stock, near, id) = beside_a_post(cx);
+    let far = recharted(&near, id, f64::from(1u32 << 31));
+    let want = valid(&stock, cx);
+    let short = 3. / f64::from(1 << 17);
+    for (chart, b) in [("near", &near), ("far", &far)] {
+        for (tilt, gap) in [(1.2e-14, short), (0., short), (1.2e-14, 0.), (0., 0.)] {
+            let n = Vec3::new(-1., 0., 1.) / 2f64.sqrt() - Vec3::Y * tilt;
+            let q = Point3::new(-10., 0., 9. - gap);
+            let frame = Frame::new(q, n, Vec3::X).unwrap();
+            let target = Surface::Plane(scx_surface::Plane::new(frame));
+            let made = direct::replace_faces(b, &[(id, target)], cx)
+                .unwrap_or_else(|e| panic!("{chart} {tilt} {gap}: {e:?}"));
+            let left = made.body.faces().filter(sloped).count();
+            assert_eq!(left, usize::from(gap > 0.), "{chart} {tilt} {gap}");
+            if gap == 0. {
+                assert_eq!(made.body.faces().len(), stock.faces().len());
+                assert!((valid(&made.body, cx) - want).abs() < 1e-7);
             }
         }
     }
@@ -1090,6 +1184,1168 @@ fn a_sampled_heal_records_the_gate_on_every_route() {
             );
         }
     }
+}
+
+#[test]
+fn adjacent_bevels_can_lose_their_shared_ends_together() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = cube(cx);
+    for count in 2..=4 {
+        let edges = b
+            .face(top(&b))
+            .unwrap()
+            .uses()
+            .take(count)
+            .map(|u| u.edge().id())
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(2.))),
+            section: Section::Chord,
+        };
+        let cut = scx_blend::blend(&b, &[ask], cx)
+            .unwrap()
+            .done
+            .body
+            .compact()
+            .0;
+        let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+        assert_eq!(ids.len(), count);
+        let joints = if count == 4 { 4 } else { count - 1 };
+        for _ in 0..2 {
+            ids.reverse();
+            let plan = direct::prepare(&cut, &ids, cx).unwrap();
+            let at = 2f64.sqrt();
+            let movement = Motion::Offset(mm(at));
+            let mut short = PlainCx::with_budget((count + 3) as u64);
+            assert!(matches!(
+                plan.apply(movement, &mut short.cx(&d)),
+                Err(scx_offset::OffsetError::Exhausted)
+            ));
+            for factor in [-0.5, 0.5, 1., 1.001, 2.] {
+                let by = Motion::Offset(mm(factor * at));
+                let out = plan.apply(by, cx).unwrap();
+                // Add back the overlap of the two removed wedges at each mitre.
+                let side = 2. * (1. - factor).max(0.);
+                let want = 8000. - 10. * count as f64 * side * side
+                    + joints as f64 * side * side * side / 3.;
+                assert!((valid(&out.body, cx) - want).abs() < 1e-7);
+                assert_eq!(
+                    out.body.faces().len(),
+                    if factor >= 1. { 6 } else { 6 + count }
+                );
+                for &id in &ids {
+                    assert_eq!(out.changes.faces.kept(id).is_empty(), factor >= 1.);
+                }
+                // The bevels touch and close together, so they are one event (row PF7500).
+                if factor < 1. {
+                    assert_eq!(out.report.warnings, []);
+                } else if factor == 1. {
+                    assert_eq!(says_rim(&out, count, at), [*ids.iter().min().unwrap()]);
+                } else {
+                    let [w] = &out.report.warnings[..] else {
+                        panic!("{:?}", out.report.warnings)
+                    };
+                    let WarningKind::EndedShort {
+                        at: place,
+                        reached: Some(reached),
+                        what: Ended::Part,
+                        ..
+                    } = w.kind
+                    else {
+                        panic!("{w:?}")
+                    };
+                    assert!((reached.mm() - at).abs() < 1e-7, "{w:?}");
+                    // The middle of one of the cube's top edges.
+                    let mut place = place.map(|x| x.mm().abs());
+                    place[..2].sort_by(f64::total_cmp);
+                    let want = [0., 10., 10.];
+                    assert!(place.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-7));
+                }
+            }
+            let shift = Vec3::Z * 2.;
+            let mut with: Vec<_> = ids
+                .iter()
+                .map(|&id| {
+                    let s = cut.face(id).unwrap().surface();
+                    (id, s.transformed(&Affine::translation(shift)).unwrap().0)
+                })
+                .collect();
+            for out in [
+                direct::move_faces(&cut, &ids, Motion::Translate(shift), cx).unwrap(),
+                direct::replace_faces(&cut, &with, cx).unwrap(),
+            ] {
+                assert_eq!(out.body.faces().len(), 6);
+                assert!((valid(&out.body, cx) - 8000.).abs() < 1e-7);
+            }
+            // Translating the frame along the ridge leaves a parallel
+            // target unchanged. A tiny tilt at that distant origin
+            // can instead leave one bevel short at both ends.
+            if count == 2 {
+                let mut remote = with.clone();
+                let Surface::Plane(plane) = &with[0].1 else {
+                    panic!()
+                };
+                let normal = plane.frame().z().as_vec();
+                let axis = normal.cross(Vec3::Z);
+                let origin = plane.frame().origin() + axis * 1e12;
+                for tilt in [0., 1.0e-14] {
+                    let frame =
+                        Frame::new(origin, normal - axis * (tilt * normal.z.signum()), axis)
+                            .unwrap();
+                    remote[0].1 = Surface::Plane(scx_surface::Plane::new(frame));
+                    let result = direct::replace_faces(&cut, &remote, cx);
+                    if tilt == 0. {
+                        assert_eq!(result.unwrap().body.faces().len(), 6);
+                    } else if let Ok(out) = result {
+                        assert!(out.body.faces().any(|f| sloped(&f)));
+                        assert!(valid(&out.body, cx) < 8000.);
+                    }
+                }
+            }
+            // One neighbour has only travelled half as far.
+            let (id, support) = &mut with[0];
+            *support = cut
+                .face(*id)
+                .unwrap()
+                .surface()
+                .transformed(&Affine::translation(Vec3::Z))
+                .unwrap()
+                .0;
+            if let Ok(out) = direct::replace_faces(&cut, &with, cx) {
+                assert!(out.body.faces().any(|f| sloped(&f)));
+                assert!(valid(&out.body, cx) < 8000.);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wall_outside_the_strip_does_not_block_the_new_ridges() {
+    use scx_local::{DeleteRefusal, LocalError, LocalRefusal};
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let b = cube(cx);
+    let slot = scx_make::block(&frame(-2., -3., -15.), [mm(4.), mm(6.), mm(30.)], cx)
+        .unwrap()
+        .body;
+    let rectangular = scx_boolean::boolean(&b, &slot, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    for blank in [bore(&b, 0., cx), bore(&b, 4.7, cx), rectangular] {
+        let want = valid(&blank, cx);
+        for count in 2..=4 {
+            let edges = blank
+                .face(top(&blank))
+                .unwrap()
+                .uses()
+                .map(scx_brep::Use::edge)
+                .filter(|e| (e.start().point() - e.end().point()).length() > 19.)
+                .take(count)
+                .map(scx_brep::Edge::id)
+                .collect();
+            let ask = BlendAsk {
+                edges,
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(2.))),
+                section: Section::Chord,
+            };
+            let cut = scx_blend::blend(&blank, &[ask], cx)
+                .unwrap()
+                .done
+                .body
+                .compact()
+                .0;
+            let ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+            assert_eq!(ids.len(), count);
+            for angle in [0., 0.84] {
+                let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), angle).unwrap();
+                let mut draft = cut.edit();
+                draft.transform(&turn, &d).unwrap();
+                let body = draft.finish(&d).unwrap().0;
+                for factor in [1., 1.05] {
+                    let by = Motion::Offset(mm(factor * 2f64.sqrt()));
+                    let out = direct::move_faces(&body, &ids, by, cx).unwrap();
+                    assert!((valid(&out.body, cx) - want).abs() < 1e-6);
+                    assert_eq!(out.body.faces().len(), blank.faces().len());
+                    no_tool(&out.changes);
+                }
+            }
+            if count != 4 {
+                continue;
+            }
+            for side in [0.5, 1.] {
+                // A disconnected solid lies inside the wedge the heal
+                // would fill, or cuts across both extended planes.
+                let block =
+                    scx_make::block(&frame(9.25, -0.5, 9.25), [mm(side), mm(1.), mm(side)], cx)
+                        .unwrap()
+                        .body;
+                let with = scx_boolean::boolean(&cut, &block, scx_boolean::BooleanOp::Union, cx)
+                    .unwrap()
+                    .body;
+                let faces: Vec<_> = with
+                    .faces()
+                    .filter(sloped)
+                    .map(scx_brep::Face::id)
+                    .collect();
+                assert_eq!(faces.len(), 4);
+                let closed = direct::move_faces(&with, &faces, Motion::Offset(mm(2.)), cx);
+                assert!(matches!(
+                    closed,
+                    Err(scx_offset::OffsetError::Local(LocalError::Refused(
+                        LocalRefusal::Delete(
+                            DeleteRefusal::PatchEnclosesFace { .. }
+                                | DeleteRefusal::PatchIntersectsFace { .. }
+                        )
+                    )))
+                ));
+            }
+        }
+    }
+}
+
+fn prism_with_rim(sides: usize, cx: &mut Cx<'_>) -> Brep {
+    varying_rim(sides, 0., cx)
+}
+
+fn varying_rim(sides: usize, ripple: f64, cx: &mut Cx<'_>) -> Brep {
+    let mut points = vec![];
+    for z in [-10., 10.] {
+        for k in 0..sides {
+            let f = f64::from(u32::try_from(k).unwrap()) / f64::from(u32::try_from(sides).unwrap());
+            let t = f * std::f64::consts::TAU;
+            let r = if sides == 16 && k % 2 != 0 {
+                20.
+            } else {
+                24. * (1. + ripple * scx_num::fmath::sin(2. * t))
+            };
+            points.push(Point3::new(
+                r * scx_num::fmath::cos(t),
+                r * scx_num::fmath::sin(t),
+                z,
+            ));
+        }
+    }
+    let mut rings: Vec<Vec<_>> = vec![(0..sides).rev().collect(), (sides..2 * sides).collect()];
+    for i in 0..sides {
+        let j = (i + 1) % sides;
+        rings.push(vec![i, j, j + sides, i + sides]);
+    }
+
+    scx_make::polyhedron(&points, &rings, cx).unwrap().body
+}
+
+#[test]
+fn closing_the_last_spans_consumes_only_the_contracting_triangles() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    // The shallow turns of a regular prism leave triangular stops.
+    // On the star, both ends of a retained edge can advance.
+    for (sides, count, width) in [
+        // The top triangle stays as a rail for the whole loop.
+        (3usize, 3, 0.8),
+        (50, 1, 0.25),
+        (50, 2, 0.25),
+        (50, 49, 0.1),
+        (50, 49, 0.25),
+        (16, 15, 0.8),
+        // The first and last chosen edges meet across the seam,
+        // with isolated bevels in between.
+        (25, 13, 0.25),
+    ] {
+        let blank = prism_with_rim(sides, cx);
+        let want = valid(&blank, cx);
+        let edges = blank
+            .face(top(&blank))
+            .unwrap()
+            .uses()
+            .step_by(if sides == 25 { 2 } else { 1 })
+            .take(count)
+            .map(|u| u.edge().id())
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+            section: Section::Chord,
+        };
+        let cut = scx_blend::blend(&blank, &[ask], cx)
+            .unwrap()
+            .done
+            .body
+            .compact()
+            .0;
+        let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+        assert_eq!(ids.len(), count);
+        let panels = cut.faces().any(|f| f.uses().count() == 3);
+        if (sides, count) == (50, 49) && width > 0.2 {
+            // Wide enough for the bevels to meet: no stops are left.
+            assert!(!panels && cut.faces().len() == 101);
+        } else if sides == 50 {
+            assert!(panels);
+        }
+        let by = |factor| Motion::Offset(mm(factor * width / 2f64.sqrt()));
+        for _ in 0..2 {
+            ids.reverse();
+            let plan = direct::prepare(&cut, &ids, cx).unwrap();
+            for factor in [-0.5, 0.75] {
+                let part = plan.apply(by(factor), cx).unwrap();
+                assert!(valid(&part.body, cx) < want - 1e-6);
+                assert!(part.body.faces().any(|f| sloped(&f)));
+            }
+            if count == 2 {
+                // Both supports reach the ridge, but not together.
+                // Treating the intervening triangle as a single event
+                // would erase it while its third corner still moves.
+                let with: Vec<_> = ids
+                    .iter()
+                    .zip([1., 1.5])
+                    .map(|(&id, scale)| {
+                        let shift = Affine::translation(Vec3::Z * (scale * width));
+                        (
+                            id,
+                            cut.face(id)
+                                .unwrap()
+                                .surface()
+                                .transformed(&shift)
+                                .unwrap()
+                                .0,
+                        )
+                    })
+                    .collect();
+                assert!(matches!(
+                    direct::replace_faces(&cut, &with, cx),
+                    Err(scx_offset::OffsetError::Local(
+                        scx_local::LocalError::Refused(scx_local::LocalRefusal::Replace(
+                            scx_local::ReplaceRefusal::GapDoesNotClose { .. }
+                        ))
+                    ))
+                ));
+            }
+            for factor in [1., 1.5] {
+                let out = plan.apply(by(factor), cx).unwrap();
+                assert!((valid(&out.body, cx) - want).abs() < 1e-5);
+                assert_eq!(out.body.faces().len(), blank.faces().len());
+                no_tool(&out.changes);
+                if factor == 1. {
+                    // The end panels are said with the bevels, though only those were picked.
+                    let lost = cut.faces().len() - blank.faces().len();
+                    says_rim(&out, lost, width / 2f64.sqrt());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn separate_strips_keep_a_bore_between_them() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    for (sides, period) in [(6, 2), (6, 3), (8, 4)] {
+        let blank = bore(&prism_with_rim(sides, cx), 1., cx);
+        let want = valid(&blank, cx);
+        let edges = blank
+            .face(top(&blank))
+            .unwrap()
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| (e.start().point() - e.end().point()).length() > 10.)
+            .enumerate()
+            .filter(|(i, _)| (i + 1) % period != 0)
+            .map(|(_, e)| e.id())
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.8))),
+            section: Section::Chord,
+        };
+        let cut = scx_blend::blend(&blank, &[ask], cx)
+            .unwrap()
+            .done
+            .body
+            .compact()
+            .0;
+        let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+        assert_eq!(ids.len(), sides - sides / period);
+        for _ in 0..2 {
+            ids.reverse();
+            let out =
+                direct::move_faces(&cut, &ids, Motion::Offset(mm(0.8 / 2f64.sqrt())), cx).unwrap();
+            assert!((valid(&out.body, cx) - want).abs() < 1e-6);
+            assert_eq!(out.body.faces().len(), blank.faces().len());
+            no_tool(&out.changes);
+        }
+    }
+}
+
+#[test]
+fn closing_wide_bevels_that_met_across_skipped_edges() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    // Varying the radius mixes triangle stops and short panels
+    // with bevels that end directly against the next wall.
+    // On the larger rippled rims some turns are shallow enough for a
+    // panel and others are not. Edges cut one by one keep both.
+    for (sides, period, width, ripple, singly) in [
+        (25, 2, 0.8, 0., false),
+        (25, 3, 1.4, 0., false),
+        (32, 2, 1.4, 0., false),
+        (32, 3, 2.4, 0., false),
+        (25, 2, 0.8, 0.08, false),
+        (32, 2, 1.4, 0.08, true),
+        (36, 3, 1.4, 0.08, true),
+    ] {
+        let blank = varying_rim(sides, ripple, cx);
+        let blank = if period == 3 {
+            bore(&blank, 1., cx)
+        } else {
+            blank
+        };
+        let want = valid(&blank, cx);
+        let edges = blank
+            .face(top(&blank))
+            .unwrap()
+            .uses()
+            .filter(|u| {
+                matches!(
+                    u.edge().shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: scx_curve::Curve::Line(_),
+                        ..
+                    }
+                )
+            })
+            .map(|u| u.edge().id())
+            .enumerate()
+            .filter(|(i, _)| (i + 1) % period != 0)
+            .map(|(_, e)| e);
+        let runs: Vec<Vec<_>> = if singly {
+            edges.map(|e| vec![e]).collect()
+        } else {
+            vec![edges.collect()]
+        };
+        let mut cut: Option<Brep> = None;
+        for edges in runs {
+            let ask = BlendAsk {
+                edges,
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+                section: Section::Chord,
+            };
+            let one = scx_blend::blend(&blank, &[ask], cx).unwrap().done.body;
+            cut = Some(match cut {
+                Some(before) => {
+                    scx_boolean::boolean(&before, &one, scx_boolean::BooleanOp::Intersect, cx)
+                        .unwrap()
+                        .body
+                }
+                None => one,
+            });
+        }
+        let cut = cut.unwrap().compact().0;
+        let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+        assert_eq!(ids.len(), sides - sides / period);
+        assert!(
+            ids.iter()
+                .any(|&id| cut.face(id).unwrap().uses().count() > 4)
+        );
+        if singly {
+            assert!(cut.faces().len() > blank.faces().len() + ids.len());
+        }
+        let at = width / 2f64.sqrt();
+        for _ in 0..2 {
+            ids.reverse();
+            let plan = direct::prepare(&cut, &ids, cx).unwrap();
+            let mut short = PlainCx::with_budget(ids.len() as u64 + 12);
+            assert!(matches!(
+                plan.apply(Motion::Offset(mm(at)), &mut short.cx(&d)),
+                Err(scx_offset::OffsetError::Exhausted)
+            ));
+            // Stay within the same trimmed outline on the way out.
+            for factor in [if ripple == 0. { -0.1 } else { -0.05 }, 0.98] {
+                let part = plan.apply(Motion::Offset(mm(factor * at)), cx).unwrap();
+                assert!(valid(&part.body, cx) < want - 1e-6);
+                assert!(part.body.faces().any(|f| sloped(&f)));
+            }
+            // One cut that has not reached its supporting ridge or
+            // is not in the request must survive.
+            let shifted = |id, dz| {
+                let shift = Affine::translation(Vec3::Z * dz);
+                (
+                    id,
+                    cut.face(id)
+                        .unwrap()
+                        .surface()
+                        .transformed(&shift)
+                        .unwrap()
+                        .0,
+                )
+            };
+            let mut with: Vec<_> = ids.iter().map(|&id| shifted(id, width)).collect();
+            let out = direct::replace_faces(&cut, &with, cx).unwrap();
+            assert!((valid(&out.body, cx) - want).abs() < 1e-6);
+            with[0] = shifted(ids[0], 0.5 * width);
+            for selection in [&with[..], &with[1..]] {
+                if let Ok(part) = direct::replace_faces(&cut, selection, cx) {
+                    assert!(valid(&part.body, cx) < want - 1e-6);
+                    assert!(part.body.faces().any(|f| sloped(&f)));
+                }
+            }
+            for by in [
+                Motion::Offset(mm(at)),
+                Motion::Translate(Vec3::Z * (1.5 * width)),
+            ] {
+                let made = plan.apply(by, cx).unwrap();
+                assert!((valid(&made.body, cx) - want).abs() < 1e-6);
+                assert_eq!(made.body.faces().len(), blank.faces().len());
+                no_tool(&made.changes);
+                if matches!(by, Motion::Offset(_)) {
+                    says_rim(&made, cut.faces().len() - blank.faces().len(), at);
+                }
+            }
+        }
+        if period == 2 && ripple == 0. {
+            let rotate = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), 0.137).unwrap();
+            let tx = Affine::translation(Vec3::new(1e6, -9e5, 5e5));
+            let mut draft = cut.edit();
+            draft.transform(&rotate, &d).unwrap();
+            draft.transform(&tx, &d).unwrap();
+            let body = draft.finish(&d).unwrap().0;
+            let plan = direct::prepare(&body, &ids, cx).unwrap();
+            let by = Motion::Offset(mm(at - 10. * body.resolution().zone().mm()));
+            let part = plan.apply(by, cx).unwrap();
+            assert!(part.body.faces().any(|f| sloped(&f)));
+            let out = plan.apply(Motion::Offset(mm(at)), cx).unwrap();
+            assert_eq!(out.body.faces().len(), blank.faces().len());
+            assert!((valid(&out.body, cx) - want).abs() < 1e-4);
+        }
+    }
+}
+
+#[test]
+fn the_two_ends_of_a_stationary_ridge_can_cross() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    for sides in [12, 24] {
+        let solid = prism_with_rim(sides, cx);
+        let half = std::f64::consts::PI / f64::from(u32::try_from(sides).unwrap());
+        // At the midpoint of the intervening wall, the projection
+        // onto either adjacent normal is the apothem times cos(2a).
+        let at = 24. * scx_num::fmath::cos(half) * (1. - scx_num::fmath::cos(2. * half));
+        for drilled in [false, true] {
+            let blank = if drilled {
+                bore(&solid, 1., cx)
+            } else {
+                solid.clone()
+            };
+            let edges: Vec<_> = blank
+                .face(top(&blank))
+                .unwrap()
+                .uses()
+                .filter(|u| {
+                    matches!(
+                        u.edge().shape(),
+                        scx_brep::EdgeShape::Curve {
+                            curve: scx_curve::Curve::Line(_),
+                            ..
+                        }
+                    )
+                })
+                .step_by(2)
+                .map(|u| u.edge().id())
+                .collect();
+            assert_eq!(edges.len(), sides / 2);
+            let stock = |factor: f64, cx: &mut Cx<'_>| {
+                let ask = BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(at * factor))),
+                    section: Section::Chord,
+                };
+                scx_blend::blend(&blank, &[ask], cx).map(|o| o.done.body.compact().0)
+            };
+            for initial in [0.85, 1.15] {
+                let cut = stock(initial, cx).unwrap();
+                let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+                assert_eq!(ids.len(), sides / 2);
+                for _ in 0..2 {
+                    ids.reverse();
+                    let plan = direct::prepare(&cut, &ids, cx).unwrap();
+                    for target in [0.95, 1., 1.05] {
+                        let by = Motion::Offset(mm((initial - target) * at / 2f64.sqrt()));
+                        let out = plan.apply(by, cx).unwrap();
+                        let reference = stock(target, cx).unwrap();
+                        assert!((valid(&out.body, cx) - valid(&reference, cx)).abs() < 1e-6);
+                        assert_eq!(out.body.faces().len(), reference.faces().len());
+                        assert_eq!(out.body.edges().len(), reference.edges().len());
+                        assert_eq!(out.body.vertices().len(), reference.vertices().len());
+                        for &id in &ids {
+                            assert_eq!(out.changes.faces.kept(id).len(), 1);
+                        }
+                        no_tool(&out.changes);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_offset_passes_the_fixed_end_of_a_stationary_ridge() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    // A block bounded also by x+y <= 15 and x+z <= 18.
+    let points = [
+        (-10., -10., -10.),
+        (10., -10., -10.),
+        (10., 5., -10.),
+        (5., 10., -10.),
+        (-10., 10., -10.),
+        (-10., -10., 10.),
+        (8., -10., 10.),
+        (8., 7., 10.),
+        (5., 10., 10.),
+        (-10., 10., 10.),
+        (10., -10., 8.),
+        (10., 5., 8.),
+    ]
+    .map(|(x, y, z)| Point3::new(x, y, z));
+    let loops = [
+        vec![4, 3, 2, 1, 0],
+        vec![5, 6, 7, 8, 9],
+        vec![0, 1, 10, 6, 5],
+        vec![1, 2, 11, 10],
+        vec![2, 3, 8, 7, 11],
+        vec![3, 4, 9, 8],
+        vec![4, 0, 5, 9],
+        vec![6, 10, 11, 7],
+    ];
+    let stock = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let face = |b: &Brep| b.faces().find(sloped).unwrap().id();
+    for drilled in [false, true] {
+        let blank = if drilled {
+            bore(&stock, -3., cx)
+        } else {
+            stock.clone()
+        };
+        let original = valid(&blank, cx);
+        // At t = 10 - x the wedge has height w - t and length
+        // 15 + min(t,5). Its width crosses the stationary corner at 5.
+        let removed = |w: f64| {
+            let beyond = (w - 5.).max(0.);
+            7.5 * w * w + (w * w * w - beyond * beyond * beyond) / 6.
+        };
+        let by = |w: f64| Motion::Offset(mm((2. - w) / 2f64.sqrt()));
+        let id = face(&blank);
+        let ids = [id];
+        let plan = direct::prepare(&blank, &ids, cx).unwrap();
+        // When contact is within tolerance the surviving vertex
+        // belongs exactly to the three unmoved planes.
+        for w in [5. - 1e-8, 5. + 1e-8] {
+            let out = plan.apply(by(w), cx).unwrap();
+            assert!(
+                out.body
+                    .vertices()
+                    .any(|v| v.point().distance(Point3::new(5., 10., 10.)) < 1e-12)
+            );
+            assert_eq!(out.body.vertices().len() + 1, blank.vertices().len());
+            assert!((valid(&out.body, cx) - original - removed(2.) + removed(w)).abs() < 1e-7);
+        }
+        for w in [1., 4.9, 5., 5.1, 6.5, 8.] {
+            let target = original + removed(2.) - removed(w);
+            let out = plan.apply(by(w), cx).unwrap();
+            assert!((valid(&out.body, cx) - target).abs() < 1e-7);
+            assert_eq!(out.changes.faces.kept(id), vec![face(&out.body)]);
+            no_tool(&out.changes);
+            let loss = usize::from(w == 5.);
+            assert_eq!(out.body.vertices().len() + loss, blank.vertices().len());
+            assert_eq!(out.body.edges().len() + loss, blank.edges().len());
+            assert_eq!(out.body.faces().len(), blank.faces().len());
+            let key = face(&out.body);
+            let back = direct::move_faces(&out.body, &[key], by(4. - w), cx).unwrap();
+            assert!((valid(&back.body, cx) - original).abs() < 1e-7);
+            for v in blank.vertices() {
+                assert!(
+                    back.body
+                        .vertices()
+                        .any(|q| q.point().distance(v.point()) < 1e-7)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_ridge_must_reach_the_actual_plane_at_both_ends() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let mut points = Vec::new();
+    for x in [-1e9, 1e9] {
+        for (y, z) in [
+            (-10., -10.),
+            (10., -10.),
+            (10., 10.),
+            (-8., 10.),
+            (-10., 8.),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut loops = vec![vec![4, 3, 2, 1, 0], vec![5, 6, 7, 8, 9]];
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        loops.push(vec![i, j, j + 5, i + 5]);
+    }
+    let b = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let f = b.faces().find(sloped).unwrap();
+    let Surface::Plane(s) = f.surface() else {
+        panic!()
+    };
+    let n = s.frame().z().as_vec();
+    let q = s.frame().origin() + Vec3::Z * 2.;
+    // Travel at the stored origin is identical in all three cases.
+    // At the other end the residual is over twice the model zone.
+    for tilt in [0., 1.3e-14, -1.3e-14] {
+        let frame = Frame::new(q, n + Vec3::X * tilt, Vec3::X).unwrap();
+        let target = Surface::Plane(scx_surface::Plane::new(frame));
+        let result = direct::replace_faces(&b, &[(f.id(), target)], cx);
+        if tilt > 0. {
+            if let Ok(out) = result {
+                assert!(out.body.faces().any(|f| sloped(&f)));
+            }
+        } else {
+            assert_eq!(result.unwrap().body.faces().len(), 6);
+        }
+    }
+}
+
+/// Two cuts share the lid, the skipped wall and another wall reached
+/// past the original corner. The whole stock follows from its base.
+#[test]
+fn two_overlapping_bevels_can_return_to_their_full_ridges() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let mut points = Vec::new();
+    for z in [0., 10.] {
+        for (x, y) in [
+            (0., 0.),
+            (0.3, 4.8),
+            (-0.6, 9.7),
+            (-2.6, 14.3),
+            (-1.2, -4.5),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut loops = vec![vec![4, 3, 2, 1, 0], vec![5, 6, 7, 8, 9]];
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        loops.push(vec![i, j, j + 5, i + 5]);
+    }
+    let stock = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let want = valid(&stock, cx);
+    let width = 1.8;
+    let mut one = |edge| {
+        let ask = BlendAsk {
+            edges: vec![EdgeId::from_raw(edge)],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+            section: Section::Chord,
+        };
+        scx_blend::blend(&stock, &[ask], cx).unwrap().done.body
+    };
+    let cut = scx_boolean::boolean(&one(5), &one(7), scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    for _ in 0..2 {
+        ids.reverse();
+        for factor in [0.99, 1., 1.1] {
+            let distance = mm(width * factor / 2f64.sqrt());
+            let out = direct::move_faces(&cut, &ids, Motion::Offset(distance), cx).unwrap();
+            let v = valid(&out.body, cx);
+            if factor < 1. {
+                assert!(v < want && out.body.faces().count() > stock.faces().count());
+            } else {
+                assert!((v - want).abs() < 1e-8);
+                assert_eq!(out.body.faces().count(), stock.faces().count());
+                for p in stock.vertices() {
+                    assert!(
+                        out.body
+                            .vertices()
+                            .any(|q| q.point().distance(p.point()) < 1e-7)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two bevels of a narrow prism cut deeper. The edge between the first one and the lid flips
+/// at the end panel that stops it, and takes the corner of the lid's edge on the wall beside:
+/// that edge, between two faces that stay, keeps its far end and must not flip as well.
+#[test]
+fn a_lid_edge_whose_corner_a_flip_takes_does_not_pass_its_end() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let outline = [
+        [11.06532616860628, 3.869266078696056],
+        [10.477769961397163, 4.874560994196418],
+        [6.633216315168949, 8.333351721487066],
+        [9.360866172913656, -6.256895334837535],
+    ];
+    let mut points = Vec::new();
+    for z in [-10., 10.] {
+        points.extend(outline.map(|[x, y]| Point3::new(x, y, z)));
+    }
+    let mut loops = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        loops.push(vec![i, j, j + 4, i + 4]);
+    }
+    let stock = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    // The lid's edges from the second corner to the third, and from the third to the last.
+    let edges = stock
+        .face(top(&stock))
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::edge)
+        .filter(|e| {
+            let at = |[x, y]: [f64; 2]| {
+                let q = Point3::new(x, y, 10.);
+                e.start().point().distance(q) < 1e-9 || e.end().point().distance(q) < 1e-9
+            };
+            at(outline[2])
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let width = 2.5998715344350787;
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(width))),
+        section: Section::Chord,
+    };
+    let cut = scx_blend::blend(&stock, &[ask], cx)
+        .unwrap()
+        .done
+        .body
+        .compact()
+        .0;
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    // The prism less what lies past each bevel's plane, between the end panels beside it: the
+    // convex pieces' volumes by clipping their planes, the piece past both counted once.
+    for (deeper, want) in [(0.3, 477.345224), (1.7, 383.117565), (3., 295.620453)] {
+        for _ in 0..2 {
+            ids.reverse();
+            let by = Motion::Offset(mm(-deeper * width / 2f64.sqrt()));
+            let out = direct::move_faces(&cut, &ids, by, cx).unwrap();
+            assert!((valid(&out.body, cx) - want).abs() < 1e-5);
+            assert_eq!(out.body.faces().len(), cut.faces().len());
+            no_tool(&out.changes);
+        }
+    }
+}
+
+/// Two wide bevels of a prism 2^30 tall whose walls lean by about 2e-14, inside what counts as
+/// upright. The lean carries the ridges out by 2.3e-5, more than two zones, so a move that would
+/// reach the wall straight above its foot still leaves a bevel of that width.
+#[test]
+fn a_tall_leaning_wall_keeps_its_bevel_until_the_actual_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let h = f64::from(1 << 30);
+    let lean = 3. / f64::from(1 << 17);
+    let foot = 10. + lean * (1. - 2. / h);
+    let mut points = Vec::new();
+    for s in [1., -1.] {
+        for (x, y, z) in [
+            (10., -10., -h),
+            (10., 9., -h),
+            (9., 10., -h),
+            (8., -10., 0.),
+            (8., 10., 0.),
+            (9., 10., -1.),
+            (foot, 19. - foot, 8. - foot),
+            (foot, -10., 8. - foot),
+        ] {
+            points.push(Point3::new(s * x, y, z));
+        }
+    }
+    let mut loops = vec![
+        vec![3, 4, 12, 11],
+        vec![8, 9, 10, 2, 1, 0],
+        vec![2, 10, 13, 12, 4, 5],
+        vec![8, 0, 7, 3, 11, 15],
+    ];
+    for side in [vec![3, 7, 6, 5, 4], vec![0, 1, 6, 7], vec![1, 2, 5, 6]] {
+        loops.push(side.iter().map(|&i| i + 8).rev().collect());
+        loops.push(side);
+    }
+    let cut = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    assert!(lean > 2. * cut.resolution().zone().mm());
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    for _ in 0..2 {
+        ids.reverse();
+        // Past the wall's foot, not at the wall's top.
+        let short = Motion::Offset(mm((2. + 1. / f64::from(1 << 20)) / 2f64.sqrt()));
+        let out = direct::move_faces(&cut, &ids, short, cx).unwrap();
+        assert_eq!(out.body.faces().filter(sloped).count(), 2);
+        assert_eq!(out.body.faces().len(), cut.faces().len());
+        for past in [0., 1e-3] {
+            let by = Motion::Offset(mm((2. + lean + past) / 2f64.sqrt()));
+            let out = direct::move_faces(&cut, &ids, by, cx).unwrap();
+            assert_eq!(out.body.faces().len(), cut.faces().len() - 2);
+            for (x, y) in [(10. + lean, -10.), (10. + lean, 9. - lean), (9., 10.)] {
+                for s in [1., -1.] {
+                    let q = Point3::new(s * x, y, 0.);
+                    assert!(
+                        out.body.vertices().any(|v| v.point().distance(q) < 1e-6),
+                        "{q:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two wide bevels of a prism whose upright sides stand 2.3e-5 past the asked planes at the lid.
+/// Those planes are the same whether their origins lie beside the body or 2^40 out along them,
+/// where the rounded difference to a corner of the ridge is that whole gap short. Neither may
+/// take the bevels away; a plane through the ridge itself does, from near or from 2^30 out.
+/// From 2^40 out the corners of the narrow bevel cannot be shown on the plane: that refuses.
+#[test]
+fn a_target_with_a_far_origin_keeps_the_bevel_short_of_its_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let lean = 3. / f64::from(1 << 17);
+    let w = 10. + lean;
+    let mut points = Vec::new();
+    for s in [1., -1.] {
+        for (x, y, z) in [
+            (w, -10., -20.),
+            (w, 19. - w, -20.),
+            (9., 10., -20.),
+            (8., -10., 0.),
+            (8., 10., 0.),
+            (9., 10., -1.),
+            (w, 19. - w, 8. - w),
+            (w, -10., 8. - w),
+        ] {
+            points.push(Point3::new(s * x, y, z));
+        }
+    }
+    let mut loops = vec![
+        vec![3, 4, 12, 11],
+        vec![8, 9, 10, 2, 1, 0],
+        vec![2, 10, 13, 12, 4, 5],
+        vec![8, 0, 7, 3, 11, 15],
+    ];
+    for side in [vec![3, 7, 6, 5, 4], vec![0, 1, 6, 7], vec![1, 2, 5, 6]] {
+        loops.push(side.iter().map(|&i| i + 8).rev().collect());
+        loops.push(side);
+    }
+    let cut = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    assert!(lean / 2f64.sqrt() > cut.resolution().zone().mm());
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    // The plane s x + z = reach, from an origin `out` along it.
+    let target = |body: &Brep, id: FaceId, reach: f64, out: f64| {
+        let s = scx_bodyq::outward_plane(body, id)
+            .unwrap()
+            .outward
+            .x
+            .signum();
+        let q = Point3::new(s * (out + reach), 0., -out);
+        let frame = Frame::new(q, Vec3::new(s, 0., 1.), Vec3::Y).unwrap();
+        let z = frame.z().as_vec();
+        assert!(z.x.abs() == z.z && q.x.abs() - out == reach);
+        (id, Surface::Plane(scx_surface::Plane::new(frame)))
+    };
+    let far = f64::from(1 << 30);
+    for _ in 0..2 {
+        ids.reverse();
+        let with: Vec<_> = ids
+            .iter()
+            .map(|&id| target(&cut, id, 10., 1024. * far))
+            .collect();
+        assert!(matches!(
+            direct::replace_faces(&cut, &with, cx),
+            Err(scx_offset::OffsetError::Local(
+                scx_local::LocalError::Refused(scx_local::LocalRefusal::Replace(
+                    scx_local::ReplaceRefusal::GapDoesNotClose { .. }
+                ))
+            ))
+        ));
+        for out in [0., far] {
+            let with: Vec<_> = ids.iter().map(|&id| target(&cut, id, 10., out)).collect();
+            let made = direct::replace_faces(&cut, &with, cx).unwrap();
+            assert_eq!(made.body.faces().filter(sloped).count(), 2, "{out}");
+            assert_eq!(made.body.faces().len(), cut.faces().len());
+        }
+        for out in [0., far] {
+            let with: Vec<_> = ids.iter().map(|&id| target(&cut, id, w, out)).collect();
+            let made = direct::replace_faces(&cut, &with, cx).unwrap();
+            assert_eq!(made.body.faces().len(), cut.faces().len() - 2, "{out}");
+            for (x, y) in [(w, -10.), (w, 19. - w), (9., 10.)] {
+                for q in [Point3::new(x, y, 0.), Point3::new(-x, y, 0.)] {
+                    assert!(
+                        made.body.vertices().any(|v| v.point().distance(q) < 1e-9),
+                        "{q:?}"
+                    );
+                }
+            }
+        }
+        // The bevels themselves can also have their origins far out.
+        let with: Vec<_> = ids.iter().map(|&id| target(&cut, id, 8.5, far)).collect();
+        let start = direct::replace_faces(&cut, &with, cx).unwrap().body;
+        let from: Vec<_> = start
+            .faces()
+            .filter(sloped)
+            .map(scx_brep::Face::id)
+            .collect();
+        for (reach, left) in [(10., 2), (w, 0)] {
+            let with: Vec<_> = from
+                .iter()
+                .map(|&id| target(&start, id, reach, 0.))
+                .collect();
+            let made = direct::replace_faces(&start, &with, cx).unwrap();
+            assert_eq!(made.body.faces().filter(sloped).count(), left);
+        }
+    }
+}
+
+/// Two broad bevels, each across two clipped corners of a prism 2e9 long. A target turned by
+/// 1.3e-14 passes the middle of its ridge and misses one end by more than the zone.
+#[test]
+fn a_long_broad_bevel_must_reach_its_whole_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let l = 1e9;
+    let mut points = Vec::new();
+    for (x, y) in [
+        (-l, 0.),
+        (l, 0.),
+        (l + 1., 1.),
+        (l + 1., 19.),
+        (l, 20.),
+        (-l, 20.),
+        (-l - 1., 19.),
+        (-l - 1., 1.),
+    ] {
+        points.push(Point3::new(x, y, -10.));
+    }
+    for (s, back) in [(1., false), (1., true), (-1., true), (-1., false)] {
+        for (x, y, z) in [(l + 1., 3., 10.), (l + 1., 1., 8.), (l, 0., 7.)] {
+            points.push(Point3::new(s * x, if back { 20. - y } else { y }, z));
+        }
+    }
+    let loops = vec![
+        vec![8, 11, 14, 17],
+        (0..8).rev().collect(),
+        vec![19, 10, 9, 8, 17, 18],
+        vec![13, 16, 15, 14, 11, 12],
+        vec![0, 1, 10, 19],
+        vec![4, 5, 16, 13],
+        vec![2, 3, 12, 11, 8, 9],
+        vec![6, 7, 18, 17, 14, 15],
+        vec![1, 2, 9, 10],
+        vec![3, 4, 13, 12],
+        vec![5, 6, 15, 16],
+        vec![7, 0, 19, 18],
+    ];
+    let cut = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
+    assert_eq!(ids.len(), 2);
+    for _ in 0..2 {
+        ids.reverse();
+        for tilt in [0., 1.3e-14, -1.3e-14] {
+            let with: Vec<_> = ids
+                .iter()
+                .map(|&id| {
+                    let p = scx_bodyq::outward_plane(&cut, id).unwrap().outward;
+                    let front = p.y < 0.;
+                    let n = Vec3::new(if front { tilt } else { 0. }, p.y.signum(), 1.);
+                    let q = Point3::new(0., if front { 0. } else { 20. }, 10.);
+                    let frame = Frame::new(q, n, Vec3::X).unwrap();
+                    (id, Surface::Plane(scx_surface::Plane::new(frame)))
+                })
+                .collect();
+            let made = direct::replace_faces(&cut, &with, cx);
+            if tilt == 0. {
+                assert_eq!(made.unwrap().body.faces().len(), cut.faces().len() - 2);
+            } else if let Ok(made) = made {
+                assert!(made.body.faces().any(|f| sloped(&f)));
+            }
+        }
+    }
+}
+
+/// A bevel under an overhang, moved out past its corner until it reaches the overhang's front:
+/// both its short ends cross, and a face of four edges cannot lose both, so neither flips. The
+/// unchanged edge beside one of them meets its far end there. With or without that squeeze the
+/// crossed end stays crossed, so the replacement refuses; the move closes the bevel instead.
+#[test]
+fn a_blocked_flip_beside_a_met_edge_stays_refused() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let mut points = Vec::new();
+    for (y, front) in [(0., 0.5), (10., 3.)] {
+        for (x, z) in [
+            (0., -5.),
+            (0., -1.),
+            (-1., 0.),
+            (front, 0.),
+            (front, 3.),
+            (-5., 3.),
+            (-5., -5.),
+        ] {
+            points.push(Point3::new(x, y, z));
+        }
+    }
+    let mut loops = vec![(0..7).collect::<Vec<_>>(), (7..14).rev().collect()];
+    for i in 0..7 {
+        let j = (i + 1) % 7;
+        loops.push(vec![j, i, i + 7, j + 7]);
+    }
+    let cut = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    let want = 452.5;
+    assert!((valid(&cut, cx) - (want - 5.)).abs() < 1e-9);
+    let f = cut.faces().find(sloped).unwrap();
+    let id = f.id();
+    let travel = 1.5 / 2f64.sqrt();
+    let out = Vec3::new(1., 0., 1.) * (travel / 2f64.sqrt());
+    let target = f
+        .surface()
+        .transformed(&Affine::translation(out))
+        .unwrap()
+        .0;
+    let refused = scx_local::replace_faces(&cut, &[(id, target)], cx);
+    assert!(matches!(
+        refused,
+        Err(scx_local::LocalError::Refused(
+            scx_local::LocalRefusal::Replace(scx_local::ReplaceRefusal::GapDoesNotClose {
+                cause: scx_local::GapCause::EdgeVanishes { .. },
+                ..
+            })
+        ))
+    ));
+    let made = direct::move_faces(&cut, &[id], Motion::Offset(mm(travel)), cx).unwrap();
+    assert!((valid(&made.body, cx) - want).abs() < 1e-9);
+    assert_eq!(made.body.faces().len(), cut.faces().len() - 1);
 }
 
 /// The plane through `at` with normal `n` turned by `2^-47` towards the unit vector `side`,
