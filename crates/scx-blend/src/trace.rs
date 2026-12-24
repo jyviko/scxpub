@@ -9667,7 +9667,7 @@ fn open_centre_spine(
             } else if let Some((y, t1)) = centre_on(
                 supports, &mut uv, offsets, x, to_pt, to_dir, scale, aim, budget, stop,
             ) {
-                let t1 = t1 * *sense.get_or_insert(facing(t1, tan));
+                let t1 = t1 * *sense.get_or_insert_with(|| facing(t1, tan));
                 // the end's own ball, from the branch the march started on (row PF7410): each
                 // is within `aim` of its centre
                 if t1.dot(tan) < 0.0 || to_centre.is_some_and(|c| (y - c).length() > 2.0 * aim) {
