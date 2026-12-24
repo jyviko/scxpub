@@ -5110,7 +5110,11 @@ fn turned_over_in_turns(
     }
     let mut budget = cx.budget();
     let turns = crate::mixed::turned_over(body, asks, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
+    // a decision that turns nothing over is in no report, as the reads beside it are not: the
+    // route that builds the chamfers answers for its own work alone
+    if !matches!(&turns, Ok(read) if read.value.is_none()) {
+        cx.scratch.note_charged(budget.used());
+    }
     let turns = turns.map_err(InsertError::Plan)?;
     if turns.retried.is_some() {
         // a convexity read refused, taken as not sharp as the pin takes it (RD13)

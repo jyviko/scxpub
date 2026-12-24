@@ -561,10 +561,17 @@ pub struct Blend {
 /// ([`Blend::opening`]); a side is `None` where it is not known. What the trace hands its
 /// stations, not part of the definition: a blend read back has none, and equals the one it was
 /// stored from.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 struct Opens {
     into: [Option<bool>; 2],
     over: [f64; 2],
+}
+
+/// The same text for every one, as every one is equal: no part of the definition.
+impl core::fmt::Debug for Opens {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Opens")
+    }
 }
 
 impl PartialEq for Opens {
@@ -735,9 +742,12 @@ impl Blend {
     /// clear of both surfaces there, on the side the body's edge does not open to, so no
     /// clearance tells the two apart. A station whose section leaves the edge away from its face
     /// is refused, whatever the start it was found from. Each face lies on one side of its edge
-    /// all along, so one reading holds over the edge.
+    /// all along, so one reading holds over the edge. A blend of any other size is as it was.
     #[must_use]
     pub fn opening(mut self, t: f64, into: [Vec3; 2], normals: [Vec3; 2], over: [f64; 2]) -> Self {
+        if !matches!(self.size, Size::Chords(_)) {
+            return self;
+        }
         let d = station::heading_at(&self, t);
         let side = |n: Vec3, i: Vec3| {
             let along = n.cross(d).dot(i);
