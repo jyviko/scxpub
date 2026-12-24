@@ -64,13 +64,13 @@
 //! corners, three directions and two lengths each.
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::Surface;
 
 use super::{away, ball_round, plane_round, same_radius, size_of};
 use crate::insert::RollRefusedWhy;
@@ -87,11 +87,6 @@ const HALF_WEDGE: f64 = 1e-4;
 /// How many times nearer square than the ring torus's own test the stored planes stand where
 /// the one pass is taken for it ([`one_pass_rolls`]).
 const RING_MARGIN: f64 = 4.0;
-
-/// A floor bends both ways where its lesser principal curvature is past this share of its
-/// greater ([`rolled_corner`]): a plane's and a cylinder's lesser is nought, their NURBS images' within
-/// their nets' error of it.
-const CURVED: f64 = 1e-3;
 
 /// The pin's margin below the fold radius (`1 - 1e-6`).
 const FOLD_MARGIN: f64 = 1e-6;
@@ -236,11 +231,11 @@ enum Read {
 /// a short link inside the setback, which is no feature of the solid), its span to the run's
 /// far end; the second pass rounds what the first left of the whole run.
 ///
-/// **A concave odd edge** (rows `PF6158`, `PF7279`) needs the two passes where the floor bends both
-/// ways at the vertex, as on a sphere or a torus: there its one-pass patch is another solid, up to
-/// 0.03 mm3 out on a block of 10 with a clean check. On another floor it is no reason to go first
-/// (row `PF7525`). Its group goes first where it can: where no other corner takes one of its
-/// rounds in the one pass, and no saddle pass does. Where it cannot, its corners keep the route
+/// **A concave odd edge** (rows `PF6158`, `PF7279`, `PF7525`) needs the two passes where a convex
+/// one does, whatever its floor: elsewhere than on the ring torus its one-pass patch is another
+/// solid, up to 0.13 mm3 out a corner on a block of 10 with a clean check. Its group goes first
+/// where it can: where no other corner takes one of its rounds in the one pass, and no saddle pass
+/// does. Where it cannot, its corners keep the route
 /// they had, whatever the plan's other groups do. Where it goes first, each rail of the odd round
 /// must leave its side over the pair run beside it ([`run_ends`]), with room left on every run
 /// ([`run_left`]) and an arc between; where that is not established, the blend is refused, for
@@ -248,11 +243,10 @@ enum Read {
 ///
 /// `held` are the vertices the saddle passes ([`saddle`]) take: they need nothing here. `None`
 /// where no corner needs the two passes. Work: topology, three directions a corner; for a concave
-/// odd edge one foot on its floor, and where it goes first eight chords an edge of its pair runs.
+/// odd edge that goes first eight chords an edge of its pair runs.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop reading a floor;
 /// [`InsertError::RollRefused`] where a corner needs the two passes and cannot take them;
 /// [`InsertError::Full`] as [`pair_run`].
 pub(crate) fn rolled(
@@ -261,8 +255,6 @@ pub(crate) fn rolled(
     asks: &[BlendAsk],
     opts: &crate::BlendOptions,
     held: &[VertexId],
-    budget: &mut Budget,
-    stop: &Stop,
 ) -> Result<Option<Saddle>, InsertError> {
     let mut found: Vec<RolledCorner> = Vec::new();
     // the asked edges ending on a corner that is not rolled, and the refusals of corners the
@@ -277,7 +269,7 @@ pub(crate) fn rolled(
             continue;
         }
         let v = c.vertex();
-        let read = rolled_corner(body, plan, asks, opts, c, held.contains(&v), budget, stop)?;
+        let read = rolled_corner(body, plan, asks, opts, c, held.contains(&v))?;
         match read {
             Read::Other => elsewhere.extend(c.blended()),
             Read::Corner(corner) => found.push(*corner),
@@ -402,8 +394,6 @@ fn rolled_corner(
     opts: &crate::BlendOptions,
     c: &crate::Corner,
     held: bool,
-    budget: &mut Budget,
-    stop: &Stop,
 ) -> Result<Read, InsertError> {
     let seam = |e: EdgeId| {
         body.edge(e).is_some_and(|edge| {
@@ -445,7 +435,7 @@ fn rolled_corner(
     }
     let (fa, fb, fo) = (faces_of(a), faces_of(b), faces_of(odd));
     let mut floors = fa.iter().filter(|f| fb.contains(f) && !fo.contains(f));
-    let (Some(&floor), None) = (floors.next(), floors.next()) else {
+    let (Some(_), None) = (floors.next(), floors.next()) else {
         return Ok(Read::Other);
     };
     // each pair edge's side of the odd edge
@@ -461,17 +451,7 @@ fn rolled_corner(
         return Ok(Read::Other);
     }
     let convex_odd = matches!(convex[..], [_]);
-    let mut needs = !held && !ring_corner(body, plan, asks, c, odd, [a, b]);
-    // a concave odd edge's one-pass patch is kept, and no reason to go first, on a floor that
-    // does not bend both ways (row PF7525: on a cylinder or a cone it is not the ball's either)
-    if needs && !convex_odd {
-        let at = body.face(floor).zip(body.vertex(v));
-        let Some((floor, at)) = at else {
-            return Ok(Read::Other);
-        };
-        needs = bends(floor.surface(), at.point(), budget, stop)?
-            .is_some_and(|k| bends_both_ways(k, r, body.resolution().approx().mm()));
-    }
+    let needs = !held && !ring_corner(body, plan, asks, c, odd, [a, b]);
     // each pair edge run on through the vertices where only a seam parts it, to the
     // run's far end (row PF6274)
     let (Some(run_a), Some(run_b)) = (
@@ -629,32 +609,6 @@ fn run_left(body: &Brep, found: &[RolledCorner], c: &RolledCorner, j: usize) -> 
 pub(crate) fn chords(curve: &scx_curve::Curve, [lo, hi]: [f64; 2]) -> f64 {
     let at = |i: u8| curve.point(lo + (hi - lo) * (f64::from(i) / 8.0));
     (0..8).map(|i| (at(i + 1) - at(i)).length()).sum()
-}
-
-/// The principal curvatures of `surface` at `p`'s foot on it
-/// ([`scx_surface::Surface::principal_curvatures`]); `None` where it has no normal there.
-fn bends(
-    surface: &Surface,
-    p: Point3,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<[f64; 2]>, InsertError> {
-    let uv = match surface.invert(p, None, None, budget, stop) {
-        Ok(uv) => uv.into_foot().at,
-        Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
-        Err(SurfaceError::Stopped) => return Err(Stopped.into()),
-        Err(_) => return Err(InsertError::Full),
-    };
-    Ok(surface.principal_curvatures(uv, [Approach::Above; 2]))
-}
-
-/// Whether principal curvatures `k` bend a floor both ways for a ball of radius `r` at
-/// tolerance `tol`: each resolved, bending the floor by more than twice the tolerance across
-/// the ball's width (`|k| r^2 / 2 > 2 tol`, past any rounding of a flat direction: a plane's
-/// NURBS image reads 1e-17), and the lesser past [`CURVED`] of the greater.
-fn bends_both_ways(k: [f64; 2], r: f64, tol: f64) -> bool {
-    let (lo, hi) = (k[0].abs().min(k[1].abs()), k[0].abs().max(k[1].abs()));
-    lo * r * r / 2.0 > 2.0 * tol && lo > CURVED * hi
 }
 
 /// Whether the one pass builds the ball's own sweep at the corner `c`, a convex round `odd` of radius

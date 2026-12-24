@@ -755,7 +755,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 ### `pin-step-edge-on-a-curved-wall-not-rolled`
 
-**Where a step's concave edge `K` ends on a wall that bends both ways, between two convex rounds, the corner is closed by a patch that is no ball's.**
+**Where a step's concave edge `K` ends on a curved, drafted or leaning wall, between two convex rounds, the corner is closed by a patch that is no ball's.**
 
 - Input: the block `[-5, 5]^3` with its `+x` side a sphere of radius 20 or 12 (through `x = 5` at the middle) or a torus of 12 and 8, less the step `x >= 0, y >= 1, z >= 0`. `K`, the step's edge along `x`, rounded `K` and every other edge but seams 0.5, in one call.
 - Truth: the solid the ball of 0.5 leaves, rolled round the body with its concave edges filled: the Steiner sum over the set of the ball's centres, the same to 1e-9 at 12, 24 and 40 points.
@@ -771,10 +771,24 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 | torus about `z` | 1 | 835.881109503 | 835.901203587 |
 | torus about `y` | 0.3 | 835.910864443 | 835.907853177 |
 | torus about `y` | 1 | 836.872686041 | 836.893554950 |
+| cylinder 20 | 0.3 | 878.251320894 | 878.249224135 |
+| cylinder 20 | 1 | 879.220807785 | 879.248684981 |
+| cylinder 8 | 0.3 | 852.709439638 | 852.706879172 |
+| cylinder 8 | 1 | 853.669962304 | 853.694903447 |
+| cone, 1 in 4 | 0.3 | 890.711724424 | 890.709315362 |
+| cone, 1 in 4 | 1 | 891.669838754 | 891.694916310 |
+| cubic, bulge 2 | 0.3 | 983.636125473 | 983.644644477 |
+| cubic, bulge 2 | 1 | 984.893189474 | 984.884482062 |
+| cubic, bulge 0.6 | 1.5 | 923.186172459 | 923.223888783 |
+| cubic drafted -0.05 rad | 1 | 1027.411077841 | 1027.464322703 |
+| plane, both walls leaning -15 | 1 | 813.585116987 | 813.627690157 |
+| plane, both walls leaning -20, the rest 1 | 0.1 | 768.877577983 | 768.775183095 |
 
-- scx (PF7279): `K`'s round goes first and the ball rolls round it; at the truth, Full clean.
+- The same corner at a half pipe's end (radius 2.5, 5 long, every edge 1): on the block's plane side 926.405070030, solidcore 925.949013407; on a side of radius 20, 908.063001805, solidcore 907.074064158 (`concave-nxn-curved-fill-lopsided`).
+
+- scx (PF7279, PF7525): `K`'s round goes first and the ball rolls round it; at the truth, Full clean.
 - Evidence: `crates/scx-blend/tests/odd_edge.rs`, `t_blend_replay` `a_concave_nxn_corner_on_a_sphere_is_the_rolled_ball`.
-- Row: none for the walls above; PF7525 for a cylinder and a cone, where both are out. Seen: pin 303f928276.
+- Row: none. Seen: pin 303f928276.
 
 ### `pin-tight-corner-not-a-ball`
 
@@ -4336,9 +4350,9 @@ Evidence: `scx-blend leaning_walls` and `twisted_walls`, `scx-difftest t_blend_r
 **On a curved face the pin fills two of four mirror-image concave N x N corners differently, and the difference does not vanish as the face flattens.** `box_diff_cyl` (the 10 mm cube about the origin less the 2.5 mm half-pipe along `x` in its `+y` side, `x` from -2.5 to 2.5) with that side the cylinder about `z` of radius `RR` through `y = 5` at `x = 0`, every edge rounded 1.0. Each of the pocket's four corners on the cylinder is a concave N x N corner whose rails leave past the vertex, filled by `corner_blend_4` with its side on the face from `calc_rail_rail_interpolation_with_solvers` (built in the face's `(u, v)` and lifted by a fit).
 - The truth: the input is symmetric in the planes `x = 0` and `z = 0`, so the rounded body is too, and its four quarters (the body cut by those planes) have one volume. As `RR` grows the body tends to the plane-sided one.
 - The pin (303f928276, probe by ledger-blend-75, with and without the SolidCraft fixes): the quarters at `x z > 0` are larger than those at `x z < 0`, by 0.1765 mm^3 each at `RR` 20 (226.856790 and 226.680256), 0.1286 at 40, 0.1028 at 200, 0.1023 at 1000; the corner faces' areas differ the same way (4.81 and 5.30 at `RR` 20, 3.84 and 4.25 at 1000). On the plane all four quarters agree (231.487288 without the fixes). The whole volumes are 907.074064158101 at `RR` 20 and 925.501623525530 at 1000 (925.386776230556 without the fixes), so as the face flattens the pin's body stays about 0.2 mm^3 (two quarters at 0.10) short of the body its larger quarters make, and jumps to the plane's at the plane. With the fixes the plane body is lopsided too (corner faces 3.33 and 3.83).
-- scx (row `PF2059`, ledger-blend-75 slice 1): builds every case with four equal quarters (to 12 digits at `RR` 20 and on the plane; 6e-6 relative at 1000) that tend to the plane's fill as `RR` grows (on the plane itself scx now rolls the ball, [`flat-cap-corner-filled`](#flat-cap-corner-filled), row `PF7631`). Against four times the pin's larger quarter it is 1.43e-4 over at `RR` 20, shrinking to the plane's 2.2e-5 (fill interiors differ: scx builds the side in a chart of the face, the pin lifts a curve fitted in the face's parameters).
+- scx (rows `PF2059`, `PF7525`): `K`'s round goes first and the ball rolls round it: four equal quarters, 908.063001805 at `RR` 20 and 926.405070030 on the plane, the ball's volumes from outside the kernel. Neither of the pin's quarters is the ball's (`pin-step-edge-on-a-curved-wall-not-rolled`).
 
-Evidence: pin probe (the body cut into quarters by booleans with boxes) and `scx-difftest t_blend_replay::a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill` (research 88, "ledger-blend-75 slice 1 as built").
+Evidence: pin probe (the body cut into quarters by booleans with boxes) and `scx-difftest t_blend_replay::a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_is_the_rolled_ball`.
 
 ### `concave-nxn-fitted-t-fill-seam`
 

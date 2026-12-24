@@ -1660,7 +1660,7 @@ point arc9_root_vertex_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":1,"outcome":"blend_via_setback","rank":0,"volume":null}
 
 point arc9_hole_vertex
   note Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis: 1706.469017, the untwisted body's 1706.468221 and the corner's 0.000796 by slices parallel to the cap, no kernel in either, the same to 1e-6 at two step sizes. The pin builds them on a body that counts the tip's part negative.
@@ -1766,7 +1766,7 @@ point arc9_all_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":1,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":1,"outcome":"blend_too_large","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
 point arc30_caps
   note Rounds on the 32 cap edges of the star round an arc clear of its axis: both kernels build them, 5685.4947.

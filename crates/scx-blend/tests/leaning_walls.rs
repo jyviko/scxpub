@@ -186,9 +186,10 @@ fn cap_rounds_roll_round_a_leaning_concave_edge_s_round() {
 
 /// Row PF6826 (the reviewer's control): leaning 30 degrees, a ball of 0.5 touches the concave
 /// edge's round 0.677 deep at both its sides and 0.75 deep halfway. On a plate 0.71 deep it
-/// has nothing to roll on there, though both sides are met: refused by name, at the place,
-/// before the pass is drawn (main drew faces that cross). At 0.76 the round is deep enough and
-/// the same corner builds, at the integral.
+/// has nothing to roll on there, though both sides are met: refused, as the rail's overflow
+/// (row `BL16`; that the ball rolls off the round is not said since the concave round goes
+/// first, row `PF7525`). At 0.76 the round is deep enough and the same corner builds, at the
+/// integral.
 #[test]
 fn a_ball_that_leaves_the_concave_round_between_its_sides_is_refused_there() {
     for (k, want) in [(0.2, 1.260_611), (1.0, 1.249_438)] {
@@ -196,10 +197,7 @@ fn a_ball_that_leaves_the_concave_round_between_its_sides_is_refused_there() {
             let (b, _) = step(-30.0, -1.0, 0.71);
             let (edge, caps) = corner(&b);
             let e = rounds(&b, &[(&caps, R), (&[edge], k)], proofs).unwrap_err();
-            assert!(
-                e.contains("cannot roll round the concave round"),
-                "{k}: {e}"
-            );
+            assert!(e.contains("(row BL16)"), "{k} {proofs:?}: {e}");
 
             let (b, _) = step(-30.0, -1.0, 0.76);
             let (edge, caps) = corner(&b);
@@ -303,7 +301,7 @@ fn cap_edges_picked_apart_roll_round_as_picked_together() {
                         );
                     }
                     (None, Err(e)) => {
-                        assert!(e.contains("cannot roll round the concave round"), "{e}");
+                        assert!(e.contains("(row BL16)"), "{proofs:?}: {e}");
                     }
                     (_, got) => panic!("{lean} {depth} {proofs:?}: {:?}", got.map(|x| x.1)),
                 }
