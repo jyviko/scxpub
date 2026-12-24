@@ -153750,3 +153750,31 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
 - Tests: scx-record `draft.rs` (twice, three times, saved between, reversed before or between, there and back, run on, an older file's bits); scx-rig
   `moved_draft_walls.rs` (the operations, under Prove and Sample, volumes against closed forms where there is one).
 - sampled: none. retries: none. slow-downs: reversing a moved drafted wall reverses two nets, not one; not measured.
+## PF7688 as built (2026-12-24): a rim's rounds come off through several broken-out holes
+
+- **The case.** Acid test 7, stage 6: a cone drafted to 18 degrees, six holes broken out through its rim, the rim and the holes' edges at
+  the top rounded 0.5, shelled 2 with the bottom open. Refused `GapDoesNotClose`, `NotEnclosed`; without the rounds, or with one hole
+  whose seam lies outside the rim, it built.
+- **Why.** The wall is over the rounds' radius, so they are taken off the cavity's source (`drop`) and `delete_faces` closes the gap as a
+  band between the top and the sides. The band took each side once, and no edge off the gap inside a side's stretch. Here the cone is met
+  in six stretches, and five holes' own seams end inside their walls' stretches.
+- **The pin** takes no round off. `do_extended_offset` offsets every face as itself and mates the neighbours of a collapsed face across it
+  (`edgeuse_across_collapsed_face`, `mate_edges_across_with_marked`): the two rails become one edge. The cavity is the same body: a round
+  of radius `r` lies in its supports' corner, where no ball of the wall's radius `t >= r` inside the body reaches, so the body with its
+  rounds and the body without them have one offset by `t` (`crates/scx-offset/src/drop.rs`).
+- **Here** (`band`, closed form, scx-local `delete.rs`): a side may take several stretches, and its own seam inside a stretch is a spoke
+  there, run on along its line to the top like any other; it is not moved. The top must be a plane, so that its new loop is read as a region
+  once built: two different sides may cross on a curved one, and there a side in several stretches is refused as before. The new edges of one
+  side are shown to share no more than their ends over their whole length (`Stretch`). On one section curve the parameters each really runs
+  over, two intervals through the cut of a closed one, may not overlap; that is enough on a line or a conic. On a net's section, or on two
+  sections, their boxes must be apart too. What is not shown is refused by the name the gap had.
+- **Open: walls that are nets.** The drum with its walls alone made nets shells without its rounds (one hole and two) and is refused with
+  them: `NotEnclosed` where a hole's seam lies inside the rim, and with two holes; a loop open by one turn of the wall (`LoopOpen`) with
+  one hole whose seam lies outside. Cause not found. With every face a net, two holes: `MixedLoops`, and `FacesUndecided` without rounds.
+- **Open.** Two stretches of a net's section that share an end (the net's own seam between them) are not shown apart, so refused.
+- **References.** The cone with six holes is held to a volume derived apart from both kernels. The one-hole figure, 185939.656849, is what scx
+  itself measured before this row, not an outside value. The pin refuses the six-hole rounded drum (docs/12 `drum-rim-six-holes-shell-wall-folds`).
+- **Open.** Two holes that run into each other lose their rounds, but their shell is refused `EndsPassed`, with or without rounds.
+- tests: `crates/scx-offset/tests/rim_through_holes.rs`, both modes; `stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over`
+  (scx-local `delete/tests.rs`). sampled: none new. retries: none. slow-downs: a side met more than
+  once has each pair of its new edges compared.

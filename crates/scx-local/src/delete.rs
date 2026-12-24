@@ -695,6 +695,15 @@ fn closed_facing(
                         Some((_, &Some(face))) => {
                             Err(DeleteRefusal::PatchIntersectsFace { face }.into())
                         }
+                        // The band's new edges cross on the cap: no band closes the gap, the
+                        // cause it has where none is found ([`close`]).
+                        Some((n, None)) if plan.bands.contains(n) => {
+                            Err(DeleteRefusal::GapDoesNotClose {
+                                faces: gone.iter().copied().collect(),
+                                why: NoClosure::NotEnclosed,
+                            }
+                            .into())
+                        }
                         Some((_, None)) => Err(DeleteUnsupported::MixedLoops {
                             faces: gone.iter().copied().collect(),
                         }
@@ -1233,6 +1242,8 @@ struct Plan {
     /// Plane faces whose new loops must be shown to bound a region, and the face whose
     /// clearance rests on it, if one does ([`clears`]).
     apart: BTreeMap<FaceId, Option<FaceId>>,
+    /// The caps of `apart` a band with a repeated side closed ([`band`]).
+    bands: BTreeSet<FaceId>,
     /// Neighbours whose loops change shape.
     touched: BTreeSet<FaceId>,
     /// Gap edges kept: each becomes the seam between two neighbours on one surface.
@@ -6757,6 +6768,9 @@ fn corner(
 
 /// A band's closure found, before it goes into the plan.
 struct BandPlan {
+    /// Whether one side takes several runs: the cap is a plane then, its new loop read once
+    /// built.
+    again: bool,
     /// The cap and its bounds taken out (a whole loop, or its run).
     cap: (FaceId, Vec<Bound>),
     /// Every run's face and bounds taken out (the sides' and the ends').
@@ -6774,7 +6788,10 @@ struct BandPlan {
 /// - **Closed.** Two cycles: the cap's whole loop, and the sides' cycle of `k >= 2` runs
 ///   with one spoke at each junction. Each spoke runs on to the cap's surface; each side
 ///   meets the cap on the closed-form section between its two junctions' points, and the cap's
-///   loop becomes those edges.
+///   loop becomes those edges. One side may take several runs (a wall whose rim several holes
+///   break) where the cap is a plane: its new edges are shown to share no more than their ends
+///   ([`Stretch`]), and the cap's new loop to bound a region once built. A side's own seam inside its run is a spoke
+///   there, so the run is two runs of the one side ([`seamed`]; row PF7688).
 /// - **Open.** One cycle of runs `[cap, end, side_1 .. side_k, end]`, `k >= 2`: as closed,
 ///   and at each end the end's two junctions merge where the spoke on the cap's side meets
 ///   the end side's surface (on the other spoke too), as a three-run collapse. `side_k` may be
@@ -6805,6 +6822,8 @@ fn band(
             let Some(runs) = runs_of(sides) else {
                 return Ok(None);
             };
+            let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+            let runs = seamed(body, &gone, runs)?;
             band_try(work, faces, &runs, Some(cap), plan)?
         }
         [c] => {
@@ -6878,6 +6897,13 @@ fn band(
         grown_reach(work, faces, &each, reach)?;
     }
     // Into the plan.
+    if found.again {
+        plan.apart.insert(found.cap.0, None);
+        // (an outer loop's cause alone: a hole's is the mixed loops the gate names)
+        if prism::lone_plane(body, &found.cap.1)? {
+            plan.bands.insert(found.cap.0);
+        }
+    }
     let mut parts = Vec::new();
     for (v, p) in &found.places {
         parts.extend(work.held.hull([*p]));
@@ -6954,11 +6980,19 @@ fn band_try(
     // chain may come back to the plane it left (a notch in one of the sides it goes round).
     let mut seen = BTreeSet::from([cap_face]);
     let mut back = false;
+    let mut again = false;
     for &i in &sides {
         let f = nth(runs, i)?.face;
         if !seen.insert(f) {
-            back = cap.is_none()
-                && i == n - 2
+            if cap.is_some() {
+                // Two sides may cross on the cap too, which only a plane's region gate reads.
+                if !matches!(work.surface_of(cap_face)?, Surface::Plane(_)) {
+                    return Ok(None);
+                }
+                again = true;
+                continue;
+            }
+            back = i == n - 2
                 && f == nth(runs, 2)?.face
                 && matches!(work.surface_of(f)?, Surface::Plane(_));
             if !back {
@@ -7124,6 +7158,7 @@ fn band_try(
     };
     // Each side meets the cap between its chain points.
     let mut made = Vec::with_capacity(sides.len());
+    let mut stretches = Vec::new();
     for (k, &i) in sides.iter().enumerate() {
         let r = nth(runs, i)?;
         let ((va, pa), (vb, pb)) = (*nth(&chain, k)?, *nth(&chain, k + 1)?);
@@ -7151,9 +7186,17 @@ fn band_try(
         let Some(pc) = through else {
             return Ok(None);
         };
-        let Some((curve, ivl)) = side_arc(work, r, &pc.curve, pa, pb)? else {
+        let Some((run, against)) = side_arc(work, r, &pc.curve, pa, pb)? else {
             return Ok(None);
         };
+        let Some((curve, ivl)) = run.build(work)? else {
+            return Ok(None);
+        };
+        if again {
+            let ends = if against { [pb, pa] } else { [pa, pb] };
+            let edge = (curve.clone(), ivl);
+            stretches.push(Stretch::of(work, r.face, &pc.curve, edge, ends)?);
+        }
         made.push((*nth(&r.bounds, 0)?, curve, ivl, [va, vb]));
     }
     if back
@@ -7162,6 +7205,14 @@ fn band_try(
     {
         return Ok(None);
     }
+    // perf: only a side with several runs is read here, each pair of its new edges once.
+    for (k, s) in stretches.iter().enumerate() {
+        for o in stretches.iter().skip(k + 1) {
+            if s.face == o.face && !s.clear_of(o, &work.held)? {
+                return Ok(None);
+            }
+        }
+    }
     let out = runs
         .iter()
         .enumerate()
@@ -7169,6 +7220,7 @@ fn band_try(
         .map(|(_, r)| (r.face, r.bounds.clone()))
         .collect();
     Ok(Some(BandPlan {
+        again,
         cap: (cap_face, cap_bounds),
         out,
         sides: made,
@@ -7185,14 +7237,15 @@ fn band_try(
 /// uv extent across the turn), that arc (PF2808: a floor round's end on the wall it runs into,
 /// a quarter of the ellipse, where the arc whose middle is nearest the run's gap edge is the
 /// other three quarters). Any other side, or a turn neither or both arcs keep to, takes the
-/// arc whose middle is nearest the middle of the run's gap edge ([`arc`]), as before.
+/// arc whose middle is nearest the middle of the run's gap edge ([`nearest_run`]), as before.
+/// The arc chosen, and whether it runs against `c`.
 fn side_arc(
     work: &mut Work<'_, '_>,
     r: &Run,
     c: &Curve,
     from: Point3,
     to: Point3,
-) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+) -> Result<Option<(ArcRun, bool)>, LocalError> {
     let body = work.body;
     let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
     let surface = face.surface().clone();
@@ -7211,21 +7264,117 @@ fn side_arc(
         && span.length() < per
     {
         let mut kept = Vec::with_capacity(2);
-        for cand in [c.clone(), c.reversed()] {
+        for (cand, back) in [(c.clone(), false), (c.reversed(), true)] {
             let Some(run) = oriented_arc(work, cand, from, to)? else {
                 continue;
             };
             let (uv, _) = work.foot(&surface, run.mid())?;
             let at = if along_v { uv.y } else { uv.x };
             if span.contains_periodic_value(at, per, 0.0).contained {
-                kept.push(run);
+                kept.push((run, back));
             }
         }
         if let [one] = &kept[..] {
-            return one.clone().build(work);
+            return Ok(Some(one.clone()));
         }
     }
-    arc(work, c, from, to, run_mid(body, r)?)
+    nearest_run(work, c, from, to, &[run_mid(body, r)?])
+}
+
+/// `runs` with each cut where its own face's seam ends inside it (the seam alone, off the gap,
+/// at that vertex): the seam is a spoke between the two parts.
+fn seamed(body: &Brep, gone: &BTreeSet<FaceId>, runs: Vec<Run>) -> Result<Vec<Run>, LocalError> {
+    let mut out = Vec::with_capacity(runs.len());
+    for r in runs {
+        let mut bounds = Vec::with_capacity(r.bounds.len());
+        let last = r.bounds.len().saturating_sub(1);
+        for (i, b) in r.bounds.into_iter().enumerate() {
+            bounds.push(b);
+            if i == last {
+                break;
+            }
+            let v = body.vertex(b.to).ok_or_else(|| absent(b.to.into()))?;
+            let mut off = v
+                .edges()
+                .filter(|e| !e.fins().any(|f| gone.contains(&f.face)));
+            if let (Some(e), None) = (off.next(), off.next())
+                && e.fins().len() == 2
+                && e.fins().all(|f| f.face == r.face)
+            {
+                out.push(Run {
+                    face: r.face,
+                    bounds: std::mem::take(&mut bounds),
+                    junction: b.to,
+                });
+            }
+        }
+        out.push(Run {
+            face: r.face,
+            bounds,
+            junction: r.junction,
+        });
+    }
+    Ok(out)
+}
+
+/// A side's new edge as a stretch of the section curve it lies on: the curve, and the feet there
+/// of the edge's two ends, `from` to `to` the way the curve runs. A stretch through the cut of a
+/// closed curve has `from` past `to`.
+struct Stretch {
+    face: FaceId,
+    section: Curve,
+    from: f64,
+    to: f64,
+    /// The edge itself.
+    edge: (Curve, Extent1d),
+}
+
+impl Stretch {
+    /// The stretch of `section`, on `face`, that `edge` runs over from the first of `ends` to
+    /// the second, the way the section runs ([`side_arc`] tells which way the edge took).
+    fn of(
+        work: &mut Work<'_, '_>,
+        face: FaceId,
+        section: &Curve,
+        edge: (Curve, Extent1d),
+        [a, b]: [Point3; 2],
+    ) -> Result<Self, LocalError> {
+        Ok(Self {
+            face,
+            section: section.clone(),
+            from: work.foot_on(section, a)?.foot().at,
+            to: work.foot_on(section, b)?.foot().at,
+            edge,
+        })
+    }
+
+    /// The parameters run over: one interval, or two through the cut, up to the end of a turn
+    /// and on from its start. A shared end is one point, so one foot, in both stretches.
+    fn spans(&self) -> [(f64, f64); 2] {
+        if self.from < self.to {
+            [(self.from, self.to), (self.to, self.to)]
+        } else {
+            [(self.from, f64::INFINITY), (f64::NEG_INFINITY, self.to)]
+        }
+    }
+
+    /// Whether the two whole stretches are shown to share no more than an end. On one section
+    /// they may share no parameters, and that is enough where the curve cannot cross itself: a
+    /// line or a conic. On any other (a net's section), or on two, their boxes must be apart
+    /// too; anything else is not shown.
+    fn clear_of(&self, o: &Self, held: &Held) -> Result<bool, LocalError> {
+        if self.section == o.section {
+            let apart = self
+                .spans()
+                .iter()
+                .all(|a| o.spans().iter().all(|b| a.1 <= b.0 || b.1 <= a.0));
+            if !apart || !matches!(self.section, Curve::Nurbs(_)) {
+                return Ok(apart);
+            }
+        }
+        let boxed = |(c, i): &(Curve, Extent1d)| held.curve(c, i.min(), i.max());
+        Ok(boxed(&self.edge)?.are_disjoint(&boxed(&o.edge)?, 0.0))
+    }
 }
 
 /// Whether two edges on one line run one way along it, `last` ending more than `tol` before
@@ -9157,8 +9306,22 @@ fn arc_near(
     to: Point3,
     near: &[Point3],
 ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
-    let mut best: Option<(f64, ArcRun)> = None;
-    for cand in [c.clone(), c.reversed()] {
+    match nearest_run(work, c, from, to, near)? {
+        Some((run, _)) => run.build(work),
+        None => Ok(None),
+    }
+}
+
+/// The run [`arc_near`] builds, and whether it runs against `c`.
+fn nearest_run(
+    work: &mut Work<'_, '_>,
+    c: &Curve,
+    from: Point3,
+    to: Point3,
+    near: &[Point3],
+) -> Result<Option<(ArcRun, bool)>, LocalError> {
+    let mut best: Option<(f64, (ArcRun, bool))> = None;
+    for (cand, back) in [(c.clone(), false), (c.reversed(), true)] {
         let Some(run) = oriented_arc(work, cand, from, to)? else {
             continue;
         };
@@ -9168,13 +9331,10 @@ fn arc_near(
             .map(|q| m.distance(*q))
             .fold(f64::INFINITY, f64::min);
         if best.as_ref().is_none_or(|(bd, ..)| d < *bd) {
-            best = Some((d, run));
+            best = Some((d, (run, back)));
         }
     }
-    match best {
-        Some((_, run)) => run.build(work),
-        None => Ok(None),
-    }
+    Ok(best.map(|(_, run)| run))
 }
 
 /// What a spoke gains on `curve` running `new` past its `old` run, at either end: each part's
