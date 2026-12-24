@@ -285,6 +285,7 @@ mod thread_on_shank;
 mod thread_out_of_end;
 mod thread_tip_ease;
 mod tight_pipe_mesh;
+mod tight_ring_mesh;
 mod tilted_hole_boundary_ends;
 mod torus_profiles;
 mod touch_not_joined;
