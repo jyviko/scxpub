@@ -192,7 +192,9 @@ fn closes(
     // A circular end can run arbitrarily fast near a tangency.
     // Allow only rounding in the contact calculation, capped at
     // a millionth of the zone, not a zone of normal travel.
-    if let Some(RailMeeting { at, ends, open }) = rail_meeting(b, id, ids, p, n) {
+    if let Some(meeting) = rail_meeting(b, id, ids, p, n) {
+        let RailMeeting { at, ends, open, .. } = &meeting;
+        let at = *at;
         // After translation the coordinates of the two supports
         // have already been rounded. Count only the components
         // seen along the motion normal. A long cylinder by itself
@@ -211,13 +213,9 @@ fn closes(
         }
         // The travel is known at a single station. Along a long ridge the
         // bevel itself, or its target, can still miss either end.
-        for (end, travel) in ends {
-            let gap = target.map_or(travel - d, |t| {
-                over(end, (t.frame().origin(), m)) / m.dot(n)
-            });
-            if !gap.is_finite() || gap * at.signum() > rounding {
-                return Some(false);
-            }
+        let plane = target.map(|t| (t.frame().origin(), m));
+        if !meeting.reached(n, d, plane, rounding) {
+            return Some(false);
         }
         return Some(
             at.is_finite() && at * d > 0. && at.abs() > zone && at.abs() - d.abs() <= rounding,
@@ -481,6 +479,25 @@ struct RailMeeting {
     /// The normals of the two rails, where the ridge may run on past
     /// those points.
     open: Option<[Vec3; 2]>,
+    /// The direction in which the caps bound the ridge, and the furthest
+    /// that rounding put one of `ends` off its cap along it.
+    slide: Option<(Vec3, f64)>,
+}
+
+impl RailMeeting {
+    /// Whether the bevel, moved by `d` along its normal `n` or onto the
+    /// plane `target`, comes to every end of the ridge within `rounding`.
+    fn reached(&self, n: Vec3, d: f64, target: Option<(Point3, Vec3)>, rounding: f64) -> bool {
+        // Only a target tilted along the ridge sees an end off its cap.
+        let unsure = target.zip(self.slide).map_or(0., |((_, m), (axis, miss))| {
+            (over(Point3::ORIGIN + m, (Point3::ORIGIN, axis)) * miss / m.dot(n)).abs()
+        });
+        self.ends.iter().all(|&(end, travel)| {
+            let gap = target.map_or(travel - d, |(o, m)| over(end, (o, m)) / m.dot(n));
+            let short = gap * self.at.signum() + unsure;
+            short.is_finite() && short <= rounding
+        })
+    }
 }
 
 /// How far along the unit `e` the ridge through `c` leaves the face at one
@@ -611,7 +628,12 @@ fn rail_meeting(
             None => open = Some([u, v]),
         }
     }
-    Some(RailMeeting { at, ends, open })
+    Some(RailMeeting {
+        at,
+        ends,
+        open,
+        slide: None,
+    })
 }
 
 fn planar_meeting(
@@ -881,6 +903,7 @@ fn axial_meeting(
         across(u) + across(t)
     };
     let mut reached = Vec::with_capacity(2);
+    let mut miss = 0f64;
     for (p, w) in ends {
         let t = -over(foot, (p, w)) / axis.dot(w);
         let end = foot + axis * t;
@@ -897,12 +920,20 @@ fn axial_meeting(
         if least <= eps * r * r || error.is_nan() || error > slack || !between(to + lean) {
             return None;
         }
-        reached.push((end + lean, at + tilt * t + lean.dot(n)));
+        let end = end + lean;
+        // A far start can round the coordinate of a near cap away.
+        let off = (over(end, (p, w)) / axis.dot(w)).abs();
+        if !off.is_finite() {
+            return None;
+        }
+        miss = miss.max(off);
+        reached.push((end, at + tilt * t + lean.dot(n)));
     }
     Some(RailMeeting {
         at,
         ends: reached,
         open: None,
+        slide: Some((axis, miss)),
     })
 }
 
@@ -1641,6 +1672,49 @@ fn a_rail_on_a_turned_cylinder_is_given_up_where_far_coordinates_round() {
             let q = Point3::ORIGIN - x * (r * r - 1e-4).sqrt() + Vec3::Y * 0.01 + axis * start;
             let met = axial_meeting(wall, q, Vec3::Y, rail, caps, slack);
             assert_eq!(met.is_some(), known, "{h} {a} from {start}");
+        }
+    }
+}
+
+/// Caps at -2^32 and 2^88: from the far cap the near one is rounded to 0, and a target tilted by
+/// 2^-47 along the ridge looked reached there while 2^-15 short. It is declined from both ends.
+/// A target parallel to the ridge does not see the rounding, and one 2^-14 further out clears it.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_tilted_target_is_held_to_a_cap_that_a_far_start_rounds_away() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{frame::Frame, units::Length};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    // Only its side is asked for. The caps are given apart.
+    let b = scx_make::cylinder(&frame, mm(10.), mm(64.), cx)
+        .unwrap()
+        .body;
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let slack = b.resolution().zone().mm() * 1e-6;
+    let near = 4_294_967_296.;
+    let far = near * near * 16_777_216.;
+    let tilt = 1. / (near * 32_768.);
+    let point = |y, z| Point3::new(0., y, z);
+    let caps = [(point(0., -near), -Vec3::Z), (point(0., far), Vec3::Z)];
+    let rail = (Point3::new(-6., 0., 0.), Vec3::X);
+    for start in [-near, far] {
+        let q = Point3::new(-(100f64 - 1e-4).sqrt(), 0.01, start);
+        let met = axial_meeting(wall, q, Vec3::Y, rail, caps, slack).unwrap();
+        for (y, lean, known) in [
+            (8., -tilt, false),
+            (8., 0., true),
+            (8. + 2. * near * tilt, -tilt, true),
+        ] {
+            let target = Some((point(y, 0.), Vec3::new(0., 1., lean)));
+            let reached = met.reached(Vec3::Y, 8., target, slack);
+            assert_eq!(reached, known, "{y} {lean} from {start}");
         }
     }
 }
