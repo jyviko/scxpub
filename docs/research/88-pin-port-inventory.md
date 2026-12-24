@@ -161402,6 +161402,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 ||||||| parent of dbc24e748e (PF8191: the foot corner's tests hold the closed form, and the record)
 
 ## PF8191 as built (12-24): a foot corner is rolled whatever cap its upright ends under
+||||||| parent of 3eb3a51f13 (PF8191: controls with a cap seam at the upright, and what the row covers is said exactly)
+## PF8191 as built (12-24): a foot corner is rolled whatever cap its upright ends under
+
+## PF8191 as built (12-24): a foot corner is rolled where its upright ends under a curved or sloping asked cap
 
 - A concave upright `K` rounded larger than its two foot edges goes first (`corner::saddle::saddle`), so the ball at the foot rolls round `K`'s round. It went first only where its other end was
   a saddle corner too or had no other asked edge, and a corner of both bends was read as one only between stored planes square to `K`. Under a curved or sloping cap whose edges were asked too,
@@ -161410,8 +161414,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   vertex; each pair edge is read with its run. The room and the arc are read off the first pass's body, and `larger_first` never turns such a corner about.
 - Where `K`'s whole group can go first, `rolled` still takes it as before (`Saddle::held`) and the foot is found in that pass. So the change reaches blends where that group is held back, as
   by a pocket's corner on the foot edge.
+- It holds for a cap corner that can be a companion: exactly the upright and the two cap edges asked there, the pair of one radius and the other bend, sharing one face and each on its own side of the
+  upright, every other edge at the vertex a seam, and room for the upright's round on both runs. Any other cap corner leaves the foot the route it had.
 - Step with a pocket, `K` 1, the other edges 0.5, the volume about the foot against the closed form, both modes: flat, bowed (radius 20) and sloping caps 0 to rounding; before, 0 on
   the flat one and 5.324e-2 over on the others. On the NURBS twins 5.5e-8 before and after. `Prove` refuses the bowed twin before and after: a rail crosses a knot line.
-- Not covered, by reading: a floor stored as a net with `K` smaller than the foot edges asks for the foot first and the cap last, so beside a curved cap it is refused by name
-  (`ViaSetback`), as it is beside a flat one.
+- Refused by name, by reading and not run: a foot on a floor stored as a net whose upright is rounded smaller than the foot edges, where the upright's cap corner is a companion and the group cannot
+  go first. The foot wants the upright second and the cap wants it first, so `larger_first` gives `ViaSetback`. Where `rolled` takes the whole group the foot is planned apart, and this does not arise.
+- Controls: the bowed cap with its seam ending at the upright's top corner, and with its seam 0.3 beside it, so that one cap edge begins with a link the upright's round takes whole.
 - sampled: none new. retries: none. Tests: `pass_order::a_foot_corner_is_rolled_round_under_any_top`, `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`.

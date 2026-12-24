@@ -23,7 +23,8 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, RollRefusedWhy, Size, blend_with,
+    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, RollRefusedWhy, Size, TraceError,
+    blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
@@ -37,7 +38,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::blend::{RailError, Section};
 
 const S: f64 = 1.0 - FRAC_PI_4;
 const M: f64 = 5.0 / 6.0 - FRAC_PI_4;
@@ -995,9 +996,15 @@ fn a_half_pipe_in_a_cylinder_is_rolled_round_its_floor() {
     }
 }
 
-/// The cylinder of radius 20 along `y` whose crest is at height 10.
+/// The cylinder of radius 20 along `y` whose crest is at height 10, its seam clear of the
+/// [`stepped`] block.
 fn bowed_top() -> Brep {
-    let at = Frame::new(Point3::new(0.0, -20.0, -10.0), Vec3::Y, Vec3::X).unwrap();
+    bowed_from(Vec3::X)
+}
+
+/// The cylinder of [`bowed_top`] with its seam on the side `seam` of its axis.
+fn bowed_from(seam: Vec3) -> Brep {
+    let at = Frame::new(Point3::new(0.0, -20.0, -10.0), Vec3::Y, seam).unwrap();
     with_cx(Proofs::Prove, |cx| {
         cylinder(&at, mm(20.0), mm(40.0), cx).unwrap().body
     })
@@ -1017,9 +1024,9 @@ fn stepped(top: &Brep) -> Brep {
     joined(&body, &pocket, BooleanOp::Subtract)
 }
 
-/// Of a [`stepped`] block: the step's two top edges, its upright, and the step's and the pocket's
-/// foot edges with the pocket's upright.
-fn step_edges(body: &Brep) -> [Vec<EdgeId>; 3] {
+/// Of a [`stepped`] block: the step's top edges, `caps` in number, its upright, and the step's and
+/// the pocket's foot edges with the pocket's upright.
+fn step_edges(body: &Brep, caps: usize) -> [Vec<EdgeId>; 3] {
     let near = |v: f64, w: f64| (v - w).abs() < 1e-6;
     let pick = |on: &dyn Fn(&[f64; 3]) -> bool| -> Vec<EdgeId> {
         (body.edges().map(scx_brep::Edge::id))
@@ -1039,7 +1046,7 @@ fn step_edges(body: &Brep) -> [Vec<EdgeId>; 3] {
         pick(&|p| near(p[2], 0.0) && near(p[1], 4.0)),
     ]
     .concat();
-    assert_eq!((top.len(), k.len(), low.len()), (2, 1, 4));
+    assert_eq!((top.len(), k.len(), low.len()), (caps, 1, 4));
     [top, k, low]
 }
 
@@ -1056,7 +1063,7 @@ fn step_edges(body: &Brep) -> [Vec<EdgeId>; 3] {
 #[test]
 fn a_round_wraps_a_concave_corner_under_a_bowed_top() {
     let body = stepped(&bowed_top());
-    let [top, k, low] = step_edges(&body);
+    let [top, k, low] = step_edges(&body, 2);
     let foot = bx([-30.0, -30.0, -9.0], [30.0, 30.0, 5.0]);
     // `K`'s radius and what the top edges' rounds take above
     for (big, truth) in [(0.5, 1.117_823_8), (1.0, 1.104_930)] {
@@ -1084,11 +1091,14 @@ fn a_round_wraps_a_concave_corner_under_a_bowed_top() {
 }
 
 /// Row `PF8191`: the foot corner of a [`stepped`] block's upright, rounded at 1 between foot edges
-/// at 0.5, is the ball rolled round the upright's round whatever top its other end stands under,
+/// at 0.5, is the ball rolled round the upright's round under each of these tops,
 /// with the two top edges asked too. Truth: the closed form of the module's head, inside a box
 /// that ends short of the pocket and of the top. Under a bowed or a sloping top it was the
 /// setback fill, 0.0532 over. On the bowed top's NURBS twin `Prove` refuses the trace of a rail
 /// that crosses a knot line, as it did with the fill.
+///
+/// Two more bowed tops have their seam at the upright: ending at its top corner, and 0.3 beside it,
+/// so that one top edge begins with a link shorter than the upright's round reaches.
 #[test]
 fn a_foot_corner_is_rolled_round_under_any_top() {
     // the block below a top through (0, 0, 10) that falls along `x` and `y`
@@ -1108,11 +1118,20 @@ fn a_foot_corner_is_rolled_round_under_any_top() {
     let feet = S * r * r * (9.0 + 3.0 - 2.0 * q) + FRAC_PI_2 * (S * q * r * r - M * r * r * r);
     // the upright's fill, on the floor's own height
     let truth = sharp + S * q * q * 5.0 + feet;
-    for (what, top) in [("flat", flat), ("bowed", bowed_top()), ("sloping", slope)] {
+    let (d, big) = (0.3, 20.0);
+    let beside = Vec3::new(d, 0.0, (big * big - d * d).sqrt()) * (1.0 / big);
+    let tops = [
+        ("flat", flat, 2),
+        ("bowed", bowed_top(), 2),
+        ("sloping", slope, 2),
+        ("seam at the corner", bowed_from(Vec3::Z), 2),
+        ("seam beside the corner", bowed_from(beside), 3),
+    ];
+    for (what, top, caps) in tops {
         let body = stepped(&top);
         let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
         for (form, body) in [("planes", &body), ("nets", &twin)] {
-            let [top, k, low] = step_edges(body);
+            let [top, k, low] = step_edges(body, caps);
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let at = format!("{what} {form} {proofs:?}");
                 let asks = [
@@ -1121,9 +1140,14 @@ fn a_foot_corner_is_rolled_round_under_any_top() {
                 ];
                 let done = with_cx(proofs, |cx| {
                     let out = match blend_with(body, &asks, &BlendOptions::default(), cx) {
-                        Err(InsertError::Plan(PlanError::Trace { .. }))
-                            if at == "bowed nets Prove" =>
-                        {
+                        Err(InsertError::Plan(PlanError::Trace {
+                            cause:
+                                TraceError::Rail {
+                                    cause: RailError::KnotLine { .. },
+                                    ..
+                                },
+                            ..
+                        })) if at == "bowed nets Prove" => {
                             return None;
                         }
                         out => out.unwrap_or_else(|e| panic!("{at}: {e}")),
