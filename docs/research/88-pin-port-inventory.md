@@ -157465,3 +157465,17 @@ keeps its older route.
 sampled: none. retries: none. slow-downs: a body with a net near the end is read again as its analytic faces, whole (`// perf:` in `pull.rs`); another lump near the prism costs one more Boolean (`// perf:` in `shoulder.rs`). Instructions for one call, optimised build with
 debug assertions, main then this branch: side post at 13, direct move 68.9M, 24.8M; face offset 7.5M, 24.8M; boss at 13, 44.9M, 20.5M and 5.4M, 20.6M. Short of flush and on a plain box
 both are within 3% of main. So a face offset past flush costs three to four times main's; solidcore refuses it.
+
+## PF7789, PF7936 as built (2026-12-24)
+
+A post on a round wall whose end has a chamfer, pulled back to or past the face it stands on, cuts its footprint as the same post with a sharp end does (PF7643), by the direct move and the
+face offset. `direct/rim.rs` took a used-up chamfer out only while the end stopped short of the wall's far rim; that limit is gone. The face offset takes it out by the same reading, only where the
+end reaches that rim (`direct::pull::offset_past_flush`, `rim::heal` asked for those `beyond` alone); short of it the offset keeps its own route.
+
+Stud of radius 5, 10 high, chamfer 0.5, on a plate of radius 20, 5 thick, both ends alike, by hand: 2100 PI at 6, 2000 PI at 10 (flush), 1999.75 PI at 10.01, 1975 PI at 11, 1875 PI at 15 and
+16 (through the plate, the end gone). Test: `pulled_past_flush::a_chamfered_studs_end_pulls_back_as_the_sharp_one_does`. Beyond the pin: solidcore builds 6 and refuses 10, 10.01 and 11, with the
+chamfer and without ("no room could be shown"). 15 and 16 were not asked of it.
+
+Left: ends offset by different distances in one call keep the older route, so a chamfer among them is not taken out first. A chamfer around a post of plane walls is not read here.
+
+sampled: none. retries: none. slow-downs: a face offset inward reads the end's round edges once more; not measured.
