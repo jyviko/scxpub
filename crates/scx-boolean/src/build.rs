@@ -70,6 +70,7 @@ use crate::pinch;
 mod caps;
 mod handles;
 mod lens;
+mod partition;
 mod run_on;
 mod seam_off;
 mod wafer;
@@ -408,8 +409,10 @@ fn kept_apart(
             settled.strips.push([pa, pb]);
         }
         settled.strip_edges.insert(i);
-        for p in [pa, pb] {
+        for [p, q] in [[pa, pb], [pb, pa]] {
             settled.class.insert(p, Class::On { same: true });
+            let &(_, g) = cls.owner.get(&q).ok_or_else(defect)?;
+            settled.hosts.insert(p, g);
         }
     }
     Ok(out)
@@ -1049,6 +1052,8 @@ fn selected(
         .chain(parted_b.iter().map(|&(pb, pa, _)| (pb, (pa, true))))
         .collect();
     let a_gives: BTreeSet<FaceId> = b_stands.values().map(|&(pa, _)| pa).collect();
+    // PF6526: the pieces at the operands' own walls, between two solid regions of one.
+    let partitions = partition::walls(ops, cls, rule, labels, lone)?;
     for (&f, &(side, of)) in order.chain(lone_last) {
         if wedges.gone.contains(&f) {
             m.draft.remove_face(f);
@@ -1081,6 +1086,27 @@ fn selected(
             }
             continue;
         }
+        let place = partitions.get(&f).copied();
+        match place {
+            Some(partition::Place::Stays(cell)) => {
+                kept.insert(
+                    f,
+                    Kept {
+                        side,
+                        of,
+                        back: false,
+                        both: Some((rule.solid)(cell)),
+                        cells: [cell, cell],
+                    },
+                );
+                continue;
+            }
+            Some(partition::Place::Goes) => {
+                m.draft.remove_face(f);
+                continue;
+            }
+            Some(partition::Place::Between(_)) | None => {}
+        }
         let back = material_back(ops.of(side), of)?;
         let sides = match (cls.lying.get(&f).filter(|_| out_of_wedge.is_none()), c) {
             (Some(&g), Class::On { same }) if side == Side::B => match partners.get(&f) {
@@ -1105,6 +1131,10 @@ fn selected(
                 None => labels.sides(ops, side, of, c, back)?,
             },
             _ => labels.sides(ops, side, of, c, back)?,
+        };
+        let sides = match place {
+            Some(partition::Place::Between(cells)) => Some(cells),
+            _ => sides,
         };
         // PF3958: a strip's copy of `b` standing for it takes `a`'s piece's cells.
         let sides = if a_gives.contains(&f) {

@@ -76,6 +76,7 @@ pub use cap::clip_end;
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
+use scx_boolean::{BooleanError, with_analytics};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::extent1d::Extent1d;
@@ -177,6 +178,31 @@ pub enum MoveRefusal {
         edge: EdgeId,
         /// The farther of the edge's ends from the moved plane, mm.
         gap: f64,
+    },
+    /// The move would cut the body into more pieces than it has: a floor moved out through a
+    /// side leaves the part in two.
+    Separates {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
+    /// The move would leave the body meeting itself along a line or at a point: a wall of no
+    /// thickness between the moved face and another.
+    Touches {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
+    /// One face adds material where another cuts it, past other faces of the body, and where
+    /// each is to end does not say which stands there.
+    SweepsOverlap {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
+    /// A moved face, or one beside it, is a net, the move passes other faces, and geometry promotion is
+    /// off ([`Cx::promotes`]): the space it sweeps is made only of analytic faces, and the plain move would
+    /// leave a wrong body.
+    PassesAsNet {
+        /// The faces moved.
+        faces: Vec<FaceId>,
     },
 }
 
@@ -364,6 +390,87 @@ fn pass_error(e: PassError) -> LocalError {
     }
 }
 
+/// [`crate::swept::moved_through`] of a move, its flat nets read as the planes they are: the sweep
+/// reads heights over planes, and a flat net moved past another face is no less wrong for being
+/// one, or for standing between walls that are nets. The body is read as a Boolean writes its
+/// result ([`with_analytics`], the pin's `CopyAndAddAnalytics`: only a net proved to be the surface
+/// over its whole domain, every id kept) and that goes into the Booleans: on the nets themselves
+/// they give the same solid, but the walls' ids go. So each face of the result is on what a
+/// Boolean would leave it on; a straight edge between two faces read is a line too, where a Boolean
+/// leaves it a net curve. A net that is flat but has no plane's structure is left to the replacement,
+/// as before (row PF7893).
+///
+/// With promotion off ([`Cx::promotes`]) the body is swept as it stands where its space can be made
+/// so. Else no body is made of the reading: it only says that the move passes other faces, which
+/// is refused ([`MoveRefusal::PassesAsNet`]).
+///
+/// perf: that reading, only where a moved face or one beside it is a net; with promotion off the sweep too, for its answer
+/// alone.
+fn swept(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    by: Motion,
+    map: Option<&Affine>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    // A side of the space is put on the face beside it, and closes only on a surface with no end.
+    let net = |f: &FaceId| {
+        body.face(*f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+    };
+    let beside = with
+        .iter()
+        .filter_map(|(f, _)| body.face(*f))
+        .flat_map(|x| x.uses().collect::<Vec<_>>())
+        .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>());
+    if !with.iter().map(|w| w.0).chain(beside).any(|f| net(&f)) {
+        return crate::swept::moved_through(body, with, cx);
+    }
+    if !cx.promotes()
+        && let Some(done) = crate::swept::moved_through(body, with, cx)?
+    {
+        return Ok(Some(done));
+    }
+    let mut budget = cx.budget();
+    let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
+    let read = read.map_err(|e| match e {
+        BooleanError::Cancelled => LocalError::Stopped,
+        e => LocalError::Boolean(e),
+    })?;
+    cx.scratch.note_unreported(budget.used());
+    let Some(read) = read else {
+        // No net of it is another surface: it is swept as it stands, or not at all.
+        return if cx.promotes() {
+            crate::swept::moved_through(body, with, cx)
+        } else {
+            Ok(None)
+        };
+    };
+    let mut onto = Vec::with_capacity(with.len());
+    for (f, _) in with {
+        let Some(Surface::Plane(p)) = read.face(*f).map(scx_brep::Face::surface) else {
+            return Ok(None);
+        };
+        let by = match (map, by) {
+            (Some(a), _) => *a,
+            (None, Motion::Offset(d)) => {
+                let out = out_side(&read, *f)?.ok_or(MoveRefusal::NoMaterialSide { face: *f })?;
+                Affine::translation(p.frame().z().as_vec() * (out * d.mm()))
+            }
+            (None, _) => return Err(MoveRefusal::NotFinite.into()),
+        };
+        onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
+    }
+    let done = crate::swept::moved_through(&read, &onto, cx)?;
+    if done.is_some() && !cx.promotes() {
+        return Err(MoveRefusal::PassesAsNet {
+            faces: with.iter().map(|w| w.0).collect(),
+        }
+        .into());
+    }
+    Ok(done)
+}
+
 /// [`move_faces`] on `faces` as given, after the passes: each face's moved surface given to
 /// the replacement, `map` the rigid motion's, `None` for an offset.
 fn moved_as_given(
@@ -444,6 +551,16 @@ fn moved_as_given(
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
+    // Flat faces that pass other faces on the way (a pocket's floor through the underside, or
+    // past a bore) take the space they sweep instead (#36456, [`crate::swept`]).
+    let since = cx.scratch.unreported();
+    if changed.len() == with.len()
+        && let Some(done) = swept(body, &with, by, map.as_ref(), cx)?
+    {
+        return Ok(done);
+    }
+    // What the reading cost is the plain move's to report.
+    let read = cx.scratch.take_unreported(since);
     // perf: a turn of all parallel ends can carry each shared wall once.
     // A shift after the turn is already in the target plane origins.
     let turn = matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. });
@@ -452,12 +569,15 @@ fn moved_as_given(
         let plan = ends::plan(body, &with, cx);
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         if let Some(plan) = plan {
-            return plan.apply(body, cx);
+            let mut done = plan.apply(body, cx)?;
+            done.report.work += read;
+            return Ok(done);
         }
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
     let carry = map.map(|map| Carry { map, faces: moved });
-    let done = replace_carrying(body, &with, carry, cx)?;
+    let mut done = replace_carrying(body, &with, carry, cx)?;
+    done.report.work += read;
     // The replacement already read this body's records in Done::new.
     // A clean report has exactly the work the move returns. For any
     // other report rebuild the move's own warnings as before.
@@ -764,7 +884,11 @@ impl scx_brep::Located for MoveRefusal {
             | Self::OffsetCollapses { face, .. }
             | Self::OffsetFolds { face, .. }
             | Self::OffsetOverflow { face } => face.loci(),
-            Self::TouchesBlend { faces } => faces.loci(),
+            Self::TouchesBlend { faces }
+            | Self::Separates { faces }
+            | Self::Touches { faces }
+            | Self::SweepsOverlap { faces }
+            | Self::PassesAsNet { faces } => faces.loci(),
             Self::LooseTangentEdge { edge, .. } => edge.loci(),
             Self::NotFinite => Vec::new(),
         }

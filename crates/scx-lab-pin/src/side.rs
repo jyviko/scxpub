@@ -795,6 +795,7 @@ fn build(
         Some(Node::Tapered(t)) => primitive(i, &t.at, Names::None, || crate::taper::make(t)),
         // built in world coordinates: placed by the identity
         Some(Node::Loft(l)) => primitive(i, &IDENTITY, Names::None, || crate::loft::make(l)),
+        Some(Node::Railed(l)) => primitive(i, &IDENTITY, Names::None, || crate::railed::make(l)),
         Some(Node::Swept(s)) => primitive(i, &IDENTITY, Names::None, || crate::swept::make(s)),
         Some(Node::Revolved(r)) => {
             primitive(i, &IDENTITY, Names::None, || crate::revolved::make(r))

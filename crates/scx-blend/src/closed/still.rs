@@ -52,7 +52,7 @@ use scx_surface::{Recognized, Surface, recognize};
 
 use super::{
     Ask, ON_RADIUS, Pole, ROUNDING, Rail3, SHARE, Shape, constant2, foot_on, held_on, mirrored,
-    pole_sphere, surface_err, up,
+    pole_sphere, rounding, surface_err, up,
 };
 use crate::chain::curve_of;
 use crate::{Run, TraceError};
@@ -193,7 +193,8 @@ pub(super) fn turned(
         tm: half,
         shape: Shape {
             rails,
-            bound: up(2.0 * bound.max(off) + ROUNDING * (1.0 + scale)),
+            bound: up(2.0 * bound.max(off) + rounding(scale)),
+            scale,
             round: Some(round),
             pole: Some(Pole {
                 rail: pk,
@@ -381,7 +382,8 @@ pub(super) fn lune(
             tm: half,
             shape: Shape {
                 rails: vec![Rail3::Curve(r0), Rail3::Curve(r1)],
-                bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+                bound: up(2.0 * bound + rounding(scale)),
+                scale,
                 round: Some(round),
                 pole: None,
                 rim: Vec::new(),

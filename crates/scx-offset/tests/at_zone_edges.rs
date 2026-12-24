@@ -48,12 +48,10 @@ fn step(top: f64) -> Brep {
 /// The tread of [`step`] raised to the highest double leaving a riser not under the zone
 /// (`at`, 1.4e-10 of a zone past it, a unit of `10`'s last place), one ulp lower (`over`) and
 /// one higher (`under`, 3.8e-11 of a zone short). At and over, the offset and the move both
-/// build the step (8 faces) and the full check decides every edge. Under, the offset lands
-/// the tread on the top (6 faces, the step gone with its warning, PF3448) and the move
-/// refuses `GapDoesNotClose` as on main: the riser's edges are within the zone. (The move
-/// reads the offset's passes, PF3485, but a riser short of the zone by less than the heights'
-/// rounding is left to the replacement's exact span, which the move has no winding route
-/// after.)
+/// build the step (8 faces) and the full check decides every edge. Under, both land the tread
+/// on the top (6 faces, the step gone with its warning, PF3448, PF7149): the heights are
+/// compared as they are, so a riser short of the zone by less than a unit in the last place
+/// of the span is still under it.
 #[test]
 fn a_riser_the_zone_tall_to_one_ulp_builds_decided() {
     let zone = scx_brep::Document::default().resolution().zone().mm();
@@ -85,17 +83,15 @@ fn a_riser_the_zone_tall_to_one_ulp_builds_decided() {
         );
         assert_eq!(off.report.warnings.is_empty(), stands, "offset {name}");
         let mv =
-            with_cx(|cx| move_faces(&b, &[tread], Motion::Translate(Vec3::new(0.0, d, 0.0)), cx));
-        match mv {
-            Ok(done) if stands => {
-                decided(&format!("move {name}"), &done.body);
-                assert_eq!(done.body.faces().len(), 8, "move {name}");
-            }
-            Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
-                ..
-            }))) if !stands => {}
-            other => panic!("move {name}: {:?}", other.map(|d| d.body.faces().len())),
-        }
+            with_cx(|cx| move_faces(&b, &[tread], Motion::Translate(Vec3::new(0.0, d, 0.0)), cx))
+                .unwrap_or_else(|e| panic!("move {name}: {e:?}"));
+        decided(&format!("move {name}"), &mv.body);
+        assert_eq!(
+            mv.body.faces().len(),
+            if stands { 8 } else { 6 },
+            "move {name}"
+        );
+        assert_eq!(mv.report.warnings.is_empty(), stands, "move {name}");
     }
 }
 

@@ -2928,7 +2928,7 @@ fn take(
         cx.stop.check()?;
         // The lines shared with faces left nets are kept where they are proved on both, not
         // traced (row PF838).
-        let given = crate::flat::kept_lines(body, &with, tol);
+        let given = crate::flat::kept_lines(body, &with, tol, budget, cx.stop);
         let done = scx_local::replace_faces_given(body, &with, given, cx).map_err(|e| {
             InsertError::Crease {
                 chain,
