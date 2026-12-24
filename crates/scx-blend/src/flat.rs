@@ -125,6 +125,30 @@ pub(crate) fn proved_plane(
     plane_over(s, &over, acc, budget, stop)
 }
 
+/// [`proved_plane`] with the proved bound on the surface's distance from it over the face, zero
+/// for a plane as it is.
+///
+/// # Errors
+///
+/// As [`proved_plane`].
+pub(crate) fn plane_bound(
+    body: &Brep,
+    face: FaceId,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Plane, Length)>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    match (s, patch(f)) {
+        (Surface::Plane(p), _) => Ok(Some((*p, Length::ZERO))),
+        (Surface::Nurbs(_), Some(over)) => plane_bound_over(s, &over, acc, budget, stop),
+        _ => Ok(None),
+    }
+}
+
 /// The unit natural normal (`S_u x S_v`) of the plane `face`'s surface is exactly, over the face
 /// and past it: a plane, or a polynomial net all of whose control points lie in the plane of three
 /// of its corners, compared exactly ([`orient3d`]). `None` for any other, one within a tolerance of
@@ -473,6 +497,17 @@ fn plane_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Plane>, Halt> {
+    Ok(plane_bound_over(s, over, acc, budget, stop)?.map(|(p, _)| p))
+}
+
+/// [`plane_over`] with the proved bound.
+fn plane_bound_over(
+    s: &Surface,
+    over: &Extent2d,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Plane, Length)>, Halt> {
     match recognize_kinds(s, over, acc, RecognizeKinds::Plane, budget, stop) {
         Ok(Some(
             ref r @ Recognized {
@@ -480,7 +515,7 @@ fn plane_over(
                 deviation,
                 ..
             },
-        )) if deviation <= acc.length() && r.side_reaches_ends() => Ok(Some(p)),
+        )) if deviation <= acc.length() && r.side_reaches_ends() => Ok(Some((p, deviation))),
         Err(SurfaceError::Exhausted(e)) => Err(Halt::Exhausted(e)),
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Ok(_) | Err(_) => Ok(None),

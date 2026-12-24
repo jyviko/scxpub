@@ -584,6 +584,15 @@
 //! pieces held, or another limit of a search's own reached with budget left, is
 //! [`Why::Ceiling`] too ([`name_the_limit`], row `PF6377`).
 //!
+//! **A ball's net on a plane** (row `PF7719`). A Boolean writes a ball's net as its sphere only
+//! where the net's side is proved over the face (row `PF6664`): a face that runs to a pole which
+//! is one point by rounding only stays a net. Asked as a net, its piece at the pole is refused,
+//! or its circle is traced to a claim too wide to clear the allowance. Where the faces lie needs no
+//! side: the net is proved within `d` of its sphere on the strip at the pole too, so every point it
+//! shares with a plane is within a bound of the closed form's circle (`ball_section`), the
+//! circle carries that bound, and it is judged against both faces' trims as any closed form's
+//! curve is. The net keeps what it owes: nothing here says which side of it is out.
+//!
 //! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
 //! point loop's vertex, a vertex of two regions (BO25). A pair of faces with no shell in common
@@ -617,7 +626,9 @@
 //! (row PF2470) and the remaining intersection is scored against the vertex reach, except
 //! that two flat faces (planes, or nets proved flat) at an angle are asked whole, as their
 //! planes ([`crossing_planes`], row `PF6386`): the strips would take a contact along a rim
-//! from that vertex with them.
+//! from that vertex with them. On any other traced pair the rims are asked first, by their
+//! distance from the other face (module `rims`, row `PF6988`): where they are clear a branch
+//! beside one is on its way out from the vertex, and no contact (row `PF7315`).
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
@@ -650,7 +661,7 @@ use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis, closure};
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis, closure};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced};
@@ -678,6 +689,7 @@ mod cusp;
 mod fan;
 mod narrow;
 mod parted;
+mod rims;
 mod ruling;
 mod side;
 mod wedge;
@@ -1575,6 +1587,136 @@ fn crossing_planes(
     }
 }
 
+/// The circle a plane face and a NURBS face proved a ball meet in, asked of the plane and the
+/// sphere, with the two and how far the net is off its sphere at most, `d` (module doc, "A
+/// ball's net on a plane"; row `PF7719`). `None` for any other pair, a net with no side drawn to
+/// one point among them: it is asked as before.
+///
+/// Only where the surfaces lie is read, never the sphere's side, so what the reading owes is no
+/// bar: each kind of it is a strip, span or piece whose sign is not proved, over which the distance is
+/// ([`scx_surface::recognize::Recognized::owed`]). A common point is in the plane, `h` from the centre, and within `d` of the sphere of
+/// radius `R`: its distance `r` from the centre's foot has `(R - d)^2 <= r^2 + h^2 <= (R + d)^2`,
+/// so it is no further than [`ring`] says from the circle. That is within the share of `allowed`
+/// ([`WITHIN`]) a traced branch may be off by too, and the circle's claim counts it. Where the
+/// plane only touches the ball, all common points are about the foot: within half of `allowed`
+/// of it no two are further apart than the allowance, and there is no curve to judge.
+/// A cut so shallow that the closed form takes it for a touch is no answer here: its circle would
+/// go unjudged.
+// perf: PF7719: one recognition (kinds up to the cylinder) a pair of a plane and a net with a
+// side drawn to one point, in place of the pair's trace where the net is a ball.
+fn ball_section(
+    faces: [(Face<'_>, Extent2d); 2],
+    allowed: f64,
+    accs: [Accuracy; 2],
+    res: Resolution,
+    stop: &Stop,
+    budget: &mut Budget,
+) -> Option<(Intersection, [Surface; 2], f64)> {
+    let [(a, ea), (b, eb)] = faces;
+    let (plane, on_plane, ball, first) = match (a.surface(), b.surface()) {
+        (Surface::Plane(p), Surface::Nurbs(_)) => (p, ea, b, true),
+        (Surface::Nurbs(_), Surface::Plane(p)) => (p, eb, a, false),
+        _ => return None,
+    };
+    let net = ball.surface();
+    let sides = [
+        Boundary::UMin,
+        Boundary::UMax,
+        Boundary::VMin,
+        Boundary::VMax,
+    ];
+    if !sides.into_iter().any(|side| net.collapsed_side(side)) {
+        return None;
+    }
+    let within = Accuracy::new(Length::from_mm(0.5 * allowed * WITHIN))?;
+    let mut own = Budget::new(budget.remaining());
+    let kinds = RecognizeKinds::UpToCylinder;
+    let found = recognize_kinds(net, &inside_box(ball)?, within, kinds, &mut own, stop);
+    // Whole, so a charge that failed on it has failed on the pair's budget too.
+    budget.record(own.used());
+    let found = found.ok()??;
+    let off = found.deviation.mm();
+    let Surface::Sphere(sphere) = &found.surface else {
+        return None;
+    };
+    if found.deviation > within.length() {
+        return None;
+    }
+    let answered = |x: Intersection| {
+        let flat = Surface::Plane(*plane);
+        let round = found.surface.clone();
+        let on = if first { [flat, round] } else { [round, flat] };
+        Some((x, on, off))
+    };
+    let step = match ring(plane, sphere, off) {
+        Ring::About(outer) if outer <= 0.5 * allowed => {
+            return answered(Intersection::Pieces {
+                curves: Vec::new(),
+                points: Vec::new(),
+            });
+        }
+        Ring::Within(step) if step <= allowed * WITHIN => step,
+        _ => return None,
+    };
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?;
+    let flat = Surface::Plane(*plane);
+    let on_plane = grown_plane(on_plane, allowed);
+    let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+    let solved = if first {
+        analytic::intersect(&flat, &on_plane, &found.surface, &whole, reach, res)
+    } else {
+        analytic::intersect(&found.surface, &whole, &flat, &on_plane, reach, res)
+    };
+    match solved {
+        Closed::Solved(Intersection::Pieces { mut curves, points })
+            if points.is_empty() && curves.iter().all(|c| c.contact == Contact::Transversal) =>
+        {
+            // The computed circle's own distance from the plane's and sphere's, and the net's
+            // points' from that: one after the other.
+            for c in &mut curves {
+                let near = (c.near.mm() + step) * (1.0 + 4.0 * f64::EPSILON);
+                c.near = Length::from_mm(near);
+            }
+            answered(Intersection::Pieces { curves, points })
+        }
+        _ => None,
+    }
+}
+
+/// Where the points of a plane within a distance of a sphere lie ([`ring`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ring {
+    /// Within this of the circle the plane cuts from the sphere.
+    Within(f64),
+    /// Within this of the foot of the sphere's centre: the plane is not proved to cut the sphere.
+    About(f64),
+}
+
+/// Where the points of `plane` within `off` of `sphere` lie, enclosed: `rho` the circle's radius,
+/// they are between `sqrt((R - off)^2 - h^2)` and `sqrt((R + off)^2 - h^2)` from the centre's foot.
+fn ring(plane: &scx_surface::Plane, sphere: &scx_surface::Sphere, off: f64) -> Ring {
+    let of = |v: Vec3| [v.x, v.y, v.z].map(Ivl::from);
+    let dot = |a: [Ivl; 3], b: [Ivl; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (at, centre) = (plane.frame().origin(), sphere.frame().origin());
+    let n = of(plane.frame().z().as_vec());
+    let to = [
+        Ivl::from(centre.x) - Ivl::from(at.x),
+        Ivl::from(centre.y) - Ivl::from(at.y),
+        Ivl::from(centre.z) - Ivl::from(at.z),
+    ];
+    let h2 = dot(n, to).square() / dot(n, n);
+    let (r, d) = (Ivl::from(sphere.radius().mm()), Ivl::from(off));
+    let outer = ((r + d).square() - h2).hi.max(0.0);
+    let outer = Ivl::from(outer).sqrt().hi;
+    let inner = (r - d).square() - h2;
+    if !(inner.is_positive() && off < sphere.radius().mm()) {
+        return Ring::About(outer);
+    }
+    let (inner, rho) = (inner.sqrt(), (r.square() - h2).sqrt());
+    let wide = Ivl::from(outer) - rho;
+    Ring::Within(wide.hi.max((rho - inner).hi))
+}
+
 /// An upper bound of `2 off / sin(theta)`, `theta` the angle between planes of these normals (not
 /// quite unit as stored): how far a point within `off` of each plane is from their line at most
 /// ([`crossing_planes`]). Exactly 0 where `off` is, at any angle but none. `None` for parallel planes,
@@ -2128,6 +2270,10 @@ fn pair<'n, 'b: 'n>(
         Ok(true) if by_distance => {
             return near_touch(body, [a, b], (allowed, size), budget, stop, out);
         }
+        Ok(true) if check_contact => {
+            let (rims, at) = ([&**ba, &**bb], [allowed, size]);
+            return rims_touch(body, [a, b], rims, corners_of(), at, budget, stop, out);
+        }
         Ok(true) => return Ok(()),
         Ok(false) => {}
         Err(reason) => return halt(reason, open, out),
@@ -2219,26 +2365,35 @@ fn pair<'n, 'b: 'n>(
     // perf: one plane or cylinder recognition per NURBS face in such a pair (kept for its
     // other pairs), and one closed form a pair, in place of the joint's trace where they are
     // one surface.
-    let flat_one =
-        if proved_one.is_none() && smooth_joint && !asks_closed_forms(a.surface(), b.surface()) {
-            let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
-            flat_coincident([(a, ea), (b, eb)], zone, reach, res, flats, stop, budget)
-                .map(|(x, planes)| (x, planes, None))
-        } else if proved_one.is_none()
-            && check_contact
-            && !by_distance
-            && !asks_closed_forms(a.surface(), b.surface())
-        {
-            // The strips cut round a shared vertex take a contact along a rim with them: two
-            // flat faces at an angle are asked as their planes, whole (module doc, "Shells
-            // touching").
-            // perf: PF6386: a plane recognition of each net of a pair of shells apart that
-            // share a vertex, in place of the pair's trace where both are flat.
-            crossing_planes([(a, ea), (b, eb)], allowed, accs, res, stop, budget)
-                .map(|(x, planes, off)| (x, planes, Some(off)))
-        } else {
-            None
-        };
+    // A plane and a net proved a ball are asked as their closed form too, whole and only where
+    // they share an edge or a vertex of one shell ("A ball's net on a plane", row PF7719): decided
+    // from the two surfaces before anything is asked.
+    let ball = if proved_one.is_none() && !check_contact {
+        ball_section([(a, ea), (b, eb)], allowed, accs, res, stop, budget)
+    } else {
+        None
+    };
+    let flat_one = if let Some((x, on, off)) = ball {
+        Some((x, on, Some(off)))
+    } else if proved_one.is_none() && smooth_joint && !asks_closed_forms(a.surface(), b.surface()) {
+        let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+        flat_coincident([(a, ea), (b, eb)], zone, reach, res, flats, stop, budget)
+            .map(|(x, planes)| (x, planes, None))
+    } else if proved_one.is_none()
+        && check_contact
+        && !by_distance
+        && !asks_closed_forms(a.surface(), b.surface())
+    {
+        // The strips cut round a shared vertex take a contact along a rim with them: two
+        // flat faces at an angle are asked as their planes, whole (module doc, "Shells
+        // touching").
+        // perf: PF6386: a plane recognition of each net of a pair of shells apart that
+        // share a vertex, in place of the pair's trace where both are flat.
+        crossing_planes([(a, ea), (b, eb)], allowed, accs, res, stop, budget)
+            .map(|(x, planes, off)| (x, planes, Some(off)))
+    } else {
+        None
+    };
     // The surfaces the closed form's pieces are charted on: the faces' own, or their planes.
     let charted_on: [&Surface; 2] = match &flat_one {
         Some((_, [pa, pb], _)) => [pa, pb],
@@ -2477,6 +2632,10 @@ fn pair<'n, 'b: 'n>(
             ) else {
                 // A face wholly within its strips (or its narrow ends) scores within them
                 // everywhere.
+                if check_contact {
+                    let (rims, at) = ([&**ba, &**bb], [allowed, size]);
+                    return rims_touch(body, [a, b], rims, corners_of(), at, budget, stop, out);
+                }
                 return Ok(());
             };
             (ia_box, ib_box)
@@ -3250,8 +3409,46 @@ fn pair<'n, 'b: 'n>(
     let Some(touch) = touch else {
         return Ok(());
     };
+    let touch_open = |why| Undecided::ShellsTouch {
+        a: ia,
+        b: ib,
+        allowed: Length::from_mm(allowed),
+        why,
+    };
+    // What the strips cut off before the pair was traced is asked by the rims (module doc); a
+    // closed form was asked whole.
+    let edges = pair.bounds.clone();
+    let asked = if closed.is_some() {
+        None
+    } else {
+        let (rims, at) = (edges.each_ref().map(|b| &***b), [allowed, size]);
+        match rims::ask(body, [a, b], rims, corners_of(), at, budget, stop) {
+            Ok(r) => Some(r),
+            Err(h) => return halt(h, touch_open, out),
+        }
+    };
+    match &asked {
+        Some(rims::Rims::Touch(witness)) => {
+            out.list.push(Finding::ShellsTouch {
+                a: ia,
+                b: ib,
+                witness: *witness,
+                allowed: Length::from_mm(allowed),
+            });
+            return Ok(());
+        }
+        // No crossing item holds a contact but a shared vertex's (module `rims`, row PF7315).
+        Some(rims::Rims::Clear) => items.clear(),
+        Some(rims::Rims::Open(..)) | None => {}
+    }
+    let left_open = |out: &mut Found| {
+        if let Some(rims::Rims::Open(why, _)) = &asked {
+            out.undecided.push(touch_open(*why));
+        }
+        Ok(())
+    };
     if items.is_empty() && touch.curves.is_empty() && touch.points.is_empty() {
-        return Ok(());
+        return left_open(out);
     }
     // The faces do not cross: whether their shells touch (module doc). Every item scored for
     // the crossing, and the contacts besides.
@@ -3267,19 +3464,27 @@ fn pair<'n, 'b: 'n>(
         ..pair
     };
     let touched = pair.touch(&items, &touch.points, budget, stop)?;
-    let allowed = Length::from_mm(allowed);
+    let reach = Length::from_mm(allowed);
     match touched {
-        Outcome::Clean => {}
+        Outcome::Clean => return left_open(out),
+        Outcome::Over { witness, .. }
+            if asked.as_ref().is_some_and(|r| {
+                let (rims, at) = (pair.bounds.each_ref().map(|b| &***b), [allowed, pair.width]);
+                r.vertex_owns(witness, rims, at, budget, stop)
+            }) =>
+        {
+            return left_open(out);
+        }
         Outcome::Over { witness, .. } => out.list.push(Finding::ShellsTouch {
             a: ia,
             b: ib,
             witness,
-            allowed,
+            allowed: reach,
         }),
         Outcome::Open { why, .. } => out.undecided.push(Undecided::ShellsTouch {
             a: ia,
             b: ib,
-            allowed,
+            allowed: reach,
             why,
         }),
     }
@@ -3473,6 +3678,40 @@ fn stretches_in(near: &[Scope], curve: &Curve, over: (f64, f64)) -> Vec<(f64, f6
         }
     }
     out
+}
+
+/// Whether two faces of shells apart that share the vertices `corners`, and do not cross, touch
+/// beside a rim ([`rims`], module doc, shells touching).
+#[allow(clippy::too_many_arguments)]
+fn rims_touch(
+    body: &Brep,
+    [a, b]: [Face<'_>; 2],
+    bounds: [&[Bound<'_>]; 2],
+    corners: &[Corner],
+    [allowed, size]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<(), CheckError> {
+    let (ia, ib, reach) = (a.id(), b.id(), Length::from_mm(allowed));
+    let open = |why| Undecided::ShellsTouch {
+        a: ia,
+        b: ib,
+        allowed: reach,
+        why,
+    };
+    match rims::ask(body, [a, b], bounds, corners, [allowed, size], budget, stop) {
+        Ok(rims::Rims::Clear) => {}
+        Ok(rims::Rims::Touch(witness)) => out.list.push(Finding::ShellsTouch {
+            a: ia,
+            b: ib,
+            witness,
+            allowed: reach,
+        }),
+        Ok(rims::Rims::Open(why, _)) => out.undecided.push(open(why)),
+        Err(h) => return halt(h, open, out),
+    }
+    Ok(())
 }
 
 /// Whether two faces of shells apart that share no vertex, and do not cross, touch: whether
@@ -9943,6 +10182,44 @@ mod tests {
         assert_eq!(line_step([m, m], off), None);
         assert_eq!(line_step([m, near], off), None);
         assert_eq!(line_step([m, near], 0.0), Some(0.0));
+    }
+
+    /// Row `PF7719`: every point of a plane within `off` of a sphere is as near the circle, or the
+    /// centre's foot, as [`ring`] says: read at the two radii such points end at, worked out as
+    /// `(R +- off - h)(R +- off + h)`, whose factors lose nothing where the plane is near the top.
+    #[test]
+    fn a_planes_points_near_a_sphere_are_within_the_ring() {
+        let r = 6.0_f64;
+        let ball = scx_surface::Sphere::new(
+            Frame::WORLD,
+            Length::from_mm(r),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap_or_else(|_| panic!("ball"));
+        for h in [0.0, 1.5, -4.0, r - 1e-3, r - 1e-9, r, r + 1e-9] {
+            let at = Point3::new(3.0, -2.0, h);
+            let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap_or_else(|| panic!("frame"));
+            for off in [0.0, 1e-13, 1e-7, 1e-4] {
+                let radius = |d: f64| {
+                    let up = f64::abs(h);
+                    ((r + d - up) * (r + d + up)).max(0.0).sqrt()
+                };
+                let (inner, rho, outer) = (radius(-off), radius(0.0), radius(off));
+                let slack = 1e-9 * off + 1e-13;
+                match ring(&scx_surface::Plane::new(frame), &ball, off) {
+                    Ring::Within(step) => {
+                        assert!(inner > 0.0, "{h} {off}: cut short of the sphere");
+                        let far = (outer - rho).max(rho - inner);
+                        assert!(step + slack >= far, "{h} {off}: {step} for {far}");
+                        assert!(step <= 1.01 * far + 1e-7, "{h} {off}: {step} for {far}");
+                    }
+                    Ring::About(about) => {
+                        assert!(inner < 1e-6, "{h} {off}: the plane cuts the sphere");
+                        assert!(about + slack >= outer, "{h} {off}: {about} for {outer}");
+                    }
+                }
+            }
+        }
     }
 
     /// Row PF6386: two flat faces are asked as their planes where twice the nets' distance off them,
