@@ -215,44 +215,59 @@ fn a_wall_that_cuts_a_corner_off_meets_it_however_short_the_stretch() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
-/// A wall a hair past a corner, its search cut off before it is proved to miss: nothing is found,
-/// and that empty answer owes the proof, under Prove and Sample alike. With the search whole it is
-/// proved, and owes none.
+/// Walls that cross a skewed patch's corner, their search cut off before it finds the crossing: the
+/// answer is empty and wrong, and every such answer owes the proof, under Prove and Sample alike.
+/// With the search whole each finds its crossing and owes nothing. (A wall that misses the corner
+/// is ruled out before the search.)
 #[test]
 fn an_empty_answer_left_unsettled_at_a_corner_owes_its_proof() {
     let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
-    let p = skewed(0.0, 0.5);
-    let w = wall(2.001, -2.5, 4.5, 0.0);
-    for [a, b] in [[&p, &w], [&w, &p]] {
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            for (tries, owes) in [(Some(0), true), (None, false)] {
-                FEW_TRIES.set(tries);
-                let got = intersect_crossing_under(
-                    a,
-                    &whole,
-                    b,
-                    &whole,
-                    [Accuracy::ZERO; 2],
-                    [Length::from_mm(0.0); 2],
-                    &[],
-                    Resolution::new(Length::from_mm(1e-5)).unwrap(),
-                    Length::from_mm(1e-6),
-                    true,
-                    proofs,
-                    &mut Budget::new(400_000),
-                    &Stop::new(),
-                );
-                FEW_TRIES.set(None);
-                let mut marked = false;
-                let t = got
-                    .unwrap_or_else(|e| panic!("{proofs:?}: {:?}", e.error))
-                    .settle_with(|_| marked = true)
-                    .0;
-                let n = [t.branches.len(), t.touches.len(), t.coincident.len()];
-                assert_eq!(n, [0; 3], "{proofs:?} {tries:?}");
-                let corner = t.owed == Some(Owed::CornerPass);
-                assert_eq!(corner, owes, "{proofs:?} {tries:?}: {:?} {marked}", t.owed);
+    let at = |u: f64, v: f64| [u + v, 0.5 * v, 0.0];
+    let p = net(
+        [2, 2],
+        vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
+    );
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for tries in [Some(0), None] {
+            let mut empty = 0;
+            for s in [2e-6, 5e-6, 9e-5, 1e-3, 1e-2] {
+                for (a, b) in [(0.3, 0.55), (0.71, 0.13)] {
+                    let ([x, y, _], [z, w, _]) =
+                        (at(1.0 + a, 1.0 - s - a), at(1.0 - s - b, 1.0 + b));
+                    let wall = net(
+                        [2, 2],
+                        vec![[x, y, -1.0], [x, y, 1.0], [z, w, -1.0], [z, w, 1.0]],
+                    );
+                    for [f, g] in [[&p, &wall], [&wall, &p]] {
+                        FEW_TRIES.set(tries);
+                        let got = intersect_crossing_under(
+                            f,
+                            &whole,
+                            g,
+                            &whole,
+                            [Accuracy::ZERO; 2],
+                            [Length::from_mm(0.0); 2],
+                            &[],
+                            Resolution::new(Length::from_mm(1e-5)).unwrap(),
+                            Length::from_mm(1e-6),
+                            true,
+                            proofs,
+                            &mut Budget::new(400_000),
+                            &Stop::new(),
+                        );
+                        FEW_TRIES.set(None);
+                        let t = got
+                            .unwrap_or_else(|e| panic!("{proofs:?} {s:e}: {:?}", e.error))
+                            .settle_with(|_| {})
+                            .0;
+                        let none = t.branches.is_empty() && t.touches.is_empty();
+                        let owes = t.owed == Some(Owed::CornerPass);
+                        assert_eq!(owes, none, "{proofs:?} {tries:?} {s:e} {a}: {:?}", t.owed);
+                        empty += usize::from(none);
+                    }
+                }
             }
+            assert_eq!(empty > 0, tries.is_some(), "{proofs:?} {tries:?}: {empty}");
         }
     }
 }
