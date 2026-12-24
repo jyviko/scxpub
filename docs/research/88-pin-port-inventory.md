@@ -154875,8 +154875,15 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
   `taken_whole::taken_whole` decides it first, from the face's own bound: every face taken is within the edges' accuracy of its bound, none is past it, and
   the blends meet only at mitres (`mitred`: one size, straight convex edges, each end three edges with two of them asked and the
   third convex). `insert::blend_at_limit` then blends each edge alone, at the bound itself, and intersects the bodies.
-- The size built is the bound. A size within the accuracy under it leaves a strip narrower than the section tolerance, which no body
-  holds; that strip is what made the unsound bodies.
+- The size built is the bound, for the ring round that face alone. A size within the accuracy under it leaves a strip narrower than the section
+  tolerance, which no body holds; that strip is what made the unsound bodies.
+- That nearness is read on the face, band by band, each to its own edge's accuracy: a round's foot moves by its radius's change over
+  `tan(wedge / 2)`, four times that change where that is a quarter, so there a radius 0.9e-5 under the bound keeps its strip. Where the bands that
+  bound the face are that near and another of the ring is not, the size is refused.
+- Chamfers are solved in setbacks. In balls' radii a chamfer of 10 round a 30 x 20 top whose ends flare out by 3/4 came back as 5 where the
+  loop started at an end: equal setbacks between unequal walls have unequal balls. The same made the size named in a refusal depend on the loop's
+  start, on main too.
+- One ask of two rings, one at its bound and one not, is refused where the two would take different sizes; as two asks it builds.
 - Refused as before: a size past the bound, a face with an inside corner (a plus: a blend alone ends at that corner, so the intersection
   would keep a wedge there; the pin refuses it too), unequal sizes, swept turns and setbacks.
 - Nets: `flat_corner::nets` puts a net that is a plane on its plane where the picked bands overlap (PF7483). It now does so where they meet

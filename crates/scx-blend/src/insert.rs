@@ -4205,7 +4205,7 @@ fn blend_asked(
     // build the face's ridge or apex (row `PF7618`)
     match crate::taken_whole::taken_whole(body, asks, mitres_free(opts), cx)? {
         Taken::No => {}
-        Taken::AtLimit(size) => return blend_at_limit(body, asks, size, opts, cx),
+        Taken::AtLimit(sizes) => return blend_at_limit(body, asks, &sizes, opts, cx),
         Taken::Refused(refused) => return Err(refused),
     }
     // a slanted cut's rim whose band has swallowed its flat end face's own rim (row `PF7156`):
@@ -8586,7 +8586,7 @@ fn mitres_free(opts: &BlendOptions) -> bool {
 }
 
 /// Row `PF7618`: the blends of `asks` where they take a polygon face whole at its limit
-/// ([`Taken::AtLimit`]), at the limit's own `size`: each edge's blend alone, the bodies
+/// ([`Taken::AtLimit`]), each ask at the size `sizes` gives it: each edge's blend alone, the bodies
 /// intersected ([`carry_swallowed`], `A ∩ B`), which leaves the face's ridge or apex.
 ///
 /// # Errors
@@ -8596,17 +8596,19 @@ fn mitres_free(opts: &BlendOptions) -> bool {
 fn blend_at_limit(
     body: &Brep,
     asks: &[BlendAsk],
-    size: Length,
+    sizes: &[Option<Length>],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let asks: Vec<BlendAsk> = asks
         .iter()
-        .map(|a| BlendAsk {
+        .zip(sizes)
+        .map(|(a, size)| BlendAsk {
             edges: a.edges.clone(),
-            size: match a.size {
-                crate::Size::Radius(_) => crate::Size::Radius(size),
-                _ => crate::Size::Chamfer(crate::Chamfer::Equal(size)),
+            size: match (&a.size, *size) {
+                (own, None) => own.clone(),
+                (crate::Size::Radius(_), Some(size)) => crate::Size::Radius(size),
+                (_, Some(size)) => crate::Size::Chamfer(crate::Chamfer::Equal(size)),
             },
             section: a.section,
         })

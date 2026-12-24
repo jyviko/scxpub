@@ -12,12 +12,15 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::InsertError;
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
 use scx_brep::Brep;
 use scx_check::{Class, Scope};
 use scx_num::fmath;
+use scx_surface::blend::Section;
 
-use crate::sc::{block, chamfer, edges_at, extrude_xy, polygon, rel, round, vol, with_cx};
+use crate::sc::{
+    block, chamfer, edges_at, extrude_xy, mm, polygon, rel, round, union, vol, with_cx,
+};
 
 /// Every case of a test, printed; those that went wrong said together at its end.
 #[derive(Default)]
@@ -115,6 +118,207 @@ fn blends_that_take_a_top_whole_build_its_ridge_or_apex() {
         }
     }
     cases.done();
+}
+
+/// How far in from the edge at `y = 0`, `x` about `at`, the blend's foot stands on the top at
+/// `z = h`: the least `y` of a corner there past it; `None` where no corner of the top is left
+/// but on the middle line `y = middle`.
+fn foot(b: &Brep, at: [f64; 2], h: f64, middle: f64) -> Option<f64> {
+    b.vertices()
+        .map(scx_brep::Vertex::point)
+        .filter(|p| (p.z - h).abs() < 1e-9 && p.x > at[0] && p.x < at[1])
+        .map(|p| p.y)
+        .filter(|y| (y - middle).abs() > 1e-7)
+        .min_by(f64::total_cmp)
+}
+
+/// Just under the size that takes a top whole: within the edges' accuracy (`1e-5`) the ridge itself
+/// is built, no strip of the top left; past it the strip is there, its sides at the size asked.
+#[test]
+fn a_strip_wider_than_the_accuracy_is_kept_where_it_was_asked() {
+    let dims = [30.0, 20.0, 15.0];
+    let mut wrong = Vec::new();
+    for (off, kept) in [(0.9e-5, false), (1.2e-5, true), (3e-5, true)] {
+        for chamfered in [true, false] {
+            let b = block([0.0; 3], dims);
+            let top = edges_at(&b, &ring(dims, 15.0));
+            let size = 10.0 - off;
+            let made = if chamfered {
+                chamfer(&b, &top, size)
+            } else {
+                round(&b, &top, size)
+            };
+            let what = format!("chamfer {chamfered}, {off:e} under");
+            match made {
+                Err(e) => wrong.push(format!("{what}: refused: {e:.260}")),
+                Ok(o) => {
+                    let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+                    let at = foot(&o, [0.0, 30.0], 15.0, 10.0);
+                    let right = match at {
+                        None => !kept,
+                        Some(y) => kept && (y - size).abs() <= 1e-9,
+                    };
+                    println!("{what}: foot at {at:?}, clean {}", report.is_clean());
+                    if !right || !report.is_clean() {
+                        wrong.push(format!("{what}: foot at {at:?}: {report:.300?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A 30 x 20 top between two upright long sides and two ends that flare out by 3/4 for each unit
+/// down, chamfered 10 all round. A chamfer's setback is its distance on the top whatever the wall's
+/// angle, so the long sides bound it at 10 and the ridge runs from 10 to 20 at the top's height:
+/// not 5, the setback of an end's chamfer with the ball of radius 10. At `z` down the section is
+/// `30 - 2 max(10 - 2z, -3z/4)` by `20 - 2 max(10 - z, 0)`; over the 20 of its height
+/// `6016 / 3 + 1568 + 10500`. The outline starts at each corner in turn.
+#[test]
+fn equal_chamfers_between_unequal_walls_meet_at_their_own_setback() {
+    let mut cases = Cases::default();
+    let outline = [[-15.0, 0.0], [45.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
+    for start in 0..4 {
+        let corners: Vec<[f64; 2]> = (0..4).map(|i| outline[(i + start) % 4]).collect();
+        let b = extrude_xy(polygon(&corners), vec![], 0.0, 20.0);
+        let top = [
+            [15.0, 20.0, 0.0],
+            [15.0, 20.0, 20.0],
+            [0.0, 20.0, 10.0],
+            [30.0, 20.0, 10.0],
+        ];
+        for turn in 0..4 {
+            let mut picks = top;
+            picks.rotate_left(turn);
+            let what = format!("outline from {start}, picks from {turn}");
+            let made = chamfer(&b, &edges_at(&b, &picks), 10.0);
+            if let Ok(o) = &made {
+                // the ridge's ends, and where the long sides' chamfers end on them
+                for p in [[10.0, 20.0, 10.0], [20.0, 20.0, 10.0]] {
+                    let near = o
+                        .vertices()
+                        .map(scx_brep::Vertex::point)
+                        .map(|v| fmath::hypot(fmath::hypot(v.x - p[0], v.y - p[1]), v.z - p[2]))
+                        .fold(f64::INFINITY, f64::min);
+                    if near > 1e-7 {
+                        cases
+                            .0
+                            .push(format!("{what}: no corner at {p:?}, {near} off"));
+                    }
+                }
+            }
+            cases.built(&what, made, 6016.0 / 3.0 + 1568.0 + 10500.0, 1e-9);
+        }
+    }
+    cases.done();
+}
+
+/// A top 40 wide between walls that lean in under it, `tan(wedge / 2)` a quarter, and 60 long
+/// between upright ends, 10 high: a round's foot stands four radii in, so 5 takes the top. At 5
+/// the ridge is built; `0.9e-5` under it the strip left is `7.2e-5` wide, and is kept.
+#[test]
+fn a_strip_between_sharp_walls_is_kept() {
+    let lean = 1.875; // the walls' run in for each unit down: cot of their wedge
+    let bottom = 20.0 - 10.0 * lean;
+    let outline = [
+        [20.0 - bottom, 0.0],
+        [20.0 + bottom, 0.0],
+        [40.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let b = extrude_xy(polygon(&outline), vec![], 0.0, 60.0);
+    let top = edges_at(
+        &b,
+        &[
+            [0.0, 10.0, 30.0],
+            [40.0, 10.0, 30.0],
+            [20.0, 10.0, 0.0],
+            [20.0, 10.0, 60.0],
+        ],
+    );
+    let mut cases = Cases::default();
+    // at `z` down: across, the arc about (20, 5) as far as its foot on the wall, `20 sin(wedge)`
+    // down, then the wall; along, the ends' arcs. `z = s^2` is smooth where the arcs leave the top
+    let arc = |z: f64| (25.0 - (z - 5.0) * (z - 5.0)).max(0.0).sqrt();
+    let end = 160.0 / 17.0;
+    let section = |z: f64| {
+        let half = if z < end { arc(z) } else { 20.0 - lean * z };
+        let along = if z < 5.0 {
+            60.0 - 2.0 * (5.0 - arc(z))
+        } else {
+            60.0
+        };
+        2.0 * half * along
+    };
+    let over = |a: f64, b: f64| {
+        let (a, b) = (a.sqrt(), b.sqrt());
+        let n = 2000;
+        let step = (b - a) / f64::from(n);
+        let f = |i: i32| {
+            let s = a + step * (f64::from(i) + 0.5);
+            // three Gauss points a step
+            let d = step * 0.5 * 0.6_f64.sqrt();
+            let g = |s: f64| section(s * s) * 2.0 * s;
+            (5.0 * g(s - d) + 8.0 * g(s) + 5.0 * g(s + d)) / 18.0
+        };
+        (0..n).map(f).sum::<f64>() * step
+    };
+    let want = over(0.0, 5.0) + over(5.0, end) + over(end, 10.0);
+    cases.built("at the limit", round(&b, &top, 5.0), want, 1e-8);
+    let size = 5.0 - 0.9e-5;
+    let made = round(&b, &top, size);
+    if let Ok(o) = &made {
+        let least = o
+            .vertices()
+            .map(scx_brep::Vertex::point)
+            .filter(|p| (p.y - 10.0).abs() < 1e-9 && p.x < 20.0 - 1e-7)
+            .map(|p| p.x)
+            .min_by(f64::total_cmp);
+        println!("strip from {least:?}");
+        if least.is_none_or(|x| (x - 4.0 * size).abs() > 1e-9) {
+            cases
+                .0
+                .push(format!("the strip starts at {least:?}, not {}", 4.0 * size));
+        }
+    }
+    cases.built("under the limit", made, want, 1e-5);
+    cases.done();
+}
+
+/// Two blocks in one part, their tops chamfered by two asks of one size within the accuracy of the
+/// first top's bound: that one is a ridge, the other keeps the size asked. In one ask the two
+/// would take two sizes: refused, naming one that fits.
+#[test]
+fn a_ring_beside_one_at_its_limit_keeps_its_own_size() {
+    let far = block([100.0, 0.0, 0.0], [60.0, 40.0, 15.0]);
+    let b = union(&block([0.0; 3], [30.0, 20.0, 15.0]), &far);
+    let first = ring([30.0, 20.0, 15.0], 15.0);
+    let second = [
+        [130.0, 0.0, 15.0],
+        [160.0, 20.0, 15.0],
+        [130.0, 40.0, 15.0],
+        [100.0, 20.0, 15.0],
+    ];
+    let size = 10.0 - 0.9e-5;
+    let ask = |ps: &[[f64; 3]]| BlendAsk {
+        edges: edges_at(&b, ps),
+        size: Size::Chamfer(Chamfer::Equal(mm(size))),
+        section: Section::Chord,
+    };
+    let asks = [ask(&first), ask(&second)];
+    let done = with_cx(|cx| blend_with(&b, &asks, &BlendOptions::default(), cx)).unwrap();
+    let o = done.done.body;
+    let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(foot(&o, [0.0, 30.0], 15.0, 10.0), None);
+    let kept = foot(&o, [100.0, 160.0], 15.0, 20.0).unwrap();
+    assert!((kept - size).abs() <= 1e-9, "{kept}, not {size}");
+    let both: Vec<[f64; 3]> = first.into_iter().chain(second).collect();
+    match with_cx(|cx| blend_with(&b, &[ask(&both)], &BlendOptions::default(), cx)) {
+        Err(InsertError::TooLarge { fits, .. }) => assert!(fits < size && fits > 9.99, "{fits}"),
+        other => panic!("{:?}", other.map(|_| "built")),
+    }
 }
 
 /// A 40 x 10 side of a 40 x 20 x 10 plate (`20515`), its four edges blended at half its thickness: the side goes, and

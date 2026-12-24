@@ -25,10 +25,17 @@
 //! ([`Taken::AtLimit`], the pin's `taken_whole::at_limit_apart`). A convex blend removes only
 //! material beside its own edge, and two that meet where the third edge stays sharp and convex
 //! meet where their surfaces cross, which is what the intersection keeps. The pin builds this
-//! after its session refuses; here the face's geometry decides it first. A strip of the face
-//! as wide as twice the accuracy is no wider than the section tolerance, so the size is the
-//! bound's there and not the asked one (row `PF7857`: the strip was built with its ends one
+//! after its session refuses; here the face's geometry decides it first.
+//!
+//! How near the bound that is, is read on the face ([`judged`]): the bands that meet there each stand
+//! off their place at the bound by no more than their own edge's accuracy, so the strip left is
+//! no wider than the section tolerance. A round's foot moves by its radius's change over
+//! `tan(wedge / 2)`, many times that change beside a sharp edge: such a strip is kept. Only the
+//! ring round such a face takes the bound's size (row `PF7857`: the strip was built with its ends one
 //! vertex, a body that failed its check).
+//!
+//! Chamfers are judged in setbacks, not in their balls' radii: equal setbacks between unequal
+//! walls have unequal balls, and the bound of a common ball is no common setback.
 //!
 //! An edge whose corners take its whole length is refused the same way ([`corners_take`]:
 //! the fork's `sm_CornerTakesPerRadius`, the pin's `corner_takes_per_radius`).
@@ -167,8 +174,8 @@ pub(crate) enum Taken {
     /// A face is taken whole: the refusal, naming the size that leaves some of it.
     Refused(InsertError),
     /// Every face taken is taken at its limit by mitred blends (module docs): built each alone
-    /// and intersected, at this size, the ask's own.
-    AtLimit(Length),
+    /// and intersected, each ask at its size here, its own where `None`.
+    AtLimit(Vec<Option<Length>>),
 }
 
 /// Whether `asks` take a convex polygon face whole (module docs). Refused:
@@ -203,8 +210,8 @@ pub(crate) fn taken_whole(
         }
     }
     let mut taken = false;
-    // the least bound met within the accuracy, in the ask's own size, and whether one is passed
-    let (mut limit, mut past): (Option<f64>, bool) = (None, false);
+    // the edges round faces met at their bound, with it, and whether one is passed
+    let (mut limit, mut past): (BTreeMap<EdgeId, f64>, bool) = (BTreeMap::new(), false);
     let mut least: Option<(f64, EdgeId)> = None;
     for f in faces {
         budget.charge(1)?;
@@ -234,8 +241,12 @@ pub(crate) fn taken_whole(
         let middle = corners
             .iter()
             .fold([0.0, 0.0], |m, c| [m[0] + c[0] / n, m[1] + c[1] / n]);
-        let mut lines: Vec<[f64; 4]> = Vec::with_capacity(edges.len());
-        let mut rolled: Vec<(EdgeId, Rolled, f64)> = Vec::with_capacity(edges.len());
+        // chamfers alone are read in setbacks (module docs), anything else in balls' radii
+        let setbacks = edges
+            .iter()
+            .all(|&e| of(e).is_some_and(|a| matches!(a.size, Size::Chamfer(_))));
+        let mut bands: Vec<Band> = Vec::with_capacity(edges.len());
+        let mut first: Option<(EdgeId, f64)> = None;
         let mut fits = true;
         for &e in &edges {
             let (Some(edge), Some(ask)) = (body.edge(e), of(e)) else {
@@ -294,52 +305,49 @@ pub(crate) fn taken_whole(
                 fits = false;
                 break;
             };
-            lines.push([ax, ay, b, through.rho / d_in]);
-            rolled.push((e, roll, accuracy));
+            let (unit, own) = if setbacks {
+                (roll.per_radius, 1.0)
+            } else {
+                (1.0, roll.per_radius)
+            };
+            bands.push(Band {
+                line: [ax, ay, b, through.rho / d_in * unit],
+                size: roll.radius * unit,
+                accuracy,
+            });
+            first = first.or(Some((e, own)));
         }
         if !fits {
             continue;
         }
-        let Some((best, spread)) = deepest(&lines) else {
+        let (Some(j), Some((first, own))) = (judged(&bands), first) else {
             continue;
         };
-        let Some(&(first, roll, accuracy)) = rolled.first() else {
-            continue;
-        };
-        let smallest = rolled
-            .iter()
-            .map(|(_, r, _)| r.radius)
-            .fold(f64::INFINITY, f64::min);
-        // at the bound itself, a face whose deepest points run along a segment closes to a
-        // line where its opposite balls meet: a full round, which builds (the pin's #25477);
-        // one deepest point is taken there (the pin's #2401 square top)
-        // the bound is a programme's vertex, some hundreds of roundings of its size off: that
-        // much more is still the accuracy (the pin's `gamma(1024)`, #34947)
-        let within = accuracy + gamma(1024) * best;
-        let left = best - smallest;
-        taken |= if spread > accuracy {
-            left < -within
-        } else {
-            left <= within
-        };
-        if left < -within {
-            past = true;
-        } else if left <= within {
-            let at = best * roll.per_radius;
-            limit = Some(limit.map_or(at, |l| l.min(at)));
+        match j.reach {
+            Reach::Short => {}
+            Reach::Past => (taken, past) = (true, true),
+            // (a segment is a full round where nothing builds it at its limit)
+            Reach::At => {
+                taken |= j.point;
+                limit.extend(edges.iter().map(|&e| (e, j.best * own)));
+            }
         }
         // open: less the pin's fit margin, in the ask's own size
-        let named = (best * roll.per_radius - FIT_MARGIN * accuracy).max(0.0);
+        let named = (j.best * own - FIT_MARGIN * j.accuracy).max(0.0);
         if least.is_none_or(|(l, _)| named < l) {
             least = Some((named, first));
         }
     }
-    if let Some(at) = limit.filter(|_| mitres && !past)
+    if !limit.is_empty()
+        && mitres
+        && !past
         && let Some(own) = mitred(body, asks, &mut budget, cx.stop)?
     {
-        // the asked size where only roundings part it from the bound
-        let same = (own.mm() - at).abs() <= gamma(1024) * at;
-        return Ok(Taken::AtLimit(if same { own } else { Length::from_mm(at) }));
+        if let Some(sizes) = sizes_at(asks, own, &limit) {
+            return Ok(Taken::AtLimit(sizes));
+        }
+        // one ask of two rings that would take two sizes: neither is what was asked
+        taken = true;
     }
     Ok(taken
         .then_some(least)
@@ -347,6 +355,30 @@ pub(crate) fn taken_whole(
         .map_or(Taken::No, |(fits, edge)| {
             Taken::Refused(InsertError::too_large(edge, fits))
         }))
+}
+
+/// Each ask's size where the edges of `limit` take their faces' bounds and any other keeps `own`:
+/// `None` for an ask that keeps it, also where only roundings part the two; `None` for all
+/// where the edges of one ask would take different sizes.
+fn sizes_at(
+    asks: &[BlendAsk],
+    own: Length,
+    limit: &BTreeMap<EdgeId, f64>,
+) -> Option<Vec<Option<Length>>> {
+    let alike = |a: f64, b: f64| (a - b).abs() <= gamma(1024) * b;
+    asks.iter()
+        .map(|a| {
+            let mut sizes = a
+                .edges
+                .iter()
+                .map(|e| limit.get(e).copied().unwrap_or_else(|| own.mm()));
+            let one = sizes.next()?;
+            if !sizes.all(|s| alike(s, one)) {
+                return None;
+            }
+            Some((!alike(one, own.mm())).then(|| Length::from_mm(one)))
+        })
+        .collect()
 }
 
 /// The one size of `asks` where their blends meet only at mitres (the pin's `at_limit_apart`):
@@ -712,11 +744,95 @@ fn convex(corners: &[[f64; 2]]) -> bool {
     sign != 0.0
 }
 
+/// One edge of a polygon face with its blend's band on the face.
+#[derive(Debug, Clone, Copy)]
+struct Band {
+    /// The edge's line, its unit normal toward the face's middle, and the size whose foot stands
+    /// a unit in from it: `[ax, ay, b, t]`.
+    line: [f64; 4],
+    /// The size asked, in the same unit.
+    size: f64,
+    /// How far the edge may stand off its curve.
+    accuracy: f64,
+}
+
+/// How far the bands round a face take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Some of the face is left.
+    Short,
+    /// Nothing of it but a point or a segment, to the edges' accuracy.
+    At,
+    /// They pass its bound; or the bands that bound it meet to the accuracy, and another of the
+    /// ring would have to move by more than its own to meet them there.
+    Past,
+}
+
+/// [`Reach`] with the bound.
+#[derive(Debug, Clone, Copy)]
+struct Judged {
+    /// The largest common size that leaves some of the face.
+    best: f64,
+    /// Whether the face shrinks to a point there, else to a segment.
+    point: bool,
+    /// The largest accuracy round the face.
+    accuracy: f64,
+    reach: Reach,
+}
+
+/// Where the least of the bands' sizes stands against the face's bound (module docs: **At the
+/// limit**); `None` where the bound is not read. No edge of the loop counts as its first.
+fn judged(bands: &[Band]) -> Option<Judged> {
+    let lines: Vec<[f64; 4]> = bands.iter().map(|b| b.line).collect();
+    let (best, deep) = deepest(&lines)?;
+    let accuracy = bands.iter().map(|b| b.accuracy).fold(0.0, f64::max);
+    let spread = deep
+        .iter()
+        .flat_map(|a| {
+            deep.iter()
+                .map(move |b| fmath::hypot(a[0] - b[0], a[1] - b[1]))
+        })
+        .fold(0.0, f64::max);
+    let smallest = bands.iter().map(|b| b.size).fold(f64::INFINITY, f64::min);
+    let left = best - smallest;
+    // the bound is a programme's vertex, some hundreds of roundings of its size off: that much
+    // more is still the accuracy (the pin's `gamma(1024)`, #34947)
+    let rounding = gamma(1024) * best;
+    // the foot's way on the face from where it stands to where the bound has it
+    let near = |b: &Band| {
+        let [_, _, _, t] = b.line;
+        (left.abs() - rounding).max(0.0) <= b.accuracy * t
+    };
+    // the bands that meet all along what the face shrinks to; the others only end it
+    let bounds = |b: &Band| {
+        let [ax, ay, c, t] = b.line;
+        deep.iter()
+            .all(|[x, y, _]| t * (ax * x + ay * y + c) - best <= rounding + SLACK * (1.0 + best))
+    };
+    let reach = if bands.iter().filter(|b| bounds(b)).all(near) {
+        if bands.iter().all(near) {
+            Reach::At
+        } else {
+            Reach::Past
+        }
+    } else if left < 0.0 {
+        Reach::Past
+    } else {
+        Reach::Short
+    };
+    Some(Judged {
+        best,
+        point: spread <= accuracy,
+        accuracy,
+        reach,
+    })
+}
+
 /// The programme's best: the largest `rho > 0` with `rho <= t (a . q + b)` for every line
 /// `[ax, ay, b, t]`, at a vertex where three are tight (the pin's Cramer's rule over each
-/// triple), and how far apart the vertices at that best lie (a rectangle's two ends of its
-/// middle line; 0 at a single point); `None` where no vertex is feasible.
-fn deepest(lines: &[[f64; 4]]) -> Option<(f64, f64)> {
+/// triple), and the vertices at that best (a rectangle's two ends of its middle line, or a
+/// single point, once a triple); `None` where no vertex is feasible.
+fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<[f64; 3]>)> {
     let det3 = |m: &[[f64; 3]; 3]| -> f64 {
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
             - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -776,44 +892,80 @@ fn deepest(lines: &[[f64; 4]]) -> Option<(f64, f64)> {
         .into_iter()
         .filter(|v| v[2] >= best * (1.0 - SLACK) - SLACK)
         .collect();
-    let mut spread = 0.0_f64;
-    for (i, a) in at.iter().enumerate() {
-        for b in at.iter().skip(i + 1) {
-            spread = spread.max(fmath::hypot(a[0] - b[0], a[1] - b[1]));
-        }
-    }
-    Some((best, spread))
+    Some((best, at))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_square_s_deepest_point_is_its_centre() {
-        // the square [0, 10]^2, t = 1 on each edge
-        let lines = [
-            [0.0, 1.0, 0.0, 1.0],
-            [-1.0, 0.0, 10.0, 1.0],
-            [0.0, -1.0, 10.0, 1.0],
-            [1.0, 0.0, 0.0, 1.0],
-        ];
-        let (best, spread) = deepest(&lines).unwrap();
-        assert!((best - 5.0).abs() < 1e-12, "{best}");
-        assert!(spread < 1e-12, "{spread}");
+    /// The bands of a rectangle `[l, w]`: `t` a pair for its long sides and one for its short,
+    /// `size` asked on each, the edges good to a hundred-thousandth.
+    fn rectangle([l, w]: [f64; 2], [long, short]: [f64; 2], size: f64) -> [Band; 4] {
+        [
+            [0.0, 1.0, 0.0, long],
+            [-1.0, 0.0, l, short],
+            [0.0, -1.0, w, long],
+            [1.0, 0.0, 0.0, short],
+        ]
+        .map(|line| Band {
+            line,
+            size,
+            accuracy: 1e-5,
+        })
+    }
+
+    /// The same answer from every edge the loop may start at.
+    fn from_each_start(mut bands: [Band; 4]) -> Judged {
+        let first = judged(&bands).unwrap();
+        for _ in 0..3 {
+            bands.rotate_left(1);
+            let j = judged(&bands).unwrap();
+            assert!((j.best - first.best).abs() < 1e-12, "{j:?}, {first:?}");
+            assert_eq!((j.reach, j.point), (first.reach, first.point));
+        }
+        first
     }
 
     #[test]
-    fn a_rectangle_s_deepest_point_is_half_its_width() {
-        let lines = [
-            [0.0, 1.0, 0.0, 1.0],
-            [-1.0, 0.0, 10.0, 1.0],
-            [0.0, -1.0, 6.0, 1.0],
-            [1.0, 0.0, 0.0, 1.0],
-        ];
-        let (best, spread) = deepest(&lines).unwrap();
-        assert!((best - 3.0).abs() < 1e-12, "{best}");
-        assert!((spread - 4.0).abs() < 1e-12, "{spread}");
+    fn a_rectangle_is_taken_at_half_its_width_from_any_start() {
+        for (l, point) in [(10.0, true), (30.0, false)] {
+            for (off, reach) in [
+                (-1.2e-5, Reach::Short),
+                (-0.9e-5, Reach::At),
+                (0.0, Reach::At),
+                (0.9e-5, Reach::At),
+                (1.2e-5, Reach::Past),
+            ] {
+                let j = from_each_start(rectangle([l, 10.0], [1.0, 1.0], 5.0 + off));
+                assert!((j.best - 5.0).abs() < 1e-12, "{j:?}");
+                assert_eq!((j.reach, j.point), (reach, point), "{l} off {off:e}");
+            }
+        }
+    }
+
+    /// The foot moves by the size's change over `t`: beside a sharp edge (`t` a quarter) four times
+    /// as far, so the strip is kept where a square wall's is not. An end band that would
+    /// have to move further than its edge's accuracy leaves nothing to build.
+    #[test]
+    fn a_strip_is_measured_on_the_face_and_band_by_band() {
+        for (off, reach) in [(-0.9e-5, Reach::Short), (-0.2e-5, Reach::At)] {
+            let j = from_each_start(rectangle([60.0, 40.0], [0.25, 1.0], 5.0 + off));
+            assert!((j.best - 5.0).abs() < 1e-12, "{j:?}");
+            assert_eq!(j.reach, reach, "off {off:e}");
+        }
+        let j = from_each_start(rectangle([120.0, 10.0], [1.0, 0.25], 5.0 - 0.9e-5));
+        assert_eq!(j.reach, Reach::Past);
+        // the bounding bands' own accuracy counts, not the ends'
+        let mut bands = rectangle([30.0, 10.0], [1.0, 1.0], 5.0 - 0.9e-5);
+        for b in bands.iter_mut().skip(1).step_by(2) {
+            b.accuracy = 1e-3;
+        }
+        assert_eq!(from_each_start(bands).reach, Reach::At);
+        for b in bands.iter_mut().step_by(2) {
+            b.accuracy = 1e-6;
+        }
+        assert_eq!(from_each_start(bands).reach, Reach::Short);
     }
 
     #[test]
