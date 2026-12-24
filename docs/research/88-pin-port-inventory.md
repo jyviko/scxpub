@@ -160176,3 +160176,20 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Open.** The body itself: the space made without the gap gives it. The direct move of the offset crate (`direct::move_faces`) builds these by a cut with the whole plane.
 - **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
 - **slow-downs:** one convexity reading per edge of a hole of the moved face or its outline, only where the space is made. **retries:** none. **sampled:** none.
+
+
+## PF8381, PF8382 as built (12-24): a leaning gap under the resolution
+
+- **PF8381, minutes a union.** Two coaxial cones of one slope were one place by the difference of their radii and apart by the distance between
+  their profiles. Between the two measures the closed form gave no answer, and the general tracer took the pair. Both are the difference of the
+  radii now (`coaxial::lines`). The bodies are unchanged. scx-local: the pin's lane decides this pair in closed form too.
+- **PF8382.** The gap is measured square to the wall. The rims of two leaning walls stand farther apart, along the faces beside them. scx refused
+  (`ShorterThanResolution`) where the walls were one place and the rims were not. Two parts:
+  - `points::rests_on_rim`: a corner joins the other wall's rim where the two walls are one place, both rims end at one flat face, and the strip of
+    wall between them is within the resolution. A gap under the resolution alone joins no two corners: a wider strip stays, a face of the solid
+    (72 degrees at 0.9 of the resolution: ten faces, as the pin counts).
+  - Two planes are one place by their corners (`build::coincide`), not by a closed form of their distance.
+- **At exactly the resolution** a rim of one wall ends 1e-11 of it past the resolution off the other. The writer records that
+  gap (PF605), but read it 2.4e-17 short, so the full check named the edge off its face. `contact::plane_run_gap` now adds the rounding of its reading.
+- The gap goes with its removal record and warning, as any film.
+- Not built here: cones (one rule, square to the wall). The cut of a leaning wall exactly the resolution thick is a row of its own.

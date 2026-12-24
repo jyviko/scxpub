@@ -2525,7 +2525,8 @@ fn plane_run(ops: Operands<'_>, side: Side, e: EdgeId, f: FaceId) -> bool {
 /// `miss` (the same gap read once more, by the pcurve writer's sample) spread no wider than
 /// the rounding of copies, and the nearest is within `reach` by no more than that rounding,
 /// a tie the contact stage counted as touching ([`run_within`]). The gap is the farthest of
-/// the three reads. `None` for another surface, or a line that is not such a run.
+/// the three reads and the rounding of reading it, so it bounds the true one (PF8382: a wall's
+/// rim read 2.4e-17 short was recorded nearer the other wall than it stands). `None` for another surface, or a line that is not such a run.
 pub(crate) fn plane_run_gap(
     line: &Line,
     interval: &Extent1d,
@@ -2541,7 +2542,7 @@ pub(crate) fn plane_run_gap(
     let d = [(p - o).dot(*n).abs(), (q - o).dot(*n).abs(), miss];
     let rounding = rounding_of_copies(size_of(&[p, q, o])).mm();
     (run_within(&d, size_of(&[p, q, o]), reach + rounding) == Some(true))
-        .then(|| d.into_iter().fold(0.0, f64::max))
+        .then(|| d.into_iter().fold(0.0, f64::max) + rounding)
 }
 
 /// Whether an edge at the vertex `v` of `side` runs along `theirs` (a straight run, as

@@ -32,8 +32,9 @@ const FAR: f64 = 20.0;
 fn prism(outline: [[f64; 2]; 4], ys: [f64; 2]) -> Brep {
     let doc = Document::default();
     let p = outline.map(|[x, z]| Point2::new(x, z));
-    let segs = (0..4)
-        .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+    let ends = p.iter().cycle().skip(1);
+    let segs = (p.iter().zip(ends))
+        .map(|(&a, &b)| Segment::line(a, b))
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
     let on = Frame::new(
@@ -187,6 +188,29 @@ fn a_shoulder_wider_than_the_resolution_stays_beside_a_closed_gap() {
         gap,
         "a shoulder",
     );
+}
+
+#[test]
+fn a_gap_of_exactly_the_resolution_leaves_no_edge_off_its_face() {
+    // one wall's rim is left on the other, a rounding past the resolution from it: recorded
+    let doc = Document::default();
+    for (name, k, ys, zs) in [
+        ("short", 1.05, ALL, [1.0, 2.0]),
+        ("shifted", 1.8, [2.0, 7.0], FULL),
+        ("a corner", 1.8, [1.0, 7.0], [0.0, 2.0]),
+        ("a step", -1.0, ALL, [0.0, 2.0]),
+    ] {
+        let d = level(k, 1.0);
+        let (a, b) = (right(k, ALL, FULL), left(k, [d, d], ys, zs));
+        for (p, q) in [(&a, &b), (&b, &a)] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(p, q, BooleanOp::Union, &mut cx).unwrap();
+            assert_eq!(done.body.lumps().count(), 1, "{name}: lumps");
+            let found = scx_check::check(&done.body, &mut cx, Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+        }
+    }
 }
 
 #[test]
