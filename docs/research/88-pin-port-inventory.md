@@ -155533,4 +155533,4 @@ five turns, the one for an open round or one open chain of one radius (`seam_pie
   `a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned` is still turned, by `off_near_ends`.
 - Not touched: the turns `off_near_ends`, `off_short_pieces`, `off_crowded_ends`, `off_split_seams` with `seam_touch`, `off_mitre_tips`,
   `off_seam_splits`, and the Boolean's `seam_off` (PF5460). At 280 degrees (the user's report) it is the Boolean that moves the seam,
-  to 190 degrees, before the round starts; that is as before.
+  to 190 degrees, before the round starts. So this landing does not change that report's case, and does not answer it: row PF8106 does.

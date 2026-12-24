@@ -1128,7 +1128,8 @@ point bore_seam_split_nurbs
   equivalence required the analytic and the NURBS post are the same solid, so the rounded body is the same, 6188.559069
 
 point seam_280
-  note A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam off that edge before the round (PF5460), so the round here meets none; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
+  note A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam to 190 degrees before the round (PF5460), so the round here meets none; that turn goes with PF8106, and the report stays open until then; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
+  row PF8106
   mode sample
   param blend round
   param nurbs off
@@ -1143,7 +1144,8 @@ point seam_280
   expect ahead
 
 point seam_280_nurbs
-  note NURBS twin of seam_280: A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam off that edge before the round (PF5460), so the round here meets none; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
+  note NURBS twin of seam_280: A user's report: the post's seam turned 280 degrees, where it ends on the cut's curved edge. scx's cut moves such a seam to 190 degrees before the round (PF5460), so the round here meets none; that turn goes with PF8106, and the report stays open until then; the pin leaves it and refuses NoRoom (docs/12 seam-in-band-of-chain-status).
+  row PF8106
   mode sample
   param blend round
   param nurbs on
