@@ -124,14 +124,17 @@ pub fn profile_point(segments: &[Segment], fraction: f64) -> Result<Point2, Loft
 /// far the point at that fraction is ([`profile_point`] reads it as the nearest point): on every
 /// segment, or on segment `hint` alone where it is one of them. `None` for no segments.
 ///
-/// A joint's fraction is the start of the segment after it. Where that starts somewhere else (the
-/// segments are not joined there), the end of the one before is given by the last number that
-/// still names that segment.
+/// The fraction names the segment the point was found on. The one exception is a joint, whose
+/// fraction is the start of the segment after it: it stands for the end of the one before only
+/// where that end and that start are given as the same point. At any other joint the end is given
+/// by a number that still names its own segment.
 ///
 /// # Errors
 ///
 /// [`LoftRefusal::NotFinite`] for a point that is not finite; [`LoftRefusal::Degenerate`] for a
-/// segment of no length; [`LoftRefusal::PointNotHeld`] where no number names the segment.
+/// segment of no length; [`LoftRefusal::PointNotHeld`] where no such number reads as
+/// the nearest point within [`NEAR`] of the largest coordinate of it, of `point` and of the segment
+/// (its ends and its middle): among thousands of segments the numbers are that far apart.
 pub fn profile_fraction(
     segments: &[Segment],
     point: Point2,
@@ -150,24 +153,34 @@ pub fn profile_fraction(
     };
     #[allow(clippy::cast_precision_loss)] // an index among them
     let guess = (segment as f64 + t) / n;
-    let own = segments.get(segment).map(|s| s.point_at(t));
+    let not_held = LoftError::Refused(LoftRefusal::PointNotHeld {
+        section: 0,
+        segment,
+    });
+    let own = segments.get(segment).ok_or(not_held)?;
+    let on = own.point_at(t);
+    let size = [on, point, own.start(), own.point_at(0.5), own.end()]
+        .iter()
+        .fold(1.0, |most: f64, p| most.max(p.to_vec().length()));
+    // Whether the segment after this one starts at the very point this one ends at.
+    let joined = segments
+        .get(segment + 1)
+        .is_some_and(|next| next.start() == own.end());
     let mut best: Option<(f64, f64, f64)> = None;
     for f in beside(guess) {
-        let (named, _) = share(segments.len(), f);
+        let (named, along) = share(segments.len(), f);
+        let joint = joined && named == segment + 1 && along == 0.0;
+        if !(named == segment || joint) {
+            continue;
+        }
         let read = profile_point(segments, f)?;
-        let off = own.map_or(f64::INFINITY, |on| read.distance(on));
-        let size = read.to_vec().length().max(1.0);
-        if (named == segment || off <= NEAR * size) && best.is_none_or(|b| off < b.0) {
+        let off = read.distance(on);
+        if off <= NEAR * size && best.is_none_or(|b| off < b.0) {
             best = Some((off, f, read.distance(point)));
         }
     }
-    match best {
-        Some((_, f, gap)) => Ok(Some((f, gap))),
-        None => Err(LoftError::Refused(LoftRefusal::PointNotHeld {
-            section: 0,
-            segment,
-        })),
-    }
+    let (_, f, gap) = best.ok_or(not_held)?;
+    Ok(Some((f, gap)))
 }
 
 /// `guess` and the two doubles on each side of it, kept in 0 to 1: a joint belongs to one of its
