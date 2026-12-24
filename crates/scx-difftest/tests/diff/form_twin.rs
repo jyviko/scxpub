@@ -32,7 +32,8 @@
 //! reruns every built call twice over (base and twin), so CI runs them in an opt-in job of
 //! their own (`form-twin`, on branches with `form-twin` in the name), each in parts
 //! (`SCX_FORM_TWIN_SHARD=i/n`). A call past [`CALL_LIMIT`] of wall time is stopped and lands
-//! `stopped` (rank 0), so one call that will not end cannot hold a pass.
+//! `stopped` (rank 0), so one call that will not end cannot hold a pass; a twin found at the wrong
+//! size before it was stopped keeps that outcome, with the limit said after it ([`settled`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -141,7 +142,8 @@ pub fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 
 /// The line of the call `key` on `inputs`, with `run` the call on any inputs under a stop
 /// flag (module docs): the base run on `inputs`, then the run on their twins. Both runs and their checks share one flag, which `watch` sets
-/// when the call outlives its limit; such a call lands `stopped`.
+/// when the call outlives its limit; such a call lands `stopped`, or keeps its wrong size
+/// ([`settled`]).
 ///
 /// # Errors
 ///
@@ -157,14 +159,7 @@ pub fn judge(
     let started = Instant::now();
     let l = judge_under(inputs, &run, &stop);
     watch.end(&stop);
-    let l = if stop.is_set() {
-        Ok(line(
-            0,
-            format!("stopped after {} s (wall limit)", watch.limit.as_secs()),
-        ))
-    } else {
-        l
-    };
+    let l = settled(l, &stop, watch.limit);
     if let Ok(l) = &l {
         eprintln!(
             "form twin {key} {} [{} ms]",
@@ -173,6 +168,24 @@ pub fn judge(
         );
     }
     l
+}
+
+/// The line of a call that ended as `l`: `stopped` when its flag is set, whatever it came to, but
+/// for a twin already measured at the wrong size. The flag may be set during the measurement or
+/// after it, which takes nothing from what was measured: that line keeps its outcome and its rank,
+/// and says the limit after them, so [`wrong_sizes`] sees it.
+fn settled(l: Result<Line, String>, stop: &Stop, limit: Duration) -> Result<Line, String> {
+    if !stop.is_set() {
+        return l;
+    }
+    let late = format!("stopped after {} s (wall limit)", limit.as_secs());
+    Ok(match l {
+        Ok(l) if is_off(&l.text) => Line {
+            text: format!("{}; {late}", l.text),
+            rank: l.rank,
+        },
+        _ => line(0, late),
+    })
 }
 
 /// How the line of an invalid twin of the wrong size begins.
@@ -834,6 +847,84 @@ fn a_wrong_size_needs_its_row_whatever_was_recorded() {
                 format!("a {now}\n")
             );
         }
+    }
+}
+
+/// A stop that comes after the size was found wrong hides neither wrong outcome: on a call recorded
+/// as refused and not named, the run fails and the rewrite is refused. Any other end is `stopped`.
+#[test]
+fn a_late_stop_keeps_a_measured_wrong_size() {
+    let limit = Duration::from_secs(300);
+    let (clear, set) = (Stop::new(), Stop::new());
+    set.set();
+    let text = "a refuses x\n";
+    let old = recorded_lines(text).unwrap();
+    let none = BTreeSet::new();
+    let ended = |t: &str| Ok(line(rank_of(t).unwrap(), t.to_owned()));
+    for off in ["differs z", "invalid and differs z; y"] {
+        assert_eq!(settled(ended(off), &clear, limit).unwrap().text, off);
+        let l = settled(ended(off), &set, limit).unwrap();
+        assert_eq!(l.text, format!("{off}; stopped after 300 s (wall limit)"));
+        assert_eq!(Some(l.rank), rank_of(&l.text));
+        let said = format!("a: refuses x -> {} (a wrong size with no row)", l.text);
+        let rows: Rows = [("a".to_owned(), Ok(l))].into_iter().collect();
+        assert_eq!(wrong_sizes(&rows, &old, &none), [said.as_str()]);
+        let refused = rewritten(&rows, text, &[], &none).unwrap_err();
+        assert!(refused.ends_with(&said), "{refused}");
+    }
+    let unbuilt = Err("the base run does not build: x".to_owned());
+    for l in ["held", "invalid y", "invalid unmeasured y", "refuses y"]
+        .map(ended)
+        .into_iter()
+        .chain([unbuilt])
+    {
+        let l = settled(l, &set, limit).unwrap();
+        assert_eq!(
+            (l.rank, l.text.as_str()),
+            (0, "stopped after 300 s (wall limit)")
+        );
+    }
+}
+
+/// The same through [`judge`], on cylinders: the twin's run sets the flag, as the watch would, and
+/// comes back 1 mm taller, or not at all.
+#[test]
+fn a_judged_call_stopped_late_keeps_its_wrong_size() {
+    let doc = scx_brep::Document::default();
+    let cylinder = |height: f64| {
+        let mm = scx_num::units::Length::from_mm;
+        scx_testkit::bodies::made::cylinder(
+            &scx_num::frame::Frame::WORLD,
+            mm(5.0),
+            mm(height),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let base = cylinder(12.0);
+    let judged = |twin: Result<f64, String>| {
+        let calls = std::cell::Cell::new(0);
+        let run = |_: &[Brep], stop: &Stop| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                return Ok(base.clone());
+            }
+            stop.set();
+            twin.clone().map(cylinder)
+        };
+        let watch = Watch::new(Duration::from_secs(300));
+        judge("a", std::slice::from_ref(&base), run, &watch).unwrap()
+    };
+    let off = judged(Ok(13.0));
+    assert!(off.text.starts_with("differs volume"), "{}", off.text);
+    assert!(
+        off.text.ends_with("; stopped after 300 s (wall limit)"),
+        "{}",
+        off.text
+    );
+    for end in [Ok(12.0), Err("x".to_owned())] {
+        assert_eq!(judged(end).text, "stopped after 300 s (wall limit)");
     }
 }
 
