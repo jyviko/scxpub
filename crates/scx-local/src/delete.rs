@@ -88,7 +88,7 @@
 //! edges (`capped`); a face whose box meets a capped piece's is named. The result contract is not run
 //! (research 78 R11). The input is read only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Raise, Report};
@@ -126,6 +126,7 @@ use crate::replace::{
 use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
 
+mod across_seam;
 mod chord;
 pub(crate) mod extended;
 mod flat;
@@ -1311,6 +1312,11 @@ struct Plan {
     records: BTreeMap<usize, Arc<Recorded>>,
     /// The marks of such sections that built no edge: the body records them.
     unbuilt: Vec<Mark>,
+    /// Edges of the kept faces that no loop uses any more (a pole's second part).
+    unused: BTreeSet<EdgeId>,
+    /// Where a face's own seam was run on along its curve ([`across_seam`]): the pieces are one
+    /// seam again, whatever their pcurves' last bits.
+    seams: BTreeSet<VertexId>,
 }
 
 /// A new edge's pcurve on one of its faces as the section was traced: the face's uses of the
@@ -1621,6 +1627,21 @@ fn plan(
         for &f in &near {
             if filled_clear(body, f, &faces, held, zone, work.tol)? {
                 balls.insert(f);
+            }
+        }
+        // So is a face behind the plane of a flat on a ball, whose cap alone is filled.
+        if !cap
+            && !near.is_empty()
+            && let Some(flat) = ball_flat(body, &faces)
+        {
+            for &f in &near {
+                let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+                if held
+                    .face(face, zone)
+                    .is_some_and(|b| behind_flat(&flat, &b, held, work.tol))
+                {
+                    balls.insert(f);
+                }
             }
         }
         near.retain(|f| !balls.contains(f));
@@ -2528,67 +2549,120 @@ fn toward_origin(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     (a.0 + t * dx, a.1 + t * dy)
 }
 
-/// Restoring a single circular flat on the outside of a ball adds
-/// only the spherical cap beyond the flat. In coordinates about the
-/// ball centre, a point of that cap on a second plane would satisfy
-/// x.(n+m) >= h+k, with n directed out of the solid and m towards
-/// the second plane. Even overlapping boxes are safe to separate
-/// when this exceeds the support of the whole ball. Leave a band on
-/// both planes and the radius, and compare squared lengths exactly.
-/// The band also holds what either face or its rim states: the cap
-/// starts at the flat's rim, which stands that far off its plane.
-fn apart_on_ball(body: &Brep, gone: &[FaceId], other: FaceId, tol: f64) -> Option<()> {
+/// A flat on the outside of a ball, its one loop all circle arcs against the ball (cut in pieces
+/// where the ball's seam or pole crosses it): deleting it adds the ball's cap beyond its plane
+/// and nothing else.
+struct BallFlat<'a> {
+    ball: &'a scx_surface::Sphere,
+    plane: &'a Plane,
+    /// Whether the plane's normal points into the solid.
+    reverse: bool,
+    /// How far the flat's rim may stand off its plane.
+    rim: f64,
+}
+
+/// [`BallFlat`] of the one deleted face.
+fn ball_flat<'a>(body: &'a Brep, gone: &[FaceId]) -> Option<BallFlat<'a>> {
     let [id] = gone else { return None };
     let flat = body.face(*id)?;
-    let Surface::Plane(p) = flat.surface() else {
+    let Surface::Plane(plane) = flat.surface() else {
         return None;
     };
-    let other = body.face(other)?;
-    let Surface::Plane(q) = other.surface() else {
-        return None;
-    };
-    let mut uses = flat.uses();
-    let rim = uses.next()?.edge();
-    if uses.next().is_some()
-        || rim.start().id() != rim.end().id()
-        || !matches!(
-            rim.shape(),
-            EdgeShape::Curve {
-                curve: Curve::Circle(_),
-                ..
-            }
-        )
-    {
+    if flat.record().loops.len() != 1 {
         return None;
     }
-    let wall = body.face(rim.fins().find(|f| f.face != *id)?.face)?;
-    let Surface::Sphere(s) = wall.surface() else {
+    let mut wall = None;
+    for u in flat.uses() {
+        let rim = u.edge();
+        let EdgeShape::Curve {
+            curve: Curve::Circle(_),
+            ..
+        } = rim.shape()
+        else {
+            return None;
+        };
+        let w = rim.fins().find(|f| f.face != *id)?.face;
+        if wall.replace(w).is_some_and(|x| x != w) {
+            return None;
+        }
+    }
+    let wall = body.face(wall?)?;
+    let Surface::Sphere(ball) = wall.surface() else {
         return None;
     };
     let front = |f: scx_brep::Face<'_>| f.shell(FaceSide::Front).region().is_solid();
     let back = |f: scx_brep::Face<'_>| f.shell(FaceSide::Back).region().is_solid();
-    if front(wall) == (s.sense().sign() > 0.)
+    if front(wall) == (ball.sense().sign() > 0.)
         || front(wall) == back(wall)
         || front(flat) == back(flat)
     {
         return None;
     }
-    let band = [flat, other]
+    Some(BallFlat {
+        ball,
+        plane,
+        reverse: front(flat),
+        rim: flat.rim_accuracy().map_or(0.0, |a| a.length().mm()),
+    })
+}
+
+/// Whether face `f` lies wholly behind a [`BallFlat`]'s plane, on the solid's side, so clear of
+/// the cap beyond it (a void inside the ball): every corner of its box, by more than `tol`, the
+/// rim's own accuracy and the frame's rounding ([`misses_boxes`]).
+fn behind_flat(cap: &BallFlat<'_>, f: &Extent3d, held: Held, tol: f64) -> bool {
+    let frame = cap.plane.frame();
+    let (o, z) = (
+        exact(frame.origin() - Point3::ORIGIN),
+        exact(frame.z().as_vec()),
+    );
+    let from: Vec<Vec3<Ivl>> = held.corners_over(f).iter().map(|p| *p - o).collect();
+    let far = from
+        .iter()
+        .map(|q| norm3_upper([q.x.mag(), q.y.mag(), q.z.mag()]))
+        .fold(0.0, f64::max);
+    let clear = (Ivl::from(tol.max(cap.rim)) + Ivl::from(2.0 * skew(frame)) * Ivl::from(far)).hi;
+    from.iter().all(|q| {
+        let d = q.dot(z);
+        if cap.reverse {
+            d.lo > clear
+        } else {
+            d.hi < -clear
+        }
+    })
+}
+
+/// Whether plane face `other` stands apart from a [`BallFlat`]'s cap ([`cap_misses_plane`]), by
+/// more than `tol` and what either face's rim states: the cap starts at the flat's rim, which
+/// stands that far off its plane.
+fn apart_on_ball(body: &Brep, gone: &[FaceId], other: FaceId, tol: f64) -> Option<()> {
+    let cap = ball_flat(body, gone)?;
+    let other = body.face(other)?;
+    let Surface::Plane(q) = other.surface() else {
+        return None;
+    };
+    let band = [*gone.first()?, other.id()]
         .into_iter()
-        .filter_map(scx_brep::Face::rim_accuracy)
+        .filter_map(|f| body.face(f)?.rim_accuracy())
         .fold(tol, |b, a| b.max(a.length().mm()));
     cap_misses_plane(
-        s.frame(),
-        s.radius().mm(),
-        p.frame(),
-        front(flat),
+        cap.ball.frame(),
+        cap.ball.radius().mm(),
+        cap.plane.frame(),
+        cap.reverse,
         q.frame(),
         band,
     )
 }
 
-/// Separate the cap of the given ball by a strict supporting plane.
-/// A false negative only sends the pair on to the other checks.
+/// Whether the cap of the ball of `radius` about `ball` beyond plane `p` (on the side its normal
+/// points to, or the other with `reverse`) stands clear of plane `q`'s part in the ball, exactly
+/// and strictly. A false negative only sends the pair on to the other checks.
+///
+/// `q`'s part in the ball is a disc, and the farthest it reaches along `p`'s normal `n` is less
+/// than `p`'s height. With `m` the normal of `q`, `h` and `k` the heights of the two over the
+/// ball's centre, that is `(h |m|2 - k n.m)2 > (|n|2 |m|2 - (n.m)2) (r2 |m|2 - k2)`, its left
+/// root positive. `tol` on each plane and twice on the radius holds what the planes, the rim
+/// and the ball's stored frame leave open.
 fn cap_misses_plane(
     ball: &Frame,
     radius: f64,
@@ -2597,10 +2671,13 @@ fn cap_misses_plane(
     q: &Frame,
     tol: f64,
 ) -> Option<()> {
-    let band = Expansion::of(tol);
     let square = |x: &Expansion| x.mul(x);
-    let norm2 = |[x, y, z]: &[Expansion; 3]| square(x).add(&square(y)).add(&square(z));
-    let support = |f: &Frame, flip: Option<bool>| {
+    let dot = |[a, b, c]: &[Expansion; 3], [x, y, z]: &[Expansion; 3]| {
+        a.mul(x).add(&b.mul(y)).add(&c.mul(z))
+    };
+    let two_band = Expansion::of(tol).mul(&Expansion::of(2.0));
+    // The plane's normal and its height over the ball's centre.
+    let normal = |f: &Frame| {
         // A recorded frame can preserve a few ulps of skew. The
         // plane is spanned by X and Y, so use their exact cross
         // product, not the stored Z, even for very distant origins.
@@ -2616,41 +2693,50 @@ fn cap_misses_plane(
             det(x.x, y.y, x.y, y.x),
         ];
         let (o, c) = (f.origin(), ball.origin());
-        let [a, b, d] = &n;
-        let h = a
-            .mul(&Expansion::difference(o.x, c.x))
-            .add(&b.mul(&Expansion::difference(o.y, c.y)))
-            .add(&d.mul(&Expansion::difference(o.z, c.z)));
-        // For an unnormalised normal, (1 + |n|²)/2 bounds |n|.
-        let pad = norm2(&n)
-            .add(&Expansion::of(1.))
-            .mul(&Expansion::of(0.5))
-            .mul(&band);
-        if flip.unwrap_or_else(|| h.sign() < 0) {
-            (n.map(|v| v.neg()), h.neg().sub(&pad))
-        } else {
-            (n, h.sub(&pad))
-        }
+        let h = dot(
+            &n,
+            &[
+                Expansion::difference(o.x, c.x),
+                Expansion::difference(o.y, c.y),
+                Expansion::difference(o.z, c.z),
+            ],
+        );
+        (n, h)
     };
-    let ([a, b, c], h) = support(p, Some(reverse));
-    let ([i, j, k], height) = support(q, None);
-    if h.sign() <= 0 || height.sign() <= 0 {
-        return None;
+    let (n, h) = normal(p);
+    let (n, h) = if reverse {
+        (n.map(|v| v.neg()), h.neg())
+    } else {
+        (n, h)
+    };
+    let (m, k) = normal(q);
+    let (nn, mm, nm) = (dot(&n, &n), dot(&m, &m), dot(&n, &m));
+    // The stored frame's image of the unit ball reaches no farther than `1 + s`, `s` the sum of
+    // its axes' products' distances from a square frame's: none for an exact one.
+    let axes = [ball.x(), ball.y(), ball.z()].map(|a| [a.x, a.y, a.z].map(Expansion::of));
+    let mut s = Expansion::of(0.0);
+    for (i, a) in axes.iter().enumerate() {
+        for (j, b) in axes.iter().enumerate() {
+            let square = Expansion::of(if i == j { 1.0 } else { 0.0 });
+            let off = dot(a, b).sub(&square);
+            s = s.add(&if off.sign() < 0 { off.neg() } else { off });
+        }
     }
-    let dir = [a.add(&i), b.add(&j), c.add(&k)];
-    // Bound both the round ball and its stored frame's image.
-    let [x, y, z] = &dir;
-    let projected = [ball.x(), ball.y(), ball.z()].map(|v| {
-        x.mul(&Expansion::of(v.x))
-            .add(&y.mul(&Expansion::of(v.y)))
-            .add(&z.mul(&Expansion::of(v.z)))
-    });
-    let reach = square(&h.add(&height));
-    let r2 = square(&Expansion::of(radius).add(&band));
-    [dir, projected]
-        .iter()
-        .all(|d| reach.sub(&norm2(d).mul(&r2)).sign() > 0)
-        .then_some(())
+    let r = Expansion::of(radius)
+        .add(&two_band)
+        .add(&Expansion::of(radius).mul(&s));
+    let disc = square(&r).mul(&mm).sub(&square(&k));
+    if disc.sign() < 0 {
+        return Some(());
+    }
+    // For an unnormalised normal, (1 + |n|2)/2 bounds |n|.
+    let pad = nn
+        .add(&Expansion::of(1.0))
+        .mul(&Expansion::of(0.5))
+        .mul(&two_band);
+    let lead = h.sub(&pad).mul(&mm).sub(&k.mul(&nm));
+    let across = nn.mul(&mm).sub(&square(&nm));
+    (lead.sign() > 0 && square(&lead).sub(&across.mul(&disc)).sign() > 0).then_some(())
 }
 
 /// Whether plane face `f` keeps apart from the heal where the closure built its patch as faces
@@ -3597,6 +3683,12 @@ fn close(
             outer.push(outer_loop(body, *nth(c, 0)?)?);
         }
         if outer.contains(&true) {
+            // The rim of a ball's cap: the rest of the ball ([`across_seam`]).
+            if let [c] = cycles
+                && let Some(reach) = across_seam::rest_of_ball(work, faces, c, limits, plan, cx)?
+            {
+                return Ok(reach);
+            }
             if !outer.contains(&false) {
                 // Every cycle an outer loop (each a plane's, [`rebuild`]): new loops for all.
                 if let Some(reach) = rebuild::close(work, faces, cycles, limits, plan)? {
@@ -3649,6 +3741,15 @@ fn close(
         return patch
             .map(Reach::whole)
             .ok_or_else(|| LocalDefect::Boundary.into());
+    }
+    // The same where a neighbour's seam or a pole meets the gap ([`across_seam`]).
+    if let Some(reach) = across_seam::close(work, faces, cycles, plan)? {
+        return Ok(reach);
+    }
+    if let [c] = cycles
+        && let Some(reach) = across_seam::rest_of_ball(work, faces, c, limits, plan, cx)?
+    {
+        return Ok(reach);
     }
     if let [c0, c1] = cycles
         && let ([b0], [b1]) = (&c0[..], &c1[..])
@@ -5432,16 +5533,99 @@ fn loop_cover(
     let mut uv: Option<Extent2d> = None;
     for u in &lp.uses {
         let b = match &u.geom {
-            UseGeom::Pcurve { curve, interval } => {
-                let p = curve.enclose_over(interval.min(), interval.max());
-                Extent2d::from_intervals(span(p.x)?, span(p.y)?)
-            }
+            UseGeom::Pcurve { curve, interval } => pcurve_box(curve, *interval, s)?,
             UseGeom::Point(p) => Extent2d::hull([*p]).ok_or(LocalDefect::NoBox)?,
         };
         uv = Some(uv.map_or(b, |a| a.union(b)));
     }
     let uv = uv.ok_or(LocalDefect::NoBox)?;
     held.surface(s, uv).ok_or_else(|| LocalDefect::NoBox.into())
+}
+
+/// The most halvings [`pcurve_box`] makes. A rim that touches the end of a range, or turns
+/// sharply just short of it, takes a few at each of some 26 levels.
+const HALVINGS: usize = 512;
+
+/// The square root of [`f64::EPSILON`].
+const ROOT_EPSILON: f64 = 1.0 / (1u64 << 26) as f64;
+
+/// A box in uv holding every point of `curve`, a pcurve on `s`, over `over`. One enclosure of the
+/// whole can run far past the end of a bounded range where the curve does not, or have no bound
+/// (a ball's rim that comes near a pole), so the pieces whose enclosures do are halved until none
+/// passes it by more than twice what a point of the curve is seen to, or by [`ROOT_EPSILON`] of
+/// the range. Nothing is cut off: a pcurve may run on past its surface's range, onto the
+/// continuation, and the box holds that too. The figures only say how tight it is.
+///
+/// A box over more than a whole turn is held to one, which is the whole circle. A piece through a
+/// ball's pole has no bound in `u`, or in either, however short: it takes the whole turn, or the
+/// whole ball. On any other surface it is [`LocalDefect::NoBox`].
+fn pcurve_box(curve: &Curve2, over: Extent1d, s: &Surface) -> Result<Extent2d, LocalError> {
+    let d = s.domain();
+    let bounded = |i: Ivl| i.lo.is_finite() && i.hi.is_finite();
+    // How far past the bounded ranges, in parts of them.
+    let past = |x: Ivl, y: Ivl| {
+        if !(bounded(x) && bounded(y)) {
+            return f64::INFINITY;
+        }
+        [(x, &d.u), (y, &d.v)]
+            .into_iter()
+            .map(|(i, d)| match d {
+                ParamDomain::Bounded(r) => {
+                    (r.min() - i.lo).max(i.hi - r.max()).max(0.0) / r.length()
+                }
+                _ => 0.0,
+            })
+            .fold(0.0, f64::max)
+    };
+    // A point with no uv of its own (the pole) says nothing of how far the curve runs.
+    let seen_at = |t: f64| {
+        let p = curve.point(t);
+        let by = past(Ivl::from(p.x), Ivl::from(p.y));
+        if by.is_finite() { by } else { 0.0 }
+    };
+    let whole = |d: &ParamDomain| match (s, d) {
+        (Surface::Sphere(_), ParamDomain::Periodic { period, base, .. }) => {
+            Ok(Ivl::new(*base, base + period))
+        }
+        (Surface::Sphere(_), ParamDomain::Bounded(r)) => Ok(Ivl::new(r.min(), r.max())),
+        _ => Err(LocalDefect::NoBox),
+    };
+    let mut seen = seen_at(over.min()).max(seen_at(over.max()));
+    let mut left = HALVINGS;
+    let mut hull: Option<Extent2d> = None;
+    // The widest first, so a curve that uses up its halvings is held about evenly.
+    let mut todo = VecDeque::from([(over.min(), over.max())]);
+    while let Some((a, b)) = todo.pop_front() {
+        let e = curve.enclose_over(a, b);
+        let mid = 0.5 * (a + b);
+        if left > 0
+            && b - a > ROOT_EPSILON * over.length()
+            && past(e.x, e.y) > (2.0 * seen).max(ROOT_EPSILON)
+        {
+            left -= 1;
+            seen = seen.max(seen_at(mid));
+            todo.extend([(a, mid), (mid, b)]);
+            continue;
+        }
+        let (x, y) = match (bounded(e.x), bounded(e.y)) {
+            (true, true) => (e.x, e.y),
+            (false, true) => (whole(&d.u)?, e.y),
+            (_, false) => (whole(&d.u)?, whole(&d.v)?),
+        };
+        let piece = Extent2d::from_intervals(span(x)?, span(y)?);
+        hull = Some(hull.map_or(piece, |h| h.union(piece)));
+    }
+    let hull = hull.ok_or(LocalDefect::NoBox)?;
+    let turn = |i: Extent1d, d: &ParamDomain| match d {
+        ParamDomain::Periodic { period, base, .. } if i.length() >= *period => {
+            Extent1d::new(*base, base + period).ok_or(LocalDefect::NoBox)
+        }
+        _ => Ok(i),
+    };
+    Ok(Extent2d::from_intervals(
+        turn(hull.x_interval(), &d.u)?,
+        turn(hull.y_interval(), &d.v)?,
+    ))
 }
 
 fn span(i: Ivl) -> Result<Extent1d, LocalError> {
@@ -9965,6 +10149,7 @@ fn apply(
         let face = body.face(g).ok_or_else(|| absent(g.into()))?;
         edges.extend(face.uses().map(|u| u.record().edge));
     }
+    edges.extend(plan.unused.iter().copied());
     let mut kept_ends = BTreeSet::new();
     // A cap's edges stay, as they are (protected from the heal).
     let capped = plan
@@ -10178,7 +10363,9 @@ fn apply(
                 .vertex(v)
                 .is_some_and(|old| old.edges().any(|e| edges.contains(&e.id())))
         {
-            if can_rewrite_joint(&draft, v, &protected, &BTreeSet::new()).is_some() {
+            if plan.seams.contains(&v)
+                || can_rewrite_joint(&draft, v, &protected, &BTreeSet::new()).is_some()
+            {
                 let _join = draft.join_edges_at_anew(v, cx.doc);
             } else {
                 pending.insert(v);

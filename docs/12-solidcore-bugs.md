@@ -7807,3 +7807,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin bce254529d, the application's fixes on, run): `EdgeVanishes` at 21; at 22 "an offset edge's extended curve is cut at neither end". At 20, 19, 18, 17 and 14 it builds the truth.
 - scx: 109457.628822854 and 109459.420895963, Full clean; both owe `ScxRetry`.
 - Row: none (scx right). Evidence: run 12-24, PF7863. Seen: pin bce254529d.
+
+### `ball-flat-refused-with-its-rim-a-hair-from-the-pole`
+
+**A flat on a ball whose rim passes within a hair of the ball's pole cannot be deleted, though the same flat a little either side can.**
+- Input: a ball of radius 11 about the origin, its pole on +z, less what lies past 9.5 from its centre along the direction at colatitude `acos(9.5 / 11)` plus or minus 1e-5 degrees and longitude 0 or 37 degrees; that flat deleted. The rim passes about 2e-6 from the pole.
+- Truth: the ball whole again, 4/3 pi 11^3 = 5575.279762570685.
+- solidcore (pin c72e97cac7, the application's fixes on, run): refused, no delete grows it. With the rim through the pole, or 1e-3 degrees off it, it builds 5575.2798.
+- scx (PF7951): the ball at every one of these, Prove and Sample, Full clean.
+- Evidence: crates/scx-local/tests/delete_across_seam.rs `a_ball_s_flat_through_its_pole_deleted_gives_the_ball`. Row: none (scx right). Seen: pin c72e97cac7.

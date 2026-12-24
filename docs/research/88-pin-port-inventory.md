@@ -157910,3 +157910,34 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
   first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
 - sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
+
+## PF7951 and PF7954 as built (2026-12-24)
+
+A gap that lies in one neighbour, where that neighbour's own seam or a pole meets it: a flat on a ball, a blind hole in a shaft, taper,
+ring or ball. Module `scx-local/src/delete/across_seam.rs`.
+
+- **Was.** Clear of the seam the gap is a loop of its own and is taken off. Across the seam its edges are part of the loop that runs along the seam,
+  and the delete refused (`NeighbourCount`, or `GapDoesNotClose` for a cap past the ball's middle). The seam is ours, not the user's: nothing in the shape differs.
+- **Pin route** (read at c72e97cac7): `ext_surface_rebuild` extends the neighbour's surface (`analytic_extended_sides`), takes the face out, and
+  `trim_patches` keeps the piece on the gap's edges; the stitch joins it to the face. The seam runs through that piece like any edge.
+- **Here** the same piece is stated in the loop: each stretch on the gap gives way to the seam over it, on the seam's own curve. Four ways, read from the
+  topology: between two points of the seam; to the corner of a ring's two seams; from a point back to itself (nothing put in); pole to pole (one stretch stays as the seam).
+  A cap past the ball's middle that holds no seam takes a new one. The seam's pieces are then joined, also far from the origin, where their pcurves differ in
+  the last bits (`Plan.seams`). No seam is moved or turned.
+- **The pole run** (`extended::pole_run`) also takes a NURBS surface whose side there is one point.
+- **PF7954, `NoBox`.** A pcurve's enclosure near a pole runs far past the end of the surface's range, and no box was made over it. The pieces of the pcurve
+  whose enclosures do are now halved until they hold the curve closely there (`pcurve_box`). Nothing is cut off: a pcurve that itself runs on past its net's last
+  knot is held where it goes, on the continuation. A piece through a ball's pole has no uv of its own and takes the whole ball.
+- **From pole to pole the two sides need not be meridians** (a ball with a step from one longitude to another): the gap is covered from the least longitude of the
+  face's far side to the greatest of its near side, a turn on (`between_poles`), or the whole ball where the loop does not say which is which
+  or a side goes a whole turn round.
+- **Two flats on a ball.** `apart_on_ball` takes a rim in several arcs, and `cap_misses_plane` is exact in both directions: the second plane's disc in the ball reaches less far along
+  the first's normal than the first plane, tested on squares with expansions. A face wholly behind the flat's plane is clear of the cap (a void in the ball).
+- **Two-flat sweep** (18 pairs of flats, 23 angles between them, 10 placements, both modes, base to this): flats that stand apart built 632 to 4600, `NoBox` 540 to 0,
+  no wrong body. Still refused, as before: flats that touch within 5e-6 of an angle, most that cross, and a flat through a void. 60 crossing ones end in an
+  internal error as before (`LoopOrientation`).
+- **Beyond the pin:** a hole right through, picked by its wall, whose mouth the seam crosses (the pin's delete builds no through hole, seam or not; refused here with
+  `MixedLoops` before); a ball's rim within 1e-5 degrees of the pole (docs/12, `ball-flat-refused-with-its-rim-a-hair-from-the-pole`).
+- **Cost** (instructions:u a delete, release, mean of 20, Prove and Sample alike; pin c72e97cac7): the flat across the seam 0.93M (pin 3,026M), clear of it 1.95M (pin 1,142M),
+  one of two flats 4.0M (pin 1,418M).
+- sampled: none. retries: none.
