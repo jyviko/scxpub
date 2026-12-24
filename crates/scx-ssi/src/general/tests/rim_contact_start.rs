@@ -31,7 +31,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{DraftWall, Procedural, Surface};
 
 use super::super::rim_curves::first_touch_is_whole;
-use super::super::{SsiError, Traced, intersect_crossing_under};
+use super::super::{SsiError, Traced, intersect_crossing_under, refit};
 
 const RES: f64 = 1e-5;
 const HIGH: f64 = 20.0;
@@ -390,6 +390,90 @@ fn a_line_that_leaves_the_touch_over_a_short_span_is_seen() {
                         let want = Some([whole, alone]);
                         assert_eq!(got, want, "{wide} {near:e} {high} {band:?}");
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The second line of [`sheet_with_a_rise`], `5e-6` beside the touch but for its rise, is followed
+/// over the rise by a march that samples (row PF8424): its steps are longer than the rise, and the
+/// touch line runs under a step that passes it by, so each sample of that step is on both walls. A
+/// span re-traced from the line is held to it the same way. Neither is farther from the line
+/// than it states.
+#[test]
+fn a_sampled_line_beside_a_touch_follows_its_rise() {
+    let (near, tol) = (5e-6, Length::from_mm(RES));
+    for wide in [10.0, 1.0, 0.12] {
+        let flat = |z: f64| [[0.0, 0.0, z], [0.5 * wide, 0.0, z], [wide, 0.0, z]];
+        let b = ruled(2, &flat(0.0), &flat(HIGH));
+        for high in [0.05, 0.11] {
+            let a = sheet_with_a_rise([near, high], wide);
+            let g = |z: f64| {
+                let u = ((z - 10.02) / 0.27).clamp(0.0, 1.0);
+                near + (high - near) * 16.0 * scx_num::fmath::powi(u * (1.0 - u), 2)
+            };
+            for [p, q] in [[&a, &b], [&b, &a]] {
+                for proofs in MODES {
+                    let what = format!("{wide} wide, {high} high, {proofs:?}");
+                    let t = asked([p, q], [p.2, q.2], proofs)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let follows = |c: &scx_nurbs::NurbsCurve<3>, stated: f64, what: &str| {
+                        let (lo, hi) = c.knot_vector().ends();
+                        let c = Curve::Nurbs(Arc::new(c.clone()));
+                        let mut most = 0.0_f64;
+                        for i in 0..=4000 {
+                            let p = c.point(lo + (hi - lo) * f64::from(i) / 4000.0);
+                            most = most.max(p.x);
+                            // within the coincidence of the touch the two lines are one
+                            let within = if g(p.z) > RES { RES } else { 2.0 * RES };
+                            assert!((p.x - g(p.z)).abs() < within, "{what}: {p:?}");
+                            if g(p.z) > 2.0 * RES {
+                                // the nearest of the line's points at 401 heights about it
+                                let off = (-200..=200)
+                                    .map(|k| {
+                                        let z = p.z + f64::from(k) * 5e-8;
+                                        (p - Point3::new(g(z), 0.0, z)).length()
+                                    })
+                                    .fold(f64::INFINITY, f64::min);
+                                // the heights are 5e-8 apart
+                                let far = off - 5e-8;
+                                assert!(far <= stated, "{what}: {off:e} off, {stated:e} stated");
+                            }
+                        }
+                        assert!((most - high).abs() < 1e-3 * high, "{what}: {most}");
+                    };
+                    let line: Vec<_> = t
+                        .branches
+                        .iter()
+                        .filter(|b| {
+                            let (lo, hi) = b.curve.knot_vector().ends();
+                            let c = Curve::Nurbs(Arc::clone(&b.curve));
+                            let at = |i: u32| c.point(lo + (hi - lo) * f64::from(i) / 1000.0);
+                            (0..=1000).any(|i| at(i).x > RES)
+                        })
+                        .collect();
+                    let [line] = line.as_slice() else {
+                        panic!("{what}: {} lines leave the touch", line.len());
+                    };
+                    follows(
+                        &line.curve,
+                        line.certificate.curve.to_surfaces().mm(),
+                        &what,
+                    );
+                    let again = refit(
+                        &line.curve,
+                        &line.pcurves,
+                        line.contact(),
+                        [&p.0, &q.0],
+                        0.5 * tol.mm(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    );
+                    let (c, _, taken) = again
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .unwrap_or_else(|| panic!("{what}: not re-traced"));
+                    follows(&c, taken.dev, &format!("{what}, re-traced"));
                 }
             }
         }

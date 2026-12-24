@@ -1797,6 +1797,26 @@ pub(super) fn branch_reach(
     (w.is_finite() && w > 0.0 && w * (1.0 + r) <= reach).then_some(w)
 }
 
+/// How far across the walls' crossing at a point near it the other crossing of the two lies,
+/// and the most they part on the way, where their slopes part back the other way: `uv` the point's feet and `along` the way the
+/// crossing runs (row PF8424). In [`branch_reach`]'s frame their separation is
+/// `r x + kappa x^2 / 2`, zero again at `2 r / kappa`, `r^2 / (2 kappa)` between, with the least `kappa` over the balls of
+/// `reach` about the feet. An estimate, as `r` is read at the feet and `kappa` holds over the
+/// balls alone. `None` where `kappa` may be zero.
+pub(super) fn other_crossing(
+    [sa, sb]: [&Surface; 2],
+    uv: [Point2; 2],
+    along: Vec3,
+    reach: f64,
+) -> Option<(f64, f64)> {
+    let (na, n) = (normal(sa, uv[0])?, normal(sb, uv[1])?);
+    let frame = across_frame(n.cross(along), n)?;
+    let bend = relative_bend([sa, sb], uv, frame, [reach, reach])?;
+    let least = bend.lo.max(-bend.hi);
+    let r = (na.dot(frame[0]) / na.dot(n)).abs();
+    (least > 0.0 && r.is_finite()).then(|| (2.0 * r / least, 0.5 * r * r / least))
+}
+
 /// The frame `[e1, e2, n]` of the plane normal to `n`, `e1` the way `into` goes in it; `None`
 /// where `into` runs along `n`.
 fn across_frame(into: Vec3, n: Vec3) -> Option<[Vec3; 3]> {

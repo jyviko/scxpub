@@ -161157,3 +161157,24 @@ in it gives 5892.50836 at 1.875 where the body had 5892.29743, short by `3 * 0.3
 Six ties ended in `Defect(Surface(Undecided))`. The ball stands twice round the gap, so `kept_corner` asked where the edge between the ball and the flat that stays meets the ball it lies on. A sphere answers with an overlap, no
 point; a net's intersector leaves it undecided. `Work::carries` (the certified gap, PF2752) is now asked first on a net, up front, and the gap is refused by name, `GapDoesNotClose`, as the other crossing flats on a net ball are.
 - Test: `delete_across_seam::one_of_two_crossing_flats_whose_rim_ends_a_nurbs_ball_s_seam_is_refused_by_name`. sampled: none. retries: none.
+
+
+## PF8424 as built (2026-12-24, area-rise-line-1): a sampled span is read in each piece of the walls
+
+- The case: `x = s, y = 0.0656 s (s - g(z))` against `y = 0`, `g` 5e-6 but for a quartic rise to 0.05 over 0.27 of the 20 of height. The two meet
+  along `s = 0` and `s = g(z)`. Under Sample the second line was given without its rise, 0.05 off, and stated 5.6e-6.
+- Two blind spots, both the pin's (`test_span_accuracy`, five inner points a span). A step several long passed the whole rise between two samples: the wall has
+  knots at both ends of the rise. And a sample over the rise is on both walls all the same, as the touch line runs under it.
+- Now a span is cut where its feet pass a knot line of either wall and read at the same points in each part (`sampled::pieces_passed`), in the march's step, the
+  sampled span certificate and the Hermite refit with its record. And a sample where `n_a x n_b` runs against the span's own way is on another
+  curve: its distance is taken to the span's own, `2 r / kappa` across (`rim_curves::other_crossing`), so the step is halved and the bound says it. In a
+  crossing strip, where the two are one within the coincidence, only where the walls part by more than that between them.
+- Where the bend at such a sample is not read, as at `s = 0` of `y = s (s^2 - g^2)`, how far the walls part is not known, and no span is kept on it, in a strip or out of
+  one (`SpanReading::held`). A span whose walls' knot lines cannot be told is not read either.
+- A line counts as passed only where the feet stand clear of it by more than the tolerance on both sides. A crossing along a wall's own side has its feet on the
+  side's line, their rounding to either side of it: cut there, three screwed bars were refused (`a_slanted_rod_screwed_has_the_flux_volume`).
+- The refit compares its samples with the curve it re-traces (`off_guide`): farther than the bar from it, the walls crossing the other way round, fails the span.
+- Sampled still: a knot line passed and passed back between two samples is not seen, nor is a rise inside one polynomial piece narrower than its samples. A
+  span with a node at both ends has no way of its own to compare with. The slope at a sample is read there; the bend is enclosed over balls about it.
+- Test, red before: `a_sampled_line_beside_a_touch_follows_its_rise` (3 widths, rises 0.05 and 0.11, both orders, all modes, the march and the refit): the line at
+  4,001 points against its formula, and no farther from it than it states.
