@@ -1242,6 +1242,7 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
             at_option_f(&what, &out, 5.0, s, want);
         }
     }
+}
 
 /// `body` with every face on its NURBS image.
 fn on_nets(body: &Brep) -> Brep {
