@@ -12,13 +12,21 @@
 //!
 //! So such a crossing is no place of its own, however far along the seam it stands, and is taken out of
 //! the merged points. The rim's point on the seam stays, and says where the seam leaves the wall.
+//!
+//! That holds where the cap closes the lens on its rim, and is asked of one shape alone ([`Rod`]): two
+//! cylinders with parallel axes, each outside the other, and a flat cap whose whole boundary is the one
+//! wall's edge. Such a cap lies inside its wall, so its section with the other wall lies in the lens and runs from rim to
+//! rim. A flange that hangs over a post's side meets the post at a rim too, but lies outside the post: a rod
+//! beside the post crosses it all the way round, and the crossing of the rod's seam is a corner of that cut.
 
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::vector3d::Point3;
 use scx_ssi::analytic::{self, Contact, Intersection, ThinLens};
-use scx_surface::Closed;
+use scx_surface::{Closed, Surface};
 
 use crate::boolean::Interference;
 use crate::contact::On;
@@ -27,10 +35,10 @@ use crate::geom::{Operands, Side, recorded};
 use crate::points::Point;
 
 /// How the closed form reads two walls: how they touch, or not at all, or anything else.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Walls {
-    /// They touch, and cross nowhere.
-    Touch,
+    /// They touch along the curves given, or at points alone where there are none, and cross nowhere.
+    Touch(Vec<(Curve, Extent1d)>),
     /// They meet nowhere.
     Apart,
     /// They cross, or the closed form does not say.
@@ -65,18 +73,29 @@ pub(crate) fn walls(
         lens,
     )?;
     Ok(match met {
-        Closed::Solved(Intersection::Empty) => Walls::Apart,
-        Closed::Solved(Intersection::Pieces { curves, points }) => {
+        Closed::Solved(met) => read(met),
+        _ => Walls::Other,
+    })
+}
+
+/// What a closed form's answer says of two walls. A crossing shorter than the tolerance is given as a point,
+/// `Transversal`, and is a crossing all the same.
+fn read(met: Intersection) -> Walls {
+    match met {
+        Intersection::Empty => Walls::Apart,
+        Intersection::Pieces { curves, points } => {
+            let contacts =
+                (curves.iter().map(|c| c.contact)).chain(points.iter().map(|p| p.contact));
             if curves.is_empty() && points.is_empty() {
                 Walls::Apart
-            } else if curves.iter().all(|c| c.contact == Contact::Tangent) {
-                Walls::Touch
+            } else if contacts.into_iter().all(|c| c == Contact::Tangent) {
+                Walls::Touch(curves.into_iter().map(|c| (c.curve, c.span)).collect())
             } else {
                 Walls::Other
             }
         }
         _ => Walls::Other,
-    })
+    }
 }
 
 /// What `p` is on, on `side`.
@@ -104,13 +123,13 @@ fn along(p: &Point, side: Side, e: Edge<'_>) -> Option<f64> {
 }
 
 /// Takes out of `found`'s points each crossing of an edge with a cap that the rim's own point on that edge
-/// stands for (module docs). Such a crossing `p` is of one edge `e` with one face or its rim, and
+/// stands for (module docs). Such a crossing `p` is of one edge `e` with one cap of a [`Rod`] or its rim, and
 ///
-/// - another point `q` of `e`, a touch, is on a rim of that face, no other point of `e` between them;
-/// - `e` lies all the way from `q` to `p` on the wall `w` across that rim, read by stage 2 within its reach;
-/// - every face at `e` touches `w` or stays apart from it, one of them touching, by the closed form.
-///
-/// An edge whose own faces cross `w` meets the cap where they do, and is left alone.
+/// - another point `q` of `e`, a touch, is on the rim, no other point of `e` between them;
+/// - `e` lies all the way from `q` to `p` on the capped wall `w`, read by stage 2 within its reach;
+/// - `e` is in one wall `g` alone (its seam), and `w` and `g` are two rods side by side;
+/// - `w` and `g` touch along a line that holds the whole piece, and cross nowhere, by the closed form;
+/// - no other point of `g` is inside the cap: the section leaves it over the rim at both ends.
 ///
 /// # Errors
 ///
@@ -164,6 +183,14 @@ fn stands_past_a_rim(
     let Some(ed) = own.edge(e) else {
         return Ok(false);
     };
+    // the seam of one whole wall
+    let mut walls_at = ed.fins().map(|fin| fin.face);
+    let Some(g) = (walls_at.next())
+        .filter(|&g| walls_at.all(|f| f == g))
+        .and_then(|g| own.face(g))
+    else {
+        return Ok(false);
+    };
     // the caps the crossing is on: a face, or those a rim bounds
     let caps: Vec<FaceId> = match far {
         On::Face { face, .. } => vec![face],
@@ -173,6 +200,19 @@ fn stands_past_a_rim(
             .collect(),
         On::Vertex(_) => return Ok(false),
     };
+    let rods: Vec<Rod<'_>> = (caps.iter().filter_map(|&f| other.face(f)))
+        .filter_map(|cap| Rod::capped(ops, side.other(), cap))
+        .filter(|rod| {
+            side_by_side(
+                rod.wall,
+                g,
+                ops.coincidence(rod.wall.accuracy(), g.accuracy()),
+            )
+        })
+        .collect();
+    if rods.is_empty() {
+        return Ok(false);
+    }
     // the points of `e` next to it on either side
     let mut next: [Option<(f64, &Point)>; 2] = [None, None];
     for (j, q) in found.points.iter().enumerate() {
@@ -187,80 +227,201 @@ fn stands_past_a_rim(
         }
     }
     for (s, q) in next.into_iter().flatten().filter(|(_, q)| q.tangent) {
-        let rims = on(q, side.other());
-        let bounds = |r: Edge<'_>| {
-            rims.iter().any(|o| match *o {
-                On::Edge { edge, .. } => edge == r.id(),
-                On::Vertex(v) => r.ends().contains(&v),
-                On::Face { .. } => false,
-            })
-        };
-        let (lo, hi) = (s.min(t), s.max(t));
-        for cap in caps.iter().filter_map(|&f| other.face(f)) {
-            for r in cap.uses().map(scx_brep::Use::edge).filter(|&r| bounds(r)) {
-                for w in r.fins().filter(|fin| fin.face != cap.id()) {
-                    let lies = found.spans.iter().any(|x| {
-                        (x.side, x.edge, x.face) == (side, e, w.face)
-                            && !x.ranged
-                            && x.t.min() <= lo
-                            && hi <= x.t.max()
-                    });
-                    if let Some(w) = other.face(w.face).filter(|_| lies)
-                        && only_touched(ops, side, ed, (lo, hi), w, lens, budget)?
-                    {
-                        return Ok(true);
-                    }
-                }
+        for rod in &rods {
+            let Some(rim) = rod.rim_at(ops, side.other(), q) else {
+                continue;
+            };
+            let (lo, hi) = (s.min(t), s.max(t));
+            let Some(span) = found.spans.iter().find(|x| {
+                (x.side, x.edge, x.face) == (side, e, rod.wall.id())
+                    && !x.ranged
+                    && x.t.min() <= lo
+                    && hi <= x.t.max()
+            }) else {
+                continue;
+            };
+            let closes = !(found.points.iter().enumerate())
+                .any(|(j, x)| j != i && within(ops, x, side, g.id(), rod.cap.id()));
+            if closes
+                && touch_along(
+                    ops,
+                    side,
+                    (ed, s, [lo, hi]),
+                    g,
+                    (rod.wall, rim, span.read),
+                    lens,
+                    budget,
+                )?
+            {
+                return Ok(true);
             }
         }
     }
     Ok(false)
 }
 
-/// Whether every face at `ed` of `side` touches `w` of the other side or stays apart from it, and one touches
-/// it, asked over `w`'s box grown to hold the edge's piece over `[lo, hi]`.
-fn only_touched(
+/// Whether the point `x` is on the face `g` of `side`, or its boundary, and inside the face `cap` of the other:
+/// not on the cap's own boundary.
+fn within(ops: Operands<'_>, x: &Point, side: Side, g: FaceId, cap: FaceId) -> bool {
+    let own = ops.of(side);
+    let bounds = |e: Edge<'_>| e.fins().any(|fin| fin.face == g);
+    let of_g = on(x, side).iter().any(|o| match *o {
+        On::Face { face, .. } => face == g,
+        On::Edge { edge, .. } => own.edge(edge).is_some_and(bounds),
+        On::Vertex(v) => {
+            (own.face(g)).is_some_and(|f| f.uses().any(|u| u.edge().ends().contains(&v)))
+        }
+    });
+    of_g && (on(x, side.other()).iter()).any(|o| matches!(*o, On::Face { face, .. } if face == cap))
+}
+
+/// A cylinder's wall and a flat cap that ends it: the cap's one loop runs along edges it shares with that wall
+/// alone, so the cap is the whole of its plane inside the wall.
+#[derive(Clone, Copy)]
+struct Rod<'a> {
+    cap: Face<'a>,
+    wall: Face<'a>,
+}
+
+impl<'a> Rod<'a> {
+    /// The rod of `side` that `cap` ends.
+    fn capped(ops: Operands<'a>, side: Side, cap: Face<'a>) -> Option<Self> {
+        if !matches!(cap.surface(), Surface::Plane(_)) || cap.loops().count() != 1 {
+            return None;
+        }
+        let mut walls: Vec<FaceId> = Vec::new();
+        for r in cap.uses().map(scx_brep::Use::edge) {
+            let across = r.fins().map(|fin| fin.face).filter(|&f| f != cap.id());
+            // an edge the cap has on both its sides is no rim
+            if r.fins().filter(|fin| fin.face == cap.id()).count() != 1 {
+                return None;
+            }
+            walls.extend(across);
+        }
+        walls.sort_unstable();
+        walls.dedup();
+        let &[wall] = walls.as_slice() else {
+            return None;
+        };
+        let wall = ops.of(side).face(wall)?;
+        matches!(wall.surface(), Surface::Cylinder(_)).then_some(Self { cap, wall })
+    }
+
+    /// The rim's own point that `q` is, `None` where `q` is not on the rim.
+    fn rim_at(&self, ops: Operands<'_>, side: Side, q: &Point) -> Option<Point3> {
+        let rims = || self.cap.uses().map(scx_brep::Use::edge);
+        on(q, side).iter().find_map(|o| match *o {
+            On::Edge { edge, t } => match rims().find(|r| r.id() == edge)?.shape() {
+                EdgeShape::Curve { curve, .. } => Some(curve.point(t)),
+                EdgeShape::Collapsed => None,
+            },
+            On::Vertex(v) if rims().any(|r| r.ends().contains(&v)) => {
+                ops.of(side).vertex(v).map(scx_brep::Vertex::point)
+            }
+            On::Vertex(_) | On::Face { .. } => None,
+        })
+    }
+}
+
+/// Whether the cylinders `w` and `g` lie outside one another: their axes stand about the sum of the radii apart,
+/// not the difference, as a rod's in a bore do. Whether the axes are parallel is the closed form's to say.
+fn side_by_side(w: Face<'_>, g: Face<'_>, reach: f64) -> bool {
+    let (Surface::Cylinder(a), Surface::Cylinder(b)) = (w.surface(), g.surface()) else {
+        return false;
+    };
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let apart = b.frame().origin() - a.frame().origin();
+    let off = apart.cross(a.frame().z().into()).length();
+    // told from the difference by the smaller radius
+    ra.min(rb) > 4.0 * reach && off > ra.max(rb)
+}
+
+/// Whether `g` of `side` and the other side's wall `w` touch along a line that holds the edge's whole piece over
+/// `[lo, hi]`, and cross nowhere, over `w`'s box grown to hold the piece. `rim` is the rim's own point at the
+/// piece's end `s`.
+///
+/// The merged point there may stand off both: the edge's point at `s` and the rim's are each within a
+/// reach of it, `read` of the span and the pair's. Farther apart they are not shown to be one place, and nothing is
+/// taken out. The rim's point is on `w`'s boundary, so every point of the piece is
+/// within twice its distance from there, and the reach, of `w`'s box along `w` (`faceface::along_a_touch`).
+fn touch_along(
     ops: Operands<'_>,
     side: Side,
-    ed: Edge<'_>,
-    (lo, hi): (f64, f64),
-    w: Face<'_>,
+    (ed, s, [lo, hi]): (Edge<'_>, f64, [f64; 2]),
+    g: Face<'_>,
+    (w, rim, read): (Face<'_>, Point3, f64),
     lens: ThinLens,
     budget: &mut Budget,
 ) -> Result<bool, BooleanError> {
     let EdgeShape::Curve { curve, .. } = ed.shape() else {
         return Ok(false);
     };
-    let Some(t) = Extent1d::new(lo, hi) else {
-        return Ok(false);
-    };
-    // the piece starts at the rim, on `w`'s boundary: no point of it is farther along `w` than twice its length
-    // and the reach it lies within (`faceface::along_a_touch`)
-    let Some(far) = crate::faceface::farthest(curve, t, curve.point(lo)) else {
-        return Ok(false);
-    };
     let reach = ops.coincidence(recorded(ed.accuracy()), w.accuracy());
-    let Some(we) =
-        (w.uv_box()).and_then(|b| scx_surface::grown_to_hold(w.surface(), b, 2.0 * far + reach))
-    else {
+    let off = curve.point(s).distance(rim);
+    if off.is_nan() || off > reach + read {
+        return Ok(false);
+    }
+    // from the rim's own point, so the offset between the two is counted
+    let grown = Extent1d::new(lo, hi)
+        .and_then(|t| crate::faceface::farthest(curve, t, rim))
+        .zip(w.uv_box())
+        .and_then(|(far, b)| scx_surface::grown_to_hold(w.surface(), b, 2.0 * far + reach));
+    let (Some(we), Some(ge)) = (grown, g.uv_box()) else {
         return Ok(false);
     };
-    let mut touched = false;
-    let mut own: Vec<FaceId> = ed.fins().map(|fin| fin.face).collect();
-    own.sort_unstable();
-    own.dedup();
-    for f in own {
-        let Some(g) = ops.of(side).face(f) else {
-            return Ok(false);
+    let Walls::Touch(along) = walls(ops, side, (g, &ge), (w, &we), lens, budget)? else {
+        return Ok(false);
+    };
+    let ends = [curve.point(lo), curve.point(hi)];
+    Ok(along.iter().any(|(c, t)| {
+        let Curve::Line(line) = c else {
+            return false;
         };
-        let Some(ge) = g.uv_box() else {
-            return Ok(false);
-        };
-        match walls(ops, side, (g, &ge), (w, &we), lens, budget)? {
-            Walls::Touch => touched = true,
-            Walls::Apart => {}
-            Walls::Other => return Ok(false),
-        }
+        // the line's parameter is the length along it
+        let (from, to) = (line.point(t.min()), line.point(t.max()));
+        let long = from.distance(to);
+        long > 0.0
+            && ends.iter().all(|&p| {
+                let x = (p - from).dot(to - from) / long;
+                -reach <= x && x <= long + reach
+            })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::Line;
+    use scx_num::vector3d::Vec3;
+    use scx_ssi::analytic::{IntersectionCurve, IntersectionPoint};
+
+    fn pieces(curves: &[Contact], points: &[Contact]) -> Walls {
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap());
+        let span = Extent1d::new(0.0, 1.0).unwrap();
+        read(Intersection::Pieces {
+            curves: (curves.iter())
+                .map(|&c| IntersectionCurve::new(line.clone(), span, c))
+                .collect(),
+            points: (points.iter())
+                .map(|&contact| IntersectionPoint {
+                    point: Point3::ORIGIN,
+                    contact,
+                })
+                .collect(),
+        })
     }
-    Ok(touched)
+
+    /// A crossing shorter than the tolerance comes back as a point, and is no touch, alone or beside one.
+    #[test]
+    fn a_crossing_given_as_a_point_is_no_touch() {
+        use Contact::{Tangent, Transversal};
+        assert_eq!(pieces(&[], &[Transversal]), Walls::Other);
+        assert_eq!(pieces(&[], &[Tangent, Transversal]), Walls::Other);
+        assert_eq!(pieces(&[Tangent], &[Transversal]), Walls::Other);
+        assert_eq!(pieces(&[Tangent, Transversal], &[]), Walls::Other);
+        assert_eq!(pieces(&[], &[]), Walls::Apart);
+        assert!(matches!(pieces(&[Tangent], &[Tangent]), Walls::Touch(c) if c.len() == 1));
+        // points alone name no line that could hold an edge's piece
+        assert!(matches!(pieces(&[], &[Tangent]), Walls::Touch(c) if c.is_empty()));
+    }
 }

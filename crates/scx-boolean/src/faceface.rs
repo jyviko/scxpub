@@ -2996,7 +2996,7 @@ fn along_a_touch(
                         lens,
                         budget,
                     )?;
-                    if met == rim_touch::Walls::Touch {
+                    if matches!(met, rim_touch::Walls::Touch(_)) {
                         return Ok(Some((mine.side, e)));
                     }
                 }

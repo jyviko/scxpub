@@ -195,6 +195,52 @@ fn left_out((a, va): (&Brep, f64), (b, vb): (&Brep, f64), d: f64, of: &str) {
     }
 }
 
+/// A post that ends in a slanted flange, wide enough to hang over a second rod beside the post. The rod's near
+/// seam stands 5e-6 off the post and crosses the flange's underside 1.6e-5 under the rim. The flange lies
+/// outside the post, and the rod cuts it all the way round, so that crossing is a corner of the cut: the
+/// operations answer as they do with the seam turned away.
+#[test]
+fn a_flange_over_the_rods_is_cut_all_the_way_round() {
+    let slope = 73.0_f64.to_radians().tan();
+    let l = slope.hypot(1.0);
+    let up = Vec3::new(slope / l, 0.0, 1.0 / l);
+    let along = Vec3::new(1.0 / l, 0.0, -slope / l);
+    let side = up.cross(along);
+    let half = 100.0;
+    // the underside goes through (R, 0, LEVEL) and falls away from the post
+    let corner = Point3::new(R, 0.0, LEVEL) - along * half - side * half;
+    let flange = made::block(
+        &Frame::new(corner, up, along).unwrap(),
+        [mm(2.0 * half), mm(2.0 * half), mm(20.0)],
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    // the underside is at 52.7 across the post, and the slab 68 high
+    let post = run(&rod(0.0, -20.0, 85.0, 1.0), &flange, BooleanOp::Union).body;
+    let read = |seam: f64, op: BooleanOp, swap: bool| {
+        let b = rod(2.0 * R + 5e-6, -50.0, 80.0, seam);
+        let (p, q) = if swap { (&b, &post) } else { (&post, &b) };
+        let body = run(p, q, op).body;
+        let f = full(&body);
+        assert!(f.is_clean(), "seam {seam}, {op:?}, {swap}: {f:?}");
+        let solids = body.regions().filter(|r| r.is_solid()).count();
+        (solids, body.removed().len(), volume(&body))
+    };
+    for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+        for swap in [false, true] {
+            let away = read(1.0, op, swap);
+            let near = read(PI, op, swap);
+            assert_eq!(near.0, away.0, "{op:?}, {swap}: solids");
+            assert_eq!(near.1, away.1, "{op:?}, {swap}: removals");
+            assert!(
+                (near.2 - away.2).abs() <= 1e-12 * away.2.max(1.0),
+                "{op:?}, {swap}: {near:?} for {away:?}"
+            );
+        }
+    }
+}
+
 /// Past the resolution the rods cross under a slanted cap as under a square one, and the plain
 /// rod's seam in the lens, or away from it, crosses the cap.
 #[test]
