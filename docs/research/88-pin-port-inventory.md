@@ -153166,10 +153166,13 @@ sampled: none. retries: none. slow-downs: none expected (a closed form replaces 
   span between knots of full multiplicity is its control points, times one power of two, with nothing to charge. The rows of a span are
   brought near one together (`scx_nurbs::homogeneous_near_one`) before that and before they are seen from the knot, so weights of 2^-1060
   are weights of 1; where weights lie too far apart for it, nothing is told. A coordinate's rounding is its
-  own terms', not the largest coordinate's. The search for a crossing reads a control point as on the plane by the same rounding only where
-  that moves no crossing by more than a sixteenth of the resolution: on both spans of the knot the rail is off the plane, told from it, that
-  far on (`rail::distances`). Else it keeps the sign it came out with: a line at 2^-23 to the plane, 2^-37 off it at its knot, crosses 2^-14
-  before the knot, six zones, and was read at it (t2 1251P; main's five roundings do the same to that line turned out of the axes).
+  own terms', not the largest coordinate's. The search for a crossing (`rail::crossings`) takes one for the knot beside it only where, on both
+  spans of the knot, the rail is off the plane, told from it, within a sixteenth of the resolution along the rail; a crossing inside a span is told
+  where the distance has one sign that far before it and the other as far after. That budget is a choice. What is not told so is read again
+  from the rail's own control points and knots by exact sums (`Off::exactly`), and a crossing not told even then is refused (`RailFault::TooNear`).
+  A line at 2^-23 to the plane, 2^-37 off it at its knot, crosses 2^-14 before the knot, six zones, and was read at it (t2 1251P); one at 2^-26 whose
+  distance at the knot rounds to 0 crosses three zones off (t2 1255V). A span with no coefficient told from 0 by the rounded sums lies in the plane.
+  Not covered: an arc's control points are taken as held, their own rounding uncharged.
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not
