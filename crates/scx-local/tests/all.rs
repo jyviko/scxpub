@@ -3,8 +3,8 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod blend;
-mod chord_moved;
 mod charted_wall_cap;
+mod chord_moved;
 mod common;
 mod defeature;
 mod delete;
