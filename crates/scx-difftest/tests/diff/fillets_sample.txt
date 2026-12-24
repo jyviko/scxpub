@@ -28,6 +28,7 @@ chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 built sampled pin=bui
 chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built sampled pin=built owed=BandCutSections differs=1e-5
 cov-fillet-g2-oblique-three-edge-corner#3 opened sampled pin=opened owed=TraceMargin differs=1e-3
 every-block-cylinder-crease-block-top-edge-r2-no-tangent-chain#3 built sampled pin=built owed=TraceMargin
+chamfer-slot-back-wall-across-a-rounded-groove-0-4#25 built sampled pin=built owed=BandCutSections
 report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=EndBallGrown
 report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=EndBallGrown
 report-round-branch-tube-under-flange-ledge#20 built sampled pin=built owed=RailMeetings
