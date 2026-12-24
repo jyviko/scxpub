@@ -7040,7 +7040,7 @@ fn end_plane(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Plane>, PlanError> {
+) -> Result<Option<scx_surface::Plane>, PlanError> {
     if let Some(Surface::Plane(plane)) = body.face(f).map(scx_brep::Face::surface) {
         return Ok(Some(plane.clone()));
     }
