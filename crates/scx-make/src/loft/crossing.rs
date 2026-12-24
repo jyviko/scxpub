@@ -18,14 +18,11 @@
 //!   both ends and longer than a point. The closed curve runs along it there and back, so two parts
 //!   of the wall meet all along it ([`LoftRefusal::Pinched`], [`super::slices`]).
 //! - **Shrunk through the centre.** Where every slice is one shape scaled, the scale is followed
-//!   from section to section ([`super::scale`]). Where it goes through 0 and back, the whole wall runs
-//!   through its centre and is turned round between ([`LoftRefusal::WallsCross`]). Where it comes
-//!   down to 0 and is not turned round, two solids share a point; that needs a vertex there, which
-//!   is not written yet, and is refused as [`LoftRefusal::Pinched`]. A narrow neck is built. So is
-//!   the point between two sections turned half round to each other, still with no vertex, and a
-//!   neck that is not proved to be any of these: both owe [`Owed::LoftNeck`] (PF7644). On the way
-//!   to a point only the last is asked. A neck of one point
-//!   is a solid that touches itself there, and is built.
+//!   from section to section ([`super::scale`]). Where it goes through 0 and back, the whole wall
+//!   runs through its centre twice, for a lobe between that no section asks for
+//!   ([`LoftRefusal::WallsCross`]). A narrow neck is built. So is the point between two sections
+//!   turned half round to each other, still with no vertex, and a neck that is not told from a
+//!   point: both owe [`Owed::LoftNeck`] (PF7644). On the way to a point only the last is asked.
 //!
 //! The pin builds such bodies, and its own check calls most of them valid
 //! (`bug:loft-walls-cross-between-sections`).
@@ -129,8 +126,7 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Option<Owe
 }
 
 /// What the scale of the slices of `skin` does between the sections of `plan`, where they are
-/// copies of one shape; refused where the wall is proved to run through its centre or to touch
-/// itself there.
+/// copies of one shape; refused where the wall is proved to run through its centre and back.
 pub(super) fn centred(
     skin: &NurbsSurface<3>,
     plan: &Plan,
@@ -143,7 +139,6 @@ pub(super) fn centred(
             at: [us.first().copied().unwrap_or(0.0), v],
             how: Crossed::Centre,
         })),
-        Some(Scale::Touches(at)) => Err(LoftError::Refused(LoftRefusal::Pinched { at })),
         _ => Ok(found),
     }
 }
