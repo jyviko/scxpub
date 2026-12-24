@@ -106,7 +106,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
@@ -860,7 +860,7 @@ fn fell_back(
 /// is left of the face; cylinders since row `PF7356`,
 /// nets since `PF7670`: [`one_nets`]).
 fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
-    let nets = one_nets(body, open);
+    let nets = one_nets(body, open, cx.doc.resolution());
     let ball = |f: FaceId| {
         nets.as_ref().and_then(|(_, on)| on.get(&f)).or_else(|| {
             open.contains(&f)
@@ -953,7 +953,11 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
 /// piece, over its own window of the one surface: the two records differ, the surface does not,
 /// proved and not sampled ([`scx_blend::put_on_net`]). The pin reads each net as its cylinder and
 /// compares those (`same_analytic_surface`); a net that is no cylinder it leaves split.
-fn one_nets(body: &Brep, open: &[FaceId]) -> Option<(Draft, BTreeMap<FaceId, Surface>)> {
+fn one_nets(
+    body: &Brep,
+    open: &[FaceId],
+    res: Resolution,
+) -> Option<(Draft, BTreeMap<FaceId, Surface>)> {
     let net = |f: FaceId| {
         open.contains(&f)
             && body
@@ -983,11 +987,7 @@ fn one_nets(body: &Brep, open: &[FaceId]) -> Option<(Draft, BTreeMap<FaceId, Sur
                     continue;
                 }
                 let d = draft.get_or_insert_with(|| body.edit());
-                let far = body
-                    .face(f)?
-                    .bounding_box()?
-                    .union(body.face(h)?.bounding_box()?);
-                let Some(cover) = scx_blend::put_on_net(d, [f, h], &far) else {
+                let Some(cover) = scx_blend::put_on_net(d, [f, h], res) else {
                     continue;
                 };
                 // the same points at the same parameters: the pcurves of those on it stand

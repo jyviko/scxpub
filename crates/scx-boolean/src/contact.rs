@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, UseGeom, UvSide, VertexId};
 use scx_curve::circle_gap::{one_circle, one_hyperbola};
 use scx_curve::{Curve, Line, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Stop};
@@ -4236,6 +4236,9 @@ fn on_face(
                 sampling.keep_mark(seeds, faces);
                 found
             }
+            Some(_) if !is_read && let Some(t) = on_own_net(ed, fc.surface(), uv_box) => {
+                (vec![CurveSurfaceHit::Overlap { t }], false)
+            }
             Some(lies) => {
                 let hits =
                     match curve_on_surface(curve, interval, &surface, uv_box, res, budget, stop)
@@ -5344,6 +5347,31 @@ pub(crate) fn own_edge(
             && interval.max() - t.max() <= ends(interval.max());
         (whole && distance_within(k, m, [t.min(), t.max()]).is_ok_and(|d| d <= reach)).then_some(t)
     })
+}
+
+/// All of the edge `ed`, where a face it bounds is on the net `net` itself and the edge
+/// stays in the box `over` there: it lies on that face within its own accuracy, by what a body is,
+/// so on a face of the other operand on the same net too (row `PF7671`: a wall's end cut across the
+/// open net its body shares, where the search for the edge's feet on the net is undecided). The
+/// nets are compared record by record, never point by point, and nothing is sampled. `None` where
+/// no such face is, and the caller searches.
+fn on_own_net(ed: Edge<'_>, net: &Surface, over: &Extent2d) -> Option<Extent1d> {
+    if !matches!(net, Surface::Nurbs(_)) {
+        return None;
+    }
+    let u = ed
+        .uses_on(|f| f.surface() == net)
+        .find(|u| matches!(u.geom(), UseGeom::Pcurve { .. }))?;
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    // A pcurve ending on the box's side may pass it by the rounding of a parameter there.
+    let scale = [over.min(), over.max()]
+        .iter()
+        .fold(1.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs()));
+    let slack = KNOT_RANGE_SLACK * scale;
+    let at = curve.extent_over(interval.min(), interval.max(), slack)?;
+    at.is_contained_by(over, 2.0 * slack).then_some(*interval)
 }
 
 /// What of a face's boundary lies within coincidence of a point.

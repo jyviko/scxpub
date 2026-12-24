@@ -56,12 +56,11 @@ use scx_brep::{Brep, Changes, EdgeId, Face, FaceId, KeptUses};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent2d::Extent2d;
-use scx_num::extent3d::Extent3d;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
-use crate::own_splits::{BUDGET, farther, one_point_set, put, round_off, rounding, side_alike};
+use crate::own_splits::{BUDGET, farther, one_point_set, put, round_off, side_alike};
 use crate::pole_fault::unfinished;
 
 /// `out` (the pass's result from `input`, with `changes`) with its blend faces on one surface
@@ -270,17 +269,22 @@ fn net_cover(
     })
 }
 
+/// The share of the resolution two nets of one surface may be apart by, certified: what the body
+/// layer moves an edge with no recorded accuracy by where it joins two curves of one place. The
+/// bound counts the comparison's own rounding, a few hundred ulps of the farthest coordinate, so
+/// the limit is not one in ulps.
+const ONE_NET: f64 = 1e-3;
+
 /// `hi` put on the net of `lo` run on over it, both faces of `draft` on nets: that net, where
-/// `hi`'s is proved to be it at the same parameters over the whole face to three times the records' own rounding,
-/// read over the two faces' box `far` ([`scx_nurbs_surface::NurbsSurface::run_on_over`], row
-/// `PF7670`). The pcurves of both stand, and what `hi`'s and its edges' records state grows by
+/// `hi`'s is proved to be it at the same parameters over the whole face to [`ONE_NET`] of the
+/// resolution `res` ([`scx_nurbs_surface::NurbsSurface::run_on_over`], row `PF7670`). The pcurves of both stand, and what `hi`'s and its edges' records state grows by
 /// the bound. `lo` keeps its own net, for the caller to put on the new one. `None`, with the
 /// draft unchanged, where that is not proved.
 #[must_use]
 pub fn put_on_net(
     draft: &mut scx_brep::Draft,
     [lo, hi]: [FaceId; 2],
-    far: &Extent3d,
+    res: Resolution,
 ) -> Option<Surface> {
     let (cover, apart) = {
         let there = draft.face(hi)?;
@@ -290,7 +294,7 @@ pub fn put_on_net(
             return None;
         };
         let (net, apart) = now.run_on_over(over, there.uv_box()?.intersect(over.domain())?)?;
-        if apart > 3.0 * rounding(far)?.zone().mm() {
+        if apart > ONE_NET * res.zone().mm() {
             return None;
         }
         (Surface::Nurbs(Arc::new(net)), Length::from_mm(apart))
