@@ -161570,7 +161570,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   chain, read convex from the lower piece, so the asked edge stayed sharp and the stub was rounded (rounds of 5.018 and 6, a chamfer of 6; at 4 refused). Only pieces that are not convex are
   asked now. A chamfer builds, its fill standing on the chamfer's plane: at fill 1, chamfers of 4 and 6 take 490.092519 and 1111.135548, worked out by hand in the test. A round is refused by
   name (`BL14h`, the fill's end on the round and its cap): a wrong body before at 5.018 and 6.
-- A face the second pass makes on a piece of an asked edge is told as the asked edge's (`MadeFace::edge`), as `in_turns` does; it named the piece, which the input body does not have.
+- Made faces are named by the edge: a piece's face by the asked edge, and its chain by the plan's link that holds that edge (`named_by_plan`), in both passes, for a carried round and for tied
+  chamfers. The chain was the first of the same ask, the wrong one wherever an ask holds several, and the carry's guard against cutting into a fill reads it.
 - Not covered (row PF8578): a concave edge that meets the blended edge at its other vertex. Their corner is built jointly, so the passes are not split and the blend is still cut on the bevel's
   plane. Tab with a step out to `y = -40` at `x = 0`, its inner edge filled at 2: an equal chamfer of 4 takes 457.498520, 0.166667 more than the fill first and the chamfer then (457.331853).
   Rounds there have a joint corner of their own, so neither order gives their truth; as before this row.

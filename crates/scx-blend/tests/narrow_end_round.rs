@@ -13,7 +13,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend_with};
 use scx_bodyq::nurbs_twin;
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -21,6 +21,7 @@ use scx_check::Scope;
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -451,6 +452,34 @@ fn root(b: &Brep) -> EdgeId {
     upright(b, -3.0, 0.0)
 }
 
+/// Every face `out` made of `asks` on `body` is in the result, rounds an edge of its own ask and
+/// names the chain of the body's own plan that holds that edge; every pick has a face.
+fn told_as_asked(body: &Brep, asks: &[BlendAsk], out: &Blended, what: &str) {
+    let plan = scx_blend::plan(
+        body,
+        asks,
+        Document::default().resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{what}: {e}"));
+    for m in &out.made {
+        assert!(out.done.body.face(m.face()).is_some(), "{what}: {m:?}");
+        assert!(asks[m.ask()].edges.contains(&m.edge()), "{what}: {m:?}");
+        let chain = &plan.chains()[m.chain()];
+        assert!(
+            chain.chain().links().iter().any(|l| l.covers(m.edge())),
+            "{what}: {m:?} is not of its chain"
+        );
+    }
+    for e in asks.iter().flat_map(|a| &a.edges) {
+        assert!(
+            out.made.iter().any(|m| m.edge() == *e),
+            "{what}: {e:?} has no face"
+        );
+    }
+}
+
 /// What is asked of the body one turn is given.
 type Turn<'a> = &'a dyn Fn(&Brep) -> Vec<BlendAsk>;
 
@@ -480,12 +509,12 @@ fn a_concave_edge_asked_too_leaves_the_blend_at_the_bevels_foot() {
         let mut at = body.clone();
         for asks in turns {
             let asks = asks(&at);
-            at = within(proofs, true, |cx| {
+            let out = within(proofs, true, |cx| {
                 blend_with(&at, &asks, &BlendOptions::default(), cx)
             })
-            .unwrap_or_else(|e| panic!("{what}: {e}"))
-            .done
-            .body;
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            told_as_asked(&at, &asks, &out, what);
+            at = out.done.body;
         }
         let full = within(proofs, true, |cx| scx_check::check(&at, cx, Scope::Full)).unwrap();
         assert!(full.list.is_empty(), "{what}: {full:?}");
@@ -521,9 +550,21 @@ fn a_concave_edge_asked_too_leaves_the_blend_at_the_bevels_foot() {
                 let edges = vec![long(b, -10.0), root(b), long(b, 10.0)];
                 vec![sharp(edges, Ask::Round(r))]
             };
+            let back = |b: &Brep| {
+                let mut asks = all(b);
+                asks[0].edges.reverse();
+                asks
+            };
             let want = 2.0 * takes_beside(&sides[..2], Ask::Round(r)) - fill(r);
             let what = format!("tail {tail}, one ask of {r}");
             check(&body, &[&all], want, Proofs::Sample, &what);
+            check(
+                &body,
+                &[&back],
+                want,
+                Proofs::Prove,
+                &format!("{what}, reversed"),
+            );
         }
     }
 }
@@ -574,13 +615,7 @@ fn the_concave_edge_at_the_bevels_foot_is_filled_above_the_blend() {
                 blend_with(&body, &asked, &BlendOptions::default(), cx)
             })
             .unwrap_or_else(|e| panic!("chamfer {d}: {e}"));
-            // the fill's face is told as the asked edge's
-            assert!(
-                made.made
-                    .iter()
-                    .any(|m| m.edge() == upright(&body, -63.0, -7.0)),
-                "chamfer {d}"
-            );
+            told_as_asked(&body, &asked, &made, &format!("chamfer {d}"));
             let done = made.done.body;
             let full = within(proofs, true, |cx| scx_check::check(&done, cx, Scope::Full)).unwrap();
             assert!(full.list.is_empty(), "chamfer {d}: {full:?}");
@@ -597,7 +632,13 @@ fn the_concave_edge_at_the_bevels_foot_is_filled_above_the_blend() {
             let made = within(proofs, true, |cx| {
                 blend_with(&body, &asked, &BlendOptions::default(), cx)
             });
-            assert!(made.is_err(), "round {r}");
+            // by the end's own name, no defect
+            let refused = made.err().unwrap();
+            assert!(
+                matches!(refused, InsertError::EndFaces { .. })
+                    && refused.kind() == ErrorKind::Unsupported,
+                "round {r}: {refused:?}"
+            );
         }
     }
 }
