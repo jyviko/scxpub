@@ -144,7 +144,7 @@ use scx_ssi::general::March;
 use scx_surface::{Bracket, Flaw};
 
 use crate::clearance;
-use crate::cross;
+use crate::cross::{self, Touching};
 use crate::curves;
 use crate::error::CheckError;
 use crate::fold;
@@ -1071,7 +1071,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     charged(cx, |cx, budget| {
         let (class, _) = classify(body);
-        let crossed = cross::run(body, false, budget, cx.stop)?;
+        let crossed = cross::run(body, Touching::Unasked, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1114,7 +1114,7 @@ pub fn faces_cross_new(
             .into_iter()
             .filter(|(a, b)| !(kept.contains(a) && kept.contains(b)))
             .collect();
-        let crossed = cross::run_pairs(body, &pairs, false, budget, cx.stop)?;
+        let crossed = cross::run_pairs(body, &pairs, Touching::Unasked, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1195,7 +1195,7 @@ pub fn faces_cross_since(
     charged(cx, |cx, budget| {
         let (class, _) = classify(body);
         let pairs = pairs_since(body, base);
-        let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
+        let crossed = cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1251,7 +1251,7 @@ pub fn faces_cross_of_capped(
         let crossed = cross::run_pairs_capped(
             body,
             &pairs,
-            false,
+            Touching::Unasked,
             March::PROVED,
             gaps::Lifts::SEARCHED,
             cap,
@@ -1305,8 +1305,15 @@ pub fn faces_cross_lifted(
             .into_iter()
             .filter(|&(a, b)| keep(a, b))
             .collect();
-        let crossed =
-            cross::run_pairs_lifted(body, &pairs, false, March::PROVED, lifts, budget, cx.stop)?;
+        let crossed = cross::run_pairs_lifted(
+            body,
+            &pairs,
+            Touching::Unasked,
+            March::PROVED,
+            lifts,
+            budget,
+            cx.stop,
+        )?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1357,7 +1364,7 @@ pub fn faces_cross_except(
             .into_iter()
             .filter(|&(a, b)| !decided.contains(&(a, b)) && !decided.contains(&(b, a)))
             .collect();
-        let crossed = cross::run_pairs(body, &pairs, false, budget, cx.stop)?;
+        let crossed = cross::run_pairs(body, &pairs, Touching::Unasked, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1449,12 +1456,45 @@ pub fn faces_cross_pairs_marched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    pairs_asked(body, pairs, Touching::Unasked, march, budget, stop)
+}
+
+/// The findings and the undecided of the given pairs, each in [`faces_cross`]'s order.
+fn pairs_asked(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    touch: Touching,
+    march: March,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
-    let crossed = cross::run_pairs_marched(body, pairs, false, march, budget, stop)?;
+    let crossed = cross::run_pairs_marched(body, pairs, touch, march, budget, stop)?;
     let (mut list, mut undecided) = (crossed.list, crossed.undecided);
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
     Ok((list, undecided))
+}
+
+/// [`faces_cross_pairs`], and of each pair that shares no edge and does not cross, whether it
+/// touches where no vertex the two share holds it, whatever their shells: the test [`check`]
+/// makes of shells apart ([`Finding::ShellsTouch`], [`Undecided::ShellsTouch`]). For a caller
+/// joining bodies, to which faces that meet only on the boundary of one tell that one runs into
+/// the other (a sheet down through an edge of a solid, row `PF6547`).
+///
+/// A pair that shares an edge is asked only whether it crosses: a contact of the two elsewhere,
+/// along another edge of one of them, is not looked for.
+///
+/// # Errors
+///
+/// As [`faces_cross_pairs`].
+pub fn faces_touch_pairs(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    pairs_asked(body, pairs, Touching::Any, March::PROVED, budget, stop)
 }
 
 /// Checks `body` over `scope`. Reads only: the body and the document are as they were. In
@@ -2275,7 +2315,8 @@ fn checked(
                 unchecked.dedup();
             }
             if let Some(pairs) = pairs {
-                let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
+                let crossed =
+                    cross::run_pairs(body, &pairs, Touching::ShellsApart, budget, cx.stop)?;
                 list.extend(crossed.list);
                 // Under Proofs::Sample a pair the crossing test could not settle is owed, not
                 // undecided (row PF4322, ruled 12-15); a proved crossing stays a finding.

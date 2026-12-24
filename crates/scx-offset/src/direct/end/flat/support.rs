@@ -128,6 +128,11 @@ fn length([x, y, z]: V) -> Ivl {
 /// A plane as stored: a point on it and its outward normal.
 pub(super) type Side = (Point3, Vec3);
 
+/// How far `x` stands over the plane `to`.
+pub(super) fn over(x: Point3, (q, m): Side) -> Ivl {
+    dot(between(q, x), stored(m))
+}
+
 /// The wall of a round bar.
 pub(super) struct Wall {
     o: Point3,
@@ -146,6 +151,29 @@ impl Wall {
             z: stored(at.z().as_vec()),
             r: r.into(),
         }
+    }
+
+    /// The wall of the cylinder through the rim where the plane `cap`, square to the axis to
+    /// rounding, ends a cone: `radius` at the frame's origin and `slope` along its axis.
+    pub(super) fn taper(at: &Frame, [radius, slope]: [f64; 2], cap: Side) -> Self {
+        let mut wall = Self::new(at, radius);
+        let mut m = stored(cap.1);
+        if dot(wall.z, m).hi < 0. {
+            m = m.map(neg);
+        }
+        let square = dot(wall.z, m);
+        let station = dot(between(wall.o, cap.0), m).div_ulp(square);
+        let r = add(wall.r, mul(slope.into(), station));
+        // A rim point stands off that station by no more than its radius times the lean, and
+        // twice that covers what the slope makes of it for a lean of rounding.
+        let lean = length(cross(wall.z, m)).div_ulp(square).hi;
+        let off = 2. * lean * slope.abs() * r.hi.abs();
+        wall.r = add(r, Ivl::new(-off, off));
+        wall
+    }
+
+    pub(super) fn radius(&self) -> Ivl {
+        self.r
     }
 
     /// The radius times the part of `w` across the axis. The stored axes are unit and square
@@ -294,6 +322,61 @@ impl Wall {
     }
 }
 
+/// A ball, or a ring torus: the points within `minor` of a circle of radius `major` about `o`,
+/// square to `z`. A ball's circle is its centre.
+pub(super) struct Round {
+    o: Point3,
+    z: V,
+    major: Ivl,
+    minor: Ivl,
+}
+
+impl Round {
+    pub(super) fn ball(at: &Frame, r: f64) -> Self {
+        Self::ring(at, 0., r)
+    }
+
+    pub(super) fn ring(at: &Frame, major: f64, minor: f64) -> Self {
+        Self {
+            o: at.origin(),
+            z: stored(at.z().as_vec()),
+            major: major.into(),
+            minor: minor.into(),
+        }
+    }
+
+    /// The highest value of `(y - o) . w` on it.
+    fn reach(&self, w: V) -> Ivl {
+        let across = length(cross(self.z, w)).div_ulp(length(self.z));
+        add(mul(self.major, across), mul(self.minor, length(w)))
+    }
+
+    /// How far it reaches past the plane, and past its centre in that direction.
+    pub(super) fn height(&self, (p, n): Side) -> [Ivl; 2] {
+        let n = stored(n);
+        let reach = self.reach(n);
+        [add(dot(between(p, self.o), n), reach), reach].map(|x| x.div_ulp(length(n)))
+    }
+
+    /// As [`Wall::apart`], for the whole of it and equal weights.
+    pub(super) fn apart(&self, (p, n): Side, (q, m): Side, clear: f64) -> bool {
+        let (n, m) = (stored(n), stored(m));
+        let to = add(dot(between(p, self.o), n), dot(between(q, self.o), m));
+        add(self.reach(plus(n, m)), to).hi < -clear
+    }
+
+    /// Upper bounds for what lies past a plane along the axis, no higher than `left`: the area
+    /// of its flat, and its volume. The flat lies in the rectangle of the half chords that the
+    /// outer circle and the tube have at that depth, `sqrt(2 r left)` for each radius `r`. None
+    /// where no bound is known.
+    pub(super) fn cap(&self, left: Ivl) -> Option<[f64; 2]> {
+        let left = Ivl::new(left.lo.max(0.), left.hi.max(0.));
+        let radii = mul(add(self.major, self.minor), self.minor);
+        let area = mul(8_f64.into(), mul(left, sqrt(radii)));
+        known([area.hi, mul(area, left).hi])
+    }
+}
+
 /// The upper bounds of an area and a volume, where they are ones.
 fn known(bounds: [f64; 2]) -> Option<[f64; 2]> {
     bounds
@@ -428,6 +511,38 @@ mod tests {
                 assert!(area <= flat * (1. + 1e-6), "{area} {flat}");
                 assert!(bound >= flat * depth * (1. - 1e-12));
             }
+        }
+    }
+
+    /// A cone of radius 11 at its base and 10 at 16 above it, and a ball of radius 11: each ends
+    /// exactly at the plane that touches it, wherever along the plane that one is anchored.
+    #[test]
+    fn a_taper_and_a_ball_end_at_the_plane_that_touches_them() {
+        for y in [0., 1e8] {
+            let foot = Frame::new(Point3::new(-1., 1., 0.), Vec3::Z, Vec3::X).unwrap();
+            for (z, r) in [(0., 11.), (16., 10.)] {
+                let cap = (Point3::new(4., 5., z), Vec3::Z);
+                let disk = Wall::taper(&foot, [11., -0.0625], cap);
+                assert_eq!(disk.radius(), Ivl::from(r));
+                let side = (Point3::new(r - 1., y, 3.), Vec3::X);
+                assert_eq!(disk.height(cap, side), [0., r].map(Ivl::from));
+            }
+            let ball = Round::ball(&foot, 11.);
+            let side = (Point3::new(10., y, 3.), Vec3::X);
+            assert_eq!(ball.height(side), [0., 11.].map(Ivl::from));
+            // Planes 9 from the centre and square to each other: a point past both would be
+            // 9 sqrt 2 = 12.7 from it. At 7 they meet inside the ball.
+            for (h, apart) in [(9., true), (7., false)] {
+                let one = (Point3::new(h - 1., y, 0.), Vec3::X);
+                let two = (Point3::new(0., 1. + h, 0.), Vec3::Y);
+                assert_eq!(ball.apart(one, two, 1e-5), apart);
+            }
+            // The cap of height h has the area pi h (2 r - h) and less than h times that.
+            let [area, bound] = ball.cap(1e-5.into()).unwrap();
+            assert!(
+                area > 22e-5 * core::f64::consts::PI && area < 1.3 * 22e-5 * core::f64::consts::PI
+            );
+            assert!(bound >= area * 1e-5 && bound < area * 1e-5 * (1. + 1e-12));
         }
     }
 }

@@ -1158,7 +1158,7 @@ impl Draft {
                     // is at a pole, the check's 9 samples and 10 probes per pole.
                     if let (Ok((pc, _)), Mode::Exact(..) | Mode::Fit(_)) = (&exact, &*mode)
                         && ends_at_pole(surface, curve, interval, zone + re)
-                        && dog_legs(surface, pc, interval, zone + re)
+                        && dog_legs(surface, pc, interval, (zone + re, zone))
                     {
                         exact = Err(PcurveError::NoClosedForm {
                             curve: CurveKind::of(curve),
@@ -4612,7 +4612,9 @@ impl Fitter<'_> {
         // Not a form the check reads as a dog-leg at a pole the curve ends at (PF3997: a
         // weld's circle, off the ball by its gap, cut beside the pole): the fit holds `u`
         // there. Asked before the gap's search, and before the form is kept for the edge.
-        if ends_at_pole(surface, curve, interval, sum) && dog_legs(surface, &pc, interval, sum) {
+        if ends_at_pole(surface, curve, interval, sum)
+            && dog_legs(surface, &pc, interval, (sum, t.zone))
+        {
             return None;
         }
         let gap = certified_gap(

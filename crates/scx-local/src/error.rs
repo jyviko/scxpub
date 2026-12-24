@@ -11,7 +11,8 @@ use core::fmt;
 
 use scx_bodyq::BodyqError;
 use scx_brep::{
-    Absent, EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull,
+    Absent, EdgeId, Entity, FaceId, FinishCause, OpenError, PcurveWriteError, ReverseError,
+    TableFull,
 };
 use scx_curve::CurveError;
 use scx_make::{EditableError, MakeError};
@@ -398,6 +399,15 @@ impl From<scx_surface::one_to_one::Halted> for LocalError {
 impl From<TableFull> for LocalError {
     fn from(e: TableFull) -> Self {
         Self::Defect(LocalDefect::Full(e))
+    }
+}
+
+impl From<OpenError> for LocalError {
+    fn from(e: OpenError) -> Self {
+        match e {
+            OpenError::Full(e) => e.into(),
+            OpenError::Absent(e) => e.into(),
+        }
     }
 }
 

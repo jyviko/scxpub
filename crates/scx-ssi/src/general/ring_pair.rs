@@ -319,7 +319,7 @@ impl Walk for Ring<'_> {
         if curv.is_finite() {
             to = to.min(up(near + 0.125 * curv * dv * dv + a.fe.max(b.fe)));
         }
-        Bounds { on, to }
+        Bounds { on, to, cross: to }
     }
 
     fn bar(&self) -> f64 {

@@ -22,6 +22,7 @@ mod faces_cross_resting_corner;
 mod faces_cross_shared;
 mod faces_cross_stalled_knot;
 mod faces_cross_turned_wall;
+mod faces_cross_unplaced;
 mod faulty;
 mod gaps;
 mod gaps_deferred;
