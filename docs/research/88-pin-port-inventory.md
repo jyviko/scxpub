@@ -152977,7 +152977,8 @@ test of each open plane face, not measured on other shells.
   A boss alone and beside a window, on a rod, a tube and in a bore, on two turns: one lump, closed volume, solid under the foot, eight or four sides
   named; beside a shallow pocket, a thin tube's window, or a window on the same rim, `Meets`. A printed patch, a groove round land, a hollow boss.
   A pocket's floor of the wall's radius leaning 1e-4 rad under it, written three ways: sunk by 1 `Meets`, raised by 1 the closed volume. Land parted from the
-  wall by a groove 0.01 wide, straight and slanted, raised and sunk by 0.5: closed volumes. Units: `apart` at the origin and 2^24 from it, either lean;
+  wall by a groove 0.01 wide, straight, raised and
+  sunk by 0.5, and slanted, sunk: closed volumes (raised over slanted land the slab's offset is refused, at any width of groove). Units: `apart` at the origin and 2^24 from it, either lean;
   `apart`
   against sampled points of leaning, offset cylinders; `inside` on a printed patch in, beside, across and along a loop.
 - Not done: more of the wall that lies where the sketch touches it is still `AmbiguousWall`, as at the pin.

@@ -844,23 +844,25 @@ fn sunk_round_a_window_a_profile_breaks_out_of_nothing_but_the_window() {
 #[test]
 fn land_close_inside_a_loop_goes_with_the_wall() {
     const W: f64 = 0.01;
+    // clear of the ruling the sketch touches the wall in
+    const X: [f64; 2] = [0.3, 1.5];
     let cut = |a: &Brep, b: &Brep| {
         with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
             .unwrap()
             .body
     };
     let ring = cut(
-        &box_of([-1.5, 9.0, 6.0], [1.5, 12.0, 9.0]),
-        &box_of([W - 1.5, 5.0, 6.0 + W], [1.5 - W, 13.0, 9.0 - W]),
+        &box_of([X[0], 9.0, 6.0], [X[1], 12.0, 9.0]),
+        &box_of([X[0] + W, 5.0, 6.0 + W], [X[1] - W, 13.0, 9.0 - W]),
     );
     let straight = cut(&short_rod(R), &ring);
     // the two ends on planes z = c + 0.3 x: ellipse arcs on the wall
-    let slab = |lo: f64, hi: f64, x: f64, y: [f64; 2]| {
+    let slab = |lo: f64, hi: f64, x: [f64; 2], y: [f64; 2]| {
         let c = [
-            [hi - 0.3 * x, -x],
-            [hi + 0.3 * x, x],
-            [lo + 0.3 * x, x],
-            [lo - 0.3 * x, -x],
+            [hi + 0.3 * x[0], x[0]],
+            [hi + 0.3 * x[1], x[1]],
+            [lo + 0.3 * x[1], x[1]],
+            [lo + 0.3 * x[0], x[0]],
         ];
         scx_make::extrude(
             &polygon(&c),
@@ -872,16 +874,20 @@ fn land_close_inside_a_loop_goes_with_the_wall() {
         .body
     };
     let slanted = cut(
-        &slab(6.0, 9.0, 1.5, [9.0, 12.0]),
-        &slab(6.0 + W, 9.0 - W, 1.5 - W, [5.0, 13.0]),
+        &slab(6.0, 9.0, X, [9.0, 12.0]),
+        &slab(6.0 + W, 9.0 - W, [X[0] + W, X[1] - W], [5.0, 13.0]),
     );
     let slanted = cut(&short_rod(R), &slanted);
     // both have the heights 3 and 3 - 2 W over every x
     let share = (3.0 - 2.0 * W) / 3.0;
-    let open = 3.0 * arc(-1.5, 1.5) - 3.0 * share * arc(W - 1.5, 1.5 - W);
-    let held = |rr: f64| slot(-1.5, 1.5, R, rr) - share * slot(W - 1.5, 1.5 - W, R, rr);
-    for (what, body) in [("straight", straight), ("slanted", slanted)] {
-        for depth in [0.5, -0.5] {
+    let open = 3.0 * arc(X[0], X[1]) - 3.0 * share * arc(X[0] + W, X[1] - W);
+    let held = |rr: f64| slot(X[0], X[1], R, rr) - share * slot(X[0] + W, X[1] - W, R, rr);
+    // Raised, the slanted land is refused by the slab's offset, however wide its groove.
+    for (what, body, depths) in [
+        ("straight", straight, &[0.5, -0.5][..]),
+        ("slanted", slanted, &[-0.5]),
+    ] {
+        for &depth in depths {
             let rr = R + depth;
             let want = if depth > 0.0 {
                 wrapped(20.0 - open, R, rr)
