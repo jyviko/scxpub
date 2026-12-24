@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 
-use super::{Bound, bound, comes_past, other_foot};
+use super::{Bound, Crossed, Seen, bound, comes_past, other_foot};
 
 /// The plane of the body's face.
 fn plane_of(body: &Brep, face: FaceId) -> scx_surface::Plane {
@@ -96,7 +96,29 @@ fn mirrored(s: &Segment) -> Segment {
 /// neither is established.
 #[allow(clippy::option_option)]
 fn read(ring: &[Segment], feet: &[usize], reach: f64) -> Option<Option<(usize, bool)>> {
-    let [a, b] = [false, true].map(|flip| {
+    let [a, b] = both(ring, feet, reach).map(|found| {
+        found.map(|b| match b {
+            Bound::Across { feet, whole, .. } => Some((feet.len(), whole)),
+            Bound::Around => None,
+        })
+    });
+    assert_eq!(a, b);
+    a
+}
+
+/// How far past the plane [`bound`] says the walls stand that end the blend, on the outline and on
+/// it mirrored; the outer `None` where no walls end it.
+#[allow(clippy::option_option)]
+fn how_far(ring: &[Segment], feet: &[usize], reach: f64) -> [Option<Option<f64>>; 2] {
+    both(ring, feet, reach).map(|found| match found? {
+        Bound::Across { past, .. } => Some(past),
+        Bound::Around => None,
+    })
+}
+
+/// [`bound`] past the end of side 0 of the outline, and of it mirrored.
+fn both(ring: &[Segment], feet: &[usize], reach: f64) -> [Option<Bound>; 2] {
+    [false, true].map(|flip| {
         let ring = ring.iter();
         let ring = ring.map(|s| if flip { mirrored(s) } else { *s }).collect();
         let (body, face, sides) = plate(ring);
@@ -112,16 +134,11 @@ fn read(ring: &[Segment], feet: &[usize], reach: f64) -> Option<Option<(usize, b
             is_foot,
         )
         .unwrap();
-        found.map(|b| match b {
-            Bound::Across { feet, whole, .. } => {
-                assert_eq!(feet, mine[..feet.len()]);
-                Some((feet.len(), whole))
-            }
-            Bound::Around => None,
-        })
-    });
-    assert_eq!(a, b);
-    a
+        if let Some(Bound::Across { feet, .. }) = &found {
+            assert_eq!(*feet, mine[..feet.len()]);
+        }
+        found
+    })
 }
 
 /// [`read`] of straight sides, where it must be known.
@@ -175,6 +192,72 @@ fn a_side_that_comes_to_the_far_edge_bounds_the_opening() {
         [3.2, -15.0],
     ];
     assert_eq!(over(&bent, &[1, 2], 5.0), Some((2, true)));
+}
+
+/// Row `PF6593` (t2, 1251C): how far past the plane the walls stand is read no deeper than the
+/// blend is. The side goes from (1, 15) to (3, 15 + 2 k), so at depth `r` it is `k (r - 1)` past:
+/// 5 at 2 deep for `k = 5`, where a depth `2^-17` greater gives 5.000038. The same from either
+/// end of the edge, with the side divided at 2, and however steep it is there.
+#[test]
+fn how_far_past_the_plane_the_walls_stand_is_read_as_deep_as_the_blend_is() {
+    for k in [5.0, 500.0, 5e3] {
+        for r in [1.5, 2.0, 2.5, 3.0, 5.0] {
+            let want = k * (f64::min(r, 3.0) - 1.0);
+            let whole = window(0.0, -k).to_vec();
+            let mut parted = whole.clone();
+            parted.insert(3, [2.0, 15.0 + k]);
+            let turned = [1, 0, 5, 4, 3, 2].map(|i: usize| whole[i]).to_vec();
+            for (ring, feet) in [
+                (whole, vec![1, 2]),
+                (turned, vec![1, 2]),
+                (parted, vec![1, 2, 3]),
+            ] {
+                for past in how_far(&sides_of(&ring), &feet, r) {
+                    let past = past.unwrap().unwrap();
+                    assert!((past - want).abs() <= 1e-5, "{k} {r}: {past} for {want}");
+                }
+            }
+        }
+    }
+    // a side that draws back stands nowhere past it, and a post's round foot, of radius 3 about
+    // (1, 13), is as far past as where the blend's depth meets it
+    assert_eq!(
+        how_far(&sides_of(&window(0.0, 1.0)), &[1, 2], 2.0),
+        [Some(Some(0.0)); 2]
+    );
+    let p = Point2::new;
+    let (from, to) = (p(1.0, 10.0), p(1.0, 16.0));
+    let (ring, feet) = posted(&[Segment::arc(p(1.0, 13.0), from, to, Sense::Forward)]);
+    for past in how_far(&ring, &feet, 3.5) {
+        let want = 3.0 - 2.75_f64.sqrt();
+        assert!((past.unwrap().unwrap() - want).abs() <= 1e-5, "{past:?}");
+    }
+}
+
+/// How far past is not said where it is not established: no place found where the foot gets as
+/// deep as the blend, or one across which the distance changes by more than the tolerance.
+#[test]
+fn how_far_past_the_plane_is_not_said_where_it_is_not_established() {
+    let v = Vec3::new;
+    let seen = Seen {
+        from: Point3::new(0.0, 0.0, 0.0),
+        into: v(1.0, 0.0, 0.0),
+        away: v(0.0, 1.0, 0.0),
+    };
+    let foot = nurbs(1, &[[1.0, 0.0], [3.0, 10.0]]);
+    let run = [(&foot, [0.0, 1.0])];
+    let said = |crossed| seen.farthest(&run, crossed, 1e-5);
+    assert!((said(Crossed::Never).unwrap() - 10.0).abs() < 1e-9);
+    assert!((said(Crossed::In([0.5, 0.5])).unwrap() - 5.0).abs() < 1e-9);
+    assert_eq!(said(Crossed::In([0.5, 0.6])), None);
+    assert_eq!(said(Crossed::Unread), None);
+    // never as deep as asked: no place
+    let crossing = |reach| seen.crossing(&foot, [0.0, 1.0], reach, 1e-5);
+    assert_eq!(crossing(3.5), Crossed::Unread);
+    let Crossed::In([a, b]) = crossing(2.0) else {
+        panic!("no place");
+    };
+    assert!(a <= 0.5 && 0.5 <= b && b - a < 1e-6, "{a} {b}");
 }
 
 /// A run that goes off at the side (a step) or comes back to the front (a post) bounds nothing

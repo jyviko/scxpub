@@ -157954,7 +157954,8 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - **One end's walls are enough** (Brett, D132): a chamfer and a round alike follow a recess at one end of the edge to its far wall, with a wall, a recess or nothing at the other end. (They kept to the wall's
   plane where the other end was open: round 5 took 115.17928 for 121.68177; chamfer 5 was refused, now 345.) A step has no far wall, and a column is gone round: both keep the shelf, PF6353's round and PF7133's chamfer.
 - **The blend says how far past its edge it runs** (`WarningKind::BlendRanPastEnd`, D132): the picked edge, its end, and the distance past the plane of the wall that ends it, read with the decision
-  (`Bound::Across::past`) and given where the route into the walls built the body; with one wall or two, once each end, and only beyond the resolution.
+  (`Bound::Across::past`), no deeper than the blend's setback on that face (a chamfer of two distances by the one there), to within the resolution, and given where the route into the walls built the body; with one wall or two, once each end, and only beyond the resolution.
+  Where it is not established so closely (`Seen::farthest`: no place found where the foot gets as deep as the blend, a foot not read, no section with a setback) the warning gives no distance.
 - **A blend that fits on the ceiling stops at the picked end** (PF7818, ruled 12-24), without a warning (`insert::past_end`): its contact is on the ceiling along the whole edge and up to the end wall's plane. At exact
   fit it fits still. Once it reaches past the ceiling, that end follows the recess and `BlendRanPastEnd` says how far. Each end is decided by itself; a chamfer of two distances goes by the one on the ceiling; a short wall
   alone, a step, is no recess. The jump at the size of the ceiling is meant: 135 at 3, 145 just past it beside a recess 5 wide. Before, a round, and a chamfer that stops, were refused naming 0.99 beside a recess 5 wide and
@@ -157966,7 +157967,7 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - **An edge that stands on a wall's top keeps its shelf** (D132; `opening::other_foot`): the column beside a step (PF6353, PF7133) reads on its own face as a recess does, 1 deep, on past the end and back to a far wall. The edge's
   other face tells them apart, up front: beside a recess it, the wall's front, goes on past the edge's end; at the column it ends on the step's top, a wall's foot there too, and the blend has nothing to lie on farther along.
 - **With one end open, a run that is not read is not followed** (`WallBand::follows`, `round_into_wall::ends_on`). Between two walls the refusal names the foot.
-- **Nets** (after PF6951): the ceiling is read as the plane it is proved to be (`flat::Flats`), and the blend is the one on the body as made. With geometry promotion off no face is so read: the same body, or a refusal by name.
+- **Nets** (after PF6951): the ceiling is read as the plane it is proved to be (`flat::Flats`), and the blend is the one on the body as made, but for a size that fits beside a recess, still refused `Corner End(RunsOut)` with geometry promotion on or off. With geometry promotion off no face is so read: the same body, or a refusal by name.
 - A ceiling that goes on wider behind the walls is refused where the wall's own back runs level to it too: how far out the walls stand is read as far as they first are at their deepest. The test for it had the wrong sizes, and
   built as described the blend took 406.
 - A foot that leaves the edge in the edge's own line (a hole's rim that touches a wall) has no plane across the edge: past the end is then read along the edge (`opening::seen_from`).

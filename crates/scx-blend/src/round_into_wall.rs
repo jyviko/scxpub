@@ -210,8 +210,9 @@ struct EndWall {
     /// planes of the others that do.
     plane: Option<(Point3, Vec3)>,
     others: Vec<(Point3, Vec3)>,
-    /// How far past the wall's plane the blend runs on to the run's walls ([`Bound::Across`]).
-    ran: f64,
+    /// How far past the wall's plane the blend runs on to the run's walls ([`Bound::Across`]);
+    /// `None` where that is not established.
+    ran: Option<f64>,
     /// The picked edge, its end on the wall, and its unit direction out of it there.
     pick: EdgeId,
     beyond: (Point3, Vec3),
@@ -236,7 +237,7 @@ impl EndWall {
             run: None,
             plane: None,
             others: Vec::new(),
-            ran: 0.0,
+            ran: Some(0.0),
             pick,
             beyond: end_on(body, g, pick)?,
         })
@@ -1269,6 +1270,15 @@ fn runs_on(body: &Brep, [g, pick]: [EdgeId; 2], tolerance: f64) -> Option<RunOn>
     Some(crate::flat::line_of(curve, *interval, tolerance).map(|_| end))
 }
 
+/// How deep a pick's blend is on one face of its edge.
+#[derive(Debug, Clone, Copy)]
+enum Deep {
+    /// Its section's setback there.
+    Setback(f64),
+    /// It has no section read ([`section_of`]): no deeper than this ([`cut_reach`]).
+    Within(f64),
+}
+
 /// What the feet `run` do past the end of the edge `pick` that the foot `foot` leaves on the plane
 /// `face`, for its blend `deep` deep there ([`bound`]). An edge that stands on the wall's top is
 /// left with a shelf ([`other_foot`]), and so is one whose other end is open where the run is not
@@ -1282,7 +1292,7 @@ fn ends_on(
     body: &Brep,
     ((face, plane), [foot, pick]): ((FaceId, &Plane), [EdgeId; 2]),
     run: &[EdgeId],
-    (deep, size): (f64, f64),
+    (deep, size): (Deep, f64),
     tol: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Bound>, InsertError> {
@@ -1296,7 +1306,12 @@ fn ends_on(
             return Ok(Some(Bound::Around));
         }
         let own = |e| Ok::<_, InsertError>(run.contains(&e));
-        if let Some(read) = bound(body, (face, plane), [foot, pick], deep, tol, own)? {
+        let (Deep::Setback(reach) | Deep::Within(reach)) = deep;
+        if let Some(mut read) = bound(body, (face, plane), [foot, pick], reach, tol, own)? {
+            if let (Deep::Within(_), Bound::Across { past, .. }) = (deep, &mut read) {
+                // (how far past at a depth that is no setback: none is none at a less depth too)
+                *past = past.filter(|&past| past <= tol);
+            }
             return Ok(Some(read));
         }
         let [a, b] = match opening::beside(body, face, pick) {
@@ -1638,7 +1653,7 @@ fn plan(
     picked: &[EdgeId],
     (size, carry, stand): (f64, bool, bool),
     judged: &[Reached],
-    reach: impl Fn(EdgeId, &mut Cx<'_>) -> Result<f64, InsertError>,
+    reach: impl Fn(EdgeId, FaceId, &mut Cx<'_>) -> Result<Deep, InsertError>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<WallColumn>, InsertError> {
     let mut columns = Vec::new();
@@ -1910,11 +1925,11 @@ fn plan(
                                 continue;
                             };
                             let mut others = Vec::new();
-                            let mut ran = 0.0;
+                            let mut ran = Some(0.0);
                             // (walls that stand on their half-spaces' union hold all past the
                             // end's own plane)
                             if walls.convex {
-                                let deep = reach(q, cx)?;
+                                let deep = reach(q, f, cx)?;
                                 let at = ((f, natural), [g, q]);
                                 match ends_on(body, at, &feet, (deep, size), resolution, cx)? {
                                     // (flat walls: their feet are straight, and none leads back)
@@ -2193,9 +2208,9 @@ fn plan(
                         let Some(wall) = EndWall::new(body, [end, pick], (o, past)) else {
                             continue;
                         };
-                        let deep = reach(pick, cx)?;
+                        let deep = reach(pick, f, cx)?;
                         let at = ((f, natural), [end, pick]);
-                        let mut ran = 0.0;
+                        let mut ran = Some(0.0);
                         let stands = match ends_on(body, at, &run, (deep, size), resolution, cx)? {
                             Some(Bound::Across {
                                 feet: by,
@@ -3330,9 +3345,10 @@ fn carried_solid(
 }
 
 /// The warnings that a blend runs on past an end of its picked edge by more than `tol`, to the
-/// walls of the columns that stand there: one each end, the farthest of its faces.
+/// walls of the columns that stand there: one each end, the farthest of its faces, with no
+/// distance where that of one is not established.
 fn ran_past(body: &Brep, columns: &[WallColumn], tol: f64) -> Vec<Warning> {
-    let mut found: BTreeMap<(EdgeId, VertexId), f64> = BTreeMap::new();
+    let mut found: BTreeMap<(EdgeId, VertexId), Option<f64>> = BTreeMap::new();
     for end in columns.iter().flat_map(|c| &c.ends) {
         let near = |v: &VertexId| {
             let at = body.vertex(*v).map(scx_brep::Vertex::point);
@@ -3342,9 +3358,9 @@ fn ran_past(body: &Brep, columns: &[WallColumn], tol: f64) -> Vec<Warning> {
         let Some(at) = ends.min_by(|a, b| near(a).total_cmp(&near(b))) else {
             continue;
         };
-        if end.ran > tol {
-            let by = found.entry((end.pick, at)).or_insert(0.0);
-            *by = by.max(end.ran);
+        if end.ran.is_none_or(|by| by > tol) {
+            let by = found.entry((end.pick, at)).or_insert(Some(0.0));
+            *by = by.zip(end.ran).map(|(a, b)| a.max(b));
         }
     }
     found
@@ -3353,7 +3369,7 @@ fn ran_past(body: &Brep, columns: &[WallColumn], tol: f64) -> Vec<Warning> {
             entity: Entity::Edge(edge),
             kind: WarningKind::BlendRanPastEnd {
                 end,
-                by: Mm::new(by),
+                by: by.map(Mm::new),
             },
         })
         .collect()
@@ -3522,17 +3538,23 @@ fn all_into_walls(
         Route::Chosen(all) => all,
         Route::PinRetry => &[],
     };
-    // how deep a pick's blend is on its faces, read only where a wall ends the pick
-    let deep = |e: EdgeId, cx: &mut Cx<'_>| -> Result<f64, InsertError> {
-        let mut deepest = 0.0_f64;
-        for p in each.iter().filter(|p| p.edge == e) {
-            let section = match asks.get(p.ask) {
-                Some(ask) => section_of(body, p, ask, cx)?,
-                None => None,
-            };
-            deepest = deepest.max(cut_reach(p, section.as_ref()));
-        }
-        Ok(deepest)
+    // how deep a pick's blend is on the face `f` of its edge, read only where a wall ends the
+    // pick: a chamfer of two distances by the one there
+    let deep = |e: EdgeId, f: FaceId, cx: &mut Cx<'_>| -> Result<Deep, InsertError> {
+        // (no edge is asked twice: [`picks`])
+        let Some(p) = each.iter().find(|p| p.edge == e) else {
+            return Ok(Deep::Within(REACH * size));
+        };
+        let section = match asks.get(p.ask) {
+            Some(ask) => section_of(body, p, ask, cx)?,
+            None => None,
+        };
+        let there = section.as_ref().and_then(|(w, backs)| {
+            let i = w.faces.iter().position(|&x| x == f)?;
+            backs.get(i).copied()
+        });
+        let within = || Deep::Within(cut_reach(p, section.as_ref()));
+        Ok(there.map_or_else(within, Deep::Setback))
     };
     let mut columns = plan(body, &picked, (size, carry, stand), judged, deep, cx)?;
     let meets_end = |c: &WallColumn, v: VertexId| {

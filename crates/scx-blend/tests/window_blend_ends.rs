@@ -733,6 +733,7 @@ fn told(b: &Brep, warnings: &[Warning]) -> [Vec<f64>; 2] {
             assert_eq!(w.entity, Entity::Edge(edge));
             let y = b.vertex(end).unwrap().point().y;
             assert!((y.abs() - 15.0).abs() < 1e-9, "the end at {y}");
+            let by = by.expect("how far it runs is known");
             out[usize::from(y > 0.0)].push(by.mm());
         }
     }
@@ -1018,6 +1019,10 @@ fn a_net_ceiling_beside_a_recess_is_read_as_its_plane_or_refused_by_name() {
                                 kind: CornerKind::End(EndKind::RunsOut),
                                 ..
                             }) if d < WALL => {}
+                            // row PF8174: a lone round that keeps a net's far edge (PF7782) is
+                            // refused by the Boolean under it, beside a plain window too
+                            Err(InsertError::KeptEdge { .. })
+                                if !promoted && is_round && d > WALL => {}
                             Err(e) => wrong.push(format!("{what}: {e:?}")),
                         }
                     }
@@ -1570,6 +1575,71 @@ fn a_blend_of_an_edge_on_a_step_s_top_keeps_its_shelf() {
                         }) if form == "net" => {}
                         Err(e) => wrong.push(format!("{what}: {e:?}")),
                     }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF6593` (t2, 1251C): how far a blend says it runs past its edge is read as deep as its own
+/// setback on the ceiling, whatever the one down the front is. At one end the opening goes on from
+/// (1, 15) to (4, 30), 5 along for 1 in, in one face or two that meet 2 deep. The wall is 1.5 thick up
+/// to `y = 16` and from there 3 by `y = 17`, so nothing of these sizes fits at the edge's end. With
+/// `h = v (1 - x / u)`, `u` on the ceiling and `v` down, it takes `int h l dx`: `l` is 30 to 1 deep,
+/// `25 + 5 x` to 1.5, and `(13 x - 15) / 3` from there to `u`, between the back and the side:
+/// `v 1025 / 36` for `u = 2`, 5 past the end, and `v 11657 / 360` for 2.5, 7.5 past it.
+#[test]
+fn a_blend_beside_a_slanted_recess_says_how_far_it_runs_at_its_own_setback() {
+    let back = [[1.5, -40.0], [1.5, 16.0], [3.0, 17.0], [3.0, 40.0]];
+    let wall = [&[[0.0, 40.0], [0.0, -40.0]][..], &back].concat();
+    let side = [[1.0, 15.0], [2.0, 20.0], [4.0, 30.0]];
+    let rest = [[4.0, -15.0], [-1.0, -15.0], [-1.0, 15.0]];
+    let mut wrong = Vec::new();
+    for parted in [false, true] {
+        let mut open = [&side[..], &rest].concat();
+        if !parted {
+            open.remove(1);
+        }
+        let b = cut(
+            &extrude_xy(polygon(&wall), Vec::new(), 0.0, CEILING + OVER),
+            &extrude_xy(polygon(&open), Vec::new(), 15.0, CEILING),
+        );
+        let edge = edge_at(&b, [0.0, 0.0, CEILING]);
+        let mut faces = b.edge(edge).unwrap().fins().map(|f| f.face);
+        let flat = |&f: &_| scx_bodyq::outward_plane(&b, f).unwrap().outward.z.abs() > 0.5;
+        let along = faces.find(flat).unwrap();
+        for (on, down, want, past) in [
+            (2.0, 2.5, 2.5 * 1025.0 / 36.0, 5.0),
+            (2.5, 2.0, 2.0 * 11657.0 / 360.0, 7.5),
+        ] {
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(Chamfer::Distances {
+                    first: mm(on),
+                    second: mm(down),
+                    along,
+                }),
+                section: Section::Chord,
+            };
+            for foot in [WallFoot::Stop, WallFoot::CutUnder] {
+                let what = format!("{on} on the ceiling, {down} down, {foot:?}, parted {parted}");
+                let opts = BlendOptions {
+                    wall_foot: foot,
+                    ..BlendOptions::default()
+                };
+                let asks = core::slice::from_ref(&ask);
+                let done = with_cx(|cx| blend_with(&b, asks, &opts, cx))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                sound(&what, &done.done.body);
+                let took = vol(&b) - vol(&done.done.body);
+                if (took - want).abs() >= 1e-5 {
+                    wrong.push(format!("{what}: {took} against {want}"));
+                }
+                let said = told(&b, &done.done.report.warnings);
+                let right = |by: &[f64]| matches!(by, [by] if (by - past).abs() <= 1e-5);
+                if !said[0].is_empty() || !right(&said[1]) {
+                    wrong.push(format!("{what}: said {said:?}"));
                 }
             }
         }

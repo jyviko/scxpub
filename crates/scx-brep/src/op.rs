@@ -1271,8 +1271,9 @@ pub enum WarningKind {
         /// The end of the edge, a vertex of the body given.
         end: VertexId,
         /// How far past, to within the resolution: from the plane of the wall the edge ends on, square to it in
-        /// the face the blend lies on.
-        by: Mm,
+        /// the face the blend lies on, no deeper there than the blend's setback. `None` where that is not
+        /// established to that accuracy: the blend ends on those walls, how far out is not known.
+        by: Option<Mm>,
     },
     /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the
     /// rail runs onto would end it: the rail runs past a crease between two end faces, and the
