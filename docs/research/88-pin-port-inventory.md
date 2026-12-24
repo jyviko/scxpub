@@ -156693,7 +156693,8 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   cap, so that the section leaves it over the rim at both ends.
 - Why no wider: a cap whose whole boundary is its wall's edge lies inside that wall, so its section with the other wall stays in the lens.
   A flange over a post's side has a rim on the post too, but lies outside it, and a rod beside the post cuts it all the way round. Nearness of the
-  walls does not tell the two apart. `a_flange_over_the_rods_is_cut_all_the_way_round` holds that case.
+  walls does not tell the two apart. `a_flange_over_the_rods_is_cut_all_the_way_round` holds what such a
+  post and rod share. Their union and difference fail with the seam on the touch line, before this change and after it (PF8128).
 - The walls' answer is read in one place, `rim_touch::walls`, for this and for `faceface::along_a_touch`. A crossing shorter than
   the tolerance comes back as a point marked `Transversal`; it was read as a touch, and is a crossing now for both.
 - The seam is not turned away: its crossing is read as the end of the touch it is.
