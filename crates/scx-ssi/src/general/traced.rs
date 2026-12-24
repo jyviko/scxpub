@@ -46,11 +46,16 @@ pub struct Traced {
     /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`);
     /// [`Owed::BandNode`] where a node square was read on a field made again about it that
     /// lies within its exact band, unless a proved crossing tangency covers it and no tangent
-    /// floor joins the answer (row PF2450);
-    /// [`Owed::StartUnheld`] where a start the sides' search found within the tolerance is on none
-    /// of the branches and is not shown to be a meeting of the patches (row PF7637).
+    /// floor joins the answer (row PF2450).
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     pub owed: Option<Owed>,
+    /// Whether the answer owes [`Owed::StartUnheld`] too, beside [`Self::owed`] (row PF7637): a
+    /// start the sides' search found is not shown to be on a branch, and is no meeting shown to be
+    /// lost. Either the patches are not shown to meet there, or its distance from the branches
+    /// decides nothing, or they meet there and a side stays within the tolerance of the other patch
+    /// all the way from a branch's end to it: one contact, which may hold a second curve's start.
+    /// Only a sampled answer has it. [`Self::debts`] lists both.
+    pub start_unheld: bool,
     /// The strips thinner than the resolution that a branch along a patch's side stands in
     /// for (row PF3006): where a side lies along the other patch within the coincidence and
     /// the surfaces cross beside it, not on it, the side is the curve and the sliver between
@@ -102,6 +107,13 @@ impl SharedRegion {
 }
 
 impl Traced {
+    /// Every proof a result built from this answer owes for the tracing: [`Self::owed`], and
+    /// [`Owed::StartUnheld`] where [`Self::start_unheld`].
+    pub fn debts(&self) -> impl Iterator<Item = Owed> {
+        let start = self.start_unheld.then_some(Owed::StartUnheld);
+        self.owed.into_iter().chain(start)
+    }
+
     /// Whether the surfaces do not meet within the extents (proved).
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -148,6 +160,7 @@ impl Traced {
                 .map(SharedRegion::turned)
                 .collect(),
             owed: self.owed,
+            start_unheld: self.start_unheld,
             strips: self
                 .strips
                 .into_iter()

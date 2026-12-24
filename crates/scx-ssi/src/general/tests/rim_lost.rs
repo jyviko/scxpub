@@ -435,7 +435,7 @@ fn a_curve_does_not_answer_for_another_s_start() {
             &Stop::new(),
         )
         .unwrap()
-        .map(|t| t.owed)
+        .map(|t| t.debts().next())
     };
     let ([a, b], [c, d]) = (ends(one), ends(two));
     for left in [[a, c], [c, a], [b, d], [d, b]] {
@@ -454,72 +454,107 @@ fn a_curve_does_not_answer_for_another_s_start() {
     }
 }
 
-/// The square's plane over `y` in -1..1, and the net `z = a y (y - d) + b y` over it.
-fn parabola(a: f64, d: f64, b: f64) -> [(Surface, Extent2d); 2] {
+/// The plane `z = 0` over `x` in 0..1 and `y` in `lo..hi`, and the net `z = a y (y - d) + b y`
+/// over it.
+fn parabola([lo, hi]: [f64; 2], a: f64, d: f64, b: f64) -> [(Surface, Extent2d); 2] {
+    let mid = 0.5 * (lo + hi);
     let net = |z: [f64; 3]| {
         let row = |x: f64| {
-            [-1.0, 0.0, 1.0]
+            [lo, mid, hi]
                 .into_iter()
                 .zip(z)
                 .map(move |(y, z)| [x, y, z])
         };
-        patch(
-            [0.0, 1.0],
-            [-1.0, 1.0],
-            2,
-            row(0.0).chain(row(1.0)).collect(),
-        )
+        patch([0.0, 1.0], [lo, hi], 2, row(0.0).chain(row(1.0)).collect())
     };
     [
         net([0.0; 3]),
-        net([a * (1.0 + d) - b, -a, a * (1.0 - d) + b]),
+        net([
+            a * lo * (lo - d) + b * lo,
+            a * (lo * hi - d * mid) + b * mid,
+            a * hi * (hi - d) + b * hi,
+        ]),
     ]
+}
+
+/// The debts of an answer that holds the line `y = 0` alone and owes `owed` already, asked with
+/// the start `(x, d, 0)` where `p` and `q` meet; `None` where it is not taken.
+fn with_start(
+    [p, q]: [&(Surface, Extent2d); 2],
+    owed: Option<Owed>,
+    [x, d]: [f64; 2],
+) -> Option<Vec<Owed>> {
+    let [flat, slope] = &parabola([-1.0, 1.0], 0.0, 0.0, 1.0);
+    let mut t = meet(flat, slope, Proofs::Prove).unwrap();
+    let [one] = &t.branches[..] else {
+        panic!("{} curves", t.branches.len());
+    };
+    let at = ends(one);
+    assert!(at.iter().all(|p| p.y.abs() < 1e-9), "{at:?}");
+    t.owed = owed;
+    let start = Start {
+        point: Point3::new(x, d, 0.0),
+        shown: true,
+        uv: [Point2::new(x, d); 2],
+    };
+    let got = held(
+        t,
+        &[start],
+        1e-6,
+        |s, b, budget| {
+            let (s2, e2) = ([&p.0, &q.0], [&p.1, &q.1]);
+            joined(s2, e2, (res(), 1e-6), s, b, budget, &Stop::new())
+        },
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    got.unwrap().map(|t| {
+        // The turned answer owes the same.
+        let debts: Vec<_> = t.debts().collect();
+        assert!(t.turned().unwrap().debts().eq(debts.iter().copied()));
+        debts
+    })
 }
 
 /// A side that meets the plane at `y = 0`, where the answer's curve ends, and again a thousandth
 /// of a millimetre on, a quarter of the resolution off it between: one contact, and the answer
-/// stands and owes the proof. Forty times as deep, or forty times as far on, the side leaves the
-/// resolution on the way, and the second meeting is another curve's start, which the answer has
-/// lost (row PF7637; in the pin's tests a cusp swept onto a coaxial cylinder, and an insert's top
-/// tangent to a floor).
+/// stands and owes the proof, beside what it owed. Forty times as deep, or forty times as far on,
+/// the side leaves the resolution on the way, and the second meeting is another curve's start,
+/// which the answer has lost (row PF7637; in the pin's tests a cusp swept onto a coaxial cylinder,
+/// and an insert's top tangent to a floor).
 #[test]
 fn a_start_in_one_contact_with_a_curve_s_end_is_not_lost() {
-    let [flat, slope] = &parabola(0.0, 0.0, 1.0);
-    let t = meet(flat, slope, Proofs::Prove).unwrap();
-    let [one] = &t.branches[..] else {
-        panic!("{} curves", t.branches.len());
-    };
-    assert!(
-        ends(one).iter().all(|p| p.y.abs() < 1e-9),
-        "{:?}",
-        ends(one)
-    );
-    let owes = Some(Some(Owed::StartUnheld));
-    for (a, d, wants) in [(1.0, 1e-3, owes), (40.0, 1e-3, None), (1.0, 0.04, None)] {
-        let [p, q] = &parabola(a, d, 0.0);
-        for [p, q] in [[p, q], [q, p]] {
+    for (a, d, taken) in [(1.0, 1e-3, true), (40.0, 1e-3, false), (1.0, 0.04, false)] {
+        let [p, q] = &parabola([-1.0, 1.0], a, d, 0.0);
+        for pair in [[p, q], [q, p]] {
             for x in [0.0, 1.0] {
-                let start = Start {
-                    point: Point3::new(x, d, 0.0),
-                    shown: true,
-                    uv: [Point2::new(x, d); 2],
-                };
-                let got = held(
-                    Traced {
-                        branches: vec![one.clone()],
-                        ..Traced::default()
-                    },
-                    &[start],
-                    1e-6,
-                    |s, b, budget| {
-                        let (s2, e2) = ([&p.0, &q.0], [&p.1, &q.1]);
-                        joined(s2, e2, (res(), 1e-6), s, b, budget, &Stop::new())
-                    },
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                );
-                let got = got.unwrap().map(|t| t.owed);
-                assert_eq!(got, wants, "a {a} d {d} x {x}");
+                for owed in [None, Some(Owed::SampledNode)] {
+                    let wants =
+                        taken.then(|| owed.into_iter().chain([Owed::StartUnheld]).collect());
+                    let got = with_start(pair, owed, [x, d]);
+                    assert_eq!(got, wants, "a {a} d {d} x {x}");
+                }
+            }
+        }
+    }
+}
+
+/// How near a curve's end a start is does not answer for it: the net `z = k y (y - 3t) / t` crosses
+/// the plane at `y = 0` and again three resolutions on, `2.25 k t` off it between. At `k = 1` the
+/// sides part on the way and an answer with the first line alone has lost the second; at a tenth
+/// of that it is one contact, owed; the first line's own end is held and owes nothing.
+#[test]
+fn a_second_crossing_three_resolutions_on_is_lost() {
+    let t = 1e-6;
+    for (k, d, wants) in [
+        (1.0, 3.0 * t, None),
+        (0.1, 3.0 * t, Some(vec![Owed::StartUnheld])),
+        (1.0, 0.0, Some(vec![])),
+    ] {
+        let [p, q] = &parabola([-2.0 * t, 5.0 * t], k / t, 3.0 * t, 0.0);
+        for pair in [[p, q], [q, p]] {
+            for x in [0.0, 1.0] {
+                assert_eq!(with_start(pair, None, [x, d]), wants, "k {k} d {d} x {x}");
             }
         }
     }

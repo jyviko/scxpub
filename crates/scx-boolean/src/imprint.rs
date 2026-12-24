@@ -4839,6 +4839,44 @@ mod met_tests {
 }
 
 #[cfg(test)]
+mod pair_tests {
+    use scx_brep::{Document, EdgeId};
+    use scx_num::cert::{Basis, Debts, Owed};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::{record_decided, record_pair};
+
+    /// What a face pair's answer owed, the start it does not hold (row PF7637) and the march's
+    /// decision are each on the body, whether the pair has one edge or every edge.
+    #[test]
+    fn every_debt_of_a_pair_is_recorded() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let body = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap().body;
+        let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        let owed = Owed::MarchCert;
+        for near in [&ids[..1], &ids[..]] {
+            let mut draft = body.edit();
+            record_decided(&mut draft, Basis::Decided { owed }, near);
+            for owed in [Owed::SampledNode, Owed::StartUnheld] {
+                record_pair(&mut draft, owed, near);
+            }
+            let on = draft.edges().filter_map(scx_brep::Edge::accuracy);
+            let all = on.fold(Debts::default(), |d, r| d.with(Debts::of(r.basis)));
+            assert!(all.decided().eq([owed]), "{all:?}");
+            let mut sampled: Vec<_> = all.sampled().collect();
+            sampled.sort_unstable();
+            let mut wants = [Owed::SampledNode, Owed::StartUnheld];
+            wants.sort_unstable();
+            assert_eq!(sampled, wants);
+        }
+    }
+}
+
+#[cfg(test)]
 mod loops_error_tests {
     use std::collections::BTreeSet;
 

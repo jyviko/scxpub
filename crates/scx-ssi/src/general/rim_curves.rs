@@ -51,7 +51,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, Surface, point_curve_gap};
 
 use super::loops::{Seed, Side, Site, Survey};
-use super::march::{Along, NEAR, Rule, march};
+use super::march::{Along, Rule, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
 use super::region::{Region, may_share};
@@ -87,16 +87,16 @@ pub(super) struct Start {
 pub(super) type Left = Vec<Start>;
 
 /// The answer `t` held to the starts `left`: `None` where it has lost one (rows PF7324, PF7637).
-/// A touch within `tol` of a start answers for it, and so does a curve through it
-/// ([`on_branch`]) or one that ends at it by the march's own reach ([`NEAR`]); each answers for
-/// the starts it is at alone.
+/// A touch within `tol` of a start answers for it, and so does a curve through it ([`on_branch`]);
+/// each answers for the starts it is at alone. A curve's end is no nearer a start for being within
+/// the march's reach for a seed: a second crossing may start three tolerances on.
 ///
 /// - An answer with no curve has lost every start none of its touches is at.
 /// - An answer with a curve has lost a start the patches meet at ([`Start::shown`]) that is
 ///   decided to be on none of its curves, unless `joined` says that the start is in one contact
 ///   with the end of one ([`joined`]). Any other start it does not account for is neither shown to
 ///   be a meeting it lacks nor shown to be none: the answer stands and owes that
-///   ([`Owed::StartUnheld`]).
+///   ([`Traced::start_unheld`]), beside whatever it owes already.
 /// - A start in one contact with a curve's end owes the same. Tangent sides stay within the
 ///   tolerance for a way past a cusp and may go through the patch there more than once (the pin
 ///   reads one touch); that no second curve leaves the contact into the patches is not shown.
@@ -122,24 +122,14 @@ pub(super) fn held(
         if t.branches.is_empty() {
             return Ok(None);
         }
-        let ends_at = |b: &Branch| {
-            let (lo, hi) = b.curve.knot_vector().ends();
-            let c = Curve::Nurbs(Arc::clone(&b.curve));
-            [lo, hi]
-                .iter()
-                .any(|&x| (c.point(x) - at.point).length() <= NEAR * tol)
-        };
-        if t.branches.iter().any(ends_at) {
-            continue;
-        }
         match on_branch(at.point, &t.branches, tol, budget, stop) {
             Ok(true) => {}
             Ok(false) if at.shown => match joined(at, &t.branches, budget) {
-                Ok(true) => t.owed = t.owed.or(Some(Owed::StartUnheld)),
+                Ok(true) => t.start_unheld = true,
                 Ok(false) | Err(Cut::Undecided) => return Ok(None),
                 Err(Cut::End(e)) => return Err(e),
             },
-            Ok(false) | Err(Cut::Undecided) => t.owed = t.owed.or(Some(Owed::StartUnheld)),
+            Ok(false) | Err(Cut::Undecided) => t.start_unheld = true,
             Err(Cut::End(e)) => return Err(e),
         }
     }
