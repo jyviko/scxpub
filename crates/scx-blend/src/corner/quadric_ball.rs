@@ -138,7 +138,8 @@ struct Further {
 impl Further {
     /// The foot on this face of the ball `by` along the normals (module docs), about the
     /// vertex, where the face is that far from every point of `held`, the box its centre is
-    /// proved in, within `tol`; else `None`. `c` is the centre in `held`.
+    /// proved in, within `tol`; else `None`. `c` is the centre's numerical representative,
+    /// which need not lie in `held`: the box says nothing about geometry placed at `c`.
     fn foot(&self, c: Vec3, held: [Ivl; 3], by: f64, tol: f64) -> Option<Vec3> {
         let normal = match (&self.free, self.kind) {
             (Some(free), _) => free.normal_from(c, held, by, tol)?,
