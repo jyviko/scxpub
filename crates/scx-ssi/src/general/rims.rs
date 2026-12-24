@@ -70,7 +70,7 @@ use super::rim_point::runs_across;
 use crate::error::SsiError;
 
 mod rise;
-pub(super) use rise::{in_contact, in_one_contact};
+pub(super) use rise::{in_contact, in_one_contact, is_an_end};
 
 /// The sides in the pin's order.
 const SIDES: [Side; 4] = [Side::ULow, Side::VLow, Side::UHigh, Side::VHigh];
@@ -1305,6 +1305,15 @@ impl Work<'_> {
     /// patch's extent it still is ([`Work::holds_clipped`]). The pcurve is no curve of an answer,
     /// which is held to half the tolerance.
     fn runs_along(&mut self, rim: &Rim, over: Extent1d) -> Result<bool, Cut> {
+        match self.pcurve_along(rim, over)? {
+            Some((pc, gap)) => self.holds_clipped(rim.other, &pc, over, gap),
+            None => Ok(false),
+        }
+    }
+
+    /// The side's pcurve on the other patch's surface over `over`, within the tolerance, and its
+    /// distance; `None` where it has none.
+    fn pcurve_along(&mut self, rim: &Rim, over: Extent1d) -> Result<Option<(Curve2, Length)>, Cut> {
         let ends = [over.min(), over.mid(), over.max()].map(|t| rim.curve.point(t));
         let [p0, pm, p1] = ends;
         let feet = [
@@ -1313,10 +1322,8 @@ impl Work<'_> {
             self.foot(rim.other, p1)?.0,
         ];
         let feet = self.unseam(rim, ends, feet);
-        match self.other_pcurve(rim, over, feet, self.tol)? {
-            Some((pc, gap, _)) => self.holds_clipped(rim.other, &pc, over, gap),
-            None => Ok(false),
-        }
+        let found = self.other_pcurve(rim, over, feet, self.tol)?;
+        Ok(found.map(|(pc, gap, _)| (pc, gap)))
     }
 
     /// Whether a curve within `gap` of `pc`'s image on `on`'s surface over `over` is within the

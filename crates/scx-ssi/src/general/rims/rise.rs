@@ -27,6 +27,7 @@
 //! no longer than that either. No height is taken for zero because it is small: over a shallow
 //! rise a height under the rounding of a point is a crossing many tolerances further on.
 
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::certified::gamma;
@@ -43,7 +44,11 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::{Surface, end_reach};
 
 use super::super::loops::Side;
-use super::{Cut, Patch, Rim, RimPoint, Rims, SIDES, StretchEnd, Work, on_side, ordered};
+use super::super::net::up;
+use super::{
+    Cut, Kind, Patch, Rim, RimPoint, Rims, SIDES, Stretch, StretchEnd, Work, on_side, ordered,
+};
+use crate::error::SsiError;
 
 /// The most times the way back to the stretch's end is halved: past the last the piece left is
 /// as short as the parameter's rounding.
@@ -221,6 +226,215 @@ impl Rim<'_> {
     }
 }
 
+/// Whether `p`, where a side of the other patch crosses the patch whose side holds `stretch`, is
+/// on the curve that stretch stands for, met a second time past the stretch's end (row PF7775: the
+/// rail of a slit torus's bevel, which leaves the torus face's window at so shallow an angle that
+/// the window's side meets the bevel 1.6e-5 past the rail's own crossing of it). It is proved, over
+/// the side from `p`'s foot to the stretch's end and as far again along the stretch:
+///
+/// - the side stays within `tol` of the other patch as trimmed ([`Work::holds_clipped`]);
+/// - in a strip of the side's own patch along it, and a box of the other about the side's pcurve,
+///   the patches meet at most once at each parameter of the side, and only nearer the side than
+///   the strip is wide ([`Work::meets_once`]). `p` is in that box: its curve runs on beside the
+///   side to the stretch and along it, and no other curve is there;
+/// - going to the stretch that curve enters the other patch across `p`'s side. One that enters
+///   going away from the stretch goes on past `p`, and starts there.
+///
+/// Two curves that leave the other patch side by side, however near, are not one: between them
+/// the patches part and come back, so the strip that holds both has no such proof, and `p` is a
+/// start. So is any `p` whose proof falls short.
+// perf: for each start past the end of a crossing stretch, one clipped pcurve and the two patches'
+// partials over it, in pieces.
+pub(in crate::general) fn is_an_end(
+    pair: ([&Surface; 2], [&Extent2d; 2]),
+    p: &RimPoint,
+    stretch: &Stretch,
+    (res, tol): (Resolution, Length),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Cut> {
+    let own = stretch.on.0;
+    if stretch.kind != Kind::Crossing || p.on.0 == own {
+        return Ok(false);
+    }
+    on_rim(pair, stretch.on, res, tol, budget, stop, |w, rim| {
+        let [at, there] = ordered(own, p.uv);
+        let (across, to) = rim.across_and_along(at);
+        let (lo, hi) = (stretch.over.min(), stretch.over.max());
+        let [start, end] = &stretch.ends;
+        let (from, tie, corner) = if to < lo {
+            (lo, (2.0 * lo - to).min(hi), start.corner)
+        } else if to > hi {
+            (hi, (2.0 * hi - to).max(lo), end.corner)
+        } else {
+            return Ok(false);
+        };
+        let Some(over) = Extent1d::spanning(tie, to).filter(|_| !corner) else {
+            return Ok(false);
+        };
+        let Some((pc, gap)) = w.pcurve_along(rim, over)? else {
+            return Ok(false);
+        };
+        if !w.holds_clipped(rim.other, &pc, over, gap)? {
+            return Ok(false);
+        }
+        let found = Found {
+            t: to,
+            across: (across - rim.at).abs(),
+            uv: there,
+            side: p.on.1,
+            toward: from - to,
+        };
+        w.meets_once(rim, (&pc, gap), over, &found)
+    })
+    .map(|x| x.unwrap_or(false))
+}
+
+/// The point [`is_an_end`] asks of, as it lies by the stretch's side.
+struct Found {
+    /// The side's parameter at its foot.
+    t: f64,
+    /// Its parameter off the side, into the side's own patch.
+    across: f64,
+    /// Its parameters on the other patch, and the side of that it is on.
+    uv: Point2,
+    side: Side,
+    /// Of the sign of the side's parameter going to the stretch.
+    toward: f64,
+}
+
+/// The partials of the side's own patch into it from the side and along the side, and of the
+/// other patch, over a box.
+struct Partials {
+    into: Vec3<Ivl>,
+    along: Vec3<Ivl>,
+    su: Vec3<Ivl>,
+    sv: Vec3<Ivl>,
+}
+
+impl Partials {
+    /// The patches' partials' determinant, `None` where it may vanish.
+    fn det(&self) -> Option<Ivl> {
+        let det = self.into.dot(self.su.cross(self.sv));
+        (det.is_finite() && (det.lo > 0.0 || det.hi < 0.0)).then_some(det)
+    }
+
+    /// How far a meeting in the box may be from a point of the side within `gap` of its pcurve's:
+    /// into the side's own patch, and in each parameter of the other from the pcurve. The three
+    /// steps `w`, `du`, `dv` solve `w into - du su - dv sv = -off` with each partial a mean over
+    /// the box, and `off` no longer than `gap`.
+    fn reach(&self, gap: f64) -> Option<[f64; 3]> {
+        let det = Ivl::from(self.det()?.mig());
+        let by = |n: Vec3<Ivl>| (Ivl::from(gap) * n.norm() / det).hi;
+        let to = [
+            by(self.su.cross(self.sv)),
+            by(self.sv.cross(self.into)),
+            by(self.into.cross(self.su)),
+        ];
+        to.iter().all(|x| x.is_finite()).then_some(to)
+    }
+
+    /// Whether the meeting's parameter across `side` of the other patch is proved to go into it
+    /// as the side's parameter goes the way of `toward`.
+    fn enters(&self, side: Side, toward: f64) -> bool {
+        let Some(det) = self.det() else {
+            return false;
+        };
+        let rate = match side {
+            Side::ULow | Side::UHigh => self.along.dot(self.sv.cross(self.into)),
+            Side::VLow | Side::VHigh => self.along.dot(self.into.cross(self.su)),
+        };
+        let low = matches!(side, Side::ULow | Side::VLow);
+        let way = if low == (toward > 0.0) { 1.0 } else { -1.0 };
+        (rate / det * Ivl::from(way)).lo > 0.0
+    }
+}
+
+/// The most times the box of [`once_over`] is grown to what a meeting in it may reach.
+const GROWN: usize = 4;
+
+/// [`Work::meets_once`] over one piece.
+fn once_over(rim: &Rim, pc: &Curve2, gap: f64, [a, b]: [f64; 2], found: &Found) -> bool {
+    let feet = pc.enclose_over(a, b);
+    let held = rim.held();
+    let holds = a <= found.t && found.t <= b;
+    // The point's own steps from the side and its pcurve, which the box has to hold.
+    let past = |x: f64, i: Ivl| (i.lo - x).max(x - i.hi).max(0.0);
+    let least = if holds {
+        [
+            found.across,
+            past(found.uv.x, feet.x),
+            past(found.uv.y, feet.y),
+        ]
+    } else {
+        [0.0; 3]
+    };
+    let thin =
+        [held, rim.other.e.x_interval(), rim.other.e.y_interval()].map(|i| EFF_ZERO * i.length());
+    let mut grown = widest(least.map(up), thin);
+    for _ in 0..GROWN {
+        let Some(d) = partials_beside(rim, [a, b], feet, grown) else {
+            return false;
+        };
+        let Some(reach) = d.reach(gap) else {
+            return false;
+        };
+        if reach.iter().zip(&grown).all(|(r, g)| r < g) {
+            return !holds || d.enters(found.side, found.toward);
+        }
+        grown = widest(grown, reach.map(|r| 2.0 * r));
+    }
+    false
+}
+
+/// The larger of each two.
+fn widest([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    [a.max(x), b.max(y), c.max(z)]
+}
+
+/// The partials over the side's piece `[a, b]`, `grown[0]` into its own patch, and over the box
+/// `feet` of the other grown by the rest: each within its net, whose curves are all there are.
+fn partials_beside(
+    rim: &Rim,
+    [a, b]: [f64; 2],
+    feet: Point2<Ivl>,
+    grown: [f64; 3],
+) -> Option<Partials> {
+    let held = rim.held();
+    let inner = if rim.is_high() {
+        (rim.at - grown[0]).max(held.min())
+    } else {
+        (rim.at + grown[0]).min(held.max())
+    };
+    let strip = Extent2d::spanning(rim.this_uv(a), on_side(rim.axis, inner, b))?;
+    let own = rim.this.s.jet_over(strip)?;
+    let way = Ivl::from(if rim.is_high() { -1.0 } else { 1.0 });
+    let (into, along) = match rim.axis {
+        ParamAxis::U => (own.su, own.sv),
+        ParamAxis::V => (own.sv, own.su),
+    };
+    let sides = [
+        (ParamAxis::U, feet.x, grown[1]),
+        (ParamAxis::V, feet.y, grown[2]),
+    ];
+    let [u, v] = sides.map(|(axis, i, by)| {
+        let (lo, hi) = ((i.lo - by).next_down(), (i.hi + by).next_up());
+        if rim.other.n.period(axis).is_some() {
+            return (lo, hi);
+        }
+        let net = rim.other.n.knot_vector(axis).ends();
+        (lo.max(net.0), hi.min(net.1))
+    });
+    let near = Extent2d::from_bounds(u.0, v.0, u.1, v.1)?;
+    let other = rim.other.s.jet_over(near)?;
+    Some(Partials {
+        into: into.map(|x| x * way),
+        along,
+        su: other.su,
+        sv: other.sv,
+    })
+}
+
 /// A stretch's end as it lies on a side.
 #[derive(Clone, Copy)]
 struct SideEnd {
@@ -232,6 +446,40 @@ struct SideEnd {
 }
 
 impl Work<'_> {
+    /// Whether over all of `over` the patches meet at most once at each parameter of `rim` beside
+    /// it, near enough to it to stay beside it, with `found` one of those meetings and entering
+    /// the other patch the way it is asked ([`is_an_end`]). `pc` is `rim`'s pcurve on the other
+    /// patch and `gap` its distance.
+    ///
+    /// Over a piece `[a, b]`: a strip of the side's own patch from the side in, and the pcurve's
+    /// box on the other, grown. Two meetings in them at one parameter differ by steps that solve
+    /// `w into = du su + dv sv` with each partial a mean over the box, so by none where their
+    /// determinant does not vanish there. The meetings are then a curve over the side's parameter.
+    /// It is in the box as long as [`Partials::reach`] is less than what the box was grown by: it
+    /// leaves only at the piece's ends, across the side, or off a patch.
+    fn meets_once(
+        &mut self,
+        rim: &Rim,
+        (pc, gap): (&Curve2, Length),
+        over: Extent1d,
+        found: &Found,
+    ) -> Result<bool, Cut> {
+        let mut left = vec![([over.min(), over.max()], SPLITS)];
+        while let Some(([a, b], splits)) = left.pop() {
+            self.budget.charge(1).map_err(|e| Cut::End(e.into()))?;
+            self.stop.check().map_err(|_| Cut::End(SsiError::Stopped))?;
+            if once_over(rim, pc, gap.mm(), [a, b], found) {
+                continue;
+            }
+            let m = a.midpoint(b);
+            if splits == 0 || m <= a || m >= b {
+                return Ok(false);
+            }
+            left.extend([([a, m], splits - 1), ([m, b], splits - 1)]);
+        }
+        Ok(true)
+    }
+
     /// Whether `rim` runs along the other patch from `from` to `to`, and does not come back to
     /// it before it leaves the tolerance past `to` or ends ([`in_contact`]).
     fn runs_to(&mut self, rim: &Rim, from: SideEnd, to: f64) -> Result<bool, Cut> {
@@ -336,9 +584,7 @@ impl Work<'_> {
         [a, b]: [f64; 2],
         sign: f64,
     ) -> Result<bool, Cut> {
-        self.stop
-            .check()
-            .map_err(|_| Cut::End(crate::error::SsiError::Stopped))?;
+        self.stop.check().map_err(|_| Cut::End(SsiError::Stopped))?;
         let Some(over) = Extent1d::spanning(a, b).filter(|o| o.length() > 0.0) else {
             return Ok(false);
         };

@@ -23,8 +23,8 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, GrooveTipError, InsertError, Size, blend};
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, Origin};
 use scx_curve::{Closest, Curve};
@@ -703,22 +703,14 @@ const TURNED: [(f64, f64, f64); 14] = [
 /// the seam of its tube angle, which the slit does not reach, and past 1.4129 (tilt 2) and 1.4124
 /// (tilt 15) the two chamfers have passed each other under the tube. The part is the union of the two
 /// walls' cuts at every size (row `PF7095`): built it has the truth's volume, and nothing is found
-/// or left open, but for one pair on the slits of `open` (a debt, row `PF8080`). Its Boolean may
-/// refuse the slits of `refused` by name, the torus against a bevel; no other.
-fn a_turned_slit(cut: Proofs, proofs: Proofs, refused: &[(f64, f64)], open: &[(f64, f64)]) {
+/// or left open, but for one pair on the slits of `open` (a debt, row `PF8080`).
+fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
     let mut failed = Vec::new();
     for (tilt, s, want) in TURNED {
         let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}");
         let body = grooved_turned(true, 6.15, 5.0, tilt, cut);
         let out = match chamfer_under(&body, &rims(&body), s, proofs) {
             Ok((out, _)) => out,
-            Err(InsertError::GrooveTip {
-                cause:
-                    GrooveTipError::Boolean(BooleanError::Unsupported(BooleanUnsupported::SsiPair {
-                        ..
-                    })),
-                ..
-            }) if refused.contains(&(tilt, s)) => continue,
             Err(e) => {
                 failed.push(format!("{what}: {e:?}"));
                 continue;
@@ -752,31 +744,24 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, refused: &[(f64, f64)], open: &[(f
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_sampled() {
-    let refused = [1.2, 1.41, 1.4125, 1.412_966, 1.5].map(|s| (2.0, s));
-    a_turned_slit(Proofs::Sample, Proofs::Sample, &refused, &[]);
+    a_turned_slit(Proofs::Sample, Proofs::Sample, &[]);
 }
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_proved() {
-    a_turned_slit(Proofs::Prove, Proofs::Prove, &[], &[]);
+    a_turned_slit(Proofs::Prove, Proofs::Prove, &[]);
 }
 
 /// The slit cut under the other mode, whose rims then stand elsewhere within the tolerance.
 #[test]
 fn a_turned_slit_cut_under_prove_is_chamfered_under_sample() {
-    let refused = [1.41, 1.4125, 1.412_966, 1.5].map(|s| (2.0, s));
-    a_turned_slit(Proofs::Prove, Proofs::Sample, &refused, &[]);
+    a_turned_slit(Proofs::Prove, Proofs::Sample, &[]);
 }
 
 /// [`a_turned_slit_cut_under_prove_is_chamfered_under_sample`], the modes the other way round.
 #[test]
 fn a_turned_slit_cut_under_sample_is_chamfered_under_prove() {
-    a_turned_slit(
-        Proofs::Sample,
-        Proofs::Prove,
-        &[(2.0, 1.2)],
-        &[(15.0, 1.41)],
-    );
+    a_turned_slit(Proofs::Sample, Proofs::Prove, &[(15.0, 1.41)]);
 }
 
 /// Row `PF5548`: past the closing size one bevel closes on itself, and the other ends on that
