@@ -4372,7 +4372,7 @@ fn the_narrow_arcs_bound_is_below_the_progress_read() {
                     *w = w.max(1.5 * (y - x).abs());
                 }
             }
-            let ov = station::over_box(&b, ts, x, wide).unwrap();
+            let ov = station::over_box(&b, ts, x, wide, station::Held::Read).unwrap();
             let lo = narrow::progress_over(&b, ts, x, ov.root).unwrap();
             assert!(lo > 0.0, "{law:?} at {t}: {lo}");
             for s in [a, t, c] {

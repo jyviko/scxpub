@@ -1122,7 +1122,7 @@ impl Blend {
                     *r = r.max(SWEEP * (y - c).abs());
                 }
             }
-            let ov = station::over_box(self, ts, x, radius)?;
+            let ov = station::over_box(self, ts, x, radius, station::Held::Read)?;
             let least = narrow::progress_over(self, ts, x, ov.root)?;
             (least > 0.0).then(|| lines::Proved {
                 least,

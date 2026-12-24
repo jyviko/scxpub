@@ -72,7 +72,7 @@ fn turned_at(x0: f64, torus: bool, (z_a, half): (f64, f64), tilt: f64, proofs: P
         let [mut o, z, x] = [o, z, x].map(turn);
         o[0] += x0;
         with_cx(|cx| {
-            scx_make::block(&at, [mm(40.0), mm(30.0), mm(40.0)], cx)
+            scx_make::block(&frame(o, z, x), [mm(40.0), mm(30.0), mm(40.0)], cx)
                 .unwrap()
                 .body
         })

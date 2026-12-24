@@ -675,12 +675,14 @@ impl Brep {
         {
             return match note {
                 Basis::Deferred { .. } => Err(note),
+                Basis::Several(all) if all.debts().deferred().next().is_some() => Err(note),
                 Basis::Measured
                 | Basis::Certified(_)
                 | Basis::Unproven(_)
                 | Basis::Stated
                 | Basis::Sampled { .. }
-                | Basis::Decided { .. } => Ok(()),
+                | Basis::Decided { .. }
+                | Basis::Several(_) => Ok(()),
             };
         }
         let edges = if edges.is_empty() {
