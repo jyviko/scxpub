@@ -496,9 +496,24 @@ const DIFFERS: [(&str, &str); 40] = [
 ///
 /// With the chord's turn each form gives the pin's recorded volume to 1e-9.
 ///
+/// Three pin tests' calls whose Sampled builds the pin's volume cannot judge (row `PF7569`), as it
+/// has another law or refuses them:
+/// - `pt-68829d71fe5d5c98#0` and `pt-e2e8f591029a1450#0`, the pin's
+///   `chamfer_ends_at_a_pole_of_a_narrow_sphere_slice` at d 0.5 and 1: the slice, by Pappus
+///   `(pi / 6) (125 (1 - c) + 343 (1 + c)) / 3`, `c = cos 136.398 deg`, less scx-blend
+///   `tests/pole_chamfer.rs`'s `chamfer_at_pole_volume` with the foot `d` round the ball (D59), 800
+///   Simpson panels each way: 52.707112691 and 48.745648277. A net's cut meets them to 2.4e-6 mm3,
+///   so they are held to 1e-7.
+/// - `pt-6d530d9364573fab#0`: the narrowing wall's part, `32 (70 - (9 - 9 pi / 4) - 10 (2 + 3.6) / 2)` =
+///   1282.194671058, less what the rolling ball takes off by `rollover.rs`'s integral, 1.100133998
+///   (the pin refuses it, bug:roll-over-across-end-face-refused).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 78] = [
+const TRUTHS: [(&str, usize, f64, f64); 81] = [
+    ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
+    ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
+    ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -1107,12 +1122,21 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
     ),
 ];
 
+/// The open sheets the pin opens otherwise by a listed bug: `(case, call, area)`, scx's area
+/// under Prove with nothing Sampled. As with [`PROVED_VOLUMES`], `sampled` on such a line says
+/// that the two modes agree, not that either is right; the holes are still the pin's.
+const PROVED_AREAS: &[(&str, usize, f64)] = &[
+    // the pin: 1841.318129, its shared corner weight (bug:g2-setback-fill-hooks, in [`DIFFERS`])
+    ("cov-fillet-g2-oblique-three-edge-corner", 3, 1_839.490_138),
+];
+
 /// The verdict on scx's landing beside the pin's: a Sampled build lands `sampled` where it
 /// meets its truth or, with no truth, the pin's volume ([`sampled::passes`]), and `MISSED`
 /// otherwise, so the gate fails it as a built body missing its truth.
 fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     let v = verdict(c, scx);
-    // a Sampled open sheet: sampled where its area is the pin's and its holes as many
+    // a Sampled open sheet: sampled where its area is the pin's (or Prove's, [`PROVED_AREAS`]) and
+    // its holes as many
     if let Land::Opened {
         area,
         holes,
@@ -1125,7 +1149,12 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
                 area: Ok(p),
                 holes: h,
                 ..
-            } if h == holes => Some(*p),
+            } if h == holes => Some(
+                PROVED_AREAS
+                    .iter()
+                    .find(|(case, call, _)| *case == c.case && *call == c.index)
+                    .map_or(*p, |&(.., a)| a),
+            ),
             _ => None,
         };
         return if !c.refusal_expected
