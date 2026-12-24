@@ -249,12 +249,36 @@ pub(super) fn one_sided<T>(
 /// a sampled row between them would be off by is less than that times the turn there.
 const ONE_BREAK: f64 = 0.01;
 
-/// Whether the spine's points at `a` and `b` are one break to a sampled trace or net
-/// ([`ONE_BREAK`]).
+/// Whether the breaks of the spine at `a` and `b` are one to a sampled trace or net: the whole of
+/// the spine between them is within [`ONE_BREAK`] of the tolerance long, by the largest speed it can
+/// have there, so it does not go out and come back beside its start. Nor may they stand apart by a
+/// part of the parameter a span could be shaped over: by `tolerance` of the spine's own domain at
+/// most, wherever that domain starts (of 1 where the spine has no ends).
 pub(super) fn one_break(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
-    a == b
-        || ((b - a).abs() <= tolerance * (1.0 + a.abs().max(b.abs()))
-            && (spine.point(a) - spine.point(b)).length() <= ONE_BREAK * tolerance)
+    if a == b {
+        return true;
+    }
+    let (lo, hi) = (a.min(b), a.max(b));
+    let domain = match spine.ends() {
+        [Some(from), Some(to)] => to - from,
+        _ => 1.0,
+    };
+    let short = ONE_BREAK * tolerance;
+    // perf: the two points first, as most breaks stand clear of each other
+    if hi - lo > tolerance * domain || (spine.point(a) - spine.point(b)).length() > short {
+        return false;
+    }
+    let [d] = spine.enclose_jet_over(lo, hi).d;
+    let speed = (d.x * d.x + d.y * d.y + d.z * d.z).hi.sqrt().next_up();
+    let run = (Ivl::from(hi) - Ivl::from(lo)) * Ivl::from(speed);
+    // the pieces a joint between them parts stand apart there
+    let mut parted = Ivl::from(0.0);
+    for (joint, gap) in spine.joints().into_iter().zip(spine.gaps()) {
+        if lo < joint && joint < hi {
+            parted = parted + Ivl::from(gap);
+        }
+    }
+    (run + parted).hi <= short
 }
 
 /// Whether the spine's second derivative is one value at `t`: at an interior knot of degree
@@ -579,9 +603,40 @@ impl Blend {
 
 #[cfg(test)]
 mod tests {
-    use scx_nurbs::KnotVector;
+    use std::sync::Arc;
 
-    use super::grows_from_a_knot;
+    use scx_curve::Curve;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::{grows_from_a_knot, one_break};
+    use crate::blend::Spine;
+
+    /// t2 1245A point 4: a line along `x` with, in a parameter span
+    /// of 1e-5, a peak of height `out` that comes back beside its start. Its ends are one break only where
+    /// the peak is no longer than a sliver, on a domain that starts at 0 and on one at 1000 alike.
+    #[test]
+    fn a_short_span_that_goes_out_and_back_is_no_sliver() {
+        let one = |from: f64, out: f64| {
+            let [a, b, c] = [1.0, 1.000_005, 1.000_01].map(|k| from + k);
+            let kv = KnotVector::new(1, vec![from, from, a, b, c, from + 2.0, from + 2.0]).unwrap();
+            let points = vec![
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0 + 5e-9, out, 0.0],
+                [10.0 + 1e-8, 0.0, 0.0],
+                [20.0, 0.0, 0.0],
+            ];
+            let curve = NurbsCurve::new(kv, points, None).unwrap();
+            let spine = Spine::from(Curve::Nurbs(Arc::new(curve)));
+            [one_break(&spine, a, c, 1e-5), one_break(&spine, c, a, 1e-5)]
+        };
+        for from in [0.0, 1000.0] {
+            assert_eq!(one(from, 0.0), [true; 2], "straight, from {from}");
+            assert_eq!(one(from, 1e-8), [true; 2], "a rounding out, from {from}");
+            assert_eq!(one(from, 1.0), [false; 2], "a millimetre out, from {from}");
+            assert_eq!(one(from, 1e-6), [false; 2], "1e-6 out, from {from}");
+        }
+    }
 
     /// Row PF7460: a step leaves a knot behind where it ends 1.5 times as far from it, or
     /// starts on it; one toward a knot, along one or away from the domain's own end does not.
