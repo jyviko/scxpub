@@ -154594,3 +154594,35 @@ projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a 
   `a_narrow_plane_strip_across_a_nurbs_cylinder_keeps_its_arcs` (the general method, right before too), and
   `narrow_kerf` in both modes, a `2e-5` kerf in a rod that was `Defect(LooseSection)`.
 - sampled: none. retries: none. The pin was not asked; the truth is the closed form.
+
+
+## PF6725 slice 1 as built (2026-12-24, area-lab-cone-node-5): a rod of the cone's own bend across their ruling
+
+- **Before:** the slender cone (radii 0.5 to 0.05 over 9) and a rod of radius 0.5 on its inner side, past both ends, refused all four operations (`SsiPair`, `Unresolved`).
+  The rod's radius is the cone's bend across the ruling at the height 0.01248, so the second crossing runs through the ruling there, the node. `Generator::sort` answers nothing for a piece that ends on
+  the ruling, the pair went to the tracer, and its survey halved pieces along the whole ruling down to 8.6e-6 before it gave up.
+- **Now** (`generator/node.rs`, `Reach::Node`): decided first, from the pair alone. The section is the ruling, `Tangent`, and the plane conic (an exact ellipse), `Transversal`, both cut at the node:
+  four curves that end at one place. All four operations build where the pair is admitted, with the volumes of the sections' integral (4.626750e-7 for the two slivers) and those of the pin.
+- **Which pairs** (`generator/node/stand.rs`): those whose own section is proved within the tolerance of the ruling and the conic. Three curves' worth of contact meet at the node, so a rod moved by `a` along the
+  cone's normal crosses the cone `(2 r a n)^(1/3)` off them (`n` the node's distance from the apex): 1e-5 at `a` = 1e-16 for the slender rod, which is about what its numbers round. The bound is exact, not first
+  order: on the cone the class's `|p - axis|^2 - r^2` is `rho^2 delta / R` (distances from the ruling, along the cone's own ruling from the conic, and from the apex). The rod's tilt, offset and turn are read
+  from the stored numbers in twice their precision, and what the stored axes are off unit and square, and the arcs' stored middle direction off a unit, is in the bound: the walls are not quite round. First admitted by the
+  rounding allowance and a first-order turn bound: the reviewer's rod 1e-14 off crossed 6.3e-5 off the ellipse returned. An unadmitted pair goes the general route as before.
+- **How near:** all four curves carry the bound the proof gave, 9.71e-6 for the slender rod at the tolerance 1e-5 (the share of the slack is 0.915), claimed only where the whole bound holds at that distance too.
+- **The ends** (`firm`, `Clip::holds` in `clip/holds.rs`): the extents' sides move by the bound either way together, and no crossing of a kept curve may come, go, meet another or change places. A side that passes within the slack of the node is read in
+  two cases only: along the ruling and square to the conic, or with the whole conic on the extents' side of it. Any other sends the pair the general way.
+- **Read in the pair's own place** (`generator/node/local.rs`): the ruling, the node and the conic are intervals about the cone's stored origin, each side the interval its stored origin and height leave (the difference of the origins exact, the
+  stored rims' own defects in it), and every decision of `firm` is made by the end of its interval against the answer. A crossing is held where the side's value turns its sign, as intervals, over one stretch about the clip's cut. The clip itself still cuts
+  by sides rounded to the world's coordinates; where that ends a curve too far from its place the pair goes the general way. First proved by moving those rounded sides: at 2^29 a cap 2.2e-5 under the conic's top
+  ends it 1.8e-5 off, and the pair was answered (the reviewer's control, now `a_grazing_end_is_held_only_where_the_rounded_side_cuts_it_in_its_place`). The bound the curves carry has the stored curves' own rounding in it too.
+- **Not admitted, so refused as before:** the slender pair turned and moved to coordinates about 100 (stored about 1e-14 off, its crossing about 4e-5 off), and the pair with its seams turned off the ruling, whose axes round by more than the bound bears.
+- **Tried and wrong:** a rule by how far the *walls* move. At a turn of 1e-6 they move by 1e-6, but Full finds the faces of the cone less the rod crossing at least 1.9e-5 deep off the edge at (0.356, -0.351, 0.0089), and the rod less the cone refuses.
+- **Route:** the pin marches the ruling as a tangent curve and the branches from its node (`tangent_curves.rs`), the same four curves. scx's port of that pass is the tracer that refuses here; the class has
+  the curves in closed form, so the pair never reaches it.
+- **Checked:** the four bodies with the seams on the ruling, each volume within 1e-11 of the integral, no Full finding. Full leaves undecided, at these right volumes, the pairs of a sliver's cone wall and rod wall that end at the node:
+  one on the union (`SsiRefused`, faces 0 and 7), two on the cone less the rod (0 and 9, 4 and 8), one on the common part (3 and 8), none on the rod less the cone; and one tangent fin order on each difference. main
+  builds none of the four, so no clean body became unclean.
+- **Also answered now:** a cylinder and a cone about one inscribed sphere, a generator of the cone along the cylinder, at the tolerance 1e-5 (`miller_goldman_branch_points_merge_and_part`; still `General` at 1.5e-8, which its rounding passes).
+- **Left:** the same pair turned by 1e-6 to 3e-5 (32 operations) and the rod less the cone at +-1e-4, 34 of the 38, refused as before and as slowly: 58 s to 157 s up to 4.714e-6, 7 s to 10 s at 3e-5
+  (one operation, on loaded machines). A profile of one (3e-6) is all interval arithmetic of the general intersector's survey (`general/loops.rs`), which halves pieces along the ruling. The pin has none of them right: docs/12 `cone-in-a-rod-of-its-bend-loses-slivers`.
+- sampled: none. retries: none. splits: none.
