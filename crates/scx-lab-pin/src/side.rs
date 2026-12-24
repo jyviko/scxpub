@@ -915,17 +915,12 @@ fn build(
                 // SolidCraft's variable fillet on the pin (PF6354): one edge from its end
                 // nearest the start, or one law along a tangent chain from its end nearest it.
                 // The pin has no call for one law round sharp corners (`along`): its chain call
-                // is asked, and answers for itself. Nor for a law on each of several chains
-                // (`each`): each of its calls takes one law and one start, for one edge or one
-                // chain, which would run the law on through them, another round, so it is not
-                // asked. That is solidcore's answer, that it does not build this, and no refusal
-                // of the lab's (`lab_*`).
-                if law.each && edges.len() > 1 {
-                    return Err(NotMade {
-                        kind: "unsupported".to_string(),
-                        ..lab_refusal(i, "no_call_law_on_each_chain")
-                    });
-                }
+                // is asked, and answers for itself.
+                let law = if law.each {
+                    one_chain_law(case, i, &m, &record, &order, from, &edges, law)?
+                } else {
+                    law
+                };
                 let s = law.spline();
                 match edges.as_slice() {
                     [e] => ops::fillet_variable_ordered(
@@ -1022,6 +1017,47 @@ fn set_back(record: &Record, edges: &[usize], d: f64) -> Vec<SetBack> {
             distance: d,
         })
         .collect()
+}
+
+/// The law of a round whose tangent chains each take one ([`scx_lab::law::Law::each`]), where
+/// its `edges` are one chain: the pin's calls take one law and one start, for one edge or one
+/// chain. Several chains it is not asked for (`lab_no_call_law_on_each_chain`, PF8126): no call
+/// of the application operations takes a law for each, and the chain call would run one law on
+/// through them, another round. That is the lab's refusal and says nothing of what the pin's
+/// kernel would build. The chains and their laws are those of scx's side
+/// ([`scx_lab::run::law_chains`]), read on the record opened into scx.
+#[allow(clippy::too_many_arguments)]
+fn one_chain_law<'a>(
+    case: &Case,
+    i: usize,
+    m: &Body,
+    record: &Record,
+    order: &Order,
+    from: &[Edges],
+    edges: &[usize],
+    law: &'a scx_lab::law::Law,
+) -> Result<&'a scx_lab::law::Law, NotMade> {
+    let unread = || lab_refusal(i, "lab_chain_unread");
+    let opened = open(record.clone()).map_err(|_| unread())?;
+    let ids = |edges: &[usize]| {
+        edges
+            .iter()
+            .map(|&e| opened.index.edges.get(e).copied().ok_or_else(unread))
+            .collect::<Result<Vec<_>, NotMade>>()
+    };
+    let picks = from
+        .iter()
+        .map(|sel| ids(&selected(case, i, m, record, order, sel)?))
+        .collect::<Result<Vec<_>, NotMade>>()?;
+    let chains = scx_lab::run::law_chains(&opened.body, &ids(edges)?, &picks, law)
+        .map_err(|name| lab_refusal(i, name))?;
+    match chains.as_slice() {
+        [(_, law)] => Ok(law),
+        _ => Err(NotMade {
+            kind: "unsupported".to_string(),
+            ..lab_refusal(i, "lab_no_call_law_on_each_chain")
+        }),
+    }
 }
 
 /// The positions in `body`'s native edge list of the record edges `edges` (through `order`),

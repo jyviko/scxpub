@@ -40,7 +40,7 @@ point all_linear_2_1
   param r_corner 1.0
   param r_pole 2.0
   param x 0.0
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":5,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":5,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
   expect truth 582.78783641 tol 0.00002 bug pin-changing-rounds-to-a-tangent-point-refused
 
 point all_linear_2_1_nurbs
@@ -54,7 +54,7 @@ point all_linear_2_1_nurbs
   param r_corner 1.0
   param r_pole 2.0
   param x 0.0
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":5,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":5,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
   expect truth 582.78783641 tol 0.00002 bug pin-changing-rounds-to-a-tangent-point-refused
 
 point all_linear_1_2
@@ -68,7 +68,7 @@ point all_linear_1_2
   param r_corner 2.0
   param r_pole 1.0
   param x 0.0
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":5,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":5,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
   expect truth 580.140849082 tol 0.00002 bug pin-changing-rounds-to-a-tangent-point-refused
 
 point all_linear_1_2_nurbs
@@ -82,7 +82,7 @@ point all_linear_1_2_nurbs
   param r_corner 2.0
   param r_pole 1.0
   param x 0.0
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":5,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":5,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
   expect truth 580.140849082 tol 0.00002 bug pin-changing-rounds-to-a-tangent-point-refused
 
 point one_constant_1

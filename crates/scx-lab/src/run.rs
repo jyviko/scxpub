@@ -1110,17 +1110,20 @@ fn along_asks(
     Ok(asks)
 }
 
-/// The asks of a round that gives every tangent chain of its `edges` a law of its own
-/// ([`crate::law::Law::each`], PF7169, PF8126): one ask per chain, from the chain's own end
-/// nearest its law's start. `picks` are the edges of each selection: with a law per selection
-/// ([`crate::law::Law::laws`]) a chain takes that of the one selection holding its edges.
-fn each_asks(
-    i: usize,
+/// The tangent chains of a round's `edges`, in their order, each with the law it takes
+/// ([`crate::law::Law::each`], PF8126). `picks` are the edges of each selection: with a law per
+/// selection ([`crate::law::Law::laws`]) a chain takes that of the one selection holding its
+/// edges. The pin's side parts its edges by this rule too, on its body opened into scx.
+///
+/// # Errors
+///
+/// `lab_law_chain_in_two_picks`: a chain holds edges of two selections, each with its own law.
+pub fn law_chains<'a>(
     body: &Brep,
     edges: &[EdgeId],
     picks: &[Vec<EdgeId>],
-    law: &crate::law::Law,
-) -> Result<Vec<BlendAsk>, NotMade> {
+    law: &'a crate::law::Law,
+) -> Result<Vec<(Vec<EdgeId>, &'a crate::law::Law)>, &'static str> {
     let of_chain = |chain: &[EdgeId]| {
         if law.laws.is_empty() {
             return Ok(law);
@@ -1131,13 +1134,29 @@ fn each_asks(
             .filter(|(pick, _)| chain.iter().any(|e| pick.contains(e)));
         match (held.next(), held.next()) {
             (Some((_, law)), None) => Ok(law),
-            _ => Err(lab_refusal(i, "lab_law_chain_in_two_picks")),
+            _ => Err("lab_law_chain_in_two_picks"),
         }
     };
     tangent_chains(body, edges)
+        .into_iter()
+        .map(|chain| of_chain(&chain).map(|law| (chain, law)))
+        .collect()
+}
+
+/// The asks of a round that gives every tangent chain of its `edges` a law of its own
+/// ([`law_chains`], PF7169, PF8126): one ask per chain, from the chain's own end nearest its
+/// law's start.
+fn each_asks(
+    i: usize,
+    body: &Brep,
+    edges: &[EdgeId],
+    picks: &[Vec<EdgeId>],
+    law: &crate::law::Law,
+) -> Result<Vec<BlendAsk>, NotMade> {
+    law_chains(body, edges, picks, law)
+        .map_err(|name| lab_refusal(i, name))?
         .iter()
-        .map(|chain| {
-            let law = of_chain(chain)?;
+        .map(|(chain, law)| {
             let (from, run) = law_run(body, chain, law.start)
                 .ok_or_else(|| lab_refusal(i, "lab_law_edge_not_in_body"))?;
             let spline = law.spline();
@@ -1168,33 +1187,50 @@ const RUNS_ON: f64 = 1e-6;
 /// a vertex and each runs on into the other there (where more meet, as at the pole of three
 /// crossed cylinders, every chain ends). Each chain, and the chains, in the order of `edges`.
 fn tangent_chains(body: &Brep, edges: &[EdgeId]) -> Vec<Vec<EdgeId>> {
-    // each edge's ends, with the unit direction it leaves the vertex in
-    let leaves = |e: EdgeId| -> Vec<(VertexId, Vec3)> {
+    let leaves = |e: EdgeId| -> Leaves<VertexId> {
         let Some(edge) = body.edge(e) else {
             return Vec::new();
         };
-        let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return Vec::new();
-        };
         let [a, b] = edge.ends();
+        let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return vec![(a, None), (b, None)];
+        };
         let away = |t: f64, side: Approach, sign: f64| {
             let [d] = curve.jet::<1>(t, side).d;
             d.normalized().map(|d| Vec3::from(d) * sign)
         };
-        [
+        vec![
             (a, away(interval.min(), Approach::Above, 1.0)),
             (b, away(interval.max(), Approach::Below, -1.0)),
         ]
-        .into_iter()
-        .filter_map(|(v, d)| d.map(|d| (v, d)))
-        .collect()
     };
-    let ends: Vec<Vec<(VertexId, Vec3)>> = edges.iter().map(|&e| leaves(e)).collect();
-    let two_meet = |v: &VertexId| ends.iter().flatten().filter(|(w, _)| w == v).count() == 2;
-    let runs_on = |a: &[(VertexId, Vec3)], b: &[(VertexId, Vec3)]| {
+    let ends: Vec<Leaves<VertexId>> = edges.iter().map(|&e| leaves(e)).collect();
+    chains_of(&ends)
+        .iter()
+        .map(|chain| {
+            chain
+                .iter()
+                .filter_map(|&k| edges.get(k).copied())
+                .collect()
+        })
+        .collect()
+}
+
+/// An edge's ends, each with the unit direction the edge leaves it in: none where the edge has
+/// no tangent there.
+type Leaves<V> = Vec<(V, Option<Vec3>)>;
+
+/// The rule of [`tangent_chains`] on the edges' ends: positions in `ends`. Every end at a vertex
+/// counts, one with no tangent too: it leaves open which of the others runs on.
+fn chains_of<V: PartialEq>(ends: &[Leaves<V>]) -> Vec<Vec<usize>> {
+    let two_meet = |v: &V| ends.iter().flatten().filter(|(w, _)| w == v).count() == 2;
+    let runs_on = |a: &Leaves<V>, b: &Leaves<V>| {
         a.iter().any(|(v, d)| {
-            b.iter().any(|(w, f)| {
-                v == w && two_meet(v) && d.dot(*f) < 0.0 && d.cross(*f).length() <= RUNS_ON
+            b.iter().any(|(w, f)| match (d, f) {
+                (Some(d), Some(f)) => {
+                    v == w && two_meet(v) && d.dot(*f) < 0.0 && d.cross(*f).length() <= RUNS_ON
+                }
+                _ => false,
             })
         })
     };
@@ -1212,14 +1248,6 @@ fn tangent_chains(body: &Brep, edges: &[EdgeId]) -> Vec<Vec<EdgeId>> {
     }
     chains.sort_unstable();
     chains
-        .iter()
-        .map(|chain| {
-            chain
-                .iter()
-                .filter_map(|&k| edges.get(k).copied())
-                .collect()
-        })
-        .collect()
 }
 
 /// `edges` in the order one law runs along them, each with the vertex it is entered at: as
@@ -2163,11 +2191,32 @@ pub fn run(case: &Case, modes: &[Mode]) -> PointReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{Agreement, ModeReport, NotMade, Outcome, agreement};
+    use super::{Agreement, ModeReport, NotMade, Outcome, Vec3, agreement, chains_of};
     use crate::pin::Verdict;
     use crate::run::Mode;
     use scx_brep::{EdgeId, Entity, FaceId};
     use std::collections::BTreeMap;
+
+    /// PF8126: two edges that run on into each other at a vertex are one chain while they are
+    /// the only two of the round there. A third edge ends the chains, also one with no tangent
+    /// at that end.
+    #[test]
+    fn a_third_end_with_no_tangent_still_ends_the_chains() {
+        let x = |s: f64| Some(Vec3::new(s, 0.0, 0.0));
+        // 0 to 1 and 1 to 2, straight on through vertex 1
+        let first = vec![(0, x(1.0)), (1, x(-1.0))];
+        let next = vec![(1, x(1.0)), (2, x(-1.0))];
+        let third = |d| vec![(1, d), (3, Some(Vec3::new(0.0, -1.0, 0.0)))];
+        let apart = vec![vec![0], vec![1], vec![2]];
+        assert_eq!(chains_of(&[first.clone(), next.clone()]), [[0, 1]]);
+        for d in [None, Some(Vec3::new(0.0, 1.0, 0.0))] {
+            assert_eq!(
+                chains_of(&[first.clone(), next.clone(), third(d)]),
+                apart,
+                "{d:?}"
+            );
+        }
+    }
 
     fn report(mode: Mode, rank: u8, owed: &[&str], warnings: &[&str]) -> ModeReport {
         ModeReport {

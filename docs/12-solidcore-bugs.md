@@ -7702,3 +7702,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: Transform Face on a chamfered pin works in one direction and fails in the next, with nothing on the model to tell them apart.
 - scx (PF8035): builds them all. The wall that stays fixes where the shared rim starts, and the moved wall's own seam is laid to end there.
 - Row: none (scx right). Evidence: crates/scx-local/tests/replace.rs `eccentric_rims_keep_a_common_seam_vertex`.
+
+### `no-round-with-a-law-for-each-chain`
+
+**solidcore's application operations have no call that rounds several edges or tangent chains in one feature, each by a radius law of its own.** A missing call, not a wrong answer: nothing was asked of solidcore's kernel, and no body of its is judged here.
+- Input (case lab `variable_fillets`): the pocket's floor loop or the box's top loop, 4 to 6 to 4 on each edge from corner to corner; two chains of a line, an arc and a line; a cube's three edges at a corner.
+- Truth, by integrals of the balls with no kernel in them: the pocket 78458.966127 (linear), 78534.666141 (smooth), 78437.986104 (4 to 6), 78683.460086 (two chains); the box 100687.213714 and 100565.745829; the cube's corner, 2 to 3 on each edge, 63841.536905.
+- solidcore (d917cbe37f, read): `fillet_variable_ordered` takes one edge and `fillet_variable_chain_from` one chain, each with one law and one start. The lab asks them where the round is one edge or one chain, and else records its own `lab_no_call_law_on_each_chain`, with the comparison undecided. Its kernel's fillet session takes a law per edge (`variable-law-corner-stretched-law`); the lab does not run it. The four edges one feature after another are another shape, each law stretched over what the last round left: 78425.091045.
+- scx (PF8126): builds them in one blend.
+- Row: none. Evidence: crates/scx-lab/tests/variable_fillets.rs `a_law_on_each_chain_fills_the_balls_volume`, `three_law_rounds_at_once_end_on_one_ball`.

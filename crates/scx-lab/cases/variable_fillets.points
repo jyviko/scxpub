@@ -2404,7 +2404,7 @@ point loop_out_whole_linear_nurbs
   expect ahead
 
 point loop_out_linear
-  note The box 80 x 80 x 16's top loop, 4 -> 6 -> 4 on each edge from corner to corner, all in one blend: four corners alike. Truth 100687.213714 by an integral with no kernel, tests/variable_fillets.rs; solidcore, which has one law a call, gives the same from its four single rounds put together.
+  note The box 80 x 80 x 16's top loop, 4 -> 6 -> 4 on each edge from corner to corner, all in one blend: four corners alike. Truth 100687.213714 by an integral with no kernel, tests/variable_fillets.rs; solidcore, whose application has one law a call, gives the same from its four single rounds put together.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -2424,11 +2424,11 @@ point loop_out_linear
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":1,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":1,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 100687.213714 tol 0.00001 bug no-round-with-a-law-for-each-chain
 
 point loop_out_linear_nurbs
-  note NURBS twin of loop_out_linear: The box 80 x 80 x 16's top loop, 4 -> 6 -> 4 on each edge from corner to corner, all in one blend: four corners alike. Truth 100687.213714 by an integral with no kernel, tests/variable_fillets.rs; solidcore, which has one law a call, gives the same from its four single rounds put together.
+  note NURBS twin of loop_out_linear: The box 80 x 80 x 16's top loop, 4 -> 6 -> 4 on each edge from corner to corner, all in one blend: four corners alike. Truth 100687.213714 by an integral with no kernel, tests/variable_fillets.rs; solidcore, whose application has one law a call, gives the same from its four single rounds put together.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -2448,8 +2448,8 @@ point loop_out_linear_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":1,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":1,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 100687.213714 tol 0.00001 bug no-round-with-a-law-for-each-chain
 
 point loop_out_smooth
   note The box's top loop, 4 -> 6 -> 4 on each edge, smooth, in one blend. Truth 100565.745829 by an integral with no kernel, tests/variable_fillets.rs.
@@ -2472,8 +2472,8 @@ point loop_out_smooth
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":1,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":1,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 100565.745829 tol 0.026 bug no-round-with-a-law-for-each-chain
 
 point loop_out_smooth_nurbs
   note NURBS twin of loop_out_smooth: The box's top loop, 4 -> 6 -> 4 on each edge, smooth, in one blend. Truth 100565.745829 by an integral with no kernel, tests/variable_fillets.rs.
@@ -2496,8 +2496,8 @@ point loop_out_smooth_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":1,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":1,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 100565.745829 tol 0.026 bug no-round-with-a-law-for-each-chain
 
 point loop_in_smooth
   note Case 40's pocket floor loop, 4 -> 6 -> 4 on each edge, smooth, in one blend. Truth 78534.666141 by an integral with no kernel, tests/variable_fillets.rs.
@@ -2520,8 +2520,8 @@ point loop_in_smooth
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 78534.666141 tol 0.016 bug no-round-with-a-law-for-each-chain
 
 point loop_in_smooth_nurbs
   note NURBS twin of loop_in_smooth: Case 40's pocket floor loop, 4 -> 6 -> 4 on each edge, smooth, in one blend. Truth 78534.666141 by an integral with no kernel, tests/variable_fillets.rs.
@@ -2544,11 +2544,11 @@ point loop_in_smooth_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 78534.666141 tol 0.016 bug no-round-with-a-law-for-each-chain
 
 point loop_in_four_to_six
-  note The pocket floor's loop, 4 -> 6 on each edge from its end nearest (25, 25), in one blend: 4 meets 6 at two corners, the larger round trims the smaller. Truth 78437.986104 by an integral with no kernel, tests/variable_fillets.rs; solidcore, which has one law a call, gives the same from its four single rounds put together.
+  note The pocket floor's loop, 4 -> 6 on each edge from its end nearest (25, 25), in one blend: 4 meets 6 at two corners, the larger round trims the smaller. Truth 78437.986104 by an integral with no kernel, tests/variable_fillets.rs; solidcore, whose application has one law a call, gives the same from its four single rounds put together.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -2568,11 +2568,11 @@ point loop_in_four_to_six
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 78437.986104 tol 0.00001 bug no-round-with-a-law-for-each-chain
 
 point loop_in_four_to_six_nurbs
-  note NURBS twin of loop_in_four_to_six: The pocket floor's loop, 4 -> 6 on each edge from its end nearest (25, 25), in one blend: 4 meets 6 at two corners, the larger round trims the smaller. Truth 78437.986104 by an integral with no kernel, tests/variable_fillets.rs; solidcore, which has one law a call, gives the same from its four single rounds put together.
+  note NURBS twin of loop_in_four_to_six: The pocket floor's loop, 4 -> 6 on each edge from its end nearest (25, 25), in one blend: 4 meets 6 at two corners, the larger round trims the smaller. Truth 78437.986104 by an integral with no kernel, tests/variable_fillets.rs; solidcore, whose application has one law a call, gives the same from its four single rounds put together.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -2592,8 +2592,8 @@ point loop_in_four_to_six_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 78437.986104 tol 0.00001 bug no-round-with-a-law-for-each-chain
 
 point loop_in_two_chains
   note The pocket with two opposite corners rounded 8: its floor loop is two chains of a line, an arc and a line, each with its own law 4 -> 6, from opposite corners, in one blend, so 4 meets 6 at both sharp corners. Truth 78683.460086 by an integral with no kernel, tests/variable_fillets.rs.
@@ -2616,8 +2616,8 @@ point loop_in_two_chains
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":4,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":4,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 78683.460086 tol 0.0013 bug no-round-with-a-law-for-each-chain
 
 point loop_in_two_chains_nurbs
   note NURBS twin of loop_in_two_chains: The pocket with two opposite corners rounded 8: its floor loop is two chains of a line, an arc and a line, each with its own law 4 -> 6, from opposite corners, in one blend, so 4 meets 6 at both sharp corners. Truth 78683.460086 by an integral with no kernel, tests/variable_fillets.rs.
@@ -2640,8 +2640,8 @@ point loop_in_two_chains_nurbs
   param stations two
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":4,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":4,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 78683.460086 tol 0.0013 bug no-round-with-a-law-for-each-chain
 
 point loop_in_linear
   note Case 40 (R40a), lab report 27591a3b: the pocket floor's loop, 4 -> 6 -> 4 on each edge from corner to corner, in one blend: one radius for both rounds at a corner, four corners alike. Truth 78458.966127 by an integral with no kernel, tests/variable_fillets.rs. (Edge after edge gave 78425.0910 and a 0.35 mm step.)
@@ -2664,8 +2664,8 @@ point loop_in_linear
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 78458.966127 tol 0.00001 bug no-round-with-a-law-for-each-chain
 
 point loop_in_linear_nurbs
   note NURBS twin of loop_in_linear: Case 40 (R40a), lab report 27591a3b: the pocket floor's loop, 4 -> 6 -> 4 on each edge from corner to corner, in one blend: one radius for both rounds at a corner, four corners alike. Truth 78458.966127 by an integral with no kernel, tests/variable_fillets.rs. (Edge after edge gave 78425.0910 and a 0.35 mm step.)
@@ -2688,11 +2688,11 @@ point loop_in_linear_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 78458.966127 tol 0.00001 bug no-round-with-a-law-for-each-chain
 
 point corner3_equal_convex
-  note The three edges at a 40 cube's corner in one blend, each 2 at its far end to 3 at the corner: a ball fills the corner. Truth 63841.536905 by an integral with no kernel, tests/variable_fillets.rs; solidcore has no call for it.
+  note The three edges at a 40 cube's corner in one blend, each 2 at its far end to 3 at the corner: a ball fills the corner. Truth 63841.536905 by an integral with no kernel, tests/variable_fillets.rs; solidcore's application has no call for it.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -2712,11 +2712,11 @@ point corner3_equal_convex
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":1,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":1,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 63841.536905 tol 0.0001 bug no-round-with-a-law-for-each-chain
 
 point corner3_equal_convex_nurbs
-  note NURBS twin of corner3_equal_convex: The three edges at a 40 cube's corner in one blend, each 2 at its far end to 3 at the corner: a ball fills the corner. Truth 63841.536905 by an integral with no kernel, tests/variable_fillets.rs; solidcore has no call for it.
+  note NURBS twin of corner3_equal_convex: The three edges at a 40 cube's corner in one blend, each 2 at its far end to 3 at the corner: a ball fills the corner. Truth 63841.536905 by an integral with no kernel, tests/variable_fillets.rs; solidcore's application has no call for it.
   mode sample
   param angle 90.0
   param chain_end cut
@@ -2736,11 +2736,12 @@ point corner3_equal_convex_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":1,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":1,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect truth 63841.536905 tol 0.0001 bug no-round-with-a-law-for-each-chain
 
 point corner3_unequal_convex
-  note The three edges at the cube's corner in one blend, 2 at the far ends to 2, 3 and 4 at the corner, which is set back and filled. PF8161: which edge has which radius moves the volume by 3.6e-3. Clean only: no closed form known, and solidcore has no call for it.
+  note The three edges at the cube's corner in one blend, 2 at the far ends to 2, 3 and 4 at the corner, which is set back and filled. PF8161: which edge has which radius moves the volume by 3.6e-3. Clean only: no closed form known, and solidcore's application has no call for it.
+  row PF8161
   mode sample
   param angle 90.0
   param chain_end cut
@@ -2760,11 +2761,12 @@ point corner3_unequal_convex
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":1,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect ahead
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":1,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect known
+  scx {"area":9464.491595857211,"edges":33,"faces":14,"outcome":"warned","rank":3,"vertices":21,"volume":63829.04886317174}
 
 point corner3_unequal_convex_nurbs
-  note NURBS twin of corner3_unequal_convex: The three edges at the cube's corner in one blend, 2 at the far ends to 2, 3 and 4 at the corner, which is set back and filled. PF8161: which edge has which radius moves the volume by 3.6e-3. Clean only: no closed form known, and solidcore has no call for it.
+  note NURBS twin of corner3_unequal_convex: The three edges at the cube's corner in one blend, 2 at the far ends to 2, 3 and 4 at the corner, which is set back and filled. PF8161: which edge has which radius moves the volume by 3.6e-3. Clean only: no closed form known, and solidcore's application has no call for it.
   row PF8160
   mode sample
   param angle 90.0
@@ -2785,8 +2787,9 @@ point corner3_unequal_convex_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":1,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
-  expect match
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":1,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":1,"outcome":"blend_via_setback","rank":0,"volume":null}
   twin scx PF8160 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same laws must give the same rounded body on both
 
@@ -2812,7 +2815,7 @@ point corner3_equal_concave
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
 
@@ -2838,7 +2841,7 @@ point corner3_equal_concave_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
   expect known
   scx {"area":9537.343700862679,"edges":30,"faces":13,"outcome":"warned","rank":3,"vertices":19,"volume":56076.826672020274}
   twin scx PF8159 verdict right=nurbs
@@ -2866,7 +2869,7 @@ point corner3_unequal_concave
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
 
@@ -2892,6 +2895,6 @@ point corner3_unequal_concave_nurbs
   param stations three
   param t_mid 0.5
   param t_mid2 0.75
-  pin {"area":null,"kind":"unsupported","name":"no_call_law_on_each_chain","node":3,"outcome":"no_call_law_on_each_chain","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_law_on_each_chain","node":3,"outcome":"lab_no_call_law_on_each_chain","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":3,"outcome":"blend_via_setback","rank":0,"volume":null}
