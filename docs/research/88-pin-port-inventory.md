@@ -160460,6 +160460,13 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
     each, so the nearest rulings are where the generator's height turns, and each is within the tolerance over one stretch;
   - `scx_boolean::near_touch` cuts that stretch to both trimmed faces by halving (`side_of_cell`) and reads the distance at a place inside
     both. A place nearer a merged point, a section or a lying edge than the wall is wide within the tolerance is held already: nothing is said.
+  - A net counts only as far as it is an extrusion: its distance from one comes off the tolerance, so a cone's net has no such ruling.
+- **What it reaches** (the whole suite and the lab once with the warning made a panic): no lab point; rods and holes leaning 1e-5 and less
+  over a plane (`point_touch`, `point_dip`, `thin_at_the_zone`, `tilted_touch_split`), a leaning rib, and one SolidCraft call. A rod
+  resting on a block at one rim point and leaning 2e-6 is within the resolution of the top for 5 of its 10; the body joins the one vertex, and
+  the rest is now said. Four tests state that, their bodies unchanged.
+- **Cost**, instructions for the Boolean alone: a hole and a groove clear of the sides +0.06% and +0.02%; where there is such a contact +0.14M on 0.54M
+  (rod) and +1.7M on 2.7M (net).
 - **Not covered.** A pair that also has a section elsewhere (a second valley of one wall); a stretch no longer than the wall is wide there;
   walls that are no extrusion (cones, twisted nets). The touch line itself is PF7555.
 - **Pin** (d917cbe37f, the rod of radius 2 on its cylinder and on nets): the same bodies apart, 9 faces, and no word. Beyond solidcore.
