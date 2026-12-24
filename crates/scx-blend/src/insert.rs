@@ -84,7 +84,10 @@ use scx_brep::{
     FaceRecord, FinishCause, GeometryCause, LineageError, LoopRecord, Origin, Refusal, TableFull,
     UseGeom, VertexId, VertexRecord, between_samples, between_sections, undecided,
 };
-use scx_curve::{AngleAxis, Circle, Curve, Curve2, CurveError, Inversion, Line, Line2};
+use scx_curve::{
+    AngleAxis, Circle, Curve, Curve2, CurveError, EndSupport, Inversion, Line, Line2,
+    PropertyError, ShapeCheck, ShapeTest,
+};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -9976,6 +9979,74 @@ pub(crate) fn apart_at(
     matches!(read, Ok(RestRun::Apart))
 }
 
+/// Refuses the held chamfer of `e` where its crease dies out at `v` in a smooth body
+/// ([`crate::plan::runs_on_tangent`]) and a foot comes there so nearly to rest that its rail turns
+/// tighter than the body check's test 14 allows an edge (row `PF1992`: the chamfer of 1.999 into the
+/// corner of two rounds of 2, whose feet move on at `1 - d / 2`). The exact rail turns by `2 - d`
+/// there; its cubic span, right to the tolerance, does not hold so small a bend. Read from the rails
+/// before anything is written; no size is named.
+fn nearly_at_rest(
+    body: &Brep,
+    plan: &Plan,
+    faces: &[Vec<BlendFace>],
+    (v, e): (VertexId, EdgeId),
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let Some(planned) = (plan.chains().iter()).find(|p| {
+        p.chain()
+            .links()
+            .iter()
+            .any(|l| l.pieces().iter().any(|x| x == e))
+    }) else {
+        return Ok(());
+    };
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(());
+    };
+    for x in vertex.edges().map(scx_brep::Edge::id) {
+        let smooth = corner::tangent_at(body, x, v, budget, stop).map_err(|cause| match cause {
+            crate::TraceError::Exhausted(x) => InsertError::Exhausted(x),
+            _ => InsertError::Stopped,
+        })?;
+        if !smooth.value {
+            return Ok(());
+        }
+    }
+    // perf: PF1992: one shape check of each rail that ends at such a vertex
+    for rail in (faces.iter().flatten())
+        .filter(|f| f.edges.iter().any(|x| x == e))
+        .flat_map(BlendFace::rails)
+    {
+        let Curve::Nurbs(curve) = rail.curve() else {
+            continue;
+        };
+        let check = ShapeCheck {
+            curve: Arc::clone(curve),
+            ends: [EndSupport::Free; 2],
+            res,
+        };
+        let failed = match check.failures(budget, stop) {
+            Ok(all) => all,
+            Err(PropertyError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PropertyError::Stopped) => return Err(InsertError::Stopped),
+            // what cannot be read here is left to the body check
+            Err(_) => continue,
+        };
+        if failed.iter().any(|(test, _)| *test == ShapeTest::Radius) {
+            return Err(InsertError::Plan(PlanError::Trace {
+                ask: planned.ask(),
+                cause: crate::TraceError::StandsStill {
+                    edge: e,
+                    face: rail.face(),
+                },
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
 /// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`. One
 /// test with [`crate::geom`]'s rib reach, so geom's "a rail end at a side edge's far vertex"
@@ -15789,6 +15860,7 @@ fn once_routed(
         match (route, c.blended()) {
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), [e]) => {
                 budget.charge(1)?;
+                nearly_at_rest(body, plan, &all, (*v, *e), res, budget, cx.stop)?;
                 caps.push(corner::smooth_cap(body, plan, *v, *e).ok_or(refused)?);
             }
             (CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. })), _) => {
@@ -19208,10 +19280,10 @@ impl Insert<'_> {
             };
             let pieces = match scx_curve::bend_pieces(piece, self.res, budget, self.stop) {
                 Ok(p) => p,
-                Err(scx_curve::PropertyError::Exhausted(x)) => {
+                Err(PropertyError::Exhausted(x)) => {
                     return Err(InsertError::Exhausted(x));
                 }
-                Err(scx_curve::PropertyError::Stopped) => return Err(InsertError::Stopped),
+                Err(PropertyError::Stopped) => return Err(InsertError::Stopped),
                 // a curve the check cannot read is kept whole, as the check reads it
                 Err(_) => continue,
             };
