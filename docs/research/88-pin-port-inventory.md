@@ -151803,7 +151803,7 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   rounded pole the net can be turned over in a strip no sample meets, S = (u(v - e), v, 1) being the plane's example.
 - PF7241, a ball pocket's rim chamfered past the plate's side. The analytic part was right (62.128810801, docs/12
   `chamfer-section-chord-setback`). Its twin is refused `blend_unrolled`, as before: the products w P stored for a ball's pole round apart, so
-  the pole is a rounded one although the points given for it are one point. Row PF7505 is to keep how a net was given. A ball whose products are
+  the pole is a rounded one although the points given for it are one point. Row PF7505 puts such a wall on its sphere (its as-built section). A ball whose products are
   exact is put on its sphere. Other walls keep the traced sheet (PF6115).
 - Once a wall is chosen, a failed edit is the blend's refusal, with its cause and its edge (`InsertError::Flatten`, or the corner's own error), and
   a stop or a spent budget ends the blend. Planes alone, which nobody asked for, still give way to the nets where they do not fit.
@@ -158246,3 +158246,26 @@ node missed a bump that way. The other users, each asked whether it must hold a 
 - Tests: `general::cover::tests`, `seam_strip::tests`, and
   `cross::corner::tests::a_ball_s_part_of_a_face_holds_a_ridge_where_the_parameters_slow_down`, all on
   `scx_testkit::data::slowed_net`. They call the functions; no whole operation is known that shows it.
+
+## PF7505 as built (2026-12-24)
+
+A NURBS wall that is a ball but for its poles' rounding is put on its sphere for the blend. The radius 5 ball
+pocket's twin, its rim chamfered 2 past the plate's side, now takes off 62.128810801 at x 0 and x 2000, as the
+analytic pocket does; before, it was refused `blend_unrolled`.
+
+- **The row.** `NurbsSurface::rows_rounding` reads off the stored numerators whether a row is one point's
+  products rounded: a `Q` with `H = fl(w Q)` bit for bit at every control, each coordinate looked for among the
+  numbers within two of the first quotient. A miss declines. The errors `H - w Q` are exact; their bound is
+  taken outward. Nothing records how a net was made, and no format changes.
+- **The proof.** `scx_surface::repaired_side` signs one surface, the net less those errors, on every piece of
+  the used box, both poles together. Its jets are enclosed as the stored net's less the errors', so `w Q` is never
+  rounded again. A piece not signed declines.
+- **The use.** `Flats::wall` alone, for a sphere whose only debt is `RoundedPole`: the deviation and the repair
+  together are within the accuracy, every pole is a collapsed edge of the face and on the sphere's axis, and the
+  edges stay as for any wall. The result carries the warning `PolesMadePoints` with both bounds.
+- **What stands.** The net's own side beside such a pole is not proved and stays owed. `recognize`, `sided`,
+  planes, the Boolean, import and STEP are unchanged, and with promotion disabled the twin is refused as before.
+- **Limits.** A net split or refined along the pole's row loses the property and stays refused.
+- **Cost**, instructions, test profile: the repair 48.9 M. The whole chamfer at radius 5 against the radius 4
+  twin, whose products are exact: Sample 502.5 M against 435.6 M, Prove 416.2 M against 347.5 M. The pin was
+  not run on the twin.
