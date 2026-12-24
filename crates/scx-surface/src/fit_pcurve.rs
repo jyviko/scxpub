@@ -37,6 +37,13 @@
 //!   whole trim (`sampled_stated`); a span seen within the aim but twice that past it is
 //!   proved as under Prove (`PF5119`).
 //!
+//! **Past a pole** (`PF7719`). A curve that passes a NURBS face's pole at a distance `d` turns half
+//! round it within a few `d`, and where `d` is near the aim a fit may take any turn there: the
+//! image stands within the aim of the edge all the same, but swings to and fro, bent at a radius
+//! of `1e-6` where the edge is straight (a ball of radius 1 cut `1e-5` off its pole). So there the
+//! image is also held to the edge's own foot on the face, within `r^2 / (50 L)` at `r` from the
+//! pole, `L` the edge's reach from it ([`PastPole`]).
+//!
 //! The gap is in 3-D, not in uv: a pcurve's error in uv near a pole moves the surface's
 //! point by next to nothing, and on a cylinder of radius `r` an error in `u` moves it by
 //! `r` times as much as the same error in `v` would on a plane.
@@ -84,6 +91,7 @@ use scx_num::cert::{Method, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
@@ -553,6 +561,10 @@ pub fn spline_pcurve(
         // fit: a raise a Boolean refuses (D10). Such a curve is proved as under Prove (row
         // PF5147, as PF5119 proves a span seen within the aim but `2 s` past it), decided
         // here from the curve's samples, before any fit is made.
+        poles: match surface {
+            Surface::Nurbs(n) => PastPole::of(surface, n.domain(), curve, over, within),
+            _ => Vec::new(),
+        },
         proving: if aim.proofs.samples() && !off.is_some_and(|d| 2.0 * d > within) {
             Proving::None
         } else if aim.proofs.samples() {
@@ -2477,6 +2489,95 @@ enum Proving {
     None,
 }
 
+/// How many samples a curve's least distance from a pole is first read at ([`PastPole::of`]).
+const PAST_SAMPLES: u32 = 64;
+
+/// The part of `r^2 / L` a fit may stand from the edge's foot at `r` from a pole
+/// ([`PastPole`]). A fit that swings by `e` over a length `r` bends by some `40 e / r^2`; this keeps
+/// that under `1 / L`.
+const PAST_SHARE: f64 = 0.02;
+
+/// A pole of a NURBS face the curve fitted passes and does not run through (module docs, "Past a
+/// pole"): where the image is held to the edge's foot, besides the aim.
+#[derive(Clone, Copy, Debug)]
+struct PastPole {
+    /// The pole.
+    at: Point3,
+    /// The curve's reach from it, `L`.
+    far: f64,
+    /// How near the pole the rule is asked: past this it allows more than the aim.
+    reach: f64,
+}
+
+impl PastPole {
+    /// The poles of `n` that `curve` over `over` comes within the rule's reach of. One it runs into, or
+    /// passes nearer than its points are had to by rounding, is left out: the curve turns there at
+    /// once, and no fit follows it round.
+    // perf: PF7719: a pole of the face each fit, 65 points of the curve, and a search of one step
+    // where one is near.
+    fn of(
+        face: &Surface,
+        whole: Extent2d,
+        curve: &Curve,
+        over: Extent1d,
+        within: f64,
+    ) -> Vec<Self> {
+        let sides = [
+            (Boundary::UMin, whole.min()),
+            (Boundary::UMax, whole.max()),
+            (Boundary::VMin, whole.min()),
+            (Boundary::VMax, whole.max()),
+        ];
+        let (lo, hi) = (over.min(), over.max());
+        let param = |x: f64| lo * (1.0 - x) + hi * x;
+        sides
+            .into_iter()
+            .filter(|&(side, _)| face.collapsed_side(side))
+            .filter_map(|(_, corner)| {
+                let at = face.point(corner);
+                let from = |x: f64| (curve.point(param(x)) - at).length();
+                let step = 1.0 / f64::from(PAST_SAMPLES);
+                let read = |i: u32| from(f64::from(i) * step);
+                let (mut far, mut near) = (0.0_f64, (f64::INFINITY, 0));
+                for i in 0..=PAST_SAMPLES {
+                    let d = read(i);
+                    far = far.max(d);
+                    if d < near.0 {
+                        near = (d, i);
+                    }
+                }
+                let reach = (within * far / PAST_SHARE).sqrt();
+                let i = f64::from(near.1);
+                let (mut a, mut b) = (((i - 1.0) * step).max(0.0), ((i + 1.0) * step).min(1.0));
+                // The curve moves at most about a step of samples between two of them.
+                let moved = (curve.point(param(b)) - curve.point(param(a))).length();
+                if near.0 > reach + moved {
+                    return None;
+                }
+                for _ in 0..PAST_SAMPLES {
+                    let (p, q) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+                    if from(p) <= from(q) {
+                        b = q;
+                    } else {
+                        a = p;
+                    }
+                }
+                let least = from(0.5 * (a + b)).min(near.0);
+                let rounding = 64.0 * f64::EPSILON * (at.to_vec().length() + far);
+                let passes = PAST_SHARE * least * least / far > rounding && least < reach;
+                passes.then_some(Self { at, far, reach })
+            })
+            .collect()
+    }
+
+    /// How far the image of a fit may stand from the edge's foot where the edge is at `q`; `None`
+    /// where the aim alone says.
+    fn allows(&self, q: Point3) -> Option<f64> {
+        let r = (q - self.at).length();
+        (r < self.reach).then(|| PAST_SHARE * r * r / self.far)
+    }
+}
+
 /// The certificate: every span's 3-D gap between the surface at the fit and the edge.
 struct EdgeGap<'a> {
     surface: &'a Surface,
@@ -2490,6 +2591,8 @@ struct EdgeGap<'a> {
     asked: bool,
     /// The largest distance seen in the round before ([`EdgeGap::seen`]).
     last: f64,
+    /// The poles the edge passes near ([`PastPole`]).
+    poles: Vec<PastPole>,
     /// Which spans are proved ([`Proving`]).
     proving: Proving,
     /// Whether any round of the search deferred a span's proof: the fit returned is then
@@ -2510,11 +2613,13 @@ const SEEN_PER_CURVE_SPAN: u32 = 4;
 impl EdgeGap<'_> {
     /// The largest distance seen at [`SEEN`] points inside `span` between the surface at
     /// the pcurve and the edge, less its rounding: a distance the span is known to reach;
-    /// and the parameter it was seen at.
+    /// and the parameter it was seen at. Beside a pole the edge passes ([`PastPole`]) a point off
+    /// the edge's foot by more than it may be counts as past the aim `within` by as many times.
     fn seen(
         &self,
         pcurve: &Curve2,
         span: &Extent1d,
+        within: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(f64, f64), PcurveFitError> {
@@ -2530,6 +2635,18 @@ impl EdgeGap<'_> {
             let d = (p - q).length();
             if d.is_finite() && d - point_rounding(p, q) > most.0 {
                 most = (d - point_rounding(p, q), t);
+            }
+            // perf: PF7719: a foot a sample beside a pole the edge passes, and the halvings there.
+            for may in self.poles.iter().filter_map(|x| x.allows(q)) {
+                let Surface::Nurbs(n) = self.surface else {
+                    continue;
+                };
+                if let Some((uv, _)) = local_foot(n, q, pcurve.point(t), budget, stop)? {
+                    let off = (self.surface.point(uv) - p).length();
+                    if off > may && within * (off / may) > most.0 {
+                        most = (within * (off / may), t);
+                    }
+                }
             }
         }
         Ok(most)
@@ -2643,7 +2760,7 @@ impl SpanCertificate<2> for EdgeGap<'_> {
         let mut seen = Vec::with_capacity(spans.len());
         let mut worst = (f64::NEG_INFINITY, 0.0);
         for span in spans {
-            let (d, t) = self.seen(&pcurve, span, budget, stop)?;
+            let (d, t) = self.seen(&pcurve, span, within, budget, stop)?;
             if d > worst.0 {
                 worst = (d, t);
             }
