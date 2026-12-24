@@ -156758,3 +156758,15 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - The volume moves as much as before (1.37e-5 mm3 turned by 1) and is recorded. The pin's volume is off by the same, unsaid, and its own check says nothing.
 - Tests: `sphere-3e-6` and `sphere+3e-6` in the tests of `revolve_end_on_axis.rs`, at every end asked, revolved both ways and swept.
 - sampled: none. retries: none. splits: none. slow-downs: none.
+
+## PF8135 as built (12-24)
+
+- The chamfer of a slit torus (tube 10, ring 35, slit root at 6.15, walls at 5 degrees) past the closing size was refused
+  under Prove at 1.55 and 1.6, and at 1.6 with the slit cut under Sample: "no sample decides a span near the boundary".
+- By bisection over main's merges it broke where PF2812 and PF7063 were taken out (fff81ae9ad); its parent builds all three.
+  It builds again with them back. No code is changed here; no test held these sizes.
+- Tests: `scx-blend/tests/groove_on_host.rs`, 1.55 and 1.6 under both modes at option F's volume (`wrap_truth.py`).
+  1.55 with the slit cut under Sample and chamfered under Prove stalls in the marcher (PF5548) and is left out.
+- The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
+  (PF6337). Their test is there, ignored under that row.
+- Sampled: none new. Retries: none. Slow-downs: none.

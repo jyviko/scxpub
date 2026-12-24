@@ -313,3 +313,49 @@ fn one_bevel_a_wall(x0: f64) {
         at_option_f(&what, &out, 45.0, 0.3, 69059.895782);
     }
 }
+
+/// The slit torus's sizes of row `PF8135` and option F's volume at each, by `wrap_truth.py` at
+/// 4096/64.
+const PAST_CLOSING: [(f64, f64); 2] = [(1.55, 69004.715828), (1.6, 68998.989058)];
+
+/// Row `PF8135`: under Prove these were refused ("no sample decides a span near the boundary", an
+/// edge of the part against a face of the bevel's tool) on every main without row `PF2812`'s reading
+/// of a curve beside a NURBS face's side by its distance from it. The slit cut under Sample is held
+/// at 1.6 alone here: at 1.55 the walk along the two bevels stalls, which is row `PF5548`'s.
+#[test]
+fn a_slit_torus_well_past_the_closing_size_is_chamfered_under_prove() {
+    for (s, want) in PAST_CLOSING {
+        torus_cut_under(Proofs::Prove, (6.15, 5.0), s, Proofs::Prove, want);
+    }
+    let (s, want) = PAST_CLOSING[1];
+    torus_cut_under(Proofs::Sample, (6.15, 5.0), s, Proofs::Prove, want);
+}
+
+/// [`a_slit_torus_well_past_the_closing_size_is_chamfered_under_prove`]'s sizes under Sample.
+#[test]
+fn a_slit_torus_well_past_the_closing_size_is_chamfered_under_sample() {
+    for (s, want) in PAST_CLOSING {
+        torus_at_option_f(6.15, 5.0, s, Proofs::Sample, want);
+    }
+}
+
+/// The same solid with every face its NURBS image is the same solid, so its chamfer is option F's.
+#[test]
+#[ignore = "PF6337: option F is asked of analytic hosts and walls only; the images are refused (blend_mitre)"]
+fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let body = grooved(true, 6.15, 5.0, proofs);
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap();
+        assert!(
+            twin.kept.is_empty(),
+            "every face converted: {:?}",
+            twin.kept
+        );
+        for (s, want) in PAST_CLOSING {
+            let what = format!("torus twin s {s} {proofs:?}");
+            let (out, _) = chamfer_under(&twin.body, &rims(&body), s, proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            at_option_f(&what, &out, 5.0, s, want);
+        }
+    }
+}
