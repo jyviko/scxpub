@@ -417,6 +417,42 @@ pub fn ball_in_one(
         })
 }
 
+/// `body` with the ball of `face` placed about the axis its several rims share, and its seam laid
+/// down it from a vertex of the first; `None` where they share none, it is the ball's own, or a pole
+/// of the new placing is on a rim. The same point set, facing the same way.
+pub(super) fn about_rims(body: &Brep, face: Face<'_>, cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+    let res = cx.doc.resolution();
+    let (Surface::Sphere(sphere), g) = (face.surface(), face.id()) else {
+        return None;
+    };
+    let ball = Ball::of(sphere)?;
+    let own = own_with(body, g, &BTreeSet::new())?;
+    let geom = |e: EdgeId| body.edge(e).map(scx_brep::Edge::geometry);
+    let real = (face.record().loops.iter().flat_map(|l| &l.uses))
+        .filter(|u| !own.contains(&u.edge))
+        .cloned()
+        .collect();
+    let rims = chains(real, |e| geom(e).map(|g| g.ends))?;
+    let first = rims.first()?.first()?;
+    let mut axis: Option<Vec3> = None;
+    for rim in &rims {
+        let (_, about) = rim_of(rim, geom, res.zone().mm())?;
+        if !scx_num::tol::are_parallel(*axis.get_or_insert(about), about, PARALLEL_ANGLE_RAD) {
+            return None;
+        }
+    }
+    let axis = axis.filter(|&a| !scx_num::tol::are_parallel(a, ball.z, PARALLEL_ANGLE_RAD))?;
+    let out = body.vertex(geom(first.edge)?.ends[0])?.point() - ball.centre;
+    let frame = Frame::new(ball.centre, axis, out - axis * out.dot(axis))?;
+    let placed = Sphere::new(frame, sphere.radius(), sphere.sense()).ok()?;
+    let mut draft = body.edit();
+    draft.edit_face(g, |rec| rec.surface = Surface::Sphere(placed))?;
+    let laying = read(&draft, &[g], &own, res).ok()?;
+    let fits = write(&mut draft, g, &own, laying, res).ok()?;
+    pcurves(&mut draft, g, fits, cx).ok()?;
+    draft.finish(cx.doc).ok()
+}
+
 /// The edges between the faces `pieces`, with their seams and poles; `None` where the pieces are not
 /// one part of one stored sphere, joined through those edges, with the same shells on its sides, or
 /// an edge of theirs has more than two fins.
