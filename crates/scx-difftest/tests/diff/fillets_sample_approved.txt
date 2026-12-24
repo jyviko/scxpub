@@ -48,7 +48,7 @@
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -
-15858-chamfer-spline-loft-larger-end-rim#4 built sampled pin=built owed=BandCutSections
+15858-chamfer-spline-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
 15858-round-circle-loft-larger-end-rim#4 built - pin=built -
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 built sampled pin=built owed=TraceAtSeam
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built sampled pin=built owed=TraceAtSeam
@@ -110,7 +110,7 @@
 2341-pattern-of-chamfered-bosses#3 built truth pin=built -
 237-fillet-concave-edge-between-two-cylinders#3 built truth pin=built -
 23831-chamfer-chain-folds-onto-a-step-over-a-cove#6 built - pin=built -
-23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 built sampled pin=built owed=BandCutSections differs=1e-5
+23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 built sampled pin=built owed=RibTrace differs=1e-5
 23831-round-boss-meets-1-deg-drafted-pocket-wall#7 built truth pin=built -
 23831-round-boss-meets-vertical-pocket-wall#7 built truth pin=built -
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 built - pin=built -
@@ -126,7 +126,7 @@
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 built truth pin=built -
 24691-chamfer-two-distances-slot-rim-running-into-post-foot#5 built truth pin=built -
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -
-25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 built sampled pin=built owed=ChamferAlong
+25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 built sampled pin=built owed=TraceAtSeam
 25836-round-tangent-chain-after-a-round-across-a-split-face#1 built - pin=built -
 2672-chamfer-one-pick-large-plate#3 built truth pin=built -
 2708-fillet-curvature-continuous-angled-ends#3 built truth pin=built -

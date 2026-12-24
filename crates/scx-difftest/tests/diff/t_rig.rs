@@ -996,6 +996,57 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
     },
 ];
 
+/// The ranges a [`ResultTruth`]'s volume lies outside of, as the cases state them: the ruling
+/// replaces the figure in the middle, the range about it is that figure's own error, and the truth is
+/// judged in its place (row `PF1992`: the `18823` rows stand their chamfer at the pin's distance across
+/// the groove). A range no entry names here must hold its truth.
+const REPLACED_RANGES: &[(&str, [f64; 2])] = &[
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        [4_961.478, 4_961.484],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        [4_961.505_7, 4_961.511_7],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        [4_961.549_9, 4_961.555_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        [4_961.537_3, 4_961.543_3],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        [4_961.565_9, 4_961.571_9],
+    ),
+];
+
 /// The relative tolerance a [`ResultTruth`] is judged to: the tighter of the case's own
 /// (`tolerance.rel`) and the ruling's.
 fn tighter(tol: &Json, rel: f64) -> f64 {
@@ -2140,7 +2191,8 @@ fn a_result_truth_keeps_the_tighter_tolerance() {
 }
 
 /// Each [`ResultTruth`] names a case whose one result is made by its last call, is not also a
-/// [`Retruth`], and whose truth is a volume (not a refusal), or a range that holds this one.
+/// [`Retruth`], and whose truth is a volume (not a refusal), or a range that holds this one or is
+/// named in [`REPLACED_RANGES`] as it stands.
 #[test]
 fn each_result_truth_is_its_case_s_one_final_result() {
     let root = crate::pin_cases::kernel_cases();
@@ -2162,7 +2214,17 @@ fn each_result_truth_is_its_case_s_one_final_result() {
             (stated[0].as_f64(), stated[1].as_f64()),
             (Some(lo), Some(hi)) if lo <= t.volume && t.volume <= hi
         );
-        assert!(stated.as_f64().is_some() || holds, "{}", t.case);
+        let replaced = REPLACED_RANGES.iter().find(|(case, _)| *case == t.case);
+        if let Some((_, range)) = replaced {
+            let [lo, hi] = [0, 1].map(|i| stated[i].as_f64());
+            assert_eq!([lo, hi], range.map(Some), "{}", t.case);
+            assert!(!holds, "{}: its range holds the truth", t.case);
+        } else {
+            assert!(stated.as_f64().is_some() || holds, "{}", t.case);
+        }
+    }
+    for (case, _) in REPLACED_RANGES {
+        assert!(RESULT_TRUTHS.iter().any(|t| t.case == *case), "{case}");
     }
 }
 
