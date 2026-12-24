@@ -19,6 +19,11 @@
 //!   `a`'s faces, nothing added or removed);
 //! - `revolved(frame, profile)`, a profile turned the whole way round the frame's z, its points
 //!   `[distance from the axis, height along it]` ([`crate::revolved`], PF7134);
+//! - `extruded(frame, profile, height)`, a profile pulled straight up, and `raised(shape, point,
+//!   normal, height)`, the outline of `shape`'s one flat face in that plane, read back from its
+//!   edges, pulled up from it ([`crate::extruded`], PF7661);
+//! - `chord_round(body, edges, width)`, a round sized by its chord, and `curvature_round(body,
+//!   edges, radius)`, a curvature-continuous one (PF7661), with `round`'s options but a law;
 //! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
 //!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
 //! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
@@ -634,6 +639,16 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
     })
 }
 
+/// A height above 0.
+fn height_of(d: &Dynamic, what: &str) -> Fallible<f64> {
+    let h = finite(num(d, what)?, what)?;
+    if h > 0.0 {
+        Ok(h)
+    } else {
+        fail(format!("{what}: {h} is not above 0"))
+    }
+}
+
 /// Declares a blend node: `round` or `chamfer` of `body` over the joints given, with the
 /// options map's overflow law, a round's radius law and its corners' setback if given.
 fn blend(
@@ -922,6 +937,34 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
     );
     let s = Rc::clone(state);
     e.register_fn(
+        "extruded",
+        move |at: Place, profile: crate::taper::Profile, height: Dynamic| -> Fallible<Shape> {
+            let height = height_of(&height, "extruded height")?;
+            Ok(s.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Node::Extruded(crate::extruded::Extruded {
+                    at,
+                    profile,
+                    height,
+                })))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "raised",
+        move |body: Shape, point: Array, normal: Array, height: Dynamic| -> Fallible<Shape> {
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let node = Node::Raised(crate::extruded::Raised {
+                body: st.known(body)?,
+                point: vec3(&point, "raised point")?,
+                normal: vec3(&normal, "raised normal")?,
+                height: height_of(&height, "raised height")?,
+            });
+            Ok(st.push(node))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
         "turned",
         move |body: Shape, point: Array, axis: Array, angle: Dynamic| -> Fallible<Shape> {
             let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1194,7 +1237,12 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             }))
         },
     );
-    for (name, kind) in [("round", BlendKind::Round), ("chamfer", BlendKind::Chamfer)] {
+    for (name, kind) in [
+        ("round", BlendKind::Round),
+        ("chamfer", BlendKind::Chamfer),
+        ("chord_round", BlendKind::Chord),
+        ("curvature_round", BlendKind::Curvature),
+    ] {
         let s = Rc::clone(state);
         e.register_fn(
             name,
