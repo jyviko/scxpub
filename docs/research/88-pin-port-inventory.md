@@ -115898,6 +115898,34 @@ The fresh sweep's nets have the same control-point count on both (6800 over 360 
 
 retries: none new (the rows-or-interval choice is per cell inside the existing `forms_settle` cascade, and the route is decided from the definition). slow-downs: record size +21-26% on swept bodies; save +17% on the drop (0.126G to 0.148G, from the larger record); fitted nets +1.0% control points over the census. sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF8132 as built (12-24): a circle's sweep along a path bounded by its control rows
+
+The twisted star swept along an arc (`twisted_star_sweeps`, 16 walls, each a circle's arc on a path) spent most of its build proving nets: a conic profile kept the interval branch and bound PF4175 had replaced for polynomial profiles.
+
+**A conic's rows.** On one of its quarter arcs a conic is `G(v) = P(v) + r(v) (v - m)^5`: `P` the Taylor polynomial of degree 5 about the box's middle `m`, `r` enclosed over the box less its middle. The rows bound `A(u) P(v) + b(u) - S(u, v)` as in PF4175, and `A(u) r(v) (v - m)^5` over the whole box is added to every coefficient. Its size counts as bend across, since only a knot across takes it off.
+
+**The motion's frames are kept.** The motion is affine in the profile point, so the series of the start point's path and of `A`'s three columns, taken once for a stretch of `u`, give every row there as a combination. A piece then costs less than the first interval boxes, so a search asks the rows first (`PieceBound::FORMS_FIRST`) and the boxes only for a cell they do not settle. Both are complete proofs; only their order changed.
+
+**Two faults of PF4175 fixed.**
+- `Rows::bends` read past a row's end into the next row, so an error along the motion looked bent across as well and the search placed knots across for it. No bound was wrong. Nets of polynomial profiles can change too (fewer spans across).
+- A net read from a record is only judged, never refined. A cell the rows left past the stated bound took the rows' larger bound; it now goes to the interval measure (`net_judged_by_pieces`), so a net an earlier version proved by the boxes keeps its stated bound.
+
+**Not taken from the pin.** The pin puts one station per degree of turn plus twist, skins them with a cubic and certifies nothing. The wall here stays what its definition says, with a proved bound.
+
+**Costs**, the reported point (twist 90, pitch 40, r 0.2, with the hole), release build, one run each on a loaded machine:
+
+| | before | after | pin |
+|---|---|---|---|
+| build, Sample | 3.40 s | 0.52 s | 0.37 s |
+| build, Prove | 3.59 s | 0.54 s | 0.36 s |
+| the lab's comparison | 11.58 s | 0.62 s | |
+| whole lab run, Sample | 219.0G instructions | 31.5G | |
+| whole lab run, Prove | 244.7G instructions | 57.4G | |
+
+The volume is 5686.8152061783 before and after.
+
+**The comparison** (`scx-lab` `gap.rs`) proved two edges close by two one-way searches, each piece of one against the whole of the other. Two edges whose ends pair are first walked together (`Curve::proved_along`), which proves both ways at once; the two searches stay for what the walk does not prove.
+
 ## PF4040 as built (12-06, area-mitre-arc-2, from mitre-arc-1): the sector past 285 degrees under a mitred bar
 
 **The fault.** The sector of PF3954 (radius 5) under a bar whose mitres at the arc's corners are

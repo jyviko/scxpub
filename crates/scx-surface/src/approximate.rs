@@ -841,6 +841,29 @@ pub(crate) fn net_bound_by_pieces(
     )
 }
 
+/// [`net_bound_by_pieces`] with every cell the forms leave past `within` handed to the interval
+/// measure's branch and bound ([`by_pieces`]'s judging): as tight as [`net_bound`] at least
+/// where the forms alone are not.
+///
+/// # Errors
+///
+/// As [`net_bound`].
+pub(crate) fn net_judged_by_pieces(
+    source: &impl PieceBound,
+    net: &NurbsSurface<3>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<NetBound, ApproximateError> {
+    bound_net(
+        &mut by_pieces::ByPieces::judging(source),
+        net,
+        within,
+        budget,
+        stop,
+    )
+}
+
 /// [`net_bound`] by any measure.
 fn bound_net<const D: usize>(
     measure: &mut impl Measure<D>,
