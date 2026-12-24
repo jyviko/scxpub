@@ -891,10 +891,12 @@ fn offset_tangent(
 
 // A rail's step is sized from the natural interval Jacobian on a
 // short probe. It must not grow because an individual stationary
-// root can be proved more tightly. Refine only the inclusion test
-// at a point, on a box whose natural Krawczyk image protrudes.
-// A box that already certifies the station keeps exactly its image,
-// including the enclosure used to predict the next rail step.
+// root can be proved more tightly. Refine only the inclusion test,
+// at a point or over a run `ts`, on a box whose natural Krawczyk
+// image protrudes. A box that already certifies the station keeps
+// exactly its image, including the enclosure used to predict the
+// next rail step. Over a run the Jacobian at the proved root is
+// refined too (`over_met_on`): the span's series divide by it.
 fn station_columns(
     blend: &Blend,
     ts: Ivl,
@@ -906,7 +908,7 @@ fn station_columns(
 ) -> bool {
     let supports = blend.supports().each_ref();
     let surfaces = supports.map(Support::surface);
-    if ts.lo != ts.hi || !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
+    if !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
         return false;
     }
     let SizeAt::Radii(ra, rb) = size_at(blend.size(), ts) else {
@@ -1218,7 +1220,10 @@ pub(super) fn over_met_on(
         |y, columns| station_columns(blend, ts, side, lines, x, y, columns),
     )?
     .ok_or(Miss::NoBox)?;
-    let columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
+    let mut columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;
+    if ts.lo < ts.hi {
+        station_columns(blend, ts, side, lines, x, proof.root, &mut columns);
+    }
     Ok(Over {
         root: proof.root,
         region: proof.region,
