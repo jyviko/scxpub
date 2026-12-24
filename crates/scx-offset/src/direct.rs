@@ -655,7 +655,7 @@ fn support_chart(
     made: Done<Moved>,
     id: FaceId,
     request: Request<'_>,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let Request::Supports([(_, target @ Surface::Plane(plane))]) = request else {
         return Ok(made);
@@ -666,6 +666,7 @@ fn support_chart(
     }
     let invalid = || topology(&[id]);
     let mut draft = made.body.edit();
+    let mut budget = cx.budget();
     for piece in kept {
         if cx.stop.is_set() {
             return Err(OffsetError::Stopped);
@@ -689,8 +690,29 @@ fn support_chart(
                 }
             })
             .ok_or_else(invalid)?;
-        draft.write_pcurves(piece, cx.doc).map_err(|_| invalid())?;
+        // Beside a rim a section can keep an edge that lies on the plane
+        // within the resolution only. Its pcurve is a proved fit.
+        let fit = draft
+            .write_pcurves_fitting(
+                piece,
+                cx.doc,
+                scx_brep::op::Proofs::Prove,
+                &mut budget,
+                cx.stop,
+            )
+            .map_err(|e| match e {
+                scx_brep::PcurveWriteError::Fit { cause, .. } => match cause {
+                    scx_brep::FitCause::Stopped => OffsetError::Stopped,
+                    scx_brep::FitCause::Exhausted(_) => OffsetError::Exhausted,
+                    _ => invalid(),
+                },
+                _ => invalid(),
+            })?;
+        if !fit.iter().all(|u| u.proved && u.raise.is_none()) {
+            return Err(invalid());
+        }
     }
+    cx.scratch.note_charged(budget.used());
     let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;
     Ok(made.then(Done::new(body, changes, scx_brep::op::Report::empty(0))))
 }

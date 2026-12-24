@@ -1071,3 +1071,30 @@ fn a_flat_anchored_far_along_itself_stays_until_tangency() {
         }
     });
 }
+
+/// A flat moved to an explicit plane that stops within half a resolution of the place where its
+/// first chord goes. The section keeps an edge there that lies on the plane within the resolution
+/// only, and the face still takes the plane asked for, frame and all.
+#[test]
+fn a_flat_takes_the_plane_asked_for_beside_its_first_chord_point() {
+    in_both(|cx| {
+        for s in [-0.04, 0.01, 0.04] {
+            let (b, id) = bar(s, cx);
+            let first = 11. * (1. - s * s).sqrt() - 10.5 - 8.5 * f64::abs(s);
+            for left in [5e-6, 4.8e-6, 4.6e-6] {
+                let d = first - left;
+                let target = b
+                    .face(id)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(-Vec3::X * d))
+                    .unwrap()
+                    .0;
+                let made = direct::replace_faces(&b, &[(id, target.clone())], cx).unwrap();
+                let kept = made.changes.faces.kept(id);
+                assert_eq!(made.body.face(kept[0]).unwrap().surface(), &target);
+                assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-7);
+            }
+        }
+    });
+}

@@ -482,7 +482,9 @@ pub(super) fn travel(
             made = made.then(Done::new(body, changes, scx_brep::op::Report::empty(0)));
         }
     }
-    made = super::support_chart(made, id, request, cx)?;
+    made = cx.metered(&mut budget, |cx| {
+        super::support_chart(made, id, request, cx)
+    })?;
     crate::join::gate_in(&made.body, cx, &mut budget)?;
     // stage has already included any boolean work reported but
     // not charged to scratch. Include the final gate exactly once.

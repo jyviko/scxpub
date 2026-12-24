@@ -209,7 +209,9 @@ fn section(
     // The cutter supplies its own plane frame. Reapply an explicit
     // replacement to every retained cap before checking the result.
     if let Some(request) = request {
-        made = super::support_chart(made, id, request, cx)?;
+        made = cx.metered(&mut budget, |cx| {
+            super::support_chart(made, id, request, cx)
+        })?;
     }
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     made.report = Report {
