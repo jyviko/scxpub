@@ -938,7 +938,7 @@ impl<'a> Walls<'a> {
                         for e in at.edges().filter(|e| leaves(*e, own)) {
                             for h in wall {
                                 let rim = h.uses().map(scx_brep::Use::edge).filter(at_end);
-                                let rim = rim.map(|e| e.id()).collect();
+                                let rim = rim.map(Edge::id).collect();
                                 let to = (*h, end, rim);
                                 let x = self.leaving(ops, e, at, to, budget, stop)?;
                                 out.leaving.extend(x.map(|x| (side, e.id(), x)));
