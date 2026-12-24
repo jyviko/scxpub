@@ -7,9 +7,15 @@
 //!
 //! The manifests are read by cargo itself (`cargo metadata --no-deps`, which needs neither the
 //! network nor any crate's source), so an inherited, renamed or target-specific dependency
-//! arrives here as the crate it is. The crates pulled in are read from `Cargo.lock`. It lists what
-//! any member turns on, for every platform: a crate that only a test tool's features add to a
-//! library's dependency is asked for too, never one too few.
+//! arrives here as the crate it is. The crates pulled in are read from `Cargo.lock` as it stands,
+//! in the one layout cargo writes: a line, version or reference this does not know is an error,
+//! never skipped. A direct dependency's locked version is held to its requirement here; that the
+//! lock is current in every other way is `cargo metadata --locked`'s to say (CI's lint job).
+//!
+//! What is reviewed is this workspace's resolution. It holds what any member turns on, for every
+//! platform, so a crate that only a test tool's features add to a library's dependency is asked for
+//! too. It binds no application that links the libraries: that one has its own lock, and may turn
+//! on more features of the same crates.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -72,7 +78,7 @@ impl Approved {
         };
         let blank = |s: &String| s.is_empty() || s.contains(char::is_whitespace);
         if blank(&approved.name)
-            || approved.req.is_empty()
+            || !is_readable(&approved.req)
             || approved.features.iter().any(blank)
             || approved.users.iter().any(blank)
         {
@@ -100,6 +106,37 @@ pub fn parse_locked(line: &str) -> Result<(String, String), String> {
             "layers.txt [external-locked]: `{line}` is not `NAME VERSION`"
         )),
     }
+}
+
+/// A plain version, `1.2.3` or the start of one, as numbers.
+fn numbers(version: &str) -> Option<Vec<u64>> {
+    let parts: Option<Vec<u64>> = version.split('.').map(|n| n.parse().ok()).collect();
+    parts.filter(|p| p.len() <= 3)
+}
+
+/// The two forms of requirement an approval may have, `^1.2` (written `1.2`) and `=1.2.3`: the
+/// ones [`meets`] can hold the lock to.
+fn is_readable(req: &str) -> bool {
+    match (req.strip_prefix('^'), req.strip_prefix('=')) {
+        (Some(v), _) => numbers(v).is_some(),
+        (_, Some(v)) => numbers(v).is_some_and(|n| n.len() == 3),
+        _ => false,
+    }
+}
+
+/// Whether the locked `version` meets `req`; no for a requirement or version it cannot read.
+fn meets(version: &str, req: &str) -> bool {
+    let version = version.split('+').next().unwrap_or_default();
+    if let Some(exact) = req.strip_prefix('=') {
+        return is_readable(req) && exact == version;
+    }
+    let (Some(have), Some(want)) = (numbers(version), req.strip_prefix('^').and_then(numbers))
+    else {
+        return false;
+    };
+    // The first number that is not 0, or the last one given, and all before it stay as they are.
+    let fixed = want.iter().position(|n| *n != 0).unwrap_or(want.len() - 1) + 1;
+    have.len() == 3 && have.iter().take(fixed).eq(want.iter().take(fixed)) && have >= want
 }
 
 /// A version requirement as cargo's metadata writes it: a bare `1.2` is `^1.2`.
@@ -201,11 +238,12 @@ fn array<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
     }
 }
 
-fn strings(list: &[Value]) -> impl Iterator<Item = String> + '_ {
-    list.iter().filter_map(|v| match v {
-        Value::Str(s) => Some(s.clone()),
-        _ => None,
-    })
+fn strings<C: FromIterator<String>>(v: &Value, key: &str) -> Result<C, String> {
+    let texts = array(v, key)?.iter().map(|v| match v {
+        Value::Str(s) => Ok(s.clone()),
+        _ => Err(format!("cargo metadata: `{key}` holds more than texts")),
+    });
+    texts.collect()
 }
 
 fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
@@ -230,7 +268,7 @@ fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
                     Some(Value::Bool(b)) => *b,
                     _ => return Err("cargo metadata: no `uses_default_features`".to_string()),
                 },
-                features: strings(array(d, "features")?).collect(),
+                features: strings(d, "features")?,
                 source: match (text(d, "source"), text(d, "path")) {
                     (Ok(s), _) if s == CRATES_IO => Source::CratesIo,
                     (Ok(s), _) => Source::Other(s),
@@ -239,20 +277,20 @@ fn parse_metadata(json: &str) -> Result<Vec<Package>, String> {
                 },
             });
         }
-        let Some(Value::Obj(features)) = p.get("features") else {
+        let Some(table @ Value::Obj(features)) = p.get("features") else {
             return Err("cargo metadata: no `features`".to_string());
         };
-        let turns_on = features.iter().filter_map(|(_, v)| match v {
-            Value::Arr(a) => Some(strings(a)),
-            _ => None,
-        });
+        let mut turns_on: Vec<String> = Vec::new();
+        for (feature, _) in features {
+            turns_on.extend(strings::<Vec<String>>(table, feature)?);
+        }
         out.push(Package {
             name: text(p, "name")?,
             dir: Path::new(&manifest)
                 .parent()
                 .map_or_default(|d| d.to_string_lossy().into_owned()),
             deps,
-            turns_on: turns_on.flatten().collect(),
+            turns_on,
             publish: match p.get("publish") {
                 Some(Value::Arr(a)) if a.is_empty() => Some("false".to_string()),
                 Some(v @ Value::Arr(_)) => Some(v.write()),
@@ -270,46 +308,120 @@ struct Locked {
     version: String,
     /// `None` for a crate taken from a directory.
     source: Option<String>,
-    /// `NAME`, or `NAME VERSION` (and at need its source) where the lock holds more than one.
-    deps: Vec<String>,
+    /// The packages it depends on, by their place in the lock.
+    deps: Vec<usize>,
 }
 
-/// `Cargo.lock`, which cargo writes one item to a line.
-fn parse_lock(lock: &str) -> Vec<Locked> {
+/// `Cargo.lock` in the one layout cargo writes (version 4: a key or a dependency to a line).
+/// Anything else is an error, and so is a dependency that does not name exactly one package, so
+/// no crate is lost between the file and the check.
+fn parse_lock(lock: &str) -> Result<Vec<Locked>, String> {
     let mut out: Vec<Locked> = Vec::new();
-    let mut in_package = false;
-    for line in lock.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_package = line == "[[package]]";
-            if in_package {
-                out.push(Locked::default());
+    // Each package's dependencies as written: `NAME`, `NAME VERSION` or `NAME VERSION (SOURCE)`,
+    // as much as it takes to tell the lock's packages apart.
+    let mut written: Vec<Vec<String>> = Vec::new();
+    let mut keys: Vec<&str> = Vec::new();
+    let mut is_version_4 = false;
+    let mut in_deps = false;
+    for (i, line) in lock.lines().enumerate() {
+        let unknown = || {
+            format!(
+                "Cargo.lock line {}: `{line}` is not as cargo writes a version 4 lock",
+                i + 1
+            )
+        };
+        let quoted = |v: &str| -> Result<String, String> {
+            v.strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .filter(|v| !v.is_empty() && !v.contains(['"', '\\']))
+                .map(str::to_string)
+                .ok_or_else(unknown)
+        };
+        if in_deps {
+            if line == "]" {
+                in_deps = false;
+                continue;
             }
+            let dep = line.strip_prefix(' ').and_then(|l| l.strip_suffix(','));
+            let list = written.last_mut().ok_or_else(unknown)?;
+            list.push(quoted(dep.ok_or_else(unknown)?)?);
             continue;
         }
-        let Some(p) = out.last_mut().filter(|_| in_package) else {
+        if line.is_empty() || line.starts_with('#') {
             continue;
-        };
-        let quoted = || line.split('"').nth(1).unwrap_or_default().to_string();
-        if line.starts_with("name = ") {
-            p.name = quoted();
-        } else if line.starts_with("version = ") {
-            p.version = quoted();
-        } else if line.starts_with("source = ") {
-            p.source = Some(quoted());
-        } else if line.starts_with('"') {
-            p.deps.push(quoted());
+        }
+        if line == "[[package]]" {
+            out.push(Locked::default());
+            written.push(Vec::new());
+            keys.clear();
+            continue;
+        }
+        let (key, value) = line.split_once(" = ").ok_or_else(unknown)?;
+        if keys.contains(&key) {
+            return Err(unknown());
+        }
+        keys.push(key);
+        match (out.last_mut(), key) {
+            (None, "version") if value == "4" => is_version_4 = true,
+            (Some(p), "name") => p.name = quoted(value)?,
+            (Some(p), "version") => p.version = quoted(value)?,
+            (Some(p), "source") => p.source = Some(quoted(value)?),
+            (Some(_), "checksum") => {}
+            (Some(_), "dependencies") if value == "[" => in_deps = true,
+            _ => return Err(unknown()),
         }
     }
-    out
+    if !is_version_4 || in_deps {
+        return Err("Cargo.lock is not a whole version 4 lock".to_string());
+    }
+    for (i, p) in out.iter().enumerate() {
+        if p.name.is_empty() || p.version.is_empty() {
+            return Err("Cargo.lock has a package without a name or version".to_string());
+        }
+        // Two directories with one crate name are never told apart: only one can be the member.
+        let same = |q: &Locked| {
+            q.name == p.name
+                && q.source == p.source
+                && (q.version == p.version || p.source.is_none())
+        };
+        if out.iter().take(i).any(same) {
+            return Err(format!("Cargo.lock has {} {} twice", p.name, p.version));
+        }
+    }
+    let mut resolved = Vec::new();
+    for (p, deps) in out.iter().zip(&written) {
+        let found: Result<Vec<usize>, String> = deps.iter().map(|d| meant(&out, p, d)).collect();
+        resolved.push(found?);
+    }
+    for (p, deps) in out.iter_mut().zip(resolved) {
+        p.deps = deps;
+    }
+    Ok(out)
 }
 
-/// The lock's packages the entry `dep` can mean.
-fn meant<'a>(lock: &'a [Locked], dep: &str) -> impl Iterator<Item = &'a Locked> {
-    let mut parts = dep.split(' ');
-    let name = parts.next().unwrap_or_default().to_string();
-    let version = parts.next().map(str::to_string);
-    lock.iter()
-        .filter(move |p| p.name == name && version.as_ref().is_none_or(|v| *v == p.version))
+/// The place in the lock of the one package that the dependency `dep` of `user` names.
+fn meant(lock: &[Locked], user: &Locked, dep: &str) -> Result<usize, String> {
+    let mut parts = dep.splitn(3, ' ');
+    let (name, version, source) = (parts.next(), parts.next(), parts.next());
+    let found: Vec<usize> = lock
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            name == Some(&p.name)
+                && version.is_none_or(|v| v == p.version)
+                && source.is_none_or(|s| p.source.as_ref().is_some_and(|q| s == format!("({q})")))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(*one),
+        _ => Err(format!(
+            "Cargo.lock: the dependency `{dep}` of {} {} names {} packages, not one",
+            user.name,
+            user.version,
+            found.len()
+        )),
+    }
 }
 
 fn word(kind: Kind) -> &'static str {
@@ -334,7 +446,7 @@ fn features_word(default_features: bool, features: &BTreeSet<String>) -> String 
 /// there is none). Which crate may name which is `check_layers`' part; this one holds each use to
 /// the approved form and source, the list to the uses, and the lock file to the list.
 pub fn check(root: &Path, layers: &Layers, packages: &[Package]) -> Result<String, String> {
-    let lock = parse_lock(&read(&root.join("Cargo.lock"))?);
+    let lock = parse_lock(&read(&root.join("Cargo.lock"))?)?;
     let mut errors = check_uses(layers, packages);
     errors.push_str(&check_lock(layers, packages, &lock));
     Ok(errors)
@@ -494,24 +606,27 @@ fn check_lock(layers: &Layers, packages: &[Package], lock: &[Locked]) -> String 
         };
         let own = shipped(p, false);
         let entry = lock.iter().find(|l| l.source.is_none() && l.name == *name);
-        let listed: &[String] = entry.map_or(&[], |l| &l.deps);
+        let at = |i: &usize| lock.get(*i);
+        let listed: Vec<&Locked> =
+            entry.map_or_else(Vec::new, |l| l.deps.iter().filter_map(at).collect());
         let mut open: Vec<&Locked> = Vec::new();
-        for dep in &own {
+        let outside = p.deps.iter().filter(|d| d.kind != Kind::Dev);
+        for d in outside.filter(|d| member(&d.name).is_none()) {
             let before = open.len();
-            for l in listed.iter().filter(|l| l.split(' ').next() == Some(dep)) {
-                open.extend(meant(lock, l));
-            }
+            let is_it = |l: &&&Locked| l.name == d.name && meets(&l.version, &d.req);
+            open.extend(listed.iter().filter(is_it));
             if open.len() == before {
                 let _ = writeln!(
                     errors,
-                    "Cargo.lock does not have {dep} for {name}: it is out of date"
+                    "Cargo.lock has no {} {} for {name}: it is out of date",
+                    d.name, d.req
                 );
             }
         }
         while let Some(l) = open.pop() {
             if !pulled.iter().any(|(q, _)| std::ptr::eq(*q, l)) {
                 pulled.push((l, name));
-                open.extend(l.deps.iter().flat_map(|d| meant(lock, d)));
+                open.extend(l.deps.iter().filter_map(at));
             }
         }
         // Through another member, only what this library was itself approved for and names: one
@@ -589,6 +704,8 @@ mod tests {
         root: String,
         members: Vec<(&'static str, String)>,
         lock: Vec<(&'static str, Option<&'static str>, Vec<&'static str>)>,
+        /// Texts of the lock file and what stands there instead.
+        rewrite: Vec<(&'static str, &'static str)>,
     }
 
     impl Fixture {
@@ -596,6 +713,7 @@ mod tests {
             let io = Some(CRATES_IO);
             Fixture {
                 root: String::new(),
+                rewrite: Vec::new(),
                 members: vec![
                     ("scx-p21", String::new()),
                     (
@@ -667,11 +785,18 @@ mod tests {
                 if let Some(s) = source {
                     let _ = writeln!(lock, "source = \"{s}\"");
                 }
+                if deps.is_empty() {
+                    continue;
+                }
                 let _ = writeln!(lock, "dependencies = [");
                 for d in deps {
                     let _ = writeln!(lock, " \"{d}\",");
                 }
                 let _ = writeln!(lock, "]");
+            }
+            for (from, to) in &self.rewrite {
+                assert_eq!(lock.matches(from).count(), 1, "{from}");
+                lock = lock.replace(from, to);
             }
             fs::create_dir_all(dir.join(".cargo")).unwrap();
             fs::write(
@@ -703,7 +828,7 @@ mod tests {
             let packages = packages(&dir).unwrap();
             let manifests: Vec<Manifest> = packages.iter().map(Package::manifest).collect();
             let mut errors = check_layers(&layers, &manifests);
-            errors.push_str(&check(&dir, &layers, &packages).unwrap());
+            errors.push_str(&check(&dir, &layers, &packages).unwrap_or_else(|e| e));
             fs::remove_dir_all(&dir).unwrap();
             errors
         }
@@ -881,9 +1006,145 @@ mod tests {
             .with("scx-prc", &format!("[dependencies]\n{FLATE2}"), &[])
             .errors(LAYERS);
         assert!(
-            e.contains("Cargo.lock does not have flate2 for scx-prc"),
+            e.contains("Cargo.lock has no flate2 ^1.1 for scx-prc"),
             "{e}"
         );
+    }
+
+    /// A lock this cannot read in full is refused, so no crate it holds goes unseen. In each case
+    /// adler2, pulled in by `miniz_oxide`, is missing from the reviewed list.
+    #[test]
+    fn a_lock_is_read_in_full_or_refused() {
+        let unlisted = LAYERS.replace("adler2 2.0.1\n", "");
+        let adler2 = "\n[[package]]\nname = \"adler2\"\nversion = \"2.0.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        let list = "dependencies = [\n \"adler2\",\n]";
+        let cases = [
+            // The list on one line, and spread as cargo does not.
+            (
+                list,
+                "dependencies = [\"adler2\"]",
+                "line 25: `dependencies = [\"adler2\"]` is not as",
+            ),
+            (
+                list,
+                "dependencies = [\n  \"adler2\"\n]",
+                "line 26: `  \"adler2\"` is not as",
+            ),
+            (
+                list,
+                "dependencies=[\n \"adler2\",\n]",
+                "line 25: `dependencies=[` is not as",
+            ),
+            // The package gone, the reference to it left.
+            (
+                adler2,
+                "",
+                "dependency `adler2` of miniz_oxide 0.8.9 names 0 packages, not one",
+            ),
+            (
+                " \"adler2\",",
+                " \"adler2 2.0.2\",",
+                "names 0 packages, not one",
+            ),
+            (
+                " \"adler2\",",
+                " \"adler2 2.0.1 (git+https://example.com/a)\",",
+                "names 0 packages",
+            ),
+            // Other versions of the file, and parts of it this does not know.
+            (
+                "version = 4",
+                "version = 5",
+                "line 1: `version = 5` is not as",
+            ),
+            ("version = 4\n", "", "is not a whole version 4 lock"),
+            (
+                "version = 4",
+                "version = 4\n[metadata]",
+                "line 2: `[metadata]` is not as",
+            ),
+            (
+                "name = \"adler2\"",
+                "name = \"adler2\"\nname = \"cc\"",
+                "`name = \"cc\"` is not as",
+            ),
+            (
+                "name = \"adler2\"\n",
+                "",
+                "a package without a name or version",
+            ),
+        ];
+        for (from, to, want) in cases {
+            let mut f = Fixture::new();
+            f.rewrite.push((from, to));
+            let e = f.errors(&unlisted);
+            assert!(e.contains(want), "{to}\n{e}");
+        }
+        // A name for two packages, one package twice, and what tells them apart.
+        let io = Some(CRATES_IO);
+        let mut f = Fixture::new();
+        f.lock.push(("adler2 1.0.0", io, vec![]));
+        let e = f.errors(&unlisted);
+        assert!(e.contains("names 2 packages, not one"), "{e}");
+        f.rewrite.push((" \"adler2\",", " \"adler2 2.0.1\","));
+        assert_eq!(f.errors(LAYERS), "");
+        f.lock
+            .push(("adler2 2.0.1", Some("git+https://example.com/a#0"), vec![]));
+        let e = f.errors(&unlisted);
+        assert!(
+            e.contains("`adler2 2.0.1` of miniz_oxide 0.8.9 names 2"),
+            "{e}"
+        );
+        f.rewrite = vec![(
+            " \"adler2\",",
+            " \"adler2 2.0.1 (registry+https://github.com/rust-lang/crates.io-index)\",",
+        )];
+        let e = f.errors(&unlisted);
+        assert!(e.contains("pulls in adler2 2.0.1, which layers.txt"), "{e}");
+        let mut f = Fixture::new();
+        f.lock.push(("adler2 2.0.1", io, vec![]));
+        assert!(
+            f.errors(LAYERS)
+                .contains("Cargo.lock has adler2 2.0.1 twice")
+        );
+    }
+
+    /// A lock from before the manifest's requirement moved is out of date.
+    #[test]
+    fn the_locked_version_meets_the_requirement() {
+        let mut f = Fixture::new();
+        for (name, ..) in &mut f.lock {
+            if *name == "flate2 1.1.10" {
+                *name = "flate2 1.0.35";
+            }
+        }
+        let e = f.errors(&LAYERS.replace("flate2 1.1.10", "flate2 1.0.35"));
+        assert!(
+            e.contains("Cargo.lock has no flate2 ^1.1 for scx-prc"),
+            "{e}"
+        );
+        for (version, req) in [
+            ("1.1.10", "^1.1"),
+            ("1.9.0+zstd.1", "^1.1.2"),
+            ("0.41.3", "^0.41"),
+            ("0.0.3", "^0.0.3"),
+            ("0.7.0", "^0"),
+            ("1.2.3", "=1.2.3"),
+        ] {
+            assert!(meets(version, req), "{version} {req}");
+        }
+        for (version, req) in [
+            ("2.0.0", "^1.1"),
+            ("1.0.9", "^1.1"),
+            ("0.42.0", "^0.41"),
+            ("0.0.4", "^0.0.3"),
+            ("1.2.4", "=1.2.3"),
+            ("1.2.0-rc.1", "^1.1"),
+            ("1.2.0", ">=1"),
+            ("1.2.0", "=1.2"),
+        ] {
+            assert!(!meets(version, req), "{version} {req}");
+        }
     }
 
     /// A library that names no outside crate reaches none through another library either.
@@ -941,15 +1202,17 @@ mod tests {
 
     #[test]
     fn a_line_says_all_of_it() {
-        let whole = "x: version >=1.2, <3; build; default features; features b, a; used by c, d";
+        let whole = "x: version 1.2; build; default features; features b, a; used by c, d";
         let a = Approved::parse(whole).unwrap();
-        assert_eq!((a.name.as_str(), a.req.as_str()), ("x", ">=1.2, <3"));
+        assert_eq!((a.name.as_str(), a.req.as_str()), ("x", "^1.2"));
         assert_eq!((a.kind, a.default_features), (Kind::Build, true));
         assert_eq!(a.features.iter().collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(a.users, ["c", "d"]);
         for (from, to) in [
             ("x: ", ""),
             ("version ", ""),
+            ("1.2", ">=1.2, <3"),
+            ("1.2", "*"),
             ("build", "any"),
             ("default features; ", ""),
             ("features b, a", "all features"),
