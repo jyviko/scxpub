@@ -569,6 +569,56 @@ fn a_narrow_plane_strip_at_a_cylinders_side_is_no_touch() {
     }
 }
 
+/// A strip nearly square to the axis whose plane passes the wall's nearest generator by `0.9`
+/// tolerances (PF7630). That generator lies within the tolerance over the heights the two share,
+/// but the plane face clips a line by its foot, which the stand-off moves along the axis: the
+/// line it leaves ends `2.6` tolerances off the plane. The section is the ellipse's arcs. The
+/// ellipse passes the generator `0.9 / 0.8` tolerances from the strip's middle: `0.325` past the
+/// side of a strip `0.8` to either side, so its two arcs join there within the tolerance, and
+/// more than one past the side of a strip of `0.1`, whose two arcs stay apart. A wall that
+/// itself ends within the tolerance of the plane has one arc: its own end line, `0.5` off,
+/// would run `2.5` off. On a strip so narrow that the arcs are points it is those two, not
+/// one touch beside them.
+#[test]
+fn a_strip_beside_a_generator_it_clips_off_centre_is_no_touch() {
+    let ellipse = (Class::Ellipse, Contact::Transversal);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for slope in [-0.6, 0.6] {
+            let strip = |width: f64| {
+                plane_side(
+                    frame(p(2.0 - 0.9 * TOL, 0.0, 0.0), v(slope, 0.0, 0.8), Vec3::Y),
+                    [-2.5, 2.5],
+                    [-width, width],
+                )
+            };
+            let whole = cylinder(world(), 2.0, sense, TURN, [-3.0, 3.0]);
+            let got = check("joined arcs", &whole, &strip(0.8 * TOL), Expect::Truth);
+            assert_eq!(kinds(&got), vec![ellipse], "{sense:?} {slope}");
+            // The strip's far side stands at `x = 2 - 1.54 TOL`: the arc ends there on both sides.
+            let x = 2.0 - 1.54 * TOL;
+            let y = ((2.0 - x) * (2.0 + x)).sqrt();
+            if let Some(Intersection::Pieces { curves, .. }) = got.as_solved() {
+                let mut ends = [curves[0].span.min(), curves[0].span.max()]
+                    .map(|t| curves[0].curve.point(t).y);
+                ends.sort_by(f64::total_cmp);
+                assert!(
+                    (ends[0] + y).abs() <= 1e-10 && (ends[1] - y).abs() <= 1e-10,
+                    "{sense:?} {slope}: {ends:?} against {y}"
+                );
+            }
+            let got = check("two arcs", &whole, &strip(0.1 * TOL), Expect::Truth);
+            assert_eq!(kinds(&got), vec![ellipse; 2], "{sense:?} {slope}");
+            let got = check("two points", &whole, &strip(1e-12), Expect::Truth);
+            assert_eq!(counts(&got), (0, 2), "{sense:?} {slope}: {got:?}");
+            for u in [[1e-4, 3.0], [-3.0, -1e-4]] {
+                let part = cylinder(world(), 2.0, sense, u, [-3.0, 3.0]);
+                let got = check("ending wall", &part, &strip(0.8 * TOL), Expect::Truth);
+                assert_eq!(kinds(&got), vec![ellipse], "{sense:?} {slope} {u:?}");
+            }
+        }
+    }
+}
+
 /// A strip across the cylinder's middle and one just inside its side, on the NURBS forms: the
 /// traced arcs lie on both exact surfaces and end where the strip's sides cut the wall (PF7630).
 #[test]

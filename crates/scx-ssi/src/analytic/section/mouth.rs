@@ -51,9 +51,7 @@ use super::super::Intersection;
 use super::super::clip::{Axes, Clip, Part, step_bounds};
 use super::super::coaxial::Revolution;
 use super::super::quadric::Parallel;
-use super::{
-    Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, runs_on, scale,
-};
+use super::{Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, scale};
 
 /// The mouth of `s` over `se` against `plane` over `pe` (module docs), its curves oriented by
 /// `order`; `None` where the pair is no near-tangent plane and cylinder along it, plane and
@@ -183,12 +181,10 @@ fn cylinder(
     let nz = nl[2];
     let d = n.dot(p0 - axes.o);
     let (_, face) = step_bounds(|p| k.to_step(p), se);
-    let [v0, v1] = cut_heights(face, heights(&axes, plane, pe))?;
+    let span = heights(&axes, plane, pe);
+    let [v0, v1] = cut_heights(face, span)?;
     let (vm, hh) = (0.5 * (v0 + v1), 0.5 * (v1 - v0));
     if s == 0.0 {
-        return None;
-    }
-    if runs_on(nz, s, hh, tol) {
         return None;
     }
     let dm = (d - nz * vm) / s;
@@ -200,11 +196,29 @@ fn cylinder(
     // Along the plane within half the zone over the height: the lines' stand-off changes by
     // twice this from end to end.
     let lean_by = nz.abs() * hh;
+    // Where the plane face ends the lines it ends them by their projection onto the plane, `|nz|`
+    // times their stand-off along the axis from their own height ([`super::runs_on`]): standing
+    // the zone off at the far end they run on past the shared heights by `past`, and stand off
+    // farther by `|nz| past` (PF7630); at the near end they start inside them. Nothing where the
+    // cylinder face ends them. More than the tolerance either way is no mouth of these faces.
+    let g = nz.abs();
+    let beyond = |[lo, hi]: [f64; 2]| {
+        if (nz > 0.0) == (dm > 0.0) {
+            (v0 - lo, hi - v1)
+        } else {
+            (hi - v1, v0 - lo)
+        }
+    };
+    let ((face_far, _), (span_far, span_near)) = (beyond(face), beyond(span));
+    let past = face_far.min(span_far + g * zone);
+    if past.max(g * (zone - 2.0 * lean_by) - span_near) > tol {
+        return None;
+    }
     if !matches!(lean_by.partial_cmp(&(0.5 * zone)), Some(Less)) {
         return None;
     }
     // The plane moved towards the axis by the zone less the lean: the lines stand the zone
-    // off it at their far end and `zone - 2 lean_by` (above none) at the near one.
+    // off it at the shared heights' far end and `zone - 2 lean_by` (above none) at the near one.
     let delta = dm.abs() - (zone - lean_by) / s;
     if !(0.0..r).contains(&delta) {
         return None;
@@ -215,6 +229,18 @@ fn cylinder(
     {
         return Some(m);
     }
+    // The lines are placed nearer the plane by what they gain past the shared heights, so that
+    // they stand the zone off it where they end; still clear of it at the near end. A slot's
+    // stand the zone off at its own top, inside the heights, and ask for none of this.
+    let gain = g * past;
+    if !matches!((2.0 * lean_by + gain).partial_cmp(&zone), Some(Less)) {
+        return None;
+    }
+    let delta = delta + gain / s;
+    if !(0.0..r).contains(&delta) {
+        return None;
+    }
+    let half = ((r - delta) * (r + delta)).sqrt();
     let toward = scale(e_r, delta * dm.signum());
     for side in [1.0, -1.0] {
         let at = add(add(toward, scale(e_t, side * half)), scale(Z, vm));
@@ -275,6 +301,11 @@ fn slot(
     }
     let length = 2.0 * (zone - w0) / (3.0 * g);
     if length.partial_cmp(&(far - near).abs()) != Some(Less) {
+        return None;
+    }
+    // The plane face reads the circle, up to the zone off it, by its foot, up to `g zone` nearer
+    // the near end than the slot's top: past that end it would lose the circle's middle.
+    if length < g * zone {
         return None;
     }
     let top = near + length * (far - near).signum();
