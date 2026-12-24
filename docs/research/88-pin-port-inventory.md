@@ -161557,3 +161557,22 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+
+## PF8547 as built (2026-12-24): a corner face its rounds use up whole
+
+A cube cut by a centred ball, every edge rounded at `s`: from `R = s + sqrt(3) (10 - s)` up the balls at the ball patch's corners are one, the patch is a point or gone, and
+the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_large`). Beyond the pin, which refuses the same sizes (docs/12 `pin-rounds-that-use-up-a-corner-face-refused`).
+
+- Rule (`scx-blend/src/corner_face.rs`). Every convex edge of a corner rounded at `r` leaves what a ball of radius `r` inside the part reaches. With the face `P` taken off and its
+  three sides closed to their sharp vertex, each ball that also lies inside `P` is a ball of the part. So `P` is used up where the ball on the three sides lies at least `r` deep under
+  `P`, and the body is exactly the sharp corner's. Read from closed forms before anything is built: the sides are planes, `P` a plane, or a sphere, cylinder or cone round the material, or
+  a net proved one where the operation promotes nets.
+- Build: `P` deleted (`scx_local::delete_faces`), the picks of its edges gone with it, the blend of the rest. Reported `FeatureRemoved { Rounded }`, bound 0. It is the flat corner's rule
+  (PF3962) at a vertex; the space between `P` and the vertex is checked clear by the same `Sliver`.
+- Just short of that size the three balls stand apart. Up to twice the resolution (2e-5 mm) apart, the distance within which the draft makes two vertices one, the patch is left out as
+  `FeatureRemoved { Collapsed }` with a bound on the volume moved, `2 pi r^2` times the farthest ball's shift. Before, those sizes failed (`blend_finish`, `blend_pinched`); wider ones build with the patch as before.
+- Not taken: other than three edges, a curved side, a scooped face, unequal radii, corner styles, setbacks and turn rules, another face in the space. The refusals stand.
+- Chamfers are not covered: a chamfer is set back along each face and is no ball's reach, so the arcs' own chamfers take more than the sharp corner's and the body is another one.
+- Sampled: none new. Retries: none. Slow-downs: none; the faces beside asked edges are counted for edges, and only a face of three, all asked at one radius, is read further.
+- Tests: `scx-blend/tests/corner_face_taken.rs`; lab `box_sphere_cap` `corner_ball`, `corner_ball_nurbs`, `corner_ball_past`.

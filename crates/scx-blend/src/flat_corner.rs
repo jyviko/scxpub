@@ -1010,11 +1010,7 @@ impl Sliver {
     pub(crate) fn met(&self, body: &Brep, skip: &[FaceId]) -> Option<bool> {
         let (tol, zone) = (self.tol, self.zone);
         let world = Extent3d::hull(self.corners.iter().copied())?;
-        let own = Extent3d::hull(
-            self.corners
-                .iter()
-                .map(|p| self.frame.to_local(*p)),
-        )?;
+        let own = Extent3d::hull(self.corners.iter().map(|p| self.frame.to_local(*p)))?;
         // the sides in the sliver's frame: n . x <= h is n' . x' <= h - n . o
         let o = self.frame.origin() - Point3::ORIGIN;
         let sides: Vec<(Vec3, f64)> = self
@@ -1060,10 +1056,7 @@ impl Sliver {
                 if let Surface::Plane(plane) = face.surface() {
                     let n = Vec3::from(plane.frame().z());
                     let h = n.dot(plane.frame().origin() - Point3::ORIGIN);
-                    let d = self
-                        .corners
-                        .iter()
-                        .map(|c| n.dot(*c - Point3::ORIGIN) - h);
+                    let d = self.corners.iter().map(|c| n.dot(*c - Point3::ORIGIN) - h);
                     let (lo, hi) = d.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
                         (lo.min(x), hi.max(x))
                     });

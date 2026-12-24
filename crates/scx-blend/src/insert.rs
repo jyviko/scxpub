@@ -35523,9 +35523,7 @@ impl scx_brep::Located for InsertError {
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::RimRemoval { face, cause }
             | Self::FlatCorner { face, cause }
-            | Self::CornerFace { face, cause } => {
-                [face.loci(), cause.loci()].concat()
-            }
+            | Self::CornerFace { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::FlatCornerNoEdge { face, sides } => [face.loci(), sides.loci()].concat(),
             Self::Finish(c0, _) => c0.loci(),
             Self::AtPole {
