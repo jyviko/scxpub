@@ -380,7 +380,7 @@ fn a_net_left_at_the_floor_says_so_and_changes_no_later_answer() {
     assert_eq!(class, Class::Solid);
     assert!(list.is_empty() && undecided.is_empty());
     assert_eq!((class, list, undecided), full(&bare));
-    assert!(volume(marked).to_bits() == volume(&bare).to_bits());
+    assert_eq!(volume(marked).to_bits(), volume(&bare).to_bits());
 
     // the half space y > 3, across the round and clear of the tubes' seams
     let at = Frame::new(
@@ -406,7 +406,7 @@ fn a_net_left_at_the_floor_says_so_and_changes_no_later_answer() {
     let (a, c) = (cut(marked), cut(&bare));
     let counts = |b: &Brep| (b.faces().len(), b.edges().len(), b.vertices().len());
     assert_eq!(counts(&a), counts(&c));
-    assert!(volume(&a).to_bits() == volume(&c).to_bits());
+    assert_eq!(volume(&a).to_bits(), volume(&c).to_bits());
     assert_eq!(full(&a), full(&c));
     assert!(volume(&a) < volume(marked));
     assert_eq!(says_floor(&a), 2);
