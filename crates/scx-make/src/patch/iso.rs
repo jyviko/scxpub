@@ -109,6 +109,7 @@ use scx_num::frame::Sense;
 use scx_num::ordered_solve::Normal;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::{Ended, FitAim, FitError, fit_within};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::coons::{self as shared, Rows};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -361,6 +362,15 @@ fn iso_within(
         .iter()
         .map(|side| side_curve(&work, side))
         .collect::<Result<Vec<_>, _>>()?;
+    // perf: one certified fit for each side of a ring (row PF7479); the solve it spares has
+    // up to three times the spans.
+    let lw = if layout == IsoLayout::Ring {
+        lw.into_iter()
+            .map(|side| evened(side, spec.tol, budget, stop))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        lw
+    };
     // The highest continuity asked, from each side's middle (a side's continuity is one
     // along it): G1 with a face across, the jet's order with one.
     let mut order = 0usize;
@@ -1027,6 +1037,55 @@ fn side_curve(work: &[Side], side: &[Share]) -> Result<Side, PatchError> {
         rho: 1.0,
         turned: false,
     })
+}
+
+/// The most a ring side's working curve may stand off the side, as a share of the fill's
+/// tolerance: the rest is the certificate's, which reads the patch against the edge itself.
+const EVEN_SHARE: f64 = 0.1;
+
+/// A ring side with its working curve on few, even knots, where that at least halves them: the
+/// C2 cubic within [`EVEN_SHARE`] of `tol` of it at every parameter ([`fit_within`],
+/// certified), through its ends along its tangents, its knots found by halving, so on the grid
+/// the fill's own spans are halved on. Decided from the side alone, before anything is solved.
+///
+/// A trace's own knots are where its proof's spans ended: about eighty to a side of a rim cut
+/// under Prove, some a thousandth of a side apart. Carried into the patch each is a span of it,
+/// and the fill folds or its equations cannot be solved, by where the rim's vertex happens to
+/// stand (row PF7479). A rim cut under Sample has a quarter as many and stays as it is, as the
+/// pin's do; so does a side no such fit reaches (a kink inside it) and a rational one.
+fn evened(side: Side, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Side, PatchError> {
+    let c = &side.work;
+    let knots = interior_knots(c.knot_vector()).len();
+    if knots < 2 || c.points().iter().any(|h| h[3] != 1.0) {
+        return Ok(side);
+    }
+    let points = c.points().iter().map(|h| [h[0], h[1], h[2]]).collect();
+    let source = NurbsCurve::<3>::new(c.knot_vector().clone(), points, None)
+        .map_err(PatchError::Compatible)?;
+    let (d0, d1) = (on_work(&side, 0.0)?.1, on_work(&side, 1.0)?.1);
+    let aim = FitAim {
+        within: EVEN_SHARE * tol,
+        degree: 3,
+        start: Some(d0.to_array()),
+        end: Some(d1.to_array()),
+    };
+    let fitted = match fit_within(&source, &aim, budget, stop) {
+        Ok(f) if f.ended == Ended::Within => f.curve,
+        Err(FitError::Exhausted(e)) => return Err(PatchError::Exhausted(e)),
+        Err(FitError::Stopped(_)) => return Err(PatchError::Stopped),
+        _ => return Ok(side),
+    };
+    if 2 * interior_knots(fitted.knot_vector()).len() > knots {
+        return Ok(side);
+    }
+    let points = fitted
+        .points()
+        .iter()
+        .map(|p| [p[0], p[1], p[2], 1.0])
+        .collect();
+    let work = NurbsCurve::new(fitted.knot_vector().clone(), points, None)
+        .map_err(PatchError::Compatible)?;
+    Ok(Side { work, ..side })
 }
 
 /// Where a side of the layout lies on the patches: a range of its working parameter on a
