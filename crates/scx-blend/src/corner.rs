@@ -9066,15 +9066,16 @@ fn chord_mitre(
 /// ends lie on the mitre line from the shared support's crossing `crossing`; the shallower
 /// face's side end (`ia`/`ib` index each face's side rail) comes first along it. The
 /// shallower face ends on the mitre from the crossing to its side end; the deeper face's
-/// side rail runs on to the shallower one's side face (a plane), and the deeper face ends on
-/// the mitre and then the line its plane cuts that side face in, from the shallower side end
-/// to its own rail's new end ([`FaceEnd::SideCut`]). Plane meets plane in a line, so every
-/// rib is exact.
+/// side rail runs on to the shallower one's side face, a plane or a cylinder (row `PF8166`: a
+/// slot's mouth in a post, the top edge's chamfer run on past the upright's to the post's
+/// wall), and the deeper face ends on the mitre and then the line or the ellipse's arc its
+/// plane cuts that side face in, from the shallower side end to its own rail's new end
+/// ([`FaceEnd::SideCut`]). Every rib is a closed form, so exact.
 ///
 /// # Errors
 ///
-/// [`CornerError::Apart`] (`gap`, the side ends' distance) where the side face is not a
-/// plane or the deeper rail misses it; [`CornerError::Shape`], [`CornerError::Trim`] and
+/// [`CornerError::Apart`] (`gap`, the side ends' distance) where the side face is neither, or
+/// the deeper rail misses it or its plane runs along the cylinder; [`CornerError::Shape`], [`CornerError::Trim`] and
 /// [`CornerError::Pcurve`].
 #[allow(clippy::too_many_arguments)]
 fn chord_side_turn(
@@ -9113,10 +9114,6 @@ fn chord_side_turn(
         .ok_or(CornerError::Faces)?
         .surface()
         .clone();
-    let Surface::Plane(side_plane) = &side else {
-        return Err(apart);
-    };
-    let (qs, ns) = (side_plane.frame().origin(), side_plane.frame().z().as_vec());
     // the deeper face's side rail runs on to the shallower one's side face
     let f = face_at(all, deep)?;
     let (qd, nd) = plane_of(f).ok_or_else(|| CornerError::NotPlane { edge: f.lead() })?;
@@ -9124,18 +9121,41 @@ fn chord_side_turn(
     let rail = f.rails.get_mut(i_deep).ok_or(CornerError::Faces)?;
     let t = rail_meets(rail, deep.2, &side).ok_or(apart)?;
     let low = trim_rail_at(body, &surface, rail, deep.2, t, res, edge)?;
-    // the cut: the deeper plane on the side face, from the shallower side end to `low`
-    let (cut_curve, cut_over) = segment(adjust, low)?;
+    // the cut: the deeper plane on the side face, from the shallower side end to `low`, its
+    // ends on both surfaces: the shallower side end on the deeper plane, and the deeper rail's
+    // new end on the side face
+    let off_deep = nd.dot(adjust - qd).abs();
+    let (cut_curve, cut_over) = match (&side, &surface) {
+        (Surface::Plane(p), _) => {
+            let (qs, ns) = (p.frame().origin(), p.frame().z().as_vec());
+            let gap = [low, adjust]
+                .map(|p| ns.dot(p - qs).abs())
+                .into_iter()
+                .fold(off_deep, f64::max);
+            if !(gap <= reach) {
+                return Err(CornerError::Apart { gap });
+            }
+            segment(adjust, low)?
+        }
+        // a post's wall (row `PF8166`): the short arc of the ellipse the plane cuts it in
+        (Surface::Cylinder(c), Surface::Plane(p)) => {
+            let cut = cylinder_cut(c, p).ok_or(apart)?;
+            let foot = |q: Point3| {
+                let f = *cut.invert(q, None).map_err(|_| CornerError::Shape)?.foot();
+                Ok::<_, CornerError>((f.at, f.distance))
+            };
+            let ((u0, d0), (u1, d1)) = (foot(adjust)?, foot(low)?);
+            let gap = off_deep.max(d0).max(d1);
+            if !(gap <= reach) {
+                return Err(CornerError::Apart { gap });
+            }
+            let over = short_arc(u0, u1).ok_or(CornerError::Shape)?;
+            (cut, over)
+        }
+        _ => return Err(apart),
+    };
     let on_blend = pcurve_of(&cut_curve, &surface, cut_over, res).map_err(CornerError::Pcurve)?;
     let on_face = pcurve_of(&cut_curve, &side, cut_over, res).map_err(CornerError::Pcurve)?;
-    // the cut's ends on both planes: the shallower side end on the deeper plane, and the
-    // deeper rail's new end on the side face
-    for ((q, n), p) in [((qd, nd), adjust), ((qs, ns), low), ((qs, ns), adjust)] {
-        let off = n.dot(p - q).abs();
-        if !(off <= reach) {
-            return Err(CornerError::Apart { gap: off });
-        }
-    }
     let (mitre, mitre_over) = segment(crossing, adjust)?;
     let f = face_at(all, shallow)?;
     let rib = rib_on(f, &mitre, mitre_over, res)?;

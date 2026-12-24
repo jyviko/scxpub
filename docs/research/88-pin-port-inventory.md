@@ -158796,3 +158796,23 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
   scx-bodyq `contact::ruled` (where the rule holds and where it must not).
 - sampled: none. retries: none. slow-downs: up to 2048 edge pieces bounded, once for two cylinder faces a search meets astride an edge, ended at the first
   piece whose middle shows the rule does not hold.
+
+
+## PF8166 as built (2026-12-24): a slot's mouth in a post, chamfered whole
+
+- **Before.** Refused `blend_corner` at every size. The corner is where an upright on the post's wall meets the
+  slot's top edge: two plane chamfers on one plane support (the slot's side wall), their rails beside the
+  unpicked rim ending apart (the upright's foot goes `d` round the wall, the top's `d` across the flat). The
+  router took side rails apart for two analytic chamfers only on a curved support
+  (`turn::chamfer_side_turn`), and `corner::chord_side_turn` only a plane side face. The slot's floor and its
+  back built already, the back as a mitre.
+- **Now.** `chamfer_side_turn` takes any one support, the deeper chamfer cut by the other's side face: a plane, or
+  a cylinder where the deeper is a plane on a plane support. `chord_side_turn` cuts it there in the ellipse's short
+  arc (`cylinder_cut`), both ends checked on both surfaces within the reach; `turn::runs_on` takes the same ellipse where the
+  shallower is a cone (a half disc's front and arc, chamfered 2 and 1). Closed form, both modes.
+- **Pin route.** `FilletXSideFace`, as the pin's `calc_nx2_vert_fillet_x_fillet_with_context` and
+  `calc_fillet_int_side_face_with_context_and_error_info` build it whatever the side face is; the pin marches the
+  cut, scx has it in closed form.
+- **Law.** Each foot `d` along its face (D59), so 5819.897066 at 2.2 against the pin's chord 5819.833548 (docs/12
+  `chamfer-section-chord-setback`); the same integral gives both.
+- sampled: none added (a wide chamfer still owes the older `RailBand` check). retries: none.

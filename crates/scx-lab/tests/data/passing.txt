@@ -74,6 +74,7 @@ doubt post_cross_cut_seam chamfer_1
 doubt post_cross_cut_seam chamfer_1_nurbs
 doubt post_cross_cut_seam chamfer_1_seam_180
 doubt post_cross_cut_seam chamfer_1_seam_180_nurbs
+doubt post_cross_cut_seam slot_mouth_chamfer_nurbs
 doubt ramp_pinched_round design
 doubt ramp_pinched_round design_nurbs
 doubt ramp_pinched_round r2
@@ -305,6 +306,7 @@ scx post_cross_cut_seam seam_100
 scx post_cross_cut_seam seam_260
 scx post_cross_cut_seam seam_280
 scx post_cross_cut_seam seam_90_nurbs
+scx post_cross_cut_seam slot_mouth_chamfer
 scx post_pushed_back beside_13_offset
 scx post_pushed_back beside_13_push
 scx post_pushed_back beside_21_push
