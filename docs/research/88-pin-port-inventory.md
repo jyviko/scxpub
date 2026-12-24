@@ -158185,6 +158185,21 @@ A wall stands on a floor between two barrels, its foot from the bore (20) to the
 - Result: the pin's nine cases at the integral's volume, Full clean (1 before). Nothing is claimed for other end faces. As NURBS nets the parts are refused at every size, r 10 included, as on main.
 - Tests: `round_past_edge_end_barrels`, `runout::as_stored_tests`. sampled: none. retries: none.
 
+### PF7802 slice 3 as built (12-24): a foot blended higher than the dip of its wall's top (pin #37816)
+
+A chamfer at the foot of a wall whose top dips to 8.036 was refused from 8.03 up (`Unrolled Off, Crowded`, told as `TooLarge` 8.026): its rail on the
+wall leaves over the top and comes back. The pin's own fault was another (a crease piece past its sheet's corner taken for a crossing, `stays_out_of_sheet_face`).
+
+- `crease::square_rim`: the face across a rim the rail passes, a hollow cylinder about the wall's normal, trims the round where it is
+  carried on over it, as `line_fill_walls` does past a rim along the whole edge. Only where the edge and the other rail lie behind it and the rim
+  runs along all that the rail passes: a top in several pieces under one rail is refused as before,
+  and so is a sloping top, naming the size whose rail stays on the wall, as in the pin.
+- `crease::short_face`: the wall is a hair wider at its top than the plate, so at the edge's end the rail on the plate meets both side planes at one
+  place. The other rail then decides, and the round ends on the side face of its own support; the plate's side would cut it 5e-5 short of the wall's edge.
+  Only where material is added: a wedge closing at a wall's foot meets its planes the same way, and that refusal hands it to the into-wall route.
+- Result: solidcore's four sizes (one before), dished and scalloped tops, chamfers and rounds, at the integral's volume and Full clean.
+- Tests: `dished_wall_foot`. sampled: none. retries: none.
+
 ## PF7637 as built (12-24): an answer with a curve is held to the starts its curves miss
 
 - **Before.** Where the general method refused a pair, an answer of a later step was taken as soon as it held one curve, though the sides had found the start of another. A fitted form's curves were taken before the sides were read at all.
