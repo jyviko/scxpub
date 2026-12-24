@@ -59,7 +59,7 @@ use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::pcurve::{
-    ExactLoop, KeptUses, PcurveWriteError, gap_work, placed, pole_segment, use_ends,
+    ExactLoop, KeptUses, PcurveWriteError, gap_budget, placed, pole_segment, use_ends,
 };
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, Fin, LoopRecord, UseGeom};
 use crate::slit::{places, under_half_a_wrap};
@@ -567,12 +567,12 @@ fn off_face(
         }
         if let UseGeom::Pcurve { curve: pc, .. } = &u.geom {
             let surface = &rec.surface;
-            let mut budget = Budget::new(gap_work(pc, curve));
+            let mut budget = gap_budget(surface, pc, curve, interval);
             let image =
                 pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
             least = reached(image).map_or(least, |g| least.min(g.upper()));
             if least > floor {
-                let mut budget = Budget::new(gap_work(pc, curve));
+                let mut budget = gap_budget(surface, pc, curve, interval);
                 let whole =
                     curve_surface_gap(curve, interval, surface, aim, &mut budget, &Stop::new());
                 match reached(whole) {
@@ -2003,7 +2003,7 @@ impl Draft {
     /// kept. `None` for a distance that is no accuracy.
     ///
     /// perf: PF7512: one or two gap searches a face of each such edge, only where the record
-    /// kept states less than the zone. Each search has a budget of its own ([`gap_work`]), not the
+    /// kept states less than the zone. Each search has a budget of its own ([`gap_budget`]), not the
     /// operation's, so many joins in one operation are bounded one by one, not together.
     fn over_unstated(
         &self,
