@@ -1766,7 +1766,7 @@ fn a_blind_group_is_joined_only_where_all_it_may_hide_is_within_the_tolerance() 
         for i in 0..64 {
             let (s, c) = scx_num::fmath::sin_cos(f64::from(i) * core::f64::consts::TAU / 64.0);
             let lost = Point2::new(wide * (0.5 + 0.5 * c), tall * (0.5 + b * s));
-            assert!(uv.contains(lost));
+            assert!(uv.contains_point(lost, 0.0));
             far = far.max(lost.distance(vertex));
         }
         assert!(far <= reach, "{far} past {reach}");
