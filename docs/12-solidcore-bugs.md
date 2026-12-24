@@ -7461,7 +7461,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: a cylinder of radius 5 and height 10 united with a ball of 5 at its top, the wall alone offset by -1. The ball's axis stands along the rod's, or leans from it; its seam is turned about its axis.
 - Truth: the rod of radius 4 runs up to the ball at z = 13 and the ball is left over it, 225.333333π (16 · 13 + 250/3 - 66), as solidcore builds it with the ball upright.
 - solidcore (pin c72e97cac7): 225.333333π upright. Leaning by 0.4 and 1.2, the seam not turned, it refuses (`EdgeVanishes`). Leaning by acos((3 + d) / 5), d from -8e-6 to 8e-6, it refuses with the seam not turned, and with it turned by 0.6131 it builds 243.333334π, no check failing: the rod stops at z = 10 under the whole half ball, with a flat ledge 1 wide.
-- scx: 225.333333π at each but for a pole 5e-6 to 2e-5 off the new rim, which is refused by name (row PF7666).
+- scx: 225.333333π at each but for a pole 5e-6 to 1e-5 off the new rim (to 2e-5 with the seam toward it), which is refused by name (row PF7666).
 - Evidence: `crates/scx-offset/tests/capsule_wall.rs`, `a_wall_moved_under_a_ball_runs_on_to_it_wherever_its_poles_are` and `a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it`.
 ### `slight-twist-crossing-answered-as-a-touch`
 
