@@ -9,9 +9,6 @@
 //! stated bound, so the body may not tell them apart: these are its volume, its faces and what
 //! the Full check finds and leaves undecided.
 //!
-//! Viviani's pair with the post on a net is not here: it is refused at the touch wherever it
-//! stands (row PF7503).
-//!
 //! - Viviani: a ball of radius 2 and a post of radius 1 touching its inside at `(2, 0, 0)`; the
 //!   common part is `(2 / 3) 2^3 (pi - 4 / 3)` (`nodal_mass.rs`).
 //! - The torus of radii 3 and 1 about `z` by the box `y >= 2`, whose side touches its hole at
@@ -117,23 +114,40 @@ fn torus(far: f64) -> [Brep; 2] {
     [ring.unwrap().body, block.unwrap().body]
 }
 
-/// The volume of `a op b`, its faces and what the Full check finds of it, on the surfaces as
-/// they are given (no net read as the quadric it may be).
-fn answer(
-    [a, b]: &[Brep; 2],
-    op: BooleanOp,
-    proofs: Proofs,
-    label: &str,
-) -> (f64, usize, [String; 2]) {
+/// `a op b` on the surfaces as they are given (no net read as the quadric it may be).
+fn cut([a, b]: &[Brep; 2], op: BooleanOp, proofs: Proofs, label: &str) -> Brep {
     let settings = Settings::new()
         .with_proofs(proofs)
         .with_geometry_promotion_disabled(true);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = boolean(a, b, op, &mut cx)
+    boolean(a, b, op, &mut cx)
         .unwrap_or_else(|e| panic!("{label}: {e:?}"))
-        .body;
-    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+        .body
+}
+
+/// The volume of `body` and its faces.
+fn size(body: &Brep) -> (f64, usize) {
+    let volume = scx_mass::volume(
+        body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::new(u64::MAX),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    (volume, body.faces().count())
+}
+
+/// What the Full check finds of `body`, and what it leaves undecided.
+fn findings(body: &Brep, proofs: Proofs) -> [String; 2] {
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(true);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
     // the name alone: what one carries (its ids, its place) moves with the body
     let names = |all: Vec<String>| {
         let mut names: Vec<&str> = (all.iter())
@@ -144,17 +158,19 @@ fn answer(
     };
     let open = found.undecided.iter().map(|u| format!("{u:?}")).collect();
     let found = found.list.iter().map(|f| format!("{f:?}")).collect();
-    let found = [names(found), names(open)];
-    let volume = scx_mass::volume(
-        &body,
-        RelAccuracy::new(1e-10).unwrap(),
-        &mut Scratch::new(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .value;
-    (volume, body.faces().count(), found)
+    [names(found), names(open)]
+}
+
+/// The volume of `a op b`, its faces and what the Full check finds of it ([`cut`]).
+fn answer(
+    pair: &[Brep; 2],
+    op: BooleanOp,
+    proofs: Proofs,
+    label: &str,
+) -> (f64, usize, [String; 2]) {
+    let body = cut(pair, op, proofs, label);
+    let (volume, faces) = size(&body);
+    (volume, faces, findings(&body, proofs))
 }
 
 /// `pair` cut and intersected at each distance: `common` of `whole` by volume, and the faces
@@ -222,4 +238,46 @@ fn a_torus_net_touched_in_its_hole_is_the_same_far_from_the_origin() {
         _ => Some(""),
     };
     the_same_everywhere("torus on a net", pair, [TORUS, 6.0 * PI * PI], open);
+}
+
+/// Viviani with the post on its exact net, whose knot line `u = pi` runs through the touch
+/// (row PF7503): the arcs either side of it end at one crossing node, proved there. The common
+/// part is the solid itself, clean; what is left of the ball touches itself at that point,
+/// which is no manifold vertex. Prove leaves a crossing of the cut's faces undecided there.
+/// Every body is measured. Beside the origin, where the node is what builds it, each kind is
+/// checked as well.
+#[test]
+fn vivianis_post_on_a_net_is_cut_through_the_touch_on_its_knot_line() {
+    let (common, whole) = (16.0 / 3.0 * (PI - 4.0 / 3.0), 32.0 / 3.0 * PI);
+    for far in FAR {
+        let [ball, post] = viviani(far);
+        let pair = [ball, net(&post)];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (op, want, faces, finds) in [
+                (BooleanOp::Intersect, common, 4, ""),
+                (BooleanOp::Subtract, whole - common, 3, "VertexNotManifold"),
+            ] {
+                let label = format!("post on a net {op:?} {proofs:?} at {far}");
+                let body = cut(&pair, op, proofs, &label);
+                let (volume, n) = size(&body);
+                assert!(
+                    (volume - want).abs() <= 1e-7 * want,
+                    "{label}: {volume} against {want}"
+                );
+                assert_eq!(n, faces, "{label}");
+                let left = op == BooleanOp::Subtract;
+                // Prove's check covers what is left of the ball; Sample's of it adds only time.
+                if far != 0.0 || (left && proofs == Proofs::Sample) {
+                    continue;
+                }
+                let [found, undecided] = findings(&body, proofs);
+                assert_eq!(found, finds, "{label}");
+                assert!(
+                    undecided.is_empty()
+                        || (left && undecided.replace("FacesCross", "").len() <= 2),
+                    "{label}: undecided {undecided}"
+                );
+            }
+        }
+    }
 }

@@ -50,6 +50,7 @@ use scx_algo::krawczyk::{Invert, krawczyk_region, solve4};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -446,6 +447,137 @@ fn proved_tangency([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<[Extent2d; 
     boxes(&proved.root)
 }
 
+/// The rounding allowed a computed point `p` (the march's allowance, as the contact test's).
+pub(crate) fn rounding(p: Point3) -> f64 {
+    1024.0 * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// The sectors about a crossing node of `a` and `b` that hold one branch each (row PF7503):
+/// the quadrants between two axes of the common tangent plane, along the first of which the
+/// height of `a` over `b` curves up and along the second down, everywhere within a reach.
+struct Sectors {
+    axes: [Vec3; 2],
+    /// The least curvature along either axis, a lower bound.
+    least: f64,
+    /// The most the height's slope is off the form's along a ray from the node: the common
+    /// normals' own turn and each surface's at the knot lines within the reach.
+    slope: f64,
+}
+
+impl Sectors {
+    /// The sectors about `end` within `reach`, `None` where they are not proved, to be read
+    /// from `nearest` outward.
+    ///
+    /// The relative second fundamental form is enclosed over all of both surfaces within the
+    /// reach, each knot piece by its own formula ([`Surface::jet_over`]'s hull): the axes'
+    /// signs so hold in every pair of pieces that meets there, not in the one the node was
+    /// found from. That form bounds the height between pieces but for the turn of a tangent
+    /// plane across their knot line, which is bounded from both pieces and kept (`slope`).
+    /// A box cut by a side of its extent would leave pieces past a seam unread: none is
+    /// proved. A node on a seam stays refused for its branches too: those that reach it from
+    /// the seam's far side would be cut there as seam ends beside the node.
+    fn of(
+        [a, b]: [&Surface; 2],
+        [ae, be]: [&Extent2d; 2],
+        end: &TouchEnd,
+        reach: f64,
+        nearest: f64,
+    ) -> Option<Self> {
+        let [ua, ub] = end.uv;
+        let t = turn(a, ua)?;
+        let e1 = Vec3::from(t.su.normalized()?);
+        let frame @ [_, e2, _] = [e1, t.n.cross(e1), t.n];
+        let around = |s: &Surface, e: &Extent2d, uv: Point2| {
+            ball_box(s, uv, reach).filter(|bx| bx.is_contained_by(e, 0.0))
+        };
+        let (ba, bb) = (around(a, ae, ua)?, around(b, be, ub)?);
+        let ha = height_hessian_over(a, ba, frame)?;
+        let hb = height_hessian_over(b, bb, frame)?;
+        let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+        // The middle form's own axes.
+        let [m0, m1, m2] = m.map(Ivl::mid);
+        let turned = 0.5 * fmath::atan2(2.0 * m1, m0 - m2);
+        let (c, s) = (fmath::cos(turned), fmath::sin(turned));
+        let along = |x: f64, y: f64| {
+            let (x, y) = (Ivl::from(x), Ivl::from(y));
+            x * x * m[0] + Ivl::from(2.0) * x * y * m[1] + y * y * m[2]
+        };
+        let (up, down) = (along(c, s), along(-s, c));
+        let least = up.lo.min(-down.hi);
+        if least.is_nan() || least <= 0.0 {
+            return None;
+        }
+        let want = least * nearest / 64.0;
+        let normal = |s: &Surface, uv: Point2| s.normal(uv, [Approach::Above; 2]);
+        let turned = normal(a, ua)?.as_vec().cross(normal(b, ub)?.as_vec());
+        let slope = turned.length()
+            + 64.0 * f64::EPSILON
+            + corner::creased(a, ba, want)?
+            + corner::creased(b, bb, want)?;
+        Some(Self {
+            axes: [e1 * c + e2 * s, e2 * c - e1 * s],
+            least,
+            slope,
+        })
+    }
+
+    /// The sector the vector `d` from the node lies in, `None` where one within `err` of it
+    /// may lie on an axis.
+    fn holds(&self, d: Vec3, err: f64) -> Option<[bool; 2]> {
+        let x = self.axes.map(|a| d.dot(a));
+        x.iter().all(|x| x.abs() > err).then(|| x.map(|x| x > 0.0))
+    }
+
+    /// The distance from the node past which no curve crosses an axis: along one the height
+    /// is `least r^2 / 2` at least, less the gap and the slope the node was proved within.
+    fn clear(&self, gap: f64) -> f64 {
+        (self.slope + (self.slope * self.slope + 2.0 * self.least * gap).sqrt()) / self.least
+    }
+}
+
+/// Whether the curves `arms`, each its points outward from the crossing node `end` with
+/// their bounds, are its four branches: one in each of the four sectors about it
+/// ([`Sectors`]). An arm is told by its first point past the crowd (`far`) and past the
+/// distance the node's own gap leaves its branches unparted, where it is surely in one
+/// sector; the sectors are then proved out to the farthest such point.
+pub(crate) fn one_each(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    end: &TouchEnd,
+    far: f64,
+    arms: &[Vec<(Point3, f64)>],
+) -> bool {
+    let slack = rounding(end.point);
+    let gap = (s[0].point(end.uv[0]) - s[1].point(end.uv[1])).length() + slack;
+    let Some(near) = Sectors::of(s, e, end, end.err, end.err) else {
+        return false;
+    };
+    let from = far.max(near.clear(gap));
+    let first = |a: &Vec<(Point3, f64)>| {
+        a.iter()
+            .map(|&(p, err)| (p - end.point, err + slack))
+            .find(|&(d, err)| d.length() > from + err && near.holds(d, err).is_some())
+    };
+    let Some(points) = arms.iter().map(first).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let reach = (points.iter()).fold(far, |m, (d, err)| m.max(d.length() + err));
+    let nearest = (points.iter()).fold(reach, |m, (d, err)| m.min(d.length() - err));
+    Sectors::of(s, e, end, reach, nearest)
+        .is_some_and(|whole| nearest > whole.clear(gap) && four(&whole, &points))
+}
+
+/// Whether `points`, vectors from the node with their bounds, are four, one a sector.
+fn four(sectors: &Sectors, points: &[(Vec3, f64)]) -> bool {
+    let held: Option<Vec<[bool; 2]>> = (points.iter())
+        .map(|&(d, err)| sectors.holds(d, err))
+        .collect();
+    held.is_some_and(|mut held| {
+        held.sort_unstable();
+        held == [[false; 2], [false, true], [true, false], [true; 2]]
+    })
+}
+
 /// A uv box about `uv` on `s` that holds every point of the surface within `reach` of
 /// `s(uv)`, from the first form `G` of the parameters there: to first order the steps that
 /// move the point by at most `reach` are the ellipse `dᵀ G d <= reach²`, whose box has the
@@ -780,6 +912,61 @@ mod tests {
         assert_eq!(c, Contact::Crossing);
     }
 
+    /// The saddle `z = k x y` over `|x|, |y| <= 1` in four bilinear pieces that meet at the
+    /// node, the one over `x, y > 0` with the slope `bend` in place of `k`.
+    fn pieced_saddle(k: f64, bend: f64) -> Surface {
+        let mut pts = Vec::new();
+        for x in [-1.0, 0.0, 1.0] {
+            for y in [-1.0, 0.0, 1.0] {
+                let k = if x > 0.0 && y > 0.0 { bend } else { k };
+                pts.push([x, y, k * x * y]);
+            }
+        }
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 3, pts).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ))
+    }
+
+    /// Row PF7503: the four branches of a crossing node lie one in each sector its form
+    /// gives, the sectors read in every knot piece that meets there. The section of the
+    /// saddle `z = x y` with the ground is the two axes. A missing arm, a fifth, or two in
+    /// one sector are no such four, and nor is any where one piece bends the other way:
+    /// `z = -x y` there, which the piece the node is found from does not show.
+    #[test]
+    fn a_node_s_branches_lie_one_in_each_sector_of_every_piece() {
+        let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let end = TouchEnd {
+            point: Point3::new(0.0, 0.0, 0.0),
+            uv: [Point2::new(0.5, 0.5), Point2::new(0.0, 0.0)],
+            err: RES,
+        };
+        let arm = |x: f64, y: f64| {
+            let at = |t: f64| (Point3::new(x * t, y * t, 0.0), 1e-9);
+            vec![at(0.0), at(1e-7), at(1e-3), at(1e-2)]
+        };
+        let judged = |bend: f64, arms: &[Vec<(Point3, f64)>]| {
+            one_each(
+                [&pieced_saddle(1.0, bend), &ground()],
+                [&e, &plane_extent()],
+                &end,
+                1e-7,
+                arms,
+            )
+        };
+        let four = [arm(1.0, 0.0), arm(0.0, 1.0), arm(-1.0, 0.0), arm(0.0, -1.0)];
+        assert!(judged(1.0, &four));
+        assert!(!judged(1.0, &four[..3]), "a branch missing");
+        let mut five = four.to_vec();
+        five.push(arm(1.0, 0.1));
+        assert!(!judged(1.0, &five), "a fifth");
+        let mut twice = four.to_vec();
+        twice[3] = arm(1.0, 0.1);
+        assert!(!judged(1.0, &twice), "two in one sector");
+        assert!(!judged(-1.0, &four), "a piece that bends the other way");
+    }
+
     /// At a patch's domain corner the ball's box lies mostly past the domain, where the
     /// patch's extension folds: `x(u) = u + u^2` read past `u = 0` turns back at
     /// `u = -1/2`, so the xy plane is no chart over the whole box. Cut to the domain (as a
@@ -820,7 +1007,7 @@ mod tests {
             on_ground(&roller(1.0 + 3.0 * RES), &turn_extent(), at),
             None
         );
-        let (s, c) = scx_num::fmath::sin_cos(10f64.to_radians());
+        let (s, c) = fmath::sin_cos(10f64.to_radians());
         let tilted = Surface::Plane(Plane::new(
             Frame::new(
                 Point3::ORIGIN,
@@ -844,7 +1031,7 @@ mod tests {
             Cone::new(
                 Frame::WORLD,
                 Length::from_mm(50.0),
-                scx_num::fmath::atan(0.5),
+                fmath::atan(0.5),
                 Sense::Forward,
             )
             .unwrap(),

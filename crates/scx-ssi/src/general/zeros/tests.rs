@@ -367,6 +367,124 @@ fn a_grazed_cell_with_one_neighbour_links_the_same_in_any_order() {
     }
 }
 
+/// The node at the middle of the unit square, its four branches one a quadrant.
+struct Middle;
+
+impl NodeProof for Middle {
+    type Error = Infallible;
+
+    fn node(&mut self, uvs: &[Point2]) -> Result<Option<ProvedNode>, Self::Error> {
+        let uv = Point2::new(0.5, 0.5);
+        let far = uvs.iter().map(|p| (*p - uv).length()).fold(0.0, f64::max);
+        Ok((far < 1e-6).then_some(ProvedNode { uv, far }))
+    }
+
+    fn one_each(&self, node: &ProvedNode, arms: &[Vec<(Point2, f64)>]) -> bool {
+        let mut held: Vec<[bool; 2]> = arms
+            .iter()
+            .filter_map(|a| a.last())
+            .map(|v| [v.0.x > node.uv.x, v.0.y > node.uv.y])
+            .collect();
+        held.sort_unstable();
+        held == [[false; 2], [false, true], [true, false], [true; 2]]
+    }
+}
+
+/// The chains of straight arcs from `outs`, each a cell's (its index the cell: 0 lower left,
+/// 1 upper left, 2 lower right, 3 upper right), to the middle corner of the four, where they
+/// end on the cell's horizontal edge there; `None` where they are refused.
+fn at_the_middle(outs: &[(usize, Point2)]) -> Option<Vec<Chain>> {
+    let top = 1_u64 << MAX_LEVEL;
+    let (mut arcs, mut ports) = (Vec::new(), BTreeMap::new());
+    for (index, &(cell, out)) in outs.iter().enumerate() {
+        let key = |horizontal, line| PortKey {
+            cell,
+            horizontal,
+            line,
+            a: 0,
+            b: top,
+            index,
+        };
+        let side = |far: bool| if far { [0.5, 1.0] } else { [0.0, 0.5] };
+        let inner = if cell % 2 == 0 { top } else { 0 };
+        let (from, to) = (key(false, if cell < 2 { 0 } else { top }), key(true, inner));
+        let middle = Point2::new(0.5, 0.5);
+        ports.insert(from, (out, 1e-9, side(cell % 2 == 1)));
+        ports.insert(to, (middle, 1e-9, side(cell >= 2)));
+        arcs.push(ArcOut {
+            verts: vec![(out, 0.0), (middle, 1e-9)],
+            ports: [from, to],
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        });
+    }
+    // The lower left piece's arc ends at a node square of its own beside the corner, joined to
+    // it by a chord, farther from it than either's slack.
+    if let Some(a) = arcs.first_mut() {
+        let own = PortKey {
+            cell: 0,
+            horizontal: false,
+            line: NODE_LINE,
+            a: 0,
+            b: 0,
+            index: 0,
+        };
+        let (beside, corner) = (Point2::new(0.5 - 2e-7, 0.5 - 2e-7), a.ports[1]);
+        ports.insert(own, (beside, 1e-7, [0.0; 2]));
+        a.ports[1] = own;
+        a.verts[1] = (beside, 1e-7);
+        arcs.push(ArcOut {
+            verts: vec![(Point2::new(0.5, 0.5), 1e-7), (beside, 1e-7)],
+            ports: [corner, own],
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        });
+    }
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?;
+    assert!(
+        link(&ne, &arcs, &ports, &[]).is_err(),
+        "paired with no node"
+    );
+    link_at_nodes(&ne, &mut arcs, &mut ports, &[], &mut Middle).ok()
+}
+
+/// Two branches crossing at a corner of four pieces (row PF7503: Viviani's double point on a
+/// net's knot lines): no arc is paired across an edge, and each ends at the one node proved
+/// there. A missing branch, a fifth end, or a second end in one sector in place of the
+/// missing one stays refused.
+#[test]
+fn four_branches_at_a_corner_of_four_pieces_end_at_the_proved_node() {
+    let [ll, ul, lr, ur] = [
+        (0, Point2::new(0.0, 0.1)),
+        (1, Point2::new(0.0, 0.9)),
+        (2, Point2::new(1.0, 0.1)),
+        (3, Point2::new(1.0, 0.9)),
+    ];
+    let Some(chains) = at_the_middle(&[ll, ul, lr, ur]) else {
+        panic!("refused");
+    };
+    assert_eq!(chains.len(), 4);
+    let mut names = Vec::new();
+    for c in &chains {
+        let Some([Open::Rim, Open::Node(n)] | [Open::Node(n), Open::Rim]) = c.ends else {
+            panic!("ends {:?}", c.ends);
+        };
+        names.push(n);
+        // The chord to the node carries the port's own bound.
+        assert!(c.verts.iter().any(|v| v.1 >= 1e-9), "{:?}", c.verts);
+    }
+    assert!(names.windows(2).all(|w| w[0] == w[1]), "{names:?}");
+    let again = (0, Point2::new(0.0, 0.3));
+    assert!(at_the_middle(&[ll, ul, lr]).is_none(), "a branch missing");
+    assert!(at_the_middle(&[ll, ul, lr, ur, again]).is_none(), "a fifth");
+    assert!(
+        at_the_middle(&[ll, ul, lr, again]).is_none(),
+        "two in one sector"
+    );
+}
+
 /// One rim edge's field, its Bernstein coefficients exact.
 fn edge(c: &[f64]) -> Bounded {
     Bounded {

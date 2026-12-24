@@ -218,16 +218,17 @@ use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
 use super::march::Rule;
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
-use super::touch_end::{Contact as NodeContact, TouchEnd, touch_end};
+use super::touch_end::{self, Contact as NodeContact, TouchEnd, touch_end};
 use super::traced::{
     Away, Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Touch, Traced,
 };
 use super::valley::{self, Margins};
 use super::zeros::{
-    ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, Near, Open, Remade, RimSpan, Rules,
-    Screen, Square, StallAt, StallWhy, Trace, box_groups, casteljau_err, cell_bounds, chord_net,
-    diagonal, lerp, link, off_pole, off_rim, range, rim, strict_sign, zero_edge,
+    ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, LinkHalt, Near, NodeProof, Open,
+    ProvedNode, Remade, RimSpan, Rules, Screen, Square, StallAt, StallWhy, Trace, box_groups,
+    casteljau_err, cell_bounds, chord_net, diagonal, lerp, link_at_nodes, off_pole, off_rim, range,
+    rim, strict_sign, zero_edge,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -844,6 +845,62 @@ fn trace_or_floors<'a>(
             None => Err(Halt::Stall(at)),
         },
         Err(h) => Err(h),
+    }
+}
+
+/// The crossing nodes of the crowds where the net side's pieces meet (row PF7503), proved as
+/// a piece's node squares are ([`touch_end`]).
+struct CrowdNodes<'a> {
+    /// The net side and the field side, with their extents.
+    s: [&'a Surface; 2],
+    e: [&'a Extent2d; 2],
+    floor: f64,
+    /// The common tangencies of the nodes proved.
+    ends: Vec<TouchEnd>,
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+}
+
+impl NodeProof for CrowdNodes<'_> {
+    type Error = SsiError;
+
+    /// A common tangency whose relative curvature is indefinite, whose reach holds the
+    /// points.
+    fn node(&mut self, uvs: &[Point2]) -> Result<Option<ProvedNode>, SsiError> {
+        let [ns, _] = self.s;
+        let points: Vec<Point3> = uvs.iter().map(|&uv| ns.point(uv)).collect();
+        let Some(hull) = Extent3d::hull(points.iter().copied()) else {
+            return Ok(None);
+        };
+        let found = touch_end(
+            self.s,
+            self.e,
+            hull.mid(),
+            diagonal(&hull),
+            self.floor,
+            self.budget,
+            self.stop,
+        )?;
+        let Some((t, NodeContact::Crossing)) = found else {
+            return Ok(None);
+        };
+        let far = (points.iter()).fold(0.0_f64, |m, p| m.max((*p - t.point).length()));
+        self.ends.push(t);
+        Ok(t.uv.first().map(|&uv| ProvedNode {
+            uv,
+            // The computed points stand for the surface's to the march's rounding of them.
+            far: up(far + touch_end::rounding(t.point)),
+        }))
+    }
+
+    fn one_each(&self, node: &ProvedNode, arms: &[Vec<(Point2, f64)>]) -> bool {
+        let [ns, _] = self.s;
+        let arms: Vec<Vec<(Point3, f64)>> = (arms.iter())
+            .map(|a| a.iter().map(|&(uv, err)| (ns.point(uv), err)).collect())
+            .collect();
+        (self.ends.iter())
+            .find(|t| t.uv.first() == Some(&node.uv))
+            .is_some_and(|t| touch_end::one_each(self.s, self.e, t, node.far, &arms))
     }
 }
 
@@ -6140,8 +6197,19 @@ pub(super) fn traced(
         false
     });
     let boxes: Vec<Extent2d> = slivers.iter().map(|s| s.1).collect();
+    let mut crowds = CrowdNodes {
+        s: [ns, fs],
+        e: [ne, fe],
+        floor,
+        ends: Vec::new(),
+        budget: &mut *budget,
+        stop,
+    };
     let mut chains =
-        link(ne, &arcs, &ports, &boxes).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
+        link_at_nodes(ne, &mut arcs, &mut ports, &boxes, &mut crowds).map_err(|h| match h {
+            LinkHalt::Stall(s) => unresolved_at(ns.point(s.uv), s.size),
+            LinkHalt::Rule(e) => e,
+        })?;
     // The rim runs' loose ends, before any traced chain continues them (row PF2765).
     let mut run_ends: Vec<Point2> = Vec::new();
     if !spans.is_empty() {

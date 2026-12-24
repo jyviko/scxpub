@@ -932,6 +932,46 @@ fn bend(net: &Net<'_>, q: &Quadrant, k: usize, r: f64) -> Option<f64> {
 /// The most pieces [`joint_jump`] cuts a knot line's part into.
 const JOINT_PIECES: usize = 1024;
 
+/// The most the slope of `s` turns along a segment within the uv box `bx` from a point of it
+/// at the crease knot lines it crosses, each at most the degree along the line times
+/// ([`joint_jump`], read to `want` where it can be); 0 where the box holds none, `None` where
+/// a turn cannot be enclosed.
+pub(super) fn creased(s: &Surface, bx: Extent2d, want: f64) -> Option<f64> {
+    let Surface::Nurbs(n) = s else {
+        return Some(0.0);
+    };
+    let mut sum = 0.0;
+    for (axis, other) in [(ParamAxis::U, ParamAxis::V), (ParamAxis::V, ParamAxis::U)] {
+        let sides = |a: ParamAxis| match a {
+            ParamAxis::U => (bx.x_min(), bx.x_max()),
+            ParamAxis::V => (bx.y_min(), bx.y_max()),
+        };
+        let (lo, hi) = sides(axis);
+        // The line's part, cut at the knots across it.
+        let (from, to) = sides(other);
+        let mut cuts = vec![from];
+        let knots = n.knot_vector(other).breakpoints().map(|(k, _)| k);
+        cuts.extend(knots.filter(|k| from < *k && *k < to));
+        cuts.push(to);
+        for at in creases(s, axis)
+            .into_iter()
+            .filter(|x| lo <= *x && *x <= hi)
+        {
+            let mut most = 0.0_f64;
+            for w in cuts.windows(2) {
+                let &[a, b] = w else { continue };
+                let part = match axis {
+                    ParamAxis::U => Extent2d::from_bounds(lo, a, hi, b)?,
+                    ParamAxis::V => Extent2d::from_bounds(a, lo, b, hi)?,
+                };
+                most = most.max(joint_jump(s, axis, at, part, want)?);
+            }
+            sum += most * n.degree(other) as f64;
+        }
+    }
+    Some(sum)
+}
+
 /// The most the normal turns across the crease knot line `at` of `s` along `axis` (a line
 /// of constant `u` for [`ParamAxis::U`]) over its part in the uv box `bx`, enclosed; `None`
 /// where it cannot be. Over a piece of the line the normals of the pieces below and above
