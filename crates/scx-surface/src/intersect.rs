@@ -1621,33 +1621,68 @@ impl Path {
     }
 
     /// Where a piece between two of `clip`'s cuts can part from what one point of it says
-    /// against a torus's tube-angle sides, unplaced: where it crosses the ray at such a side's
-    /// angle in the meridian plane (there it goes in or out; a side's height alone does not tell
-    /// the two sides of a tube's crest apart), and where its distance from the axis, its height or
-    /// how far it is past a side turns. Between them each of these goes one way, so its values at
-    /// the ends hold those between. The ends of the equations' pieces are among them, a turn just
-    /// there may be in neither.
-    fn tube_cuts(&self, target: &Target, se: &Extent2d, big: f64) -> Vec<f64> {
-        let mut out = Vec::with_capacity(24);
-        for p in self.pieces(target) {
+    /// against a torus's tube-angle sides: where it crosses the ray at such a side's angle in the
+    /// meridian plane (there it goes in or out; a side's height alone does not tell the two sides
+    /// of a tube's crest apart), and where its distance from the axis, its height or how far it is
+    /// past a side turns. Between them each of these goes one way, so its values at the ends hold
+    /// those between, but over a group of roots the solver did not part ([`TubeCuts::loose`]). The
+    /// ends of the equations' pieces are among them, a turn just there may be in neither.
+    ///
+    /// The equations are those of the curve taken into the axes ([`Self::in_axes`]), as the points
+    /// they are asked for are ([`Self::placed`]): in the model's own numbers a curve far off loses
+    /// its motion to the place's rounding, and with it every cut (review 1272S).
+    fn tube_cuts(&self, target: &Target, se: &Extent2d, big: f64) -> TubeCuts {
+        let (path, err) = self.in_axes(target);
+        let here = target.in_own_axes();
+        let rays = [se.min().y, se.max().y].map(|v| {
+            let phi = TURN.angle(v);
+            [fmath::sin(phi), fmath::cos(phi)]
+        });
+        let mut out = TubeCuts {
+            path,
+            big,
+            rays,
+            at: Vec::with_capacity(24),
+            loose: Vec::new(),
+            spread: [0.0; 2],
+            error: err.iter().sum::<f64>() + path.rounding(&here),
+        };
+        let mut first = None;
+        for p in path.pieces(&here) {
             let rad2 = p.x.mul(&p.x).add(&p.y.mul(&p.y));
-            let mut at = vec![0.0, 1.0];
-            let roots =
-                |g: &Bern| bernstein_roots(g.coefficients(), 0.0, 1.0, RootLimits::DEFAULT).places;
-            at.extend(roots(&p.turns(&rad2)));
-            at.extend(roots(&p.turns(&p.z)));
-            for v in [se.min().y, se.max().y] {
-                let phi = TURN.angle(v);
-                let (sin, cos) = (fmath::sin(phi), fmath::cos(phi));
+            let h2 = p.h.mul(&p.h);
+            // How far rho^2 and z go from one value over the curve: `H` is 1 on a segment, no less
+            // than a half on the half turns and no less than 1 on the open conics.
+            let low: f64 = if matches!(p.map, Map::Half { .. }) {
+                0.5
+            } else {
+                1.0
+            };
+            let base = *first.get_or_insert_with(|| {
+                let [a, b] = [(&rad2, &h2), (&p.z, &p.h)].map(|(q, w)| q.c[0] / w.c[0]);
+                [a, b]
+            });
+            for (k, (q, w, low)) in [(&rad2, &h2, low * low), (&p.z, &p.h, low)]
+                .into_iter()
+                .enumerate()
+            {
+                let (Some(b), Some(most)) = (base.get(k), out.spread.get_mut(k)) else {
+                    continue;
+                };
+                let off = q.sub(&w.scale(*b));
+                *most = (off.coefficients().iter()).fold(*most, |m, c| m.max(2.0 * c.abs() / low));
+            }
+            out.at.extend([p.map.t(0.0), p.map.t(1.0)]);
+            out.add(&p, &p.turns(&rad2), None);
+            out.add(&p, &p.turns(&p.z), None);
+            for ray in rays {
+                let [sin, cos] = ray;
                 // On the ray z cos = (rho - R) sin: (z cos + R sin)^2 = rho^2 sin^2.
                 let w = p.z.scale(cos).add(&p.h.scale(big * sin));
                 let g = w.mul(&w).sub(&rad2.scale(sin * sin));
-                at.extend(roots(&p.turns(&g)));
-                for u in roots(&g) {
-                    out.push(self.on_ray(target, p.map.t(u), big, [sin, cos]));
-                }
+                out.add(&p, &p.turns(&g), None);
+                out.add(&p, &g, Some((&here, ray)));
             }
-            out.extend(at.into_iter().map(|u| p.map.t(u)));
         }
         out
     }
@@ -1679,8 +1714,9 @@ impl Path {
     /// The least and the most distance from a torus's side over the piece `[a, b]` between two
     /// cuts, whose middle is past that side. Inside the `u` sides the distance is that in the
     /// meridian plane, and what the distance from the axis and the height are at the ends holds
-    /// them between ([`Self::tube_cuts`]); past a `u` side (a window of the rounding's width) it is
-    /// the middle's, give or take how far the curve goes. No point is on the side where an end is
+    /// them between ([`Self::tube_cuts`]), but for `loose`, how far a point of the piece can be from
+    /// its middle where they may turn between; past a `u` side (a window of the rounding's width) it
+    /// is the middle's, give or take how far the curve goes. No point is on the side where an end is
     /// past it by more than the rounding: the piece is truly out, whichever of its points is the
     /// middle.
     fn off_side(
@@ -1688,6 +1724,7 @@ impl Path {
         target: &Target,
         se: &Extent2d,
         [a, b]: [f64; 2],
+        [loose, error]: [f64; 2],
         side: &OffSide,
     ) -> [f64; 2] {
         let Shape::Torus { big, small } = target.shape else {
@@ -1714,10 +1751,9 @@ impl Path {
             }
         };
         let most = |x: f64, y: f64| x.abs().max(y.abs());
-        [
-            fmath::hypot(least(p[0], q[0]), least(p[1], q[1])).min(side.at),
-            fmath::hypot(most(p[0], q[0]), most(p[1], q[1])).max(side.at),
-        ]
+        let near = fmath::hypot(least(p[0], q[0]), least(p[1], q[1])).min(side.at - loose);
+        let far = fmath::hypot(most(p[0], q[0]), most(p[1], q[1])).max(side.at + loose);
+        [(near - error).max(0.0), far + error]
     }
 
     /// No less than the curve's speed in its parameter anywhere on the extent.
@@ -1840,7 +1876,9 @@ impl Path {
     /// A torus's tube sides are cut at by angle too, where a height does not tell the inside from
     /// the outside ([`Self::tube_cuts`]). A piece past such a side is kept or dropped by its distance
     /// from it over the whole piece, not at its middle: [`SurfaceError::Undecided`] where neither all
-    /// of it nor none is within the tolerance ([`Target::uv_near_over`]).
+    /// of it nor none is within the tolerance ([`Target::uv_near_over`]), and where the curve's
+    /// error in the torus's axes, or a stretch whose crossings are not told apart, could hide that
+    /// it goes over a side.
     fn clip(
         &self,
         c: &Curve,
@@ -1869,13 +1907,23 @@ impl Path {
                 }
             }
         }
-        if let Shape::Torus { big, .. } = target.shape
-            && se.max().y - se.min().y < 1.0
-        {
-            let more = self.tube_cuts(target, se, big);
+        let tube = match target.shape {
+            Shape::Torus { big, .. } if se.max().y - se.min().y < 1.0 => {
+                Some(self.tube_cuts(target, se, big))
+            }
+            _ => None,
+        };
+        if let Some(tube) = &tube {
+            // Past a rim by a sixteenth of the tolerance is within 1.002 of it of the patch: a
+            // change the error can hide is no more.
+            if tube.error > tol / 16.0 {
+                return Err(SurfaceError::Undecided {
+                    t: 0.5 * (lo + end),
+                });
+            }
             cuts.extend(
-                more.into_iter()
-                    .filter_map(|t| self.place(t))
+                (tube.at.iter())
+                    .filter_map(|t| self.place(*t))
                     .filter(|t| *t > lo && *t < end),
             );
         }
@@ -1887,6 +1935,17 @@ impl Path {
             let &[a, b] = w else { continue };
             let t = 0.5 * (a + b);
             let mid = c.point(t);
+            // How far a point of the piece can be from its middle where it may turn or cross
+            // a rim's ray between its ends, and the error of a point: neither may take it over a
+            // rim unseen.
+            let (loose, error) = tube.as_ref().map_or((0.0, 0.0), |tube| {
+                (tube.loose(self, target, [a, b]), tube.error)
+            });
+            if loose > tol / 16.0
+                && !(tube.as_ref()).is_some_and(|tube| tube.clear(self.placed(target, t).0, loose))
+            {
+                return Err(SurfaceError::Undecided { t });
+            }
             // Where the curve touches a side from inside, the side's plane meets it in a
             // double root that rounding splits into two roots a hair apart (or a pair a
             // hair outside): the window between them is the curve at the side, its middle
@@ -1900,7 +1959,7 @@ impl Path {
                     .uv_near_over(
                         mid,
                         &|| self.placed(target, t),
-                        &|side| self.off_side(target, se, [a, b], side),
+                        &|side| self.off_side(target, se, [a, b], [loose, error], side),
                         se,
                         slack,
                         tol,
@@ -2082,6 +2141,72 @@ enum Tube {
     Past,
 }
 
+/// Where a curve can go over a torus's tube-angle sides, or turn beside them
+/// ([`Path::tube_cuts`]).
+#[derive(Clone, Debug)]
+struct TubeCuts {
+    /// The curve in the torus's axes.
+    path: Path,
+    big: f64,
+    /// The sides' angles in the meridian plane, `[sin, cos]`.
+    rays: [[f64; 2]; 2],
+    /// The parameters, unplaced.
+    at: Vec<f64>,
+    /// Stretches holding roots that were not told apart, their ends in `at`: the curve may cross
+    /// a ray or turn anywhere in one.
+    loose: Vec<[f64; 2]>,
+    /// No less than the most `rho^2` and `z` differ by between two points of the curve.
+    spread: [f64; 2],
+    /// A bound of a point's error in the axes, with that of what is worked out from it.
+    error: f64,
+}
+
+impl TubeCuts {
+    /// Takes in the roots of `g` over the piece `p`; crossings of a ray are refined on the curve.
+    fn add(&mut self, p: &Piece, g: &Bern, ray: Option<(&Target, [f64; 2])>) {
+        let roots = bernstein_roots(g.coefficients(), 0.0, 1.0, RootLimits::DEFAULT);
+        let grouped = |u: f64| roots.undecided.iter().any(|[a, b]| (*a..=*b).contains(&u));
+        for &u in &roots.places {
+            let t = p.map.t(u);
+            self.at.push(match ray {
+                Some((here, ray)) if !grouped(u) => self.path.on_ray(here, t, self.big, ray),
+                _ => t,
+            });
+        }
+        (self.loose).extend(roots.undecided.iter().map(|g| g.map(|u| p.map.t(u))));
+    }
+
+    /// How far a point of `path`'s piece `[a, b]` can be from its middle in the meridian plane where
+    /// the piece is in a stretch of [`Self::loose`]; zero elsewhere, where the ends tell.
+    fn loose(&self, path: &Path, target: &Target, [a, b]: [f64; 2]) -> f64 {
+        let mid = 0.5 * (a + b);
+        let turn = matches!(path.kind, PathKind::Conic { .. });
+        let inside = self.loose.iter().any(|&[lo, hi]| {
+            let t = if turn {
+                mid - TAU * ((mid - lo) / TAU).floor()
+            } else {
+                mid
+            };
+            (lo..=hi).contains(&t)
+        });
+        if !inside {
+            return 0.0;
+        }
+        let ([x, y, _], _) = path.placed(target, mid);
+        let [rad2, z] = self.spread;
+        // |rho - rho_mid| = |rho^2 - rho_mid^2| / (rho + rho_mid).
+        let within = fmath::hypot(rad2 / fmath::hypot(x, y), z);
+        let moved = path.speed() * 0.5 * (b - a);
+        if within < moved { within } else { moved }
+    }
+
+    /// Whether every point within `off` of `l` in the meridian plane is on `l`'s side of both rays.
+    fn clear(&self, [x, y, z]: [f64; 3], off: f64) -> bool {
+        let out = fmath::hypot(x, y) - self.big;
+        (self.rays.iter()).all(|[sin, cos]| (z * cos - out * sin).abs() > off + self.error)
+    }
+}
+
 /// A curve's point on a torus's tube-angle side, past it ([`Target::uv_near_over`]).
 #[derive(Clone, Copy, Debug)]
 struct OffSide {
@@ -2127,6 +2252,17 @@ const TURN: Arcs = Arcs::turn(1.0);
 const HALF: Arcs = Arcs::half();
 
 impl Target {
+    /// The same surface seen in its own axes, for a curve taken into them ([`Path::in_axes`]).
+    fn in_own_axes(&self) -> Self {
+        let axes = Axes {
+            o: Point3::ORIGIN,
+            x: Vec3::new(1.0, 0.0, 0.0),
+            y: Vec3::new(0.0, 1.0, 0.0),
+            z: Vec3::new(0.0, 0.0, 1.0),
+        };
+        Self { axes, ..*self }
+    }
+
     fn of(s: &Surface) -> Option<Self> {
         let (axes, shape) = match s {
             Surface::Plane(p) => (Axes::new(p.frame(), Sense::Forward), Shape::Plane),

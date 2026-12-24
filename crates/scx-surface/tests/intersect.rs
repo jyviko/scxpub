@@ -1909,3 +1909,47 @@ fn a_circle_about_a_torus_s_crest_is_read_by_the_side_of_the_crest_it_is_on() {
         }
     }
 }
+
+/// Review 1272S of row PF7507: a line along x that rests on a torus's crest (radii 5 and 2),
+/// from `1.6e-5` inside the rim at 5 from the axis to `2.6e-5` outside, and the tube range from the
+/// outer equator to the crest. `2^38` mm off the model's numbers are 6e-5 apart, so both ends
+/// round to one point; the line's own numbers still tell that it goes over the rim, farther from
+/// the patch than the tolerance. It is undecided there, either way along; near the origin the
+/// part outside the rim is the overlap.
+#[test]
+fn a_line_over_a_torus_s_rim_is_cut_there_where_the_place_hides_its_motion() {
+    let hits = |off: f64, way: f64| {
+        let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+        let from = Point3::new(off + 5.0, 0.0, 2.0);
+        let c = Curve::from(Line::new(from, Vec3::X * way).unwrap());
+        let mut over = [-1.6e-5 * way, 2.6e-5 * way];
+        over.sort_by(f64::total_cmp);
+        intersect_curve(
+            &c,
+            &Extent1d::new(over[0], over[1]).unwrap(),
+            &s,
+            &Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap(),
+            zone(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    for way in [1.0, -1.0] {
+        let far = hits(f64::from(1 << 19) * f64::from(1 << 19), way);
+        assert!(
+            matches!(far, Err(SurfaceError::Undecided { .. })),
+            "{way}: {far:?}"
+        );
+        let near = hits(0.0, way).unwrap();
+        let [CurveSurfaceHit::Overlap { t }] = near.as_slice() else {
+            panic!("{way}: {near:?}");
+        };
+        let mut out = [t.min() * way, t.max() * way];
+        out.sort_by(f64::total_cmp);
+        assert!(
+            out[0].abs() < 1e-12 && (out[1] - 2.6e-5).abs() < 1e-12,
+            "{way}: {t:?}"
+        );
+    }
+}

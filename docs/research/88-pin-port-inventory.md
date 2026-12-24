@@ -161585,7 +161585,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   axis, its height or how far it is past the side turns, so the ends of a piece give the least and the most of that distance
   over it (`Path::off_side`). A piece inside is kept; one outside is dropped where it goes past by more than the rounding, else kept or
   dropped where all of it is within the tolerance or none is, and `Undecided` between: a circle on the torus but 8e-6 off its axis,
-  and one about its crest 2e-5 off, were kept or dropped whole by the way their own frame turned.
+  and one about its crest 2e-5 off, were kept or dropped whole by the way their own frame turned. The cuts are worked out
+  on the curve taken into the torus's axes, as its points are: in the model's numbers a line 4.2e-5 long lost its motion 2^38 mm off, and
+  was kept whole over the rim. Where the curve's error there is more than a sixteenth of the tolerance, or roots the solver did not
+  part could hide that it goes over a side, it is `Undecided`.
 - Now all of these but 9.9999 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces. Nearer the touch, where the
   bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99998 and 9.99999 build and
   9.9994 to 9.9997, 9.9999 and 9.99991 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not
