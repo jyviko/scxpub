@@ -155,8 +155,8 @@ pub use spline_body::{
 };
 pub use straight_runs::{StraightRuns, straight_runs};
 pub use sweep::skin::{
-    LoopJoins, MapFault, chain_skin_runs, halves, halves_chain, mapped, run_form, section_frame,
-    skin_runs,
+    LoopJoins, MapFault, chain_skin_runs, halves, halves_chain, joined_in_sections, mapped,
+    run_form, section_frame, skin_runs,
 };
 pub use sweep::{
     Beside, CornerFaces, HelixSpan, LawFault, MAX_HELIX_SKIN_STATIONS, MAX_SKIN_STATIONS,

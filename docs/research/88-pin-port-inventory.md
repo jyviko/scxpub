@@ -157910,3 +157910,31 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
   first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
 - sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
+
+## PF7381 as built (12-23): smooth pieces of a profile sweep to one wall
+
+- Case: a circle in two arcs, or a closed curve in several cubics, swept by a rail, a twist or an end scale, or along a free-form path. Each piece made a wall; the pin's skin makes one.
+- Which joints go: `scx_planar::surely_one_curve`. Over the whole of the enclosures the turn is at most 1e-9, the curvatures agree within the pin's G2 gap, and both sides have a speed one way,
+  in every section the sweep places (a stretch enlarges a turn). Any other joint keeps its edge, with no warning.
+- The pin parts a wall by its continuity in the parameter, so by the handles' lengths too: a joint of tangents alone goes when they are equal. That rule is not taken. A corner is an edge in
+  both. A closed profile with one corner can still be one wall, its seam at the corner: scx puts it there, the pin where the pieces' order happens to (else it makes two walls).
+- Pieces of one line, or arcs of one circle, are one segment first (`sweep/merged.rs`), so they keep a plane, a cone or a cylinder. Every piece names the wall.
+- `scx_make::joined_in_sections` decides the joints for the skin, the procedural walls and `scx_paths`. A joint the caller asks for is read under a law too, by the extrusion's rule
+  (`one_wall_across`, 0.5 degrees), which promises less. A loop joined all round keeps its first joint: the seam is at the drawn start.
+- An open chain's run on the skin is one wall, along a helix too, which was refused by name (`JoinedRoute::Skin`, gone).
+- Kept apart: joints of two degrees, an open chain's lines, and every piece of a plain sweep along lines and arcs.
+- sampled: no new site (PathSkin 37: smoothness is read at the stations). retries: none.
+- The blend (`scx-blend`). One wall round a thin part holds both sides of its tip, so the nearest point of the wall is not the ball's foot there: past some radius it lies on the other side. The screw
+  blade of `screw_blade_runout` lost rounds main built (r 2 to 2.42), and r 1 where the wall runs unbroken round the tip. Beside a swept wall (`trace/sheet_foot.rs`): the first ball, and the ball at each end
+  of the centre curve, is grown from the edge in 8 steps; each centre is solved with both feet at once from the last feet (`sheet_foot::centre`). A run-out rail's side of an edge along a line of its
+  support is read in the support's parameters (`runout::side`). A rail that leaves its face on the end face's surface is not judged to pass over that face (`over_end::ends_on`): it named 1.13 for r 2.42.
+- Not cured by the wall's generator: a conic wall and a skin failed alike.
+- At r 2.5, past the far edge (2.44323), the refusal is now that the rail lies off the bore all along (`blend_unrolled`), not a station's; still no size (row PF5557).
+
+## PF7131 as built (12-23): a leaning disc sized by a rail
+
+- Case: a disc of radius 0.5 leaning 30 degrees, carried 8 along a line and sized from 1 to 2 by a straight rail (`RailFit::Scale`). scx refused it (`PathSweepCause::Segment`): the rail sizes only
+  the part square to the path, so the sections are ellipses, which hold no whole circle. The pin builds 3 faces, 12.696595550, the closed form `pi r^2 cos 30 L (1 + e + e^2) / 3`.
+- Now the circles are held as two halves where a section that carries the segments themselves is stretched (`Placed::stretched`, to 8 roundings), as for a stretching rail; PF7381's joins make one
+  closed wall of them. A rail that keeps the size leaves the circle whole. At a mitre the section is stretched too, but there the walls read B-spline forms, so only the end caps' sections are asked.
+- sampled: no new site (PathSkin 37). retries: none.

@@ -6,8 +6,12 @@
 //! profile then has one segment there, so the run makes one plane, one ruled wall or one
 //! revolution, and every segment of the run names that wall in [`SweepFaces`].
 
+use core::f64::consts::TAU;
+
 use scx_brep::FaceId;
-use scx_planar::{Region, Segment};
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+use scx_planar::{Region, STRAIGHT_ULPS, Segment, surely_one_curve};
 
 use super::walls::SweepFaces;
 use crate::MakeError;
@@ -29,11 +33,21 @@ pub(super) struct Merged {
 /// `profile` with each run of lines that `joins` joins and that carry on straight
 /// ([`continues_straight`]) made one line; `None` where no such run is asked. A joint at a
 /// pinch stays (the pinch is a vertex of more than one loop there).
-pub(super) fn merged(profile: &Region, joins: &[Vec<bool>]) -> Result<Option<Merged>, MakeError> {
-    if !joins.iter().flatten().any(|&j| j) {
+///
+/// With `own` (a sweep whose law shapes its sections, PF7381) also the lines of one line and the
+/// arcs of one circle ([`one_support`]), asked or not: a run of arcs is one arc, or the circle
+/// from its first one's start where they go all the way round.
+pub(super) fn merged(
+    profile: &Region,
+    joins: &[Vec<bool>],
+    own: bool,
+) -> Result<Option<Merged>, MakeError> {
+    let pinches = profile.pinches();
+    let own = own && pinches.is_empty();
+    if !own && !joins.iter().flatten().any(|&j| j) {
         return Ok(None);
     }
-    let pinches = profile.pinches();
+    let res = profile.resolution();
     let mut any = false;
     let mut loops: Vec<Vec<Segment>> = Vec::new();
     let mut new_joins = Vec::new();
@@ -50,12 +64,21 @@ pub(super) fn merged(profile: &Region, joins: &[Vec<bool>]) -> Result<Option<Mer
         let asked = |i: usize| joins.get(k).and_then(|l| l.get(i)).copied() == Some(true);
         let merges = |i: usize| {
             n > 1
-                && asked(i)
                 && given
                     .get((i + n - 1) % n)
                     .zip(given.get(i))
-                    .is_some_and(|(a, b)| continues_straight(a, b) && !pinches.contains(&b.start()))
+                    .is_some_and(|(a, b)| {
+                        (asked(i) && continues_straight(a, b) && !pinches.contains(&b.start()))
+                            || (own && one_support(a, b, res))
+                    })
         };
+        if let Some(circle) = whole_circle(&given).filter(|_| own && (0..n).all(merges)) {
+            loops.push(vec![circle]);
+            new_joins.push(vec![false]);
+            from.push(vec![0; n]);
+            any = true;
+            continue;
+        }
         // start where no run carries on into (a closed loop cannot be one straight run)
         let start = (0..n).find(|&i| !merges(i)).unwrap_or(0);
         let mut segs: Vec<Segment> = Vec::with_capacity(n);
@@ -66,7 +89,15 @@ pub(super) fn merged(profile: &Region, joins: &[Vec<bool>]) -> Result<Option<Mer
             let Some(&s) = given.get(i) else { continue };
             if j > 0 && merges(i) {
                 if let Some(last) = segs.last_mut() {
-                    *last = Segment::line(last.start(), s.end());
+                    *last = match *last {
+                        Segment::Arc {
+                            centre,
+                            start,
+                            sense,
+                            ..
+                        } => Segment::arc(centre, start, s.end(), sense),
+                        _ => Segment::line(last.start(), s.end()),
+                    };
                 }
                 any = true;
             } else {
@@ -87,7 +118,6 @@ pub(super) fn merged(profile: &Region, joins: &[Vec<bool>]) -> Result<Option<Mer
     let mut it = loops.into_iter();
     let outer = it.next().unwrap_or_default();
     let holes: Vec<Vec<Segment>> = it.collect();
-    let res = profile.resolution();
     let region = if pinches.is_empty() {
         Region::new(outer, holes, res)
     } else {
@@ -99,6 +129,92 @@ pub(super) fn merged(profile: &Region, joins: &[Vec<bool>]) -> Result<Option<Mer
         joins: new_joins,
         from,
     }))
+}
+
+/// Whether `b` surely runs on from `a` ([`surely_one_curve`]) on the very same line or circle, so
+/// the two are one line or one arc: a line's far ends on one line through the joint, or arcs
+/// about one centre, one way, of one radius, each to [`STRAIGHT_ULPS`] roundings of the largest
+/// coordinate (as [`Segment::exact_form`] reads a line). Lines and arcs that only meet smoothly
+/// are not. A region's loop does not cross itself, so its arcs lap no part of their circle twice.
+fn one_support(a: &Segment, b: &Segment, res: Resolution) -> bool {
+    let size = |at: &[Point2]| {
+        at.iter()
+            .fold(1.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()))
+    };
+    let rounding =
+        |at: &[Point2]| (STRAIGHT_ULPS * f64::EPSILON * size(at)).min(res.zone().mm() * 1e-3);
+    let one = match (*a, *b) {
+        (Segment::Line { start, end }, Segment::Line { start: on, end: to }) => {
+            let (far, chord) = (rounding(&[start, end, on, to]), to - start);
+            let off = |q: Point2| {
+                let v = q - start;
+                (chord.x * v.y - chord.y * v.x).abs() <= far * chord.length()
+            };
+            off(end) && off(on)
+        }
+        (
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            },
+            Segment::Arc {
+                centre: other,
+                start: on,
+                end: to,
+                sense: way,
+            },
+        ) => {
+            let far = rounding(&[centre, start, end, on, to]);
+            let radius = start.distance(centre);
+            centre == other
+                && sense == way
+                && [end, on, to]
+                    .iter()
+                    .all(|q| (q.distance(centre) - radius).abs() <= far)
+        }
+        _ => false,
+    };
+    one && surely_one_curve(a, b, res, &[])
+}
+
+/// The circle the arcs of a loop make from the first one's start, where they turn once round;
+/// `None` for any other loop.
+fn whole_circle(arcs: &[Segment]) -> Option<Segment> {
+    let &Segment::Arc {
+        centre,
+        start,
+        sense,
+        ..
+    } = arcs.first()?
+    else {
+        return None;
+    };
+    let turned: f64 = arcs.iter().map(|s| turn_of(s, sense)).sum();
+    let seam = (start - centre).normalized()?;
+    // a sum of whole turns but for rounding: the circle once, or not
+    ((turned - TAU).abs() < 1.0)
+        .then(|| Segment::circle_from(centre, start.distance(centre), seam, sense))
+}
+
+/// The angle the arc `s` turns, from 0 to a whole turn; NaN for another segment.
+fn turn_of(s: &Segment, way: scx_num::frame::Sense) -> f64 {
+    let Segment::Arc {
+        centre,
+        start,
+        end,
+        sense,
+    } = *s
+    else {
+        return f64::NAN;
+    };
+    if sense != way {
+        return f64::NAN;
+    }
+    let (u, v) = (start - centre, end - centre);
+    let by = sense.sign() * scx_num::fmath::atan2(u.x * v.y - u.y * v.x, u.x * v.x + u.y * v.y);
+    if by > 0.0 { by } else { by + TAU }
 }
 
 /// `e`, a refusal of the merged profile, naming the original profile's segments through `from`: a
