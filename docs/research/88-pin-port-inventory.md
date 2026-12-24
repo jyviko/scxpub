@@ -157191,7 +157191,7 @@ The rim of a block cut by a cylinder (two arcs of radius 40, two lines) patched 
   share was read from the arc's own angles, and they came out three ulps apart. The pair held both knots, and the net has no direction to enclose
   in between, so the bound of an edge's image was infinite. Where an arc is divided is no part of its shape, so a Coons patch now makes the
   second arc as the first turned and scaled onto its circle, start on start (`patch::coons::on_one_division`): the same weights and the same
-  knots bit for bit, each control point on that circle's own arc. It does so where both sides are circles, and their sweeps and every division
+  knots bit for bit. The turned and scaled rational curve follows that circle; its inner control points generally lie outside it. It does so where both sides are circles, and their sweeps and every division
   agree within 64 ulps of the angles; each side's distance from the patch is still proved against its own curve. `CompatibleCurves::from_curves`
   is as it was: it moves no knot. The pin moves them (`make_compatible`, at `1e-3` of the domain by default; `compatible_knot_vectors_resolved`,
   at `EFF_ZERO_PARAM`), which is no bound on how far a curve goes: beside a span `2^-19` wide a move of `2^-46` carries a curve 20 m wide
@@ -157199,7 +157199,8 @@ The rim of a block cut by a cylinder (two arcs of radius 40, two lines) patched 
 - **A straight side on a net read as a revolution.** With that span gone the net is read as the cylinder it is (`Route::Revolved`), where a
   line was refused by name. `sheets::translated` proves which lines the offset moves by one vector: the normal's direction along a line of a
   revolution turns one way from one end's to the other's, so the two ends' unit normals, enclosed from the line and the axis as stored, bound
-  the whole edge, to 1e-9 mm at the distance asked, the stored image's rounding included. Such a line is translated; every other one takes the
+  the whole edge, to 1e-9 mm at the distance asked, the stored image's rounding included. The bound is for the revolution read from the
+  surface: it says nothing of a net's own distance from that revolution, of the fitted meridian or of its pcurve's error. Such a line is translated; every other one takes the
   fitted image, decided before any fit. A line or an axis stored far off proves less, and the edge is then fitted.
 - Tests: `opposite_arcs_divided_alike_have_one_joint`; `a_revolutions_straight_meridian_is_moved_as_it_is`,
   `a_skew_ruling_is_fitted_wherever_the_axis_is_stored`; `a_patch_over_a_saddle_rim_is_offset`, `a_patch_over_a_lopsided_saddle_rim_is_offset`
