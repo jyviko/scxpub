@@ -157147,4 +157147,6 @@ two rounds are tangent to the top there, so to each other, and the mitre was ref
 - `BlendFace::meet` (was `side_meet`): the second round's shared rail ends on the first's vertex there, its gap recorded, as the side rails do at
   the sharp edge since row PF4528.
 - Not exact: the true crossing of the two rails is `r a / 2` off the split (at most 9e-4 mm in the cases here); the rib ends at the split.
-- Tests: `slight_turn_smooth_end` (21 slopes and radii, and their NURBS twins).
+- Result: the 21 slopes and radii the pin builds are built, Full clean (4 before). Their NURBS twins are all built at the same size; for six of
+  them the full check finds nothing wrong but does not decide a pair of faces almost tangent beside the vertex they share (`SsiRefused`).
+- Tests: `slight_turn_smooth_end`. sampled: none. retries: none.

@@ -13,9 +13,10 @@ use core::f64::consts::PI;
 
 use scx_bodyq::{ChainAngles, tangent_edge_chain};
 use scx_brep::Brep;
+use scx_check::{Class, Scope, Undecided};
 use scx_num::budget::{Budget, Stop};
 
-use crate::sc::{block, common, edge_at, extrude_xy, polygon, round, sound, vol};
+use crate::sc::{block, common, edge_at, extrude_xy, polygon, round, vol, with_cx};
 
 /// A slab 8 high whose front wall turns at `x = -2` to stand `rise` further in at `x = 0`, its
 /// top edge there rounded 2: the round starts at the turn.
@@ -34,7 +35,7 @@ fn slab(rise: f64) -> Brep {
 /// The front's whole top edge rounded `r`. The straight part takes `(1 - pi/4) r^2` a mm in
 /// closed form; at the corner the walls lean by `rise / 2` and the top by at most 0.13, which
 /// changes a section by less than 3 %.
-fn holds(b: &Brep, rise: f64, r: f64, what: &str) -> Result<(), String> {
+fn holds(b: &Brep, rise: f64, r: f64, twin: bool) -> Result<(), String> {
     let edges = tangent_edge_chain(
         b,
         &[edge_at(b, [-10.0, 0.0, 8.0])],
@@ -46,7 +47,7 @@ fn holds(b: &Brep, rise: f64, r: f64, what: &str) -> Result<(), String> {
     .unwrap()
     .edges;
     assert_eq!(edges.len(), 3, "rise {rise}: the chain");
-    let case = format!("rise {rise} r {r} {what}");
+    let case = format!("rise {rise} r {r} twin {twin}");
     let got = round(b, &edges, r).map_err(|e| format!("{case}: {e:?}"))?;
     let taken = |x: f64, length: f64| {
         let within = |b: &Brep| vol(&common(b, &block([x, -2.0, 4.0], [length, 8.0, 5.0])));
@@ -59,10 +60,21 @@ fn holds(b: &Brep, rise: f64, r: f64, what: &str) -> Result<(), String> {
             "{case}: {along} along, {corner} at the corner, {by_mm} by mm"
         ));
     }
-    std::panic::catch_unwind(|| sound(&case, &got)).map_err(|p| {
-        p.downcast_ref::<String>()
-            .map_or(case, |s| s.chars().take(420).collect())
-    })
+    let report = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+    let clean = if UNDECIDED.contains(&(rise, r)) && twin {
+        report.list.is_empty()
+            && report
+                .undecided
+                .iter()
+                .all(|u| matches!(u, Undecided::SsiRefused { .. }))
+    } else {
+        report.is_clean()
+    };
+    if clean && report.class == Class::Solid {
+        Ok(())
+    } else {
+        Err(format!("{case}: {report:?}").chars().take(420).collect())
+    }
 }
 
 const ALL: [f64; 4] = [0.02, 0.1, 0.3, 1.0];
@@ -78,6 +90,17 @@ const CASES: [(f64, &[f64]); 7] = [
     (0.105, &[0.02]),
 ];
 
+/// The cases whose NURBS twin the full check does not decide: it finds nothing wrong, and the
+/// intersector refuses two faces almost tangent to each other beside the vertex they share.
+const UNDECIDED: [(f64, f64); 6] = [
+    (0.0035, 0.02),
+    (0.0105, 0.02),
+    (0.0105, 1.0),
+    (0.035, 0.02),
+    (0.035, 0.1),
+    (0.105, 0.02),
+];
+
 fn every_case(twin: bool) {
     let mut wrong = Vec::new();
     for (rise, radii) in CASES {
@@ -86,7 +109,7 @@ fn every_case(twin: bool) {
             b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
         }
         for &r in radii {
-            wrong.extend(holds(&b, rise, r, if twin { "twin" } else { "" }).err());
+            wrong.extend(holds(&b, rise, r, twin).err());
         }
     }
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
