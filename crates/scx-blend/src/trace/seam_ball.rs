@@ -35,8 +35,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Support;
+use scx_surface::{Surface, SurfaceError};
 
 use super::ABOVE;
 use crate::TraceError;
@@ -594,13 +594,26 @@ pub(super) fn ends(
     supports: &[Support; 2],
     faces: [FaceId; 2],
     o: [f64; 2],
+    joined: [bool; 2],
     scale: f64,
     sampled: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<SeamBallEnd>; 2], TraceError> {
     let [Some(a), Some(b)] = [0, 1].map(|k| Offset::of(supports.get(k)?, *o.get(k)?)) else {
-        return Ok([None, None]);
+        return net_ends(
+            body,
+            e,
+            curve,
+            [ta, tb],
+            supports,
+            faces,
+            o,
+            joined,
+            scale,
+            budget,
+            stop,
+        );
     };
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
     let vertices = [edge.start().id(), edge.end().id()];
@@ -629,6 +642,208 @@ pub(super) fn ends(
     };
     Ok([s.map(forward), t.map(forward)])
 }
+
+/// [`ends`] where a support is a net nearly as tight as the ball (row `PF7913`: a ball of
+/// 1.9 inside an earlier round of 2 along a curved side, against the plate's end wall), at the
+/// joined ends of the link. The centres run round a tube of their difference about the net's
+/// focal curve, which leans to the edge, from the ball on one of the net's long seams to the
+/// ball on the other.
+///
+/// An end's plane is passed over where both those balls stand off it to one side by more than
+/// they are apart: a quarter turn of the tube stays that near either. A route choice, no
+/// claim: the run is certified by its own march on either spine.
+#[allow(clippy::too_many_arguments)]
+fn net_ends(
+    body: &Brep,
+    e: EdgeId,
+    curve: &Curve,
+    [ta, tb]: [f64; 2],
+    supports: &[Support; 2],
+    faces: [FaceId; 2],
+    o: [f64; 2],
+    joined: [bool; 2],
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Option<SeamBallEnd>; 2], TraceError> {
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let vertices = [edge.start().id(), edge.end().id()];
+    // the net whose long seams both hold a ball
+    let mut found = None;
+    for (k, s) in supports.iter().enumerate() {
+        if found.is_some() || joined == [false; 2] || !matches!(s.surface(), Surface::Nurbs(_)) {
+            continue;
+        }
+        let mut balls = [None, None];
+        for (v, slot) in vertices.into_iter().zip(&mut balls) {
+            *slot = net_seam_ball(body, e, v, supports, faces, o, k, scale, budget, stop)?;
+        }
+        if let [Some(a), Some(b)] = balls {
+            found = Some([a, b]);
+        }
+    }
+    let Some([(c0, t0, x0), (c1, t1, x1)]) = found else {
+        return Ok([None, None]);
+    };
+    let run = c1 - c0;
+    let forward = |t: Vec3| if t.dot(run) < 0.0 { -t } else { t };
+    let jets = [
+        curve.jet::<1>(ta, scx_nurbs::Approach::Above),
+        curve.jet::<1>(tb, scx_nurbs::Approach::Below),
+    ];
+    let misses = jets.map(|j| {
+        let [d] = j.d;
+        let off = |c: Point3| (c - j.point).dot(d) / d.length();
+        let (a, b) = (off(c0), off(c1));
+        a * b > 0.0 && a.abs().min(b.abs()) > run.length()
+    });
+    let [m0, m1] = misses;
+    let [j0, j1] = joined;
+    Ok([
+        (m0 && j0).then(|| (c0, forward(t0), x0)),
+        (m1 && j1).then(|| (c1, forward(t1), x1)),
+    ])
+}
+
+/// The ball on a smooth seam of the net support `k`'s face at the vertex `v` of `e`, touching
+/// the other support: its centre, the centre curve's unit tangent there, and the rail's
+/// crossing of the seam. The centre `q(s) + o m(q(s))` from the seam's point is put on the
+/// other support's offset by secant steps on the seam's parameter from `v`. The crossing's
+/// bound is a stretch of the seam past whose two ends the ball stands off that offset to
+/// either side, by more than the rounding of what is read ([`super::closed::rounding`]), so
+/// the exact one lies between them. `None` where no such edge, root or stretch is found.
+#[allow(clippy::too_many_arguments)]
+fn net_seam_ball(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    supports: &[Support; 2],
+    faces: [FaceId; 2],
+    o: [f64; 2],
+    k: usize,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SeamBallEnd>, TraceError> {
+    let (Some(vertex), Some(net), Some(wall), Some(&face), Some(&ok), Some(&oj)) = (
+        body.vertex(v),
+        supports.get(k),
+        supports.get(1 - k),
+        faces.get(k),
+        o.get(k),
+        o.get(1 - k),
+    ) else {
+        return Ok(None);
+    };
+    for x in vertex.edges() {
+        let xid = x.id();
+        let fins: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+        let onto = match fins[..] {
+            [a, b] if a == face => b,
+            [a, b] if b == face => a,
+            _ => continue,
+        };
+        if xid == e || onto == face || Some(&onto) == faces.get(1 - k) {
+            continue;
+        }
+        match crate::sides(body, xid, scale, budget, stop) {
+            Err(TraceError::Smooth { .. }) => {}
+            Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
+            _ => continue,
+        }
+        let (curve, [t0, t1]) = curve_of(body, xid)?;
+        let (from, to) = if x.start().id() == v {
+            (t0, t1)
+        } else {
+            (t1, t0)
+        };
+        // a support's foot of a point, and the unit normal toward the ball there
+        let mut near = |s: &Support, p: Point3| -> Result<Option<(Point3, Vec3)>, TraceError> {
+            budget.charge(1)?;
+            let foot = match s.surface().invert(p, None, None, budget, stop) {
+                Ok(f) => *f.foot(),
+                Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            let n = s.surface().normal(foot.at, ABOVE);
+            Ok(n.map(|n| (s.surface().point(foot.at), n.as_vec() * s.side().sign())))
+        };
+        // how far the seam's ball stands off the other support's offset, its centre and the
+        // centre curve's direction there
+        let mut read = |s: f64| -> Result<Option<(f64, Point3, Vec3)>, TraceError> {
+            let Some((_, m)) = near(net, curve.point(s))? else {
+                return Ok(None);
+            };
+            let c = curve.point(s) + m * ok;
+            Ok(near(wall, c)?.map(|(p, n)| ((c - p).dot(n) - oj, c, m.cross(n))))
+        };
+        let mut s = [from, from + (to - from) / 1024.0];
+        let (Some(a), Some(b)) = (read(s[0])?, read(s[1])?) else {
+            continue;
+        };
+        let mut g = [a.0, b.0];
+        let mut last = b;
+        let mut rate = 0.0;
+        let settled = |x: &(f64, Point3, Vec3)| {
+            x.0.abs() <= 8.0 * f64::EPSILON * (1.0 + x.1.to_vec().length())
+        };
+        for _ in 0..SECANT_STEPS {
+            if settled(&last) {
+                break;
+            }
+            let slope = (g[1] - g[0]) / (s[1] - s[0]);
+            let next = s[1] - g[1] / slope;
+            if !(t0 <= next && next <= t1) || next == s[1] {
+                break;
+            }
+            rate = slope;
+            let Some(at) = read(next)? else {
+                break;
+            };
+            s = [s[1], next];
+            g = [g[1], at.0];
+            last = at;
+        }
+        let ([_, at], (off, c, t)) = (s, last);
+        // the stretch either side: far enough that the ball's distance there, by the seam's
+        // rate, is twice what it must show
+        let rounding = crate::closed::rounding(c.to_vec().length());
+        let half = 2.0 * rounding / rate.abs();
+        let inside = t0 <= at - half && at + half <= t1;
+        if !(off.abs() <= rounding && half.is_finite() && inside) {
+            continue;
+        }
+        let (Some(below), Some(above)) = (read(at - half)?, read(at + half)?) else {
+            continue;
+        };
+        let shown = below.0.abs().min(above.0.abs()) > rounding && below.0 * above.0 < 0.0;
+        let (Some(t), true) = (t.normalized(), shown) else {
+            continue;
+        };
+        let foot = curve.point(at);
+        let speed = (curve
+            .jet_over::<Ivl, 1>(Ivl::new(at - half, at + half), scx_nurbs::Approach::Above))
+        .d[0];
+        let [sx, sy, sz] = [speed.x, speed.y, speed.z].map(|d| Ivl::from(d.mag()));
+        let long = (sx * sx + sy * sy + sz * sz).sqrt() * Ivl::from(half);
+        let gap = crate::chain::accuracy(body, x);
+        let cross = SeamCross {
+            rail: k,
+            seam: xid,
+            onto,
+            foot,
+            at,
+            bound: (long + Ivl::from(rounding) + Ivl::from(gap)).hi,
+            vertex: v,
+        };
+        return Ok(Some((c, t.as_vec(), cross)));
+    }
+    Ok(None)
+}
+
+/// The secant steps at most of [`net_seam_ball`].
+const SECANT_STEPS: usize = 32;
 
 #[cfg(test)]
 mod tests {

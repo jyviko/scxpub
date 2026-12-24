@@ -360,6 +360,45 @@ fn bare_end(b: &Brep) -> [EdgeId; 3] {
     ]
 }
 
+/// The case lab's `spline_plate`, 40 by 20 with a spline through four points for its back, whose
+/// top edges are rounded by [`R`]: the end wall's three edges beside it.
+fn fitted_side_rounded(proofs: Proofs) -> (Brep, [EdgeId; 3]) {
+    let p = Point2::new;
+    let back = [
+        p(40.0, 20.0),
+        p(80.0 / 3.0, 30.0),
+        p(40.0 / 3.0, 30.0),
+        p(0.0, 20.0),
+    ];
+    let fit = scx_planar::spline::fit_beziers(&back, scx_planar::spline::Closure::Open).unwrap();
+    let mut segs = vec![
+        Segment::line(p(0.0, 0.0), p(40.0, 0.0)),
+        Segment::line(p(40.0, 0.0), p(40.0, 20.0)),
+    ];
+    segs.extend(fit.iter().map(|&[a, b, c, d]| Segment::cubic(a, b, c, d)));
+    segs.push(Segment::line(p(0.0, 20.0), p(0.0, 0.0)));
+    let plate = swept(segs, 0.0, 10.0);
+    let ends = |b: &Brep, takes: &dyn Fn(Point3, Point3) -> bool| -> Vec<EdgeId> {
+        b.edges()
+            .filter(|e| takes(e.start().point(), e.end().point()))
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    let side = ends(&plate, &|a, b| {
+        a.z.min(b.z) > 9.0 && a.y.min(b.y) > 19.0 && (a.x - b.x).abs() > 1.0
+    });
+    let out = round(proofs, &plate, &side, R).unwrap_or_else(|e| panic!("fitted side: {e}"));
+    // the wall's edges but its foot and its far upright; a sampled round's corner stands 2e-6 off
+    // the wall
+    let end = ends(&out, &|a, b| {
+        (a.x - 40.0).abs().max((b.x - 40.0).abs()) < 1e-4
+            && a.z.max(b.z) > 5.0
+            && a.y.max(b.y) > 5.0
+    });
+    let end = end.try_into().unwrap_or_else(|e| panic!("end: {e:?}"));
+    (out, end)
+}
+
 /// The cubic side moved in by `d`, run on straight past its corner (`t < 0`): the point at
 /// `t` and its speed along `x`.
 fn inset(t: f64, d: f64) -> ([f64; 2], f64) {
@@ -504,6 +543,51 @@ fn a_bare_end_rounded_as_wide_as_its_side_builds() {
             (v - want).abs() < 2e-5,
             "{proofs:?}: {v:.9} against {want:.9}"
         );
+    }
+}
+
+/// PF7913: a ball a little narrower than the side's round. Its centre runs a quarter turn of a
+/// tube of `2 - r` about that round's centre curve, which planes square to the end arc's middle
+/// miss: from 1.8 on none held a centre.
+///
+/// The volumes are derived apart from any kernel: at each height the end's part of the outline
+/// is the farthest any ball of the round reaches, its centre on that quarter turn or straight on
+/// along the end's top and upright, summed over the end's width and the height by Gauss's rule.
+/// At 2 that gives [`chain_truth`] to 5e-8.
+#[test]
+fn a_bare_end_rounded_a_little_narrower_than_its_side_builds() {
+    let want = [
+        (1.7, 10140.345132927),
+        (1.8, 10138.763819420),
+        (1.9, 10137.089094538),
+        (1.99, 10135.501722269),
+    ];
+    for proofs in MODES {
+        let b = bare_side_rounded(proofs, POLES);
+        for (r, want) in want {
+            let what = format!("{proofs:?}, r {r}");
+            let out = round(proofs, &b, &bare_end(&b), r).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_no_fault(&out, &what);
+            assert_eq!(out.faces().count(), 10, "{what}");
+            let v = vol(&out);
+            assert!((v - want).abs() < 2e-5, "{what}: {v:.9} against {want:.9}");
+        }
+    }
+}
+
+/// The same on a spline side of three pieces, whose first leaves the wall steeper. Volumes as in
+/// [`a_bare_end_rounded_a_little_narrower_than_its_side_builds`].
+#[test]
+fn a_bare_end_beside_a_fitted_side_builds_a_little_narrower() {
+    for proofs in MODES {
+        let (b, end) = fitted_side_rounded(proofs);
+        for (r, want) in [(1.7, 10922.687011233), (1.9, 10919.541918885)] {
+            let what = format!("{proofs:?}, r {r}");
+            let out = round(proofs, &b, &end, r).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_no_fault(&out, &what);
+            let v = vol(&out);
+            assert!((v - want).abs() < 2e-5, "{what}: {v:.9} against {want:.9}");
+        }
     }
 }
 

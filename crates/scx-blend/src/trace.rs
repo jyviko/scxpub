@@ -7393,6 +7393,7 @@ fn run<R: Reach>(
                 tracer.blend.supports(),
                 reading.faces,
                 at.offsets,
+                joins.map(|j| j.is_some()),
                 tracer.scale,
                 tracer.bounds_cylinder_pair(),
                 budget,

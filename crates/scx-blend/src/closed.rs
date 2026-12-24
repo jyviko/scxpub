@@ -140,7 +140,7 @@ const LEAST_SINE: f64 = 1e-6;
 const ROUNDING: f64 = 1e-12;
 
 /// The rounding term of a bound at `scale`, the largest distance of its points from the origin.
-fn rounding(scale: f64) -> f64 {
+pub(crate) fn rounding(scale: f64) -> f64 {
     ROUNDING * (1.0 + scale)
 }
 

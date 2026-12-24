@@ -161573,9 +161573,12 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   bound was held to a thousandth of the tolerance, a limit for rounding. That distance now counts as `Closed::fit`, geometry, as a
   mitre's closing piece does: it is in the run's bound, up to half the tolerance (asked before a mitre adds its own piece's fit). The
   pole's own error, twice over with the rounding, is held to the thousandth by itself.
-- **The chain between 1.8 and 2 is still refused** (`trace_station`), as before; solidcore builds it. The centre runs a quarter turn of a
-  tube of `2 - r` about the side round's centre curve, which leans to the edge: no plane square to the arc's middle holds a centre.
-  The pin (`point_on_plane_solve`) lets the plane move as it converges.
+- **The chain a little narrower than 2** (from 1.8 on the plate; 1.7 and 1.9 on a fitted side). The centre runs a quarter turn of a
+  tube of `2 - r` about the side round's centre curve, which leans to the edge: no plane square to the arc's middle holds a centre
+  (`trace_station`). The run there goes between the balls on the side round's two long seams (`seam_ball::net_ends`), as it did
+  beside exact rounds only; its rail's crossing of the seam goes with it, so that the next link ends at the ball and not at the
+  old corner's plane. The crossing's bound is a stretch of the seam past whose ends the ball stands off the wall's offset to either side.
+  Only at a joined end whose plane misses both balls. The pin (`point_on_plane_solve`) lets the plane move as it converges.
 - **Also left, both refused before:** on the lab case's fitted side the chain at 2 under Sample (`blend_rib`: a joint's section is not
   taken on the next piece's face; Prove builds it), and the chain with every face stored as a net (`trace_station`).
 - **The top edge at 2.** Its other rail leaves through the end arc's foot, a corner of the side's wall and of its round.
@@ -161588,6 +161591,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall, at every
   radius, as before.
 - sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: none.
-- Tests: scx-blend `strip_beside_round.rs`, the three `a_bare_end` tests; `closed.rs` `a_rail_leaves_its_join_s_edge_once` (an edge that
+- Tests: scx-blend `strip_beside_round.rs`, the `a_bare_end` tests; `closed.rs` `a_rail_leaves_its_join_s_edge_once` (an edge that
   comes back, the least lean), `a_second_trim_near_a_join_is_read_over_the_whole_rail`, `a_join_is_its_own_edge_s`; `still/net_reach.rs`;
   `plan.rs` `an_edge_between_two_faces_is_taken_only_where_there_is_one`; the lab case `spline_plate`, its option `end`.
