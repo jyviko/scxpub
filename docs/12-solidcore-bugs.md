@@ -62,6 +62,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-step-edge-on-a-curved-wall-not-rolled`](#pin-step-edge-on-a-curved-wall-not-rolled): a step's concave edge rounded with its neighbours gets a patch that is no ball's where it ends on a sphere, a torus or a twisted wall.
 - [`pin-tight-corner-not-a-ball`](#pin-tight-corner-not-a-ball): a round past a corner that is rounded smaller gets a patch there that is no ball's and cuts up to 0.13 mm too deep.
 - [`unequal-corner-on-nets-filled`](#unequal-corner-on-nets-filled): rounds of 2, 2 and 3 (or 1) at a cube's corner whose faces are stored as nets are closed by a setback fill, another solid than on planes, with nothing said.
+- [`unequal-foot-corner-beside-asked-cap-filled`](#unequal-foot-corner-beside-asked-cap-filled): the foot corner of a concave upright rounded larger than its foot edges is a setback fill, 0.0532 mm3 over at 1 and 0.5, where the upright's top corner is asked too.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`variable-round-law-by-parameter-speed`](#variable-round-law-by-parameter-speed): a radius law along a chain of a line and arcs is laid out by the curves' end speeds, not by length, so the radius is off all along it.
 - [`variable-round-on-a-line-and-arc-chain-refused`](#variable-round-on-a-line-and-arc-chain-refused): a variable-radius round along a line and two arcs that meet it smoothly is refused.
@@ -7670,6 +7671,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   The side by 2e-5 mm, run on pin c72e97cac7: 71.2572656981, near the truth, in a body its own check calls not solid.
 - scx (PF7566, PF7638, PF7351): on nets the solid the planes give, or a refusal by name.
 - Evidence: crates/scx-blend/tests/unequal_nets.rs. Row: none (scx right). Seen: pin bce254529d.
+
+### `unequal-foot-corner-beside-asked-cap-filled`
+
+**The corner where a concave upright meets two smaller concave foot edges is the ball rolled round the upright's round, or a setback fill, another solid, by what is asked at the upright's far end.**
+- Input: a 20 mm block, top at height 10 (flat, or a cylinder of radius 20 along `y`), less a step `[0, 30]^3` and a pocket `[-4, 1] x [4, 6] x [0, 3]` in the step's wall. The step's upright `K` rounded 1; its two top edges, the step's foot edges
+  along the walls, the pocket's upright at `(0, 4)` and its foot edge along `x`, all 0.5, in one blend.
+- Truth: volume inside the box `[-9, 9] x [-9, 3] x [-4, 5]`, which holds the foot corner alone, 1810.684375670 (Pappus, `scx-blend pass_order`'s head). The top edges do not reach it.
+- solidcore (pin d917cbe37f, run with every fix on): 1810.737618101 on both tops, 0.053242431 over, 28 faces. With `K` at 0.5 1809.891132270, the truth. Its `mixed_saddle_plan` lets an odd edge go first only
+  where its other end is such a corner too or has no other picked edge.
+- scx (rows PF7198, PF8191): the truth to 1e-9 on flat, bowed and sloping tops, in both modes; within 6e-8 on their nets, but the bowed top's nets under `Prove`, refused.
+- Evidence: `scx-blend pass_order::a_foot_corner_is_rolled_round_under_any_top`. Row: none (scx right). Seen: pin d917cbe37f.
 
 ### `capsule-cut-flat-wall-stops-short`
 
