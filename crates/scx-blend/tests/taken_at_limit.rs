@@ -72,7 +72,7 @@ fn rounded_top([l, w, h]: [f64; 3], r: f64) -> f64 {
     let low = (r - h).max(0.0);
     let root =
         PI * r * r / 4.0 - 0.5 * (low * (r * r - low * low).sqrt() + r * r * fmath::asin(low / r));
-    let square = r * r * (r - low) - (r.powi(3) - low.powi(3)) / 3.0;
+    let square = r * r * (r - low) - (fmath::powi(r, 3) - fmath::powi(low, 3)) / 3.0;
     let (long, short) = (l - 2.0 * r, w - 2.0 * r);
     l * w * (h - r).max(0.0) + long * short * (r - low) + 2.0 * (long + short) * root + 4.0 * square
 }
@@ -97,7 +97,7 @@ fn blends_that_take_a_top_whole_build_its_ridge_or_apex() {
             let size = limit + off;
             let s = size.min(limit);
             let want = if chamfered {
-                l * w * h - s * s * (l + w) + 4.0 * s.powi(3) / 3.0
+                l * w * h - s * s * (l + w) + 4.0 * fmath::powi(s, 3) / 3.0
             } else {
                 rounded_top(dims, s)
             };
@@ -150,7 +150,7 @@ fn a_top_taken_whole_builds_alike_on_nets() {
         let [l, w, h] = dims;
         for off in [0.0, -1e-9 * w, -1e-6, -1e-5] {
             let s = w / 2.0 + off;
-            let cut = l * w * h - s * s * (l + w) + 4.0 * s.powi(3) / 3.0;
+            let cut = l * w * h - s * s * (l + w) + 4.0 * fmath::powi(s, 3) / 3.0;
             let by = 1e-8 + off.abs() * (l + w) * 2.0 * s / cut;
             cases.built(
                 &format!("round {dims:?} off {off:e}"),
