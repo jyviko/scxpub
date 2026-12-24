@@ -157429,7 +157429,9 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   the faces in turn (`corner::end_chain`), exact also where the tip is too thin for the crease trim. Two end faces on one cylinder are one
   wall in two pieces (`one_wall`), and are not such an end: the split coves of the fillet corpus. One means within the tolerance over the body and as far again on
   every side (`agree`), so neither the order of the faces nor where a surface's frame stands decides it. Where both faces are curved and each holds the other's
-  side edge, the holding one is that with the longer side edge.
+  side edge, the holding one is that whose side edge has its ends farther apart (a fixed choice, not a rank by length). With them as far
+  apart within the tolerance it is either where the two are one wall, else none (`Holding::Both`): an end with one edge between the faces is
+  then cut by both, one with faces between is refused (`NoEndSurface`).
 - A tip too thin to cut (`thin_past`) stays on the holding surface only where the plane is within the resolution of it all over the tip, as PF7049's, and the
   rail's vertex records how far (`RailEndMoved`, `Brep::removed`). Beside a wall that runs on a farther one is refused, as on main and in solidcore. It cannot simply be ended on the plane: the
   tool is then a strip thinner than the resolution past the crease, which the Boolean refuses (`EmptyRefuted`, tips 0.0001 to 0.0075 mm long from -60 to 15 degrees). Between two wings

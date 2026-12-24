@@ -591,7 +591,9 @@ pub(crate) enum EndHold {
     Crowded(Held),
     /// Nothing closes it (row `PF6777`): no end face's surface holds the other's side edge and no
     /// plane holds both, at least one a leaning curve ([`SideLines::Off`]). The pin builds no
-    /// solid there.
+    /// solid there. Or two different surfaces hold them and neither is the one to take
+    /// ([`Holding::Both`], row `PF6974`); with one edge between the end faces such an end has no
+    /// hold and is cut by both.
     Nothing,
 }
 
@@ -631,7 +633,10 @@ pub(crate) fn end_hold(
     };
     if others.len() == 3 {
         return Ok(if cliffs {
-            holding_end_face(body, others, supports, budget, stop)?.map(EndHold::Two)
+            match holding_end_face(body, others, supports, budget, stop)? {
+                Holding::One(f) => Some(EndHold::Two(f)),
+                Holding::Neither | Holding::Both => None,
+            }
         } else {
             None
         });
@@ -646,8 +651,9 @@ pub(crate) fn end_hold(
     };
     let first = match cliffs {
         [true, true] => match holding_end_face(body, others, supports, budget, stop)? {
-            Some(face) => face == ends[0],
-            None => return Ok(unheld(body, (v, e), others, supports)),
+            Holding::One(face) => face == ends[0],
+            Holding::Neither => return Ok(unheld(body, (v, e), others, supports)),
+            Holding::Both => return Ok(Some(EndHold::Nothing)),
         },
         [one, other] if one != other => one,
         _ => return Ok(None),
@@ -878,11 +884,6 @@ pub(crate) struct ShortSide {
 /// Decided from the plan, before anything is built; the crease trim makes the end
 /// ([`crate::crease`]).
 pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
-    // both rails end on the body, so the end between them is within its box run on by its size
-    let reached = || -> Option<[Point3; 8]> {
-        let all = body.bounding_box()?;
-        Some(all.expanded(all.size().length())?.corners())
-    };
     plan.chains().iter().enumerate().find_map(|(chain, c)| {
         if c.bend() != Bend::Concave {
             return None;
@@ -906,7 +907,7 @@ pub(crate) fn past_short_side(body: &Brep, plan: &Plan) -> Option<ShortSide> {
                             None => plane_over_side(body, corner, supports)?,
                         };
                         let (_, ends) = corner::end_faces(body, corner.others(), supports)?;
-                        if one_wall(body, ends, &reached()?) {
+                        if one_wall(body, ends, &reach_of(body)?) {
                             return None;
                         }
                         let past = |l: &&crate::leave::Leave| {
@@ -963,6 +964,13 @@ pub(crate) fn plane_over_side(
         (false, true) => Some(ends[1]),
         _ => None,
     }
+}
+
+/// The corners of a box that holds the end of any round on `body` between its rails: both end on
+/// the body, so what is between them is within its box run on by its size.
+fn reach_of(body: &Brep) -> Option<[Point3; 8]> {
+    let all = body.bounding_box()?;
+    Some(all.expanded(all.size().length())?.corners())
 }
 
 /// Whether the two faces lie on one cylinder or one plane, within the body's tolerance, over both
@@ -1953,9 +1961,14 @@ pub(crate) fn on_end_plane(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> 
 /// Of the two end faces at an end, one edge between them or faces (row `PF6777`), a curved
 /// one whose surface holds the whole side edge on the other (the pin's `face_holds_edge`: its
 /// coincidence check of that edge on the face's surface continued past the face). `None` where
-/// both are planes or neither curved one holds it. Where both are curved and each holds the other's,
-/// the one with the longer side edge (row `PF6974`), so the pick does not go by the order of the
-/// faces; the first where the two are as long.
+/// both are planes or neither curved one holds it.
+///
+/// Where both are curved and each holds the other's (row `PF6974`), the pick does not go by the
+/// order of the faces: it is the one whose side edge has its ends farther apart, by more than the
+/// tolerance. That distance is a fixed choice, not the edges' order by length, which it need not
+/// give for curves. With the distances as large, either where the two are one wall all over the
+/// reach of the end ([`one_wall`]), else [`Holding::Both`]: their surfaces part past the faces, and
+/// nothing says which one ends the round.
 ///
 /// The check is [`curve_on_surface`] over the face's uv box grown to the feet of the edge's
 /// ends, so it reaches the surface past the face: an exact answer (proved, or every event
@@ -1971,34 +1984,53 @@ fn holding_end_face(
     supports: [FaceId; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<FaceId>, PlanError> {
+) -> Result<Holding, PlanError> {
     let Some((_, ends)) = corner::end_faces(body, others, supports) else {
-        return Ok(None);
+        return Ok(Holding::Neither);
     };
     let [f, g] = ends;
-    let curved = |f: FaceId| {
-        body.face(f)
-            .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
+    let mut holds = |f: FaceId, g: FaceId| -> Result<bool, PlanError> {
+        let curved = body
+            .face(f)
+            .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)));
+        Ok(curved && holds_side(body, others, supports, (f, g), budget, stop)?)
     };
-    let first = curved(f) && holds_side(body, others, supports, (f, g), budget, stop)?;
-    let second = |budget: &mut Budget| -> Result<bool, PlanError> {
-        if !curved(g) {
-            return Ok(false);
-        }
-        holds_side(body, others, supports, (g, f), budget, stop)
-    };
-    if !first {
-        return Ok(second(budget)?.then_some(g));
+    if !holds(f, g)? {
+        return Ok(if holds(g, f)? {
+            Holding::One(g)
+        } else {
+            Holding::Neither
+        });
     }
-    // only a longer side edge on the second can change the pick
-    let long = |f: FaceId| {
+    let apart = |f: FaceId| {
         let y = side_edge_of(body, others, supports, f)?;
         Some(y.start().point().distance(y.end().point()))
     };
-    let longer = long(f)
-        .zip(long(g))
-        .is_some_and(|(a, b)| b - a > body.resolution().approx().mm());
-    Ok(Some(if longer && second(budget)? { g } else { f }))
+    let tol = body.resolution().approx().mm();
+    let more = apart(f).zip(apart(g)).map_or(0.0, |(a, b)| b - a);
+    // the second is asked only where it can change the pick
+    if more < -tol
+        || (more <= tol && reach_of(body).is_some_and(|reach| one_wall(body, ends, &reach)))
+        || !holds(g, f)?
+    {
+        return Ok(Holding::One(f));
+    }
+    Ok(if more > tol {
+        Holding::One(g)
+    } else {
+        Holding::Both
+    })
+}
+
+/// What [`holding_end_face`] finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holding {
+    /// No curved end face's surface holds the other's side edge.
+    Neither,
+    /// This one's does, and ends the round.
+    One(FaceId),
+    /// Both do, on two surfaces, and neither is the one to take.
+    Both,
 }
 
 /// Whether each of the two end faces at an end, in the supports' order, holds the other's whole
@@ -4699,6 +4731,215 @@ mod tests {
             agreed(&level, &plane([0.0, 0.0, 2e-5], 0.0), 1.0),
             [false; 2]
         );
+    }
+
+    /// The corner between two walls, its lower vertex the origin and the edge up from it, over two
+    /// undersides split from the vertex along `x = y`, a step up of 1 past their side edges: `long`
+    /// along `x` and 2 along `y`. The underside beside `y` is the net `z = k x y (x - y)(y - 2)(x + 4)`
+    /// where `bulge` is `k`, the other `z = 0`, both over the square `-4..6`. Each holds both
+    /// side edges and every edge of its own exactly. With `turned` the two walls change places.
+    fn between_nets(long: f64, bulge: f64, turned: bool) -> (Brep, [FaceId; 2]) {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        let doc = Document::default();
+        let at = |x: f64, y: f64, z: f64| {
+            if turned {
+                Point3::new(y, x, z)
+            } else {
+                Point3::new(x, y, z)
+            }
+        };
+        let points = [
+            at(0.0, 0.0, 0.0),
+            at(-4.0, -4.0, 0.0),
+            at(long, -4.0, 0.0),
+            at(long, 0.0, 0.0),
+            at(0.0, 2.0, 0.0),
+            at(-4.0, 2.0, 0.0),
+            // the step past the side along x, then past that along y
+            at(long, -4.0, 1.0),
+            at(6.0, -4.0, 1.0),
+            at(6.0, 0.0, 1.0),
+            at(long, 0.0, 1.0),
+            at(-4.0, 2.0, 1.0),
+            at(0.0, 2.0, 1.0),
+            at(0.0, 6.0, 1.0),
+            at(-4.0, 6.0, 1.0),
+            // the top
+            at(0.0, 0.0, 10.0),
+            at(-4.0, -4.0, 10.0),
+            at(6.0, -4.0, 10.0),
+            at(6.0, 0.0, 10.0),
+            at(0.0, 6.0, 10.0),
+            at(-4.0, 6.0, 10.0),
+        ];
+        let rings: [&[usize]; 13] = [
+            &[0, 3, 2, 1],
+            &[1, 5, 4, 0],
+            &[2, 3, 9, 6],
+            &[9, 8, 7, 6],
+            &[1, 2, 6, 7, 16, 15],
+            &[7, 8, 17, 16],
+            &[8, 9, 3, 0, 14, 17],
+            &[4, 5, 10, 11],
+            &[13, 12, 11, 10],
+            &[0, 4, 11, 12, 18, 14],
+            &[12, 13, 19, 18],
+            &[13, 10, 5, 1, 15, 19],
+            &[15, 16, 17, 14, 18, 19],
+        ];
+        let rings = rings.map(|r| {
+            let mut r = r.to_vec();
+            if turned {
+                r.reverse();
+            }
+            r
+        });
+        let rings: Vec<&[usize]> = rings.iter().map(Vec::as_slice).collect();
+        let b = scx_make::polyhedron(&points, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        // the coefficient `i` over -4..6 of a cubic, by powers
+        let part = |c: [f64; 4], i: usize| {
+            let [r, s, t] = [0, 1, 2].map(|k| if k < i { 6.0 } else { -4.0 });
+            c[0] + c[1] * (r + s + t) / 3.0
+                + c[2] * (r * s + s * t + t * r) / 3.0
+                + c[3] * r * s * t
+        };
+        let net = |k: f64| {
+            // over (y, x), its normal down
+            patch(3, 3, |i, j| {
+                let [x, y] = if turned { [i, j] } else { [j, i] };
+                let z = part([0.0, 0.0, 4.0, 1.0], x) * part([0.0, -2.0, 1.0, 0.0], y)
+                    - part([0.0, 4.0, 1.0, 0.0], x) * part([0.0, 0.0, -2.0, 1.0], y);
+                let place = |i: usize| -4.0 + 10.0 * i as f64 / 3.0;
+                [place(j), place(i), k * z]
+            })
+        };
+        let under = |q: Point3| {
+            let on = |f: &scx_brep::Face<'_>| {
+                let mut c = f.uses().map(|u| u.start().point());
+                f.uses().all(|u| u.start().point().z == 0.0) && c.any(|p| p.distance(q) < 1e-9)
+            };
+            b.faces().find(on).unwrap().id()
+        };
+        let faces = [under(at(long, 0.0, 0.0)), under(at(0.0, 2.0, 0.0))];
+        let mut draft = b.edit();
+        for (f, s) in faces.into_iter().zip([net(0.0), net(bulge)]) {
+            let loops: Vec<Vec<_>> = b
+                .face(f)
+                .unwrap()
+                .record()
+                .loops
+                .iter()
+                .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+                .collect();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let (loops, _) = draft
+                .fitted_loops(
+                    &s,
+                    &loops,
+                    &[],
+                    &doc,
+                    scx_brep::op::Proofs::Prove,
+                    &mut budget,
+                    &stop,
+                )
+                .unwrap();
+            draft
+                .edit_face(f, |r| {
+                    r.surface = s;
+                    r.loops = loops;
+                })
+                .unwrap();
+        }
+        (draft.finish(&doc).unwrap().0, faces)
+    }
+
+    /// t2's review 1257O: two undersides on different nets, each holding both side edges, the nets
+    /// 0.02 apart at `(2, 1)`. With side edges as long, or one longer by half the tolerance, neither
+    /// is taken, whichever support comes first and whichever wall is which: the end has no hold, it is
+    /// no short side's, and the round is refused. One longer by more is taken in every order, and either
+    /// where the two are one net. The nets are the review's with two factors more, which make every
+    /// edge of a face straight and on its net.
+    #[test]
+    fn of_two_nets_that_both_hold_neither_is_taken_by_order() {
+        use crate::{Size, plan::plan};
+        use scx_brep::op::PlainCx;
+        use scx_num::units::Length;
+        let doc = scx_brep::Document::default();
+        let tol = doc.resolution().approx();
+        let bulge = -0.02 / 12.0;
+        for (long, k, want) in [
+            (2.0, bulge, Some(None)),
+            (2.0 + 0.5 * tol.mm(), bulge, Some(None)),
+            (2.0 - 0.5 * tol.mm(), bulge, Some(None)),
+            (2.5, bulge, Some(Some(0))),
+            (1.5, bulge, Some(Some(1))),
+            (2.0, 0.0, None),
+        ] {
+            for turned in [false, true] {
+                let (b, faces) = between_nets(long, k, turned);
+                let e = b
+                    .edges()
+                    .find(|e| {
+                        e.ends().iter().all(|&v| {
+                            let p = b.vertex(v).unwrap().point();
+                            p.x == 0.0 && p.y == 0.0
+                        })
+                    })
+                    .unwrap();
+                let v = b.vertices().find(|v| v.point() == Point3::ORIGIN).unwrap();
+                let mut others: Vec<EdgeId> = v
+                    .edges()
+                    .map(scx_brep::Edge::id)
+                    .filter(|&y| y != e.id())
+                    .collect();
+                others.sort_unstable();
+                let [s, t] =
+                    <[FaceId; 2]>::try_from(e.fins().map(|f| f.face).collect::<Vec<_>>()).unwrap();
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                for supports in [[s, t], [t, s]] {
+                    let both = holding_ends(&b, &others, supports, &mut budget, &stop);
+                    assert_eq!(both.unwrap(), Some([true; 2]), "{long}");
+                    let got = holding_end_face(&b, &others, supports, &mut budget, &stop).unwrap();
+                    match want {
+                        Some(None) => assert_eq!(got, Holding::Both, "{long}"),
+                        Some(Some(i)) => assert_eq!(got, Holding::One(faces[i]), "{long}"),
+                        None => assert!(matches!(got, Holding::One(_)), "{long}"),
+                    }
+                }
+                // what the plan makes of it, and the route
+                let ask = crate::BlendAsk {
+                    edges: vec![e.id()],
+                    size: Size::Radius(Length::from_mm(3.0)),
+                    section: scx_surface::blend::Section::Circle,
+                };
+                let asks = [ask];
+                let planned = plan(&b, &asks, tol, &mut budget, &stop).unwrap();
+                let hold = planned.corner(v.id()).unwrap().hold();
+                let short = past_short_side(&b, &planned).is_some();
+                let made = crate::blend(&b, &asks, &mut PlainCx::new().cx(&doc));
+                match want {
+                    Some(None) => assert_eq!((hold, short), (None, false), "{long}"),
+                    Some(Some(i)) => {
+                        assert_eq!(
+                            (hold, short),
+                            (Some(EndHold::Two(faces[i])), true),
+                            "{long}"
+                        );
+                    }
+                    None => {
+                        assert!(matches!(hold, Some(EndHold::Two(_))) && !short, "{long}");
+                    }
+                }
+                // refused by the end's own route: the crease trim's on the face taken, or neither's
+                assert!(
+                    matches!(made, Err(crate::InsertError::EndFaces { held, .. }) if held == short),
+                    "{long}"
+                );
+            }
+        }
     }
 
     /// Two cylinders of radius 1 whose axes cross at a tilt of 5e-6: one near the crossing, two 10
