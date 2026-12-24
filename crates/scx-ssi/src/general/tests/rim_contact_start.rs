@@ -8,8 +8,8 @@
 //!
 //! Beside the touch each foot stays within the resolution of the other wall for about a
 //! hundredth of a millimetre. The far end of that way was taken for the start of a crossing
-//! curve, its march stalled, and the pair was refused. Leaning in, the two nets also cross
-//! 2e-5 beside the touch, their slopes 1e-6 apart there: the fits' doing, and left out only
+//! curve, its march stalled, and the pair was refused. Most of the pairs of nets also cross
+//! 1e-5 to 1e-4 beside the touch, their slopes 1e-6 apart there: the fits' doing, and left out only
 //! where the caller says how far each net may stand from its wall.
 
 #![allow(clippy::unwrap_used)]
@@ -24,6 +24,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -79,19 +80,54 @@ fn slope(deg: f64) -> f64 {
     scx_num::fmath::tan(deg.to_radians())
 }
 
+/// Whether the nets, read at height `z`, cross farther beside their touch than the resolution:
+/// wall `a` past wall `b` in `y` at one `x`, somewhere from [`RES`] to twenty times it. The walls
+/// themselves never do: there the second ellipse stands outside the first. The nets do or do not
+/// by the errors of their fits, each within its bound, so no lean or height tells it beforehand.
+fn nets_cross_beside(
+    a: &(Surface, Extent2d, Length),
+    b: &(Surface, Extent2d, Length),
+    z: f64,
+) -> bool {
+    let y_at = |w: &(Surface, Extent2d, Length), x: f64| {
+        // `x` falls from the semi-axis to 0 at the touch
+        let (mut lo, mut hi) = (w.1.min().x, w.1.max().x);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if w.0.point(Point2::new(mid, z)).x > x {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        w.0.point(Point2::new(0.5 * (lo + hi), z)).y
+    };
+    // 1e-13: over the rounding of a `y` near 15, under the 1e-11 such a crossing is deep
+    (11..=200).any(|k| {
+        let x = 0.1 * RES * f64::from(k);
+        y_at(b, x) - y_at(a, x) < -1e-13
+    })
+}
+
 const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
 /// The touch is the whole answer, one curve from the bottom to the lower top: at both leans,
 /// whichever wall is higher, in both modes and orders. Where the nets' own crossing beside it is
-/// left out for the fits, the answer says so, and only there.
+/// left out for the fits, the answer says so, and only there: where they cross farther from the
+/// touch than the resolution at an end of the shared side. Nearer, the two lines are one.
 #[test]
 fn walls_that_touch_along_their_shared_side_meet_there() {
     let heights = [[HIGH, HIGH], [0.5 * HIGH, HIGH], [1.25 * HIGH, HIGH]];
+    let mut seen = [false; 2];
     for deg in [5.0, -5.0] {
         let lean = slope(deg);
         for [ha, hb] in heights {
             let a = wall(0.0, [10.0, 15.0], lean, ha);
             let b = wall(7.5, [20.0, 7.5], lean, hb);
+            let left_out = [0.0, ha.min(hb)]
+                .iter()
+                .any(|&z| nets_cross_beside(&a, &b, z));
+            seen[usize::from(left_out)] = true;
             for [p, q] in [[&a, &b], [&b, &a]] {
                 for proofs in MODES {
                     let what = format!("{deg} {ha} {hb} {proofs:?}");
@@ -110,11 +146,12 @@ fn walls_that_touch_along_their_shared_side_meet_there() {
                     let top = ha.min(hb);
                     let ends = z[0].abs().max((z[1] - top).abs());
                     assert!(ends <= RES, "{what} {z:?}");
-                    assert_eq!(t.by_fits, (deg > 0.0) == (ha >= hb), "{what}");
+                    assert_eq!(t.by_fits, left_out, "{what}");
                 }
             }
         }
     }
+    assert_eq!(seen, [true; 2], "pairs of both kinds");
 }
 
 /// The debt of a meeting left out is stated beside whatever else the answer owes: neither hides
@@ -137,7 +174,7 @@ fn a_meeting_left_out_is_owed_beside_another_debt() {
 }
 
 /// The control: the same two nets leaning in, asked as surfaces of their own. Then they really
-/// cross 2e-5 beside the line, twice the resolution, and no answer may hold the line alone: the
+/// cross some 3e-5 beside the line, over the resolution, and no answer may hold the line alone: the
 /// pair is refused, as before.
 #[test]
 fn nets_that_stand_for_nothing_else_keep_the_crossing_beside_their_touch() {
