@@ -8,17 +8,24 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::op::{Cx, NoTrace, Removal, Removed, Scratch, Settings, WarningKind};
+use scx_brep::{
+    Brep, Document, EdgeGeom, EdgeId, EdgeShape, FaceId, RegionId, ShellRecord, VertexId,
+    VertexRecord, compound,
+};
+use scx_curve::{Curve, Line};
 use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface};
 
 fn mm(v: f64) -> Length {
@@ -276,4 +283,192 @@ fn each_lump_drafted_closes_or_keeps_its_top_by_itself() {
             holds(&done.body, want, faces, &format!("{second:?} {proofs:?}"));
         }
     }
+}
+
+/// The bar's flat leans out by 0.3 rad about its foot and leaves the bar on the way up, so the
+/// round wall comes back over it.
+#[test]
+fn a_bars_flat_runs_out_past_its_rim_beside_another_lump_as_alone() {
+    let bar = flat_bar();
+    let floor = Plane::new(at([0.0; 3]));
+    let z = Vec3::Z.normalized().unwrap();
+    // The bar less the segment past x = 3 + z tan 0.3, integrated over z until x = 5.
+    let (r, tan) = (5.0_f64, fmath::tan(0.3));
+    // The first moment past a chord at x is 2/3 h^3 with h its half length, and the area is
+    // r^2 acos(x / r) - x h; the wedge is (moment - 3 area) / tan.
+    let h = (r * r - 9.0).sqrt();
+    let area = r * r * fmath::acos(3.0 / r) - 3.0 * h;
+    let want = PI * r * r * 20.0 - (2.0 / 3.0 * h * h * h - 3.0 * area) / tan;
+    let small = block([50.0, 0.0, 0.0], [5.0; 3]);
+    // In front of the leaning plane, where the cut would take it off with the bar's own.
+    let front = block([20.0, 0.0, 0.0], [5.0; 3]);
+    for (name, other) in [
+        ("none", None),
+        ("aside", Some(small)),
+        ("front", Some(front)),
+    ] {
+        let b = other
+            .as_ref()
+            .map_or_else(|| bar.clone(), |o| both(&bar, o, BooleanOp::Union));
+        let (v, n) = if other.is_some() {
+            (125.0, 6)
+        } else {
+            (0.0, 0)
+        };
+        let f = sides(&b, 2.9..3.1);
+        assert_eq!(f.len(), 1);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let done = with(proofs, |cx| {
+                scx_offset::draft_faces(&b, &f, &floor, z, -0.3, cx)
+            })
+            .unwrap();
+            holds(&done.body, want + v, 4 + n, &format!("{name} {proofs:?}"));
+            for g in b.faces().map(scx_brep::Face::id) {
+                let kept = done.changes.faces.kept(g);
+                assert_eq!(kept.len(), 1, "{name} {proofs:?} {g:?}: {kept:?}");
+                assert!(done.body.face(kept[0]).is_some(), "{name} {proofs:?} {g:?}");
+            }
+        }
+    }
+}
+
+/// A bar of radius 5 and 20 tall, cut flat at x 3.
+fn flat_bar() -> Brep {
+    let away = block([3.0, -9.0, -1.0], [9.0, 18.0, 40.0]);
+    both(&rod([0.0; 3], 5.0, 20.0), &away, BooleanOp::Subtract)
+}
+
+/// `b` and a 1 x 1 sheet at x 70, on its own.
+fn and_sheet(b: &Brep) -> (Brep, FaceId) {
+    let doc = Document::default();
+    let p = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let side = |i: usize| {
+        let at = |i: usize| Point2::new(p[i % 4][0], p[i % 4][1]);
+        Segment::line(at(i), at(i + 1))
+    };
+    let square = Region::new((0..4).map(side).collect(), vec![], doc.resolution()).unwrap();
+    let sheet = made(|cx| scx_make::sheet(&[square], &at([70.0, 0.0, 0.0]), cx)).unwrap();
+    let was: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    let all = compound(&[b, &sheet.body], &doc).unwrap().0;
+    let f = all.faces().map(scx_brep::Face::id);
+    let f = f.into_iter().find(|f| !was.contains(f)).unwrap();
+    (all, f)
+}
+
+/// `b` with a wire of one 1 mm edge at x 70.
+fn and_wire(b: &Brep) -> (Brep, EdgeId) {
+    let mut d = b.edit();
+    let ends = [70.0, 71.0].map(|x| {
+        d.add_vertex(VertexRecord::new(Point3::new(x, 0.0, 0.0)))
+            .unwrap()
+    });
+    let line = Line::new(Point3::new(70.0, 0.0, 0.0), Vec3::X).unwrap();
+    let shape = EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    let e = d.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.wires.push(e);
+    d.add_shell(shell).unwrap();
+    (d.finish(&Document::default()).unwrap().0, e)
+}
+
+/// `b` with a vertex alone at x 70.
+fn and_vertex(b: &Brep) -> (Brep, VertexId) {
+    let mut d = b.edit();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(70.0, 0.0, 0.0)))
+        .unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    (d.finish(&Document::default()).unwrap().0, v)
+}
+
+/// A loose sheet, wire or vertex in the drafted body is never lost: it is in the result, as its
+/// history says, or the draft is refused.
+#[test]
+fn a_draft_keeps_what_lies_loose_in_the_body_or_is_refused() {
+    let floor = Plane::new(at([0.0; 3]));
+    let z = Vec3::Z.normalized().unwrap();
+    let far = block([50.0, 0.0, 0.0], [5.0; 3]);
+    let tall = block([0.0; 3], [10.0, 20.0, 30.0]);
+    // The bar's flat runs out past its rim, the block's sides close under its top.
+    for (name, lump, x, count, angle, builds) in [
+        ("bar", flat_bar(), 2.9..3.1, 1, -0.3, false),
+        ("block", tall, -1.0..10.5, 4, 0.5, true),
+    ] {
+        let two = both(&lump, &far, BooleanOp::Union);
+        for (beside, b) in [("alone", &lump), ("beside a lump", &two)] {
+            let f = sides(b, x.clone());
+            assert_eq!(f.len(), count);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let draft = |b: &Brep| {
+                    with(proofs, |cx| {
+                        scx_local::draft_faces(b, &f, &floor, z, angle, cx)
+                    })
+                };
+                let what = format!("{name} {beside} {proofs:?}");
+                let clean = draft(b).unwrap().body;
+                let (with_sheet, sheet) = and_sheet(b);
+                let (with_wire, wire) = and_wire(b);
+                let (with_vertex, vertex) = and_vertex(b);
+                let sheet = draft(&with_sheet).map(|d| {
+                    let kept = d.changes.faces.kept(sheet);
+                    assert!(
+                        matches!(kept[..], [g] if d.body.face(g).is_some()),
+                        "{what}"
+                    );
+                    d.body
+                });
+                let wire = draft(&with_wire).map(|d| {
+                    let kept = d.changes.edges.kept(wire);
+                    assert!(
+                        matches!(kept[..], [e] if d.body.edge(e).is_some()),
+                        "{what}"
+                    );
+                    d.body
+                });
+                let vertex = draft(&with_vertex).map(|d| {
+                    let kept = d.changes.vertices.kept(vertex);
+                    assert!(
+                        matches!(kept[..], [v] if d.body.vertex(v).is_some()),
+                        "{what}"
+                    );
+                    d.body
+                });
+                for (loose, r, faces) in [
+                    ("sheet", sheet, 1),
+                    ("wire", wire, 0),
+                    ("vertex", vertex, 0),
+                ] {
+                    assert_eq!(r.is_ok(), builds, "{what} {loose}: {:?}", r.err());
+                    if let Ok(r) = r {
+                        assert_eq!(r.faces().len(), clean.faces().len() + faces, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A feature the body left out before is on the result's list once, though the bar and the lump
+/// beside it are parted and joined again.
+#[test]
+fn a_bar_drafted_beside_a_lump_lists_an_older_removal_once() {
+    let small = block([50.0, 0.0, 0.0], [5.0; 3]);
+    let mut d = both(&flat_bar(), &small, BooleanOp::Union).edit();
+    let noted = Removed {
+        how: Removal::Collapsed,
+        area: 2.0,
+        bound: 3e-6,
+    };
+    d.note_removed(noted);
+    let b = d.finish(&Document::default()).unwrap().0;
+    let f = sides(&b, 2.9..3.1);
+    let floor = Plane::new(at([0.0; 3]));
+    let z = Vec3::Z.normalized().unwrap();
+    let done = made(|cx| scx_local::draft_faces(&b, &f, &floor, z, -0.3, cx)).unwrap();
+    assert_eq!(done.body.removed(), [noted]);
 }
