@@ -674,6 +674,11 @@ pub struct Expect {
     pub edges: Option<usize>,
     /// The vertex count.
     pub vertices: Option<usize>,
+    /// The count of solids it is: its lumps ([`Brep::lumps`](scx_brep::Brep::lumps)).
+    pub solids: Option<usize>,
+    /// Its volume and the allowance it is known to, in mm³: a figure derived outside both
+    /// kernels, never one of theirs.
+    pub volume: Option<(f64, f64)>,
     /// A variable round's rails gate ([`crate::law`], PF6354): the shape is a round with a law.
     pub rails: Option<crate::law::Rails>,
     /// A corner's tangency gate (PF7097).

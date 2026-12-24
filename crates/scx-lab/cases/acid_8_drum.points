@@ -5,6 +5,7 @@ point one
   note Control: one bore. Derived volume 103844.003.
   mode sample
   param bosses no
+  param half whole
   param holes one
   param nurbs off
   param wall 2.0
@@ -15,6 +16,7 @@ point one_nurbs
   note NURBS twin of one. With nurbs on: Both kernels build it. Of the body with nurbs off: Control: one bore. Derived volume 103844.003.
   mode sample
   param bosses no
+  param half whole
   param holes one
   param nurbs on
   param wall 2.0
@@ -25,6 +27,7 @@ point two
   note Control: two neighbouring bores. Derived volume 104795.600.
   mode sample
   param bosses no
+  param half whole
   param holes two
   param nurbs off
   param wall 2.0
@@ -36,6 +39,7 @@ point two_nurbs
   row PF7739
   mode sample
   param bosses no
+  param half whole
   param holes two
   param nurbs on
   param wall 2.0
@@ -49,6 +53,7 @@ point three
   note Control: three neighbouring bores. Derived volume 105747.196.
   mode sample
   param bosses no
+  param half whole
   param holes three
   param nurbs off
   param wall 2.0
@@ -60,6 +65,7 @@ point three_nurbs
   row PF7739
   mode sample
   param bosses no
+  param half whole
   param holes three
   param nurbs on
   param wall 2.0
@@ -73,6 +79,7 @@ point every_second
   note Control: twelve bores, 30 degrees apart. Derived volume 114853.088.
   mode sample
   param bosses no
+  param half whole
   param holes every_second
   param nurbs off
   param wall 2.0
@@ -83,6 +90,7 @@ point ring
   note A whole ring of bores, each running into the next once grown: one void all round. Derived volume 125681.495.
   mode sample
   param bosses no
+  param half whole
   param holes ring
   param nurbs off
   param wall 2.0
@@ -94,6 +102,7 @@ point ring_nurbs
   row PF7835
   mode sample
   param bosses no
+  param half whole
   param holes ring
   param nurbs on
   param wall 2.0
@@ -108,6 +117,7 @@ point five_rings_bosses
   mode sample
   runs full
   param bosses yes
+  param half whole
   param holes five_rings
   param nurbs off
   param wall 2.0
@@ -120,6 +130,7 @@ point five_rings_bosses_nurbs
   mode sample
   runs full
   param bosses yes
+  param half whole
   param holes five_rings
   param nurbs on
   param wall 2.0
@@ -134,6 +145,7 @@ point bosses
   note Control: the seven bosses and no bore; the bosses stay solid. Derived volume 103107.071.
   mode sample
   param bosses yes
+  param half whole
   param holes none
   param nurbs off
   param wall 2.0
@@ -145,6 +157,7 @@ point bosses_nurbs
   row PF7742
   mode sample
   param bosses yes
+  param half whole
   param holes none
   param nurbs on
   param wall 2.0

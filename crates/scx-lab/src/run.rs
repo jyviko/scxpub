@@ -1416,6 +1416,23 @@ pub fn counts(body: &Brep) -> [usize; 3] {
     ]
 }
 
+/// A body's volume and its estimated error, where it can be measured.
+fn volume(body: &Brep, scratch: &mut Scratch, stop: &Stop) -> Option<(f64, f64)> {
+    let acc = RelAccuracy::new(VOLUME_ACCURACY).ok()?;
+    let e = scx_mass::volume(body, acc, scratch, &mut Budget::unlimited(), stop).ok()?;
+    Some((e.value, e.error))
+}
+
+/// Why a body's measured volume does not meet `want` within `tol`, its measure's own error
+/// counted against it.
+fn volume_unmet(got: Option<(f64, f64)>, want: f64, tol: f64) -> Option<String> {
+    match got {
+        None => Some(format!("volume not measured, expected {want} within {tol}")),
+        Some((v, error)) if (v - want).abs() + error <= tol => None,
+        Some((v, _)) => Some(format!("volume {v:.6}, expected {want} within {tol}")),
+    }
+}
+
 /// The nodes a mode must build: the shown one and every expectation's, with their operands.
 fn needed(case: &Case) -> BTreeSet<usize> {
     let mut todo: Vec<usize> = case
@@ -1917,11 +1934,7 @@ fn report_on(
     if let Some(m) = case.shown().and_then(made) {
         report.counts = Some(counts(&m.body));
         report.surfaces = surfaces(&m.body);
-        report.volume = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
-            scx_mass::volume(&m.body, acc, scratch, &mut Budget::unlimited(), stop)
-                .ok()
-                .map(|e| (e.value, e.error))
-        });
+        report.volume = volume(&m.body, scratch, stop);
         report.area = RelAccuracy::new(VOLUME_ACCURACY).ok().and_then(|acc| {
             scx_mass::area(&m.body, acc, scratch, &mut Budget::unlimited(), stop)
                 .ok()
@@ -1952,11 +1965,22 @@ fn report_on(
             (e.faces, c[0], "faces"),
             (e.edges, c[1], "edges"),
             (e.vertices, c[2], "vertices"),
+            (e.solids, m.body.lumps().count(), "solids"),
         ] {
             if let Some(w) = want.filter(|w| *w != got) {
                 report
                     .unmet
                     .push(format!("{n}: {got} {what}, expected {w}"));
+            }
+        }
+        if let Some((want, tol)) = e.volume {
+            let got = if case.shown() == Some(n) {
+                report.volume
+            } else {
+                volume(&m.body, scratch, stop)
+            };
+            if let Some(why) = volume_unmet(got, want, tol) {
+                report.unmet.push(format!("{n}: {why}"));
             }
         }
         if let Some(why) = e.seams.and_then(|w| seams::unmet(&m.body, w, stop)) {

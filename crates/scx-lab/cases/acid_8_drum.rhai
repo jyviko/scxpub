@@ -22,6 +22,8 @@
 //   ring, wall 1.5                 94492.867
 //   bosses only                   103107.071
 //   five rings + bosses           217298.662   (the acid test's own stage 5)
+//   ring, the part under z 61      74875.659   (the ring less 59 of the drum with 57 of the void)
+// Not in the lab yet: stage 7, the upper half mirrored in z 140.
 //
 // PF7690, repaired: where two bores grown by the wall are proved to overlap, scx splits all the bores
 // off the void at once. Before, the ring went hole by hole and took about twice the pin's time, and
@@ -32,6 +34,8 @@ describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and se
 let holes  = choice("holes", "one", ["none", "one", "two", "three", "every_second", "ring", "five_rings"]);
 let bosses = choice("bosses", "no", ["no", "yes"]);
 let wall   = param("wall", 2.0, #{ min: 0.0, max: 2.9, unit: "mm" });   // 0: no shell
+
+let half   = choice("half", "whole", ["whole", "upper", "lower"]);     // with a wall: one side of z 61
 
 let up = [0.0, 0.0, 1.0];
 let x  = [1.0, 0.0, 0.0];
@@ -60,8 +64,36 @@ if wall > 0.0 {
     // PF7739: with nurbs on, two or more neighbouring bores are refused; PF7742: the bosses alone are.
     // PF7836: the five rings with nurbs on, refused. PF7835: the time the ring with nurbs on takes to refuse.
     out = shell(out, [], wall);
-    expect(out, #{ check: "clean" });
+    let truth = switch `${holes} ${bosses} ${wall}` {
+        "one no 2.0" => 103844.003,
+        "two no 2.0" => 104795.600,
+        "three no 2.0" => 105747.196,
+        "every_second no 2.0" => 114853.088,
+        "ring no 2.0" => 125681.495,
+        "ring no 1.9" => 119488.410,
+        "ring no 1.5" => 94492.867,
+        "none yes 2.0" => 103107.071,
+        "five_rings yes 2.0" => 217298.662,
+        _ => 0.0,    // not derived
+    };
+    if truth > 0.0 {
+        let tol = if holes == "five_rings" { 0.05 } else { 0.01 };
+        expect(out, #{ check: "clean", solids: 1, volume: [truth, tol] });
+    } else {
+        expect(out, #{ check: "clean", solids: 1 });
+    }
     show(out);
+    if half != "whole" {
+        // stage 6: the drum cut through at z 61 opens the void; the test keeps both sides, the lab one at a time
+        let cut = sheet(frame([-60.0, -60.0, 61.0], x, [0.0, 0.0, -1.0]), line(120.0), 120.0);
+        out = split(out, cut, [49.0, 0.0, if half == "upper" { 90.0 } else { 40.0 }]);
+        if half == "lower" && holes == "ring" && bosses == "no" && wall == 2.0 {
+            expect(out, #{ check: "clean", solids: 1, volume: [74875.659, 0.01] });
+        } else {
+            expect(out, #{ check: "clean", solids: 1 });
+        }
+        show(out);
+    }
 }
 
 sweep("holes", #{ holes: ["none", "one", "two", "three", "every_second"] });
@@ -69,6 +101,7 @@ sweep("wall", #{ holes: ["three"], wall: [0.5, 1.0, 1.5, 1.9, 2.0, 2.5] });
 
 gate(#{ });
 gate(#{ holes: "ring" });
+gate(#{ holes: "ring", half: "lower" });
 gate(#{ holes: "five_rings", bosses: "yes" });
 gate(#{ holes: "two" });
 gate(#{ holes: "three" });
