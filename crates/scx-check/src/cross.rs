@@ -688,6 +688,7 @@ mod crease_end;
 mod cusp;
 mod fan;
 mod narrow;
+mod necked;
 mod parted;
 mod rims;
 mod ruling;
@@ -3380,7 +3381,33 @@ fn pair<'n, 'b: 'n>(
         }
     }
     let branches = if unsettled { Some(before) } else { None };
-    match pair.crossing(&items, branches, budget, stop)? {
+    let crossed = pair.crossing(&items, branches, budget, stop)?;
+    // A cap found to cross the wall its own wall touches: scored again without the stretch in
+    // the lens the two walls touch over (module `necked`, row PF6397). An ask, settled or not,
+    // is not read so.
+    // perf: only for a pair found to cross.
+    let crossed = if matches!(crossed, Outcome::Over { .. }) && traced.is_empty() && !unsettled {
+        let less = necked::less_the_lens(
+            body,
+            [a, b],
+            &items,
+            corners_of(),
+            (allowed, res),
+            budget,
+            stop,
+        );
+        match less {
+            Err(h) => return halt(h, open, out),
+            Ok(None) => crossed,
+            Ok(Some(left)) => {
+                items = left;
+                pair.crossing(&items, None, budget, stop)?
+            }
+        }
+    } else {
+        crossed
+    };
+    match crossed {
         Outcome::Clean => {}
         Outcome::Over { witness, depth } => {
             out.list.push(Finding::FacesCross {
