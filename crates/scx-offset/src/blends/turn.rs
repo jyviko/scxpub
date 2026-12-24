@@ -65,7 +65,7 @@ pub(crate) fn prepare_turn(
     if let Picks::Corner { patch, .. } = picks {
         return Err(unsupported(patch, BlendWhy::Chain));
     }
-    stop::collect_bevels(body, faces, &mut carried);
+    stop::collect_ends(body, faces, &mut carried);
     let (outer, _) = stop::layers(body, &carried)?;
     let mut gone = swept_ends(body, &outer);
     stop::include(body, &outer, faces, &mut gone)?;

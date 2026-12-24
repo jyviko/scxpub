@@ -235,7 +235,7 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
             matches!(c.size, AskSize::Chamfer(_))
                 || matches!(
                     body.face(c.face).map(scx_brep::Face::surface),
-                    Some(Surface::Procedural(_) | Surface::Cone(_))
+                    Some(Surface::Procedural(_) | Surface::Cone(_) | Surface::Torus(_))
                 )
         })
     {
@@ -330,9 +330,9 @@ pub(super) fn uncover(
     Ok(())
 }
 
-/// A normal end bevel has no stored blend definition. Only consider
-/// the circular ends of the cylindrical rounds already being carried.
-pub(super) fn collect_bevels(b: &Brep, picks: &[FaceId], carried: &mut Vec<Carried>) {
+/// A second blend at a normal end has no stored definition: a bevel is a
+/// cone there, a round a torus. Only consider the circular ends of the cylindrical rounds already being carried.
+pub(super) fn collect_ends(b: &Brep, picks: &[FaceId], carried: &mut Vec<Carried>) {
     let mut ends = Vec::new();
     for round in carried.iter() {
         let Some(wall) = b.face(round.face) else {
@@ -355,7 +355,7 @@ pub(super) fn collect_bevels(b: &Brep, picks: &[FaceId], carried: &mut Vec<Carri
                 continue;
             }
             if let Some(other) = edge.fins().find(|f| f.face != round.face)
-                && let Some(end) = end_bevel(b, round, other.face)
+                && let Some(end) = end_blend(b, round, other.face)
                 && !picks.contains(&end.face)
                 && !carried.iter().any(|c| c.face == end.face)
             {
@@ -368,12 +368,10 @@ pub(super) fn collect_bevels(b: &Brep, picks: &[FaceId], carried: &mut Vec<Carri
 
 /// At a normal cut across a round, an equal setback bevel reduces
 /// to a cone. Its arcs are on the round and the end plane. Its two
-/// hyperbolas must run on the same two walls as the round.
-fn end_bevel(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
+/// hyperbolas must run on the same two walls as the round. A second
+/// round reduces to a torus between the same two arcs.
+fn end_blend(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
     let patch = b.face(id)?;
-    let Surface::Cone(cone) = patch.surface() else {
-        return None;
-    };
     let Surface::Cylinder(cyl) = b.face(round.face)?.surface() else {
         return None;
     };
@@ -381,11 +379,17 @@ fn end_bevel(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
     let axis = cyl.frame().z().as_vec();
     let on_axis =
         |p: scx_num::vector3d::Point3| (p - cyl.frame().origin()).cross(axis).length() <= zone;
+    let (frame, section) = match patch.surface() {
+        Surface::Cone(c) if (c.slope().abs() - 1.).abs() <= scx_local::TANGENT_ANGLE => {
+            (c.frame(), super::Section::Chord)
+        }
+        Surface::Torus(t) => (t.frame(), super::Section::Circle),
+        _ => return None,
+    };
     if patch.loops().len() != 1
         || patch.uses().take(5).count() != 4
-        || (cone.slope().abs() - 1.).abs() > scx_local::TANGENT_ANGLE
-        || !on_axis(cone.frame().origin())
-        || axis.cross(cone.frame().z().as_vec()).length() > scx_local::TANGENT_ANGLE
+        || !on_axis(frame.origin())
+        || axis.cross(frame.z().as_vec()).length() > scx_local::TANGENT_ANGLE
     {
         return None;
     }
@@ -402,7 +406,7 @@ fn end_bevel(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
             return None;
         };
         if let Some(i) = round.supports.iter().position(|&f| f == other) {
-            if !matches!(curve, Curve::Hyperbola(_))
+            if (section == super::Section::Chord && !matches!(curve, Curve::Hyperbola(_)))
                 || !matches!(b.face(other)?.surface(), Surface::Plane(_))
             {
                 return None;
@@ -438,9 +442,16 @@ fn end_bevel(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
     if sides != [true, true] || d <= zone || (radius - cyl.radius().mm() - d).abs() > zone {
         return None;
     }
-    // A bevel looks out between the two faces it joins. The same cone the
-    // other way round is a flare or an undercut drawn on the body: it
-    // stays a cone, and no chord may be put in its place.
+    // The ball between the arcs touches the round at one and the end plane
+    // at the other, so its tube is `d` and its ring the outer arc.
+    if let Surface::Torus(t) = patch.surface()
+        && ((t.minor().mm() - d).abs() > zone || (t.major().mm() - radius).abs() > zone)
+    {
+        return None;
+    }
+    // A bevel looks out between the two faces it joins. The same face
+    // the other way round is a flare or an undercut drawn on the body: it
+    // stays as drawn, and no blend may be put in its place.
     let out = |f| scx_local::outward_normal(b, f);
     let from_axis = |(p, n): (scx_num::vector3d::Vec3, scx_num::vector3d::Vec3)| {
         let arm = p - cyl.frame().origin().to_vec();
@@ -456,7 +467,7 @@ fn end_bevel(b: &Brep, round: &Carried, id: FaceId) -> Option<Carried> {
         face: id,
         supports: [round.face, cap],
         size: AskSize::Radius(super::Length::from_mm(d)),
-        section: super::Section::Chord,
+        section,
         route: super::super::Route::Reblend,
         linked: false,
         picked: false,
