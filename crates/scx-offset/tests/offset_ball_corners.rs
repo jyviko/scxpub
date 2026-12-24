@@ -9,6 +9,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_brep::Brep;
 use scx_check::{Class, Scope};
+use scx_num::fmath::{cos, sin};
 use scx_num::vector3d::UnitVec3;
 use scx_offset::draft_faces;
 use scx_surface::Plane;
@@ -208,14 +209,14 @@ fn a_ball_between_leaning_walls_follows_the_moved_top() {
     let mut wrong = Vec::new();
     for degrees in [60.0_f64, 110.0] {
         let a = degrees.to_radians();
-        let (s, c) = (a.sin(), a.cos());
+        let (s, c) = (sin(a), cos(a));
         let pts = [
             [0.0, 0.0],
             [20.0, 0.0],
             [20.0 + 15.0 * c, 15.0 * s],
             [15.0 * c, 15.0 * s],
         ];
-        let area = 20.0 * 15.0 * s - r * r * (1.0 / (0.5 * a).tan() - (PI - a) / 2.0);
+        let area = 20.0 * 15.0 * s - r * r * ((1.0 + c) / s - (PI - a) / 2.0);
         for (place, f) in [
             ("upright", at([0.0; 3])),
             (
