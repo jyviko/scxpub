@@ -2086,7 +2086,7 @@ fn proved_by(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool) -> bool {
         .spokes
         .iter()
         .any(|s| matches!(s.kind, SpokeKind::Chain { .. }));
-    triangle(body, e, cap).is_some_and(|tri| match step(body, cap, &tri) {
+    triangle(body, e, cap, bounded).is_some_and(|tri| match step(body, cap, &tri) {
         Some((host, parts, arc)) => {
             let Some((cliff, under)) = parts.split_first() else {
                 return false;
@@ -2419,8 +2419,8 @@ fn clear(body: &Brep, tri: &Triangle, bounded: bool) -> bool {
 }
 
 /// The cap's triangle, once each spoke that is no edge is clear of its support's other
-/// edges.
-fn triangle(body: &Brep, e: EdgeId, cap: &Cap) -> Option<Triangle> {
+/// edges: their boxes, or where `bounded` ([`proved_by`]) the lines themselves ([`beside`]).
+fn triangle(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool) -> Option<Triangle> {
     let tol = body.resolution().approx().mm();
     // a spoke that is no edge runs across its support from the vertex to the foot: no other
     // edge of that face may come near it (row BL38a)
@@ -2433,7 +2433,7 @@ fn triangle(body: &Brep, e: EdgeId, cap: &Cap) -> Option<Triangle> {
                 continue;
             }
             if g.bounding_box().is_none_or(|b| b.intersect(seg).is_some())
-                && !(cap.on.is_some() && beside(face.surface(), [cap.point, s.foot], g, tol))
+                && !(bounded && beside(face, [cap.point, s.foot], g, tol))
             {
                 return None;
             }
@@ -2453,13 +2453,24 @@ fn triangle(body: &Brep, e: EdgeId, cap: &Cap) -> Option<Triangle> {
     })
 }
 
-/// Whether line edge `g` of the plane `s` stays farther than `tol` from the segment `seg` in
-/// it: one of the two lies wholly on one side of the other's line.
-fn beside(s: &Surface, seg: [Point3; 2], g: scx_brep::Edge<'_>, tol: f64) -> bool {
-    let (Surface::Plane(p), true) = (s, is_line(g, tol)) else {
+/// Whether line edge `g` of face `f` stays farther than `tol` from the spoke across it along the
+/// segment `seg`: one of the two lies wholly on one side of the other's line, seen along the
+/// normal of `f`, a plane or a net lying along one ([`near_plane`], row `PF7781`). Points are no
+/// nearer than they look so. On a net the spoke is the net's section by the cap's plane, which
+/// strays from `seg` by up to twice the tolerance ([`sections_straight`], asked beside this).
+fn beside(f: scx_brep::Face<'_>, seg: [Point3; 2], g: scx_brep::Edge<'_>, tol: f64) -> bool {
+    if !is_line(g, tol) {
         return false;
+    }
+    let (n, tol) = match f.surface() {
+        Surface::Plane(p) => (Vec3::from(p.frame().z()), tol),
+        Surface::Nurbs(_) => match near_plane(f, tol) {
+            // and the edge's curve from its chord by up to the tolerance
+            Some((_, n, _)) => (n, 4.0 * tol),
+            None => return false,
+        },
+        _ => return false,
     };
-    let n = Vec3::from(p.frame().z());
     let other = [g.start().point(), g.end().point()];
     let off = |[a, b]: [Point3; 2], q: [Point3; 2]| {
         n.cross(b - a).normalized().is_some_and(|m| {
@@ -3033,7 +3044,7 @@ fn apart(body: &Brep, plan: &Plan, [a, b]: [EdgeId; 2], [ca, cb]: &[Cap; 2]) -> 
     if (x.foot - y.foot).length() > tol {
         return false;
     }
-    let tris = [(a, ca), (b, cb)].map(|(e, cap)| triangle(body, e, cap));
+    let tris = [(a, ca), (b, cb)].map(|(e, cap)| triangle(body, e, cap, cap.on.is_some()));
     let [Some(ta), Some(tb)] = tris else {
         return false;
     };
