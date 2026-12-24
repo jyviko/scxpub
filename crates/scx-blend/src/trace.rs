@@ -4875,9 +4875,11 @@ pub(crate) fn join_link(
     Ok(Some((joined, far_t)))
 }
 
-/// The interval `[ta, tb]` of an edge on `curve`, each end that stands within `within` (the
-/// edge's accuracy) of an interior knot of it read at that knot: the edge's vertex is placed no
-/// better than that. Cut at the end as it is, the curve gets a span as long as the two are
+/// The interval `[ta, tb]` of an edge on `curve`, each end that has an interior knot
+/// of it so near that all of the curve from the one to the other stays within `within` (the edge's
+/// accuracy) of that end, read at that knot: the edge's vertex is placed no better than that. The
+/// curve's hull over the stretch passed shows it, knots inside it included; its speed at the end
+/// does not (one that slows to a stop there moves on). Cut at the end as it is, the curve gets a span as long as the two are
 /// apart, whose controls coincide to rounding: on a torus slit's rim ending 4e-14 past a double
 /// knot its second derivative was 4e12 for 0.06, and at 5.9e-11 the joined spine's march
 /// stalled, so one wall's rim was one net and its mirror image's three (row `PF6732`). The
@@ -4888,12 +4890,14 @@ fn ends_at_knots(curve: &Curve, [ta, tb]: [f64; 2], within: f64) -> [f64; 2] {
     };
     let d = n.knot_vector().domain();
     let at = |t: f64| {
-        let speed = curve.jet::<1>(t, Approach::Above).d[0].length();
-        let far = |k: f64| (k - t).abs() * speed;
+        let p = curve.point(t);
+        let far = |k: f64| curve.farthest_from_segment(k.min(t), k.max(t), p, p);
         (n.knot_vector().knots().iter().copied())
-            .filter(|&k| k > d.min() && k < d.max() && far(k) <= within)
-            .min_by(|&a, &b| far(a).total_cmp(&far(b)))
-            .unwrap_or(t)
+            .filter(|&k| k > d.min() && k < d.max())
+            .filter_map(|k| Some((k, if k == t { 0.0 } else { far(k)? })))
+            .filter(|&(_, far)| far <= within)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(t, |(k, _)| k)
     };
     let [a, b] = [at(ta), at(tb)];
     if a < b { [a, b] } else { [ta, tb] }
@@ -20114,6 +20118,53 @@ mod tests {
         );
         for kept in [[0.0, 50.001], [50.0 - 1e-9, 50.0 + 1e-9], [3.0, 80.0]] {
             assert_eq!(ends_at_knots(&curve, kept, 1e-5), kept);
+        }
+    }
+
+    /// Row `PF1992` (review 1245B): a quadratic that all but stops at one end, `x = 2t - t^2 +
+    /// 1e-7 t` on `[0, 1]`, cut at 0.5 by a knot that changes nothing. Its speed at 1 is 1e-7, so
+    /// the knot reads 5e-8 off by that, and is 0.25 mm away: the interval stays, whichever way
+    /// round the curve runs and with the knot or without it. The knot 1e-6 before the end, a
+    /// millionth of a millionth of a millimetre off, is taken.
+    #[test]
+    fn an_edge_that_stops_at_its_end_keeps_the_stretch_to_a_far_knot() {
+        let e = 1e-7;
+        let x = |t: f64| 2.0 * t - t * t + e * t;
+        // the blossom of `x` at two parameters
+        let b = |s: f64, t: f64| (1.0 + 0.5 * e) * (s + t) - s * t;
+        let made = |k: Option<f64>, back: bool| {
+            let mut knots = vec![0.0, 0.0, 0.0];
+            let mut xs = vec![b(0.0, 0.0)];
+            match k {
+                Some(k) => {
+                    xs.extend([b(0.0, k), b(k, 1.0)]);
+                    knots.push(k);
+                }
+                None => xs.push(b(0.0, 1.0)),
+            }
+            xs.push(b(1.0, 1.0));
+            knots.extend([1.0, 1.0, 1.0]);
+            if back {
+                xs.reverse();
+                knots = knots.iter().rev().map(|k| 1.0 - k).collect();
+            }
+            let points = xs.into_iter().map(|x| [x, 0.0, 0.0]).collect();
+            let kv = scx_nurbs::KnotVector::new(2, knots).unwrap();
+            Curve::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(kv, points, None).unwrap(),
+            ))
+        };
+        for back in [false, true] {
+            for k in [None, Some(0.5)] {
+                let curve = made(k, back);
+                let at = if back { 0.75 } else { 0.25 };
+                assert!((curve.point(at).x - x(0.25)).abs() < 1e-14, "{k:?} {back}");
+                let got = ends_at_knots(&curve, [0.0, 1.0], 1e-5);
+                assert_eq!(got, [0.0, 1.0], "{k:?} {back}");
+            }
+            let near = if back { 1.0 - (1.0 - 1e-6) } else { 1.0 - 1e-6 };
+            let got = ends_at_knots(&made(Some(1.0 - 1e-6), back), [0.0, 1.0], 1e-5);
+            assert_eq!(got, if back { [near, 1.0] } else { [0.0, near] });
         }
     }
 }
