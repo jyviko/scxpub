@@ -27,7 +27,9 @@
 use std::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{
+    Cx, Done, Mm, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind,
+};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
@@ -127,7 +129,7 @@ fn lens_named<I>(done: &Done<I>, dipped: bool, tag: &str) {
 /// The place `w` names, where it says a touch the result does not join.
 fn not_joined(w: &Warning) -> Option<[f64; 3]> {
     match w.kind {
-        WarningKind::TouchNotJoined { at, .. } => Some(at.map(|x| x.mm())),
+        WarningKind::TouchNotJoined { at, .. } => Some(at.map(Mm::mm)),
         _ => None,
     }
 }
@@ -720,7 +722,7 @@ fn removed_lens_in(a: f64, lift: f64, ops: &[(BooleanOp, usize)]) {
                 done.report
                     .warnings
                     .iter()
-                    .any(|w| matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })),
+                    .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. })),
                 "{tag}: {:?}",
                 done.report.warnings
             );
@@ -1240,7 +1242,7 @@ fn a_cylinder_whose_cap_rim_crosses_a_boxs_top_edge_under_the_resolution_unites_
                 assert!(crate::x::removed_named(&done) > 0, "{tag}");
                 assert!(
                     done.report.warnings.iter().all(|w| w.kind
-                        == scx_brep::op::WarningKind::FeatureRemoved {
+                        == WarningKind::FeatureRemoved {
                             how: scx_brep::op::Removal::Collapsed
                         }),
                     "{tag}: {:?}",
