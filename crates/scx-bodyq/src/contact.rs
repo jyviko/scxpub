@@ -1162,6 +1162,22 @@ fn off_edge<'a>(p: &Part<'a>) -> Option<(Part<'a>, f64)> {
     }
 }
 
+/// The largest coordinate magnitude of `part`: a spline piece's by its control hull too, as the
+/// box of a rational one may reach far past its curve until the piece is cut (1e40 on an edge a
+/// unit long: over most of a span its weight is enclosed from next to nothing).
+fn size(part: &Part<'_>) -> f64 {
+    let by_box = scale(&part.bx());
+    let Part::Piece(Piece {
+        span: Some((c, t0, t1)),
+        ..
+    }) = part
+    else {
+        return by_box;
+    };
+    let p = c.enclose_over(*t0, *t1);
+    by_box.min(p.x.mag().max(p.y.mag()).max(p.z.mag()))
+}
+
 /// A proved lower bound on the distance between a point of `a` and one of `b`.
 /// The most of the boxes' distance ([`boxes_apart`]), the parts' ranges along the line between
 /// the boxes' middles, [`level_gap`], [`round_gap`] and the profiles about a shared axis
@@ -2449,8 +2465,8 @@ fn search_within<'a>(
             }
         }
     };
-    let size = |tops: &[Part<'a>]| tops.iter().map(|p| scale(&p.bx())).fold(0.0, f64::max);
-    let reach = size(tops_a) + size(tops_b);
+    let most_of = |tops: &[Part<'a>]| tops.iter().map(size).fold(0.0, f64::max);
+    let reach = most_of(tops_a) + most_of(tops_b);
     // the least lower bound of a pair that cannot be cut finer
     let mut stuck = f64::INFINITY;
     // each body's cells' sides, kept for the search
@@ -3369,6 +3385,7 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::math::Affine;
     use scx_num::units::{Accuracy, Length};
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::{Cylinder, Procedural, Revolution};
     use scx_testkit::bodies::made::{block, cylinder};
     use std::sync::Arc;
@@ -4255,5 +4272,40 @@ mod tests {
             past += u32::from(off > rounding(p, 0.0));
         }
         assert!(past > 0);
+    }
+
+    /// A straight rational spline 1 over a cube of 10, inside a wall about the cube's middle,
+    /// asked from a hair inside its ends: its whole box reaches past 1e6, what its bounds lose
+    /// goes by its own coordinates, and its gap is met.
+    #[test]
+    fn a_rational_spline_with_an_oversized_box_is_cut_until_its_gap_is_met() {
+        let knots = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+        let poles = [-4.0, -1.0, 1.0, 4.0].map(|x| [x, 0.0, 11.0]).to_vec();
+        let weights = Some(vec![1.0, 0.5, 0.5, 1.0]);
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, weights).unwrap()));
+        let (lo, hi) = (1e-13, 1.0 - 1e-13);
+        let over = Extent1d::new(lo, hi).unwrap();
+        let line = piece(Of::Probe(&curve, over), Some((&curve, lo, hi))).unwrap();
+        let line = Part::Piece(line);
+        assert!(scale(&line.bx()) > 1e6, "{:?}", line.bx());
+        assert!(size(&line) <= 11.0 + 1e-9);
+
+        let on = Frame::new(Point3::new(-5.0, -5.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let cube = block(&on, [Length::from_mm(10.0); 3], &Document::default()).unwrap();
+
+        // all the faces: a first witness leaves pairs with the whole spline on the heap
+        let faces: Vec<_> = cube.body.faces().map(Face::id).collect();
+        let near = curve_contact(
+            &curve,
+            over,
+            &cube.body,
+            &faces,
+            &[],
+            Aim::Width(1e-9),
+            &mut Budget::new(10_000),
+            &Stop::new(),
+        );
+        let g = near.unwrap().gap;
+        assert!(g.lower() <= 1.0 && 1.0 <= g.upper(), "{g:?}");
     }
 }
