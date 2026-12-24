@@ -9,7 +9,9 @@
 //!    their origins.
 //! 2. **Regions.** Faces of the cut target that share an edge which is not a cut line are
 //!    in one region: a join of the target's own faces stays a join unless the tool crosses
-//!    it. A tool that crosses nothing, or whose cut lines all have one region on both sides
+//!    it. Where it crosses the target along such a join (a ring halved in the plane of its
+//!    seam, a tube through its seam's ruling) no edge is made, and the join is a cut line.
+//!    A tool that crosses nothing, or whose cut lines all have one region on both sides
 //!    (a cut that does not go round: a slit, or a line along a closed tube), does not cut
 //!    ([`TrimRefusal::DoesNotCut`]). A line where the tool only touches the target (a plane
 //!    tangent to a cylinder), or dips past it and back by no more than their coincidence, is
@@ -40,10 +42,10 @@ use scx_num::vector3d::Point3;
 
 use crate::boolean::{NoItems, same_document};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::geom::accuracy_near;
+use crate::geom::{Operands, accuracy_near};
 use crate::grazing;
 use crate::split::{SplitRefusal, Tool};
-use crate::split_faces::{cuts_of, imprinted};
+use crate::split_faces::{Cut, Own, cuts_of, imprinted, own_lines};
 
 /// Why a trim is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,43 +308,78 @@ fn cut_regions(
     // 1. The cut.
     let mut found = cuts_of(target, &faces, &[tool], budget, cx).map_err(stops_short)?;
     let (mut cut, edges) = imprinted(target, &faces, &found, budget, cx).map_err(stops_short)?;
-    let parted = regions_of(&cut)?;
+    // The target's own joins on the tool are lines too: no edge is made there.
+    let coin = Operands {
+        a: target,
+        b: target,
+    }
+    .coincidence(None, None);
+    let mut own = own_lines(&cut, &found.own, coin);
+    let parted = regions_of(&cut, &own)?;
     if touch == Touch::Stops {
+        owe_own(&own, cx);
         return Ok((cut, parted));
     }
     // perf: where a cut is dropped as a touch and others stay, the cuts left are imprinted
     // afresh, a second stage 5 over sections found once; the pieces the first left are what
     // the touches are read on (PF6582).
-    let keep = grazing::crossing(&cut.body, &edges, &found, budget, cx)?;
+    let lines: Vec<(EdgeId, &Cut)> = edges
+        .iter()
+        .copied()
+        .zip(&found.cuts)
+        .chain(own.iter().map(|(e, o)| (*e, o.cut())))
+        .collect();
+    let mut keep = grazing::crossing(&cut.body, &lines, &found.held, budget, cx)?;
+    if keep.iter().all(Vec::is_empty) {
+        return Err(refused(TrimRefusal::OnlyTouches));
+    }
+    let through = keep.split_off(found.cuts.len());
+    let joins = own.len();
+    let mut passed = through.iter();
+    own.retain(|_| passed.next().is_some_and(|by| !by.is_empty()));
     // Whole: every face of every cut passes through. A line one face crosses at and another
     // only touches along stays, without the other in its lineage.
     let whole = keep
         .iter()
         .zip(&found.cuts)
         .all(|(k, c)| k.len() == 1 + c.also.len());
-    let region = if whole {
+    let region = if whole && own.len() == joins {
         parted
     } else {
-        if keep.iter().all(Vec::is_empty) {
-            return Err(refused(TrimRefusal::OnlyTouches));
+        if !whole {
+            found.retain(&keep, budget, cx.stop)?;
+            cut = imprinted(target, &faces, &found, budget, cx)
+                .map_err(stops_short)?
+                .0;
+            let kept: Vec<Own> = own.into_iter().map(|(_, o)| o).collect();
+            own = own_lines(&cut, &kept, coin);
         }
-        found.retain(&keep, budget, cx.stop)?;
-        cut = imprinted(target, &faces, &found, budget, cx)
-            .map_err(stops_short)?
-            .0;
-        regions_of(&cut)?
+        regions_of(&cut, &own)?
     };
+    owe_own(&own, cx);
     Ok((cut, region))
 }
 
-/// Step 2: each face's region of the cut target.
+/// Owes the proof that each of `own`, the target's joins a result is parted along, lies on the
+/// tool, where stage 2 only sampled that.
+fn owe_own(own: &[(EdgeId, Own)], cx: &mut Cx<'_>) {
+    for owed in own.iter().filter_map(|(_, o)| o.owed) {
+        cx.scratch.owe(owed, None);
+    }
+}
+
+/// Step 2: each face's region of the cut target, `own` its own joins the tool meets it along.
 ///
 /// # Errors
 ///
 /// [`TrimRefusal::DoesNotCut`] where no cut line has two regions beside it.
-fn regions_of(cut: &Done<NoItems>) -> Result<BTreeMap<FaceId, usize>, BooleanError> {
+fn regions_of(
+    cut: &Done<NoItems>,
+    own: &[(EdgeId, Own)],
+) -> Result<BTreeMap<FaceId, usize>, BooleanError> {
     let body = &cut.body;
-    let lines = cut_lines(body, &cut.changes);
+    let mut lines = cut_lines(body, &cut.changes);
+    lines.extend(own.iter().map(|o| o.0));
     let region = regions(body, &lines);
     let separates = lines.iter().any(|&e| {
         let mut fins = body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);

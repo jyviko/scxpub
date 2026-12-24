@@ -219,6 +219,92 @@ pub(crate) struct Sectioned<'a> {
     pub(crate) cuts: Vec<Cut>,
     /// The first cut dropped as stopping short, by tool then face.
     short: Option<(usize, FaceId)>,
+    /// The body's own joins that lie on a tool's face.
+    pub(crate) own: Vec<Own>,
+}
+
+/// A stretch of one of the body's own edges, a join of two asked faces, that lies on a tool's
+/// face: the tool meets the body there though no new edge is made (a ring's seam round its outer
+/// equator, in the plane that halves it). An imprint has nothing to do for it; a trim asks
+/// whether the tool passes through (the pin's common edges, `sheet_regions`, O/trim.rs).
+#[derive(Debug, Clone)]
+pub(crate) struct Own {
+    /// The edge, in the body as given.
+    edge: EdgeId,
+    /// The stretch as a cut, its ends unnamed.
+    cut: Cut,
+    /// What stage 2 owes for the stretch lying on the face, where it sampled that.
+    pub(crate) owed: Option<Owed>,
+}
+
+/// Each edge of `cut`, the body imprinted, that `own`'s stretches cover between two different
+/// faces, with the tool's faces it lies on. A piece they cover only in part parts nothing.
+pub(crate) fn own_lines(cut: &Done<NoItems>, own: &[Own], coin: f64) -> Vec<(EdgeId, Own)> {
+    let mut by: BTreeMap<EdgeId, Vec<&Own>> = BTreeMap::new();
+    for o in own {
+        by.entry(o.edge).or_default().push(o);
+    }
+    let mut out = Vec::new();
+    for (from, stretches) in by {
+        for id in cut.changes.edges.kept(from) {
+            let Some(piece) = cut.body.edge(id) else {
+                continue;
+            };
+            let mut faces: Vec<FaceId> = piece.fins().map(|f| f.face).collect();
+            faces.sort_unstable();
+            faces.dedup();
+            let EdgeShape::Curve { curve, interval } = piece.shape() else {
+                continue;
+            };
+            if faces.len() < 2 {
+                continue;
+            }
+            let one = |a: f64, b: f64| curve.point(a).distance(curve.point(b)) <= coin;
+            let (start, end) = (interval.min(), interval.max());
+            let mut on: Vec<&Own> = stretches
+                .iter()
+                .copied()
+                .filter(|o| {
+                    let (lo, hi) = (o.cut.t.min().max(start), o.cut.t.max().min(end));
+                    // The two ends of a whole closed edge are one point.
+                    let whole = lo == start && hi == end;
+                    o.cut.curve == *curve && lo < hi && (whole || !one(lo, hi))
+                })
+                .collect();
+            on.sort_by(|a, b| a.cut.t.min().total_cmp(&b.cut.t.min()));
+            // How far they reach from the piece's start without a gap.
+            let mut at = start;
+            for o in &on {
+                if o.cut.t.min() <= at || one(o.cut.t.min(), at) {
+                    at = at.max(o.cut.t.max());
+                }
+            }
+            let Some((first, rest)) = on.split_first() else {
+                continue;
+            };
+            if at <= start || at < end && !one(at, end) {
+                continue;
+            }
+            let mut line = (*first).clone();
+            line.cut.t = *interval;
+            line.cut.open = on.iter().all(|o| o.cut.open);
+            for o in rest {
+                line.owed = line.owed.or(o.owed);
+                let by = (o.cut.tool, o.cut.tool_face);
+                if by != (line.cut.tool, line.cut.tool_face) && !line.cut.also.contains(&by) {
+                    line.cut.also.push(by);
+                }
+            }
+            out.push((id, line));
+        }
+    }
+    out
+}
+
+impl Own {
+    pub(crate) const fn cut(&self) -> &Cut {
+        &self.cut
+    }
 }
 
 impl Sectioned<'_> {
@@ -330,6 +416,7 @@ pub(crate) fn cuts_of<'a>(
     // 1. Each tool's sections on the asked faces, their ends merged across tools.
     let mut points: Vec<Point> = Vec::new();
     let mut cuts: Vec<Cut> = Vec::new();
+    let mut own: Vec<Own> = Vec::new();
     for (i, h) in held.iter().enumerate() {
         let Some(h) = h else { continue };
         let at = |e: BooleanError| e.at_step(operand(i));
@@ -352,6 +439,7 @@ pub(crate) fn cuts_of<'a>(
         )
         .map_err(at)?;
         let ff = face_face(ops, &mut found, budget, cx.stop).map_err(at)?;
+        own.extend(own_joins(ops, &ff, &asked, i)?);
         let mut mapped: BTreeMap<usize, usize> = BTreeMap::new();
         for s in ff.sections {
             let [face, tool_face] = s.faces;
@@ -465,7 +553,67 @@ pub(crate) fn cuts_of<'a>(
         points,
         cuts,
         short,
+        own,
     })
+}
+
+/// The joins of `ops.a`'s `asked` faces that lie on the faces of tool `i`, `ops.b` ([`Own`]).
+/// Where a face beside the join lies in the tool's own face, the two share a region, not a line,
+/// and the join is none.
+fn own_joins(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    asked: &BTreeSet<FaceId>,
+    i: usize,
+) -> Result<Vec<Own>, BooleanError> {
+    let mut out = Vec::new();
+    for l in ff.lying.iter().filter(|l| l.side == Side::A) {
+        let edge = ops.a.edge(l.edge).ok_or_else(defect)?;
+        let shared = |f: FaceId| ff.coincident.iter().any(|c| c.faces == [f, l.face]);
+        if edge.fins().len() < 2
+            || edge
+                .fins()
+                .any(|f| !asked.contains(&f.face) || shared(f.face))
+        {
+            continue;
+        }
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            continue;
+        };
+        // Along the tool's own free edge the tool has no other side (PF5167).
+        let open = match l.along {
+            Some(e) => ops.b.edge(e).ok_or_else(defect)?.fins().len() < 2,
+            None => false,
+        };
+        let face = edge.fins().next().map(|f| f.face).ok_or_else(defect)?;
+        let on = (Side::A, l.edge);
+        let owed = if ff.ranged.contains(&on) {
+            Some(Owed::CoincidentRange)
+        } else {
+            ff.feet.contains(&on).then_some(Owed::NurbsEdgeFoot)
+        };
+        out.push(Own {
+            owed,
+            edge: l.edge,
+            cut: Cut {
+                tool: i,
+                face,
+                tool_face: l.face,
+                also: Vec::new(),
+                curve: curve.clone(),
+                t: l.t,
+                contact: Contact::Transversal,
+                ends: None,
+                pcurve: None,
+                gap: None,
+                stated: None,
+                sampled: None,
+                near: Length::ZERO,
+                open,
+            },
+        });
+    }
+    Ok(out)
 }
 
 /// Steps 4 and 5 of [`split_faces`]: the cuts of `made` imprinted on `body`, and each cut's

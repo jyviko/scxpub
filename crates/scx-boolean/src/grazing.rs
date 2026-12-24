@@ -60,7 +60,7 @@ use scx_surface::{Along, AlongForm, Surface};
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Side, edge_foot, face_foot, surface_foot};
-use crate::split_faces::{Cut, Sectioned};
+use crate::split_faces::{Cut, Held};
 use crate::trim::Joined;
 use crate::trim_dropped::curve_box;
 
@@ -1751,9 +1751,10 @@ fn walk(
     Ok(out)
 }
 
-/// For each of `made`'s cuts, the tool's faces that pass through the target there, none where
-/// it is a touch (module docs);
-/// `body` is the target with them imprinted and `edges` their edges in it.
+/// For each of `lines`, the faces of the tool `held` that pass through the target there, none
+/// where it is a touch (module docs);
+/// `body` is the target with them imprinted and `lines` they and the target's own joins on the
+/// tool ([`Own`](crate::split_faces::Own)), each with its edge in it.
 ///
 /// perf: a few feet a cut on every trim and split, on the tool's own face alone; the proof's
 /// boxes only beside a touch (PF6582).
@@ -1763,8 +1764,8 @@ fn walk(
 /// [`BooleanUnsupported::TouchDepth`]; the feet's errors, the budget's and the stop's.
 pub(crate) fn crossing(
     body: &Brep,
-    edges: &[EdgeId],
-    made: &Sectioned<'_>,
+    lines: &[(EdgeId, &Cut)],
+    held: &[Option<Held<'_>>],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<Vec<FaceId>>, BooleanError> {
@@ -1773,8 +1774,8 @@ pub(crate) fn crossing(
             .chain(c.also.iter().map(|a| a.1))
             .collect()
     };
-    let Some(tool) = made.held.first().and_then(Option::as_ref) else {
-        return Ok(made.cuts.iter().map(all).collect());
+    let Some(tool) = held.first().and_then(Option::as_ref) else {
+        return Ok(lines.iter().map(|l| all(l.1)).collect());
     };
     let tool = Sheet::new(tool.get(), Side::B);
     let stop = cx.stop;
@@ -1783,10 +1784,11 @@ pub(crate) fn crossing(
         .filter_map(Brep::bounding_box)
         .map(|b| b.max_distance_to_point(Point3::ORIGIN))
         .fold(0.0_f64, f64::max);
-    let cut_edges: BTreeSet<EdgeId> = edges.iter().copied().collect();
+    let cut_edges: BTreeSet<EdgeId> = lines.iter().map(|l| l.0).collect();
     let region = crate::trim::regions(body, &cut_edges);
-    let mut lines = Vec::with_capacity(made.cuts.len());
-    for (cut, &e) in made.cuts.iter().zip(edges) {
+    let made = lines;
+    let mut lines = Vec::with_capacity(made.len());
+    for &(e, cut) in made {
         let edge = body.edge(e).ok_or_else(defect)?;
         let fins: Vec<(Sense, FaceId)> = edge.fins().map(|f| (f.sense, f.face)).collect();
         // A forward use has its face on the left.
