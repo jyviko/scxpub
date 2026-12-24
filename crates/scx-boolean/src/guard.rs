@@ -329,10 +329,13 @@ pub(crate) fn thin_at_contacts(
             (scx_curve::Curve::Circle(c), Some((sa, sb))) => circle_spread(c, &[sa, sb]),
             // PF7888: the helix a screw wall and a cylinder on its axis touch along
             // ([`helix_spread`]).
-            (_, Some((Surface::Procedural(w), Surface::Cylinder(c))))
-            | (_, Some((Surface::Cylinder(c), Surface::Procedural(w)))) => {
-                helix_spread(&sec.curve, sec.t, w, c)
-            }
+            (
+                _,
+                Some(
+                    (Surface::Procedural(w), Surface::Cylinder(c))
+                    | (Surface::Cylinder(c), Surface::Procedural(w)),
+                ),
+            ) => helix_spread(&sec.curve, sec.t, w, c),
             // PF3347: any other straight section (a cylinder beside a cone along its
             // generator) by its surfaces' leans along it.
             (_, Some((sa, sb))) => {
