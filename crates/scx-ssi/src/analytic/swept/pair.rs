@@ -28,6 +28,13 @@
 //!   it, a touch, though `h` may have two zeros there. Where it is not, `h` falls or rises over
 //!   each side of it, and a side with both signs has one zero, a crossing.
 //!
+//! The two sides of an extremum are not alike. Where the profiles part from it both ways the walls
+//! are a gap apart there, a touch up to the tolerance. Where they come together again both ways
+//! they overlap in a lens between two crossings, and one touch stands for the two only where the
+//! lens is proved thinner than the zone, on the normal the two have in common, as for two parallel cylinders (`Depth` in
+//! [`super::super::coaxial`], row PF6232); at the zone or deeper, or where the bound straddles it, the
+//! crossings stand and nothing is placed between them.
+//!
 //! A crossing is the zero of `F` or, where a profile ends short of the other by no more than
 //! the tolerance, the nearest approach at that end. A touch is the extremum of `h` where it is
 //! no more than the tolerance (the rule of [`super`]: the surfaces part there by no more), a zero
@@ -44,7 +51,8 @@
 //! method: profiles that run together, or cross within the tangent angle and are not proved to
 //! bend apart, and one that touches the other at its own corner. So do walls of more than
 //! [`MAX_PIECES`] spans or [`MAX_PAIRS`] pairs of them, and a window its own parameters cannot
-//! be halved in.
+//! be halved in, and a span near the other wall whose parameters are too coarse to place a point
+//! of it to the slack.
 //!
 //! # One meeting found twice
 //!
@@ -178,6 +186,18 @@ struct Meet {
     place: Place,
 }
 
+/// The height, slope and parameters of two profiles' points that face one another, and whether they
+/// do on the pieces they are read on ([`View::touch`]).
+type Facing = ((f64, f64, [f64; 2]), bool);
+
+/// What two pieces that bend apart hold.
+enum Touch {
+    /// They meet there alone.
+    At(Meet),
+    /// Nothing: they lie in a lens between two crossings, and what there is is past them.
+    Between,
+}
+
 impl Meet {
     /// How far off `k` this one may be `k` again. Two zeros are two crossings, unless both are
     /// beside one extremum within the tolerance. About a wall's end on the other the longer reach of
@@ -244,6 +264,27 @@ impl Wall {
             ends: cut.ends,
             hull: c.points().iter().map(|&p| vc(p)).collect(),
         })
+    }
+
+    /// Whether the parameters of the range `[a, b]` of one span place a point of the profile to `slack`:
+    /// four of their steps there move it no further, by its fastest derivative (its degree times
+    /// its longest leg over the range, times the square of its weights' spread). Where they do not, a
+    /// step to a point beside a cut may round back to the cut, and nothing read there is held.
+    fn placed(&self, [a, b]: [f64; 2], slack: f64) -> Option<bool> {
+        let c = self.sw.profile.trimmed(Extent1d::new(a, b)?).ok()?;
+        let legs = c.points().iter().zip(c.points().iter().skip(1));
+        let leg = legs
+            .map(|(&p, &q)| (vc(q) - vc(p)).length())
+            .fold(0.0_f64, f64::max);
+        let spread = c.weights().map_or(1.0, |w| {
+            let (lo, hi) = w
+                .iter()
+                .fold((f64::MAX, 0.0_f64), |(lo, hi), &w| (lo.min(w), hi.max(w)));
+            hi / lo
+        });
+        let fast = c.degree() as f64 * leg * spread * spread / (b - a);
+        let step = a.abs().max(b.abs()) * f64::EPSILON;
+        Some(4.0 * step * fast <= slack)
     }
 
     /// The two halves of `x`, `None` where no parameter lies between its ends.
@@ -395,7 +436,12 @@ pub(in super::super) fn pair(
     if w.is_nan() || w > 0.25 * tol {
         return None;
     }
-    let view = View { e, w, tol };
+    let view = View {
+        e,
+        w,
+        tol,
+        zone: res,
+    };
     let meets = view.meets(&a, &b)?;
     let (mut curves, mut points) = (Vec::new(), Vec::new());
     for (m, [t0, t1]) in view.once(&a, &b, meets)? {
@@ -432,6 +478,9 @@ struct View {
     /// How far a point of either surface may stand from what is read.
     w: f64,
     tol: f64,
+    /// The document's zone, which a lens between two crossings must be proved thinner than to read
+    /// as one touch. The tolerance may be longer, by the operands' accuracies.
+    zone: f64,
 }
 
 impl View {
@@ -455,21 +504,37 @@ impl View {
         };
         let (xs, ys) = (whole(a, xs)?, whole(b, ys)?);
         let mut todo: Vec<(Piece, Piece)> = Vec::new();
+        // only the spans near one another are asked whether their parameters place a point
+        let mut asked = vec![false; ys.len()];
         for x in &xs {
-            let near = ys.iter().filter(|y| !self.apart((a, x), (b, y)));
-            todo.extend(near.map(|y| (x.clone(), y.clone())));
+            let before = todo.len();
+            for (y, asked) in ys.iter().zip(&mut asked) {
+                if self.apart((a, x), (b, y)) {
+                    continue;
+                }
+                if !*asked && !b.placed(y.range, self.w)? {
+                    return None;
+                }
+                *asked = true;
+                todo.push((x.clone(), y.clone()));
+            }
+            if todo.len() > before && !a.placed(x.range, self.w)? {
+                return None;
+            }
         }
         let narrowest = [a, b].map(|c| (c.window[1] - c.window[0]) * MIN_SPLIT);
         let mut out: Vec<Found> = Vec::new();
         let mut halvings = 0;
         while let Some((x, y)) = todo.pop() {
             let met = if self.one_way(&x, &y) {
-                self.meet(a, b, &x, &y)
+                self.meet(a, b, &x, &y).map(Touch::At)
             } else {
                 self.touch(a, b, &x, &y)
             };
-            if let Some(m) = met {
-                out.push(self.found((a, &x), (b, &y), m)?);
+            if let Some(met) = met {
+                if let Touch::At(m) = met {
+                    out.push(self.found((a, &x), (b, &y), m)?);
+                }
                 continue;
             }
             halvings += 1;
@@ -760,8 +825,8 @@ impl View {
     }
 
     /// The touch of two pieces that bend apart (module docs), `None` where they are not proved to
-    /// or hold none.
-    fn touch(&self, a: &Wall, b: &Wall, x: &Piece, y: &Piece) -> Option<Meet> {
+    /// touch or to lie between two crossings.
+    fn touch(&self, a: &Wall, b: &Wall, x: &Piece, y: &Piece) -> Option<Touch> {
         let [o, along] = a.at(x, x.mid())?;
         let (o, d) = (self.flat(o), Vec3::from(self.flat(along).normalized()?));
         let n = self.e.cross(d);
@@ -774,6 +839,7 @@ impl View {
         if hi < lo - self.tol {
             return None;
         }
+        let beside = hi - lo <= self.w;
         let (lo, hi) = (lo.min(hi), hi.max(lo));
         // the height difference and its slope over `t`, and the parameters there
         let read = |t: f64| -> Option<(f64, f64, [f64; 2])> {
@@ -783,21 +849,88 @@ impl View {
             Some(((g - h).dot(n), slope(dg) - slope(dh), [p, q]))
         };
         let (left, right) = (read(lo)?, read(hi)?);
+        // An extremum, where the profiles run alike, read again on their common normal: `n` leans
+        // off it by the turn from the piece's middle, so the two points read along `n` do not face
+        // one another and stand further apart than the profiles do. Where a wall itself ends short
+        // of the normal its end stands, and the other's point is the one that faces it. The word
+        // with it is whether the two do face, on these pieces: where the normal is past a cut it is
+        // other pieces', and what is read at the cut is less than the profiles have beyond it. So
+        // it is where they face further along than the resolution from the extremum it is read for.
+        let square = |r: &(f64, f64, [f64; 2])| -> Option<Facing> {
+            let [from_p, from_q] = r.2;
+            let [mut p, mut q] = r.2;
+            let jet = |c: &Wall, r: &Piece, p: f64| -> Option<[Vec3; 3]> {
+                let [g, dg, ddg] = c.sw.profile.derivs::<3>(p, r.side(p)).ok()?.map(vc);
+                Some([self.flat(g), self.flat(dg), self.flat(ddg)])
+            };
+            let past = |c: &Piece, to: f64| {
+                let at = to.clamp(c.range[0], c.range[1]);
+                (at != to && c.is_end(at)).then_some(at)
+            };
+            let mut faces = false;
+            for _ in 0..STEPS {
+                let ([g, dg, ddg], [h, dh, ddh]) = (jet(a, x, p)?, jet(b, y, q)?);
+                // the way between them square to the one, and the two parallel
+                let (f0, f1) = ((g - h).dot(dg), dg.cross(dh).dot(self.e));
+                let (p0, q0) = (dg.dot(dg) + (g - h).dot(ddg), -dh.dot(dg));
+                let (p1, q1) = (ddg.cross(dh).dot(self.e), dg.cross(ddh).dot(self.e));
+                let det = p0 * q1 - q0 * p1;
+                if det == 0.0 || p0 == 0.0 || q0 == 0.0 {
+                    faces = false;
+                    break;
+                }
+                // the steps themselves, not where they round to
+                let (mut dp, mut dq) = (-(f0 * q1 - q0 * f1) / det, -(p0 * f1 - f0 * p1) / det);
+                if let Some(end) = past(x, p + dp) {
+                    (dp, dq) = (end - p, -(f0 + p0 * (end - p)) / q0);
+                } else if let Some(end) = past(y, q + dq) {
+                    (dp, dq) = (-(f0 + q0 * (end - q)) / p0, end - q);
+                }
+                // a wall's end is one for both
+                let dp = past(x, p + dp).map_or(dp, |end| end - p);
+                let dq = past(y, q + dq).map_or(dq, |end| end - q);
+                let on = [
+                    (p + dp).clamp(x.range[0], x.range[1]),
+                    (q + dq).clamp(y.range[0], y.range[1]),
+                ];
+                let (fast_a, fast_b) = (dg.length(), dh.length());
+                let far = |u: f64, v: f64| (u.abs() * fast_a).max(v.abs() * fast_b);
+                faces = far(dp, dq) <= self.w && far(dp - (on[0] - p), dq - (on[1] - q)) <= self.w;
+                if on == [p, q] {
+                    break;
+                }
+                [p, q] = on;
+            }
+            let ([g, dg, _], [h, ..]) = (jet(a, x, p)?, jet(b, y, q)?);
+            let ([g0, ..], [h0, ..]) = (jet(a, x, from_p)?, jet(b, y, from_q)?);
+            let faces = faces && (g - g0).length().max((h - h0).length()) <= self.zone;
+            let run = Vec3::from(dg.normalized()?);
+            let run = if run.dot(d) < 0.0 { -run } else { run };
+            Some((((g - h).dot(self.e.cross(run)), r.1, [p, q]), faces))
+        };
         // Two profiles that end where the other does, one either side: they meet there alone,
         // however they bend.
+        let least = (bend_a - bend_b).mig();
+        // whether the height `h` at an extremum is that of a lens the crossings stand on either
+        // side of: the profiles bend back together from it, and it is not proved under the zone
+        let way = (bend_a - bend_b).lo;
+        let back = |h: f64| least > 0.0 && h * way < 0.0;
+        let lens = |h: f64| back(h) && h.abs() + self.w >= self.zone;
+        // whether a facing is no lens, or proved a thinner one
+        let thin = |&((h, ..), faces): &Facing| !back(h) || (faces && !lens(h));
         let [p, q] = left.2;
         if hi - lo <= self.tol && x.is_end(p) && y.is_end(q) {
-            let met = left.0.abs() <= self.tol && left.1.abs() <= TANGENT_SINE;
-            return met.then_some(Meet {
+            let met =
+                left.0.abs() <= self.tol && left.1.abs() <= TANGENT_SINE && thin(&square(&left)?);
+            return met.then_some(Touch::At(Meet {
                 at: [p, q],
                 gap: left.0.abs(),
                 contact: Contact::Tangent,
                 reach: 2.0 * self.tol,
                 stretch: 2.0 * self.tol,
                 place: Place::End,
-            });
+            }));
         }
-        let least = (bend_a - bend_b).mig();
         if least.is_nan() || least <= 0.0 {
             return None;
         }
@@ -832,22 +965,50 @@ impl View {
             let [p, q] = r.2;
             r.0.abs() <= self.w && (ends(a, x, p) || ends(b, y, q))
         };
-        if left.1 * right.1 < 0.0 {
+        // pieces of a lens with no more than a point in common hold no crossing but at a wall's end:
+        // what is there is held by the pieces that run through it
+        let inside = |r: &(f64, f64, [f64; 2])| {
+            let [p, q] = r.2;
+            back(r.0) && r.0.abs() > self.w && !ends(a, x, p) && !ends(b, y, q)
+        };
+        if beside && inside(&left) && inside(&right) {
+            return Some(Touch::Between);
+        }
+        // a slope's sign counts past what the slack makes of it over the stretch
+        let doubt = self.w / (hi - lo);
+        if left.1 * right.1 < 0.0 && left.1.abs().min(right.1.abs()) > doubt {
             let slope = |t: f64| read(t).map(|r| r.1);
             let found = read(super::root(&slope, lo, hi)?)?;
-            if found.0.abs() <= self.w {
-                return Some(flat(found, Place::Extremum));
+            let (facing, faces) = square(&found)?;
+            // The extremum of `h` stands where no point facing the other is found beside it. Its
+            // height is no less than a lens's depth, so it proves a thin one alone
+            let facing = if faces { facing } else { found };
+            let deep = facing.0;
+            if !faces && lens(deep) {
+                return None;
             }
-            return (found.0.abs() <= self.tol).then(|| match (rim(&left), rim(&right)) {
-                (false, false) => flat(found, Place::Bow),
-                _ => flat(found, Place::Arch),
+            if lens(deep) {
+                // the two crossings are other pieces' where the profiles stay apart over these
+                let off = |r: &(f64, f64, [f64; 2])| r.0 * deep > 0.0 && r.0.abs() > self.w;
+                return (off(&left) && off(&right)).then_some(Touch::Between);
+            }
+            if found.0.abs() <= self.w {
+                return Some(Touch::At(flat(found, Place::Extremum)));
+            }
+            return (deep.abs() <= self.tol).then(|| match (rim(&left), rim(&right)) {
+                (false, false) => Touch::At(flat(facing, Place::Bow)),
+                _ => Touch::At(flat(facing, Place::Arch)),
             });
         }
         // an extremum at a cut may show its slope's change on neither side of it
-        let level =
-            |r: &(f64, f64, [f64; 2])| r.0.abs() <= self.tol && r.1.abs() <= least * self.tol;
-        if let Some(end) = [left, right].into_iter().find(level) {
-            return Some(flat(end, Place::Level));
+        let level = |r: (f64, f64, [f64; 2])| {
+            let still = r.1.abs() <= least * self.tol;
+            // where the normal is past a cut the crossings are left to the signs of `h` below
+            let ((h, s, at), faces) = still.then(|| square(&r)).flatten()?;
+            (faces && h.abs() <= self.tol && !lens(h)).then_some((h, s, at))
+        };
+        if let Some(end) = [left, right].into_iter().find_map(level) {
+            return Some(Touch::At(flat(end, Place::Level)));
         }
         // `h` runs one way from here on
         let (near, far) = if left.0.abs() <= right.0.abs() {
@@ -855,6 +1016,38 @@ impl View {
         } else {
             (right, left)
         };
+        // inside a lens an end the two run on from, still coming together, says nothing: the
+        // pieces past it hold the crossing, or the corner or the wall's end there is before it
+        let out = if near.0.to_bits() == left.0.to_bits() {
+            -1.0
+        } else {
+            1.0
+        };
+        let runs_on = |r: &(f64, f64, [f64; 2])| -> Option<bool> {
+            let [p, q] = r.2;
+            if ends(a, x, p) || ends(b, y, q) {
+                return Some(false);
+            }
+            // `p` is found by steps: a cut a rounding from it is where it is
+            let slopes = |c: &Wall, r: &Piece, p: f64| -> Option<Vec<f64>> {
+                let [g, _] = c.at(r, p)?;
+                let mut at = p;
+                for e in r.range {
+                    let [h, _] = c.at(r, e)?;
+                    if self.flat(g - h).length() <= self.w {
+                        at = e;
+                    }
+                }
+                let sides = c.sides(r, at)?;
+                Some(sides.iter().map(|v| v.dot(n) / v.dot(d)).collect())
+            };
+            let (on_a, on_b) = (slopes(a, x, p)?, slopes(b, y, q)?);
+            let falls = |s: &f64, t: &f64| (s - t) * out * r.0 < 0.0;
+            Some(on_a.iter().all(|s| on_b.iter().all(|t| falls(s, t))))
+        };
+        if back(near.0) && near.0 * far.0 > 0.0 && near.0.abs() > self.w && runs_on(&near)? {
+            return Some(Touch::Between);
+        }
         let (at, place) = if rim(&near) {
             (near, Place::Rim)
         } else if near.0.abs() <= self.w {
@@ -865,7 +1058,7 @@ impl View {
         } else {
             (near, Place::End)
         };
-        (at.0.abs() <= self.tol && at.1.abs() <= TANGENT_SINE).then(|| flat(at, place))
+        (at.0.abs() <= self.tol && at.1.abs() <= TANGENT_SINE).then(|| Touch::At(flat(at, place)))
     }
 
     /// Whether the profiles stay within the tolerance of one another all the way along `ways`,

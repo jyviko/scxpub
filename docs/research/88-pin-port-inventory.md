@@ -159096,3 +159096,30 @@ question whether the two pieces' blends close on the shared vertex or run on).
 - The walls of a capped loft whose nets turn back across the sections are refined as the plain loft's are (`refined_across`): a point far to the side swings the net at the heights, and the check read that as a fold.
 - The rig's comb to a circle (2570, PF2124, docs/12 `loft-comb-to-circle-crosses-itself`), built and failed by the check until now, is `WallsCross`.
 - The pin asks none of this of its skin primitive or its sheets (docs/12 `loft-walls-cross-between-sections`).
+
+## PF8248, the lens at the zone as built (12-24): two nets that overlap by the zone cross twice
+
+Two rods held as nets, side by side and overlapping by the resolution as written (`pt-e3856ff3499a3a4c`, `pt-f397771e8976df6d`), were
+united into a body whose walls cross (two findings), or did not finish. As cylinders they are one solid (PF6232).
+
+- **Why.** The closed form for two extrusions along one line (PF7702) read the profiles as one touch wherever they come within the tolerance, overlapping
+  or apart. For cylinders a lens is a touch only where it is proved thinner than the zone.
+- **Now** (`scx_ssi` `analytic/swept/pair.rs`): where the profiles bend back together from an extremum it is a lens. At the zone or deeper, or where the
+  bound straddles it, the two crossings stand and nothing is placed between them. A gap reads as before, a touch up to the tolerance.
+- **The depth is read on the common normal.** The search runs over one direction for a pair of pieces, which leans off the profiles' own at the extremum, so the
+  distance it read was too long: a lens of 0.999 of the zone read as deeper than the zone. The two points are now solved to face one another.
+- **Where it is comes first.** The extremum is the zero of the slope, held between two points where the slope's sign is past its slack. The points of the
+  common normal stand for it only on the two pieces, or at a wall's own end, and within the resolution of it. Else the zero stands and, for a lens
+  its height does not prove thin, the pair is halved. An extremum on a cut may show no change of sign: there the two facing points are the evidence.
+- **Inside a lens** an end the two profiles run on from, or a pair of pieces with no more than a point in common, says nothing: the pieces past it hold the
+  crossing. A corner or a wall's own end is still read.
+- **Left to the general method:** a parabola with a span 2e-9 long at its lowest point spends the halvings; and a span near the other wall where four steps
+  of its parameter move a point further than the pair's slack, asked of each before anything is read (a step to a point beside a cut rounds back to it).
+- **The pin** reads an overlap up to its contact tolerance as a touch and gives two solids there; scx follows its own ruling for a lens at the zone, on nets
+  as on cylinders.
+- Tests: `swept::pair::tests::two_rods_that_overlap_by_the_zone_cross_twice`, `a_cut_beside_the_deepest_point_hides_no_crossing`, `a_flat_touch_is_at_the_extremum_or_not_answered`,
+  `a_shallow_dip_has_two_crossings` (0.999, 1 and 1.001 of the zone
+  added); scx-boolean `line_join::acid_4_s_pair_as_nets_touches_under_the_zone_and_crosses_from_it`.
+- **Not covered (row PF8341):** the union of the two nets half a zone deep, both seams on the touching line, does not end within four minutes, with this change or
+  without it.
+- sampled: none. retries: none.
