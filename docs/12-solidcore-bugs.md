@@ -8054,3 +8054,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   "bad loop orientation" or a gap in uv, and the same with the turned ball as a net; at the third 380.06 for 904.78, whichever is a net. The other orders of the first two are right.
 - scx (PF7889, PF8328): right and Full clean at all of these, nets too, but the first turn with the turned ball's net first, which it refuses.
 - Evidence: crates/scx-boolean/tests/pole_nets.rs. Row: PF8328. Seen: pin c72e97cac7.
+
+### `crossing-ball-flat-refused-beside-a-hair-of-a-flat`
+
+**One of two crossing flats on a ball cannot be deleted at some places where a tiny flat barely crosses the other, though its neighbours can.**
+- Input: a ball of radius 11 about the origin, its pole on +z; a flat 10.9999 from the centre and one at 8, 0 or -3, their rims crossing by 1e-3 rad. The first
+  flat leans 0, 57 or 90 degrees from the pole toward the seam, the second stands in the seam's plane. Deleted: the tiny flat where the other is at 0 or -3, the
+  flat at 8 where that is the other.
+- Truth: the ball less the cap of the flat that stays, 5575.27976 less pi (11 - d)^2 (22 + d) / 3 mm3.
+- solidcore (pin d917cbe37f, the application's fixes on, run): refused in 14 of 864 deletes swept, 13 of them with the second flat in the seam's plane; the other 850 right.
+- Not looked for: the cause.
+- scx (PF8300): builds all 14, right volume.
+- Row: none (scx right). Seen: pin d917cbe37f.
