@@ -566,6 +566,7 @@ fn one_sided_edge_contacts_build_each_operand() {
 /// direction and the rim by its bend: one point. Standing on its rim's side, the rim crosses the
 /// top: no lone point. Lying along the top, its seam leaves to neither side: a line where stage 2
 /// found the whole seam on the top, and not proved, so refused, where it found none or a part.
+/// The same seam level with the top and two tolerances off it does not meet the top.
 #[test]
 fn a_corner_on_a_face_is_a_point_only_where_every_edge_leaves_to_one_side() {
     use crate::contact::Span;
@@ -590,17 +591,18 @@ fn a_corner_on_a_face_is_a_point_only_where_every_edge_leaves_to_one_side() {
         .foot()
         .at;
     // A cylinder of radius 2 along `axis`, its seam from `at` on, `out` from its axis to it.
-    let rod = |axis: Vec3, out: Vec3| {
+    let rod_from = |at: Point3, axis: Vec3, out: Vec3| {
         let out = out / out.length();
         let frame = Frame::new(at - out * 2.0, axis, out).unwrap();
         cylinder(&frame, Length::from_mm(2.0), Length::from_mm(6.0), &doc)
             .unwrap()
             .body
     };
+    let rod = |axis: Vec3, out: Vec3| rod_from(at, axis, out);
     let read = |b: &Brep, spans: &[Span]| {
         let v = b
             .vertices()
-            .find(|v| v.point().distance(at) < 1e-9)
+            .find(|v| v.point().distance(at) < 1e-3)
             .unwrap()
             .id();
         let ops = Operands { a: &slab, b };
@@ -633,6 +635,13 @@ fn a_corner_on_a_face_is_a_point_only_where_every_edge_leaves_to_one_side() {
                 bridged: None,
             };
             assert_eq!(read(&lying, &[span]), want, "{side} {hi}");
+        }
+        let approx = slab.resolution().approx().mm();
+        for (times, want) in [(0.5, CornerOn::Unproved), (2.0, CornerOn::Apart)] {
+            for way in [1.0, -1.0] {
+                let level = rod_from(at + up * (way * times * approx), x, up * -side);
+                assert_eq!(read(&level, &[]), want, "{side} {times} {way}");
+            }
         }
     }
     let standing = rod(up + Vec3::new(0.0, 1e-3, 0.0), x);

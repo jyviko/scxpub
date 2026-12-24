@@ -6531,6 +6531,8 @@ pub(crate) enum CornerOn {
     Point,
     /// Not at a point alone: edges leave to both sides, or one lies along the face.
     Through,
+    /// Nowhere: no side is proved, and the corner is off the face past the approximation tolerance.
+    Apart,
     /// Not proved either.
     Unproved,
 }
@@ -6542,7 +6544,10 @@ pub(crate) enum CornerOn {
 /// ([`edge_touches`]), from outside its material (a cube's corner on a block's top, PF3384) or
 /// from inside it (a cavity's corner on the skin, PF7363). An edge that leaves to neither
 /// and that stage 2 found lying on the face from end to end (`spans`) is a line contact, which the
-/// pieces along it read: a cylinder on a block's top, its seam on the top.
+/// pieces along it read: a cylinder on a block's top, its seam on the top. One that leaves to
+/// neither and starts off the face, past the approximation tolerance, does not meet it here: a
+/// cylinder over a block's narrow mouth, level with the mouth's edges and two tolerances off them
+/// (a merged point holds both). Where such an edge comes onto the face farther on, stage 2 has it.
 // perf: a normal, and per edge a second derivative and at most one curvature of the face, for
 // each vertex held on a face's inside alone where no section or lying piece ends.
 pub(crate) fn corner_on(
@@ -6615,8 +6620,10 @@ pub(crate) fn corner_on(
             }
         }
     }
+    let off = vx.point().distance(surface.point(uv));
     match (to, unproved) {
         ([true, true], _) => CornerOn::Through,
+        (_, true) if off > ops.a.resolution().approx().mm() => CornerOn::Apart,
         ([false, false], _) | (_, true) => CornerOn::Unproved,
         _ => CornerOn::Point,
     }
@@ -7115,8 +7122,8 @@ fn edge_touches(
         // ends: a cube's corner standing on a block's top a hair over it, which no pair's
         // section reaches (the corner's faces meet the top's plane in lines that leave
         // them at the corner). One point where its edges all leave the face to one side,
-        // none where they cross it or one lies along it ([`corner_on`]); where neither is
-        // proved the build refuses to keep both sides unjoined there.
+        // none where they cross it, one lies along it or the corner is off it
+        // ([`corner_on`]); where none of these is proved the build refuses to keep both sides unjoined there.
         let resting = Side::BOTH.into_iter().find_map(|side| {
             let (mine, theirs) = match side {
                 Side::A => (&p.on[0], &p.on[1]),
@@ -7140,7 +7147,7 @@ fn edge_touches(
             Some((side, v, at)) if !ended() => match corner_on(ops, side, v, at, spans) {
                 CornerOn::Point => true,
                 CornerOn::Unproved => false,
-                CornerOn::Through => continue,
+                CornerOn::Through | CornerOn::Apart => continue,
             },
             _ => continue,
         };
