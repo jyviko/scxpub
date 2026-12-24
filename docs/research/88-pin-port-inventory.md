@@ -159112,3 +159112,15 @@ question whether the two pieces' blends close on the shared vertex or run on).
 - Tests: `a_top_and_its_recess_moved_off_a_wall_close_the_window_there`, `a_void_a_top_and_its_recess_take_between_them_is_refused`,
   `a_void_a_top_and_a_wall_take_between_them_is_refused`.
 - Sampled: none. Retries: none. Slow-downs: where a window opens or closes, each corner read is also read against the other picks.
+
+## PF8088 as built (2026-12-24): loft sections whose curves end at none of their control points
+
+A curve whose knots go on past its domain is not clamped: it ends at none of its control points. A loft's sections read their curves' ends
+there: whether neighbours meet, whether a section closes, how it is turned and what is joined. So two such pieces of one curve were refused
+`Gap`, and two whose control points met while the curves did not went through that check.
+
+`Chain::read` (sections in space, `loft_sheet`) and `section_runs` now clamp each piece on entry, by its own blossoms (`NurbsCurve::clamped`).
+A clamped piece is taken as before, to the bit. The pin refuses every curve that is not clamped (`runs::check`), so this is beyond it.
+Rails, and the whole sections given to `loft_rails_space`, are still asked for clamped.
+
+sampled: none. retries: none.

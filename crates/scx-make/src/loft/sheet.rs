@@ -742,7 +742,7 @@ pub(super) fn runs_against([ps, pe]: [Point3; 2], [s, e]: [Point3; 2]) -> bool {
     s.distance(ps) + e.distance(pe) > s.distance(pe) + e.distance(ps)
 }
 
-/// A section's curves, each on `[0, 1]`, as they are turned round and restarted.
+/// A section's curves, each clamped and on `[0, 1]`, as they are turned round and restarted.
 pub(super) struct Chain {
     pub(super) pieces: Vec<(NurbsCurve<3>, SectionCurve)>,
     /// The point the whole section is, if it is one.
@@ -797,7 +797,9 @@ impl Chain {
             if !finite {
                 return Err(refused(LoftRefusal::NotFinite { section }));
             }
-            pieces.push((unit(&form)?, SectionCurve { section, curve }));
+            // Clamped, so that its first and last control points are its ends: they are compared
+            // below, matched by and joined on.
+            pieces.push((unit(&form.clamped()?)?, SectionCurve { section, curve }));
         }
         // Each curve ends where the next starts, within the resolution.
         let gap = |pieces: &[(NurbsCurve<3>, SectionCurve)]| {
