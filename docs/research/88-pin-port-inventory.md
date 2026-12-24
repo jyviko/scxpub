@@ -157427,6 +157427,9 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   range asked, and `point_curve_gap` widens its bracket by that: a rounding of the point on the curve itself, more past its ends, where the
   basis takes both signs. A line at `2^20 + 2^-32`, weights 11/8 and 1, stands 3.5e-9 off its control points at `t = 3.5`; without the
   widening the distance there was given as at most 2.3e-10. Polynomial curves and exact products are not widened.
+- PF8283: `nearest_of_many` (16 spans or more) took its pieces from the span tree alone, so what of a range lies past an end of the curve was
+  never searched: a straight line of 40 spans, `(42, 1)` against `[39, 43]`, gave sqrt 5 for 1. Those tails are now searched whole, unpruned;
+  the spans inside are pruned as before (`a_range_past_a_curves_end_is_measured_however_many_spans_it_has`).
 - It is read only where `point_curve_gap` is asked for a width under `point_floor` at the point's scale (`1e-12 (1 + scale)`). Allowance
   questions (`Aim::Decide`), curve pairs and coarser widths read the curve as before. Both reads hold the control points' curve; they differ in width.
 - Why not everywhere: a pillar rounded G2 at 9.999995 keeps a strip 1e-5 wide, the resolution itself. The blend cannot show it is within

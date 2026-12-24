@@ -551,3 +551,54 @@ fn a_far_rational_line_past_its_end_is_measured_as_it_is_stored() {
         }
     }
 }
+
+/// A range that runs past an end of the curve is measured on the curve continued there, however
+/// many spans it has: the line `y = 0` is exactly 1 from `(42, 1)` at its foot past the end, and
+/// `(3, 9)` lies on the parabola `y = x^2` past its end at 2.
+#[test]
+fn a_range_past_a_curves_end_is_measured_however_many_spans_it_has() {
+    let holds = |p: [f64; 3], c: &Curve, r: (f64, f64), truth: f64| {
+        for width in [1e-12, 1e-9, 1e-6] {
+            let got = point_curve_gap(
+                Point3::new(p[0], p[1], p[2]),
+                c,
+                &over(r.0, r.1),
+                Aim::Width(width),
+                &mut Budget::new(20_000),
+                &Stop::new(),
+            );
+            let gap = match got {
+                Ok(gap) => gap,
+                Err(GapError::Undecided { reached, .. }) if width < 1e-6 => reached,
+                Err(e) => panic!("{p:?} {r:?} {width}: {e:?}"),
+            };
+            assert!(
+                gap.lower() <= truth && truth <= gap.upper(),
+                "{p:?} {r:?} {width}: {gap:?}"
+            );
+        }
+    };
+    for spans in [4_i32, 40] {
+        let n = f64::from(spans);
+        let knots: Vec<f64> = (-1..=spans + 1)
+            .map(|i| f64::from(i.clamp(0, spans)))
+            .collect();
+        let up: Vec<(f64, f64)> = (0..=spans).map(|i| (f64::from(i), 0.0)).collect();
+        let down: Vec<(f64, f64)> = up.iter().rev().copied().collect();
+        let (up, down) = (nurbs(1, &knots, &up, None), nurbs(1, &knots, &down, None));
+        let p = [n + 2.0, 1.0, 0.0];
+        // Over the end, wholly past it, and over the whole curve and both its ends.
+        for (a, b) in [(n - 1.0, n + 3.0), (n + 1.0, n + 3.0), (-3.0, n + 3.0)] {
+            holds(p, &up, (a, b), 1.0);
+            holds(p, &down, (n - b, n - a), 1.0);
+        }
+        // Short of the foot: the nearest is the range's own end, sqrt 2 away.
+        holds(p, &up, (n - 1.0, n + 1.0), 2.0_f64.sqrt());
+        holds(p, &down, (-1.0, 1.0), 2.0_f64.sqrt());
+    }
+    for spans in [4, 300] {
+        let c = parabola(0.0, spans, false);
+        holds([3.0, 9.0, 0.0], &c, (1.5, 3.5), 0.0);
+        holds([-3.0, 9.0, 0.0], &c, (-3.5, -1.5), 0.0);
+    }
+}

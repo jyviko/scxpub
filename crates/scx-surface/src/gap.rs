@@ -4216,7 +4216,8 @@ fn nearest_from<C: AsRef<[f64]>>(
 /// whose control points' box is farther than that holds no nearer point: the search runs
 /// over the other spans alone, found by walking the curve's span tree. The foot is only a
 /// point of the search, so a poor one keeps more spans and changes no bound; `given`, a
-/// point already evaluated (a guess from the neighbours), is kept where it is nearer.
+/// point already evaluated (a guess from the neighbours), is kept where it is nearer. What of
+/// the range lies past an end of the curve is in no span's box: it is searched whole.
 fn nearest_of_many(
     field: &Nearest<'_>,
     n: &NurbsCurve<3>,
@@ -4266,7 +4267,11 @@ fn nearest_of_many(
         let (a, b) = (a.max(lo), b.min(hi));
         (a < b).then_some((a, b))
     };
+    let ends = n.domain();
     let mut runs: Vec<Vec<f64>> = Vec::new();
+    if lo < ends.min() {
+        runs.push(cuts_of(lo, hi.min(ends.min()), knots));
+    }
     // In pre-order, the left half first, so the spans kept come in order. Each node visited
     // (a box test, or a leaf's spans' box tests) charges one unit and polls `stop` (PF1434):
     // the tree of a traced curve holds up to 10^5 spans.
@@ -4296,6 +4301,13 @@ fn nearest_of_many(
                 Some(run) if run.last() == Some(&a) => run.push(b),
                 _ => runs.push(vec![a, b]),
             }
+        }
+    }
+    if hi > ends.max() {
+        let past = cuts_of(lo.max(ends.max()), hi, knots);
+        match runs.last_mut() {
+            Some(run) if run.last() == past.first() => run.extend(past.into_iter().skip(1)),
+            _ => runs.push(past),
         }
     }
     nearest_from(field, &runs, Some((at, known)), at, ask, budget, stop)
