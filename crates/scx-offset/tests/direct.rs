@@ -18,6 +18,7 @@ use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
 mod apex;
+mod arc;
 mod bar;
 mod carry;
 mod flats;
@@ -5533,15 +5534,25 @@ fn a_bevel_can_pass_the_end_of_a_round_and_return() {
             .unwrap()
             .body;
     }
-    valid(&arch, cx);
-    for d in [0.5 * distance, distance] {
-        assert!(matches!(
-            direct::move_faces(&arch, &[pick(&arch)], Motion::Offset(mm(-d)), cx),
-            Err(scx_offset::OffsetError::Unsupported(
-                scx_offset::OffsetUnsupported::TopologyChanges { .. }
-            ))
-        ));
-    }
+    let arched = valid(&arch, cx);
+    // At the round's end both feet stay whole, and the near one stands out over the bevel.
+    let there = direct::move_faces(
+        &arch,
+        &[pick(&arch)],
+        Motion::Offset(mm(-0.5 * distance)),
+        cx,
+    )
+    .unwrap();
+    no_tool(&there.changes);
+    let gone = valid(&b, cx) - valid(&bevel(2., cx), cx);
+    assert!((arched - gone - valid(&there.body, cx)).abs() < 1e-6);
+    // Past it the piece to cut off holds both.
+    assert!(matches!(
+        direct::move_faces(&arch, &[pick(&arch)], Motion::Offset(mm(-distance)), cx),
+        Err(scx_offset::OffsetError::Unsupported(
+            scx_offset::OffsetUnsupported::TopologyChanges { .. }
+        ))
+    ));
 
     let mut from = 1.;
     for to in [1.999, 2., 3., 1.5, 5., 2., 1.] {

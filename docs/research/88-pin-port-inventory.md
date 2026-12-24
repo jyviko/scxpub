@@ -159474,3 +159474,27 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - Why it was missed: the wall's two halves meet at one point only, so no two sheets lie over each other (`fold.rs`) and no two faces cross. A body cut there into lobes that share a vertex is `VertexNotManifold`, as before.
 - Not asked: walls that are not one shape scaled, and edges that are not straight in the wall's parameters there.
 - The pin's check has no such test (docs/12 `loft-walls-cross-between-sections`).
+
+
+## PF8216 as built (12-24, outside PRs #394 and #396)
+
+- A bevel that ends on a round is moved past the end of that round and back. Up to there the local edit keeps its topology. Past it the
+  body is cut at the plane asked for (`direct/end/flat.rs::passes_arc` decides, `direct/end.rs::section` cuts), and on the way back the
+  old bevel is healed first. Main refused this or, where the whole arc was gone, returned a clean solid of the wrong volume.
+- solidcore refuses every move that reaches or passes the round, in and out. Its one exception is a stroke back to exactly the end of the
+  round on a block with one round, also with a low post on it; with two rounds or a taller post it refuses that too.
+- Contact is read by length, one resolution along the arc and two along the new straight side, from a point of the bevel beside the part:
+  neither the part's place nor the start of a plane's chart decides.
+- Every round the bevel ends on is read. A round written as a net is cut as the net it is on the way in, with promotion on or off; the way
+  back has nothing to heal over and is refused as before.
+- With other material over the plane only the piece on the bevel is taken off. It must lie between the bevel, its supports and the flanks
+  of the rounds, or behind all of their planes and behind the plane through each round's two rails (a bore through it). A post on it, a
+  bridge to one, or a tab on the round is refused: a tab can stand outside the round and still be behind both flanks. A face that meets the
+  bevel or the round in a concave edge is a boss's, and counts as no flank.
+- Given up by that: a bore that opens through the round itself is refused past the round's end.
+- A post in the bevel's way when the bevel stops at the end of the round stays whole over the bevel, as it does short of it.
+- Not held: with rounds at both ends, a stroke back that starts exactly at both contacts takes the local route, which refuses the longer ones
+  (the closure keeps one corner of four, not two). A stop past the contact by less than three resolutions can leave a side under the
+  resolution, which is refused.
+- Tests: `direct::arc`, closed-form volumes at three slopes, both modes; the two PRs' own test.
+- Sampled: none new. Retries: none.

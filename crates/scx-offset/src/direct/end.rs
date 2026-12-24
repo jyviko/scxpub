@@ -200,7 +200,8 @@ fn offcut(
     let part = owner?;
     // A bridge above the cutter can connect the waste to another
     // post. Even a unique owner need not be local to this bevel.
-    let local = bevel_faces(original, id, stock, cut, tick)?;
+    let (local, sides) = bevel_faces(original, id, stock, cut, tick)?;
+    let zone = original.resolution().zone().mm();
     let mut section = false;
     for face in cut.done.body.faces() {
         tick()?;
@@ -217,54 +218,167 @@ fn offcut(
                 return None;
             }
             section = true;
-        } else if !local.contains(&face.id()) {
+        } else if !local.contains(&face.id()) && !behind_all(face, sides.as_deref()?, zone, tick)? {
             return None;
         }
     }
     section.then_some(part)
 }
 
-/// Only the bevel, its supports and the flanks across the round's
-/// rulings can bound the waste. Follow them through both the optional
-/// healing step and the split, including pieces with a new identity.
+/// A point of a face's plane and its outward normal.
+type OutwardPlane = (scx_num::vector3d::Point3, scx_num::vector3d::Vec3);
+
+/// Whether all of `face` is behind every plane of `sides`: a bore through
+/// the corner that goes, and not a boss standing out of it. The planes hold
+/// a convex part of the corner, so its edges speak for a flat or ruled face.
+fn behind_all(
+    face: scx_brep::Face<'_>,
+    sides: &[OutwardPlane],
+    zone: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
+    // Height peaks on the edges of a plane and of a ruled wall.
+    let ruled = matches!(
+        face.surface(),
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+    );
+    for &(p, n) in sides {
+        if !ruled {
+            charge_trim(face, tick)?;
+            if face.bounding_box()?.span_along(p, n)[1] > zone {
+                return Some(false);
+            }
+        }
+        for u in face.uses() {
+            tick()?;
+            if edge_top(u.edge(), p, n)? > zone {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+/// The plane through the two outermost rails of a round, given as points of
+/// lines along `u`. What is behind it and behind the round's flanks is inside
+/// the round; between it and the flanks a boss can stand outside the round.
+fn chord(
+    rails: &[scx_num::vector3d::Point3],
+    u: scx_num::vector3d::Vec3,
+    out: scx_num::vector3d::Vec3,
+) -> Option<OutwardPlane> {
+    let across = |a, b| {
+        let w: scx_num::vector3d::Vec3 = b - a;
+        w - u * w.dot(u)
+    };
+    let from = |a| {
+        rails.iter().copied().max_by(|&x, &y| {
+            let [x, y] = [x, y].map(|q| across(a, q).length());
+            x.total_cmp(&y)
+        })
+    };
+    let a = from(*rails.first()?)?;
+    let n = across(a, from(a)?).cross(u).normalized()?.as_vec();
+    let side = n.dot(out);
+    (side != 0.).then(|| (a, n * side.signum()))
+}
+
+/// The bevel, its supports and the flanks across the round's rulings
+/// bound the waste, with what lies behind all of their planes and each
+/// round's chord. Without a chord to read there are no planes, and nothing
+/// else may go. Follow the faces through both the optional healing step and
+/// the split, including pieces with a new identity.
 fn bevel_faces(
     original: &Brep,
     id: FaceId,
     stock: &Done<Moved>,
     cut: &scx_boolean::Sides,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<BTreeSet<FaceId>> {
+) -> Option<(BTreeSet<FaceId>, Option<Vec<OutwardPlane>>)> {
     let mut walls = BTreeSet::from([id]);
+    let mut chords = Some(Vec::new());
+    // A boss on the bevel or on the round meets it in a corner that opens
+    // outwards: its side is no side of the stock.
+    let stands = |e: scx_brep::Edge<'_>| {
+        let turn = scx_bodyq::convex_mid(original, e.id(), scx_num::math::EFF_ZERO_RAD).ok()?;
+        Some(!matches!(
+            turn,
+            scx_bodyq::Convexity::Convex | scx_bodyq::Convexity::Tangent
+        ))
+    };
     for u in original.face(id)?.uses() {
         tick()?;
         let wall = u.edge().fins().find(|fin| fin.face != id)?.face;
-        if walls.insert(wall) && matches!(original.face(wall)?.surface(), Surface::Cylinder(_)) {
-            for v in original.face(wall)?.uses() {
+        if stands(u.edge())? {
+            continue;
+        }
+        if walls.insert(wall)
+            && matches!(
+                original.face(wall)?.surface(),
+                Surface::Cylinder(_) | Surface::Nurbs(_)
+            )
+        {
+            let round = original.face(wall)?;
+            let mut rails = Vec::new();
+            let mut along = None;
+            let mut out = scx_num::vector3d::Vec3::ZERO;
+            for v in round.uses() {
                 tick()?;
-                if matches!(
-                    v.edge().shape(),
-                    scx_brep::EdgeShape::Curve {
-                        curve: scx_curve::Curve::Line(_),
-                        ..
+                if let scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(line),
+                    ..
+                } = v.edge().shape()
+                {
+                    // A bore's own seam has no face across it.
+                    let Some(flank) = v.edge().fins().map(|fin| fin.face).find(|&f| f != wall)
+                    else {
+                        continue;
+                    };
+                    let Some((_, m)) = crate::thin::outward_plane(original.face(flank)?) else {
+                        continue;
+                    };
+                    if stands(v.edge())? {
+                        continue;
                     }
-                ) {
-                    let flank = v.edge().fins().find(|fin| fin.face != wall)?.face;
-                    if matches!(original.face(flank)?.surface(), Surface::Plane(_)) {
-                        walls.insert(flank);
-                    }
+                    walls.insert(flank);
+                    rails.push(v.edge().start().point());
+                    along = Some(line.direction());
+                    out += m;
                 }
+            }
+            // Nothing stands outside a bore but the stock.
+            let bore = matches!(round.surface(), Surface::Cylinder(c)
+                if round.shell(FaceSide::Front).region().is_solid() == (c.sense().sign() > 0.));
+            if !bore {
+                let plane = along.and_then(|u| chord(&rails, u, out));
+                chords = chords.zip(plane).map(|(mut all, one)| {
+                    all.push(one);
+                    all
+                });
             }
         }
     }
+    // Healing takes the bevel off: the corner then runs on past its plane.
+    let healed = stock.body.face(id).is_none();
+    let mut sides = Vec::new();
     let mut local = BTreeSet::new();
     for wall in walls {
         tick()?;
+        if !(healed && wall == id) {
+            sides.extend(crate::thin::outward_plane(original.face(wall)?));
+        }
         for raised in stock.changes.faces.kept(wall) {
             tick()?;
             local.extend(cut.done.changes.faces.kept(raised));
         }
     }
-    Some(local)
+    Some((
+        local,
+        chords.map(|chords| {
+            sides.extend(chords);
+            sides
+        }),
+    ))
 }
 
 fn section(

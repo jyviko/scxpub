@@ -7,6 +7,7 @@ use super::{Brep, FaceId, FaceSide, Surface};
 use crate::thin::outward_plane;
 use scx_brep::op::{Removal, Removed};
 use scx_num::expansion::Expansion;
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use support::{Round, Side, Wall};
@@ -185,14 +186,17 @@ fn outer_flat(
     })
 }
 
-/// A bevel can consume the last arc across the end of an outer
-/// cylinder. At contact two trim vertices coincide. Beyond it the
-/// bevel meets the plane at the other side of the arc instead.
+/// A bevel can consume the last arc across the end of an outer round. At
+/// contact two trim vertices coincide. Beyond it the bevel meets the plane at
+/// the other side of the arc instead. Every round the bevel runs across is
+/// read, whichever of them passes first.
+///
+/// Contact is read along the arc and along the ruling: a height over the bevel
+/// says little where they run level with it.
 fn passes_arc(
     b: &Brep,
     face: scx_brep::Face<'_>,
-    p: Point3,
-    n: Vec3,
+    (p, n): Side,
     d: f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
@@ -200,8 +204,10 @@ fn passes_arc(
     use scx_curve::Curve;
     use std::collections::BTreeSet;
     let zone = b.resolution().zone().mm();
-    let mut cylinder = None;
+    let mut walls = BTreeSet::new();
     let mut picked = BTreeSet::new();
+    let mut flat = Vec::new();
+    let mut plain = face.loops().len() == 1;
     for u in face.uses() {
         tick()?;
         let edge = u.edge();
@@ -209,82 +215,181 @@ fn passes_arc(
         picked.extend(edge.ends());
         match wall.surface() {
             Surface::Cylinder(c)
-                if cylinder.replace(wall).is_none()
-                    && c.frame().z().as_vec().dot(n).abs() > scx_local::TANGENT_ANGLE
-                    && wall.shell(FaceSide::Front).region().is_solid()
-                        != (c.sense().sign() > 0.) => {}
+                if wall.shell(FaceSide::Front).region().is_solid() == (c.sense().sign() > 0.) =>
+            {
+                // A bore. The section cuts it like any other wall.
+                plain = false;
+            }
+            Surface::Cylinder(c)
+                if c.frame().z().as_vec().dot(n).abs() > scx_local::TANGENT_ANGLE =>
+            {
+                walls.insert(wall.id());
+            }
+            // A net has no extension to heal the bevel over.
+            Surface::Nurbs(_) if d < 0. => {
+                walls.insert(wall.id());
+            }
             Surface::Plane(pl)
-                if pl.frame().z().as_vec().cross(n).length() > scx_local::TANGENT_ANGLE => {}
+                if pl.frame().z().as_vec().cross(n).length() > scx_local::TANGENT_ANGLE =>
+            {
+                flat.push(wall);
+            }
             _ => return None,
         }
     }
-    let wall = cylinder?;
+    if walls.is_empty() || flat.len() < 2 || flat.len() + walls.len() < 4 {
+        return None;
+    }
+    // Two patches of one bar are not two rounds.
+    let mut seen: Vec<&Surface> = Vec::new();
+    for w in &walls {
+        let s = b.face(*w)?.surface();
+        if seen.contains(&s) {
+            return None;
+        }
+        seen.push(s);
+    }
+    // The bevel's chart can start far along it: heights are read from a
+    // point of its plane beside the part.
+    let near = b.vertex(*picked.first()?)?.point();
+    let p = near + n * travel(p, near, n);
     let mut corners = picked.clone();
     let mut transition = false;
-    for u in wall.uses() {
-        tick()?;
-        let edge = u.edge();
-        let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return None;
-        };
-        let (joint, other) = match edge.ends().map(|v| picked.contains(&v)) {
-            [true, false] => (edge.start(), edge.end()),
-            [false, true] => (edge.end(), edge.start()),
-            _ => continue,
-        };
-        if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) && d < 0. {
-            let (lo, hi) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
-            if lo >= d - zone && hi <= zone {
-                corners.insert(other.id());
-                transition = true;
-            }
-        }
-        if !matches!(curve, Curve::Line(_)) {
-            continue;
-        }
-        // At exact contact the ruling already ends on the picked face
-        // and the end wall. On the return stroke extend the ruling to
-        // that wall across just the newly introduced straight side.
-        let flank = edge.fins().find(|f| f.face != wall.id())?.face;
-        let (_, side) = outward_plane(b.face(flank)?)?;
-        let run = (joint.point() - other.point()).normalized()?.as_vec();
-        if run.dot(n) <= scx_local::TANGENT_ANGLE {
-            continue;
-        }
-        let mut link = None;
-        for a in face.uses() {
+    let mut touching = 0_usize;
+    let mut past = false;
+    for wall in &walls {
+        let wall = b.face(*wall)?;
+        for u in wall.uses() {
             tick()?;
-            let e = a.edge();
-            if e.ends().contains(&joint.id()) && e.fins().any(|f| f.face == flank) {
-                link = e.ends().into_iter().find(|&v| v != joint.id());
+            let edge = u.edge();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            let (joint, other) = match edge.ends().map(|v| picked.contains(&v)) {
+                [true, false] => (edge.start(), edge.end()),
+                [false, true] => (edge.end(), edge.start()),
+                _ => continue,
+            };
+            let across = b.face(edge.fins().find(|f| f.face != wall.id())?.face)?;
+            let radius = match curve {
+                Curve::Circle(c) => Some(c.radius().mm()),
+                Curve::Ellipse(e) => Some(e.semi_x().mm().max(e.semi_y().mm())),
+                _ => None,
+            };
+            if let Some(radius) = radius
+                && d < 0.
+            {
+                if matches!(wall.surface(), Surface::Nurbs(_)) && !bulges(b, wall, edge, tick)? {
+                    return None;
+                }
+                // All of the arc but the last resolution, at its far end.
+                let step = zone / radius;
+                let (lo, hi) = (interval.min(), interval.max());
+                let most = if other.id() == edge.end().id() {
+                    Extent1d::new(lo, (hi - step).max(lo))
+                } else {
+                    Extent1d::new((lo + step).min(hi), hi)
+                }?;
+                let (low, _) = scx_curve::circle_gap::distance_range(curve, most, p, n)?;
+                let (_, high) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
+                if low >= d && high <= zone {
+                    corners.insert(other.id());
+                    transition = true;
+                    past |= (other.point() - p).dot(n) > d + zone;
+                }
             }
-        }
-        for a in face.uses() {
-            tick()?;
-            let end = a.edge();
-            let w = end.fins().find(|f| f.face != face.id())?.face;
-            if w == wall.id() || w == flank {
+            if !matches!(curve, Curve::Line(_)) {
                 continue;
             }
-            let (origin, m) = outward_plane(b.face(w)?)?;
-            if m.dot(run) <= scx_local::TANGENT_ANGLE
-                || side.cross(m).length() <= scx_local::TANGENT_ANGLE
-            {
+            // At exact contact the ruling already ends on the picked face
+            // and the end wall. On the return stroke extend the ruling to
+            // that wall across just the newly introduced straight side.
+            let flank = across.id();
+            let Some((_, side)) = outward_plane(across) else {
+                continue;
+            };
+            let run = (joint.point() - other.point()).normalized()?.as_vec();
+            if run.dot(n) <= scx_local::TANGENT_ANGLE {
                 continue;
             }
-            let dist = (origin - joint.point()).dot(m) / m.dot(run);
-            if (dist.abs() <= zone && end.ends().contains(&joint.id()))
-                || (d > 0.
-                    && dist > zone
-                    && dist * run.dot(n) <= d + zone
-                    && link.is_some_and(|v| end.ends().contains(&v)))
-            {
-                transition = true;
+            let mut link = None;
+            for a in face.uses() {
+                tick()?;
+                let e = a.edge();
+                if e.ends().contains(&joint.id()) && e.fins().any(|f| f.face == flank) {
+                    link = [e.start(), e.end()]
+                        .into_iter()
+                        .find(|v| v.id() != joint.id());
+                }
+            }
+            for a in face.uses() {
+                tick()?;
+                let end = a.edge();
+                let w = end.fins().find(|f| f.face != face.id())?.face;
+                if w == wall.id() || w == flank {
+                    continue;
+                }
+                let Some((origin, m)) = outward_plane(b.face(w)?) else {
+                    continue;
+                };
+                if m.dot(run) <= scx_local::TANGENT_ANGLE
+                    || side.cross(m).length() <= scx_local::TANGENT_ANGLE
+                {
+                    continue;
+                }
+                let dist = travel(origin, joint.point(), m) / m.dot(run);
+                // The straight side shrinks in proportion as the bevel goes
+                // back. The local edit closes one to a point, and reads one
+                // under two resolutions as a loop that crosses itself.
+                let short = |v: scx_brep::Vertex<'_>| {
+                    let left =
+                        (1. - d / (run.dot(n) * dist)) * (v.point() - joint.point()).length();
+                    left <= 2. * zone && left.abs() > 0.5 * zone
+                };
+                let at = dist.abs() <= zone && end.ends().contains(&joint.id());
+                touching += usize::from(at);
+                // From contact any move in goes past it.
+                past |= at;
+                transition |= at
+                    || (d > 0.
+                        && dist > zone
+                        && link.is_some_and(|v| end.ends().contains(&v.id()) && short(v)));
             }
         }
     }
     if !transition {
         return None;
+    }
+    if d < 0. && !past {
+        // At contact alone the local edit leaves what stands in the bevel's
+        // way whole, over the bevel, as it does short of the contact.
+        for g in &flat {
+            for u in g.uses() {
+                tick()?;
+                let e = u.edge();
+                if !e.ends().iter().any(|v| corners.contains(v))
+                    && super::edge_height(e, p, n)? > d + zone
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    if d > 0. {
+        // The bevel is healed over first. A boss that stands in it, or a
+        // bore, leaves nothing to close, and the closure keeps one corner
+        // at contact, not two: those edits stay local.
+        if !plain || touching > 1 {
+            return None;
+        }
+        for u in face.uses() {
+            tick()?;
+            if scx_bodyq::convex_mid(b, u.edge().id(), scx_num::math::EFF_ZERO_RAD).ok()?
+                != scx_bodyq::Convexity::Convex
+            {
+                return None;
+            }
+        }
     }
     // No other patch may be clipped. Height peaks on the boundary
     // of a plane or a cylinder transverse to the cut. Bound whole
@@ -295,7 +400,8 @@ fn passes_arc(
         if f.id() == face.id() {
             continue;
         }
-        if f.id() != wall.id() && !matches!(f.surface(), Surface::Plane(_)) {
+        let ruled = matches!(f.surface(), Surface::Cylinder(_)) && walls.contains(&f.id());
+        if !ruled && !matches!(f.surface(), Surface::Plane(_)) {
             if let Surface::Torus(t) = f.surface() {
                 let h = (t.frame().origin() - p).dot(n)
                     + t.major().mm() * t.frame().z().as_vec().cross(n).length()
@@ -347,6 +453,43 @@ fn passes_arc(
     })
 }
 
+/// Whether the round `wall` written as a net bulges out of the body: its end
+/// `arc` leaves its chord on the outer side of the flat walls it runs into.
+fn bulges(
+    b: &Brep,
+    wall: scx_brep::Face<'_>,
+    arc: scx_brep::Edge<'_>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = arc.shape() else {
+        return None;
+    };
+    let mid = curve.point(0.5 * (interval.min() + interval.max()));
+    let (a, z) = (arc.start().point(), arc.end().point());
+    let out = (mid - a) + (mid - z);
+    let mut flat = false;
+    for u in wall.uses() {
+        tick()?;
+        let e = u.edge();
+        if !matches!(
+            e.shape(),
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(_),
+                ..
+            }
+        ) {
+            continue;
+        }
+        if let Some((_, m)) = outward_plane(b.face(e.fins().find(|f| f.face != wall.id())?.face)?) {
+            if out.dot(m) <= 0. {
+                return Some(false);
+            }
+            flat = true;
+        }
+    }
+    Some(flat)
+}
+
 /// Read a single trimmed outer cylinder. Healing on an outward
 /// stroke also needs two square ends.
 /// At a cap centre x the last point in direction n is at signed height
@@ -364,6 +507,19 @@ pub(super) fn event(
 ) -> Option<Event> {
     let (p, n) = from;
     let face = b.face(id)?;
+    if moving.is_none() {
+        // A spent budget or a stop ends the scan here, not in the next one.
+        let mut ended = false;
+        let mut tick = || {
+            let go = tick();
+            ended |= go.is_none();
+            go
+        };
+        let event = passes_arc(b, face, from, d, &mut tick);
+        if ended || event.is_some() {
+            return event;
+        }
+    }
     if face.loops().len() != 1 || b.lumps().take(2).count() != 1 {
         return None;
     }
@@ -396,12 +552,6 @@ pub(super) fn event(
         }
     }
     let c = cylinder?;
-    if ends.len() >= 3
-        && let Some(event) = passes_arc(b, face, from.0, from.1, d, tick)
-    {
-        return Some(event);
-    }
-
     let axis = c.frame().z().as_vec();
     let r = c.radius().mm();
     let wall = Wall::new(c.frame(), r);
