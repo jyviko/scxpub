@@ -270,7 +270,7 @@ pub fn shell(
     // An open round's pieces on nets of one surface are joined as those nets, before the reading below:
     // read as a cylinder each, they are two, apart by their own roundings (row `PF7670`).
     if let Some(nets) = one_nets(body, open)
-        && let Some(done) = opened_as_one(body, open, Some(nets), (thickness, join), cx)?
+        && let Some(done) = opened_as_one(body, open, Some(&nets), (thickness, join), cx)?
     {
         return Ok(done);
     }
@@ -764,7 +764,7 @@ fn no_room(
 fn opened_as_one(
     body: &Brep,
     open: &[FaceId],
-    nets: Option<OneNets>,
+    nets: Option<&OneNets>,
     (thickness, join): (Length, Join),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -912,11 +912,11 @@ fn fell_back(
 fn one_opening(
     body: &Brep,
     open: &[FaceId],
-    nets: Option<OneNets>,
+    nets: Option<&OneNets>,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, OffsetError> {
     let ball = |f: FaceId| {
-        nets.as_ref().and_then(|(_, on)| on.get(&f)).or_else(|| {
+        nets.and_then(|(_, on)| on.get(&f)).or_else(|| {
             open.contains(&f)
                 .then(|| body.face(f))
                 .flatten()
@@ -953,9 +953,7 @@ fn one_opening(
         })
         .map(scx_brep::Edge::id)
         .collect();
-    let mut draft = nets
-        .as_ref()
-        .map_or_else(|| body.edit(), |(draft, _)| draft.clone());
+    let mut draft = nets.map_or_else(|| body.edit(), |(draft, _)| draft.clone());
     // Across the split first, so that the sphere's own seam is what is left where one edge of
     // several has to be: a seam that runs aslant, or ends on the wall's new rim, would be in
     // the rim's way.
@@ -1015,7 +1013,7 @@ fn one_opening(
     }
     // The rim's pieces beside a stretched round are two curves, each over its own window, which the
     // heal does not join: what the split cut is one curve again.
-    if let Some((_, on)) = &nets {
+    if let Some((_, on)) = nets {
         let ends: BTreeSet<VertexId> = body
             .edges()
             .filter(|e| e.fins().all(|fin| on.contains_key(&fin.face)))
