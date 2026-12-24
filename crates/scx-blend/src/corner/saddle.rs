@@ -1281,9 +1281,9 @@ fn across(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, [FaceId; 2])> {
 ///
 /// # Errors
 ///
-/// The vertex of such a corner where the orders do not agree: an edge would go first for one
-/// corner and second for another, or an edge going first ends at another asked edge that
-/// goes second and is no corner's there. The fill in its place is another solid.
+/// The vertex where the orders do not agree: such a corner at the end of an edge that would go
+/// first for one corner and second for another, or the end of an edge going first at another
+/// asked edge that goes second, where there is no corner. The fill in its place is another solid.
 pub(crate) fn larger_first(
     body: &Brep,
     plan: &Plan,
@@ -1297,15 +1297,16 @@ pub(crate) fn larger_first(
             .map(Length::mm)
             .filter(|&r| r < c.radius)
     };
-    let Some(at) = saddle.corners.iter().find(|c| small(c).is_some()) else {
+    if !saddle.corners.iter().any(|c| small(c).is_some()) {
         return Ok(saddle);
-    };
-    let at = at.vertex;
+    }
+    let mut turned: Vec<VertexId> = Vec::new();
     let (mut first, mut second): (Vec<EdgeId>, Vec<EdgeId>) = (Vec::new(), Vec::new());
     let mut corners = Vec::with_capacity(saddle.corners.len());
     for c in saddle.corners {
         let (leads, follows) = if let Some(radius) = small(&c) {
-            let [a, b] = c.pair;
+            let ([a, b], at) = (c.pair, c.vertex);
+            turned.push(at);
             let (fa, fb) = (
                 crate::tight::faces_of(body, a).ok_or(at)?,
                 crate::tight::faces_of(body, b).ok_or(at)?,
@@ -1339,17 +1340,25 @@ pub(crate) fn larger_first(
             .iter()
             .any(|c| c.chain().links().iter().any(|l| l.covers(e)))
     };
-    // where an edge going first ends, any other asked edge goes first too or is a corner's
-    let agreed = |&e: &EdgeId| {
+    let ends = |e: EdgeId| {
         let ends = body.edge(e).map(scx_brep::Edge::ends);
-        ends.into_iter().flatten().all(|v| {
-            corners.iter().any(|c| c.vertex == v)
-                || body
-                    .vertex(v)
-                    .is_some_and(|x| x.edges().all(|o| first.contains(&o.id()) || !asked(o.id())))
-        })
+        ends.into_iter().flatten()
     };
-    if first.iter().any(|e| second.contains(e)) || !first.iter().all(agreed) {
+    // an edge first and second is so for the corners at its two ends, one of them turned about
+    // (the saddle's own orders agree)
+    if let Some(&e) = first.iter().find(|e| second.contains(e))
+        && let Some(at) = (ends(e).find(|v| turned.contains(v))).or_else(|| turned.first().copied())
+    {
+        return Err(at);
+    }
+    // where an edge going first ends, any other asked edge goes first too or is a corner's
+    let agreed = |v: VertexId| {
+        corners.iter().any(|c| c.vertex == v)
+            || body
+                .vertex(v)
+                .is_some_and(|x| x.edges().all(|o| first.contains(&o.id()) || !asked(o.id())))
+    };
+    if let Some(at) = first.iter().flat_map(|&e| ends(e)).find(|&v| !agreed(v)) {
         return Err(at);
     }
     Ok(Saddle {

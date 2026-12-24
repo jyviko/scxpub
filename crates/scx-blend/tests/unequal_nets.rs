@@ -14,7 +14,9 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, Blended, GeomError, InsertError, PlanError, SetbackWhy, Size, TraceError, blend,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -30,7 +32,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{RailError, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -331,6 +333,20 @@ fn a_larger_odd_round_between_nets_is_rolled_round() {
     }
 }
 
+/// Whether a blend is refused where a rail's crossing of a knot of a round's net is not proved.
+fn at_a_knot(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::Plan(PlanError::Trace {
+            cause: TraceError::Rail {
+                cause: RailError::KnotLine { .. },
+                ..
+            },
+            ..
+        })
+    )
+}
+
 /// The odd round the smaller at one corner: the pair's rounds first, and the small ball along the
 /// crease they leave, the solid of the tight corner on stored planes. Every setting at size 1, in
 /// both orders where `orders` says so, and `Prove` and `Sample` with promotion off at 0.5 and 1.8.
@@ -356,7 +372,7 @@ fn rolled_along_the_crease(c: &Corner, orders: bool) {
                 let out = match c.rounded(&net, [2.0, small], reversed, &s) {
                     Ok(out) => out,
                     // settings()[1]: Prove, promotion off
-                    Err(InsertError::Plan(_)) if i == 1 && small < 1.5 => continue,
+                    Err(e) if i == 1 && small < 1.5 && at_a_knot(&e) => continue,
                     Err(e) => panic!("{name}: {e:?}"),
                 };
                 let body = &out.done.body;
@@ -417,7 +433,21 @@ fn a_smaller_odd_round_under_a_bowed_top_is_rolled_or_refused() {
                         "{name}: {off:e}"
                     );
                 }
-                Err(e) => assert!(!(built && i == 3), "{name}: {e:?}"),
+                // `Prove`, the crease at a knot of the pair's nets; `Sample`, the pair's piece not
+                // traced over its joint with a wide bow's round
+                Err(e) => {
+                    let named = match &e {
+                        InsertError::Geom {
+                            cause:
+                                GeomError::RollOn {
+                                    cause: TraceError::RollOn { .. },
+                                },
+                            ..
+                        } => i == 3 && !built,
+                        e => i == 1 && at_a_knot(e),
+                    };
+                    assert!(named, "{name}: {e:?}");
+                }
             }
         }
     }
@@ -501,6 +531,57 @@ fn a_corner_beside_a_bowed_side_is_rolled_round() {
                     off.abs() <= slack(&net) + 10.0 * size * size,
                     "{name}: {off:e}"
                 );
+            }
+        }
+    }
+}
+
+/// Where two corners at the ends of one edge ask its round first and second, the refusal names the
+/// corner turned about there (the smaller odd round), not another such corner of the blend that
+/// agrees with itself: an L's edge between uprights of 1 and 3, its other edges there 2, and a
+/// corner of 2, 2 and 1 apart from it, below it and above it.
+#[test]
+fn an_order_two_corners_do_not_agree_on_is_refused_where_they_meet() {
+    let ell = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 15.0],
+        [15.0, 15.0],
+        [15.0, 20.0],
+        [0.0, 20.0],
+    ];
+    let net = twin(&prism(&ell, 0.0, 20.0));
+    for (z, other) in [(20.0, 0.0), (0.0, 20.0)] {
+        let one = |q: [f64; 3], r: f64| BlendAsk {
+            edges: vec![edge_at(&net, q)],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let apart = [
+            one([0.0, 20.0, 10.0], 1.0),
+            one([0.0, 10.0, other], 2.0),
+            one([7.5, 20.0, other], 2.0),
+        ];
+        let met = [
+            one([20.0, 0.0, 10.0], 1.0),
+            one([20.0, 15.0, 10.0], 3.0),
+            one([10.0, 0.0, z], 2.0),
+            one([20.0, 7.5, z], 2.0),
+            one([17.5, 15.0, z], 2.0),
+        ];
+        let at = Point3::new(20.0, 0.0, z);
+        for (mode, s) in settings().into_iter().skip(1).step_by(2) {
+            let name = format!("z {z} {mode}");
+            let alone = with_cx(&s, |cx| blend(&net, &met, cx));
+            let both = with_cx(&s, |cx| blend(&net, &[&apart[..], &met[..]].concat(), cx));
+            for got in [alone, both] {
+                let got = got.map(|o| vol(&o.done.body));
+                let Err(InsertError::ViaSetback { vertex, why, .. }) = got else {
+                    panic!("{name}: {got:?}");
+                };
+                assert_eq!(why, SetbackWhy::UnequalSizes, "{name}");
+                let p = net.vertex(vertex).unwrap().point();
+                assert!((p - at).length() < 1e-9, "{name}: {p:?}");
             }
         }
     }

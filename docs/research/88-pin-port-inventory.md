@@ -153051,10 +153051,12 @@ test of each open plane face, not measured on other shells.
   pair's rounds leave over the odd edge, to where their rails cross on the shared face. These are the pin's `curved_rim_plan` passes (PF6517), taken at a corner instead of a whole rim:
   `saddle::larger_first` turns the corner about, with `Along::Mitre`. No circle and no plane is read, so nothing is recognized in a net.
 - It is the solid of the closed form on stored planes (`tight`, PF7558). On stored planes that form stays.
-- Where an edge would go first for one corner and second for another, the blend is refused `ViaSetback` `UnequalSizes`, not filled.
+- Where an edge would go first for one corner and second for another, the blend is refused `ViaSetback` `UnequalSizes`, not filled, at the corner
+  where the two orders meet (another such corner of the same blend that agrees with itself is not named).
 - On flat nets (kites of 45, 90 and 120 degrees, a pocket; 2, 2 and 0.5, 1 or 1.8) within 3e-6 mm3 of the volume worked out without the kernel, in both modes with promotion on or off, but for
   one setting: under Prove with promotion off, 0.5 and 1 are refused, `KnotLine`. The crease lies between two like rounds and crosses a knot of both nets at one station, by reading.
-- Under a bowed top Sample builds it at 1e-6 and 1.5e-5 mm; the wider bows tried (1e-3, 1e-2) are refused by the passes. Prove refuses them, and refuses the pair alone there in part too.
+- Under a bowed top Sample builds it at 1e-6 and 1.5e-5 mm; the wider bows tried (1e-3 out, 1e-2 in) are refused, `RollOn`: the pair's piece is not traced
+  over a joint of the pass before. Prove with promotion off refuses all four, `KnotLine`.
 - sampled: none new. retries: none. slow-downs: two passes in place of a refusal. splits: none.
 
 ## PF7279 as built (12-23): a step's concave edge on a wall that bends both ways

@@ -587,7 +587,7 @@ fn a_post_of_unlike_sizes() {
 /// one of one bend with the larger round odd, and its foot, on the same edge, a mixed corner
 /// below the fold (2, 1, 1) or past it (2.5, 1, 1): each corner keeps its own passes and the body
 /// is the closed form. Uprights smaller than the top are the tight corner: the top's rounds go
-/// first. `Prove` may refuse those, at a knot of a round's spine; it builds no other solid.
+/// first.
 #[test]
 fn a_post_on_nets_with_larger_uprights_is_rolled_top_and_foot() {
     let body = posted(&slab(40.0), [0.0, 0.0]);
@@ -599,24 +599,15 @@ fn a_post_on_nets_with_larger_uprights_is_rolled_top_and_foot() {
             .map(|(e, r)| round(e.clone(), r))
             .collect()
     };
-    for sizes in [[2.0, 1.0, 1.0], [2.5, 1.0, 1.0]] {
+    for sizes in [
+        [2.0, 1.0, 1.0],
+        [2.5, 1.0, 1.0],
+        [1.0, 1.5, 1.5],
+        [1.0, 1.0, 2.0],
+        [0.5, 1.0, 1.0],
+    ] {
         let truth = 8000.0 + square_holds(sizes);
         all_right(&[(format!("nets, {sizes:?}"), &twin, &asks(sizes), truth, 1e-5)]);
-    }
-    for sizes in [[1.0, 1.5, 1.5], [1.0, 1.0, 2.0], [0.5, 1.0, 1.0]] {
-        let truth = 8000.0 + square_holds(sizes);
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            match blended(&twin, &asks(sizes), proofs) {
-                Ok((v, found)) => {
-                    assert!(
-                        (v - truth).abs() <= 1e-5,
-                        "{sizes:?} {proofs:?}: {v}, {truth}"
-                    );
-                    assert_eq!(found, 0, "{sizes:?} {proofs:?}");
-                }
-                Err(e) => assert!(proofs == Proofs::Prove, "{sizes:?} {proofs:?}: {e}"),
-            }
-        }
     }
 }
 
