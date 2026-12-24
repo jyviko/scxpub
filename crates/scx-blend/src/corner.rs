@@ -7505,6 +7505,20 @@ pub enum CornerError {
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
+    /// Where a rail meets a face at the corner is not decided: the curve-surface intersector
+    /// certifies no answer near the rail's parameter `t`
+    /// ([`SurfaceError::Undecided`](scx_surface::SurfaceError::Undecided), row `PF6368`).
+    MeetingUndecided {
+        /// The rail's parameter there.
+        t: f64,
+    },
+    /// The curve-surface intersector refuses a rail and a face at the corner for another
+    /// cause: its name ([`SurfaceError::name`](scx_surface::SurfaceError::name), row `PF6368`;
+    /// the name, not the error, which would put this enum past the size an error may have).
+    MeetingRefused {
+        /// The intersector's cause.
+        cause: &'static str,
+    },
     /// The mitre of a cylinder and a torus round on one plane support (row `BL54d`) is not
     /// fitted within half the resolutions approximation tolerance: the fits certified
     /// bound, in mm (infinite where the fit refused).
@@ -7615,6 +7629,13 @@ impl fmt::Display for CornerError {
                  its size there is not held yet"
             ),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
+            Self::MeetingUndecided { t } => write!(
+                f,
+                "where a rail meets the face at the corner is not decided near its parameter {t}"
+            ),
+            Self::MeetingRefused { cause } => {
+                write!(f, "a rail is not met with the face at the corner: {cause}")
+            }
             Self::Fit { bound } => write!(
                 f,
                 "the mitre of two rounds is fitted only within {bound:e} mm"
@@ -10252,6 +10273,8 @@ impl scx_brep::Located for CornerError {
             | Self::Shape
             | Self::Pcurve(..)
             | Self::OverPole { .. }
+            | Self::MeetingUndecided { .. }
+            | Self::MeetingRefused { .. }
             | Self::Fit { .. }
             | Self::TeeUnanswered
             | Self::TeeRuns { .. }

@@ -648,8 +648,6 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             ],
             Passing::Scx,
         ),
-        // scx's body is 1.6e-4 under the volume by slices, the pin's on it
-        ("twisted_star_sweeps", &["arc30_root_vertex"], Passing::Pin),
         // no truth is known
         (
             "ramp_pinched_round",

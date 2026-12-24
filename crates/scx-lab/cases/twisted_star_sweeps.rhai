@@ -29,7 +29,7 @@
 //             edges) / cap1 (the 16 end-cap edges) / root_vertex / hole_vertex (the 3 at one
 //             end-cap corner) / all (the design: 48); r the round's radius
 // It opens untwisted, all 48 edges rounded: both kernels build that, and it checks clean when
-// proved. The design is the same at twist = 90 (point `design`): scx refuses it (PF6367).
+// proved. The design is the same at twist = 90 (point `design`), 1196.454102 by level slices.
 //
 // Truth (re-derived for PF6366, not taken from the drop):
 //   A = pi rc^2 + 4 spike - middle = 120.677966735 (t 10 w 2 rc 6): spike = the lens' tip beyond
