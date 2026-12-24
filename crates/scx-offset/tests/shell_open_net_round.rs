@@ -13,8 +13,8 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -22,7 +22,7 @@ use scx_num::fmath::{asin, cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, OffsetFacesError, shell};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
@@ -204,4 +204,82 @@ fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The block with its round split at 11, a wall of 1 leaving the lower piece whole: as a cylinder, a
+/// cylinder's nets (twice as long) and an elliptic one's (twice as wide).
+fn split_at_11() -> Vec<(&'static str, Brep, Vec<FaceId>)> {
+    let whole = rounded_block();
+    let b = split(&whole, &rounds(&whole), [0.0, 0.0, 11.0], [0.0, 0.0, 1.0]);
+    let halves = rounds(&b);
+    assert_eq!(halves.len(), 2);
+    let by = |[x, y]: [f64; 2]| stretched(&b, [x, y, 1.0], 0.0);
+    [
+        ("cylinder", b.clone()),
+        ("long", by([2.0, 1.0])),
+        ("wide", by([1.0, 2.0])),
+    ]
+    .map(|(what, b)| (what, b, halves.clone()))
+    .into()
+}
+
+/// A face that is not the body's, or one given twice, is refused though the round's pieces are joined:
+/// either piece, the one the join takes away too.
+#[test]
+fn a_split_round_open_with_a_wrong_pick_is_refused() {
+    for (what, b, halves) in split_at_11() {
+        assert!(shelled(&b, &halves, 1.0).is_ok(), "{what}");
+        // a face only a further split of the body has
+        let gone = {
+            let more = split(
+                &b,
+                &on(&b, |s| matches!(s, Surface::Plane(_))),
+                [0.1; 3],
+                [1.0, 0.0, 0.0],
+            );
+            let new = more.faces().map(scx_brep::Face::id);
+            new.max().unwrap()
+        };
+        assert!(b.face(gone).is_none());
+        let refused = |more: FaceId| {
+            let open: Vec<FaceId> = halves.iter().copied().chain([more]).collect();
+            match shelled(&b, &open, 1.0) {
+                Err(OffsetError::Faces(e)) => e,
+                other => panic!("{what}: {:?}", other.map(|b| vol(&b))),
+            }
+        };
+        assert_eq!(
+            refused(gone),
+            OffsetFacesError::NoFace { face: gone },
+            "{what}"
+        );
+        for &half in &halves {
+            assert_eq!(
+                refused(half),
+                OffsetFacesError::Repeated { face: half },
+                "{what}"
+            );
+        }
+    }
+}
+
+/// The piece of a split round the cavity does not reach is named, whatever the round is held as: at a
+/// wall of 1 the side's strip runs from 9 up to 12, or to 11.18 where the round is twice as wide, over
+/// the lower piece, up to 11.
+#[test]
+fn a_split_round_s_sealed_piece_is_named() {
+    for (what, b, halves) in split_at_11() {
+        let middle = |f: FaceId| {
+            let face = b.face(f).unwrap();
+            face.surface().point(face.uv_box().unwrap().mid()).z
+        };
+        let low = halves.iter().copied().find(|&f| middle(f) < 11.0).unwrap();
+        let done = with_cx(|cx| shell(&b, &halves, mm(-1.0), Join::Extend, cx)).unwrap();
+        let said: Vec<_> = (done.report.warnings.iter())
+            .map(|w| (w.entity, w.kind))
+            .collect();
+        let why = NotHonoured::ShellSealed;
+        let want = [(Entity::Face(low), WarningKind::PickNotHonoured { why })];
+        assert_eq!(said, want, "{what}");
+    }
 }

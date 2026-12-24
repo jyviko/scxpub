@@ -160046,7 +160046,8 @@ Two balls of radius 6 on one centre, poles in different places, each less a wedg
   certified bound at equal parameters over the face's own uv box (`NurbsSurface::apart_over`), not over its whole net, since a window that ends past a quarter's end has another pace there (7e-5 to
   1e-3 mm). A trim past a net's last knot is compared with what the net goes on as there. Each is compared as the body holds it, so moves do not add up. The bound was 4e-12 to 8e-12, most of it the
   comparison's own rounding. It may be a thousandth of the resolution, the share `draft::curve_join` moves an unrecorded edge by.
-- The join comes before the shell reads its solid's nets as the surfaces they are (PF7975): each piece read as a cylinder of its own, the two are apart by their roundings and are not joined.
+- The pieces go on the one net before the shell reads its solid's nets as the surfaces they are (PF7975): each piece read as a cylinder of its own, the two are apart by their roundings and are not joined.
+  The faces keep their ids there, and what is said of an opening (a piece the cavity does not reach) is told on that body. The faces asked open are checked before any join.
 - Room for the move: a record of a resolution or more grows by it. One that states less, or nothing, allows a whole resolution before and after, so there the use's lift is measured
   (`pcurve_edge_gap`) and has to leave the move free, or the pieces stay apart. The rim, two curves of two windows, is made one again (`join_curves_at`).
 - The pin (`open_splits::join`) reads each net as its cylinder and compares those, and keeps the split in what is left of the face; scx does not keep it, as on cylinders since PF7356.

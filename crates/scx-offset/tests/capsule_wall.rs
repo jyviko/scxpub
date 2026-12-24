@@ -382,3 +382,43 @@ fn a_shell_with_the_ball_s_pole_beside_the_new_rim() {
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+/// The cut dome in several faces, each on a net over its own window of the ball, opens as the ball's own
+/// faces do (rows PF7670 and PF7876).
+#[test]
+fn a_cut_dome_in_several_net_faces_opens_as_one() {
+    let mut found = Vec::new();
+    let across = ([0.0, 0.0, 11.0], [0.0, 0.0, 1.0]);
+    let halves = ([0.3, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    for (what, planes) in [
+        ("whole", vec![]),
+        ("across", vec![across]),
+        ("halves", vec![halves]),
+        ("halves, then across", vec![halves, across]),
+    ] {
+        for ball in [(0.0, 0.0), (0.4, 2.0)] {
+            for cut in [12.0, 13.5] {
+                let domes = |b: &Brep| -> Vec<FaceId> {
+                    b.faces()
+                        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+                        .map(scx_brep::Face::id)
+                        .collect()
+                };
+                let mut b = capsule(ball, cut);
+                for &(at, n) in &planes {
+                    let plane = Surface::Plane(Plane::new(frame(at, n, [0.3, 1.0, 0.1])));
+                    b = with_cx(|cx| split_faces(&b, &domes(&b), &[Tool::Surface(&plane)], cx))
+                        .unwrap()
+                        .body;
+                }
+                let open = top(&b);
+                let b = scx_bodyq::nurbs_twin_of(&b, &domes(&b)).unwrap().body;
+                assert!(domes(&b).is_empty());
+                let faces = if cut < 13.0 { 6 } else { 5 };
+                let why = wrong(&b, &open, 1.0, volume_of(1.0, cut), faces);
+                found.extend(why.map(|w| format!("{what}, ball {ball:?}, cut {cut}: {w}")));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

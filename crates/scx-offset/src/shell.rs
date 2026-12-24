@@ -267,13 +267,15 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
-    // An open round's pieces on nets of one surface are joined as those nets, before the reading below:
-    // read as a cylinder each, they are two, apart by their own roundings (row `PF7670`).
-    if let Some(nets) = one_nets(body, open)
-        && let Some(done) = opened_as_one(body, open, Some(&nets), (thickness, join), cx)?
-    {
-        return Ok(done);
-    }
+    // Before any join: a joined body has not all the faces asked for.
+    asked_open(body, open)?;
+    // An open round's pieces on nets of one surface go on one net before the reading below: read as a
+    // cylinder each, they would be two, apart by their own roundings (row `PF7670`). Every id is kept, so
+    // that what is said of the faces asked open is told on this body.
+    let one = one_nets(body, open, cx);
+    let (body, nets) = one
+        .as_ref()
+        .map_or((body, None), |(on, nets)| (on, Some(nets)));
     // The solid's NURBS faces that are a plane, cone, cylinder or sphere are read as that surface,
     // every id kept, as the thicken's are (row `PF7975`): what is decided from the faces' closed
     // forms (a wall that closes, a round that is gone) is then decided for them too, on the body
@@ -320,7 +322,7 @@ pub fn shell(
                     ShellWhy::OverhangsRound { vertex },
                 )));
             }
-            hollowed_once_or_twice(body, open, thickness, join, cx)
+            hollowed_once_or_twice(body, open, nets, (thickness, join), cx)
         }
     }
     .and_then(|done| declared_openings(body, open, t, done, cx));
@@ -759,12 +761,30 @@ fn no_room(
     )
 }
 
-/// The shell of `body` with its open faces that are pieces of one joined ([`one_opening`]), those on
-/// the nets `nets` put on them; `None` where there are none.
+/// The faces asked open.
+///
+/// # Errors
+///
+/// [`OffsetError::Faces`] for one not in `body` or given twice.
+fn asked_open(body: &Brep, open: &[FaceId]) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut opened: BTreeSet<FaceId> = BTreeSet::new();
+    for &f in open {
+        if body.face(f).is_none() {
+            return Err(OffsetError::Faces(OffsetFacesError::NoFace { face: f }));
+        }
+        if !opened.insert(f) {
+            return Err(OffsetError::Faces(OffsetFacesError::Repeated { face: f }));
+        }
+    }
+    Ok(opened)
+}
+
+/// The shell of `body` with its open faces that are pieces of one joined ([`one_opening`]), `nets`
+/// those put on one net; `None` where there are none.
 fn opened_as_one(
     body: &Brep,
     open: &[FaceId],
-    nets: Option<&OneNets>,
+    nets: Option<&BTreeSet<FaceId>>,
     (thickness, join): (Length, Join),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -809,13 +829,13 @@ fn opened_as_one(
 fn hollowed_once_or_twice(
     body: &Brep,
     open: &[FaceId],
-    thickness: Length,
-    join: Join,
+    nets: Option<&BTreeSet<FaceId>>,
+    (thickness, join): (Length, Join),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     // A dome or round in several faces opens as one (`one_opening`).
-    if let Some(done) = opened_as_one(body, open, None, (thickness, join), cx)? {
+    if let Some(done) = opened_as_one(body, open, nets, (thickness, join), cx)? {
         return Ok(done);
     }
     let hollowed = |body: &Brep, cx: &mut Cx<'_>| hollow(body, open, thickness, join, cx);
@@ -912,17 +932,16 @@ fn fell_back(
 fn one_opening(
     body: &Brep,
     open: &[FaceId],
-    nets: Option<&OneNets>,
+    nets: Option<&BTreeSet<FaceId>>,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, OffsetError> {
     let ball = |f: FaceId| {
-        nets.and_then(|(_, on)| on.get(&f)).or_else(|| {
-            open.contains(&f)
-                .then(|| body.face(f))
-                .flatten()
-                .map(scx_brep::Face::surface)
-                .filter(|s| matches!(s, Surface::Sphere(_) | Surface::Cylinder(_)))
-        })
+        let on_net = nets.is_some_and(|n| n.contains(&f));
+        open.contains(&f)
+            .then(|| body.face(f))
+            .flatten()
+            .map(scx_brep::Face::surface)
+            .filter(|s| on_net || matches!(s, Surface::Sphere(_) | Surface::Cylinder(_)))
     };
     let splits = open.iter().any(|&f| {
         ball(f).is_some_and(|s| {
@@ -953,7 +972,7 @@ fn one_opening(
         })
         .map(scx_brep::Edge::id)
         .collect();
-    let mut draft = nets.map_or_else(|| body.edit(), |(draft, _)| draft.clone());
+    let mut draft = body.edit();
     // Across the split first, so that the sphere's own seam is what is left where one edge of
     // several has to be: a seam that runs aslant, or ends on the wall's new rim, would be in
     // the rim's way.
@@ -1013,10 +1032,10 @@ fn one_opening(
     }
     // The rim's pieces beside a stretched round are two curves, each over its own window, which the
     // heal does not join: what the split cut is one curve again.
-    if let Some((_, on)) = nets {
+    if let Some(on) = nets {
         let ends: BTreeSet<VertexId> = body
             .edges()
-            .filter(|e| e.fins().all(|fin| on.contains_key(&fin.face)))
+            .filter(|e| e.fins().all(|fin| on.contains(&fin.face)))
             .flat_map(|e| [e.start().id(), e.end().id()])
             .collect();
         for v in ends {
@@ -1038,16 +1057,13 @@ const fn unjoined(cause: LocalDefect) -> OffsetError {
     OffsetError::Local(LocalError::Defect(cause))
 }
 
-/// A body with open net faces put on one net, and that net by face ([`one_nets`]).
-type OneNets = (Draft, BTreeMap<FaceId, Surface>);
-
 /// `body`'s open faces on nets that go on one another across the edges between them, each such
-/// group put on one net, the first face's run on over the others, and that net by face; `None`
+/// group put on one net, the first face's run on over the others, and those faces; `None`
 /// where there is none (row `PF7670`). A round split in two and then stretched has a net for each
 /// piece, over its own window of the one surface: the two records differ, the surface does not,
 /// proved and not sampled ([`scx_blend::OneNet`]). The pin reads each net as its cylinder and
 /// compares those (`same_analytic_surface`); a net that is no cylinder it leaves split.
-fn one_nets(body: &Brep, open: &[FaceId]) -> Option<OneNets> {
+fn one_nets(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, BTreeSet<FaceId>)> {
     let net = |f: FaceId| {
         open.contains(&f)
             && body
@@ -1061,12 +1077,12 @@ fn one_nets(body: &Brep, open: &[FaceId]) -> Option<OneNets> {
             .collect()
     };
     let seeds: BTreeSet<FaceId> = open.iter().copied().filter(|&f| net(f)).collect();
-    let mut on: BTreeMap<FaceId, Surface> = BTreeMap::new();
+    let mut on: BTreeSet<FaceId> = BTreeSet::new();
     let mut draft: Option<Draft> = None;
     // perf: one proof for each open net face beside another and for those before it in the group, on
     // every shell open at two or more
     for f in seeds {
-        if on.contains_key(&f) {
+        if on.contains(&f) {
             continue;
         }
         let mut group = vec![f];
@@ -1075,7 +1091,7 @@ fn one_nets(body: &Brep, open: &[FaceId]) -> Option<OneNets> {
         while let Some(&g) = group.get(next) {
             next += 1;
             for h in across(g) {
-                if group.contains(&h) || on.contains_key(&h) {
+                if group.contains(&h) || on.contains(&h) {
                     continue;
                 }
                 group.push(h);
@@ -1087,11 +1103,12 @@ fn one_nets(body: &Brep, open: &[FaceId]) -> Option<OneNets> {
         }
         if let Some(one) = one {
             one.put(draft.get_or_insert_with(|| body.edit()))?;
-            on.extend(group.into_iter().map(|g| (g, one.net().clone())));
+            on.extend(group);
         }
     }
-    (!on.is_empty()).then_some(())?;
-    Some((draft?, on))
+    // surfaces alone are written, so every id is kept; one that does not finish leaves the pieces apart
+    let (made, _) = draft?.finish(cx.doc).ok()?;
+    Some((made, on))
 }
 
 /// Whether `refusal` can come from where a seam of `body` ends: a seam's end passed on its
@@ -1137,15 +1154,7 @@ pub(crate) fn hollow_choosing(
 ) -> Result<Done<Shelled>, OffsetError> {
     let t = thickness.mm();
     let pair = pair(body)?;
-    let mut opened: BTreeSet<FaceId> = BTreeSet::new();
-    for &f in open {
-        if body.face(f).is_none() {
-            return Err(OffsetError::Faces(OffsetFacesError::NoFace { face: f }));
-        }
-        if !opened.insert(f) {
-            return Err(OffsetError::Faces(OffsetFacesError::Repeated { face: f }));
-        }
-    }
+    let opened = asked_open(body, open)?;
     let asks: Vec<(FaceId, Length)> = body
         .faces()
         .map(scx_brep::Face::id)
