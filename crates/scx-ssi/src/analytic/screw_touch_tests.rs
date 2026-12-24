@@ -23,6 +23,16 @@ const RES: f64 = 1e-5;
 
 /// The wall of the profile with these control points and degree, against the cylinder.
 fn meets(degree: usize, points: Vec<[f64; 3]>) -> Closed<Intersection> {
+    meets_by(degree, points, None, true)
+}
+
+/// [`meets`] with the profile's weights, the wall the first operand or the second.
+fn meets_by(
+    degree: usize,
+    points: Vec<[f64; 3]>,
+    weights: Option<Vec<f64>>,
+    wall_first: bool,
+) -> Closed<Intersection> {
     let res = Resolution::new(Length::from_mm(RES)).unwrap();
     let turn = Extent1d::new(0.0, 2.0 * TAU).unwrap();
     let m = Screw::new(Point3::ORIGIN, Vec3::Z, 2.0, turn, None, res).unwrap();
@@ -32,20 +42,22 @@ fn meets(degree: usize, points: Vec<[f64; 3]>) -> Closed<Intersection> {
         knots.extend(vec![k as f64 / pieces as f64; degree]);
     }
     knots.push(1.0);
-    let profile = NurbsCurve::new(KnotVector::new(degree, knots).unwrap(), points, None).unwrap();
+    let profile =
+        NurbsCurve::new(KnotVector::new(degree, knots).unwrap(), points, weights).unwrap();
     let range = Extent1d::new(0.0, 1.0).unwrap();
     let sweep = Sweep::new(&Curve::Nurbs(profile.into()), range, m).unwrap();
     let wall = Surface::Procedural(std::sync::Arc::new(Procedural::new(sweep).unwrap()));
     let f = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
     let rod = Cylinder::new(f, Length::from_mm(RADIUS), Sense::Forward).unwrap();
-    intersect(
-        &wall,
-        &Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap(),
-        &Surface::Cylinder(rod),
-        &Extent2d::from_bounds(0.0, 0.0, TAU * RADIUS, 10.0).unwrap(),
-        [Accuracy::ZERO; 2],
-        res,
-    )
+    let rod = Surface::Cylinder(rod);
+    let on_wall = Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap();
+    let on_rod = Extent2d::from_bounds(0.0, 0.0, TAU * RADIUS, 10.0).unwrap();
+    let exact = [Accuracy::ZERO; 2];
+    if wall_first {
+        intersect(&wall, &on_wall, &rod, &on_rod, exact, res)
+    } else {
+        intersect(&rod, &on_rod, &wall, &on_wall, exact, res)
+    }
 }
 
 /// Each helix found, on the cylinder to `within` and both turns high, by its contact.
@@ -125,4 +137,49 @@ fn a_profile_straight_along_the_radius_is_no_touch() {
             "{met:?}"
         );
     }
+}
+
+/// The touches of a rational profile, its control points and weights as given and run the other
+/// way, the wall the first operand and the second.
+fn all_ways(degree: usize, points: &[[f64; 3]], weights: &[f64], want: &[Contact]) {
+    for back in [false, true] {
+        let (mut points, mut weights) = (points.to_vec(), weights.to_vec());
+        if back {
+            points.reverse();
+            weights.reverse();
+        }
+        for wall_first in [true, false] {
+            let met = meets_by(degree, points.clone(), Some(weights.clone()), wall_first);
+            assert_eq!(
+                helices(met, 0.0),
+                want,
+                "back {back} wall first {wall_first}"
+            );
+        }
+    }
+}
+
+/// A rational cubic whose distance from the axis is level at both its ends: 6 at one, the most, and
+/// 5 at the other, where it touches. Its `w^2 (d^2 - R^2)` is convex all along, with the coefficients
+/// 11, 11/4, 8.6/16, 5/64, 2/256, 0, 0, so that says nothing of where `d` is least.
+#[test]
+fn a_profile_level_at_both_ends_touches_at_the_nearer() {
+    let points = [
+        [6.0, 0.0, 0.0],
+        [6.0, 0.0, 0.25],
+        [5.0, 0.0, 0.5],
+        [5.0, 0.0, 0.75],
+    ];
+    let weights = [1.0, 1.0 / 4.0, 1.0 / 16.0, 1.0 / 64.0];
+    all_ways(3, &points, &weights, &[Contact::Tangent]);
+}
+
+/// Two arches of a profile that leaves the radius and comes back to it: it touches at each end and
+/// at the knot between, three helices, however the weights run.
+#[test]
+fn a_profile_that_leaves_and_comes_back_touches_each_time() {
+    let xs = [5.0, 5.0, 5.6, 5.0, 5.0, 5.0, 5.3, 5.0, 5.0];
+    let points: Vec<_> = (0..9).map(|i| [xs[i], 0.0, i as f64 / 8.0]).collect();
+    let weights = [1.0, 0.5, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0];
+    all_ways(4, &points, &weights, &[Contact::Tangent; 3]);
 }

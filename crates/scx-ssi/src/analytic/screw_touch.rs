@@ -7,33 +7,41 @@
 //! ([`super::screw`]), so the wall touches the cylinder where the profile's distance from the axis
 //! has an extremum at the radius. A profile that lies along the radius for a length is no touch
 //! (a coil with a straight side on a rod: the two share a strip), and one that passes the radius
-//! crosses it. The three are told apart by the squared distance from the axis less the radius's
-//! square, times the squared weight: a polynomial `f` on each Bezier piece, held in Bernstein
-//! form in intervals ([`NurbsCurve::radial_gap`](scx_nurbs::NurbsCurve::radial_gap)). The window
-//! is halved until each stretch is one of
+//! crosses it. The three are told apart by two polynomials on each Bezier piece, held in Bernstein
+//! form in intervals ([`NurbsCurve::radial_gap`](scx_nurbs::NurbsCurve::radial_gap)): the squared
+//! distance `d` from the axis less the radius's square, times the squared weight,
+//! `f = w^2 (d^2 - R^2)`, whose sign is that of `d - R`; and `g = f' w - 2 f w'`, `w^3` times the
+//! rate of `d^2`, whose sign is that of `d`'s own rate. The convexity of `f` tells nothing of `d`'s
+//! extrema where the weight changes, so those are read from `g`. The window is halved until each
+//! stretch is one of
 //!
 //! - **clear**: `f` of one sign and farther from the radius than [`Asked::clear`], the error of
 //!   the surfaces and the tolerance together;
-//! - **bent**: `f` strictly convex, seen from the side the profile is on, and past the radius by
-//!   no more than that.
+//! - **one way**: `g` of one strict sign, so `d` only grows, or only falls, along it;
+//! - **turning**: `g`'s own rate of one strict sign, that which turns `d` back toward the side the
+//!   profile is on, so `d` has at most one extremum in it and that one is nearest the radius.
 //!
-//! A stretch within that distance of the radius and not bent is a strip. Bent stretches that
-//! follow each other hold one extremum: that is the touch, where it is within the distance. It
-//! is found by bisection of the profile's own derivative, and how far it stands from the radius
-//! is the curve's deviation. So a profile that comes within error and tolerance of the radius,
-//! from either side, touches it, and one that passes by more crosses it.
+//! A stretch within that distance of the radius that is neither of the last two is a strip. The
+//! place of each stretch nearest the radius is then known, and which ways `d` runs from it, so the
+//! stretches in order part into valleys, each with one lowest place, proved ([`Valleys`]). Two
+//! valleys are two only where the profile is clear of the radius between them. A valley's lowest
+//! place is the touch, where it is within the distance; a turn inside a stretch is found by
+//! bisection of the profile's own derivative, and how far it stands from the radius is the curve's
+//! deviation. So a profile that comes within error and tolerance of the radius, from either side,
+//! touches it, and one that passes by more crosses it.
 //!
 //! | pin | here |
 //! |---|---|
 //! | `ContactReading::Exact`: the caller asks for the helix, runs its check, and asks again without it | no second try: the profile alone decides |
 //! | one band, no wider than the tolerance allows, inside the window | each band its touch; one at the window's end too, where the wall ends (a circle's own start), the same place at both ends once |
-//! | the band is no strip: the profile's angle at half way is at least a quarter of that at its ends, sampled | `f`'s second differences of one strict sign over the whole band |
+//! | the band is no strip: the profile's angle at half way is at least a quarter of that at its ends, sampled | `g`'s differences of one strict sign wherever `d` turns |
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::bezier::binomial;
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::screw::{Asked, MIN_SINE, Root};
@@ -59,9 +67,12 @@ struct Stretch {
 enum Reads {
     /// Farther from the radius than the clearance, on this side of it.
     Clear(f64),
-    /// Convex seen from this side, and past the radius by no more than the clearance.
-    Bent(f64),
-    /// Within the clearance all along and not bent, or not to be told.
+    /// The distance from the axis only grows along it (`1`), or only falls (`-1`).
+    OneWay(f64),
+    /// The distance has at most one extremum in it, a least one (`1`) or a most (`-1`), and passes
+    /// the radius to the other side by no more than the clearance.
+    Turns(f64),
+    /// Within the clearance all along and neither of those, or not to be told.
     Strip,
     /// Neither: its halves tell.
     Halve,
@@ -98,23 +109,50 @@ impl Stretch {
         if sign != 0.0 && self.gap.iter().all(|x| x.mig() > past) {
             return Reads::Clear(sign);
         }
-        let bend: Vec<Ivl> = self
-            .gap
-            .windows(3)
-            .filter_map(|c| match c {
-                &[a, b, c] => Some((c - b) - (b - a)),
-                _ => None,
-            })
-            .collect();
-        let bent = strict(bend);
-        let least = |x: &Ivl| if bent > 0.0 { x.lo } else { -x.hi };
-        if bent != 0.0 && self.gap.iter().map(least).all(|x| x >= -within) {
-            return Reads::Bent(bent);
+        let Some(rate) = self.rate() else {
+            return Reads::Strip;
+        };
+        let way = strict(rate.iter().copied());
+        if way != 0.0 {
+            return Reads::OneWay(way);
+        }
+        let turn = strict(rate.windows(2).filter_map(|c| match c {
+            &[a, b] => Some(b - a),
+            _ => None,
+        }));
+        let least = |x: &Ivl| if turn > 0.0 { x.lo } else { -x.hi };
+        if turn != 0.0 && self.gap.iter().map(least).all(|x| x >= -within) {
+            return Reads::Turns(turn);
         }
         if self.gap.iter().all(|x| x.mag() <= within) || self.depth >= DEPTH {
             return Reads::Strip;
         }
         Reads::Halve
+    }
+
+    /// The Bernstein coefficients of `g = f' w - 2 f w'` over the stretch (module docs), its rates
+    /// by the stretch's own fraction: of degree `3 p - 1` for a weight of degree `p`. `None` for a
+    /// degree whose binomials are no doubles.
+    fn rate(&self) -> Option<Vec<Ivl>> {
+        let rise = |c: &[Ivl]| -> Vec<Ivl> {
+            let n = Ivl::from((c.len().max(1) - 1) as f64);
+            let steps = c.windows(2);
+            steps
+                .filter_map(|c| match c {
+                    &[a, b] => Some((b - a) * n),
+                    _ => None,
+                })
+                .collect()
+        };
+        let own = product(&rise(&self.gap), &self.weight)?;
+        let weights = product(&self.gap, &rise(&self.weight))?;
+        let two = Ivl::from(2.0);
+        Some(
+            own.iter()
+                .zip(&weights)
+                .map(|(&a, &b)| a - two * b)
+                .collect(),
+        )
     }
 
     /// Its halves, the first first; `None` where its parameters have no middle.
@@ -133,6 +171,22 @@ impl Stretch {
         };
         Some([part([a, mid], g0, w0), part([mid, b], g1, w1)])
     }
+}
+
+/// The Bernstein coefficients of the product of two polynomials given by theirs, none of them
+/// empty.
+fn product(a: &[Ivl], b: &[Ivl]) -> Option<Vec<Ivl>> {
+    let (m, n) = (a.len().checked_sub(1)?, b.len().checked_sub(1)?);
+    let mut out = vec![Ivl::from(0.0); m + n + 1];
+    for (i, &x) in a.iter().enumerate() {
+        for (j, &y) in b.iter().enumerate() {
+            let c = Ivl::from(binomial(m, i)?) * Ivl::from(binomial(n, j)?)
+                / Ivl::from(binomial(m + n, i + j)?);
+            let to = out.get_mut(i + j)?;
+            *to = *to + c * x * y;
+        }
+    }
+    Some(out)
 }
 
 /// The Bernstein coefficients of the two halves of a polynomial piece.
@@ -154,6 +208,105 @@ fn halves(c: &[Ivl]) -> (Vec<Ivl>, Vec<Ivl>) {
     (left, right)
 }
 
+/// The profile asked for its touches.
+struct Profile<'a> {
+    n: &'a NurbsCurve<3>,
+    at: &'a Asked,
+}
+
+impl Profile<'_> {
+    fn point(&self, v: f64, from: Approach) -> Option<Point3> {
+        self.n.point(v, from).ok().map(Point3::from_array)
+    }
+
+    /// How much farther than the radius it stands from the axis at `v`.
+    fn off(&self, v: f64, from: Approach) -> Option<f64> {
+        let q = self.point(v, from)? - self.at.o;
+        let off = (q - self.at.k * q.dot(self.at.k)).length() - self.at.radius;
+        off.is_finite().then_some(off)
+    }
+
+    /// The sine of its angle with the circle of its own distance from the axis at `v`, positive
+    /// where that grows.
+    fn sine(&self, v: f64, from: Approach) -> Option<f64> {
+        let [p, d] = self.n.derivs::<2>(v, from).ok()?;
+        let q = Point3::from_array(p) - self.at.o;
+        let (q, d) = (q - self.at.k * q.dot(self.at.k), Vec3::from_array(d));
+        let sine = q.dot(d) / (q.length() * d.length());
+        sine.is_finite().then_some(sine)
+    }
+
+    /// The place in `[a, b]`, a stretch that turns toward `side` ([`Reads::Turns`]), nearest the
+    /// radius. `None` where it runs level at both ends: the place is not told.
+    fn turn(&self, [a, b]: [f64; 2], side: f64) -> Option<f64> {
+        let sine = |v, from| Some(side * self.sine(v, from)?);
+        let (at_a, at_b) = (sine(a, Approach::Above)?, sine(b, Approach::Below)?);
+        match [at_a.abs() <= LEVEL, at_b.abs() <= LEVEL] {
+            [true, true] => return None,
+            [true, false] => return Some(a),
+            [false, true] => return Some(b),
+            [false, false] => {}
+        }
+        // The rate only grows to that side, so one that leaves already at the start does all
+        // along, and one that still nears at the end did.
+        if at_a > 0.0 {
+            return Some(a);
+        }
+        if at_b < 0.0 {
+            return Some(b);
+        }
+        let (mut a, mut b) = (a, b);
+        for _ in 0..BISECTIONS {
+            let mid = 0.5 * a + 0.5 * b;
+            if !(a < mid && mid < b) {
+                break;
+            }
+            if sine(mid, Approach::Above)? < 0.0 {
+                a = mid;
+            } else {
+                b = mid;
+            }
+        }
+        Some(0.5 * a + 0.5 * b)
+    }
+}
+
+/// The valleys of the profile's distance from the radius on its side, over stretches read in
+/// order: each a run of them along which it falls to one lowest place and grows from there.
+struct Valleys<'a> {
+    of: &'a Profile<'a>,
+    side: f64,
+    /// The valley the last stretch ran in: its lowest place, and whether the profile leaves
+    /// from it already.
+    open: Option<(f64, bool)>,
+    lowest: Vec<f64>,
+}
+
+impl Valleys<'_> {
+    /// A stretch over `[a, b]` with its place nearest the radius, `least`. `None` where the profile
+    /// falls again after it left and is not clear of the radius between: no single touch.
+    fn take(&mut self, [a, b]: [f64; 2], least: f64) -> Option<()> {
+        let (falls, leaves) = (least > a, least < b);
+        self.open = match self.open {
+            Some((v, true)) if !falls => Some((v, true)),
+            Some((_, true)) => {
+                if !(self.side * self.of.off(a, Approach::Above)? > self.of.at.clear) {
+                    return None;
+                }
+                self.close();
+                Some((least, leaves))
+            }
+            Some((v, false)) if !falls => Some((v, leaves)),
+            Some((_, false)) | None => Some((least, leaves)),
+        };
+        Some(())
+    }
+
+    fn close(&mut self) {
+        self.lowest.extend(self.open.take().map(|(v, _)| v));
+    }
+}
+
 /// Where the profile `n` touches the cylinder of [`Asked::radius`] in the window, each place a
 /// helix the surfaces are tangent along (module docs); none for a profile farther than
 /// [`Asked::clear`] from the radius everywhere. `None` for any other: one that crosses the
@@ -165,7 +318,7 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
     }
     let x = at.k.normalized()?.any_perp().as_vec();
     let y = at.k.cross(x);
-    let point = |v: f64, side| n.point(v, side).ok().map(Point3::from_array);
+    let profile = Profile { n, at };
     // The profile's side of the radius where it is clear of it.
     let mut side = 0.0;
     let agrees = |side: &mut f64, s: f64| {
@@ -174,13 +327,13 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
         same
     };
     // perf: a profile whose ends stand on two sides of the radius is a crossing at once.
-    let gap = |v, from| {
-        let q = point(v, from)? - at.o;
-        Some((q - at.k * q.dot(at.k)).length() - at.radius)
-    };
-    let (g0, g1) = (gap(lo, Approach::Above)?, gap(hi, Approach::Below)?);
-    if g0.abs() > at.clear && g1.abs() > at.clear && (g0 > 0.0) != (g1 > 0.0) {
-        return None;
+    for off in [
+        profile.off(lo, Approach::Above)?,
+        profile.off(hi, Approach::Below)?,
+    ] {
+        if off.abs() > at.clear && !agrees(&mut side, off.signum()) {
+            return None;
+        }
     }
     let mut cuts = vec![lo];
     cuts.extend(
@@ -190,8 +343,7 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
             .filter(|&k| k > lo && k < hi),
     );
     cuts.push(hi);
-    // The runs of bent stretches that follow each other.
-    let mut bands: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut stretches: Vec<([f64; 2], Reads)> = Vec::new();
     for w in cuts.windows(2) {
         let &[a, b] = w else { return None };
         let (gap, weight) = n.radial_gap(a, b, at.o, x, y, at.radius)?;
@@ -203,21 +355,18 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
         }];
         // The first half is taken first, so the stretches come in order.
         while let Some(s) = stack.pop() {
-            match s.reads(at.radius, at.clear) {
-                Reads::Clear(sign) => {
+            let reads = s.reads(at.radius, at.clear);
+            match reads {
+                Reads::Clear(sign) | Reads::Turns(sign) => {
                     if !agrees(&mut side, sign) {
                         return None;
                     }
                 }
-                Reads::Bent(sign) => {
-                    if !agrees(&mut side, sign) {
+                Reads::OneWay(_) => {
+                    // Farthest from the radius at an end of it.
+                    let off = profile.off(s.v[1], Approach::Below)?;
+                    if off.abs() > at.clear && !agrees(&mut side, off.signum()) {
                         return None;
-                    }
-                    match bands.last_mut() {
-                        Some(band) if band.last().is_some_and(|l| l[1] == s.v[0]) => {
-                            band.push(s.v);
-                        }
-                        _ => bands.push(vec![s.v]),
                     }
                 }
                 Reads::Strip => return None,
@@ -225,27 +374,51 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
                     let [first, second] = s.halve()?;
                     stack.push(second);
                     stack.push(first);
+                    continue;
                 }
             }
+            stretches.push((s.v, reads));
         }
     }
+    if side == 0.0 {
+        // Within the clearance all along: a strip.
+        return None;
+    }
+    let mut valleys = Valleys {
+        of: &profile,
+        side,
+        open: None,
+        lowest: Vec::new(),
+    };
+    for (v, reads) in stretches {
+        let least = match reads {
+            Reads::Clear(_) => {
+                valleys.close();
+                continue;
+            }
+            Reads::OneWay(way) if way == side => v[0],
+            Reads::OneWay(_) => v[1],
+            Reads::Turns(_) => profile.turn(v, side)?,
+            Reads::Strip | Reads::Halve => return None,
+        };
+        valleys.take(v, least)?;
+    }
+    valleys.close();
     let mut out: Vec<Root> = Vec::new();
-    for band in &bands {
-        let v = nearest(n, at, side, band)?;
+    for v in valleys.lowest {
         let from = if v >= hi {
             Approach::Below
         } else {
             Approach::Above
         };
-        let p = point(v, from)?;
-        let q = p - at.o;
-        let off = side * ((q - at.k * q.dot(at.k)).length() - at.radius);
+        let off = side * profile.off(v, from)?;
         if off > at.clear {
             continue;
         }
-        if !(off >= -at.clear) {
+        if !(off >= -at.clear && square(&profile, v)) {
             return None;
         }
+        let p = profile.point(v, from)?;
         // A closed profile that starts at its touch ends there too: one place.
         if v >= hi
             && out
@@ -264,62 +437,10 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
     Some(out)
 }
 
-/// The parameter in the run `band` of bent stretches where the profile, on `side` of the radius,
-/// comes nearest it. `None` where it turns there at an angle: at a crease, or at the window's end.
-fn nearest(n: &NurbsCurve<3>, at: &Asked, side: f64, band: &[[f64; 2]]) -> Option<f64> {
-    // The sine of the profile's angle with the circle of its radius, positive where it leaves.
-    let rate = |v: f64, from: Approach| {
-        let [p, d] = n.derivs::<2>(v, from).ok()?;
-        let q = Point3::from_array(p) - at.o;
-        let (q, d) = (q - at.k * q.dot(at.k), Vec3::from_array(d));
-        let sine = side * q.dot(d) / (q.length() * d.length());
-        sine.is_finite().then_some(sine)
-    };
-    // The last place it still nears the radius, and the first it leaves it at.
-    let (mut nears, mut leaves): (Option<f64>, Option<f64>) = (None, None);
-    let mut level = None;
-    for &[a, b] in band {
-        for (v, from) in [(a, Approach::Above), (b, Approach::Below)] {
-            let sine = rate(v, from)?;
-            if sine.abs() <= LEVEL {
-                level = level.or(Some(v));
-            } else if sine > 0.0 {
-                leaves = leaves.or(Some(v));
-            } else if leaves.is_some() {
-                return None;
-            } else {
-                nears = Some(v);
-            }
-        }
-    }
-    let v = match (level, nears, leaves) {
-        (Some(v), ..) => v,
-        (None, Some(mut a), Some(mut b)) => {
-            for _ in 0..BISECTIONS {
-                let mid = 0.5 * a + 0.5 * b;
-                if !(a < mid && mid < b) {
-                    break;
-                }
-                if rate(mid, Approach::Above)? < 0.0 {
-                    a = mid;
-                } else {
-                    b = mid;
-                }
-            }
-            0.5 * a + 0.5 * b
-        }
-        // It leaves from the band's start, or nears to its end: the window's own end.
-        (None, None, Some(_)) => band.first()?[0],
-        (None, Some(_), None) => band.last()?[1],
-        (None, None, None) => return None,
-    };
-    let ends = [(v, Approach::Below), (v, Approach::Above)];
-    let square = |(v, from): (f64, Approach)| rate(v, from).is_some_and(|s| s.abs() <= MIN_SINE);
-    let [lo, hi] = at.window;
-    let asked = match ends {
-        [_, above] if v <= lo => square(above),
-        [below, _] if v >= hi => square(below),
-        [below, above] => square(below) && square(above),
-    };
-    asked.then_some(v)
+/// Whether the profile runs square to the radius at `v`, on each side of it the window has: it
+/// does not where it turns there at a crease, or meets the radius at an angle at the window's end.
+fn square(profile: &Profile<'_>, v: f64) -> bool {
+    let level = |from| profile.sine(v, from).is_some_and(|s| s.abs() <= MIN_SINE);
+    let [lo, hi] = profile.at.window;
+    (v <= lo || level(Approach::Below)) && (v >= hi || level(Approach::Above))
 }
