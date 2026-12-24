@@ -3185,7 +3185,7 @@ impl Grid {
                     .collect();
             for ((((p, at), mesh), pole), by_pole) in
                 s.uv.iter_mut()
-                    .zip(&s.at)
+                    .zip(&mut s.at)
                     .zip(&s.mesh)
                     .zip(&s.pole)
                     .zip(&by_pole)
@@ -3218,7 +3218,12 @@ impl Grid {
                 // it to one place, so there every foot is the point's place to the zone and
                 // says nothing of an edge along the crease; moved, its segment to the pole
                 // runs off its edge across the face (PF3866).
-                if mesh.is_none() || *pole || *by_pole || self.past(&index, c, *p) {
+                //
+                // A lattice's point too (PF8206): a row laid a rounding off a knot line left two
+                // rows of points at one place, and the needles between them, facing away, stand
+                // on the crease's stretches, which no flip may turn. It is the surface's own
+                // point, so it takes the foot's place.
+                if *pole || *by_pole || self.past(&index, c, *p) {
                     continue;
                 }
                 let place = surface.point(foot);
@@ -3226,6 +3231,9 @@ impl Grid {
                     && on.iter().all(|q| (place - *q).length() > self.zone)
                 {
                     *p = foot;
+                    if mesh.is_none() {
+                        *at = place;
+                    }
                     on.push(*at);
                 }
             }

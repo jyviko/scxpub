@@ -199,6 +199,7 @@ mod tangent_tee;
 mod tangent_under;
 mod tapped_wall;
 mod thin_at_the_zone;
+mod thin_band_meshes;
 mod thin_intersect;
 mod thin_lens;
 mod thin_ring;
