@@ -6715,6 +6715,7 @@ pub(crate) fn ends_past_side_before_trace(
 
 mod rim;
 mod ring;
+mod run_on_image;
 mod seam_foot;
 
 /// The box proved to hold each of `traces` between its two parameters
@@ -19477,17 +19478,8 @@ impl Insert<'_> {
         )
     }
 
-    /// Each use on a grown side that runs on past the end of its own pcurve, fitted again on the
-    /// side as it is now, as the gap's face fits it where the gap is one ([`Self::gap_patch`]).
-    /// A small round's side rail runs on over the gap along its curve continued, its image
-    /// traced only to the sharp edge ([`crate::turn::net_side_turn`]). Read on past that end, the
-    /// image is its last span's cubic: 0.012 past a span of 2.4e-5 its points are uncertain by
-    /// 1.2e-5 in `u`, no search settles its gap, and the bound recorded with it was proved to the
-    /// sharp edge alone (row `PF6495`). A rail whose own image stands past the tolerance (up to
-    /// its recorded bound, a twisted wall's) has no fit within it: the fit is then asked within
-    /// that bound and the tolerance, as a grown rail's lift is ([`crate::geom`]'s `lift_over`),
-    /// and records what it proves. `apart` are the sides whose gap is a face of its own.
-    // perf: one fit per side rail run on over a bevel gap, a second where the first is refused
+    /// Each use on a grown side that runs on past the end of its own image, fitted again on the
+    /// side as it is now ([`run_on_image`]). `apart` are the sides whose gap is a face of its own.
     fn images_on_grown(
         &mut self,
         apart: &[FaceId],
@@ -19499,52 +19491,32 @@ impl Insert<'_> {
         for face in faces {
             let bad = InsertError::Loop { face };
             let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
-            let surface = rec.surface.clone();
-            let past: Vec<(EdgeId, f64)> = (rec.loops.iter().flat_map(|l| &l.uses))
-                .filter(|u| match &u.geom {
-                    UseGeom::Pcurve {
-                        curve: Curve2::Nurbs(c),
-                        interval,
-                    } => {
-                        let on = c.domain();
-                        let end = on.min().abs().max(on.max().abs());
-                        !interval.is_contained_by(&on, gamma(8) * end)
-                    }
-                    _ => false,
-                })
-                .map(|u| {
-                    let old = u.bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
-                    (u.edge, old)
-                })
-                .collect();
-            for (id, old) in past {
-                let Some(EdgeShape::Curve { curve, interval }) =
-                    self.draft.edge(id).map(|e| e.geometry().shape.clone())
-                else {
-                    continue;
-                };
-                let tol = self.res.approx().mm();
-                let mut fit = None;
-                for within in [tol, old.max(tol) + tol] {
-                    fit = on_net(
-                        &surface, &curve, interval, self.res, within, budget, self.stop,
-                    );
-                    if fit.is_some() {
-                        break;
-                    }
-                }
-                let (geom, bound) = fit.ok_or_else(|| bad.clone())??;
-                self.draft
-                    .edit_face(face, |rec| {
-                        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                            if u.edge == id {
-                                u.geom = geom.clone();
-                                u.bound.clone_from(&bound);
-                            }
-                        }
-                    })
-                    .ok_or_else(|| bad.clone())?;
+            let curve_of = |id: EdgeId| match &self.draft.edge(id)?.geometry().shape {
+                EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+                EdgeShape::Collapsed => None,
+            };
+            let again = run_on_image::images_again(
+                &rec.surface,
+                &rec.loops,
+                curve_of,
+                self.res,
+                &bad,
+                budget,
+                self.stop,
+            )?;
+            if again.is_empty() {
+                continue;
             }
+            self.draft
+                .edit_face(face, |rec| {
+                    for ([i, k], geom, bound) in again {
+                        if let Some(u) = rec.loops.get_mut(i).and_then(|l| l.uses.get_mut(k)) {
+                            u.geom = geom;
+                            u.bound = bound;
+                        }
+                    }
+                })
+                .ok_or(bad)?;
         }
         Ok(())
     }
