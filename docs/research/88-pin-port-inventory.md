@@ -155531,7 +155531,8 @@ five turns, the one for an open round or one open chain of one radius (`seam_pie
 - The first of two passes (`overflow_first`) now always runs `seams_across`, not only for an open round beside such a seam.
 - No blend test or fillet, replay or rig difftest has its lead pass cut there (418 passes read), so no body of theirs changes by it, and none
   shows the cut either.
-- Left: with the seam up to 1e-4 degrees outside the touching ruling (1.7e-5 mm on the post) the rail passes by it and the seam stays whole. The
+- Left: with the seam up to 1e-4 degrees outside the touching ruling (1.7e-5 mm on the post), or at r 1.45 up to 1e-10 inside it, the rail is
+  read as passing by it and the seam stays whole. The
   body has the right volume and no fault, but the Full check leaves one item undecided, the wall against the round (`SsiRefused`, `Procedural`).
   With the turn most of these were clean; on the slotted post at r 1.45, seam 99.764, it was undecided before too.
 - What moves: the seam of a built body. On the post of `post_cross_cut_seam` at r 2 with the seam at 100 degrees it runs from 0 to 11.220257, the

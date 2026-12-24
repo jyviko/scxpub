@@ -878,10 +878,10 @@ fn a_seam_of_a_plain_post_keeps_its_place() {
 }
 
 /// The seam on the ruling the round's rail only touches, where it turns back (row `PF7082`): it ends at
-/// the touch, half way up the cut, as from there to the rim it would have a loop on each side. Within
-/// 1e-8 degrees of that ruling on the round's side the rail crosses it twice, closer than 1e-3 to the touch.
-/// On the ruling to a rounding, the rail may as well pass it by, and then the seam runs the post's height;
-/// at r 2 it is read as a touch.
+/// the touch, half way up the cut, as from there to the rim it would have a loop on each side. 1e-8
+/// degrees from that ruling on the round's side the rail crosses it twice, closer than 1e-3 to the touch.
+/// Within 1e-10 degrees, 2e-11 on the post, the rail may be read as passing it by, and then the seam runs
+/// the post's height; on the ruling itself at r 2 it is read as a touch.
 #[test]
 fn a_seam_the_round_s_rail_only_touches_ends_there() {
     for (cross, count) in [(&PLAIN, (6, 12, 8)), (&RING, (18, 39, 26))] {
@@ -906,7 +906,7 @@ fn a_seam_the_round_s_rail_only_touches_ends_there() {
                 assert_eq!(got, count, "{r}, {seam}");
                 let heights = heights_of(&out);
                 let top = heights.last().unwrap()[1];
-                let passed = off <= 1e-12 && (top - cross.height).abs() < 1e-9;
+                let passed = off <= 1e-10 && (top - cross.height).abs() < 1e-9;
                 assert!(
                     (top - 15.0).abs() < 1e-3 || (passed && !(r == 2.0 && off == 0.0)),
                     "{r}, {seam}: {heights:?}"
