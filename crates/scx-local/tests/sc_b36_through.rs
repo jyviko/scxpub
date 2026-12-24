@@ -1309,7 +1309,8 @@ fn a_block_pushed_right_through_itself_is_no_solid() {
         }
     }
     // Short of the far face a slab stands.
-    let top = level(&lone, [0.0, 0.0, 10.0]);
+    let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 9.9);
+    let top = lone.faces().find(top).unwrap().id();
     let slab = with_cx(|cx| move_faces(&lone, &[top], down(-19.0), cx)).unwrap();
     holds(&slab.body, 400.0, 6);
 }

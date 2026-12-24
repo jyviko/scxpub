@@ -266,7 +266,11 @@ fn a_lone_blocks_top_edited_past_its_bottom_is_no_solid() {
                 &mut PlainCx::new().cx(&d),
             );
             assert!(
-                matches!(e, Err(OffsetError::NoSolid | OffsetError::Collapses { .. })),
+                matches!(
+                    e,
+                    // The join names the room there is: the block's own 20.
+                    Err(OffsetError::NoSolid | OffsetError::NoRoom { .. })
+                ),
                 "{name} {by}: {:?}",
                 e.map(|x| x.body.faces().len())
             );
