@@ -3228,7 +3228,12 @@ impl Grid {
                 // small angle and is sampled finely, moved it bends the boundary by more than
                 // the edge bends between its samples, and every triangle of it there folds,
                 // whatever is added (PF8454).
-                if mesh.is_none() || *pole || *by_pole || self.past(&index, c, p) {
+                //
+                // A lattice's point too (PF8206): a row laid a rounding off a knot line left two
+                // rows of points at one place, and the needles between them, facing away, stand
+                // on the crease's stretches, which no flip may turn. It is the surface's own
+                // point, so it takes the foot's place.
+                if *pole || *by_pole || self.past(&index, c, p) {
                     continue;
                 }
                 let place = surface.point(foot);
@@ -3247,7 +3252,12 @@ impl Grid {
                     if self.crosses_beside(surface, s, beside, (c, tol), i as u32) {
                         continue;
                     }
-                    on.push(*at);
+                    if mesh.is_none() {
+                        on.push(place);
+                        *s.at.get_mut(i).ok_or(())? = place;
+                    } else {
+                        on.push(*at);
+                    }
                     *s.uv.get_mut(i).ok_or(())? = foot;
                 }
             }

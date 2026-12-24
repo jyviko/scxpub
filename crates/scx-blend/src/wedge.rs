@@ -1762,7 +1762,7 @@ fn on_poles(p: &Curve2, uv: Point2<Ivl>) -> Point2<Ivl> {
 
 /// The length of `n`, enclosed: each component's square never below zero (`x * x` takes its
 /// factors as independent, so where `x` holds zero its lower end would be negative).
-fn length(n: Vec3<Ivl>) -> Ivl {
+pub(crate) fn length(n: Vec3<Ivl>) -> Ivl {
     let sq = |x: Ivl| {
         let (least, most) = (x.mig(), x.mag());
         Ivl::checked(least * least, most * most)

@@ -15,7 +15,9 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Section, Side, Size, Support};
-use super::{KnotLine, RailError, RailJoint, RailKnot, RailSpan, secant, station};
+use super::{
+    KnotLine, RailError, RailJoint, RailKnot, RailSpan, SURFACE_EXTENSION, secant, station,
+};
 use crate::{Cone, Cylinder, Plane, Surface};
 
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
@@ -797,15 +799,18 @@ fn a_supports_trace_domain_is_its_own_grown_by_half_its_size() {
             NurbsSurface::new(ku, kv, Net::new(2, 2, points).unwrap(), None).unwrap(),
         ))
     };
-    assert_eq!(extended(&sheet(false)), [[0.0, 8.0], [-0.5, 1.5]]);
+    assert_eq!(
+        extended(&sheet(false), SURFACE_EXTENSION),
+        [[0.0, 8.0], [-0.5, 1.5]]
+    );
     let tri = sheet(true);
     assert!(tri.collapsed_side(scx_nurbs_surface::Boundary::UMin));
-    assert_eq!(extended(&tri), [[2.0, 8.0], [-0.5, 1.5]]);
+    assert_eq!(extended(&tri, SURFACE_EXTENSION), [[2.0, 8.0], [-0.5, 1.5]]);
     let plane = Surface::Plane(Plane::new(
         Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
     ));
     let all = [f64::NEG_INFINITY, f64::INFINITY];
-    assert_eq!(extended(&plane), [all, all]);
+    assert_eq!(extended(&plane, SURFACE_EXTENSION), [all, all]);
 }
 
 /// Row PF5642: the pin's `ClipLine` on one axis of `[0, 8]`. A step whose end stays inside
@@ -1018,7 +1023,7 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
     let (b, line, _) = wall_round(0.3);
     let all = [f64::NEG_INFINITY, f64::INFINITY];
     let whole = [[[-4.0, 4.0], [-0.5, 1.5]], [all, all]];
-    assert_eq!(b.trace_domains(), whole);
+    assert_eq!(b.trace_domains(SURFACE_EXTENSION), whole);
     for below in [true, false] {
         let piece = b.piece(line, below).unwrap();
         let Surface::Nurbs(n) = piece.supports()[0].surface() else {
@@ -1026,7 +1031,7 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
         };
         let d = n.domain();
         assert_eq!(d.min().x, if below { -2.0 } else { 0.0 }, "{d:?}");
-        assert_eq!(piece.trace_domains(), whole);
+        assert_eq!(piece.trace_domains(SURFACE_EXTENSION), whole);
     }
 }
 

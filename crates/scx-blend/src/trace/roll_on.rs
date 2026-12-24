@@ -1026,6 +1026,8 @@ fn march_piece(
         // sections (its contact at the far side of the round it rolled onto) before the
         // run's own reach: the piece runs out there, its rail already off across that face
         runs_out: [0, 1].map(|x| at.cut.is_some() && x == at.end),
+        extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
+        proved: [None, None],
         settles: false,
         unrolled: [None, None],
         swapped: [None, None],

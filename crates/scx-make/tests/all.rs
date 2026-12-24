@@ -162,6 +162,7 @@ mod revolve_runs;
 mod revolve_sheet_tp;
 mod revolved_cup_contact;
 mod rim_line_direction;
+mod ring_slide;
 mod rod_into_thread;
 mod round;
 mod rounds_cross_beside_edges;

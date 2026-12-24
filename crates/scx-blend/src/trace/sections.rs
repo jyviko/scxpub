@@ -521,6 +521,8 @@ impl Rolling<'_> {
             vanish: [None, None],
             zeros: [None, None],
             runs_out: [false; 2],
+            extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
+            proved: [None, None],
             settles: false,
             past: self.run.past(),
             unrolled: [None, None],

@@ -496,9 +496,9 @@ fn a_turned_slits_bevels_that_run_round_are_decided() {
     }
 }
 
-/// At 20 degrees the long rail's band needs more pieces than are tried (row `PF8294`).
+/// Row `PF8294`: at 20 degrees the band along one bevel's 65 mm rail is proved at 1024 pieces, past
+/// the 512 every pair is tried at, and the torus against that bevel was undecided.
 #[test]
-#[ignore = "PF8294: no band along a rail at 20 degrees"]
 fn a_slit_turned_20_degrees_whose_bevels_run_round_is_decided() {
     turned_at_union(20.0, (6.15, 5.0), 1.5, Proofs::Sample, 69_010.710_35);
 }
