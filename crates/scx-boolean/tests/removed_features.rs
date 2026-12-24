@@ -389,6 +389,52 @@ fn a_film_between_round_walls_is_bounded_over_its_whole_footprint() {
     }
 }
 
+/// PF7541 (t2 1238D) in the whole operation: a post whose side flares toward the plate it stands
+/// just over, trimmed 1e-4 along it. Run on to the plate that side takes the gap `lean g` farther,
+/// up to 0.09, nearly the post's own width. The records hold the gap under the foot and that wedge, and what
+/// the result gained, whichever operand comes first.
+#[test]
+fn a_gap_under_a_flaring_post_is_recorded_past_its_wall() {
+    let (g, wide) = (9e-6, 0.1);
+    let side = Frame::new(
+        Point3::new(0.0, wide, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let plate = boxed([-1.0, -1.0, -5.0], [2.0, 2.0, 5.0]);
+    for lean in [1.0, 100.0, 10_000.0] {
+        let post = prism(
+            &[
+                [0.0, g],
+                [wide, g],
+                [wide, 5.0],
+                [1e-4, 5.0],
+                [1e-4, g + 1e-4 / lean],
+            ],
+            &side,
+            [0.0, wide],
+        );
+        let gone = wide * wide * g + 0.5 * lean * g * g * wide;
+        let apart = volume(&plate) + volume(&post);
+        for (what, a, b) in [("plate", &plate, &post), ("post", &post, &plate)] {
+            let done = run(a, b, BooleanOp::Union);
+            let removed = done.body.removed();
+            let bound: f64 = removed.iter().map(|r| r.bound).sum();
+            let gained = volume(&done.body) - apart;
+            println!("{lean} {what}: gained {gained} gone {gone} {removed:?}");
+            assert!(
+                bound >= gone && bound >= gained,
+                "{lean} {what}: {bound} {gone} {gained}"
+            );
+            assert!(
+                removed.iter().all(|r| r.how == Removal::Closed),
+                "{lean} {what}"
+            );
+        }
+    }
+}
+
 /// The records survive a save and reload (PF2820): the united blocks read back from their
 /// binary and text records with the gap they closed, the same record to the bit.
 #[test]

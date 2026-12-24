@@ -409,7 +409,7 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
             if up <= gamma(8) {
                 return lean;
             }
-            let high = axis_height(w, over, p.frame().origin(), n);
+            let high = off_axis(w, over, p.frame().origin(), n);
             let side = round(w.radius().mm(), high / up, band / up);
             least(lean, 2.0 * side * run(w, over))
         }
@@ -433,8 +433,14 @@ fn by_lean(on: &Surface, wall: &Surface, band: f64, over: &Extent3d) -> Option<f
             Some(ring.min(PI * size * side) * (1.0 + gamma(8)))
         }
         (Surface::Cylinder(c), Surface::Plane(w)) => {
-            let across = c.frame().z().as_vec().cross(w.frame().z().as_vec());
-            leaning(across.length(), PI)
+            let (z, n) = (c.frame().z().as_vec(), w.frame().z().as_vec());
+            // The normal's part along the radius to a point of the wall is no more than its part
+            // square to the axis; and it is how far the axis stands off the wall beside the point,
+            // over that radius: most at the least radius in the film.
+            let high = off_axis(c, over, w.frame().origin(), n);
+            let r = c.radius().mm() - band;
+            let near = if r > 0.0 { high / r } else { f64::INFINITY };
+            leaning(z.cross(n).length().min(near), PI)
         }
         (Surface::Cylinder(c), Surface::Cylinder(w)) => {
             let arcs = rods(c, w, band, over)?;
@@ -480,7 +486,7 @@ fn size_of(b: &Extent3d) -> f64 {
 
 /// The most the axis of `rod` stands off the plane through `at` square to `n`, beside the box
 /// `over`: linear along the axis, so at an end of the [`stretch`]. Its rounding is on it.
-fn axis_height(rod: &scx_surface::Cylinder, over: &Extent3d, at: Point3, n: Vec3) -> f64 {
+fn off_axis(rod: &scx_surface::Cylinder, over: &Extent3d, at: Point3, n: Vec3) -> f64 {
     let (o, z) = (rod.frame().origin(), rod.frame().z().as_vec());
     let i = |x: f64| Ivl::new(x, x);
     let base =
