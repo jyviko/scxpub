@@ -108,27 +108,39 @@ pub(super) fn owe_ends(face: &mut BlendFace, owes: &[EndOwes], swapped: bool, fl
         let end = if swapped { 1 - o.end } else { o.end };
         let rail = if flip { 1 - o.rail } else { o.rail };
         if let Some(slot) = face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)) {
-            *slot = Some((o.owed, o.gap));
+            // two debts of one end: the wider gap is what its vertex has to allow
+            if slot.is_none_or(|(_, gap)| gap <= o.gap) {
+                *slot = Some((o.owed, o.gap));
+            }
         }
     }
 }
 
-/// Whether `faces`, one item's, carry every debt of its `owes`: at least as many of their rail
-/// ends owe as `owes` names (row `PF6732`). By number, as a face's rails and ends may stand
-/// the other way round from its run's.
+/// Whether `faces`, one item's, carry every debt of its `owes` (row `PF6732`): each on a face, at the
+/// rail and end it names, of its kind and with no smaller a gap. A face's rails and ends may stand the
+/// other way round from its run's, all of one item's alike.
 pub(super) fn debts_kept(faces: &[BlendFace], owes: &[EndOwes]) -> bool {
-    let mut named = [[false; 2]; 2];
-    for o in owes {
-        if let Some(slot) = named.get_mut(o.rail).and_then(|e| e.get_mut(o.end)) {
-            *slot = true;
-        }
-    }
-    let named = named.iter().flatten().filter(|n| **n).count();
-    let owed = (faces.iter())
-        .flat_map(|f| f.ends_owed.iter().flatten())
-        .filter(|o| o.is_some())
-        .count();
-    owed >= named
+    let slots: Vec<_> = faces.iter().map(|f| f.ends_owed).collect();
+    owed_at(&slots, owes)
+}
+
+/// What a face's rail ends owe, by rail and end ([`BlendFace::ends_owed`]).
+type EndSlots = [[Option<(Owed, f64)>; 2]; 2];
+
+/// [`debts_kept`] of the faces' [`BlendFace::ends_owed`].
+fn owed_at(faces: &[EndSlots], owes: &[EndOwes]) -> bool {
+    [(false, false), (true, false), (false, true), (true, true)]
+        .into_iter()
+        .any(|(swapped, flip)| {
+            owes.iter().all(|o| {
+                let end = if swapped { 1 - o.end } else { o.end };
+                let rail = if flip { 1 - o.rail } else { o.rail };
+                faces.iter().any(|slots| {
+                    let slot = slots.get(rail).and_then(|e| e.get(end)).copied().flatten();
+                    slot.is_some_and(|(owed, gap)| owed == o.owed && gap >= o.gap)
+                })
+            })
+        })
 }
 
 /// The faces of `items` built on one net per group (module docs), by item; `None` for an item
@@ -1290,6 +1302,43 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::Point3;
     use scx_testkit::bodies::made;
+
+    /// t2 1245C: a debt is kept where its own rail and end carry it, of its kind and with its gap,
+    /// the faces' rails and ends either way round. The same end owing on two pieces is one debt, and
+    /// a smaller gap or another kind does not cover it.
+    #[test]
+    fn a_debt_is_kept_at_its_own_end() {
+        use super::{EndOwes, Owed, owed_at};
+        let owes = |rail, end, gap| EndOwes {
+            rail,
+            end,
+            owed: Owed::ChamferAlong,
+            gap,
+        };
+        let face = |at: &[(usize, usize, Owed, f64)]| {
+            let mut slots = [[None; 2]; 2];
+            for &(rail, end, owed, gap) in at {
+                slots[rail][end] = Some((owed, gap));
+            }
+            slots
+        };
+        let along = Owed::ChamferAlong;
+        let two = [owes(0, 0, 1e-4), owes(0, 1, 2e-4)];
+        let (first, last) = ((0, 0, along, 1e-4), (0, 1, along, 2e-4));
+        assert!(owed_at(&[face(&[first]), face(&[last])], &two));
+        // one end twice, the other lost
+        assert!(!owed_at(&[face(&[first]), face(&[first])], &two));
+        assert!(!owed_at(&[face(&[first, (0, 1, along, 1e-4)])], &two));
+        assert!(!owed_at(
+            &[face(&[first, (0, 1, Owed::TraceAtSeam, 2e-4)])],
+            &two
+        ));
+        // the other way round, by its ends and by its rails
+        let swapped = [(0, 1, along, 1e-4), (0, 0, along, 2e-4)];
+        let flipped = [(1, 0, along, 1e-4), (1, 1, along, 2e-4)];
+        assert!(owed_at(&[face(&swapped)], &two) && owed_at(&[face(&flipped)], &two));
+        assert!(owed_at(&[], &[]));
+    }
 
     /// A member of a group over `[lo, hi]` of the joined spine, ending at the joins `vs`.
     fn member([lo, hi]: [f64; 2], vs: [VertexId; 2]) -> Ready {
