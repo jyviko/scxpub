@@ -11,7 +11,7 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
-type V = [Ivl; 3];
+pub(in crate::direct::end) type V = [Ivl; 3];
 
 /// `x`, or its neighbour on the side its rounding `error` (exact less `x`) lies.
 fn down(x: f64, error: f64) -> f64 {
@@ -28,7 +28,7 @@ fn ends(lo: f64, hi: f64) -> Ivl {
     if out.is_finite() { out } else { Ivl::whole() }
 }
 
-fn add(a: Ivl, b: Ivl) -> Ivl {
+pub(in crate::direct::end) fn add(a: Ivl, b: Ivl) -> Ivl {
     let ((lo, e), (hi, f)) = (two_sum(a.lo, b.lo), two_sum(a.hi, b.hi));
     ends(down(lo, e), up(hi, f))
 }
@@ -37,14 +37,14 @@ fn neg(a: Ivl) -> Ivl {
     Ivl::new(-a.hi, -a.lo)
 }
 
-fn sub(a: Ivl, b: Ivl) -> Ivl {
+pub(in crate::direct::end) fn sub(a: Ivl, b: Ivl) -> Ivl {
     add(a, neg(b))
 }
 
 /// Below this a product's remainder may itself be rounded ([`two_prod`]).
 const SMALL: f64 = 1e-290;
 
-fn mul(a: Ivl, b: Ivl) -> Ivl {
+pub(in crate::direct::end) fn mul(a: Ivl, b: Ivl) -> Ivl {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for (x, y) in [(a.lo, b.lo), (a.lo, b.hi), (a.hi, b.lo), (a.hi, b.hi)] {
         if x == 0. || y == 0. {
@@ -65,7 +65,7 @@ fn mul(a: Ivl, b: Ivl) -> Ivl {
     ends(lo, hi)
 }
 
-fn sqrt(a: Ivl) -> Ivl {
+pub(in crate::direct::end) fn sqrt(a: Ivl) -> Ivl {
     if !a.is_finite() || a.hi < 0. {
         return Ivl::whole();
     }
@@ -90,28 +90,28 @@ fn sqrt(a: Ivl) -> Ivl {
     ends(lo.max(0.), hi)
 }
 
-fn stored(v: Vec3) -> V {
+pub(in crate::direct::end) fn stored(v: Vec3) -> V {
     [v.x, v.y, v.z].map(Ivl::from)
 }
 
-fn between(a: Point3, b: Point3) -> V {
+pub(in crate::direct::end) fn between(a: Point3, b: Point3) -> V {
     [(b.x, a.x), (b.y, a.y), (b.z, a.z)].map(|(b, a)| sub(b.into(), a.into()))
 }
 
-fn dot([a, b, c]: V, [x, y, z]: V) -> Ivl {
+pub(in crate::direct::end) fn dot([a, b, c]: V, [x, y, z]: V) -> Ivl {
     add(add(mul(a, x), mul(b, y)), mul(c, z))
 }
 
-fn cross([a, b, c]: V, [x, y, z]: V) -> V {
+pub(in crate::direct::end) fn cross([a, b, c]: V, [x, y, z]: V) -> V {
     let minor = |p, q, r, s| sub(mul(p, q), mul(r, s));
     [minor(b, z, c, y), minor(c, x, a, z), minor(a, y, b, x)]
 }
 
-fn scaled(a: V, k: Ivl) -> V {
+pub(in crate::direct::end) fn scaled(a: V, k: Ivl) -> V {
     a.map(|x| mul(x, k))
 }
 
-fn plus([a, b, c]: V, [x, y, z]: V) -> V {
+pub(in crate::direct::end) fn plus([a, b, c]: V, [x, y, z]: V) -> V {
     [add(a, x), add(b, y), add(c, z)]
 }
 
@@ -121,7 +121,7 @@ fn hypot(a: Ivl, b: Ivl) -> Ivl {
     sqrt(add(square(a), square(b)))
 }
 
-fn length([x, y, z]: V) -> Ivl {
+pub(in crate::direct::end) fn length([x, y, z]: V) -> Ivl {
     hypot(hypot(x, y), z)
 }
 

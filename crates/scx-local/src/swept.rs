@@ -891,7 +891,7 @@ fn sound<K>(
     let moved: Vec<FaceId> = with.iter().map(|w| w.0).collect();
     crate::motion::something_left(&made.body, &moved)?;
     // A wall of no thickness left between the space and a face it only reaches is no solid.
-    loops_hold(&made.body, &changed(&made))?;
+    loops_hold(&made.body, &changed(&made), cx.stop)?;
     if touches_itself(&made.body, body) {
         return Err(MoveRefusal::Touches {
             faces: faces().into_iter().collect(),

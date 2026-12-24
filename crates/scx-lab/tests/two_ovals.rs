@@ -260,6 +260,27 @@ fn each_solid_has_the_volume_of_its_section() {
     }
 }
 
+/// Tapered, A lower than B, B's wall keeps its seam at the back in one piece (PF8167). A's wall
+/// only touches it there from inside, so A's top leaves no vertex on it.
+///
+/// Faces, edges and vertices are solidcore's: 15, 35, 22 from one sketch and 11, 27, 18 from two.
+/// Each set meets Euler's `V - E + F = 2`; the seam cut once more, or twice, does as well, so
+/// it is the edge count that tells.
+#[test]
+fn a_wall_touched_from_inside_keeps_its_seam_whole() {
+    let q = Asked {
+        draft: 5.0,
+        ..DRAWN
+    };
+    for (sketch, want) in [("one", [15, 35, 22]), ("two", [11, 27, 18])] {
+        let case =
+            load(CASE, &point(q, sketch, "each")).unwrap_or_else(|e| panic!("{}", e.message));
+        let report = run(&case, &[Mode::Sample]);
+        let counts: Vec<_> = report.modes.iter().map(|m| m.counts).collect();
+        assert_eq!(counts, [Some(want)], "{sketch}");
+    }
+}
+
 /// A little under its drawn place B's upper crossings with A are still taken for the touch at
 /// A's top, so there is nothing to cut A at: a parameter error, not a missing index.
 #[test]

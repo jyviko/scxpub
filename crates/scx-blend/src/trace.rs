@@ -48,6 +48,7 @@ use crate::unroll;
 
 mod ball_regular;
 mod centre;
+mod end_ball;
 mod joined_run;
 mod neighbour;
 mod past_end;
@@ -56,9 +57,11 @@ mod rest;
 pub(crate) mod rim;
 mod roll_on;
 mod seam_ball;
+mod seam_joint;
 mod sections;
 mod sheet_foot;
 pub(crate) use ball_regular::section_at as ball_section_at;
+use end_ball::{End, NoEnd, NoSpine};
 pub(crate) use joined_run::{JoinedRun, joined_run};
 pub(crate) use past_end::past_end;
 pub(crate) use roll_on::{
@@ -252,6 +255,8 @@ pub struct Run {
     chain_on: [bool; 2],
     /// The proof owed for a retry its trace took ([`Run::retried`]); `None` where none was.
     retried: Option<Owed>,
+    /// Whether an end's ball was grown ([`Run::grown`]).
+    grown: bool,
     /// Per end, the plane of the Join section the run ends on where that is another link's
     /// (row `PF1613`, [`Run::join_cut`]).
     join_cuts: [Option<Frame>; 2],
@@ -373,6 +378,16 @@ impl Run {
     #[must_use]
     pub(crate) const fn retried(&self) -> Option<Owed> {
         self.retried
+    }
+
+    /// Whether which ball the run ends on was told by growing its edge to the size
+    /// ([`end_ball`]), read step by step: the spine it runs on, or a section a seam's joint is
+    /// cut in ([`seam_joint`]), rests on it. The run's stations are each the ball in its plane
+    /// whatever it is; that they are the round's own branch owes a proof,
+    /// [`Owed::EndBallGrown`], in every mode (row PF7410, review 1248V).
+    #[must_use]
+    pub(crate) const fn grown(&self) -> bool {
+        self.grown
     }
 
     /// Whether end `end` belongs to a roll-on to an End (the pin's #2406): the plan settles it
@@ -1139,9 +1154,13 @@ impl Trace {
         self.retried
     }
 
-    /// The proofs owed for retries its runs' traces took ([`Run::retried`]), each kind once.
+    /// The proofs owed for retries its runs' traces took ([`Run::retried`]) and for the balls
+    /// they were grown to ([`Run::grown`]), each kind once.
     pub(crate) fn runs_retried(&self) -> impl Iterator<Item = Owed> + '_ {
         let mut seen: Vec<Owed> = self.runs.iter().filter_map(Run::retried).collect();
+        if self.runs.iter().any(Run::grown) {
+            seen.push(Owed::EndBallGrown);
+        }
         seen.sort();
         seen.dedup();
         seen.into_iter()
@@ -1520,6 +1539,7 @@ fn traced_off(
     let first = match trace {
         Err(
             first @ (TraceError::Station { edge, .. }
+            | TraceError::EndBall { edge, .. }
             | TraceError::Folds { edge, .. }
             | TraceError::Stalled { edge, .. }
             | TraceError::StartsOutside { edge, .. }),
@@ -1704,7 +1724,7 @@ fn trace_links(
             .clone()
     };
     // row PF2362: the radial end sections, per pair at each joint, decided before tracing
-    let sections = radial::joint_sections(
+    let mut sections = radial::joint_sections(
         body,
         chain,
         &measured,
@@ -1712,6 +1732,20 @@ fn trace_links(
         section,
         rims,
         tolerance.mm(),
+        budget,
+        stop,
+    )?;
+    // row PF7410: where only a seam parts two links and the edge's planes do not cut the round
+    // in order, the plane square to the centres' path, for both
+    let cut = seam_joint::cut_seams(
+        body,
+        chain,
+        &measured,
+        &size_of,
+        section,
+        rims,
+        tolerance.mm(),
+        &mut sections,
         budget,
         stop,
     )?;
@@ -2349,6 +2383,12 @@ fn trace_links(
             *slot = plane.is_some();
         }
     }
+    // row PF7410: a link cut at a seam's joint ends on a ball grown to its size
+    for k in cut {
+        if let Some(r) = runs.get_mut(k) {
+            r.grown = true;
+        }
+    }
     Ok(Trace {
         runs,
         restarted,
@@ -2764,6 +2804,11 @@ trait Reach {
     fn seamed(out: Self::Out, _crosses: [Option<SeamCross>; 2]) -> Self::Out {
         out
     }
+    /// The answer `out` noted as run on a centre spine an end of which was `grown`
+    /// ([`Run::grown`]); unchanged where the answer carries no run.
+    fn on_grown(out: Self::Out, _grown: bool) -> Self::Out {
+        out
+    }
     /// The answer `out` noted with the route [`planes_may_fold`] chose for it (a run's
     /// `folds`); unchanged where the answer carries no run.
     fn routed(out: Self::Out, _folds: (bool, bool)) -> Self::Out {
@@ -2814,6 +2859,10 @@ impl Reach for Whole {
     }
     fn seamed(mut out: Run, crosses: [Option<SeamCross>; 2]) -> Run {
         out.seam_crosses = crosses;
+        out
+    }
+    fn on_grown(mut out: Run, grown: bool) -> Run {
+        out.grown |= grown;
         out
     }
     fn routed(mut out: Run, folds: (bool, bool)) -> Run {
@@ -6270,6 +6319,7 @@ fn run<R: Reach>(
                 rolls_on: [false; 2],
                 chain_on: joins.map(|j| j.is_some()),
                 retried: None,
+                grown: false,
                 join_cuts: [None; 2],
                 feet: [None; 2],
                 cones: [None; 2],
@@ -6619,8 +6669,22 @@ fn run<R: Reach>(
             tol,
             budget,
             stop,
-        )
-        .ok()?;
+        );
+        // an end whose ball is not decided refuses there; a centre not found is no spine. A
+        // spent budget or a stop is neither
+        let centres = match centres {
+            Ok(centres) => centres,
+            Err(err) => {
+                if stop.is_set() {
+                    return Some(Err(TraceError::Stopped));
+                }
+                if let Err(spent) = budget.charge(1) {
+                    return Some(Err(spent.into()));
+                }
+                return matches!(err, TraceError::EndBall { .. }).then_some(Err(err));
+            }
+        };
+        let grown_end = centres.grown;
         let mut lims = lims.unwrap_or(centres.lims);
         // the spine runs on past a rolled-onto join; the run ends where it was asked to. Row
         // PF5581: so at every join of a link with an open end too (its spine's own limits
@@ -6688,7 +6752,7 @@ fn run<R: Reach>(
                     Ok(false) => {
                         return Some(
                             marched_from(&on, tm, first, lims, budget)
-                                .map(|o| R::seamed(o, crosses)),
+                                .map(|o| R::on_grown(R::seamed(o, crosses), grown_end)),
                         );
                     }
                     Ok(true) => {
@@ -6698,7 +6762,7 @@ fn run<R: Reach>(
                             Ok(None) => {
                                 return Some(
                                     marched_from(&on, tm, first, lims, budget)
-                                        .map(|o| R::seamed(o, crosses)),
+                                        .map(|o| R::on_grown(R::seamed(o, crosses), grown_end)),
                                 );
                             }
                             Err(err) => return Some(Err(err)),
@@ -6728,7 +6792,10 @@ fn run<R: Reach>(
             },
         };
         // the run's seam-ball ends are its rails' crossings there (row PF2076)
-        Some(marched_from(&on, t, first, lims, budget).map(|o| R::seamed(o, crosses)))
+        Some(
+            marched_from(&on, t, first, lims, budget)
+                .map(|o| R::on_grown(R::seamed(o, crosses), grown_end)),
+        )
     };
     // row `PF1087` (c): the march starts at a station proved to have a section. Where the
     // edge's middle plane holds none (its planes fold over the link: the balls lie only in
@@ -6742,7 +6809,11 @@ fn run<R: Reach>(
     // both ends, 37 s), where the pin runs its extension on the centre curve itself.
     let centre_start = first.is_none() && !centred && !R::SOLVED && R::first_on().is_none();
     let fit_open_end = matches!(curve, Curve::Nurbs(_))
-        && body.edge(e).is_some_and(|x| x.accuracy().is_some())
+        // a length a turn left of a proof does not say the curve is a fit (row PF8011)
+        && body.edge(e).is_some_and(|x| {
+            x.accuracy()
+                .is_some_and(|r| r.tells(body.resolution().zone()))
+        })
         && law.is_none()
         && joins
             .iter()
@@ -6818,6 +6889,9 @@ fn run<R: Reach>(
                 Some(Ok(r)) => Ok(r),
                 Some(Err(TraceError::Exhausted(x))) => Err(TraceError::Exhausted(x)),
                 Some(Err(TraceError::Stopped)) => Err(TraceError::Stopped),
+                // which ball the link ends on is not decided (row PF7410): the edge's own march
+                // would not decide it
+                Some(Err(err @ TraceError::EndBall { .. })) => Err(err),
                 // no centre spine built: the edge's own march, decided by what was built
                 None => marched(&tracer, at_first, lims, budget),
                 // Retry, declared (row PF1616; scx's own, [`Owed::ScxRetry`]): the centre
@@ -6916,7 +6990,7 @@ fn run<R: Reach>(
     let slots: &[usize] = match &traced {
         Err(TraceError::StartsOutside { face, .. }) if reading.faces.first() == Some(face) => &[0],
         Err(TraceError::StartsOutside { .. }) => &[1],
-        Err(TraceError::Station { .. }) => &[0, 1],
+        Err(TraceError::Station { .. } | TraceError::EndBall { .. }) => &[0, 1],
         _ => &[],
     };
     let on_face = |k: usize| tracer.past.get(k) == Some(&false);
@@ -8621,6 +8695,7 @@ fn march_run<R: Reach>(
         rolls_on: tracer.runs_out,
         chain_on: joins.map(|j| j.is_some()),
         retried: None,
+        grown: false,
         join_cuts: [None; 2],
         feet: [None; 2],
         cones: [None; 2],
@@ -9025,6 +9100,15 @@ const JOINT_HALVINGS: u32 = 12;
 
 /// The centre march's step, as a share of the edge's length.
 const CENTRE_STEPS: f64 = 256.0;
+
+/// How many times the centre march halves its step where the next centre is not found or the
+/// path turns by more than [`CENTRE_TURN`] over it (row `PF7410`): near the largest ball the
+/// centre curve can be a loop far shorter than the edge, its radius less than one step.
+const CENTRE_HALVINGS: u32 = 8;
+
+/// The least cosine between the centre curve's tangents at a step's two ends: a choice of
+/// method (the corrector starts from the last tangent), not a tolerance.
+const CENTRE_TURN: f64 = 0.5;
 
 /// A foot of [`centre_on`]: its parameters, its point and its normal toward the ball.
 type Foot = (Point2, Point3, Vec3);
@@ -9504,7 +9588,7 @@ fn centre_spine(
             budget,
             stop,
         )
-        .ok_or_else(|| refuse(ta));
+        .map_err(|no| no.undecided(e).unwrap_or_else(|| refuse(ta)));
     }
     let period = tb - ta;
     let mid = curve.jet::<1>(ta, Approach::Above);
@@ -9567,6 +9651,7 @@ fn centre_spine(
     Ok(Centres {
         spine: Curve::Nurbs(Arc::new(fit)),
         lims: [ta, tb],
+        grown: false,
     })
 }
 
@@ -9576,14 +9661,17 @@ struct Centres {
     /// How far, in its parameter, the spine is the centre curve: past the edge's ends where
     /// it was marched on past them ([`open_centre_spine`]), else the edge's ends.
     lims: [f64; 2],
+    /// Whether an end's ball was told by growing the edge to it ([`end_ball::End::Grown`]),
+    /// which is sampled ([`Run::grown`]).
+    grown: bool,
 }
 
 /// [`centre_spine`] of an open link: the centres from the edge's normal plane at `ta` to
 /// the one at `tb`, by arc length over `[ta, tb]`. The march stops at the step that would
 /// pass the end plane, and the end's centre is found in that plane from the last centre. Where
 /// the supports touch at the end (the round vanishes there) it is the ball touching both at
-/// the end point ([`touching_centre`], row PF1800); where they turn tangent there otherwise,
-/// the last centre, within a step of the plane. Row PF5581, as the pin's `c3_trace_start`:
+/// the end point ([`touching_centre`], row PF1800); where they stand in line there otherwise,
+/// the end is undecided. Row PF5581, as the pin's `c3_trace_start`:
 /// where the supports touch at an end, the march starts there, on the touching ball, and
 /// steps first along the chord to the other end's centre (a vanishing last end reverses the
 /// march, its path put back in the edge's direction after), so the centres next to the
@@ -9593,11 +9681,13 @@ struct Centres {
 /// leaves and reaches its first and last centres along the centre curve's own tangents: the
 /// pin runs the trace's extension past an end on the centre curve itself, where the rails
 /// cross the End's plane. An extension stops at a centre not found, and short of meeting the
-/// other end's (a centre curve that closes). `None` where a centre between the ends is not
+/// other end's (a centre curve that closes). [`NoSpine::Missed`] where a centre between the ends is not
 /// found or the march does not reach the end. An end's `planes` entry, where given, is the
 /// plane (a point on it and its normal, forward along the link) its centre is found in,
 /// in place of the edge's normal plane there (a roll-on piece's first plane, the run's own
-/// station plane at the crossing: [`roll_on`]).
+/// station plane at the crossing: [`roll_on`]). [`NoSpine::End`] where which ball
+/// an end's plane holds is the round's is not decided, or the march does not arrive at it (row
+/// `PF7410`, [`end_ball`]).
 #[allow(clippy::too_many_arguments)]
 fn open_centre_spine(
     curve: &Curve,
@@ -9611,7 +9701,8 @@ fn open_centre_spine(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<Centres> {
+) -> Result<Centres, NoSpine> {
+    use NoSpine::Missed;
     let span = tb - ta;
     let n = (0..=8).fold(0.0, |l, i| {
         let t = ta + span * f64::from(i) / 8.0;
@@ -9623,6 +9714,8 @@ fn open_centre_spine(
         curve.jet::<1>(ta, Approach::Above),
         curve.jet::<1>(tb, Approach::Below),
     );
+    // the edge itself at each end, which its ball is grown from ([`end_ball::end_ball`])
+    let edge = [&start, &end].map(|jet| (jet.point, jet.d[0]));
     for (jet, plane) in [&mut start, &mut end].into_iter().zip(planes) {
         if let Some((point, normal)) = plane {
             jet.point = point;
@@ -9630,6 +9723,7 @@ fn open_centre_spine(
         }
     }
     let unit = |d: Vec3| d * (1.0 / d.length());
+    let facing = |t: Vec3, d: Vec3| if t.dot(d) < 0.0 { -1.0 } else { 1.0 };
     // each end's feet and, where the supports touch at its point (the round vanishes there),
     // the ball touching both at it (row PF1800: decided up front from the feet)
     let ends_at = [start.point, end.point].map(|p| {
@@ -9649,156 +9743,190 @@ fn open_centre_spine(
         (found.then_some(feet), touching)
     });
     let [(_, touch_lo), (_, touch_hi)] = ends_at;
+    // row `PF7410` (reviews 1237X, 1248V): an end's plane can hold several balls touching both
+    // supports; the round's is the one linked to the edge ([`end_ball::end_ball`]). `None` where
+    // the supports touch at the end's point: the ball there is the one touching both
+    let mut held = [None, None];
+    for (k, slot) in held.iter_mut().enumerate() {
+        let (Some((feet, None)), Some(&at)) = (ends_at.get(k), edge.get(k)) else {
+            continue;
+        };
+        let jet = if k == 0 { &start } else { &end };
+        *slot = Some(end_ball::end_ball(
+            supports,
+            [Some(uv_seed), *feet],
+            offsets,
+            at,
+            (jet.point, jet.d[0]),
+            scale,
+            aim,
+            budget,
+            stop,
+        ));
+    }
+    let [held_lo, held_hi] = held;
+    let grown = (held.iter().flatten()).any(|h| matches!(h, Ok(End::Grown(_))));
     // row PF5581, the pin's `c3_trace_start` (`fillet_solver::p4`): a trace whose last through
     // point is a tangent point (the end where the supports touch) is reversed so that it
-    // starts there; the march runs from the `from` end to the `to` end, and its path is put
+    // starts there; so is one whose first end does not tell its ball where its last does (row
+    // PF7410). The march runs from the `from` end to the `to` end, and its path is put
     // back in the edge's direction after it
-    let reverse = touch_hi.is_some();
-    let ((from_pt, from_dir), (to_pt, to_dir)) = if reverse {
+    let told =
+        |h: Option<Result<End, NoEnd>>| h.is_some_and(|h| h.is_ok_and(|h| h.ball().is_some()));
+    let reverse =
+        touch_hi.is_some() || (matches!(held_lo, Some(Ok(End::Near(_)))) && told(held_hi));
+    let ((_, from_dir), (to_pt, to_dir)) = if reverse {
         ((end.point, -end.d[0]), (start.point, -start.d[0]))
     } else {
         ((start.point, start.d[0]), (end.point, end.d[0]))
     };
-    let [(from_feet, from_touch), (to_feet, to_touch)] = if reverse {
+    let [(from_feet, from_touch), (_, to_touch)] = if reverse {
         [ends_at[1], ends_at[0]]
     } else {
         ends_at
     };
-    // row PF7381: beside a swept wall, which can turn round a thin part's tip, an end's ball is
-    // grown from the edge's point there, not looked for at its size from the feet of another
-    // perf: eight centres for one, at each end of an edge beside a swept wall
-    let swept = sheet_foot::swept(supports);
-    // row `PF1138`: the `to` end's centre, from the feet of its point, so the march ends
-    // where it crosses that end's plane at that centre. A link that turns back on itself (a
-    // loop's long link) has its end plane facing its start, so the start already lies past
-    // it; the plane alone would end the march at its first step. Where that centre is not
-    // found (the supports turn tangent there) the plane alone ends it, as below. Where the
-    // supports touch there, it is the touching ball (row PF1800): the march's last centre is
-    // up to a step short of it, a share of the edge's length, and a closing piece run from
-    // that far off the end stood off tangent by a gap that grew with the part.
-    let to_centre = match (to_feet, to_touch) {
-        (Some(_), Some(c)) => Some(c),
-        (Some(mut feet), None) if swept => {
-            sheet_foot::grown_centre(&mut feet, to_pt, |uv, k, x| {
-                centre_on(
-                    supports,
-                    uv,
-                    offsets.map(|o| o * k),
-                    x,
-                    to_pt,
-                    to_dir,
-                    scale,
-                    aim,
-                    budget,
-                    stop,
-                )
-            })
-            .map(|(c, _)| c)
-        }
-        (Some(mut feet), None) => centre_on(
-            supports, &mut feet, offsets, to_pt, to_pt, to_dir, scale, aim, budget, stop,
-        )
-        .map(|(c, _)| c),
-        (None, _) => None,
+    let [(from_held, from_t), (to_held, to_t)] = if reverse {
+        [(held_hi, tb), (held_lo, ta)]
+    } else {
+        [(held_lo, ta), (held_hi, tb)]
     };
-    let mut uv = uv_seed;
+    // the ball the march starts on (none where the supports touch there): where its plane holds
+    // none there is no spine, and one that is not told is not decided
+    let first = match from_held {
+        None => None,
+        Some(Ok(end)) => match end.ball() {
+            Some(ball) => Some(ball),
+            None => return Err(NoSpine::End { t: from_t }),
+        },
+        Some(Err(NoEnd::Empty)) => return Err(Missed),
+        Some(Err(NoEnd::Undecided)) => return Err(NoSpine::End { t: from_t }),
+    };
+    // row `PF1138`: the `to` end's centre, so the march ends where it crosses that end's plane
+    // at that centre. A link that turns back on itself (a loop's long link) has its end plane
+    // facing its start, so the start already lies past it; the plane alone would end the march
+    // at its first step. Where the supports touch there, it is the touching ball (row
+    // PF1800): the march's last centre is up to a step short of it, a share of the edge's
+    // length, and a closing piece run from that far off the end stood off tangent by a gap
+    // that grew with the part. A plane that does not tell which ball is the round's is an end no
+    // march can be shown to reach. One that holds no ball at all ends no spine: the edge's own
+    // march decides there (a ball that rolls over onto the next face before the edge's end has
+    // no centre in the plane at it: `end_rail_rollover`, r 1.9 against an earlier round of 2)
+    let to_centre = match (to_touch, to_held) {
+        (Some(c), _) => c,
+        (None, Some(Ok(end))) => end.centre(),
+        (None, Some(Err(NoEnd::Undecided))) => return Err(NoSpine::End { t: to_t }),
+        (None, Some(Err(NoEnd::Empty)) | None) => return Err(Missed),
+    };
+    let mut uv;
     // the pin's WR-603: a trace whose first through point is a tangent point starts toward
     // the next through point, along the chord between them (here the `to` end's centre): the
     // offsets touch there, so the centre curve has no corner to correct onto at it, and the
     // edge's end tangent can be the line along which they touch to second order. A chord no
     // longer than the tolerance, or none found, leaves the end's own tangent.
-    let (x0, mut tan) = if let (Some(feet), Some(c)) = (from_feet, from_touch) {
-        uv = feet;
-        let chord = to_centre.map(|o| o - c).filter(|d| d.length() > aim);
-        (c, chord.map_or_else(|| unit(from_dir), unit))
-    } else if let (true, Some(feet)) = (swept, from_feet) {
-        uv = feet;
-        let (x, t) = sheet_foot::grown_centre(&mut uv, from_pt, |uv, k, x| {
-            centre_on(
-                supports,
-                uv,
-                offsets.map(|o| o * k),
-                x,
-                from_pt,
-                from_dir,
-                scale,
-                aim,
-                budget,
-                stop,
-            )
-        })?;
-        (x, if t.dot(from_dir) < 0.0 { -t } else { t })
+    //
+    // The centres' tangent `m0 x m1` keeps one sense along the march (`sense`): it turns over
+    // only where the supports' normals fall in line, past which stands another branch (row
+    // PF7410). It is taken at the first ball that has one: a touching ball has none.
+    let (x0, mut tan, mut sense) = if let Some(ball) = first {
+        uv = ball.feet;
+        let kept = facing(ball.tangent, from_dir);
+        (ball.centre, ball.tangent * kept, Some(kept))
     } else {
-        let (x, t) = centre_on(
-            supports, &mut uv, offsets, from_pt, from_pt, from_dir, scale, aim, budget, stop,
-        )?;
-        (x, if t.dot(from_dir) < 0.0 { -t } else { t })
+        let (Some(feet), Some(c)) = (from_feet, from_touch) else {
+            return Err(Missed);
+        };
+        uv = feet;
+        let chord = Some(to_centre - c).filter(|d| d.length() > aim);
+        (c, chord.map_or_else(|| unit(from_dir), unit), None)
     };
     let uv_from = uv;
     // row PF2076: a link between seam balls marches by its centre path's own length (the
     // chord between its end centres, which the path is no shorter than): the edge's length
     // is a ball's width round a centre curve that can be far shorter, and a step by it
     // leaves the centre curve at once
-    if chord && let Some(c) = to_centre {
-        let l = (c - x0).length();
+    if chord {
+        let l = (to_centre - x0).length();
         if l > 0.0 {
             h = l / CENTRE_STEPS;
         }
     }
-    let past_end = |x: Point3, pred: Point3| {
+    let past_end = |x: Point3, pred: Point3, h: f64| {
         let (a, b) = ((x - to_pt).dot(to_dir), (pred - to_pt).dot(to_dir));
-        b >= 0.0
-            && to_centre.is_none_or(|c| {
-                // the step's crossing of the end plane, within a step of the end's centre
-                a < 0.0 && (x + (pred - x) * (a / (a - b)) - c).length() <= h
-            })
+        // the step's crossing of the end plane, within a step of the end's centre
+        a < 0.0 && b >= 0.0 && (x + (pred - x) * (a / (a - b)) - to_centre).length() <= h
     };
     let mut path = vec![(0.0, x0, tan)];
     let (mut x, mut s) = (x0, 0.0);
+    let mut halved = 0;
     let most = 4 * CENTRE_STEPS as usize;
     loop {
         let pred = x + tan * h;
-        if past_end(x, pred) {
+        if past_end(x, pred, h) {
             // the end's centre: where the supports touch at the end, the ball touching both
-            // there; else in the edge's plane at that end, from the last one; where the
-            // supports turn tangent there (a round running on into an earlier one) that is
-            // not found, and the last centre, within a step of that plane, is the end
+            // there; else the end's own ball, solved in its plane from the last one
+            // ([`end_ball::arrived`])
             if let Some(c) = to_touch {
                 s += (c - x).length();
                 path.push((s, c, unit(to_dir)));
-            } else if let Some((y, t1)) = centre_on(
-                supports, &mut uv, offsets, x, to_pt, to_dir, scale, aim, budget, stop,
-            ) {
-                let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
+                break;
+            }
+            let last = end_ball::solved(
+                supports,
+                uv,
+                offsets,
+                x,
+                (to_pt, to_dir),
+                scale,
+                aim,
+                budget,
+                stop,
+            );
+            let kept = sense.unwrap_or_else(|| last.map_or(1.0, |b| facing(b.tangent, tan)));
+            if let Some((y, t1)) = end_ball::arrived(last, to_centre, kept, tan, aim) {
+                uv = last.map_or(uv, |b| b.feet);
                 s += (y - x).length();
                 path.push((s, y, t1));
             } else {
-                let off = (x - to_pt).dot(to_dir) / to_dir.length();
-                if !(off.abs() <= h) || path.len() < 2 {
-                    return None;
-                }
+                return Err(NoSpine::End { t: to_t });
             }
             break;
         }
+        let from = uv;
+        let next = centre_on(
+            supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
+        )
+        .map(|(y, t1)| {
+            let kept = sense.unwrap_or_else(|| facing(t1, tan));
+            (y, t1 * kept, kept)
+        });
         // row PF5581: where the supports touch at the end, their offsets meet tangentially at
         // the touching ball, so the centre curve has no corner to correct onto within a step
         // of it: the march ends on that ball there, as it does where the step crosses the
         // end plane within a step of it (above)
-        let Some((y, t1)) = centre_on(
-            supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
-        ) else {
-            let c = to_touch.filter(|c| (*c - x).length() <= h)?;
+        if next.is_none()
+            && let Some(c) = to_touch.filter(|c| (*c - x).length() <= h)
+        {
             s += (c - x).length();
             path.push((s, c, unit(to_dir)));
             break;
+        }
+        // row PF7410: a step too long for the centre curve's own bend is halved
+        let Some((y, t1, kept)) = next.filter(|(_, t1, _)| t1.dot(tan) >= CENTRE_TURN) else {
+            if halved == CENTRE_HALVINGS {
+                return Err(Missed);
+            }
+            halved += 1;
+            h *= 0.5;
+            uv = from;
+            continue;
         };
-        let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };
+        sense = Some(kept);
         s += (y - x).length();
         x = y;
         tan = t1;
         path.push((s, x, tan));
         if path.len() > most {
-            return None;
+            return Err(Missed);
         }
     }
     // a last step shorter than a tenth of one is folded into the one before it
@@ -9806,8 +9934,8 @@ fn open_centre_spine(
         && path.len() > 2
         && sb - sa < 0.1 * h
     {
-        let last = path.pop()?;
-        let prev = path.last_mut()?;
+        let last = path.pop().ok_or(Missed)?;
+        let prev = path.last_mut().ok_or(Missed)?;
         *prev = last;
     }
     // the feet at the path's first and last centres, in the edge's direction
@@ -9820,7 +9948,7 @@ fn open_centre_spine(
         uv_ends.reverse();
     }
     if !(s > 0.0) {
-        return None;
+        return Err(Missed);
     }
     let rate = s / span;
     // its end planes are the edge's own there, so the link's end sections are the ones its
@@ -9829,10 +9957,10 @@ fn open_centre_spine(
     // row PF5581): the section there is the touching ball's point, met by no neighbour
     let (mut d_lo, mut d_hi) = (unit(start.d[0]) * rate, unit(end.d[0]) * rate);
     if touch_lo.is_some() {
-        d_lo = path.first()?.2 * rate;
+        d_lo = path.first().ok_or(Missed)?.2 * rate;
     }
     if touch_hi.is_some() {
-        d_hi = path.last()?.2 * rate;
+        d_hi = path.last().ok_or(Missed)?.2 * rate;
     }
     let mut lims = [ta, tb];
     // the indices of the link's end centres in `path` (they move once the run past is added)
@@ -9851,16 +9979,18 @@ fn open_centre_spine(
         // centre curve that closes: the gap between the ends is shared)
         let mut fronts = [
             path.first()
-                .map(|&(_, x, t)| (x, -t, uv_ends[0], 0.0, back, true))?,
+                .map(|&(_, x, t)| (x, -t, uv_ends[0], 0.0, back, true))
+                .ok_or(Missed)?,
             path.last()
-                .map(|&(_, x, t)| (x, t, uv_ends[1], 0.0, on, true))?,
+                .map(|&(_, x, t)| (x, t, uv_ends[1], 0.0, on, true))
+                .ok_or(Missed)?,
         ];
         let mut ahead = Vec::new();
         let mut behind = Vec::new();
         while fronts.iter().any(|f| f.5) {
             for k in 0..2 {
-                let other = fronts.get(1 - k)?.0;
-                let f = fronts.get_mut(k)?;
+                let other = fronts.get(1 - k).ok_or(Missed)?.0;
+                let f = fronts.get_mut(k).ok_or(Missed)?;
                 let (x, tan, uv, gone, most, live) = f;
                 if !*live {
                     continue;
@@ -9898,7 +10028,7 @@ fn open_centre_spine(
         behind.append(&mut path);
         behind.append(&mut ahead);
         path = behind;
-        let (first, last) = (path.first()?, path.last()?);
+        let (first, last) = (path.first().ok_or(Missed)?, path.last().ok_or(Missed)?);
         lims = [ta + first.0 / rate, ta + last.0 / rate];
         if planes[0].is_none() {
             d_lo = first.2 * rate;
@@ -9912,17 +10042,18 @@ fn open_centre_spine(
     // rounds to an ulp short of `tb`, and a trace run on the spine to `tb` then closes with a
     // span an ulp long, on which no enclosure is finite
     let [lo, hi] = ends;
-    *ts.get_mut(lo)? = ta;
-    *ts.get_mut(hi)? = tb;
+    *ts.get_mut(lo).ok_or(Missed)? = ta;
+    *ts.get_mut(hi).ok_or(Missed)? = tb;
     let pts: Vec<[f64; 3]> = path.iter().map(|(_, xi, _)| xi.to_array()).collect();
     // one fit through every centre, run past included, as the pin's one centre curve: its
     // planes are the centre curve's normal planes throughout, and an End is cut where each
     // rail crosses the End's plane (the edge's normal plane at its end), not at the station
     // at the link's end (row `PF1568`)
-    let fit = centre_fit(&pts, &ts, [d_lo, d_hi], aim, budget, stop)?;
-    Some(Centres {
+    let fit = centre_fit(&pts, &ts, [d_lo, d_hi], aim, budget, stop).ok_or(Missed)?;
+    Ok(Centres {
         spine: Curve::Nurbs(Arc::new(fit)),
         lims,
+        grown,
     })
 }
 
@@ -15656,7 +15787,7 @@ mod tests {
                 &mut budget,
                 &stop,
             )
-            .unwrap_or_else(|| panic!("forward {forward}: no spine"));
+            .unwrap_or_else(|no| panic!("forward {forward}: {no:?}"));
             let t_tip = if forward { 0.0 } else { 1.0 };
             let tip = c.spine.point(t_tip);
             let far = c.spine.point(1.0 - t_tip);

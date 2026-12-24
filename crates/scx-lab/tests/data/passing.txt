@@ -103,7 +103,6 @@ doubt torus_groove_rim lower_rim_chamfer
 doubt torus_groove_rim lower_rim_chamfer_nurbs
 doubt torus_groove_rim rims_chamfer
 doubt torus_groove_rim rims_chamfer_nurbs
-doubt twisted_star_sweeps arc9_hole_vertex_nurbs
 doubt two_cylinders seam_beside_corner_15_nurbs
 doubt two_cylinders seam_beside_corner_16_nurbs
 doubt wedge_dimple_notch chamfer_1_nurbs
@@ -151,11 +150,15 @@ pin post_cross_cut_seam ring_seam_88
 pin post_pushed_back under_7_push_nurbs
 pin spindles star_made_45
 pin spindles star_made_45_nurbs
+pin spline_plate arch_r1_nurbs
+pin spline_plate arch_r2_nurbs
+pin spline_plate arch_r3_nurbs
+pin spline_plate s_both_nurbs
+pin spline_plate s_chord_nurbs
+pin spline_plate s_r2_nurbs
+pin spline_plate s_r3_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
-pin twisted_star_sweeps arc30_all_nurbs
-pin twisted_star_sweeps arc30_hole_vertex_nurbs
-pin twisted_star_sweeps arc30_root_vertex_nurbs
 pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
 pin wedge_dimple_notch wide_round_1_5_nurbs
@@ -252,7 +255,9 @@ scx groove_tip_in_sphere torus_chamfer
 scx groove_tip_in_sphere torus_narrow_chamfer_8
 scx groove_tip_in_sphere torus_narrow_chamfer_9
 scx groove_tip_in_sphere torus_tilt20_chamfer
+scx groove_tip_in_sphere torus_tilt_between
 scx groove_tip_in_sphere torus_tilt_chamfer
+scx groove_tip_in_sphere torus_tilt_wrap
 scx groove_tip_in_sphere torus_tip_1_2
 scx groove_tip_in_sphere torus_wrap
 scx hole_rim_over_round chamfer_10_2
@@ -298,7 +303,9 @@ scx hole_tangent_wall corner_gaps_chamfer_1
 scx hole_tangent_wall corner_side_gap1_chamfer_3
 scx hole_tangent_wall gap1_chamfer_3
 scx hole_tangent_wall round_2
+scx hole_tangent_wall three_walls_chamfer_2
 scx hole_tangent_wall three_walls_gaps_round
+scx hole_tangent_wall three_walls_round_2
 scx post_cross_cut_seam bore_seam_split_nurbs
 scx post_cross_cut_seam ring_seam_100
 scx post_cross_cut_seam ring_seam_101
@@ -425,6 +432,7 @@ scx torus_groove_rim with_rim_round_1
 scx twisted_star_sweeps arc9_along
 scx twisted_star_sweeps arc9_along_nurbs
 scx twisted_star_sweeps arc9_hole_vertex
+scx twisted_star_sweeps arc9_hole_vertex_nurbs
 scx twisted_star_sweeps arc9_holes
 scx twisted_star_sweeps arc9_holes_nurbs
 scx twisted_star_sweeps arc9_roots
@@ -542,8 +550,6 @@ undecided dish_loft_rails design
 undecided dish_loft_rails design_nurbs
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
-undecided groove_tip_in_sphere torus_tilt_between
-undecided groove_tip_in_sphere torus_tilt_wrap
 undecided ramp_pinched_round r6
 undecided ramp_pinched_round r6_nurbs
 undecided six_edge_vertex all_in

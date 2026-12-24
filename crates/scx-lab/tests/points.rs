@@ -110,6 +110,36 @@ fn say(line: &str) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
+/// The cases with a points file that `published.txt` leaves out, each with its reason. No test
+/// here builds their points.
+const UNPUBLISHED: [(&str, &str); 0] = [];
+
+/// PF7661: every points file is of a published case, whose points the tests here build, or of one
+/// of [`UNPUBLISHED`]. `spline_plate` was in neither, and its points were checked by no run.
+#[test]
+fn every_points_file_is_of_a_published_case() {
+    let listed = published();
+    let files = std::fs::read_dir(cases_dir()).unwrap_or_else(|e| unreachable!("cases: {e}"));
+    let mut names: Vec<String> = files
+        .map(|f| f.unwrap_or_else(|e| unreachable!("cases: {e}")).path())
+        .filter(|p| p.extension().is_some_and(|x| x == "points"))
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+        .collect();
+    names.sort();
+    assert!(!names.is_empty());
+    let left: Vec<&String> = names
+        .iter()
+        .filter(|n| !listed.contains(n) && !UNPUBLISHED.iter().any(|(u, _)| u == n))
+        .collect();
+    assert!(left.is_empty(), "not in published.txt: {left:?}");
+    for (name, why) in UNPUBLISHED {
+        assert!(
+            !why.is_empty() && !listed.iter().any(|n| n == name),
+            "{name}: published, or left out without a reason"
+        );
+    }
+}
+
 /// PF8070: a branch's CI run still builds something of every case, and a NURBS point of each
 /// case that has one.
 #[test]
@@ -694,29 +724,19 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             ],
             Passing::Neither,
         ),
-        // the pin's sweep counts the part past the bend's axis negative
-        (
-            "twisted_star_sweeps",
-            &["arc9_hole_vertex_nurbs"],
-            Passing::Neither,
-        ),
-        // the same where scx's body is at the derived volume (PF7160)
+        // the pin's sweep counts the part past the bend's axis negative; scx's body is at the
+        // derived volume (PF7160)
         (
             "twisted_star_sweeps",
             &[
                 "arc9_hole_vertex",
+                "arc9_hole_vertex_nurbs",
                 "arc9_along_nurbs",
                 "arc9_tips_nurbs",
                 "arc9_roots_nurbs",
                 "arc9_holes_nurbs",
             ],
             Passing::Scx,
-        ),
-        // at the volume, the check leaves the torus against each bevel undecided (PF7435)
-        (
-            "groove_tip_in_sphere",
-            &["torus_tilt_wrap", "torus_tilt_between"],
-            Passing::Undecided,
         ),
         // no truth is known
         (

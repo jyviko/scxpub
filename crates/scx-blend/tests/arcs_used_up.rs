@@ -719,27 +719,24 @@ fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
     assert!(full.list.is_empty(), "{:?}", full.list);
 }
 
-/// Where the Boolean does not cross the two tori (row PF6453: small rounds under
-/// Prove) the round is refused, naming the vertex, never the ball rolled over it.
+/// The small rounds under Prove too, and 0.05 and 0.1 under both (row PF6453): one torus's rim
+/// dips past the other beside their node, the survey seeds both its crossings there, and the arcs
+/// from the node end at them. These were refused, naming the vertex.
 #[test]
-fn a_touch_not_crossed_is_refused_there() {
+fn small_rounds_at_the_touch_are_proved() {
     let b = capped(touch(), [0.0; 3]);
-    for (s, proofs) in [
-        (0.25, Proofs::Prove),
-        (0.5, Proofs::Prove),
-        (0.75, Proofs::Prove),
+    let edges = all_of(&b);
+    for (s, truth, proofs) in [
+        (0.05, 7_720.531_023_610, Proofs::Prove),
+        (0.05, 7_720.531_023_610, Proofs::Sample),
+        (0.1, 7_720.472_053_982, Proofs::Prove),
+        (0.1, 7_720.472_053_982, Proofs::Sample),
+        (0.25, 7_720.063_541_951, Proofs::Prove),
+        (0.5, 7_718.615_190_696, Proofs::Prove),
+        (0.75, 7_716.203_484_217, Proofs::Prove),
     ] {
-        match built(&b, &[round(all_of(&b), s)], proofs) {
-            Err(InsertError::Unrolled { overflow, why }) => {
-                let Overflow::Touches { vertex: at, .. } = *overflow else {
-                    panic!("round {s}: {overflow:?}")
-                };
-                assert_eq!(why, RollWhy::TouchUncut { vertex: at });
-                assert_eq!(b.vertex(at).unwrap().edges().count(), 4);
-            }
-            Err(e) => panic!("round {s} {proofs:?}: {e}"),
-            Ok(got) => panic!("round {s} {proofs:?}: built, {}", vol(&got.done.body)),
-        }
+        let got = built(&b, &[round(edges.clone(), s)], proofs).unwrap();
+        holds(&got, truth, WITHIN, &edges, &format!("s {s} {proofs:?}"));
     }
 }
 
@@ -783,7 +780,6 @@ fn the_body_runs_through_the_touch_without_a_jump() {
 /// node where their rails meet on the ball, and whether the Boolean settles it turns on where
 /// its window ends beside it. None of these sizes was built before the rounds met in a line.
 #[test]
-#[ignore = "PF6453: the Boolean leaves the node of the two rounds' tori unresolved"]
 fn the_body_runs_through_the_touch_half_a_nanometre_above_it() {
     runs_through(5e-7, 7_712.815_767_453);
 }
@@ -875,7 +871,6 @@ fn chamfers_of_whole_circles_that_cross_meet_in_a_sharp_line() {
 }
 
 #[test]
-#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
 fn rounds_of_whole_circles_that_cross_meet_in_a_sharp_line() {
     all_six(
         round,
@@ -885,6 +880,34 @@ fn rounds_of_whole_circles_that_cross_meet_in_a_sharp_line() {
             (13.4, 3.0, 7_339.334_376_747, 8),
             (13.4, 4.0, 7_279.454_147_986, 8),
             (14.1, 0.25, 7_706.904_656_492, 8),
+        ],
+    );
+}
+
+/// Just past the size where they begin to cross, 1.792: at the ends of a sharp line the two tori
+/// bend nearly alike, their curvatures a fiftieth of either apart (row PF6453).
+#[test]
+fn rounds_that_only_just_cross_meet_in_a_sharp_line() {
+    all_six(
+        round,
+        &[
+            (13.4, 1.805, 7_384.030_427_779, 8),
+            (13.4, 1.81, 7_383.899_902_663, 8),
+            (13.4, 1.82, 7_383.637_491_943, 8),
+            (13.4, 1.83, 7_383.373_264_205, 8),
+            (13.4, 1.85, 7_382.839_344_065, 8),
+        ],
+    );
+}
+
+/// Sizes a little further past it (row PF6453).
+#[test]
+fn rounds_a_little_past_the_first_crossing_meet_in_a_sharp_line() {
+    all_six(
+        round,
+        &[
+            (13.4, 2.1, 7_375.542_309_077, 8),
+            (13.4, 2.2, 7_372.295_872_868, 8),
         ],
     );
 }
@@ -902,7 +925,6 @@ fn blends_that_take_the_last_of_the_ball_meet_at_corners() {
 }
 
 #[test]
-#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
 fn rounds_that_take_the_last_of_the_ball_meet_at_corners() {
     all_six(round, &[(13.4, 6.0, 7_086.889_429_541, 0)]);
 }
@@ -1006,7 +1028,6 @@ fn rounds_asked_apart_that_stand_clear_are_each_whole() {
 
 /// Two rounds of [`only_the_circles_that_cross_are_joined`], and the ball off centre.
 #[test]
-#[ignore = "PF6453: the Boolean leaves the two rounds' tori unresolved near a line's end"]
 fn only_the_rounds_that_cross_are_joined() {
     let b = capped(13.4, [0.0; 3]);
     let two: Vec<EdgeId> = arcs(&b)
@@ -1014,17 +1035,31 @@ fn only_the_rounds_that_cross_are_joined() {
         .filter(|a| a.1 == [1, 0, 0] || a.1 == [0, 0, 1])
         .map(|a| a.0)
         .collect();
+    // A circle's two arcs are one edge once its ball's seam is off them: its face names the lower.
+    let lower: Vec<EdgeId> = [[1, 0, 0], [0, 0, 1]]
+        .iter()
+        .filter_map(|n| arcs(&b).iter().filter(|a| a.1 == *n).map(|a| a.0).min())
+        .collect();
+    assert_eq!(lower.len(), 2);
+    let on = |n: [i32; 3]| {
+        arcs(&b)
+            .iter()
+            .filter(|a| a.1 == n && two.contains(&a.0))
+            .count()
+    };
+    assert_eq!((two.len(), on([1, 0, 0]), on([0, 0, 1])), (3, 2, 1));
     let off = capped(13.4, [0.5, 0.0, 0.0]);
     let all = all_of(&off);
+    assert_eq!(all.len(), 7);
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for (b, edges, s, truth) in [
-            (&b, &two, 2.5, 7_390.926_591_121),
-            (&off, &all, 2.0, 7_362.910_425_835),
+        for (b, edges, named, s, truth) in [
+            (&b, &two, &lower, 2.5, 7_390.926_591_121),
+            (&off, &all, &all, 2.0, 7_362.910_425_835),
         ] {
             let what = format!("size {s}, {proofs:?}");
             let got = built(b, &[round(edges.clone(), s)], proofs)
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
-            holds(&got, truth, WITHIN, edges, &what);
+            holds(&got, truth, WITHIN, named, &what);
         }
     }
 }

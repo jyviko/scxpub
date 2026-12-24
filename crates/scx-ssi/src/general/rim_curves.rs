@@ -54,7 +54,7 @@ use super::loops::{Seed, Side, Site, Survey};
 use super::march::{Along, Rule, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
-use super::region::{Region, may_share};
+use super::region::{Region, SidesSay, sides_say};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, in_contact,
@@ -299,8 +299,9 @@ pub(super) fn rim_stretches(
 }
 
 /// Whether [`Pair::touches_within`] holds the first touch along a side of the two nets to be
-/// whole within `band`, or within the pair's coincidence where none is given; `None` where the
-/// sides hold no touch.
+/// whole within `band`, or within the pair's coincidence where none is given, and whether
+/// [`Pair::touches_alone`] holds it to be alone, the nets standing for no other surfaces; `None`
+/// where the sides hold no touch.
 #[cfg(test)]
 pub(super) fn first_touch_is_whole(
     [a, b]: [&Surface; 2],
@@ -308,7 +309,7 @@ pub(super) fn first_touch_is_whole(
     acc: [Accuracy; 2],
     res: Resolution,
     band: Option<f64>,
-) -> Option<bool> {
+) -> Option<[bool; 2]> {
     let tol = coincident(res, acc[0], acc[1]).mm();
     let images = Sides::imaged([a, b], [ae, be]).images;
     let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
@@ -316,7 +317,10 @@ pub(super) fn first_touch_is_whole(
     let near = Length::from_mm(tol);
     let found = rims(pair.s, pair.e, res, near, pair.proofs(), &mut budget, &stop).ok()??;
     let touch = found.stretches.iter().find(|s| s.kind == Kind::Tangent)?;
-    Some(pair.touches_within(touch, band.unwrap_or(tol)))
+    Some([
+        pair.touches_within(touch, band.unwrap_or(tol)),
+        pair.touches_alone(std::slice::from_ref(touch)),
+    ])
 }
 
 /// The along reading's answer (`Ok`), or the touch's point where it gives none (`Err`).
@@ -415,7 +419,7 @@ pub(super) fn rim_stretch(
     // of the pair fill curves and areas, which the survey halves without end (a notch's top 1e-8
     // off a sheet's wall, cut by the wall's seam: over 60 s, or a refusal once it reached one it
     // could not decide). Chosen up front, by a side's point inside the other patch
-    // ([`may_share`]), for patches that are NURBS as given, whose region is proved
+    // ([`sides_say`]), for patches that are NURBS as given, whose region is proved
     // ([`Region::of`]); a closed form's image keeps the search first, which answers pairs of
     // spheres that the sides' answer leaves unresolved.
     //
@@ -426,7 +430,18 @@ pub(super) fn rim_stretch(
     // perf: such a pair's sides are read here rather than after the survey, and are not read
     // again; one with no region (a side touching along the other to second order) pays them
     // before a survey that might have answered without.
-    if pair.own && may_share(pair.s, pair.e, tol) {
+    //
+    // So are, under the sampled rule, two patches that touch along a side of both (row PF8168):
+    // every point of it is a critical point of the pair, and the survey halves along all of it
+    // only to refuse the pair, which the sides then answer. Not where a second line runs beside
+    // the touch: that pair is the survey's.
+    let first = pair.own
+        && match sides_say(pair.s, pair.e, tol) {
+            SidesSay::MayShare => true,
+            SidesSay::Tangent => rule.samples(),
+            SidesSay::Nothing => false,
+        };
+    if first {
         let found = match pair.rims(budget, stop)? {
             Some(found) if found.undecided.is_empty() => found,
             found => {
@@ -451,6 +466,25 @@ pub(super) fn rim_stretch(
             .as_ref()
             .map_or_else(|| pair.touching(&found), Region::witness);
         let Some(at) = at else {
+            // A side read tangent answers the pair here, before the survey, as the pin traces
+            // its boundary start points before it searches the interior (`do_trace`; two pairs
+            // of oval walls that meet along the line their seams share spent 1.3M units in the
+            // survey). Only where nothing else meets beside the touch ([`Pair::touches_alone`],
+            // row PF8455): the sides read a second line so near as a part of the touch, and it
+            // would be lost without a word. Any other pair, and one with no answer, goes to the
+            // survey as before.
+            // perf: a pair the sides do not answer builds from them twice; the condition reads a
+            // curvature enclosure at each station of the touch.
+            if rule.samples() && pair.touches_alone(&found.stretches) {
+                match pair.answer_beside(found.clone(), None, budget, stop) {
+                    Ok((t, owed)) => {
+                        let off = sides.images.map(|i| i.map(|(_, d)| d));
+                        return Ok(Ok(Ok((widened(t, off), owed))));
+                    }
+                    Err(Cut::Undecided) => {}
+                    Err(Cut::End(e)) => return Err(e),
+                }
+            }
             sides.found = Found::Apart(found);
             return Ok(Err(sides));
         };
@@ -797,18 +831,46 @@ impl Pair<'_> {
     // perf: a curvature enclosure at each station, for a start beside a touch. The first station
     // that parts the walls ends it.
     fn touches_within(&self, s: &Stretch, band: f64) -> bool {
+        self.holds_along(s, |f, bend| f.gap + f.rate * f.rate / (2.0 * bend) <= band)
+    }
+
+    /// Whether `stretches` are touches, one at least, and no other line of the pair runs beside
+    /// one of them (row PF8455): all along each, the walls meet again within the coincidence of
+    /// it across, where the two lines are one, or so near that the fits' own errors explain it
+    /// ([`Pair::touches_within`]). The depth between the lines tells nothing here: two nets that
+    /// cross 2e-5 apart stand 1e-11 apart between.
+    ///
+    /// With the walls `gap` apart at the foot, closing at `rate` and bending apart by `bend` or
+    /// more, they meet no further across than `(rate + sqrt(rate^2 + 2 bend gap)) / bend`. Read
+    /// at the stations of [`Pair::touches_within`], so sampled as it is. It says nothing of
+    /// the pair away from the touch, which is searched ([`Pair::rest`]).
+    fn touches_alone(&self, stretches: &[Stretch]) -> bool {
+        let across = |f: &SideFoot<'_>, bend: f64| {
+            (f.rate + (f.rate * f.rate + 2.0 * bend * f.gap).sqrt()) / bend
+        };
+        !stretches.is_empty()
+            && stretches.iter().all(|s| {
+                s.kind == Kind::Tangent
+                    && (self.holds_along(s, |f, bend| across(f, bend) <= self.tol)
+                        || (self.fit > 0.0 && self.touches_within(s, self.fit)))
+            })
+    }
+
+    /// Whether `holds` of the walls at every station of `s` ([`Pair::touches_within`]), given the
+    /// foot there and the least the walls bend apart about it; not where they may not bend apart.
+    fn holds_along(&self, s: &Stretch, holds: impl Fn(&SideFoot<'_>, f64) -> bool) -> bool {
         let (own, side) = s.on;
-        let deep = |t: f64| {
+        let at = |t: f64| {
             let f = side_foot(self.s, own, side, &s.pcurves, t)?;
             let bend = f.bend(self.tol)?;
             let least = if bend.lo > 0.0 { bend.lo } else { -bend.hi };
-            (least > 0.0).then(|| f.gap + f.rate * f.rate / (2.0 * least))
+            Some(least > 0.0 && holds(&f, least))
         };
         self.knots_along(s).windows(2).all(|w| {
             let &[lo, hi] = w else { return false };
             (0..=TOUCH_STEPS).all(|i| {
                 let t = lo + (hi - lo) * f64::from(i) / f64::from(TOUCH_STEPS);
-                deep(t).is_some_and(|d| d <= band)
+                at(t) == Some(true)
             })
         })
     }
@@ -2161,7 +2223,10 @@ mod once_tests {
             let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
             let images = Sides::imaged(s, e).images;
             let pair = Pair::of(s, &images, e, acc, res, tol, Rule::CERTIFIED);
-            assert!(pair.own && may_share(pair.s, pair.e, tol), "{case}");
+            assert!(
+                pair.own && sides_say(pair.s, pair.e, tol) == SidesSay::MayShare,
+                "{case}"
+            );
 
             let mut once = Budget::unlimited();
             let found = pair.rims(&mut once, &stop).unwrap().unwrap();

@@ -110,6 +110,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::{Surface, SurfaceError};
 
+use crate::analytic::{self, Contact};
 use crate::error::{Refusal, SingularKind, SsiError};
 pub use cover::{ball_cover, image_slack};
 use loops::Judged;
@@ -761,8 +762,59 @@ fn crossing_by(
     )
 }
 
-/// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
+/// [`moved_in`]'s answer, owing [`Owed::BesideTangent`] where it is tangent curves alone for a wall
+/// along a plane that may meet the plane beside them (PF7402): a tangent curve claims to be near both
+/// surfaces, not that no crossing is beyond the coincidence from it ([`CurveBound::ToSurfaces`]), and
+/// the wall's own heights tell where one may be ([`analytic::beside_tangents`]). What the tracing owes
+/// too stays beside it ([`Traced::may_meet_beside`]).
+///
+/// [`CurveBound::ToSurfaces`]: traced::CurveBound::ToSurfaces
 fn moved(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+    refuses_loose: bool,
+    store: Option<&mut CellStore>,
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, Option<Owed>), SsiError> {
+    let (mut t, owed) = moved_in(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        gaps,
+        crossings,
+        res,
+        within,
+        sampled,
+        refuses_loose,
+        store,
+        rule,
+        budget,
+        stop,
+    )?;
+    let tangent = |b: &Branch| b.contact() == Contact::Tangent;
+    if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
+        let tol = coincident(res, acc[0], acc[1]);
+        if analytic::beside_tangents([a, b], [ae, be], tol, &t.branches).is_some() {
+            t.may_meet_beside();
+        }
+    }
+    Ok((t, owed))
+}
+
+/// [`intersect`], or [`intersect_sampled`] when `sampled`, in the pair's own frame.
+fn moved_in(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
@@ -1530,6 +1582,8 @@ fn leaves_marched(
         touches: m.grazed,
         coincident: Vec::new(),
         owed: sampled_seeds(m.owed, rule, false, found),
+        also: Vec::new(),
+        beside: false,
         start_unheld: false,
         strips: Vec::new(),
         by_fits: false,
@@ -2281,6 +2335,8 @@ fn settled_to(
                 .into_iter()
                 .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
                 .min(),
+            also: Vec::new(),
+            beside: false,
             start_unheld: false,
             strips: Vec::new(),
             by_fits: false,

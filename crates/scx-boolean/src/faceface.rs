@@ -46,6 +46,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
+use scx_bodyq::BodyqError;
 use scx_brep::{
     Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
@@ -54,6 +55,7 @@ use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -3033,12 +3035,18 @@ fn walls_cross(
 /// to another edge parts a sliver from the face that is as long as it is, though its wall touches `g` all along (a groove's round
 /// lying a hair off a wedge's face), and is kept.
 ///
+/// An edge the two surfaces are proved tangent all along, smooth or folded back to a knife edge, is no
+/// rim ([`tangent_along`]): there the face itself runs on within `reach` of `w` for as far as the
+/// root of `reach` times its radius, so a piece near `w` is not near the edge. Two rounds that
+/// start from one plane and cross 2e-6 under it meet in a sharp line half a millimetre long, 2e-3
+/// from both their edges (PF6453).
+///
 /// The walls are asked over `w`'s box grown to hold the whole piece: every point of it is within
 /// `far` of the merged point, on `w`'s edge, so its foot on `w` is within `2 far + reach` of that
 /// box along `w` (an arc is at most `pi / 2` chords). A wall that runs on smooth from the piece's
 /// own face (a face cut in its own plane) is so read where the piece is, and crosses there.
 // perf: an enclosed height over a wall for each open end, and one between. For a kept piece of a pair with a tangent merged point on an edge of either face: one
-// curve-surface gap search per wall across that edge, and one closed form where the piece is
+// proof of the surfaces tangent along its edge, a curve-surface gap search per wall across that edge, and one closed form where the piece is
 // within the reach of it.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn along_a_touch(
@@ -3100,7 +3108,9 @@ fn along_a_touch(
                     let Some(we) = scx_surface::grown_to_hold(w.surface(), we, along) else {
                         continue;
                     };
-                    if !leaves_over(w, ed, curve, (t, ends.map(|i| i.is_none())), q.at) {
+                    if !leaves_over(w, ed, curve, (t, ends.map(|i| i.is_none())), q.at)
+                        || tangent_along([mine.face, w], ed, budget, stop)?
+                    {
                         continue;
                     }
                     let aim = Aim::Against(reach);
@@ -3128,6 +3138,40 @@ fn along_a_touch(
         }
     }
     Ok(None)
+}
+
+/// Whether the surfaces of two faces of the edge `ed` are proved tangent all along it, whichever way
+/// the body turns there: smooth, or folded back to a knife edge ([`scx_bodyq::tangent_between`],
+/// enclosed normals). `false` is "not proved".
+fn tangent_along(
+    faces: [Face<'_>; 2],
+    ed: Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return Ok(false);
+    };
+    let images = faces.map(|f| {
+        let mut on = f.uses().filter(|u| u.edge().id() == ed.id());
+        on.find_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some((curve, u.sense())),
+            UseGeom::Point(_) => None,
+        })
+    });
+    let [a, b] = faces;
+    for turned in [false, true] {
+        let sides = [(a.surface(), a.id(), false), (b.surface(), b.id(), turned)];
+        let angle = PARALLEL_ANGLE_RAD;
+        match scx_bodyq::tangent_between(curve, *interval, sides, images, angle, budget, stop) {
+            Ok(scx_bodyq::Tangency::Tangent { .. }) => return Ok(true),
+            Ok(_) => {}
+            Err(BodyqError::Exhausted { limit }) => return Err(BooleanError::Exhausted { limit }),
+            Err(BodyqError::Cancelled) => return Err(BooleanError::Cancelled),
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the piece `t` of `curve` is proved to cross the wall `w` between a place on it by `q` and
@@ -12281,8 +12325,11 @@ pub(crate) fn net_line_crossings(
     // the end its root is proved past
     let end = if beyond.t_box.max() < interval.min() {
         interval.min()
-    } else {
+    } else if beyond.t_box.min() > interval.max() {
         interval.max()
+    } else {
+        // `over` also answers none where the root's own point is not finite: past neither end.
+        return Ok(None);
     };
     let at = l.point(end);
     let apart = crossing.point.distance(at) - crossing.bound;
@@ -16884,6 +16931,7 @@ mod kept_at_touch_tests {
             point: Point3::new(xs[i], y[i], 0.0),
             uv: [Point2::new(xs[i], y[i].max(0.0)); 2],
             kind: NodeKind::Tangent,
+            owed: None,
         };
         met.nodes = vec![node(0), node(3)];
         met.branches = vec![Branch {

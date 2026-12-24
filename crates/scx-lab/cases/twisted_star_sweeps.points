@@ -949,8 +949,7 @@ point arc30_root_vertex
   expect match
 
 point arc30_root_vertex_nurbs
-  note NURBS twin of arc30_root_vertex: The three edges at a root of the end cap: the pin builds the twin too, 5686.817945. Failure: scx refuses the images of faces it rounds.
-  row PF7124
+  note NURBS twin of arc30_root_vertex: The three edges at a root of the end cap, 5686.817946 by both kernels and by slices of the solid without a kernel.
   mode sample
   param L 10.0
   param ang 90.0
@@ -971,10 +970,7 @@ point arc30_root_vertex_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":3881.9404855279217,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5686.8179453947305}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
-  twin scx PF7124 verdict right=analytic
-  equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces, 5686.817946 as derived without a kernel (0.000160 mm3 short before PF6826), and refuses the images
+  expect match
 
 point arc10_tips
   note The 4 tips rounded, rp 10: V = 1892.358404 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
@@ -1688,8 +1684,7 @@ point arc9_hole_vertex
   expect truth 1706.469017 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_hole_vertex_nurbs
-  note NURBS twin of arc9_hole_vertex: Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis. The pin builds them on a body that counts the tip's part negative. Failure: scx refuses.
-  row PF7124
+  note NURBS twin of arc9_hole_vertex: Brett's report (PF7090): the three edges at a hole corner of the end cap, the tip past the bend's axis: 1706.469017, the untwisted body's 1706.468221 and the corner's 0.000796 by slices parallel to the cap, no kernel in either, the same to 1e-6 at two step sizes. The pin builds them on a body that counts the tip's part negative.
   mode sample
   param L 10.0
   param ang 90.0
@@ -1710,11 +1705,7 @@ point arc9_hole_vertex_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":1336.1833091177175,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1706.0453565680903}
-  pin_wrong controlled-sweep-past-arc-axis truth 1706.469017
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
-  twin scx PF7124 verdict right=analytic
-  equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces, 1706.469018 where the derived volume is 1706.469017, and refuses the images
+  expect truth 1706.469017 tol 0.0001 bug controlled-sweep-past-arc-axis
 
 point arc9_all
   note Brett's report (PF7090): every edge along the path and on the caps, the tip past the bend's axis. Neither kernel builds them. Failure: scx refuses.
@@ -1766,7 +1757,7 @@ point arc9_all_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":1,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":1,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point arc30_caps
   note Rounds on the 32 cap edges of the star round an arc clear of its axis: both kernels build them, 5685.4947.
@@ -1891,8 +1882,7 @@ point arc30_hole_vertex
   expect match
 
 point arc30_hole_vertex_nurbs
-  note NURBS twin of arc30_hole_vertex: The three edges at a hole corner of the end cap: the pin builds them, scx refuses. Failure: scx refuses.
-  row PF7124
+  note NURBS twin of arc30_hole_vertex: The three edges at a hole corner of the end cap: both kernels build them, 5687.020021 by slices of the solid without a kernel.
   mode sample
   param L 10.0
   param ang 90.0
@@ -1913,10 +1903,7 @@ point arc30_hole_vertex_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":3880.549686892812,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":5687.020019958136}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
-  twin scx PF7124 verdict right=analytic
-  equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
+  expect match
 
 point arc30_all
   note Every edge along the path and on the caps, the bend clear of the section: both kernels build them. The volume integrated by slices, without a kernel, is 5677.852553, the pin 3.1e-4 below it.
@@ -1944,8 +1931,7 @@ point arc30_all
   expect match
 
 point arc30_all_nurbs
-  note NURBS twin of arc30_all: Every edge along the path and on the caps, the bend clear of the section: the pin builds them, scx refuses. Failure: scx refuses.
-  row PF7124
+  note NURBS twin of arc30_all: Every edge along the path and on the caps, the bend clear of the section: both kernels build them. The volume integrated by slices, without a kernel, is 5677.852553, the pin 3.1e-4 below it.
   mode sample
   param L 10.0
   param ang 90.0
@@ -1966,7 +1952,54 @@ point arc30_all_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":3752.9271984842135,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":5677.852245197811}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
-  twin scx PF7124 verdict right=analytic
-  equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the analytic faces and refuses the images
+  expect match
+  twin scx PF8418 patches right=both
+  equivalence required the bodies are one solid, area and volume alike to 3e-6: eight of the cap rounds at the roots are cut into one patch more on the images
+
+point segment_hole_chord
+  note A block with a circle segment's hole swept round an axis 2 from the circle's centre, the hole's flat wall rounded 0.2 where it meets the end cap (PF7530): the round ends on the long wall, 110 degrees of one arc, carried on. 2496.612038 by an integral without a kernel; both kernels build it.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges chord
+  param hole on
+  param nurbs off
+  param path arc
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 2.0
+  param scale 1.0
+  param section segment
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":1800.6558749269473,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":2496.612037751954}
+  expect match
+
+point segment_hole_chord_nurbs
+  note NURBS twin of segment_hole_chord: A block with a circle segment's hole swept round an axis 2 from the circle's centre, the hole's flat wall rounded 0.2 where it meets the end cap (PF7530): the round ends on the long wall, 110 degrees of one arc, carried on. 2496.612038 by an integral without a kernel; both kernels build it.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges chord
+  param hole on
+  param nurbs on
+  param path arc
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 2.0
+  param scale 1.0
+  param section segment
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":1800.6558945666673,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":2496.6120377519546}
+  expect match

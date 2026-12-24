@@ -712,22 +712,32 @@ impl Draft {
     /// pcurves run on over `keep`'s interval: where `kept` holds the face's pcurves as the face
     /// holds them ([`Draft::kept_uses`]: the exact writer has none for some, e.g. an ellipse on a
     /// NURBS net that an affine map made of a sphere, its seam's pcurves the map's angle lines),
-    /// the two pieces are pieces of a seam of the face (each used both ways on it), and in each
-    /// sense the pieces, `pieces` (`keep`'s, as [`KeptUses::take`] took them) and `gone`'s, are
-    /// one iso line of the surface whose intervals run on, as [`Draft::join_edges_at`] joins a
-    /// face's two uses. Only a seam: other held pieces (a joined top's, a coil's crest) are left
-    /// to the writer, which leaves those vertices as the pin does. The joined use's bound is the larger of the two. The pin drops the
+    /// the two pieces are pieces of a seam of the face (each used both ways on it), or of an end
+    /// of its surface (each used once, along one end of the surface's domain: the seam between
+    /// two walls of one drafted outline, row PF8167), and in each sense there the pieces,
+    /// `pieces` (`keep`'s, as [`KeptUses::take`] took them) and `gone`'s, are one iso line of
+    /// the surface whose intervals run on, as [`Draft::join_edges_at`] joins a face's two uses.
+    /// Other held pieces (a joined top's, a coil's crest) are left to the writer, which leaves
+    /// those vertices as the pin does. The joined use's bound is the larger of the two: on an end
+    /// of the surface each piece's bound must already be about the joined pcurve and the joined
+    /// curve, so there the pieces are one pcurve to the bit, their intervals meet and end where
+    /// `keep`'s does to the bit, and `one_curve` says both edges were one parametrized curve, the
+    /// joined edge's record true of both. Lines a rounding apart are not one: a net may be that
+    /// steep beside its end. Nor may a piece that states no length take a finer one from the
+    /// other ([`Recorded::larger_covers`]). The pin drops the
     /// joined edge's curve onto the face again (`delete_topological_vertex_joining`,
     /// `get_or_create_uv_trim_curve`); the pieces' pcurves run on are the pcurve of the joined
     /// curve, so nothing is fitted. `kept` is unchanged where the face's uses are exact
     /// (the writer resolves the joined use from its curve), `keep` is not live, the pieces are
-    /// not a seam's, or a sense's pieces are not one iso line running on.
+    /// not a seam's or an end's, or a sense's pieces are not one iso line running on.
     pub fn kept_run_on(
         &self,
+        surface: &Surface,
         kept: &mut KeptUses,
         pieces: &KeptUses,
         keep: EdgeId,
         gone: EdgeId,
+        one_curve: bool,
         doc: &Document,
     ) {
         let Some(edge) = self.edge(keep) else {
@@ -757,14 +767,20 @@ impl Draft {
             _ => None,
         };
         let mut joined = Vec::with_capacity(2);
+        let (mut one_way, mut on_end) = (false, false);
         for forward in [true, false] {
             let (a, b) = (
                 pieces.items.get(&(keep, forward)),
                 kept.items.get(&(gone, forward)),
             );
-            // Both senses: the edge is a seam of the face.
-            let (Some(a), Some(b)) = (a, b) else {
-                return;
+            // Both senses: the edge is a seam of the face. One: a side of it.
+            let (a, b) = match (a, b) {
+                (Some(a), Some(b)) => (a, b),
+                (None, None) => {
+                    one_way = true;
+                    continue;
+                }
+                _ => return,
             };
             let (Some((ga, ba)), Some((gb, bb))) = (geom(a), geom(b)) else {
                 return;
@@ -790,6 +806,10 @@ impl Draft {
             if iso_at(&pc, 0).is_none() && iso_at(&pc, 1).is_none() {
                 return;
             }
+            on_end = one_curve
+                && is_one_run(first, then, *interval)
+                && is_at_end(surface, &pc)
+                && Recorded::larger_covers(ba.as_deref(), bb.as_deref(), doc.resolution().zone());
             let kind = Kind::Curve {
                 pc,
                 interval: over,
@@ -803,6 +823,9 @@ impl Draft {
                 Sense::Reversed
             };
             joined.push(((keep, forward), Item::new(&edge, sense, kind, zone)));
+        }
+        if one_way && !on_end {
+            return;
         }
         kept.items.extend(joined);
     }
@@ -3487,6 +3510,34 @@ pub(crate) fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2
     }
 }
 
+/// Whether `a` and then `b` are the one pcurve over the two parts of `whole`, all to the bit.
+fn is_one_run(a: &UseGeom, b: &UseGeom, whole: Extent1d) -> bool {
+    let (
+        UseGeom::Pcurve {
+            curve: ca,
+            interval: ia,
+        },
+        UseGeom::Pcurve {
+            curve: cb,
+            interval: ib,
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    ca == cb && ia.max() == ib.min() && [ia.min(), ib.max()] == [whole.min(), whole.max()]
+}
+
+/// Whether `pc` runs along an end of `surface`'s own domain, one it has (no closed direction's
+/// seam): an iso line ([`iso_at`]) at that end's parameter.
+fn is_at_end(surface: &Surface, pc: &Curve2) -> bool {
+    let d = surface.domain();
+    [d.u, d.v].into_iter().enumerate().any(|(k, d)| match d {
+        ParamDomain::Bounded(e) => iso_at(pc, k).is_some_and(|c| c == e.min() || c == e.max()),
+        _ => false,
+    })
+}
+
 /// Where `pc` stands across direction `d` (`0` for `u`), if it is an iso line there: a
 /// [`Line2`] whose direction has no `d` component, or an [`AngleLine2`] of no rate whose
 /// angle runs along the other direction (a cylinder's ruling, a sphere's or torus's
@@ -4726,7 +4777,7 @@ impl Fitter<'_> {
     /// against its own aim only, so where that bracket still straddles `sum` the gap is
     /// asked against `sum` itself. The bracket's upper end where it is within `sum`;
     /// [`FitCause::OffSurface`] with the bracket reached where the curve is off past `sum`,
-    /// or is `sum` to within the search's width.
+    /// [`FitCause::AtAim`] where the search leaves that undecided, `sum` in its bracket.
     // perf: a second gap search, from the start rather than carried on from the fit's
     // (`curve_surface_gap_then`): it runs only where the fit refused the curve off its
     // surface with a bracket straddling `sum`, a refusal before (PF2028).
@@ -4751,7 +4802,8 @@ impl Fitter<'_> {
                 why: Short::Precision,
             }) => match b.exceeds(sum) {
                 Some(false) => Ok(b.upper()),
-                _ => Err(FitCause::OffSurface { bracket: b }),
+                Some(true) => Err(FitCause::OffSurface { bracket: b }),
+                None => Err(FitCause::AtAim { bracket: b }),
             },
             Err(e) => Err(FitCause::from_fit(&PcurveFitError::from(e))),
         }
@@ -4795,7 +4847,11 @@ impl Fitter<'_> {
                 Err(PcurveFitError::Missed { fit, .. }) if fit.bound.is_finite() => {
                     break (*fit, false);
                 }
-                Err(PcurveFitError::OffSurface { bracket }) if first => {
+                // Off past the aim, or not told from it (row PF8341): the larger fit's size is
+                // the distance's upper end either way, and that fit has its own bound.
+                Err(PcurveFitError::OffSurface { bracket } | PcurveFitError::AtAim { bracket })
+                    if first =>
+                {
                     first = false;
                     g = self
                         .off_by(curve, surface, interval, bracket, t.re + t.zone)
@@ -4924,8 +4980,15 @@ pub enum FitCause {
         /// The distance.
         within: f64,
     },
-    /// The curve is off the surface past the aim, by `bracket`.
+    /// The curve is off the surface by `bracket`, whose lower end reached the fit's cutoff within its
+    /// search's width ([`PcurveFitError::OffSurface`]), or is past D10's sum.
     OffSurface {
+        /// The distance's bracket.
+        bracket: Bracket,
+    },
+    /// Whether the curve is off the surface is not decided: `bracket` holds the threshold it was
+    /// asked at, the fit's cutoff ([`PcurveFitError::AtAim`]) or D10's sum.
+    AtAim {
         /// The distance's bracket.
         bracket: Bracket,
     },
@@ -4973,6 +5036,7 @@ impl FitCause {
             PcurveFitError::EmptyInterval { at } => Self::EmptyInterval { at },
             PcurveFitError::Aim { within } => Self::Aim { within },
             PcurveFitError::OffSurface { bracket } => Self::OffSurface { bracket },
+            PcurveFitError::AtAim { bracket } => Self::AtAim { bracket },
             PcurveFitError::ProceduralFace => Self::ProceduralFace,
             PcurveFitError::Jumps { at } => Self::Jumps { at },
             PcurveFitError::Defect { reason } => Self::Defect { reason },
@@ -5007,6 +5071,7 @@ impl FitCause {
             // the axis along it, whose angle the fit takes no limit of
             // (`PcurveFitError::PoleTangent`'s own kind, row `PF3739`).
             Self::ProceduralFace
+            | Self::AtAim { .. }
             | Self::Missed { .. }
             | Self::WideBand
             | Self::PoleTangent { .. } => ErrorKind::Unsupported,
@@ -5024,6 +5089,7 @@ impl FitCause {
             Self::EmptyInterval { .. } => "fit_pcurve_interval_empty",
             Self::Aim { .. } => "fit_pcurve_bad_aim",
             Self::OffSurface { .. } => "fit_pcurve_off_surface",
+            Self::AtAim { .. } => "fit_pcurve_at_aim",
             Self::ProceduralFace => "fit_pcurve_procedural_face",
             Self::Jumps { .. } => "fit_pcurve_jumps",
             Self::Defect { .. } => "fit_pcurve_defect",
@@ -5045,7 +5111,15 @@ impl fmt::Display for FitCause {
             Self::Aim { within } => write!(f, "aim {within} is not a positive distance"),
             Self::OffSurface { bracket } => write!(
                 f,
-                "curve is off the surface by {}..{} mm, past the aim",
+                "curve is off the surface by {}..{} mm, which reaches the fit's cutoff within its \
+                 search width",
+                bracket.lower(),
+                bracket.upper()
+            ),
+            Self::AtAim { bracket } => write!(
+                f,
+                "curve is {}..{} mm off the surface: the fit could not decide at its working \
+                 threshold",
                 bracket.lower(),
                 bracket.upper()
             ),
@@ -5500,6 +5574,212 @@ mod pole_turns {
                 let run = start.x - end.x;
                 assert!((run - (kept + step)).abs() < 1e-14, "{wide} {step}: {run}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod side_runs {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::cert::{Basis, Owed, Recorded};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+
+    use super::{Item, KeptUses, Kind};
+    use crate::draft::Draft;
+    use crate::record::{EdgeGeom, EdgeShape, VertexRecord};
+    use crate::{Document, EdgeId};
+
+    /// How far `u` the second piece's pcurve stands: within what two lines of one pcurve may.
+    const ASIDE: f64 = 1.0 / (1_u64 << 41) as f64;
+
+    /// `S(u, v) = (v, 2^16 u + 2^30 (u - ASIDE) h(v), 0)`, `u` in `[0, 2^-27]`, `h` linear
+    /// between 0, 0, 1, 0 at `v` = 0, 1, 1.5, 2. Its side `u = 0` is on the line `(t, 0, 0)` up
+    /// to `t` = 1 and leaves it after; `u = ASIDE` stays `2^-25` from it all along.
+    fn steep() -> Surface {
+        let wide = 1.0 / f64::from(1 << 27);
+        let points = [0.0, wide]
+            .into_iter()
+            .flat_map(|u| {
+                [(0.0, 0.0), (1.0, 0.0), (1.5, 1.0), (2.0, 0.0)].map(|(v, h)| {
+                    let y = f64::from(1 << 16) * u + f64::from(1 << 30) * (u - ASIDE) * h;
+                    [v, y, 0.0]
+                })
+            })
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, wide, wide]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.5, 2.0, 2.0]).unwrap(),
+            Net::new(2, 4, points).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    /// `S(u, v) = (v, u - 2^-18 h(v), 0)`, `u` in `[0, 1]`, `h` linear between 0 at `v` = 0, 1 and
+    /// 2, and 1 at `at`: its side `u = 0` is on the line `(t, 0, 0)` at both ends of both halves
+    /// and `2^-18` off it at `at`.
+    fn bumped(at: f64) -> Surface {
+        let vs = if at < 1.0 {
+            [0.0, at, 1.0, 2.0]
+        } else {
+            [0.0, 1.0, at, 2.0]
+        };
+        let points = [0.0, 1.0]
+            .into_iter()
+            .flat_map(|u| {
+                vs.map(|v| {
+                    let h = if v == at { 1.0 } else { 0.0 };
+                    [v, u - h / f64::from(1 << 18), 0.0]
+                })
+            })
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, vs[1], vs[2], 2.0, 2.0]).unwrap(),
+            Net::new(2, 4, points).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    type Record = Option<Arc<Recorded>>;
+
+    fn record(mm: f64, basis: Basis) -> Arc<Recorded> {
+        let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+        Arc::new(Recorded { acc, basis })
+    }
+
+    /// The joined use's record where [`Draft::kept_run_on`] joins two uses, used one way, of the
+    /// line `(t, 0, 0)` over `[0, 1]` and `[from, 2]` with the records `bounds`, the first at
+    /// `u = 0`, the second at `u = aside`; `None` where it leaves them.
+    fn run_on(
+        surface: &Surface,
+        (aside, from): (f64, f64),
+        [first, second]: [Record; 2],
+        one_curve: bool,
+    ) -> Option<Record> {
+        let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let mut draft = Draft::new();
+        let mut vertex = |x: f64| {
+            draft
+                .add_vertex(VertexRecord::new(Point3::new(x, 0.0, 0.0)))
+                .unwrap()
+        };
+        let ends = [vertex(0.0), vertex(2.0)];
+        // The edge as joined already, as the Boolean hands it over.
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap()),
+            interval: over(0.0, 2.0),
+        };
+        let keep = draft.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+        let gone = EdgeId::from_raw(keep.raw() + 1);
+        let held = |edge, u: f64, interval, bound| {
+            let kind = Kind::Curve {
+                pc: Curve2::Line(Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap()),
+                interval,
+                projected: false,
+                bound,
+                proof: None,
+            };
+            let item = Item {
+                edge,
+                sense: Sense::Forward,
+                kind,
+                start_budget: 1e-5,
+                end_budget: 1e-5,
+            };
+            KeptUses {
+                items: [((edge, true), item)].into(),
+                held: true,
+                ..KeptUses::new()
+            }
+        };
+        let pieces = held(keep, 0.0, over(0.0, 1.0), first);
+        let mut kept = held(gone, aside, over(from, 2.0), second);
+        let doc = Document::default();
+        draft.kept_run_on(surface, &mut kept, &pieces, keep, gone, one_curve, &doc);
+        let joined = kept.items.remove(&(keep, true))?;
+        let Kind::Curve { bound, .. } = joined.kind else {
+            panic!("{joined:?}");
+        };
+        Some(bound)
+    }
+
+    /// Two pieces along the end of a net join only where each one's bound is about the joined
+    /// pcurve and curve (row `PF8167`). The second piece here holds its bound of `2^-24` where it
+    /// is, `2^-41` beside the end; on the end itself, which the joined use would run along, the
+    /// net is `2^-11` from the edge.
+    #[test]
+    fn a_bound_is_not_carried_to_the_line_beside_it() {
+        let net = steep();
+        let off = |u: f64| net.point(Point2::new(u, 1.5)).y.abs();
+        let fine = 1.0 / f64::from(1 << 24);
+        assert!(off(ASIDE) < fine, "{}", off(ASIDE));
+        assert!(off(0.0) > 4e-4, "{}", off(0.0));
+
+        let joins = |at, one_curve| {
+            let both = [(); 2].map(|()| Some(record(fine, Basis::Stated)));
+            run_on(&net, at, both, one_curve).is_some()
+        };
+        assert!(joins((0.0, 1.0), true));
+        assert!(!joins((ASIDE, 1.0), true));
+        assert!(!joins((0.0, 1.0 + 1e-15), true), "a joint a rounding apart");
+        assert!(!joins((0.0, 1.0), false), "two curves");
+    }
+
+    /// A piece that states no length is within the body's resolution of its edge and may be
+    /// farther than the other piece states, here `2^-18` for `2^-24`: the two stay two, whichever
+    /// of them it is, and where its record is a debt with no length too. Pieces that both state
+    /// none join and still state none, owing what either owed; a length of the resolution or
+    /// more holds for both.
+    #[test]
+    fn a_piece_that_states_no_length_takes_no_finer_one() {
+        let owed = Basis::Decided {
+            owed: Owed::TangentTrace,
+        };
+        let debt = || Some(record(0.0, owed));
+        let zone = Document::default().resolution().zone().mm();
+        let fine = 1.0 / f64::from(1 << 24);
+        for (at, unstated_first) in [(0.5, true), (1.5, false)] {
+            let net = bumped(at);
+            let off = |v: f64| net.point(Point2::new(0.0, v)).y.abs();
+            assert!(off(at) > 60.0 * fine && off(at) < zone, "{}", off(at));
+            assert!(off(2.0 - at) < fine, "{}", off(2.0 - at));
+
+            let run = |stated: Record, unstated: Record| {
+                let both = if unstated_first {
+                    [unstated, stated]
+                } else {
+                    [stated, unstated]
+                };
+                run_on(&net, (0.0, 1.0), both, true)
+            };
+            for unstated in [None, debt()] {
+                for stated in [record(fine, Basis::Stated), record(0.0, Basis::Stated)] {
+                    assert_eq!(
+                        run(Some(stated), unstated.clone()),
+                        None,
+                        "{at} {unstated:?}"
+                    );
+                }
+            }
+            assert_eq!(run(None, None), Some(None));
+            assert_eq!(run(None, debt()), Some(debt()));
+            assert_eq!(run(debt(), None), Some(debt()));
+            let wide = Some(record(2.0 * zone, Basis::Stated));
+            assert_eq!(run(wide.clone(), None), Some(wide.clone()));
+            assert_eq!(run(wide, debt()), Some(Some(record(2.0 * zone, owed))));
         }
     }
 }

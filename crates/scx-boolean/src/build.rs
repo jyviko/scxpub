@@ -1045,7 +1045,7 @@ fn selected(
     let strip_copies = crate::removed::strip_copies(
         ops,
         &m.draft,
-        &cls.strips,
+        (&cls.strips, &cls.strip_gaps),
         &cls.owner,
         &cls.class,
         &m.pieces,
@@ -1227,6 +1227,28 @@ fn selected(
                             off.insert(g, bound);
                             continue;
                         }
+                        // PF6749: a bent piece's strip with a plane, or the plane's with it, by the
+                        // bound the pair was read as one place by, which holds from either
+                        // ([`crate::classify::Classes::strip_gaps`]): a net dipping 5e-6
+                        // into a block's top, intersected, is gone as the cylinder is.
+                        let bent = |s: &Surface| {
+                            !matches!(
+                                s,
+                                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_)
+                            )
+                        };
+                        if (bent(face.surface()) || bent(piece.surface()))
+                            && let Some((_, &gap)) = cls.strip_gaps.iter().find(|(pair, _)| {
+                                pair.contains(&f)
+                                    && pair
+                                        .iter()
+                                        .any(|q| cls.owner.get(q) == Some(&(side.other(), g)))
+                            })
+                            && gap < zone
+                        {
+                            off.insert(g, gap);
+                            continue;
+                        }
                         // PF3987: a procedural piece or face across, by the certified sheet
                         // bound: the lens strips of a thread turned 1e-9 into a rod, dropped
                         // as a pair, within 2.8e-6 of the other's face.
@@ -1309,11 +1331,23 @@ fn selected(
             });
         }
     }
+    let zone = ops.a.resolution().zone().mm();
     let (left_out, dents) =
         crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
     // The pairs whose film is recorded here: a wall opened at a pinch of the same pair is
     // that film (below).
     let mut filmed: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    // PF6749: how far the strips of each pair of faces stand apart at most: a strip is one place
+    // within the coincidence, past the zone where a face's own accuracy widens that.
+    let mut strip_depth: BTreeMap<[FaceId; 2], f64> = BTreeMap::new();
+    for pieces in &cls.strips {
+        let [Some(&(_, fa)), Some(&(_, fb))] = pieces.map(|p| cls.owner.get(&p)) else {
+            return Err(defect());
+        };
+        let gap = *cls.strip_gaps.get(pieces).ok_or_else(defect)?;
+        let most = strip_depth.entry([fa, fb]).or_insert(gap);
+        *most = most.max(gap);
+    }
     for film in &left_out {
         let on: Vec<FaceId> = [(Side::A, film.faces[0]), (Side::B, film.faces[1])]
             .iter()
@@ -1331,7 +1365,13 @@ fn selected(
         m.draft.note_removed(Removed {
             how: film.how,
             area: film.area,
-            bound: film.volume,
+            // the strips' own gap where a face's accuracy widens it past what the film is
+            // read to (PF6749)
+            bound: film.volume.max(
+                strip_depth
+                    .get(&film.faces)
+                    .map_or(0.0, |&gap| film.area * gap),
+            ),
         });
         filmed.insert(film.faces);
     }
@@ -1342,7 +1382,6 @@ fn selected(
     // from it or from a pin). The operand's pieces on the pair the build drops are named and
     // the result records them, as a film's (closed: the void the lump would make is filled);
     // an operand with a piece kept bounds the result there, so nothing is left out.
-    let zone = ops.a.resolution().zone().mm();
     for dent in &dents {
         for (i, side) in dent.owner.iter().enumerate() {
             let Some(side) = *side else {
@@ -1779,9 +1818,10 @@ fn selected(
     // and a void one filled ([`crate::removed::strip_copies`]). Where no reading above named
     // a dropped copy (a dent's, PF3875, a tangent strip's, PF3006) or recorded the same pair
     // of faces, the dropped copies are named and the result records the lumps of each pair of
-    // faces once, their areas summed, the volume bounded as a film's (PF7598). A removal named on another piece of
+    // faces once, their areas summed, the volume bounded as a film's (PF7598), as thick as the
+    // strips' own gap where that is past the zone (PF6749). A removal named on another piece of
     // either face (a corner's sliver, PF3279) does not stand for the lump.
-    let mut lumps: BTreeMap<([FaceId; 2], Removal), (f64, Vec<FaceId>)> = BTreeMap::new();
+    let mut lumps: BTreeMap<([FaceId; 2], Removal), Lumps> = BTreeMap::new();
     for copy in &strip_copies {
         let Some(how) = copy.how else {
             continue;
@@ -1791,11 +1831,14 @@ fn selected(
         if !kept.contains_key(&stands) || kept.contains_key(&goes) {
             continue;
         }
-        let lump = lumps.entry((copy.faces, how)).or_insert((0.0, Vec::new()));
+        let lump = lumps
+            .entry((copy.faces, how))
+            .or_insert((0.0, zone, Vec::new()));
         lump.0 += copy.area;
-        lump.1.push(goes);
+        lump.1 = lump.1.max(copy.gap);
+        lump.2.push(goes);
     }
-    for ((faces, how), (area, goes)) in lumps {
+    for ((faces, how), (area, depth, goes)) in lumps {
         let named = goes
             .iter()
             .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
@@ -1810,7 +1853,7 @@ fn selected(
         m.draft.note_removed(Removed {
             how,
             area,
-            bound: lump_volume(ops, faces, area, zone),
+            bound: lump_volume(ops, faces, area, depth),
         });
     }
     let keeps = |faces: [FaceId; 2]| {
@@ -2152,6 +2195,10 @@ fn selected(
         origins,
     })
 }
+
+/// The strips' lumps of one pair of faces: their area, in mm², the most their sides stand apart, in
+/// mm, and the dropped copies.
+type Lumps = (f64, f64, Vec<FaceId>);
 
 /// What dropping `film` moved the result by (PF2684): each edge of a kept piece of either
 /// face of the pair stands off the exact result's by up to the film's `bound`, its recorded
@@ -3002,6 +3049,11 @@ fn on_seam(s: &Surface, p: Point2, q: Point2) -> bool {
 
 /// Whether `p` lies on `s`'s seam in a periodic direction: a period's start, to [`SAME_UV`].
 fn at_period_seam(s: &Surface, p: Point2) -> bool {
+    period_seams(s, p).contains(&true)
+}
+
+/// Whether `p` lies on the seam of `s` in `u`, and in `v`: a period's start, to [`SAME_UV`].
+fn period_seams(s: &Surface, p: Point2) -> [bool; 2] {
     let d = s.domain();
     let on = |x: &ParamDomain, a: f64| match *x {
         ParamDomain::Periodic { period, base, .. } => {
@@ -3010,7 +3062,7 @@ fn at_period_seam(s: &Surface, p: Point2) -> bool {
         }
         _ => false,
     };
-    on(&d.u, p.x) || on(&d.v, p.y)
+    [on(&d.u, p.x), on(&d.v, p.y)]
 }
 
 /// A use, by (face, loop, position).
@@ -3403,6 +3455,14 @@ fn spliced(
         let (Some(&p), Some(&q), 2) = (at.first(), at.get(1), at.len()) else {
             continue;
         };
+        // A kept seam piece its two faces place at one side of the seam (PF8328): one of them is
+        // charted a period on, so the loops are made again from the edges.
+        if through.contains(&e)
+            && let (Some(a), Some(b)) = (record(p), record(q))
+            && let (Some(a), Some(b)) = (use_mid(&a.geom), use_mid(&b.geom))
+        {
+            shifted |= a.distance(b) <= SAME_UV;
+        }
         // Uses on two faces of the group are twins; a collapsed edge's are the pole's
         // (below).
         if p.0 == q.0 || slits.contains(&e) || through.contains(&e) {
@@ -3784,6 +3844,15 @@ fn seam_through(
         let (a, b, c) = (at(interval.min()), at(interval.mid()), at(interval.max()));
         (a - b).abs() <= SAME_UV && (a - c).abs() <= SAME_UV
     };
+    // The parameter of whose seam line the use at `p` lies on (`true` for u): a period's start.
+    let on_line = |p: At| {
+        let mid = record(p).and_then(|u| use_mid(&u.geom))?;
+        let surface = m.draft.face(p.0)?.surface();
+        period_seams(surface, mid)
+            .into_iter()
+            .zip([true, false])
+            .find_map(|(on, along)| on.then_some(along))
+    };
     let ends = |e: EdgeId| m.draft.edge(e).map(|v| v.geometry().ends);
     let poles: BTreeSet<VertexId> = by_edge
         .keys()
@@ -3835,7 +3904,13 @@ fn seam_through(
             {
                 continue;
             }
-            let Some(along) = *read.entry(e).or_insert_with(|| apart(p, q)) else {
+            // Where the two faces place the piece at one side of the seam, a period of one face's
+            // chart from the other's (PF8328), its uses are not apart: it lies on the surface's own
+            // seam line all the same.
+            let Some(along) = *read
+                .entry(e)
+                .or_insert_with(|| apart(p, q).or_else(|| on_line(p)))
+            else {
                 continue;
             };
             // A seam piece runs along the seam, at one place in the parameter its uses lie
@@ -4644,6 +4719,10 @@ struct Join {
     accuracy: Option<Arc<Recorded>>,
     /// Whether `gone` was read [`backwards`]: its uses' pcurves run the other way.
     turned: bool,
+    /// Whether both edges are pieces of the one curve, in one parameter, and the joined edge's
+    /// record is true of both ([`Recorded::larger_covers`]): what each states of its curve it
+    /// states of the joined one.
+    one_curve: bool,
 }
 
 /// The one line two pieces of line lie on, `a` running into their vertex and `b` out of it,
@@ -4762,6 +4841,13 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     }
     // What the joined edge claims covers both pieces ([`joined_accuracy`]).
     let accuracy;
+    let one_curve = !turned
+        && c0 == c1
+        && Recorded::larger_covers(
+            first.accuracy(),
+            second.accuracy(),
+            ops.a.resolution().zone(),
+        );
     let (curve, interval) = if c0 == c1 {
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         (c0.clone(), run_on(c0, *i0, *i1, 0.0)?)
@@ -4799,6 +4885,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         faces: fa.into_iter().map(|f| f.0).collect(),
         accuracy,
         turned,
+        one_curve,
     })
 }
 
@@ -4917,7 +5004,15 @@ fn apply_join(
         // keeps the two pieces' pcurves run on, where they are one pcurve (PF4492): decided
         // from the face's uses, before the face is written.
         if !j.turned {
-            m.draft.kept_run_on(kept, &pieces, j.keep, j.gone, &doc);
+            m.draft.kept_run_on(
+                view.surface(),
+                kept,
+                &pieces,
+                j.keep,
+                j.gone,
+                j.one_curve,
+                &doc,
+            );
         }
         taken.push((f, pieces));
         match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {

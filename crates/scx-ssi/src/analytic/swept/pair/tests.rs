@@ -447,7 +447,7 @@ fn half_tube(z: [f64; 2]) -> (NurbsSurface<3>, Extent2d) {
 
 /// A flat dips into a round of radius 10 by a little more than the tolerance: the two rulings at
 /// `x = +-sqrt(2 r d - d^2)`, 0.028 apart and more, each crossed at a tenth of a degree or so, are
-/// two. By no more than the tolerance it touches, once.
+/// two, from the tolerance itself on (row PF8248, as two cylinders: PF6232). By less it touches, once.
 #[test]
 fn a_shallow_dip_has_two_crossings() {
     let z = [0.0, 8.0];
@@ -459,7 +459,8 @@ fn a_shallow_dip_has_two_crossings() {
     for (i, (tube, te)) in rounds.iter().enumerate() {
         for half in [12.0, 5.0, 0.7] {
             for d in [
-                0.0, 2e-6, 9e-6, 1.01e-5, 1.1e-5, 1.3e-5, 1.6e-5, 2e-5, 2.5e-5, 3e-5, 1e-3,
+                0.0, 2e-6, 9e-6, 0.999e-5, TOL, 1.001e-5, 1.01e-5, 1.1e-5, 1.3e-5, 1.6e-5, 2e-5,
+                2.5e-5, 3e-5, 1e-3,
             ] {
                 let line = [[-half, 10.0 - d, 0.0], [half, 10.0 - d, 0.0]];
                 let flat = polyline(&line, [0.0, 0.0, 8.0]);
@@ -480,7 +481,7 @@ fn a_shallow_dip_has_two_crossings() {
                         .collect();
                     xs.sort_by(f64::total_cmp);
                     let at = (20.0 * d - d * d).sqrt();
-                    let want = if d <= TOL { vec![0.0] } else { vec![-at, at] };
+                    let want = if d < TOL { vec![0.0] } else { vec![-at, at] };
                     assert_eq!(xs.len(), want.len(), "{name}: {xs:?} for {want:?}");
                     for (x, w) in xs.iter().zip(want) {
                         assert!((x - w).abs() < 1e-6, "{name}: {xs:?} for {w}");
@@ -560,6 +561,7 @@ fn seen(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> (View, Wall, Wall) {
         e,
         w: 1e-11,
         tol: TOL,
+        zone: TOL,
     };
     (view, wall(a), wall(b))
 }
@@ -820,6 +822,240 @@ fn two_walls_of_one_curve_meet_at_their_joint() {
             let p = line[0];
             let near = [10.0 * fmath::cos(t), 15.0 * fmath::sin(t)];
             assert!(fmath::hypot(p[0] - near[0], p[1] - near[1]) < TOL, "{p:?}");
+        }
+    }
+}
+
+/// Two round walls of radius 5 side by side, overlapping by the zone as written: `36 - 1e-5 - 26` is
+/// 3e-15 short of the difference, which a reading of the profiles rounds away. They cross along two lines
+/// 0.0141 apart, wherever their seams lie, and by the longer reach of recorded operands no less;
+/// a thousandth less deep they touch once (row PF8248, as the cylinders: PF6232).
+#[test]
+fn two_rods_that_overlap_by_the_zone_cross_twice() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    let rod = |x: f64, turn: f64| {
+        let (o, up) = (
+            scx_num::vector3d::Point3::new(x, 0.0, -30.0),
+            scx_num::vector3d::Vec3::Z,
+        );
+        let along = scx_num::vector3d::Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+        let at = Frame::new(o, up, along).unwrap();
+        let c = scx_surface::Cylinder::new(at, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let e = Extent2d::from_bounds(0.0, 0.0, 10.0 * PI, 60.0).unwrap();
+        (c.to_nurbs(&e).unwrap(), e)
+    };
+    for (depth, want) in [
+        (2.0 * TOL, 2),
+        (1.001 * TOL, 2),
+        (TOL, 2),
+        (0.999 * TOL, 1),
+        (0.5 * TOL, 1),
+        (-0.5 * TOL, 1),
+    ] {
+        for turn in [0.0, 0.6131, 1.0, PI] {
+            let ((a, ae), (b, be)) = (rod(26.0, turn), rod(36.0 - depth, turn));
+            for tol in [TOL, 2.0 * TOL] {
+                let name = format!("depth {depth:e}, turn {turn}, tol {tol:e}");
+                for (x, xe, y, ye) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+                    let Some(Intersection::Pieces { curves, points }) =
+                        pair(x, xe, y, ye, tol, TOL)
+                    else {
+                        panic!("{name}: no answer");
+                    };
+                    assert!(
+                        points.is_empty() && curves.len() == want,
+                        "{name}: {curves:?}"
+                    );
+                    let d = 10.0 - depth;
+                    let half = ((5.0 - 0.5 * d) * (5.0 + 0.5 * d)).max(0.0).sqrt();
+                    for c in &curves {
+                        let p = c.curve.point(c.span.min());
+                        let off = if want == 2 { half } else { 0.0 };
+                        assert!((p.y.abs() - off).abs() < 1e-6, "{name}: {p:?} for {off}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The parabola `y = 5 x^2 - depth` over `[-0.003, 0.003]`, cut at `cuts` into spans of its own, joined
+/// C1, over a line. From the zone on they cross twice, however near its lowest point the parabola is
+/// cut; under it they touch once (row PF8248: a span that ends beside the lowest point read its
+/// depth at the cut, 3e-10 short, and gave a touch for its crossing; two pieces that only meet at a cut
+/// gave the end of one inside the lens for a meeting).
+#[test]
+fn a_cut_beside_the_deepest_point_hides_no_crossing() {
+    let end = 0.003;
+    let flat = polyline(&[[-end, 0.0, 0.0], [end, 0.0, 0.0]], [0.0, 0.0, 1.0]);
+    let bowl = |cuts: &[f64], depth: f64| {
+        let (mut at, mut knots) = (vec![-end], vec![-end; 3]);
+        for &c in cuts {
+            at.push(c);
+            knots.extend([c; 2]);
+        }
+        at.push(end);
+        knots.extend([end; 3]);
+        let on = |u: f64, v: f64| [0.5 * (u + v), 5.0 * u * v - depth, 0.0];
+        let mut poles = vec![on(-end, -end)];
+        for w in at.windows(2) {
+            poles.extend([on(w[0], w[1]), on(w[1], w[1])]);
+        }
+        swept(2, &knots, &poles, [0.0, 0.0, 1.0])
+    };
+    let split: [&[f64]; 13] = [
+        &[],
+        &[-8e-6, 8e-6],
+        &[8e-6],
+        &[-8e-6],
+        &[0.0],
+        &[1e-9],
+        &[-1e-9, 1e-9],
+        &[-2e-6, 2e-6],
+        &[-3e-6, 1.5e-5],
+        &[-3e-5, 3e-5],
+        &[-5e-4, 8e-6, 5e-4],
+        &[-1.2e-3, -8e-6, 1.2e-3],
+        &[-8e-6, 1.414e-3],
+    ];
+    for depth in [
+        1.000001e-5_f64,
+        1.00001e-5,
+        1.2e-5,
+        1.8e-5,
+        0.99999e-5,
+        0.9e-5,
+    ] {
+        let root = (depth / 5.0).sqrt();
+        let want = if depth > TOL {
+            vec![-root, root]
+        } else {
+            vec![0.0]
+        };
+        for cuts in split {
+            let b = bowl(cuts, depth);
+            for swap in [false, true] {
+                let name = format!("depth {depth:e}, cuts {cuts:?}, swapped {swap}");
+                let (x, y) = if swap { (&b, &flat) } else { (&flat, &b) };
+                let got = pair(x, &over(x), y, &over(y), 2.0 * TOL, TOL);
+                // a span 2e-9 long is halved last and spends the halvings: left to the general method
+                if got.is_none() && cuts == [-1e-9, 1e-9] {
+                    continue;
+                }
+                let Some(Intersection::Pieces { curves, points }) = got else {
+                    panic!("{name}: {got:?}");
+                };
+                assert!(points.is_empty(), "{name}");
+                let at = |c: &super::IntersectionCurve| c.curve.point(c.span.min()).x;
+                let mut xs: Vec<f64> = curves.iter().map(at).collect();
+                xs.sort_by(f64::total_cmp);
+                assert_eq!(xs.len(), want.len(), "{name}: {xs:?} for {want:?}");
+                for (x, w) in xs.iter().zip(&want) {
+                    assert!((x - w).abs() < 1.1e-5, "{name}: {xs:?} for {w}");
+                }
+            }
+        }
+    }
+}
+
+/// Two walls that lean on each other over a long stretch, `2^-17 x^2 ((x + a)^2 + a^2)`, `a = 1/64`,
+/// flat about 0 and flatter beside it, and `0.01 (x - a)^4`, with no bend at its lowest point: they
+/// touch the line there or, where that is not proved, are left to the general method. Nothing
+/// else is read off a cut that happens to be near, nor is a second touch.
+#[test]
+fn a_flat_touch_is_at_the_extremum_or_not_answered() {
+    let a = 1.0 / 64.0;
+    let k = fmath::powi(0.5, 17);
+    let flat = [0.0, 0.0, 2.0 * a * a * k, 2.0 * a * k, k];
+    let fourth = [
+        0.01 * fmath::powi(a, 4),
+        -0.04 * fmath::powi(a, 3),
+        0.06 * a * a,
+        -0.04 * a,
+        0.01,
+    ];
+    let binomial =
+        |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    // the quartic of coefficients `c` over the stretches between the places `at`
+    let wall = |c: [f64; 5], at: &[f64]| {
+        let mut poles: Vec<[f64; 3]> = Vec::new();
+        let mut knots = vec![at[0]];
+        for w in at.windows(2) {
+            let h = w[1] - w[0];
+            let shifted: Vec<f64> = (0..5)
+                .map(|j| {
+                    let term = |i: usize| c[i] * binomial(i, j) * fmath::powi(w[0], (i - j) as i32);
+                    (j..5).map(term).sum::<f64>() * fmath::powi(h, j as i32)
+                })
+                .collect();
+            for i in usize::from(!poles.is_empty())..5 {
+                let y = (0..=i).map(|j| binomial(i, j) / binomial(4, j) * shifted[j]);
+                poles.push([w[0] + h * i as f64 / 4.0, y.sum(), 0.0]);
+            }
+            knots.extend([w[0]; 4]);
+        }
+        knots.extend([at[at.len() - 1]; 5]);
+        swept(4, &knots, &poles, [0.0, 0.0, 1.0])
+    };
+    let end = 2.0;
+    let line = polyline(&[[-end, 0.0, 0.0], [end, 0.0, 0.0]], [0.0, 0.0, 1.0]);
+    for (c, truth) in [(flat, 0.0), (fourth, a)] {
+        for cut in [None, Some(truth), Some(truth + 3e-6), Some(truth - 0.01)] {
+            let mut at = vec![-end, end];
+            at.splice(1..1, cut);
+            let b = wall(c, &at);
+            for swap in [false, true] {
+                let (x, y) = if swap { (&b, &line) } else { (&line, &b) };
+                let Some(got) = pair(x, &over(x), y, &over(y), TOL, TOL) else {
+                    continue;
+                };
+                let name = format!("touch at {truth}, cut {cut:?}, swapped {swap}");
+                let Intersection::Pieces { curves, points } = got else {
+                    panic!("{name}: {got:?}");
+                };
+                assert!(points.is_empty() && curves.len() == 1, "{name}: {curves:?}");
+                let x = curves[0].curve.point(curves[0].span.min()).x;
+                assert!((x - truth).abs() <= TOL, "{name}: {x}");
+            }
+        }
+    }
+}
+
+/// Both walls over the same two spans, the first `2^-42` of the parameter long at 1: a step of the
+/// parameter there is 1.6e-5 of space, and the lowest point of the parabola is 2.5e-6 past the cut,
+/// a sixth of a step. No reading can place it, so the pair is left to the general method; a touch at the
+/// cut would stand for the crossing 1.41e-3 before it (row PF8248).
+#[test]
+fn a_span_whose_parameters_do_not_place_a_point_is_not_read() {
+    let (c, depth): (f64, f64) = (-2.5e-6, 1.000_001e-5);
+    let xs = [c - 0.016, c, c + 0.016];
+    let us = [1.0, 1.0 + fmath::powi(0.5, 42), 1.0 + fmath::powi(0.5, 19)];
+    let line = swept(
+        1,
+        &[us[0], us[0], us[1], us[2], us[2]],
+        &xs.map(|x| [x, 0.0, 0.0]),
+        [0.0, 0.0, 1.0],
+    );
+    let on = |u: f64, v: f64| [0.5 * (u + v), 5.0 * u * v - depth, 0.0];
+    let poles = [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2)].map(|(i, j)| on(xs[i], xs[j]));
+    let knots = [us[0], us[0], us[0], us[1], us[1], us[2], us[2], us[2]];
+    let bowl = swept(2, &knots, &poles, [0.0, 0.0, 1.0]);
+    let root = (depth / 5.0).sqrt();
+    for swap in [false, true] {
+        let (x, y) = if swap { (&bowl, &line) } else { (&line, &bowl) };
+        let Some(got) = pair(x, &over(x), y, &over(y), 2.0 * TOL, TOL) else {
+            continue;
+        };
+        let Intersection::Pieces { curves, points } = got else {
+            panic!("swapped {swap}: {got:?}");
+        };
+        let at = |c: &super::IntersectionCurve| c.curve.point(c.span.min()).x;
+        let mut xs: Vec<f64> = curves.iter().map(at).collect();
+        xs.sort_by(f64::total_cmp);
+        assert!(points.is_empty() && xs.len() == 2, "swapped {swap}: {xs:?}");
+        for (x, w) in xs.iter().zip([-root, root]) {
+            assert!((x - w).abs() < 2e-5, "swapped {swap}: {xs:?}");
         }
     }
 }

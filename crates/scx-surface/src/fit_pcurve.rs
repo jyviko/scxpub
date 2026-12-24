@@ -278,9 +278,21 @@ pub enum PcurveFitError {
         /// The curve's parameter at the axis.
         at: f64,
     },
-    /// The curve's certified distance from the surface is past the aim, or equal to it within
-    /// a millionth of it: no pcurve can be proved within it.
+    /// The lower end of the curve's certified distance from the surface reached the fit's cutoff, a
+    /// millionth of the aim under it, or came within its search's width of it, another millionth.
+    /// So the curve is off past the aim, or at it to two millionths: a distance that near under the
+    /// aim is refused by convention, not because no pcurve could be proved within it.
     OffSurface {
+        /// The distance's bracket.
+        bracket: Bracket,
+    },
+    /// Whether the curve is off the surface is not decided at the fit's cutoff, a millionth of the
+    /// aim under it: the search for its distance came no nearer than `bracket`, which holds the
+    /// cutoff, not always the aim itself, and is no wider than an eighth of it (a net's points are
+    /// read to their nearest point searches' own resolution, row PF8341). No fit was found within
+    /// the aim, and none is shown not to be: not an answer that the curve is off the surface. A
+    /// caller that may take a larger aim takes it from the bracket's upper end.
+    AtAim {
         /// The distance's bracket.
         bracket: Bracket,
     },
@@ -345,6 +357,7 @@ impl PcurveFitError {
             Self::ProceduralFace
             | Self::WideBand
             | Self::PoleTangent { .. }
+            | Self::AtAim { .. }
             | Self::Missed { .. } => ErrorKind::Unsupported,
             Self::Fit(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
@@ -361,6 +374,7 @@ impl PcurveFitError {
             Self::Aim { .. } => "fit_pcurve_bad_aim",
             Self::CrossesPole { .. } => "fit_pcurve_crosses_pole",
             Self::OffSurface { .. } => "fit_pcurve_off_surface",
+            Self::AtAim { .. } => "fit_pcurve_at_aim",
             Self::ProceduralFace => "fit_pcurve_procedural_face",
             Self::Jumps { .. } => "fit_pcurve_jumps",
             Self::Defect { .. } => "fit_pcurve_defect",
@@ -383,8 +397,16 @@ impl core::fmt::Display for PcurveFitError {
             Self::CrossesPole { at } => write!(f, "curve crosses the surface's axis at {at}"),
             Self::OffSurface { bracket } => write!(
                 f,
-                "curve is at least {} mm from the surface, past the aim",
+                "curve is at least {} mm from the surface, which reaches the fit's cutoff within its \
+                 search width",
                 bracket.lower()
+            ),
+            Self::AtAim { bracket } => write!(
+                f,
+                "curve is {} to {} mm from the surface: the fit could not decide at its working \
+                 threshold",
+                bracket.lower(),
+                bracket.upper()
             ),
             Self::ProceduralFace => {
                 f.write_str("procedural face whose net is not certified under the aim")
@@ -495,7 +517,8 @@ pub fn fit_pcurve(
 ///
 /// [`PcurveFitError::EmptyInterval`], [`PcurveFitError::Aim`] for the request;
 /// [`PcurveFitError::ProceduralFace`]; [`PcurveFitError::OffSurface`] for a curve farther than
-/// the aim from the surface; [`PcurveFitError::CrossesPole`], [`PcurveFitError::WideBand`],
+/// the aim from the surface, [`PcurveFitError::AtAim`] for one whose distance is not told from
+/// the aim; [`PcurveFitError::CrossesPole`], [`PcurveFitError::WideBand`],
 /// [`PcurveFitError::PoleTangent`], [`PcurveFitError::NotFinite`], [`PcurveFitError::Jumps`]
 /// for the uv source;
 /// [`PcurveFitError::Missed`] when the search stops short of the aim;
@@ -600,7 +623,11 @@ pub fn spline_pcurve(
                 .iter()
                 .flatten()
                 .filter(|&&at| lo < at && at < hi)
-                .map(|&at| Kink { at, corner: true })
+                .map(|&at| Kink {
+                    at,
+                    corner: true,
+                    along: None,
+                })
                 .collect();
             let cut = !held.is_empty();
             let may = cut || !kinks.is_empty();
@@ -620,11 +647,20 @@ pub fn spline_pcurve(
             // A foot within the aim of the curve is one the fit may run through (row SD157).
             let near = tol.max(within * (1.0 - AT_AIM));
             let source = InverseSource::new(curve, surface, n, over, (tol, near), budget, stop)?;
+            // A trim is certified smooth over its whole length or not at all (`certify_image`), so
+            // where it passes a pole every joint is held to its direction, not those beside it alone.
+            let hold = !gap.poles.is_empty();
             let lines = InverseSource::lines(n, &source.period, aim.degree);
             let may = !kinks.is_empty() || lines.iter().any(|l| !l.is_empty());
             let all = || {
-                let on_face = source.kinks(n, &lines, true)?;
-                Ok(kinks.into_iter().chain(on_face).collect())
+                let mut all = kinks;
+                all.extend(source.kinks(n, &lines, true)?);
+                if hold {
+                    for k in &mut all {
+                        k.along = source.along(k.at)?;
+                    }
+                }
+                Ok(all)
             };
             // A crossing whose point is not found costs only spans: the edge's own knots stand.
             let joints = || {
@@ -714,6 +750,9 @@ const KINK_ROOM: f64 = 1e-6;
 struct Kink {
     at: f64,
     corner: bool,
+    /// The unit direction in uv the pieces on both sides are held to there, where they are
+    /// ([`InverseSource::along`]).
+    along: Option<[f64; 2]>,
 }
 
 /// The parameters inside `over` at which the curve is less smooth than a fit of degree `p`
@@ -736,6 +775,7 @@ fn curve_kinks(curve: &Curve, over: Extent1d, p: usize, within: f64) -> Vec<Kink
             out.push(Kink {
                 at: k,
                 corner: jump_past_aim(n, k, (k - before).min(after - k), within),
+                along: None,
             });
         }
     }
@@ -921,13 +961,14 @@ fn fit_by_pieces<S: CurveFn<2>>(
     // corners, 145 to 149G on the net-pole plane test), and a fit of pieces between corners
     // where main ran one search (33.7G against 31.5G on the ball on a plane or a cone).
     let ends_at = |corners_only: bool| {
-        let mut ends = vec![lo];
+        let mut ends = vec![(lo, aim.start)];
         for k in kinks.iter().filter(|k| k.corner || !corners_only) {
-            if ends.last().is_some_and(|&e| k.at - e > room) && hi - k.at > room {
-                ends.push(k.at);
+            if ends.last().is_some_and(|&(e, _)| k.at - e > room) && hi - k.at > room {
+                // a line has no direction to hold
+                ends.push((k.at, k.along.filter(|_| aim.degree > 1)));
             }
         }
-        ends.push(hi);
+        ends.push((hi, aim.end));
         ends
     };
     let mut ends = ends_at(false);
@@ -939,7 +980,7 @@ fn fit_by_pieces<S: CurveFn<2>>(
     }
     let mut fits: Vec<Fitted<2>> = Vec::with_capacity(ends.len() - 1);
     for w in ends.windows(2) {
-        let &[a, b] = w else {
+        let &[(a, start), (b, end)] = w else {
             continue;
         };
         let Some(piece_over) = Extent1d::new(a, b) else {
@@ -947,7 +988,8 @@ fn fit_by_pieces<S: CurveFn<2>>(
                 reason: "the kinks kept increase strictly",
             });
         };
-        fits.push(fit_within_by(&piece(piece_over), aim, gap, budget, stop)?);
+        let aim = FitAim { start, end, ..*aim };
+        fits.push(fit_within_by(&piece(piece_over), &aim, gap, budget, stop)?);
     }
     // Neighbours joined pairwise, round after round, until one curve is left.
     while fits.len() > 1 {
@@ -1050,9 +1092,12 @@ fn seen_off(
     Some(most)
 }
 
-/// [`PcurveFitError::OffSurface`] for a curve off the surface by `within` ([`AT_AIM`]) or more
-/// over `over`, as no pcurve's image is nearer the curve than the surface is; `Ok` otherwise
-/// (on it, or undecided at the rounding).
+/// [`PcurveFitError::OffSurface`] for a curve off the surface over `over` by the cutoff or more, or
+/// by it to the search's width: the cutoff is `within` less [`AT_AIM`] of it, the width [`AT_AIM`]
+/// of that. No pcurve's image is nearer the curve than the surface is.
+/// [`PcurveFitError::AtAim`] where the search ends at its own resolution with the cutoff still in
+/// its bracket, no wider than [`CLOSE`] of it; `Ok` otherwise (on it, or undecided at a wider
+/// rounding).
 fn off_surface(
     curve: &Curve,
     over: Extent1d,
@@ -1069,6 +1114,15 @@ fn off_surface(
     match curve_surface_gap(curve, &over, surface, aim, budget, stop) {
         Ok(bracket) if bracket.exceeds(within) != Some(false) => {
             Err(PcurveFitError::OffSurface { bracket })
+        }
+        // The cutoff is within what the surface's points are read to (a net's, by their nearest point
+        // searches, row PF8341): a fit has next to no room under it, and would be halved to its
+        // cap, but the curve is not shown to be off past it.
+        Err(GapError::Undecided {
+            why: Short::Precision,
+            reached,
+        }) if reached.exceeds(within).is_none() && reached.width() <= CLOSE * within => {
+            Err(PcurveFitError::AtAim { bracket: reached })
         }
         Ok(_)
         | Err(GapError::Undecided {
@@ -2240,6 +2294,7 @@ impl<'a> InverseSource<'a> {
                     lines.push(Kink {
                         at: x,
                         corner: kv.degree() <= m,
+                        along: None,
                     });
                 }
             }
@@ -2248,6 +2303,7 @@ impl<'a> InverseSource<'a> {
                 lines.push(Kink {
                     at: d.min(),
                     corner: true,
+                    along: None,
                 });
             }
             lines
@@ -2263,7 +2319,11 @@ impl<'a> InverseSource<'a> {
             let d = kv.domain();
             kv.breakpoints()
                 .filter(|&(x, m)| d.min() < x && x < d.max() && kv.degree() + 1 == m + p)
-                .map(|(at, _)| Kink { at, corner: false })
+                .map(|(at, _)| Kink {
+                    at,
+                    corner: false,
+                    along: None,
+                })
                 .collect()
         })
     }
@@ -2320,6 +2380,7 @@ impl<'a> InverseSource<'a> {
                             out.push(Kink {
                                 at: self.crossing(t0, t, room, |uv| of(uv) - v)?,
                                 corner: line.corner,
+                                along: None,
                             });
                             let Some(per) = period else { break };
                             v += per;
@@ -2330,6 +2391,55 @@ impl<'a> InverseSource<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// The unit direction in uv of the edge at the kink `t`, where the image has one tangent
+    /// there: at a knot of the edge its tangent does not turn at (a traced section's joint), or on
+    /// a line of the face the face runs smoothly over (a NURBS ball's quadrant line, whose double
+    /// knot says corner). The pieces fitted on either side are held to it where the edge passes a
+    /// pole ([`PastPole`], row `PF8192`): each on its own leaves the kink at any angle the aim
+    /// allows, a corner. `None` on the domain's own bounds, and where the two sides' directions
+    /// differ by more than the estimate of their rounding. That estimate only asks the fit for a
+    /// common tangent: it proves neither that the source has one nor that the speeds agree, and it
+    /// is loose where the partials are near parallel or the leg beside a knot is tiny. Never clear
+    /// a corner finding with it.
+    // perf: PF8192: a foot and two jets a kink of an edge that passes a pole.
+    fn along(&self, t: f64) -> Result<Option<[f64; 2]>, PcurveFitError> {
+        let q = self.curve.point(t);
+        let uv = self.foot(t, self.guess(t))?;
+        if !self.inside(uv) {
+            return Ok(None);
+        }
+        let side = |side: Approach| {
+            let d = self.curve.jet::<1>(t, side).d[0];
+            let jet = self.surface.jet::<1>(uv, [side; 2]);
+            let (u, v) = (jet.get(1, 0)?, jet.get(0, 1)?);
+            let (uu, uv, vv) = (u.dot(u), u.dot(v), v.dot(v));
+            let (du, dv) = (u.dot(d), v.dot(d));
+            let x = [vv * du - uv * dv, uu * dv - uv * du];
+            let len = fmath::hypot(x[0], x[1]);
+            // A partial is had to the rounding of the net's points over its own length.
+            let least = uu.min(vv).sqrt();
+            // So is the edge's own direction, over its leg at a knot: a span's share of its degree.
+            let leg = match self.curve {
+                Curve::Nurbs(n) => {
+                    let to = match side {
+                        Approach::Below => n.knots().iter().rev().find(|&&k| k < t),
+                        Approach::Above => n.knots().iter().find(|&&k| k > t),
+                    };
+                    to.map_or(f64::INFINITY, |k| (k - t).abs() / n.degree() as f64) * d.length()
+                }
+                _ => f64::INFINITY,
+            };
+            let size = q.to_vec().length();
+            let rounding = 64.0 * f64::EPSILON * (1.0 + size / least + size / leg);
+            (len > 0.0 && len.is_finite()).then(|| (x.map(|c| c / len), rounding))
+        };
+        let (Some((a, ra)), Some((b, rb))) = (side(Approach::Below), side(Approach::Above)) else {
+            return Ok(None);
+        };
+        let apart = fmath::hypot(a[0] - b[0], a[1] - b[1]);
+        Ok((apart <= ra + rb).then_some(a))
     }
 
     /// The parameter in `(a, b)` at which `g` of the uv changes sign, halving to the
@@ -2833,7 +2943,7 @@ impl EdgeGap<'_> {
         Ok(most)
     }
 
-    /// [`PcurveFitError::OffSurface`] where a round is seen past the aim, by less than
+    /// [`off_surface`]'s refusal where a round is seen past the aim, by less than
     /// [`CLOSE`] of it and no less than the round before (the halving gained nothing), at a
     /// parameter `t` where the edge itself is
     /// off the surface past it (the fit's image there no nearer the edge than the surface

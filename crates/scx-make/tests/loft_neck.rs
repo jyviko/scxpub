@@ -12,14 +12,14 @@
 use core::f64::consts::{PI, SQRT_2};
 
 use scx_brep::op::{Outcome as _, PlainCx, Scratch, WarningKind};
-use scx_brep::{Brep, Document, Entity};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Finding, Scope, Undecided, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
     Crossed, Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft, loft_capped,
     loft_capped_loops, loft_sheet, loft_sheet_with_ends, loft_to_point, loft_uncapped,
 };
-use scx_make::{Made, MakeError, PatchSide, Record};
+use scx_make::{Made, MakeError, PatchSide, Record, nurbs_sheet};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -30,6 +30,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::Segment;
 use scx_surface::Surface;
 
@@ -746,4 +747,79 @@ fn a_neck_out_of_proportion_curve_by_curve_is_owed() {
     assert!(bound > 1e-10 && bound < 1e-6 && owes, "{bound} {owes}");
     let (bound, owes) = of(0.05);
     assert!(bound < 1e-11 && !owes, "{bound} {owes}");
+}
+
+/// A wall through its own axis, built where a loft is asked for with its folds: the full check
+/// finds each of its faces drawn to a point at both places, whether the wall is one face across
+/// its seam, four quarters or four sides (PF7679). One that stays open is clean.
+#[test]
+fn a_wall_through_its_axis_is_found_by_the_check() {
+    type Of<'a> = &'a dyn Fn(f64, f64) -> Section;
+    let quartered = |z: f64, r: f64| {
+        let p = [(r, 0.0), (0.0, r), (-r, 0.0), (0.0, -r)].map(|(x, y)| Point2::new(x, y));
+        let arc = |k: usize| Segment::arc(Point2::ORIGIN, p[k], p[(k + 1) % 4], Sense::Forward);
+        Section::new(level(z), (0..4).map(arc).collect())
+    };
+    let sided = |z: f64, wide: f64| square(z, wide, 0.3);
+    // The four arcs' walls, once crossed, take the full check long.
+    for (of, walls, crossed) in [
+        (&circle as Of<'_>, 1, Scope::Full),
+        (&quartered, 4, Scope::Feature),
+        (&sided, 4, Scope::Full),
+    ] {
+        for (r, places, scope) in [(4.0, 2, crossed), (12.5, 0, Scope::Full)] {
+            let sections = [of(0.0, 20.0), of(2.0, r), of(40.0, 18.0)];
+            let doc = Document::default();
+            let how = Loft::new().with_folds(vec![1..3, 2..3, 3..3]);
+            let m = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+            let found = check(&m.body, &mut PlainCx::new().cx(&doc), scope).unwrap();
+            let pinched: Vec<(FaceId, Point3)> = found
+                .list
+                .iter()
+                .filter_map(|f| match *f {
+                    Finding::FacePinched { face, at } => Some((face, at)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(pinched.len(), places * walls, "{walls} {r} {found:?}");
+            assert_eq!(found.is_clean(), places == 0, "{walls} {r} {found:?}");
+            for (face, at) in pinched {
+                assert!(m.faces.walls.contains(&face), "{face:?}");
+                let off = fmath::hypot(at.x, at.y);
+                assert!(off < 1e-9 && at.z > 2.0 && at.z < 40.0, "{at:?}");
+            }
+        }
+    }
+}
+
+/// A strip `u (v^2 - 1/4)` wide at `(1.5 zone v, v^2)` is a point at `v = -1/2` and at `1/2`, 1.5
+/// zones apart, between the same two edges. Nothing is across either edge, so there is no ring
+/// round either point, and the one is not the other's (PF7679).
+#[test]
+fn two_points_of_one_strip_are_no_ring() {
+    let doc = Document::default();
+    let step = 1.5 * doc.resolution().zone().mm();
+    // By the coefficients of `v^2 - 1/4`, `v` and `v^2` over [-1, 1].
+    let rows = [(0.75, -1.0, 1.0), (-1.25, 0.0, -1.0), (0.75, 1.0, 1.0)];
+    let points = [0.0, 1.0]
+        .into_iter()
+        .flat_map(|u| rows.map(|(x, y, z)| [u * x, step * y, z]))
+        .collect();
+    let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let across = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(2, 3, points).unwrap();
+    let strip = NurbsSurface::new(along, across, net, None).unwrap();
+    let mut signs: Vec<bool> = strip
+        .slice_scale()
+        .and_then(|s| s.signs())
+        .unwrap()
+        .iter()
+        .filter_map(|c| c.sign)
+        .collect();
+    signs.dedup();
+    assert_eq!(signs.len(), 3, "{signs:?}");
+    let m = nurbs_sheet(strip, None, &mut PlainCx::new().cx(&doc)).unwrap();
+    let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    let pinched = |f: &Finding| matches!(f, Finding::FacePinched { .. });
+    assert!(!found.list.iter().any(pinched), "{found:?}");
 }

@@ -1309,7 +1309,7 @@ pub(crate) fn net_mitre(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
-) -> Result<Option<Owed>, CornerError> {
+) -> Result<Vec<Owed>, CornerError> {
     // the net first: the rib ends on its shared rail's row; an analytic chamfer beside it
     // is read on its own surface over its face's box (SolidCraft #19691)
     let [a, b] = if face(all, a)?.exact.is_some() {
@@ -1386,10 +1386,11 @@ pub(crate) fn net_mitre(
             proofs,
             body,
             radius: one_radius([fa, fb]),
+            touching: touches_support(fa) && touches_support(fb),
             v,
             edges: [fa.sole(), fb.sole()],
         };
-        Retried::clean(
+        Retried::owing_none(
             section_mitre(&nets, &sections, from, reach, res, budget, stop)?
                 .map_err(|reason| CornerError::SectionMitre { reason })?,
         )
@@ -1419,6 +1420,7 @@ pub(crate) fn net_mitre(
             proofs,
             body,
             radius: one_radius([fa, fb]),
+            touching: touches_support(fa) && touches_support(fb),
             v,
             edges: [fa.sole(), fb.sole()],
         };
@@ -1441,10 +1443,9 @@ pub(crate) fn net_mitre(
             // the pin's route, the pin's march between the side point and its X (the one ball
             // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
             // the rails (row PF3781). Chosen from the faces up front.
-            let touching = touches_support(fa) && touches_support(fb);
             traced_or_marched(
                 &nets,
-                pin && (leaning || split || touching),
+                pin && (leaning || split || nets.touching),
                 reach,
                 res,
                 budget,
@@ -1899,7 +1900,7 @@ pub(crate) fn net_side_turn(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
-) -> Result<Option<Owed>, CornerError> {
+) -> Result<Vec<Owed>, CornerError> {
     // the net first, as [`net_mitre`] reads them
     let [a, b] = if face(all, a)?.exact.is_some() {
         [b, a]
@@ -1992,6 +1993,7 @@ pub(crate) fn net_side_turn(
         proofs,
         body,
         radius: one_radius([fa, fb]),
+        touching: touches_support(fa) && touches_support(fb),
         v,
         edges: [fa.sole(), fb.sole()],
     };
@@ -2368,12 +2370,12 @@ fn traced_or_marched(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Mitre>, CornerError> {
+) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
     if !pin {
         return certified_first(n, reach, res, budget, stop);
     }
     match two_point_or_marched(n, reach, res, budget, stop)? {
-        Some(rib) => Ok(Retried::clean(rib)),
+        Some(rib) => Ok(Retried::owing_none(rib)),
         None => traced_mitre(n, reach, res, budget, stop),
     }
 }
@@ -2394,14 +2396,14 @@ fn certified_first(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Mitre>, CornerError> {
+) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
     match traced_mitre(n, reach, res, budget, stop) {
         Err(CornerError::Trace(cause)) => {
             let marched = two_point_or_marched(n, reach, res, budget, stop)?
                 .ok_or(CornerError::Trace(cause))?;
             Ok(Retried {
                 value: marched,
-                retried: Some(Owed::ScxRetry),
+                retried: vec![Owed::ScxRetry],
             })
         }
         found => found,
@@ -2448,6 +2450,9 @@ struct Nets<'a> {
     /// row PF4598) is read off the faces with it.
     body: &'a Brep,
     radius: Option<f64>,
+    /// Whether both rounds touch the shared support along their rails ([`touches_support`]), so
+    /// that they touch each other where those cross.
+    touching: bool,
     /// The turn's vertex and the two rounded edges, the pin's guesses for that ball
     /// ([`rail_x::guesses`]).
     v: VertexId,
@@ -2475,14 +2480,14 @@ struct Mitre {
 
 /// [`net_mitre`]'s rib by the general intersector, certified to the resolution's
 /// approximation tolerance, owing what the intersector's answer owes for its own retry
-/// ([`scx_ssi::general::Traced::owed`], PF1216).
+/// and for a node it read ([`scx_ssi::general::Traced::debts`], PF1216, PF8202).
 fn traced_mitre(
     n: &Nets<'_>,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Mitre>, CornerError> {
+) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
     let within = res.approx();
     let traced = scx_ssi::general::intersect(
         n.s[0],
@@ -2502,7 +2507,7 @@ fn traced_mitre(
     })?;
     // the branch through the side point with an end on both shared rails: the rib is its
     // arc between the two
-    let owed = traced.owed;
+    let owed = traced.debts().collect();
     let mut found = None;
     for branch in traced.branches {
         let curve = Curve::Nurbs(branch.curve.clone());
@@ -2539,7 +2544,17 @@ fn traced_mitre(
         let mut sampled = None;
         let mut retraced = None;
         let mut side = side;
-        if !(cert.curve.to_surfaces() <= within)
+        // two rounds that touch the shared support touch each other at the crossing (row
+        // PF7792): there the nets, 1e-10 off the rounds, cross in a hook of radius 1e-5 about
+        // that touch, which the branch follows and the rounds' own mitre does not have. Such a
+        // branch is certified on the nets but is no rib of the rounds: it is taken as one not
+        // certified, so the rib closes on the touch as a tangent end
+        // perf: a radius scan of half the rib, only between two rounds that touch
+        let hooked = n.touching
+            && Extent1d::new(tc.min(over.mid()), tc.max(over.mid()))
+                .is_some_and(|half| scx_curve::turns_sharp(&branch.curve, &half));
+        if hooked
+            || !(cert.curve.to_surfaces() <= within)
             || cert
                 .on_surface
                 .iter()
@@ -4397,7 +4412,7 @@ fn traced_rounds(
         Err(SsiError::Stopped) => return Err(CornerError::Stopped),
         Err(_) => return Ok(None),
     };
-    if traced.owed.is_some() {
+    if traced.debts().next().is_some() {
         return Ok(None);
     }
     let [x, c] = ends;

@@ -1684,7 +1684,7 @@ fn an_edge_off_its_face_within_the_sum_is_fitted() {
         );
         (e, got)
     };
-    for off in [0.6 * zone, zone, 1.5 * zone, 1.9 * zone] {
+    for off in [0.5 * zone, 0.6 * zone, zone, 1.5 * zone, 1.9 * zone] {
         let (e, got) = written(off);
         let (_, fitted) = got.unwrap_or_else(|err| panic!("{off}: {err:?}"));
         assert_eq!(fitted.len(), 1);
