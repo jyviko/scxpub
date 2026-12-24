@@ -95,7 +95,7 @@ impl Skins {
                 let Some(b) = other.skins.get(b) else {
                     return Ok(Some(a.face));
                 };
-                if !clear(body, a, b, budget, stop)? {
+                if !apart(body, a, b, budget, stop)? {
                     return Ok(Some(a.face));
                 }
             }
@@ -104,8 +104,23 @@ impl Skins {
     }
 }
 
+/// Whether the faces `a` and `b` of `body` are proved clear of each other.
+pub(super) fn clear(
+    body: &Brep,
+    a: Face<'_, Finished>,
+    b: Face<'_, Finished>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let zone = body.resolution().zone().mm();
+    let (Some(a), Some(b)) = (Skin::of(a, zone), Skin::of(b, zone)) else {
+        return Ok(false);
+    };
+    Ok(a.bx.are_disjoint(&b.bx, 0.0) || apart(body, &a, &b, budget, stop)?)
+}
+
 // perf: one certified distance search a pair of faces whose boxes meet (row PF7604)
-fn clear(
+fn apart(
     body: &Brep,
     a: &Skin,
     b: &Skin,

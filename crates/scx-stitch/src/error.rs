@@ -110,8 +110,9 @@ pub enum SolidFault {
     /// left open, but is joined to no solid, and only a space closed off with a solid is made
     /// material there (row PF6547).
     Sheet,
-    /// A face that crosses another: with the space a sheet closes off with a solid made
-    /// material, the two would bound one body and run through each other (row PF6547).
+    /// A face that crosses another, where a sheet closes off a space with a solid: a second
+    /// sheet's, or a face of the solid, one the space would take the place of among them. Made
+    /// material, the space would count twice or cut into the solid (row PF6547).
     Crossing,
 }
 
@@ -309,8 +310,8 @@ pub enum NestingPending {
     /// Every vertex of the inner sheet lies on the outer one or is known too loosely to be off
     /// it, or the containers do not nest: the sheets touch. Of a body, a lone vertex or a wire
     /// beside a space a sheet closes off: it is not proved clear of the space's faces, which it
-    /// may touch or cross. Of a face such a space would leave on the body: it is not settled
-    /// whether it crosses another.
+    /// may touch or cross. Of a sheet's face at such a space: it is not settled whether it crosses
+    /// another, or it meets a face of the solid where no vertex they share holds it.
     Touching,
     /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
     /// not joined to: made material, the space would bury it (row PF6547).

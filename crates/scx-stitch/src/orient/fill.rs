@@ -18,9 +18,9 @@
 //! 3. **Material.** Each closed space with a side of a sheet on it is made solid. A face with a
 //!    solid on both sides that had not before is inside and is removed, the solids on its two
 //!    sides one; a partition the body came with stays.
-//! 4. **Crossings.** The faces left are proved not to cross each other, those of one connected
-//!    set among them ([`crossed`](super::crossed)): crossing, or not settled, they leave every
-//!    space unfilled.
+//! 4. **Crossings.** The faces the stitch brings together, those of one connected set and those
+//!    due to go among them, are proved not to cross ([`crossed`](super::crossed)): crossing, or
+//!    not settled, they leave every space unfilled.
 //!
 //! The signs settle one connected set of faces. Between sets, a closed space is made material
 //! only where every other set, one with a space of its own to fill among them, is proved
@@ -216,14 +216,14 @@ impl Build<'_> {
             return Ok(Fill::Nothing(None));
         }
         let made = self.filled(&closed)?;
-        if let Fill::Made(_, gone) = &made {
+        if matches!(made, Fill::Made(..)) {
             let of: BTreeSet<FaceId> = closed.iter().flatten().map(|s| s.0).collect();
             let sets = parted
                 .iter()
                 .filter(|p| p.faces.iter().any(|f| of.contains(f)))
                 .flat_map(|p| p.faces.iter().copied())
                 .collect();
-            if let Some(why) = self.crossed(&body, &sets, gone, cx, budget)? {
+            if let Some(why) = self.crossed(&body, &sets, cx, budget)? {
                 return Ok(Fill::Nothing(Some(why)));
             }
         }

@@ -16,7 +16,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeShape, Entity, RegionId, ShellRecord, VertexId,
+    Brep, Document, Draft, EdgeGeom, EdgeShape, Entity, Operand, RegionId, ShellRecord, VertexId,
     VertexRecord,
 };
 use scx_check::{Class, Scope};
@@ -1248,5 +1248,132 @@ fn a_free_solid_through_the_filled_solid_away_from_the_space_is_refused() {
                 }
             }
         }
+    }
+}
+
+/// The hood on the cube's top with a well of 2 x 2 in its roof, from `z = 15` down to a floor at
+/// `floor`. The hood holds 500 less the well's `4 * (15 - floor)`.
+fn hood_with_a_well(at: &At, floor: f64) -> Vec<Brep> {
+    let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let mut out = at.cap(10.0);
+    out.pop();
+    out.push(ringed(at, 15.0));
+    out.extend(at.hood([4.0, 4.0, floor], [2.0, 2.0, 15.0 - floor]));
+    out.pop();
+    out.push(at.rect([4.0, 4.0, floor], (x, 2.0), (y, 2.0)));
+    out
+}
+
+/// The square `[0, 10]^2` at `z` with the square `[4, 6]^2` out of it, a sheet.
+fn ringed(at: &At, z: f64) -> Brep {
+    let square = |lo: f64, hi: f64| {
+        let c = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]].map(Point2::from);
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let r = Region::new(
+        square(0.0, 10.0),
+        vec![square(4.0, 6.0)],
+        doc().resolution(),
+    )
+    .unwrap();
+    let f = at.frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// `solid` with `sheets`, in both orders and both modes: refused for a solid with a sheet's face
+/// named, for the cause `why` tells, and left at `solid`'s volume of 1000 with nothing taken out
+/// where a solid is not asked for.
+#[track_caller]
+fn refused_and_left(solid: &Brep, sheets: &[Brep], why: impl Fn(&StitchError) -> Option<Operand>) {
+    let first = refs(solid, sheets);
+    let mut last = first.clone();
+    last.reverse();
+    for (sheets, the_solid) in [(&first, 0), (&last, first.len() - 1)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let e = sewn_under(sheets, Want::Solid, proofs).unwrap_err();
+            let named = why(&e).unwrap_or_else(|| panic!("{e:?}"));
+            assert_ne!(named.index(), the_solid, "{e:?}");
+            let left = sewn_under(sheets, Want::Closed, proofs).unwrap();
+            assert!(left.report.inside.is_empty());
+            let v = vol(&left.done.body);
+            assert!((v - 1000.0).abs() < 1e-7, "{v}");
+        }
+    }
+}
+
+/// `solid` of 1000 with the well of [`hood_with_a_well`] clear of it at `floor`: one solid.
+#[track_caller]
+fn fills_round_the_well(at: &At, solid: &Brep, floor: f64, inside: usize) {
+    let sheets = hood_with_a_well(at, floor);
+    let first = refs(solid, &sheets);
+    let mut last = first.clone();
+    last.reverse();
+    for sheets in [&first, &last] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for want in [Want::Solid, Want::Closed] {
+                let s = sewn_under(sheets, want, proofs).unwrap();
+                // the cube's five faces, the hood's four and its roof, the well's five
+                is_solid(&s.done.body, 1500.0 - 4.0 * (15.0 - floor), [15, 32, 20]);
+                assert_eq!(s.report.inside.len(), inside);
+            }
+        }
+    }
+}
+
+/// A hood's well that goes on through the top of the cube it stands on crosses only that top, the
+/// face the fill would take out: filled, it would leave 1476 and so take 4 out of the cube, where
+/// a fill only adds. Clear of the top it fills.
+#[test]
+fn a_hoods_well_into_its_own_cube_is_refused() {
+    for at in At::all() {
+        let cube = at.cube();
+        // through it, just through it, and its floor flat on it
+        for floor in [9.0, 9.99, 10.0] {
+            refused_and_left(&cube, &hood_with_a_well(&at, floor), |e| match e {
+                StitchError::Refused(StitchRefusal::NotSolid {
+                    operand,
+                    at: Entity::Face(_),
+                    why: SolidFault::Crossing,
+                }) => Some(*operand),
+                _ => None,
+            });
+        }
+        for floor in [10.01, 11.0] {
+            fills_round_the_well(&at, &cube, floor, 1);
+        }
+    }
+}
+
+/// The same with the well's mouth printed on the cube's top, a square face of its own: the well's
+/// walls go through the edges round it, so they meet the two faces of the top only on their
+/// boundaries, and none crosses another. Taken into the cube all the same, and not filled.
+#[test]
+fn a_hoods_well_through_edges_printed_on_the_cube_is_not_filled() {
+    for at in At::all() {
+        let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        // the cube's walls and bottom, and its top in two faces
+        let mut skin = at.hood([0.0; 3], [10.0; 3]);
+        skin.pop();
+        skin.push(at.rect([0.0; 3], (x, 10.0), (y, 10.0)));
+        skin.push(ringed(&at, 10.0));
+        skin.push(at.rect([4.0, 4.0, 10.0], (x, 2.0), (y, 2.0)));
+        let skin: Vec<&Brep> = skin.iter().collect();
+        let cube = sewn(&skin, Want::Solid).unwrap().done.body;
+        is_solid(&cube, 1000.0, [7, 16, 12]);
+        for floor in [9.0, 9.99] {
+            refused_and_left(&cube, &hood_with_a_well(&at, floor), |e| match e {
+                StitchError::Unsupported(StitchUnsupported::Nesting {
+                    operand,
+                    at: Entity::Face(_),
+                    why: NestingPending::Touching,
+                }) => Some(*operand),
+                _ => None,
+            });
+        }
+        fills_round_the_well(&at, &cube, 11.0, 2);
     }
 }
