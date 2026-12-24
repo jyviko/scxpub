@@ -56,7 +56,7 @@ use scx_surface::Surface;
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
-use crate::faceface::{Coincidence, FaceFace, Lying};
+use crate::faceface::{Coincidence, FaceFace, Lying, Section};
 use crate::film::{NetFilms, NetRead};
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
@@ -329,13 +329,8 @@ pub(crate) fn thin_at_contacts(
             (scx_curve::Curve::Circle(c), Some((sa, sb))) => circle_spread(c, &[sa, sb]),
             // PF7888: the helix a screw wall and a cylinder on its axis touch along
             // ([`helix_spread`]).
-            (
-                _,
-                Some(
-                    (Surface::Procedural(w), Surface::Cylinder(c))
-                    | (Surface::Cylinder(c), Surface::Procedural(w)),
-                ),
-            ) => helix_spread(&sec.curve, sec.t, w, c),
+            (_, Some((Surface::Procedural(w), Surface::Cylinder(c)))) => helix_spread(sec, 0, w, c),
+            (_, Some((Surface::Cylinder(c), Surface::Procedural(w)))) => helix_spread(sec, 1, w, c),
             // PF3347: any other straight section (a cylinder beside a cone along its
             // generator) by its surfaces' leans along it.
             (_, Some((sa, sb))) => {
@@ -949,27 +944,39 @@ fn line_spread(
     reach * lean
 }
 
-/// How much more than at its middle the wall between a screw wall `w` and a cylinder `c` on the
-/// screw's axis may stand along a section `curve` over `t` of the two (PF7888). The screw's own
-/// motion carries both onto themselves, and a section of the two with it, so with the axes one
-/// the wall is as high all along. The cylinder's axis stands off the screw's by at most their
-/// distance at the screw's origin and their angle over the section's reach from it, and the
-/// wall's surface off its definition by its bound: a height is read off each at both places.
-/// Infinite for a wall that is no screw, one whose radius grows with the turn, and a curve
-/// with no control points to bound its reach by.
+/// How much more than at its middle the wall between a screw wall `w`, of the operand `on`, and a
+/// cylinder `c` on the screw's axis may stand along the section `sec` of the two (PF7888), where that
+/// runs along one row of the wall. The screw's own motion carries both surfaces onto themselves,
+/// and the row with them, so with the axes one the wall is as high all along. The cylinder's axis
+/// stands off the screw's by at most their distance at the screw's origin and their angle over the
+/// section's reach from it, and the wall's surface off its definition by its bound, or the section
+/// off the row by the pcurve's gap where that is more: a height is read off each at both places.
+///
+/// The row is the section's own pcurve on the wall, one value of the profile's parameter all along
+/// ([`along_a_row`]), as the closed form gives a helix. Infinite where the section carries none (a
+/// traced one, tangent or not, may wander over the profile), for a wall that is no screw, one whose
+/// radius grows with the turn, and a curve with no control points to bound its reach by.
 fn helix_spread(
-    curve: &scx_curve::Curve,
-    t: scx_num::extent1d::Extent1d,
+    sec: &Section,
+    on: usize,
     w: &scx_surface::Procedural,
     c: &scx_surface::Cylinder,
 ) -> f64 {
+    let t = sec.t;
+    let row = sec.pcurves.get(on).and_then(Option::as_ref);
+    if !row.is_some_and(along_a_row) {
+        return f64::INFINITY;
+    }
+    let Some(gap) = sec.gaps.get(on).copied().flatten() else {
+        return f64::INFINITY;
+    };
     let scx_surface::Definition::Sweep(sweep) = w.definition() else {
         return f64::INFINITY;
     };
     let scx_surface::Motion::Screw(m) = sweep.motion() else {
         return f64::INFINITY;
     };
-    let scx_curve::Curve::Nurbs(n) = curve else {
+    let scx_curve::Curve::Nurbs(n) = &sec.curve else {
         return f64::INFINITY;
     };
     if m.law().is_some() || t.min() >= t.max() {
@@ -985,7 +992,19 @@ fn helix_spread(
         .map(|&p| Point3::from_array(p).distance(o))
         .fold(0.0, f64::max);
     let off = (rel - z * rel.dot(z)).length() + z.cross(k).length() * reach;
-    2.0 * (off + w.bound() + NORMAL_ROUNDING * (reach + rel.length()))
+    2.0 * (off + w.bound().max(gap.mm()) + NORMAL_ROUNDING * (reach + rel.length()))
+}
+
+/// Whether a pcurve on a swept wall holds one value of the profile's parameter, `v`, exactly.
+fn along_a_row(pc: &scx_curve::Curve2) -> bool {
+    match pc {
+        scx_curve::Curve2::Line(l) => l.direction().y == 0.0,
+        scx_curve::Curve2::Nurbs(n) => match n.points() {
+            [[_, v], rest @ ..] => rest.iter().all(|[_, x]| x == v),
+            [] => false,
+        },
+        _ => false,
+    }
 }
 
 /// How much deeper than at one point the wall between two surfaces of revolution may stand
