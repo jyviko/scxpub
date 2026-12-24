@@ -1030,6 +1030,80 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
     }
 }
 
+/// Row `PF7502`: a piece of a net with a period, cut at a knot line or at the cut on any copy, is
+/// the net as points are read on it, up to the cuts either side of it. The net's end rows are
+/// `2e-8` apart, so a row put in the other's place would show. A second cut keeps the first.
+#[test]
+fn a_piece_of_a_periodic_net_is_the_net_up_to_its_cuts() {
+    let ring = [
+        [2.0, 0.0],
+        [2.0, 3.0],
+        [-2.0, 3.0],
+        [-2.0, 0.0],
+        [2.0 + 2e-8, 0.0],
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]));
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(5, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_stated_period(ParamAxis::U)
+    .unwrap();
+    let (b, _, _) = wall_round(0.3);
+    let mut supports = b.supports().clone();
+    supports[0] = Support::new(
+        Arc::new(Surface::Nurbs(Arc::new(n.clone()))),
+        supports[0].side(),
+        supports[0].rail().clone(),
+    );
+    let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section()).unwrap();
+    let line = |knot: f64| KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot,
+    };
+    let is_the_net = |piece: &Blend, lo: f64, hi: f64| {
+        let Surface::Nurbs(p) = piece.supports()[0].surface() else {
+            panic!("the piece is a NURBS surface");
+        };
+        for k in 0..=64 {
+            let at = [lo + (hi - lo) * f64::from(k) / 64.0, 0.5];
+            let side = if k == 64 {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let sides = [side, Approach::Above];
+            let (p, q) = (p.point(at, sides).unwrap(), n.point(at, sides).unwrap());
+            let off = (0..3).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max);
+            assert!(off < 1e-14, "{lo}..{hi} at {at:?}: {off:e}");
+        }
+        p.knot_vector(ParamAxis::U).ends()
+    };
+    for lap in [-6.0, -3.0, 0.0, 3.0, 6.0] {
+        // the cut that starts the copy, then a line inside it, and the cut that ends it
+        let start = b.piece(line(lap), false).unwrap();
+        assert_eq!(is_the_net(&start, lap, lap + 3.0).0, lap);
+        let on = b.piece(line(lap + 1.0), false).unwrap();
+        assert_eq!(is_the_net(&on, lap + 1.0, lap + 3.0).0, lap + 1.0);
+        let end = b.piece(line(lap + 3.0), true).unwrap();
+        assert_eq!(is_the_net(&end, lap, lap + 3.0).1, lap + 3.0);
+        // cut again, at the end of the copy from below and across the cut from above
+        let both = on.piece(line(lap + 3.0), true).unwrap();
+        let ends = is_the_net(&both, lap + 1.0, lap + 3.0);
+        assert_eq!(ends, (lap + 1.0, lap + 3.0));
+        let next = on.piece(line(lap + 3.0), false).unwrap();
+        assert_eq!(is_the_net(&next, lap + 3.0, lap + 6.0).0, lap + 3.0);
+        let back = end.piece(line(lap), true).unwrap();
+        assert_eq!(is_the_net(&back, lap - 3.0, lap).1, lap);
+    }
+}
+
 /// t2 1218zzCA: [`valley_joint`]'s round marched from `-0.01`, before the far piece's foot
 /// meets the line (at `-s / q`, the near foot then `2 s / q` short of it): the far foot
 /// crosses first, so the joint is the valley's change-over at `t = 0`, one ball, each foot

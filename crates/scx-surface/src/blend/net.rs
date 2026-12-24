@@ -4549,6 +4549,10 @@ fn side(b: &Blend, j: &NetJoint, low: bool) -> Option<Blend> {
         return None;
     };
     let d = n.knot_vector(j.line.axis).domain();
+    if n.period(j.line.axis).is_some() {
+        // it ends nowhere: the line cuts it wherever it lies (row PF7502)
+        return b.piece(j.line, low);
+    }
     if j.line.knot >= d.max() {
         return low.then(|| b.clone());
     }

@@ -876,7 +876,7 @@ fn bend_then_straight() -> Surface {
 fn a_joint_where_the_base_is_once_differentiable_is_a_kink_of_the_net() {
     let base = bend_then_straight();
     let over = boxed(0.0, 0.0, 2.0, 1.0);
-    let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval());
+    let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval()).unwrap();
     assert_eq!(joints_u, vec![1.0]);
     assert_eq!(kinks_u, vec![1.0]);
     let o = try_offset(&base, 0.2, over, 1e-5).unwrap();
@@ -928,7 +928,8 @@ fn a_ruled_continuation_is_a_kink_of_the_offset() {
     )
     .unwrap();
     let over = ruled.to;
-    let (joints_u, kinks_u) = joints(&ruled.extended.surface, ParamAxis::U, over.x_interval());
+    let (joints_u, kinks_u) =
+        joints(&ruled.extended.surface, ParamAxis::U, over.x_interval()).unwrap();
     assert_eq!(joints_u, vec![1.0]);
     assert_eq!(kinks_u, vec![1.0]);
 }
@@ -941,7 +942,10 @@ fn a_joint_at_an_end_of_the_box_is_not_cut_at() {
     let past = [3.0_f64.next_down().next_down(), 5.0_f64.next_up().next_up()];
     for [from, to] in [[3.0, 5.0], past] {
         let over = boxed(from, 0.0, to, 1.0);
-        assert_eq!(joints(&base, ParamAxis::U, over.x_interval()).0, vec![4.0]);
+        assert_eq!(
+            joints(&base, ParamAxis::U, over.x_interval()).unwrap().0,
+            vec![4.0]
+        );
         let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
         assert!(o.proof().is_certified(), "{:?}", o.proof());
         assert!(o.bound() <= 1e-5);
@@ -960,11 +964,11 @@ fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
     for turn in [-8.0, 16.0] {
         let over = boxed(3.0 + turn, 0.0, 5.0 + turn, 1.0);
         assert_eq!(
-            joints(&base, ParamAxis::U, over.x_interval()).0,
+            joints(&base, ParamAxis::U, over.x_interval()).unwrap().0,
             vec![4.0 + turn]
         );
         assert_eq!(
-            breaks(&base, ParamAxis::U, over.x_interval()),
+            breaks(&base, ParamAxis::U, over.x_interval()).unwrap(),
             vec![4.0 + turn]
         );
         let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
@@ -973,11 +977,11 @@ fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
     }
     let across = boxed(6.5, 0.0, 9.5, 1.0);
     assert_eq!(
-        joints(&base, ParamAxis::U, across.x_interval()).0,
+        joints(&base, ParamAxis::U, across.x_interval()).unwrap().0,
         vec![7.0, 9.0]
     );
     assert_eq!(
-        breaks(&base, ParamAxis::U, across.x_interval()),
+        breaks(&base, ParamAxis::U, across.x_interval()).unwrap(),
         vec![7.0, 8.0, 9.0]
     );
 }
@@ -1017,9 +1021,12 @@ fn a_continued_end_of_the_base_is_no_joint() {
     };
     assert_eq!(n.knot_vector(ParamAxis::V).multiplicity(2.0), 1);
     assert_eq!(n.knot_vector(ParamAxis::U).multiplicity(2.0), 2);
-    assert_eq!(joints(&wide, ParamAxis::U, over.x_interval()).0, vec![1.0]);
     assert_eq!(
-        joints(&wide, ParamAxis::V, over.y_interval()).0,
+        joints(&wide, ParamAxis::U, over.x_interval()).unwrap().0,
+        vec![1.0]
+    );
+    assert_eq!(
+        joints(&wide, ParamAxis::V, over.y_interval()).unwrap().0,
         Vec::<f64>::new()
     );
 }
@@ -2411,7 +2418,7 @@ fn a_deferred_offset_states_twice_what_it_measures_and_proves_close_to_it() {
                 "d {d} aim {aim}: stated {}",
                 fast.bound()
             );
-            let src = Source::new(fast.def(), whole);
+            let src = Source::new(fast.def(), whole).unwrap();
             let truth = net_bound(
                 &src,
                 fast.net(),
@@ -2582,7 +2589,7 @@ fn a_nets_offset_reads_its_points_on_the_patches() {
                 flip,
                 poles: &[],
             };
-            let source = Source::new(def, whole);
+            let source = Source::new(def, whole).unwrap();
             for p in grid(whole, 9) {
                 let (u, v) = if flip[0] { (-p.x, p.y) } else { (p.x, p.y) };
                 let (fast, slow) = (source.eval_f64(u, v), source.eval(u, v));
@@ -2605,7 +2612,7 @@ fn a_nets_offset_reads_its_points_on_the_patches() {
         flip: [false, false],
         poles: &[],
     };
-    let source = Source::new(def, whole);
+    let source = Source::new(def, whole).unwrap();
     for p in grid(whole, 7) {
         let want = closed_form(p.x, p.y, 0.125).get(0, 0).unwrap();
         let got = source.eval_f64(p.x, p.y);

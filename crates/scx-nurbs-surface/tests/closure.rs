@@ -622,6 +622,27 @@ fn the_copies_bounds_hold_where_the_ends_are_apart() {
         let s = s.with_stated_period(ParamAxis::U).unwrap();
         for (s, axis) in [(s.clone(), ParamAxis::U), (s.swapped(), ParamAxis::V)] {
             let r = s.repeated(axis, 0..=1).unwrap();
+            // the copy kept whole is the surface itself, up to its own two cuts (row PF7502)
+            for whole in -1..=1 {
+                let long = s.copies_about(axis, -1..=1, whole).unwrap();
+                for k in 0..=50 {
+                    let side = if k == 50 {
+                        scx_nurbs::Approach::Below
+                    } else {
+                        Above
+                    };
+                    let t = 4.0 * (f64::from(whole) + f64::from(k) / 50.0);
+                    for c in [0.0, 0.3, 0.6, 1.0] {
+                        let (uv, sides) = match axis {
+                            ParamAxis::U => ([t, c], [side, Above]),
+                            ParamAxis::V => ([c, t], [Above, side]),
+                        };
+                        let (p, q) = (long.point(uv, sides).unwrap(), s.point(uv, sides).unwrap());
+                        let off = (Vec3::from_array(p) - Vec3::from_array(q)).length();
+                        assert!(off < 1e-13, "{whole} at {t}, {c}: {off:e}");
+                    }
+                }
+            }
             let mut most = [0.0_f64; 4];
             for i in 0..=200 {
                 // Most of them in the first span past the cut.
