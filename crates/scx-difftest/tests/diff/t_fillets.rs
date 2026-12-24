@@ -153,7 +153,7 @@ const KNOWN: [(&str, &str); 1] = [(
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 54] = [
+const DIFFERS: [(&str, &str); 56] = [
     (
         "15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3",
         "bug:equal-chamfer-distance-held-at-one-station",
@@ -298,6 +298,14 @@ const DIFFERS: [(&str, &str); 54] = [
     ("pt-e2e8f591029a1450#0", "bug:chamfer-section-chord-setback"),
     ("pt-f1c24ab49fa6a5dc#0", "bug:chamfer-section-chord-setback"),
     ("pt-fb315feef96198d4#0", "bug:chamfer-section-chord-setback"),
+    (
+        "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
 ];
 
 /// Volumes worked out here, with their relative tolerance, for calls whose case names none
@@ -561,11 +569,17 @@ const DIFFERS: [(&str, &str); 54] = [
 /// `2893-chamfer-two-distances-elliptical-rim#3` the same way, its two orders 1e-6 apart: scx is 2.7e-5
 /// under it, 4e-7 mm over the 67 mm^2 of the chamfer, whose net states 1e-5 mm (4e-7 of the volume).
 ///
+/// The rows of the pin tests' chamfers (`pt-*`), `13682`, `14073#6`, `3779` and `4332` are the same
+/// law's by the same integrals, each figure's bound 5e-5 or better (the lofts') and mostly 1e-8 of
+/// it: crossing cylinders, hole mouths, the open sloped boss (the half picked), a corner onto a
+/// rim's round (closed form), crossing pipes, the square-to-circle loft's rims, spline rims. scx is
+/// 4.2e-4 under `4332`'s, half a millionth of a mm over its band.
+///
 /// With the chord's turn each form gives the pin's recorded volume to 1e-9.
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 95] = [
+const TRUTHS: [(&str, usize, f64, f64); 126] = [
     (
         "2893-chamfer-two-distances-elliptical-rim",
         3,
@@ -925,6 +939,52 @@ const TRUTHS: [(&str, usize, f64, f64); 95] = [
         8,
         98705.576502697,
         ACCURACY,
+    ),
+    ("pt-0608568c3da11c37", 0, 6_235.540_144_164, 1e-8),
+    ("pt-062092aada2c187e", 0, 17_488.560_030_000, 1e-8),
+    ("pt-13d2f6e682a7698b", 0, 52_424.062_870_841, 1e-8),
+    ("pt-1eb2438bd17c225e", 0, 52_424.062_870_841, 1e-8),
+    ("pt-3b55f1bc13b899e2", 0, 17_402.433_840_000, 1e-8),
+    ("pt-3fda36a3bf0ff26c", 0, 52_424.062_870_841, 1e-8),
+    ("pt-416c6b8d70b96c11", 0, 52_424.062_870_841, 1e-8),
+    ("pt-416c88890bc0b66b", 0, 2_392.932_493_975, 1e-8),
+    ("pt-50744c125cca2ce4", 0, 6_235.540_144_164, 1e-8),
+    ("pt-535c0ebe3b8b3b72", 0, 6_235.540_144_164, 1e-8),
+    ("pt-580e872f8f129860", 0, 213.278_644_573, 2e-8),
+    ("pt-66300e06a28183d2", 0, 9_328.385_133_873, 1e-8),
+    ("pt-66cbaf1639d3bf45", 0, 52_424.062_870_841, 1e-8),
+    ("pt-76ea88e024c55d81", 0, 52_424.062_870_841, 1e-8),
+    ("pt-8017e134989c69e0", 0, 52_424.062_870_841, 1e-8),
+    ("pt-845c0b4b9f857c13", 0, 16_544.687_310_065, 1e-8),
+    ("pt-8640f74a95368b7e", 0, 16_547.731_035_979, 1e-8),
+    ("pt-8b48a432e594b060", 0, 1_652.264_189_327, 1e-8),
+    ("pt-92e80737ea55f341", 0, 52_424.062_870_841, 1e-8),
+    ("pt-93c8cb20ea20bcd1", 0, 211.450_260_259, 2e-8),
+    ("pt-9c4050fffb0588f5", 0, 17_402.433_840_000, 1e-8),
+    ("pt-a8149a29ed226a70", 0, 16_544.687_310_065, 1e-8),
+    ("pt-b1fb511519270cf2", 0, 9_329.487_634_738, 1e-8),
+    ("pt-b35beecd3c55ed55", 0, 16_547.731_035_979, 1e-8),
+    ("pt-b6dbe384fadc2b72", 0, 1_659.368_773_699, 1e-8),
+    ("pt-bac8e6ead49a6121", 0, 17_488.560_030_000, 1e-8),
+    ("pt-cf4c586a424c6c69", 0, 52_424.062_870_841, 1e-8),
+    (
+        "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1",
+        0,
+        17_510.869_540_000,
+        1e-8,
+    ),
+    (
+        "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1",
+        6,
+        69_225.775_492_199,
+        1e-8,
+    ),
+    ("3779-chamfer-all-spline-spans", 3, 5_499.580_238_893, 1e-8),
+    (
+        "4332-two-distance-chamfer-of-spline-rim",
+        3,
+        22_030.825_631_292,
+        2e-8,
     ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
