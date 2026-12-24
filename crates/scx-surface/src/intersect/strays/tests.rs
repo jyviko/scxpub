@@ -1714,11 +1714,11 @@ fn a_line_along_the_axis_touches_a_torus_where_its_tube_comes_nearest() {
                 for up in [1.0, -1.0] {
                     let at = |z: f64| {
                         frame.origin()
-                            + frame.x().as_vec3() * (0.6 * off)
-                            + frame.y().as_vec3() * (0.8 * off)
-                            + frame.z().as_vec3() * (up * z)
+                            + frame.x().as_vec() * (0.6 * off)
+                            + frame.y().as_vec() * (0.8 * off)
+                            + frame.z().as_vec() * (up * z)
                     };
-                    let line = Curve::Line(Line::new(at(0.0), frame.z().as_vec3() * up).unwrap());
+                    let line = Curve::Line(Line::new(at(0.0), frame.z().as_vec() * up).unwrap());
                     let knots = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
                     let ends = [at(lo), at(hi)].map(|p| [p.x, p.y, p.z]).to_vec();
                     let twin = NurbsCurve::new(knots, ends, None).unwrap();
