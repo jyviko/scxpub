@@ -104,6 +104,7 @@ fn sides(f: &Surface, g: &Surface, along: &Along<'_>) -> Option<[FaceSide; 2]> {
         &Stop::new(),
     )
     .unwrap()
+    .map(|s| s.map(|s| s.expect("both sides")))
 }
 
 fn touch(f: &Surface, g: &Surface, at: [f64; 3]) -> Option<FaceSide> {
@@ -302,7 +303,8 @@ fn plane_tangent_to_cylinder() {
 /// `C / 4` under it, labelled tangent, read along one of the two rulings they cross in, at
 /// `y = -sqrt(C)` (they part by no more than `C / 4` between them). A plane that runs on
 /// past both is outside on either side, as at a touch. One that ends at the second ruling, or
-/// just past it where the surfaces have not yet parted by `C`, shows no clear side there.
+/// just past it where the surfaces have not yet parted by `C`, or at the first, shows no clear side
+/// that way, and is outside the other way.
 #[test]
 fn a_tangency_of_two_crossings_is_read_only_where_both_faces_run_past_them() {
     let y = -C.sqrt();
@@ -319,14 +321,18 @@ fn a_tangency_of_two_crossings_is_read_only_where_both_faces_run_past_them() {
         sides_on(f, g, &on, &mut Budget::unlimited(), &Stop::new()).unwrap()
     };
     let whole = Sheet::whole(&round);
-    for (end, want) in [
-        (1.0, Some([Front, Front])),
-        (-y, None),
-        (-1.5 * y, None),
-        (-3.0 * y, Some([Front, Front])),
+    // whether the side towards the second ruling is read: the plane's left, the cylinder's right
+    for (end, towards) in [
+        (1.0, true),
+        (-y, false),
+        (-1.5 * y, false),
+        (-3.0 * y, true),
+        (y, false),
     ] {
-        assert_eq!(read(&to(end), &whole), want, "f ends at {end}");
-        assert_eq!(read(&whole, &to(end)), want, "g ends at {end}");
+        let towards = towards.then_some(Front);
+        let (flat, round) = ([towards, Some(Front)], [Some(Front), towards]);
+        assert_eq!(read(&to(end), &whole), Some(flat), "f ends at {end}");
+        assert_eq!(read(&whole, &to(end)), Some(round), "g ends at {end}");
     }
 }
 
@@ -455,13 +461,13 @@ fn sides_along_two_blocks() {
     let on = along(&cut, [0.0, 1.0], Contact::Transversal);
     let mut budget = Budget::unlimited();
     let got = sides_along(top, wall, &on, &mut budget, &Stop::new()).unwrap();
-    assert_eq!(got.left, RegionId::OUTSIDE);
-    assert_eq!(got.right, solid(&b.body));
+    assert_eq!(got.left, Some(RegionId::OUTSIDE));
+    assert_eq!(got.right, Some(solid(&b.body)));
     // The first sample decides: one inversion onto each face.
     assert_eq!(budget.used(), 2);
     let got = sides_along(wall, top, &on, &mut Budget::unlimited(), &Stop::new()).unwrap();
-    assert_eq!(got.left, solid(&a.body));
-    assert_eq!(got.right, RegionId::OUTSIDE);
+    assert_eq!(got.left, Some(solid(&a.body)));
+    assert_eq!(got.right, Some(RegionId::OUTSIDE));
     // The same inputs, the same answer.
     let again = sides_along(wall, top, &on, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert_eq!(again, got);

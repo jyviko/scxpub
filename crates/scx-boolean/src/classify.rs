@@ -457,6 +457,8 @@ fn classify_pieces(
                     Sense::Forward => sides.left,
                     Sense::Reversed => sides.right,
                 };
+                // a side the faces show nothing of there (PF7411): another seed's, or a point's
+                let Some(r) = r else { continue };
                 put(&mut answer, &owner, &mut set, f.face, class_of(other, r))?;
             }
         }

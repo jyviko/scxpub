@@ -153834,9 +153834,10 @@ planar partner. Its second part, `decide_live_faces`, classes the faces left wit
   refused `Uncertified`.
 - `scx-boolean` `classify::bent_gap`: a strip of any surface against a plane, by `plane_far`'s mean value over the piece in the
   plane's own frame, with the two normals agreeing at the middle. Cylinders keep `strip_gap`, balls `ball_gap` (PF7302).
-- `scx-bodyq` `side::sides_on`: where a point recorded as a tangency is one of two crossings, the far side is read only if both faces
-  run on past the other one. The wall ends at its rim, which is the other one, so it shows no clear side there; before, the seed
-  took a side the face does not have (`Defect(Seeds)` on the analytic operands).
+- `scx-bodyq` `side::sides_on`: where a point recorded as a tangency is one of two crossings, the side towards the other one is read
+  only if both faces run on past it; the side away from it is read as before. The wall ends at its rim, which is the other one, so it
+  shows no clear side there; before, the seed took a side the face does not have (`Defect(Seeds)` on the analytic operands).
+  Withholding both sides was too much: the lab case `two_ovals` leaning out, joined, was then refused `thin_wall`.
 
 **Not needed.** `decide_live_faces` and `interior_face_sides`: every component without a seed already goes to `by_point`, in every operation.
 

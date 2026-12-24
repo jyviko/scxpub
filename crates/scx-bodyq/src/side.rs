@@ -27,8 +27,8 @@
 //!   no more than the tolerance): the sign of `b` on both sides. A sample decides when `b`
 //!   is clear of rounding against the two curvatures; when it is not, the surfaces agree to
 //!   second order across the curve and no side is read. Where the point is one of two crossings
-//!   the tangency stands for, both faces must run on past the other one, to where the surfaces
-//!   part by coincidence.
+//!   the tangency stands for and a face ends before the surfaces part by coincidence past the
+//!   other, that side is not read, and the other one is.
 //!
 //! Samples are taken at the span's middle, then its quarters, then its eighths (at most 7,
 //! as BO2's); the first that decides answers. None deciding is
@@ -78,10 +78,11 @@ pub struct Along<'a> {
 /// front, as a loop's uses run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Sides {
-    /// The other body's region the face lies in on its left.
-    pub left: RegionId,
-    /// The other body's region the face lies in on its right.
-    pub right: RegionId,
+    /// The other body's region the face lies in on its left; `None` where a face ends before the
+    /// two part there (the module's note on a tangency).
+    pub left: Option<RegionId>,
+    /// The other body's region the face lies in on its right, as `left`.
+    pub right: Option<RegionId>,
 }
 
 /// The sample fractions of a span, in order: the middle, the quarters, the eighths (BO2's).
@@ -117,8 +118,8 @@ pub fn sides_along<S: Stage>(
     let g = Sheet::of(other)?;
     match sides_on(&f, &g, along, budget, stop)? {
         Some([left, right]) => Ok(Sides {
-            left: other.shell(left).region().id(),
-            right: other.shell(right).region().id(),
+            left: left.map(|s| other.shell(s).region().id()),
+            right: right.map(|s| other.shell(s).region().id()),
         }),
         None => Err(no_clear_side(face, other)),
     }
@@ -315,15 +316,15 @@ const fn side_of(positive: bool) -> FaceSide {
     }
 }
 
-/// The side of `g` that `f` lies on, left then right, along `along`; `None` when no sample
-/// decides.
+/// The side of `g` that `f` lies on, left then right, along `along`, each where it is read;
+/// `None` when no sample decides.
 pub(crate) fn sides_on(
     f: &Sheet<'_>,
     g: &Sheet<'_>,
     along: &Along<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[FaceSide; 2]>, BodyqError> {
+) -> Result<Option<[Option<FaceSide>; 2]>, BodyqError> {
     let c = along.coincidence.mm().max(0.0);
     let (t0, len) = (along.span.min(), along.span.length());
     for k in SAMPLES {
@@ -354,24 +355,26 @@ pub(crate) fn sides_on(
             // that clearly crosses at the sample is read as the crossing it is.
             Contact::Transversal | Contact::Tangent if clear => {
                 let left = side_of(a > 0.0);
-                return Ok(Some([left, left.other()]));
+                return Ok(Some([Some(left), Some(left.other())]));
             }
             Contact::Transversal => {}
             Contact::Tangent => {
                 // PF7411: a sample past what the point's error turns the normals by is one
-                // crossing of two that part by no more than `c` between them. The far side
-                // is `b`'s only past the second, where the surfaces part by `c`: a face that
-                // ends before that (a spline wall whose rim is the second crossing) shows no
-                // clear side.
+                // crossing of two that part by no more than `c` between them. Towards the
+                // second the side is `b`'s only past it, where the surfaces part by `c`: where a
+                // face ends before that (a spline wall whose rim is the second crossing) that
+                // side is not read. Away from it the surfaces part at once, `b`'s way.
+                let mut read = [true; 2];
                 if a.abs() > curvature * c && b != 0.0 {
                     let past = -0.5 * a / b * (1.0 + (1.0 + 4.0 * b.abs() * c / (a * a)).sqrt());
                     if !f.runs_on(&lf, w * past) || !g.runs_on(&lg, wg * past) {
-                        continue;
+                        // `w` points to the left
+                        read = [past < 0.0, past > 0.0];
                     }
                 }
                 if b.abs() > ROUNDING * curvature {
                     let both = side_of(b > 0.0);
-                    return Ok(Some([both, both]));
+                    return Ok(Some(read.map(|r| r.then_some(both))));
                 }
             }
         }
