@@ -169,7 +169,8 @@ fn turn(s: &Surface, axis: ParamAxis, within: f64) -> Option<f64> {
 /// Whether the strip between two rails that share both ends laps itself along `axis`, whose
 /// turn is `l` ([`passed`]): whether its boundary meets itself half a turn or more on along the
 /// face. A meeting is a whole number of turns on, and any other two points of the boundary at one
-/// place are none, so half a turn tells them apart.
+/// place are none, so half a turn tells them apart. Rails that close round the face between them
+/// bound no strip, and none laps.
 fn laps(
     [a, b]: [&FaceRail; 2],
     axis: ParamAxis,
@@ -189,8 +190,17 @@ fn laps(
     let x0 = a.end_point(0);
     let [b0, b1] = ends(b);
     let near = |t: f64| b.curve.point(t).distance(x0);
-    let shared = if near(b0) <= near(b1) { b0 } else { b1 };
+    let [shared, other] = if near(b0) <= near(b1) {
+        [b0, b1]
+    } else {
+        [b1, b0]
+    };
     let off = ((along(b, axis, shared) - w0) / l).round() * l;
+    // two rails that go round the face together, one each way from the end they share, come to
+    // their other end a turn apart: they bound no strip (the two halves of a mitred elbow's joint)
+    if (along(b, axis, other) - off - w1).abs() >= 0.5 * l {
+        return Ok(false);
+    }
     for (pair, off) in [([a, a], 0.0), ([b, b], 0.0), ([a, b], off)] {
         let on = Turn {
             axis,

@@ -222,7 +222,7 @@ mod tests {
         assert!(((starts[5] - lap) - 1.0 / 3.0).abs() < 1e-12);
         let mut widths = Vec::new();
         for k in 0..=20 {
-            let at = end * f64::from(k) / 20.0;
+            let at = end * (f64::from(k) / 20.0);
             let kept = cut_to_turn(&spine, over, at, ZONE).unwrap_or_else(|| panic!("{at}"));
             assert!(kept.min() <= at && at <= kept.max(), "{at}: {kept:?}");
             let ends = [kept.min(), kept.max()].map(|t| spine.point(t));

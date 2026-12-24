@@ -157,6 +157,35 @@ fn a_strips_tips_meet_only_a_turn_on() {
     }
 }
 
+/// The two halves of a loop round the tube share both ends and bound no strip: one goes half a turn
+/// on from the end they share, the other half a turn back to the same place. A mitred elbow's
+/// joint, split at its two tangent points, was refused as a strip whose tips lie on each other.
+#[test]
+fn two_rails_that_close_round_the_face_bound_no_strip() {
+    let bow = |t: f64| 0.2 * t * (0.5 - t);
+    for back in [false, true] {
+        for lift in [0.0, 1.0, -2.0] {
+            let on = rail(&bow, 0.5, &[], false, 0.0);
+            // from the far end of `on` round to its start
+            let mut rest = rail(&|t| -bow(t), 0.5, &[], back, lift + 0.5);
+            let Curve::Nurbs(n) = &rest.curve else {
+                panic!("a polyline");
+            };
+            // half a turn round the square tube is its half turn about the axis at (1/8, 1/8)
+            let turned = n
+                .points()
+                .iter()
+                .map(|p| [0.25 - p[0], 0.25 - p[1], p[2]])
+                .collect();
+            rest.curve = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(n.knot_vector().clone(), turned, None).unwrap(),
+            ));
+            assert!(!lapped([&on, &rest]), "{back} {lift}");
+            assert!(!lapped([&rest, &on]), "{back} {lift}");
+        }
+    }
+}
+
 /// Two rails round the tube that nowhere come near have no crossing; that they run a turn, and
 /// that they stand apart between any two places, is part of it.
 #[test]
