@@ -153,6 +153,59 @@ impl NurbsCurve<3> {
         }
         out
     }
+
+    /// The Bernstein coefficients, enclosed, of `w^2 (d^2 - r^2)` and of the weight `w` over
+    /// `[lo, hi]`, a piece of one knot span: `d` the distance from the axis through `o` across
+    /// which `x` and `y` are a unit basis (taken as given), so the first has the sign of `d - r`
+    /// everywhere. `None` where `[lo, hi]` is not such a piece or a weight is not provably
+    /// positive.
+    #[must_use]
+    pub fn radial_gap(
+        &self,
+        lo: f64,
+        hi: f64,
+        o: Point3,
+        x: Vec3,
+        y: Vec3,
+        r: f64,
+    ) -> Option<(Vec<Ivl>, Vec<Ivl>)> {
+        let ([cx, cy, cz, weight], origin) = self.piece_coefficients(lo, hi)?;
+        if !weight.iter().all(|w| w.is_positive()) {
+            return None;
+        }
+        let from = o.to_array();
+        let across = |d: Vec3| -> Vec<Ivl> {
+            let d = d.to_array().map(Ivl::from);
+            let off = (0..3)
+                .filter_map(|i| {
+                    let (a, b, d) = (*from.get(i)?, *origin.get(i)?, *d.get(i)?);
+                    Some((Ivl::from(a) - Ivl::from(b)) * d)
+                })
+                .fold(Ivl::from(0.0), |s, t| s + t);
+            let parts = cx.iter().zip(&cy).zip(&cz).zip(&weight);
+            parts
+                .map(|(((&a, &b), &c), &w)| a * d[0] + b * d[1] + c * d[2] - w * off)
+                .collect()
+        };
+        let (a, b, r) = (across(x), across(y), Ivl::from(r));
+        let p = self.degree();
+        let zero = Ivl::from(0.0);
+        let mut gap = vec![zero; 2 * p + 1];
+        for i in 0..=p {
+            for j in i..=p {
+                let c = Ivl::from(binomial(p, i)?) * Ivl::from(binomial(p, j)?)
+                    / Ivl::from(binomial(2 * p, i + j)?);
+                let of = |v: &[Ivl]| Some(*v.get(i)? * *v.get(j)?);
+                let rw = |k: usize| Some(*weight.get(k)? * r);
+                let term = of(&a)? + of(&b)? - rw(i)? * rw(j)?;
+                // the pairs (i, j) and (j, i) land on one coefficient: counted twice
+                let twice = if i == j { 1.0 } else { 2.0 };
+                let k = gap.get_mut(i + j)?;
+                *k = *k + c * term * Ivl::from(twice);
+            }
+        }
+        Some((gap, weight))
+    }
 }
 
 #[cfg(test)]

@@ -179,6 +179,7 @@ mod screw_corner;
 mod screw_cross;
 mod screw_meridian;
 mod screw_plane;
+mod screw_touch;
 mod section;
 pub(crate) use section::{beside_tangents, may_meet};
 mod spindle;
