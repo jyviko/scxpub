@@ -15,8 +15,13 @@
 //! than the zone proved covered by two sheets of opposite orientation, joined inside the trims.
 //! A curved face is clean where the search of its folds ended with none: that is no proof of
 //! none, and two parts of a face that cross each other are not looked for. A fold that turns back by less is no fold here, as
-//! points closer than the zone are one point. A face the search cannot settle is
+//! points closer than the zone are one point. A face on a stored net the search cannot settle is
 //! [`Undecided::FaceFolds`].
+//!
+//! **A blend's face left open** is owed, not undecided, in every proof mode
+//! ([`Owed::BlendFaceFold`], listed in `Findings::unchecked`): a round cut along a crease keeps a
+//! face whose net turns back just past its trim, and the search ends at its limit there. A
+//! proved fold of it is a finding as any other's.
 //!
 //! The work charged is each net's size, and the search's own as it goes: one that would pass the
 //! check's budget ends there.
@@ -24,19 +29,21 @@
 //! [`NurbsSurface::curved_fold`]: scx_nurbs_surface::NurbsSurface::curved_fold
 //! [`NurbsSurface::planar_fold`]: scx_nurbs_surface::NurbsSurface::planar_fold
 
-use scx_brep::{Brep, UvSide};
+use scx_brep::{Brep, Entity, UvSide};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Owed;
 use scx_nurbs_surface::{CurvedFold, NurbsSurfaceError, PlanarFold, TrimSide};
 use scx_surface::Surface;
 
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided};
 
-/// The faces proved to fold, and those not settled.
+/// The faces proved to fold, those not settled, and the blends' faces not settled.
 #[derive(Default)]
 pub(crate) struct Folds {
     pub(crate) list: Vec<Finding>,
     pub(crate) undecided: Vec<Undecided>,
+    pub(crate) unchecked: Vec<(Entity, Owed)>,
 }
 
 /// The faces of `body` that fold over themselves.
@@ -45,10 +52,10 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Folds
     let exhausted = |e: Exhausted| CheckError::Exhausted { limit: e.limit };
     let mut out = Folds::default();
     for face in body.faces() {
-        let net = match face.surface() {
-            Surface::Nurbs(net) => net,
+        let (net, blend) = match face.surface() {
+            Surface::Nurbs(net) => (net.as_ref(), false),
             Surface::Procedural(p) => match p.exact_net() {
-                Some(net) => net,
+                Some(net) => (net, true),
                 None => continue,
             },
             _ => continue,
@@ -76,6 +83,11 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Folds
             Ok(CurvedFold::Folds(at)) => out.list.push(Finding::FaceFolds { face, at }),
             Err(NurbsSurfaceError::Exhausted(e)) => return Err(exhausted(e)),
             Err(NurbsSurfaceError::Stopped(_)) => return Err(CheckError::Cancelled),
+            // sampled: a blend's face the search leaves open passes, owed
+            Ok(CurvedFold::Undecided) | Err(_) if blend => {
+                out.unchecked
+                    .push((Entity::Face(face), Owed::BlendFaceFold));
+            }
             Ok(CurvedFold::Undecided) | Err(_) => {
                 out.undecided.push(Undecided::FaceFolds { face });
             }

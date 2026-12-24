@@ -155534,4 +155534,11 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - Every stored body with this search, 12-24: 7,456 bodies, 23 blend faces, 7,838 curved and 527 planar NURBS faces, none a fold, none undecided.
 - Cost: the replayed SolidCraft calls, instructions, release: main 3d3daf602f 1,804,193 M, this search 1,806,933 M (+0.15%), the same outcomes. The second was built on
   the older main abc695dc05, so the difference holds what main changed between the two. Before the cone was mended, blends asked or not came to the same within 0.02%. A round beside a stall is dear: the
-  one above. sampled: none. retries: none. pin-shape: none.
+  one above. retries: none. pin-shape: none.
+- sampled: a blend's face the search leaves open is owed, not undecided, in every proof mode (`Owed::BlendFaceFold`, 43, pending; the arm in
+  `scx_check::fold::run`): the body is clean and not proved. The faces known to need it are those of a round cut along a crease (PF7108, `torus_box_corner`), whose net
+  turns back just past the trim. Those were not asked before, so nothing asked is lost. A proved fold is a finding in every mode. Test: `a_creased_round_s_face_left_open_is_owed`.
+- Why they stay open: a cell is halved across its already tiny parameter (1e-10 mm by 1.6e-2 mm) and never along its length, so one that straddles the trim never parts from
+  the net past it. Halving the longer side there ends the search on all of them but one kind, in 100,000 to 310,000 units a face against a limit near 121,000; the one,
+  at a crease's tip where the section's speed goes to nearly 0, is open after 1,938,000. Left for a row of its own.
+- slow-downs: such a face spends its whole limit, near 121,000 units, before it is owed (sixteen faces on the torus corner's round).

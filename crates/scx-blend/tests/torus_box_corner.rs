@@ -901,6 +901,36 @@ fn a_ball_that_folds_far_at_the_corner_leaves_a_crease() {
     creased(17.0, 0.5, 0.5, 6412.22471);
 }
 
+/// The full check asks the creased round's faces for folds and leaves some open: their nets turn
+/// back just past the crease (row `PF7199`). Each is owed (`Owed::BlendFaceFold`) in every mode,
+/// so the body is clean and not proved.
+#[test]
+fn a_creased_round_s_face_left_open_is_owed() {
+    let body = rounded(16.5, 0.75, 0.75, Proofs::Sample).unwrap();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let report = with_proofs(proofs, |cx| {
+            scx_check::check(&body, cx, Scope::Full).unwrap()
+        });
+        assert!(report.is_clean() && !report.is_proved(), "{report:?}");
+        let owed: Vec<_> = report
+            .unchecked
+            .iter()
+            .filter(|(_, o)| *o == scx_num::cert::Owed::BlendFaceFold)
+            .collect();
+        assert!(!owed.is_empty(), "{:?}", report.unchecked);
+        for (at, _) in owed {
+            let scx_brep::Entity::Face(f) = at else {
+                panic!("{at:?}");
+            };
+            let face = body.face(*f).unwrap();
+            assert!(
+                matches!(face.surface(), scx_surface::Surface::Procedural(_)),
+                "{f:?}"
+            );
+        }
+    }
+}
+
 /// Prove refuses the fold as before: that no other ball covers the round is not proved.
 #[test]
 fn a_creased_corner_is_refused_proving() {
