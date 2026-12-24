@@ -55,13 +55,12 @@
 //!   it from the touch, far past the tolerance, and an edge ending at the touch then has two
 //!   ends (row PF8174). From the deepest of the run's piece ends and middles, downhill, the
 //!   zero of `h'` is held between two points where its sign is past rounding. Where that
-//!   bracket is within the resolution along the surface its middle is the touch. At a touch of
-//!   order 4 the bracket is wide, and the zero of the third derivative places it, but only
-//!   inside the bracket and within the resolution of its middle: that derivative has zeros
-//!   that are no touch, and a depth within the slack does not say how far along the surface a
-//!   point stands. Where neither places it, or the extremum is shallower than the sample, the
-//!   sample stands; where the parameter's own steps are wider than the resolution there, the
-//!   form is left. The surfaces part there by no more than the tolerance. Contact: `Tangent`.
+//!   bracket is within the resolution along the surface its middle is the touch. Where it is
+//!   wider (a touch of order 4, or a flat minimum) nothing read tells where in it the touch
+//!   is, a higher derivative's zero no more than a small depth (t2 1267N), and the sample
+//!   stands; so it does where the extremum is shallower than the sample. Where the
+//!   parameter's own steps are wider than the resolution there, the form is left. The surfaces
+//!   part there by no more than the tolerance. Contact: `Tangent`.
 //! - **A run that reaches an end of the window** is a crossing only when `d` at that end is
 //!   clearly (past `w`) on the side opposite the run's other neighbour; otherwise it is one
 //!   ruling at its deepest point, a crossing (`Transversal`) where the normals there stand
@@ -383,26 +382,15 @@ impl Other<'_> {
         }
     }
 
-    /// A bound of what [`Self::power`] is off by for derivatives each off by `e`.
-    fn power_noise(self, g: &[Vec3], e: &[f64], m: usize) -> Option<f64> {
+    /// A bound of what [`Self::power`] is off by for `h'` at a point and a derivative `g` of the
+    /// profile, each off by its `e`.
+    fn slope_noise(self, g: [Vec3; 2], e: [f64; 2]) -> f64 {
+        let ([at, along], [off, slope_off]) = (g, e);
         match self {
-            Self::Plane(_) => e.get(m).copied(),
+            Self::Plane(_) => slope_off,
             Self::Cylinder(c) => {
-                let r = |i: usize| -> Option<f64> {
-                    let v = *g.get(i)?;
-                    Some(if i == 0 {
-                        radial(c, Point3::new(v.x, v.y, v.z)).length()
-                    } else {
-                        v.length()
-                    })
-                };
-                let mut sum = 0.0;
-                let mut binom = 1.0;
-                for i in 0..=m {
-                    sum += 2.0 * binom * r(i)? * *e.get(m - i)?;
-                    binom = binom * (m - i) as f64 / (i + 1) as f64;
-                }
-                Some(sum)
+                let r = radial(c, Point3::new(at.x, at.y, at.z)).length();
+                4.0 * (r * slope_off + along.length() * off)
             }
         }
     }
@@ -846,44 +834,36 @@ fn find(
         }
         Some((p, Contact::Tangent))
     };
-    // `h^(m)` at `q` read from `side`, and its rounding there: each derivative of the profile is
-    // a combination of its points' differences over the knot span read, `2 n / span` of its size
-    // for each order.
+    // `h'` at `q` read from `side`, and its rounding there: the profile's derivative is a
+    // combination of its points' differences over the knot span read, `2 n / span` of their size.
     let size = other.size(curve.points(), shift);
     let degree = curve.degree() as f64;
-    let read = |q: f64, m: usize, side: Approach| -> Option<[f64; 2]> {
+    let read = |q: f64, side: Approach| -> Option<[f64; 2]> {
         let knots = curve.knots();
         let i = match side {
             Approach::Above => knots.partition_point(|&k| k <= q),
             Approach::Below => knots.partition_point(|&k| k < q),
         };
         let span = *knots.get(i)? - *knots.get(i.checked_sub(1)?)?;
-        let d: [[f64; 3]; 6] = curve.derivs::<6>(q, side).ok()?;
-        let mut v = d.map(vc);
-        if let Some(v0) = v.first_mut() {
-            *v0 += shift;
-        }
-        let mut e = [0.0; 6];
-        let mut of = ROUNDING * size;
-        for x in &mut e {
-            *x = of;
-            of *= 2.0 * degree / span;
-        }
-        Some([other.power(&v, m)?, other.power_noise(&v, &e, m)?])
+        let [at, along] = curve.derivs::<2>(q, side).ok()?.map(vc);
+        let v = [at + shift, along];
+        let off = ROUNDING * size;
+        let noise = other.slope_noise(v, [off, off * 2.0 * degree / span]);
+        Some([other.power(&v, 1)?, noise])
     };
     // A touch: the extremum of `d` beside `at`, the sample where `d` is deepest away from the
     // side `positive`, between the samples `a` and `b` either side of it (module docs).
     // perf: a few hundred readings of the profile's derivatives a tangent run.
     let touch = |[a, at, b]: [f64; 3], positive: bool| -> Option<f64> {
-        // the sign of `h^(m)` where past its rounding, turned so that `d` is least at the touch
-        let sign = |q: f64, m: usize, side: Approach| -> Option<bool> {
-            let [h, e] = read(q, m, side)?;
+        // the sign of `h'` where past its rounding, turned so that `d` is least at the touch
+        let sign = |q: f64, side: Approach| -> Option<bool> {
+            let [h, e] = read(q, side)?;
             (h.abs() > e).then_some((h > 0.0) == positive)
         };
         // downhill from the sample, and both ways where it is level there. The sample may be a
         // knot, whose two spans run at speeds of their own: each side is read by its own span
-        let before = (at > a).then(|| sign(at, 1, Approach::Below)).flatten();
-        let after = (at < b).then(|| sign(at, 1, Approach::Above)).flatten();
+        let before = (at > a).then(|| sign(at, Approach::Below)).flatten();
+        let after = (at < b).then(|| sign(at, Approach::Above)).flatten();
         let [a, b] = match [before, after] {
             [Some(true), _] => [a, at],
             [_, Some(false)] => [at, b],
@@ -891,14 +871,14 @@ fn find(
             _ => [a, b],
         };
         // from inside `[a, b]`
-        let within = |q: f64| {
-            if q < b {
+        let slope = |q: f64| {
+            let side = if q < b {
                 Approach::Above
             } else {
                 Approach::Below
-            }
+            };
+            sign(q, side)
         };
-        let slope = |q: f64| sign(q, 1, within(q));
         if slope(a) != Some(false) {
             return Some(at);
         }
@@ -909,28 +889,26 @@ fn find(
         let foot = g(mid)?;
         // along the surface, not in height: `d` is flat here
         let here = |q: f64| g(q).map(|x| (x - foot).length() <= res);
-        // a touch of order 4: `h'` is flat at its zero and the third derivative is not. Only a
-        // zero of that inside the bracket can be the same point
-        let placed = if here(lo)? && here(hi)? {
-            mid
-        } else if mid <= lo || mid >= hi {
-            // neighbouring numbers further apart than the resolution: no parameter places the
-            // touch, the sample's no more than another
-            return None;
-        } else {
-            match bracket(&|q| sign(q, 3, within(q)), lo, hi) {
-                Some([x, y]) if here(x)? && here(y)? => 0.5 * (x + y),
-                _ => return Some(at),
+        if !(here(lo)? && here(hi)?) {
+            // Neighbouring numbers further apart than the resolution: no parameter places the
+            // touch, the sample's no more than another.
+            if mid <= lo || mid >= hi {
+                return None;
             }
-        };
+            // Within its rounding `h'` is zero over a longer stretch, and nothing read there
+            // tells where in it the touch is. The zero of a higher derivative does not: a flat
+            // minimum's stands beside the touch as a touch of order 4's stands on it, and the
+            // two differ by less than the rounding (t2 1267N).
+            return Some(at);
+        }
         // an extremum shallower than the sample is not the one the sample stands beside
         let above = if positive {
-            f(placed)? - f(at)?
+            f(mid)? - f(at)?
         } else {
-            f(at)? - f(placed)?
+            f(at)? - f(mid)?
         };
         Some(if above <= REL_SLACK * (1.0 + size) {
-            placed
+            mid
         } else {
             at
         })

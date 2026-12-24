@@ -160517,20 +160517,22 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
   open end then made a second point beside the round's own end and cut the net's border there, not the ball's. Whether a
   size failed hung on where the samples fell. The blend hands the Boolean nothing wrong.
 - Now: from the deepest sample, downhill, the zero of `h'` is held between two points where the sign of `h'` is past its
-  rounding. A bracket within the resolution along the surface: its middle is the touch. A touch of order 4 has a wide one:
-  the zero of `h'''` places it, only inside that bracket and within the resolution along the surface of its middle.
-- Neither, no sign of `h'` past rounding on both sides, or an extremum shallower than the sample: the sample stands, as before.
+  rounding. A bracket within the resolution along the surface: its middle is the touch.
+- A wider bracket (a touch of order 4, a flat minimum), no sign of `h'` past rounding on both sides, or an extremum
+  shallower than the sample: the sample stands, as before.
 - Each slope and its rounding are read by the knot span they lie in, from inside the bracket: read by the next span, of
   another speed, a slope drowns in the rounding and the sample stands.
 - Neighbouring parameters further apart along the surface than the resolution place nothing: the closed form is left (t2 1265O).
-- A first form took the zero of `h'''` wherever its depth was within the slack. Depth does not limit the way along the
-  surface: on `2^-17 x^2 ((x + a)^2 + a^2)`, `a = 1/64`, that is `0.0078` beside the one touch, off a narrow face (t2 1264V).
+- Not done: placing a flat touch at the zero of `h'''`. Two forms did, by its depth (t2 1264V) and by its distance from the
+  bracket's middle (t2 1267N). `c x^2 (x^2 + 4 a x + 6 a^2)` is `c ((x + a)^4 - 4 a^3 x - a^4)`: its touch is at 0, and at
+  `c = 2^-17`, `a = 2^-13` it differs from a touch of order 4 at `-a` by less than the rounding of `h'`. No reading tells them apart.
 - The rule, shared with two sweeps' touches (`pair.rs`, PF8248), which are solved apart: first where the touch is, by a
   bracket of the slope or facing feet; then whether a lens is deep enough for two crossings.
 - It moves the touch for every shape that takes this route: a net that is a sweep or a revolution against a cylinder, and
   a sweep's net against a plane along it. Two sweeps (`pair.rs`, PF7702) place their own touches and are not changed.
 - Tests: `scx-ssi` `swept::tests::a_touch_is_placed_where_the_profile_is_deepest`,
-  `a_touch_of_order_four_is_placed_by_the_third_derivative`,
+  `a_touch_of_order_four_stands_at_its_deepest_sample`,
+  `a_flat_touch_is_not_moved_within_the_rounding_of_its_slope`,
   `a_touch_is_not_moved_to_a_zero_of_the_third_derivative_beside_it`,
   `a_touch_is_not_given_where_the_parameter_does_not_place_it`,
   `a_touch_is_placed_beside_spans_of_another_speed`; `scx-blend/tests/net_walls_sized.rs`

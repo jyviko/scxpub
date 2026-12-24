@@ -12,14 +12,14 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::Net;
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{Cylinder, Plane, Surface};
 
 use super::super::section::Order;
 use super::super::{Contact, Intersection, IntersectionCurve};
-use super::{cylinder, plane, revolution};
+use super::{Other, cylinder, find, plane, revolution};
 
 const TOL: f64 = 1e-5;
 const RES: f64 = 1e-5;
@@ -136,90 +136,115 @@ fn a_touch_is_placed_where_the_profile_is_deepest() {
     }
 }
 
-/// The profile `y = c (x - a)^4` on the plane `y = 0`: a touch of order 4, where `h'` is flat too.
-/// The ruling is at `x = a`, the zero of `h'''`, linear there.
+/// The one touch [`find`] places on the plane `y = 0` for a profile of three quartic spans with
+/// breaks at `x = -2, -1, 1, 2`, `y` its blossom, the last pole's `y` raised to `last`; and what
+/// the whole form answers on a face to `half` either side of `x = 0`, in both orders: nothing, or
+/// that one ruling.
+fn quartic_touch(y: &dyn Fn([f64; 4]) -> f64, last: Option<f64>, half: f64) -> f64 {
+    let mut knots = vec![-2.0; 5];
+    knots.extend([-1.0; 4]);
+    knots.extend([1.0; 4]);
+    knots.extend([2.0; 5]);
+    let mut profile: Vec<[f64; 3]> = (0..knots.len() - 5)
+        .map(|i| {
+            let t = [knots[i + 1], knots[i + 2], knots[i + 3], knots[i + 4]];
+            [0.25 * t.iter().sum::<f64>(), y(t), 0.0]
+        })
+        .collect();
+    if let (Some(p), Some(y)) = (profile.last_mut(), last) {
+        p[1] = y;
+    }
+    let q = profile.len();
+    let v = KnotVector::new(4, knots).unwrap();
+    // across the profile the plane's `y` runs along `x`, along the sweep its `x` along `z`
+    let k = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::Z).unwrap());
+    let c = NurbsCurve::new(v.clone(), profile.clone(), None).unwrap();
+    let normal = |p: f64, side: Approach| {
+        let [_, d] = c.derivs::<2>(p, side).ok()?;
+        Some(Vec3::new(d[1], -d[0], 0.0))
+    };
+    let w = 1e-11;
+    let other = Other::Plane(&k);
+    let found = find(&c, Vec3::ZERO, &normal, other, [-2.0, 2.0], w, [TOL, RES]).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].contact, Contact::Tangent);
+    let at = c.point(found[0].at, Approach::Above).unwrap()[0];
+
+    let net: Vec<[f64; 3]> = (0..4)
+        .flat_map(|i| {
+            profile
+                .iter()
+                .map(move |p| [p[0], p[1], 5.0 * f64::from(i) / 3.0])
+        })
+        .collect();
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(u, v, Net::new(4, q, net).unwrap(), None).unwrap();
+    for order in [Order::PlaneFirst, Order::PlaneSecond] {
+        let e = rect(0.0, -2.0, 1.0, 2.0);
+        let pe = rect(-1.0, -half, 6.0, half);
+        if let Some(got) = plane(&n, &e, &k, &pe, TOL, RES, order) {
+            let got = curves(got);
+            assert_eq!(got.len(), 1, "{half}");
+            assert!((ruling(got.first().unwrap()).0[0] - at).abs() <= 1e-9);
+        }
+    }
+    at
+}
+
+/// The sums of the products of two and of three of `t`.
+fn pairs_and_triples(t: [f64; 4]) -> [f64; 2] {
+    let e2 = t[0] * t[1] + t[0] * t[2] + t[0] * t[3] + t[1] * t[2] + t[1] * t[3] + t[2] * t[3];
+    [
+        e2,
+        t[0] * t[1] * (t[2] + t[3]) + t[2] * t[3] * (t[0] + t[1]),
+    ]
+}
+
+/// A minimum with little curvature beside a zero of the third derivative that is no touch (row
+/// PF8174, t2 1264V): `y = c x^2 ((x + a)^2 + a^2)`, least at `x = 0` alone. The third
+/// derivative's zero at `-a / 2` is only `1.5e-13` off the plane, so its depth does not tell it
+/// from the touch, and a face `0.002` wide round the touch would lose its ruling to it.
 #[test]
-fn a_touch_of_order_four_is_placed_by_the_third_derivative() {
-    // on [-1.9, 2.3], u = (x + 1.9) / 4.2: (x - a)^4 has blossom prod(x_i - a)
-    let (x0, x1, c) = (-1.9_f64, 2.3_f64, 0.01);
-    for a in [0.0_f64, 0.1, -0.37] {
-        let net: Vec<[f64; 3]> = (0..=4)
-            .map(|j| {
-                let t = f64::from(j) / 4.0;
-                let y = c * fmath::powi(x0 - a, 4 - j) * fmath::powi(x1 - a, j);
-                [x0 + (x1 - x0) * t, y, 0.0]
-            })
-            .collect();
-        let n = swept(&net, None);
-        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
-        let k = Plane::new(f);
-        let e = rect(0.0, 0.0, 1.0, 1.0);
-        for order in [Order::PlaneFirst, Order::PlaneSecond] {
-            let pe = rect(-10.0, -10.0, 10.0, 10.0);
-            let got = curves(plane(&n, &e, &k, &pe, TOL, RES, order).unwrap());
-            assert_eq!(got.len(), 1, "{a}");
-            let one = got.first().unwrap();
-            assert_eq!(one.contact, Contact::Tangent, "{a}");
-            let ([x, _], _) = ruling(one);
-            assert!((x - a).abs() <= 1e-10, "{a}: {x}");
+fn a_touch_is_not_moved_to_a_zero_of_the_third_derivative_beside_it() {
+    let c = fmath::powi(2.0, -17);
+    for a in [1.0 / 64.0, -1.0 / 64.0, 1.0 / 16.0, 1.0 / 256.0] {
+        let y = |t: [f64; 4]| {
+            let [e2, e3] = pairs_and_triples(t);
+            c * (t[0] * t[1] * t[2] * t[3] + 0.5 * a * e3 + a * a * e2 / 3.0)
+        };
+        for half in [0.001, 3.0] {
+            let x = quartic_touch(&y, None, half);
+            assert!(x.abs() <= 1e-9, "a {a} half {half}: {x}");
         }
     }
 }
 
-/// A minimum with little curvature beside a zero of the third derivative that is no touch (row
-/// PF8174, t2 1264V): `y = c x^2 ((x + a)^2 + a^2)`, least at `x = 0` alone, on three quartic
-/// spans whose middle lies in the band. The third derivative's zero at `-a / 2` is only
-/// `1.5e-13` off the plane, so its depth does not tell it from the touch, and a face `0.002` wide
-/// round the touch would lose its ruling to it.
+/// The same where the third derivative's zero stands near the middle of the stretch over which
+/// the slope is within its rounding (t2 1267N): `y = c x^2 (x^2 + 4 a x + 6 a^2)`, least at
+/// `x = 0` alone, `c ((x + a)^4 - 4 a^3 x - a^4)`, a touch of order 4 at `-a` but for less than
+/// the rounding. The sample on the touch stands; a face `0.0001` wide keeps its ruling.
 #[test]
-fn a_touch_is_not_moved_to_a_zero_of_the_third_derivative_beside_it() {
-    let c = fmath::powi(2.0, -17);
-    // the profile's blossom: symmetric in the four places, its value where they are one
-    let y = |t: [f64; 4], a: f64| {
-        let e2 = t[0] * t[1] + t[0] * t[2] + t[0] * t[3] + t[1] * t[2] + t[1] * t[3] + t[2] * t[3];
-        let e3 = t[0] * t[1] * (t[2] + t[3]) + t[2] * t[3] * (t[0] + t[1]);
-        c * (t[0] * t[1] * t[2] * t[3] + 2.0 * a * e3 / 4.0 + 2.0 * a * a * e2 / 6.0)
+fn a_flat_touch_is_not_moved_within_the_rounding_of_its_slope() {
+    let (c, a) = (fmath::powi(2.0, -17), fmath::powi(2.0, -13));
+    let y = |t: [f64; 4]| {
+        let [e2, e3] = pairs_and_triples(t);
+        c * (t[0] * t[1] * t[2] * t[3] + a * e3 + a * a * e2)
     };
-    for a in [1.0 / 64.0, -1.0 / 64.0, 1.0 / 16.0, 1.0 / 256.0] {
-        let mut knots = vec![-2.0; 5];
-        knots.extend([-1.0; 4]);
-        knots.extend([1.0; 4]);
-        knots.extend([2.0; 5]);
-        let profile: Vec<[f64; 3]> = (0..knots.len() - 5)
-            .map(|i| {
-                let t = [knots[i + 1], knots[i + 2], knots[i + 3], knots[i + 4]];
-                [0.25 * t.iter().sum::<f64>(), y(t, a), 0.0]
-            })
-            .collect();
-        let q = profile.len();
-        let net: Vec<[f64; 3]> = (0..4)
-            .flat_map(|i| {
-                profile
-                    .iter()
-                    .map(move |p| [p[0], p[1], 5.0 * f64::from(i) / 3.0])
-            })
-            .collect();
-        let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
-        let v = KnotVector::new(4, knots).unwrap();
-        let n = NurbsSurface::new(u, v, Net::new(4, q, net).unwrap(), None).unwrap();
-        // across the profile its `y` runs along `x`, along the sweep its `x` along `z`
-        let k = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::Z).unwrap());
-        for half in [0.001, 3.0] {
-            for order in [Order::PlaneFirst, Order::PlaneSecond] {
-                let what = format!("a {a} half {half}");
-                let e = rect(0.0, -2.0, 1.0, 2.0);
-                let pe = rect(-1.0, -half, 6.0, half);
-                let got = curves(plane(&n, &e, &k, &pe, TOL, RES, order).unwrap());
-                assert_eq!(got.len(), 1, "{what}");
-                let one = got.first().unwrap();
-                assert_eq!(one.contact, Contact::Tangent, "{what}");
-                let ([x, _], len) = ruling(one);
-                assert!(
-                    x.abs() <= 1e-9 && (len - 5.0).abs() < 1e-9,
-                    "{what}: {x} {len}"
-                );
-            }
-        }
+    for half in [0.00005, 3.0] {
+        let x = quartic_touch(&y, Some(1.0), half);
+        assert!(x.abs() <= 1e-9, "half {half}: {x}");
+    }
+}
+
+/// A touch of order 4, `y = c (x - a)^4`: its place is not read within the rounding of the
+/// slope, so the deepest sample stands, on the plane to far less than the tolerance.
+#[test]
+fn a_touch_of_order_four_stands_at_its_deepest_sample() {
+    let c = fmath::powi(2.0, -17);
+    for a in [0.0_f64, 0.1, -0.37] {
+        let y = |t: [f64; 4]| c * t.iter().map(|x| x - a).product::<f64>();
+        let x = quartic_touch(&y, None, 3.0);
+        assert!(c * fmath::powi(x - a, 4) <= 1e-3 * TOL, "{a}: {x}");
     }
 }
 
