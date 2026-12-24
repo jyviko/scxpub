@@ -421,7 +421,7 @@ fn homogeneous_row(s: &NurbsSurface<3>, i: usize) -> Option<NurbsCurve<4>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DEGREE, Swell, conditions, free_on, left};
+    use super::super::{DEGREE, LeaveRule, Swell, conditions, free_on, left};
     use super::*;
     use crate::loft::error::End;
     use core::f64::consts::FRAC_1_SQRT_2;
@@ -482,12 +482,21 @@ mod tests {
             end: Edge::Point,
         };
         let free = skin(&wires, v, (v.len() - 1).min(DEGREE), &open).unwrap();
-        let (turned, limit) =
-            left(&wires, v, &free, leaves, Swell::AsAsked, 1e-5, &Stop::new()).unwrap();
-        assert_eq!(limit, None);
-        let (rows, _, raised) = conditions(&wires, &free, leaves).unwrap();
-        let free = if raised {
-            free_on(&rows, v, &free).unwrap()
+        let left = left(
+            &wires,
+            v,
+            &free,
+            leaves.into(),
+            Swell::AsAsked,
+            1e-5,
+            &Stop::new(),
+        );
+        let turned = left.unwrap();
+        assert_eq!(turned.limited, None);
+        let turned = turned.skin;
+        let on = conditions(&wires, &free, leaves, LeaveRule::AlongEnd).unwrap();
+        let free = if on.raised {
+            free_on(&on.rows, v, &free).unwrap()
         } else {
             free
         };

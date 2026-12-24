@@ -20,13 +20,14 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document, EdgeShape};
+use scx_brep::op::{PlainCx, Scratch, WarningKind};
+use scx_brep::{Brep, Document, EdgeShape, Entity, RegionId};
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
-    End, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, Loft, LoftEnd, LoftError,
-    LoftFaces, LoftRefusal, LoftSheet, RailNode, Section, Spiral, Swell, Wire, WireAt, loft,
-    loft_guided, loft_rails, loft_sheet, loft_spirals, loft_to_point, loft_uncapped,
+    End, EndFrame, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, LeaveRule, Leaves, Loft,
+    LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftSheet, RailNode, Section, SectionPoint, Spiral,
+    Swell, Wire, WireAt, loft, loft_end_frames, loft_guided, loft_rails, loft_sheet,
+    loft_sheet_end_frames, loft_spirals, loft_to_point, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
@@ -1057,4 +1058,470 @@ fn a_limited_swell_leaves_a_steep_square_as_it_is() {
         assert!(want > last);
         last = want;
     }
+}
+
+/// FNV-1a over the bits of `b` as it is made: its counts, every vertex, nine places on every
+/// edge and every net, its knots and weights, in the body's own order.
+fn bits(b: &Brep) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mut add = |x: f64| {
+        for byte in x.to_bits().to_le_bytes() {
+            h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for v in b.vertices() {
+        v.point().to_array().into_iter().for_each(&mut add);
+    }
+    for e in b.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            for i in 0..=8 {
+                let t = interval.min() + interval.length() * f64::from(i) / 8.0;
+                curve.point(t).to_array().into_iter().for_each(&mut add);
+            }
+        }
+    }
+    for f in b.faces() {
+        add(1.0);
+        if let Surface::Nurbs(net) = f.surface() {
+            let axes = [ParamAxis::U, ParamAxis::V];
+            for a in axes {
+                net.knot_vector(a)
+                    .knots()
+                    .iter()
+                    .copied()
+                    .for_each(&mut add);
+            }
+            let points = net.points();
+            for i in 0..points.nrows() {
+                for j in 0..points.ncols() {
+                    points.get(i, j).unwrap().iter().copied().for_each(&mut add);
+                    if let Some(w) = net.weights() {
+                        add(*w.get(i, j).unwrap());
+                    }
+                }
+            }
+        }
+    }
+    h
+}
+
+/// The bits of `f`, a frame.
+fn frame_bits(f: &EndFrame) -> Vec<u64> {
+    let unit = |v: scx_num::vector3d::UnitVec3| v.as_vec().to_array().to_vec();
+    let mut all = f.foot.to_array().to_vec();
+    all.push(f.speed);
+    all.extend(
+        [Some(f.leaving), Some(f.tangent), f.normal, f.outward]
+            .into_iter()
+            .flatten()
+            .flat_map(unit),
+    );
+    all.into_iter().map(f64::to_bits).collect()
+}
+
+/// A hash of two frames, to hold them by.
+fn frames_hash(frames: &[EndFrame; 2]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in frames
+        .iter()
+        .flat_map(frame_bits)
+        .flat_map(u64::to_le_bytes)
+    {
+        h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn ellipse(z: f64, a: f64, b: f64) -> Section {
+    let (at, seam) = (Point2::new(0.0, 0.0), Point2::new(a, 0.0));
+    let half = |from: Point2, to: Point2| {
+        Segment::ellipse(at, seam - at, b / a, [from, to], Sense::Forward)
+    };
+    let far = Point2::new(-a, 0.0);
+    Section::new(level(z), vec![half(seam, far), half(far, seam)])
+}
+
+/// An arc of a sheet's section in z = `z`: half the circle of radius `r`, from +x to -x over +y,
+/// then the line on to `(-r - 4, 0)`.
+fn arc_and_line(z: f64, r: f64) -> Vec<PatchSide> {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let points = [[r, 0.0], [r, r], [0.0, r], [-r, r], [-r, 0.0]];
+    let c = 0.5f64.sqrt();
+    let half = NurbsCurve::new(
+        knots,
+        points.iter().map(|&[x, y]| [x, y, z]).collect(),
+        Some(vec![1.0, c, 1.0, c, 1.0]),
+    );
+    vec![
+        PatchSide::new(
+            Curve::Nurbs(Arc::new(half.unwrap())),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        ),
+        line([-r, 0.0, z], [-r - 4.0, 0.0, z]),
+    ]
+}
+
+/// A solid loft held to what it was before [`LeaveRule::AlongEnd`]: what, its sections, its
+/// leaves, whether its swell is limited, its volume and its [`bits`].
+type Kept = (&'static str, Vec<Section>, [Leave; 2], bool, f64, u64);
+
+/// The lofts of [`the_rule_of_before_gives_the_lofts_of_before`], recorded from the kernel at
+/// 0f3b10e3ba, the last without the new rule.
+fn kept() -> Vec<Kept> {
+    let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
+    let bowed =
+        |sag: f64, split: bool| vec![concave_square_cut(0.0, sag, split), circle(20.0, 5.0)];
+    let rings = vec![circle(0.0, 5.0), circle(10.0, 3.0)];
+    let three = vec![
+        rect(0.0, 5.0, 5.0, 0.0),
+        circle(6.0, 4.0),
+        circle(14.0, 5.0),
+    ];
+    vec![
+        (
+            "whole sides, bow 2",
+            bowed(2.0, false),
+            ends,
+            false,
+            5_278.116_014_024_605,
+            0x2d7f_a225_de45_bf91,
+        ),
+        (
+            "split sides, bow 2",
+            bowed(2.0, true),
+            ends,
+            false,
+            5_105.401_227_435_682,
+            0xf998_0f17_e4f0_bd93,
+        ),
+        (
+            "whole sides, bow 4",
+            bowed(4.0, false),
+            ends,
+            false,
+            21_135.135_311_333_87,
+            0x7a87_e446_1d10_9a4c,
+        ),
+        (
+            "split sides, bow 4",
+            bowed(4.0, true),
+            ends,
+            false,
+            6_703.821_065_354_511,
+            0xeb7a_d7c2_9880_b9e0,
+        ),
+        (
+            "whole sides, bow 4, limited",
+            bowed(4.0, false),
+            ends,
+            true,
+            5_279.921_828_564_869,
+            0xa3e9_2d89_76c2_8e0e,
+        ),
+        (
+            "circles",
+            rings,
+            [leave(20.0, 1.0), leave(-10.0, 1.3)],
+            false,
+            538.514_649_160_739_6,
+            0x08cd_fb7d_0fe3_f9a1,
+        ),
+        (
+            "three sections, one end",
+            three,
+            [leave(25.0, 1.4), Leave::default()],
+            false,
+            911.633_407_204_592,
+            0xe7c5_dda6_badc_e533,
+        ),
+        (
+            "an ellipse",
+            vec![ellipse(0.0, 12.0, 7.0), circle(21.0, 5.0)],
+            [leave(20.0, 1.0), leave(10.0, 1.0)],
+            false,
+            4_334.555_287_538_589,
+            0xac63_8180_e319_c26b,
+        ),
+    ]
+}
+
+/// Under [`LeaveRule::ControlPoints`] a loft is the one built before the angle was held along
+/// the whole end, bit for bit, solid and sheet, and nothing is said of its angle; without it the
+/// loft is another one, or refused.
+#[test]
+fn the_rule_of_before_gives_the_lofts_of_before() {
+    let doc = Document::default();
+    for (what, sections, [a, b], limited, volume, was) in kept() {
+        let mut how = Loft::new().with_ends(LoftEnd::Leave(a), LoftEnd::Leave(b));
+        if limited {
+            how = how.with_limited_swell();
+        }
+        let old = how.clone().with_leave_rule(LeaveRule::ControlPoints);
+        let old = loft(&sections, &old, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert_valid(&old.body);
+        assert_near(vol(&old.body), volume, what);
+        assert_eq!(bits(&old.body), was, "{what}");
+        assert_eq!(old.faces.warnings, [], "{what}");
+        let new = loft(&sections, &how, &mut PlainCx::new().cx(&doc));
+        assert!(
+            new.is_err() || new.is_ok_and(|n| bits(&n.body) != was),
+            "{what}"
+        );
+    }
+    let sheets = [
+        (
+            "lines",
+            pins_sheet(),
+            2,
+            [leave(20.0, 1.5), leave(0.0, 0.8)],
+            113.190_519_059_891_2,
+            0x2431_68b2_d07d_2f06,
+        ),
+        (
+            "arcs",
+            vec![arc_and_line(0.0, 5.0), arc_and_line(9.0, 7.0)],
+            1,
+            [leave(20.0, 1.0), leave(-10.0, 1.2)],
+            216.255_631_325_452,
+            0x3092_eb05_2284_599a,
+        ),
+    ];
+    for (what, sections, degree, leaves, size, was) in sheets {
+        let old = Leaves::from(leaves).with_rule(LeaveRule::ControlPoints);
+        let old = loft_sheet(&sections, degree, old, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert_near(ar(&old.body), size, what);
+        assert_eq!(bits(&old.body), was, "{what}");
+        assert_eq!(old.faces.warnings, [], "{what}");
+    }
+}
+
+/// With both angles 0 the two rules give one loft, bit for bit, solid and sheet, whatever the
+/// strengths. With one angle 0 that end leaves as the free loft does under both.
+#[test]
+fn the_rules_differ_only_where_an_angle_is_asked() {
+    let doc = Document::default();
+    let both = |sections: &[Section], [a, b]: [Leave; 2]| {
+        [LeaveRule::AlongEnd, LeaveRule::ControlPoints].map(|rule| {
+            let how = Loft::new().with_ends(LoftEnd::Leave(a), LoftEnd::Leave(b));
+            loft(
+                sections,
+                &how.with_leave_rule(rule),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+        })
+    };
+    let sections = [concave_square(0.0, 2.0), circle(20.0, 5.0)];
+    let oval = [ellipse(0.0, 12.0, 7.0), circle(21.0, 5.0)];
+    let sheets = [arc_and_line(0.0, 5.0), arc_and_line(9.0, 7.0)];
+    for strengths in [[1.5, 0.7], [1.0, 2.0], [0.4, 1.0]] {
+        let leaves = strengths.map(|s| leave(0.0, s));
+        for sections in [&sections, &oval] {
+            let [along, points] = both(sections, leaves);
+            assert_eq!(bits(&along.body), bits(&points.body), "{strengths:?}");
+            assert_eq!(along.faces.warnings, []);
+        }
+        let [along, points] = [LeaveRule::AlongEnd, LeaveRule::ControlPoints].map(|rule| {
+            let leaves = Leaves::from(leaves).with_rule(rule);
+            loft_sheet(&sheets, 1, leaves, &mut PlainCx::new().cx(&doc)).unwrap()
+        });
+        assert_eq!(bits(&along.body), bits(&points.body), "sheet {strengths:?}");
+    }
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    for (leaves, degrees) in [
+        ([leave(15.0, 1.0), leave(0.0, 1.5)], [15.0, 0.0]),
+        ([leave(0.0, 0.8), leave(30.0, 1.0)], [0.0, 30.0]),
+    ] {
+        let zero = usize::from(degrees[1] == 0.0);
+        let [along, points] = both(&sections, leaves);
+        assert_ne!(bits(&along.body), bits(&points.body));
+        let was = free(&sections);
+        let off = |b: &Brep| off_angle(&was, b, up, degrees);
+        assert!(
+            off(&along.body).iter().all(|&d| d < 1e-9),
+            "{:?}",
+            off(&along.body)
+        );
+        assert!(off(&points.body)[zero] < 1e-9 && off(&points.body)[1 - zero] > 1.0);
+    }
+}
+
+/// An end that cannot be held to its angle all along is built as before and says how far off it
+/// was seen to be: an ellipse left at 20 degrees, on the solid's end face and, for a sheet, on the
+/// body as a whole.
+#[test]
+fn an_end_off_its_angle_says_so() {
+    let sections = [ellipse(0.0, 12.0, 7.0), circle(21.0, 5.0)];
+    let made = leaving(&sections, [leave(20.0, 1.0), leave(10.0, 1.0)]).unwrap();
+    assert_valid(&made.body);
+    let [w] = made.faces.warnings[..] else {
+        panic!("{:?}", made.faces.warnings);
+    };
+    assert_eq!(Some(w.entity), made.faces.start.map(Entity::Face));
+    let WarningKind::LeaveAngleOff {
+        last: false,
+        by,
+        at,
+    } = w.kind
+    else {
+        panic!("{w:?}");
+    };
+    let [x, y, z] = at.map(scx_brep::op::Mm::mm);
+    assert!((x * x / 144.0 + y * y / 49.0 - 1.0).abs() < 1e-9 && z == 0.0);
+    // The same angle, read on the body at that place against the free loft's frame there.
+    let turn = fmath::atan2(y / 7.0, x / 12.0);
+    let place = SectionPoint {
+        segment: usize::from(turn < 0.0),
+        fraction: turn.rem_euclid(PI) / PI,
+    };
+    let feet = [
+        place,
+        SectionPoint {
+            segment: 0,
+            fraction: 0.3,
+        },
+    ];
+    let doc = Document::default();
+    let frames = loft_end_frames(&sections, &Loft::new(), feet, &mut PlainCx::new().cx(&doc));
+    let frames = frames.unwrap();
+    let off = stands_off(&made.body, &frames[0], 20.0, false);
+    assert!((by.rad() - off).abs() < 1e-7, "{by:?} {off}");
+    assert!(off > 3f64.to_radians(), "{off}");
+    let held = stands_off(&made.body, &frames[1], 10.0, true);
+    assert!(held < 1e-7, "{held}");
+
+    let bent = |z: f64, lift: f64| {
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = [
+            [0.0, 0.0, z],
+            [3.0, lift, z],
+            [9.0, -lift, z],
+            [14.0, 0.0, z],
+        ];
+        let c = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+        vec![PatchSide::new(
+            Curve::Nurbs(Arc::new(c)),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )]
+    };
+    let made = sheet_loft(
+        &[bent(0.0, 6.0), bent(12.0, 4.0)],
+        1,
+        [Leave::default(), leave(20.0, 1.0)],
+    );
+    let made = made.unwrap();
+    let [w] = made.faces.warnings[..] else {
+        panic!("{:?}", made.faces.warnings);
+    };
+    assert_eq!(w.entity, Entity::Region(RegionId::OUTSIDE));
+    assert!(
+        matches!(w.kind, WarningKind::LeaveAngleOff { last: true, by, .. } if by.rad() > 0.01),
+        "{w:?}"
+    );
+}
+
+/// The frames an application draws the angles in are the loft's without angles, whatever the
+/// loft asks, as they were (recorded at 0f3b10e3ba); and the built wall leaves in the frame
+/// turned by the angle, at a place between the control points.
+#[test]
+fn the_end_frames_are_the_free_lofts_and_the_wall_leaves_in_them_turned() {
+    let doc = Document::default();
+    let at = [0.3, 0.7].map(|fraction| SectionPoint {
+        segment: 0,
+        fraction,
+    });
+    let sections = [concave_square(0.0, 2.0), circle(20.0, 5.0)];
+    let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
+    let asked = Loft::new().with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
+    let frames = [
+        Loft::new(),
+        asked.clone(),
+        asked.with_leave_rule(LeaveRule::ControlPoints),
+    ]
+    .map(|how| loft_end_frames(&sections, &how, at, &mut PlainCx::new().cx(&doc)).unwrap());
+    let sheets = [arc_and_line(0.0, 5.0), arc_and_line(9.0, 7.0)];
+    let sheet = loft_sheet_end_frames(&sheets, 1, at, &mut PlainCx::new().cx(&doc)).unwrap();
+    let seen = [
+        frames_hash(&frames[0]),
+        frames_hash(&frames[1]),
+        frames_hash(&frames[2]),
+        frames_hash(&sheet),
+    ];
+    let solid = 0xc89f_46af_0a8c_f740;
+    assert_eq!(
+        seen,
+        [solid, solid, solid, 0x00c9_285c_74c0_4fd4],
+        "{seen:x?}"
+    );
+
+    // The wall's direction at each foot, square to the section's tangent there.
+    let solid = leaving(&sections, ends).unwrap().body;
+    let turned = Leaves::from([leave(20.0, 1.0), leave(-10.0, 1.2)]);
+    let walls = loft_sheet(&sheets, 1, turned, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    for (body, frames, angles) in [
+        (&solid, &frames[0], [15.0, 30.0]),
+        (&walls, &sheet, [20.0, -10.0]),
+    ] {
+        for (end, (f, angle)) in frames.iter().zip(angles).enumerate() {
+            let off = stands_off(body, f, angle, end == 1);
+            assert!(off < 1e-7, "end {end} at {angle}: {off}");
+        }
+    }
+}
+
+/// The angle (radians) the wall of `b` stands off the one that leaves in the frame `f` turned by
+/// `degrees` about the section's tangent, at the frame's foot.
+fn stands_off(b: &Brep, f: &EndFrame, degrees: f64, last: bool) -> f64 {
+    let got = wall_leaves(b, f.foot.to_vec(), last);
+    let (n, out) = (f.normal.unwrap().as_vec(), f.outward.unwrap().as_vec());
+    let (t, l) = (f.tangent.as_vec(), f.leaving.as_vec());
+    let (a, h) = (l.dot(out), l.dot(n));
+    let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+    let want = out * (a * cos + h * sin) + n * (h * cos - a * sin);
+    let got = got - t * got.dot(t);
+    fmath::atan2(want.cross(got).length(), want.dot(got))
+}
+
+/// The way into the loft a wall of `b` leaves its first section by (its last, with `last`) at the
+/// point `foot` of it: found on the walls' rows by halving about the nearest of 1000 places.
+fn wall_leaves(b: &Brep, foot: Vec3, last: bool) -> Vec3 {
+    let mut best = (f64::INFINITY, Vec3::ZERO);
+    for f in b.faces() {
+        let Surface::Nurbs(net) = f.surface() else {
+            continue;
+        };
+        let dom = net.domain();
+        let (v, side, sign) = if last {
+            (dom.y_max(), Approach::Below, -1.0)
+        } else {
+            (dom.y_min(), Approach::Above, 1.0)
+        };
+        let row = net.iso(ParamAxis::V, v).unwrap();
+        let far = |u: f64| {
+            (Vec3::from_array(row.derivs::<1>(u, Approach::Above).unwrap()[0]) - foot).length()
+        };
+        let step = (dom.x_max() - dom.x_min()) / 1000.0;
+        let near = (1..1000).map(|i| dom.x_min() + step * f64::from(i));
+        let mut u = near.min_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap();
+        let mut by = step;
+        for _ in 0..60 {
+            by *= 0.5;
+            let next = [u - by, u, u + by]
+                .into_iter()
+                .min_by(|a, b| far(*a).total_cmp(&far(*b)));
+            u = next.unwrap();
+        }
+        if far(u) < best.0 {
+            let [_, l] = net
+                .iso(ParamAxis::U, u)
+                .unwrap()
+                .derivs::<2>(v, side)
+                .unwrap();
+            best = (far(u), Vec3::from_array(l) * sign);
+        }
+    }
+    assert!(best.0 < 1e-6, "{best:?}");
+    best.1
 }

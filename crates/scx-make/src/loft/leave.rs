@@ -21,7 +21,8 @@
 //! `α N + H n` for `α = L·N`, `H = L·n`, is turned to
 //! `(α cos a + H sin a) N + (H cos a − α sin a) n`. On an end of lines and circular arcs this
 //! holds at every point of the section ([`along`], which says what the part along `T` is and
-//! how the rows are raised to store it); on any other end at the control points only, each
+//! how the rows are raised to store it); on any other end, and on every end under
+//! [`LeaveRule::ControlPoints`], at the control points only, each
 //! about the tangent at its Greville parameter with its part along `T` kept, as the pin does.
 //! At a corner (two pieces meeting there with tangents [`smooth`] does not join) the vector
 //! is `h n + q`, `h` the mean of the two pieces' turned heights `h_i = H cos a − α_i sin a` and
@@ -42,6 +43,8 @@
 //! angle, and the pin's skin follows it as far out as it goes. So does the loft, unless it is asked
 //! to limit its walls' swell ([`Swell::Limited`]; [`near`] draws them back).
 
+use scx_brep::op::{Mm, Rad, Warning, WarningKind};
+use scx_brep::{Entity, FaceId, RegionId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::math::EFF_ZERO_RAD;
@@ -89,8 +92,8 @@ const DEGREE: usize = 3;
 /// The highest degree along the sections of rows raised for a turned end ([`along`]): the highest
 /// a net may have. The proof that the skin is regular squares its normal twice over, to degree
 /// `4 (3 d - 1)`, within the Bernstein forms' wide limit there (asserted). Rows that would pass it
-/// keep the sections' degree, their ends turned at the control points: two sections of arcs with a
-/// free curve of degree above 10 between them.
+/// keep the sections' degree, their ends turned at the control points and said to be
+/// ([`Drift`]): two sections of arcs with a free curve of degree above 10 between them.
 const RAISED_MOST: usize = scx_nurbs::MAX_DEGREE;
 const _: () = assert!(4 * (3 * RAISED_MOST - 1) <= scx_algo::bernstein::MAX_WIDE_DEGREE);
 
@@ -140,6 +143,84 @@ impl Leave {
         }
         Ok(())
     }
+}
+
+/// Where along an end a loft holds the angle of its [`Leave`]. It says nothing where both ends'
+/// angles are 0: the loft is then the same bit for bit under either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LeaveRule {
+    /// At every point of an end of lines and circular arcs ([module](self)). On an end with any
+    /// other piece, or where the rows would pass the highest degree a net takes, the angle is
+    /// held as [`ControlPoints`](Self::ControlPoints) holds it, and the result says how far off
+    /// it was seen to be ([`WarningKind::LeaveAngleOff`](scx_brep::op::WarningKind::LeaveAngleOff)).
+    #[default]
+    AlongEnd,
+    /// At the section's control points only, the wall drifting off the angle between them with no
+    /// word of it: the pin's loft, and this kernel's before 2026-12-24, kept so that a loft saved
+    /// from then is made again as it was.
+    ControlPoints,
+}
+
+/// The [`Leave`]s of a surface loft's two ends and the rule they are held by
+/// ([`loft_sheet`](super::loft_sheet)). Two plain leaves are held by [`LeaveRule::AlongEnd`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Leaves {
+    /// How the sheet leaves its first section and reaches its last.
+    pub ends: [Leave; 2],
+    /// Where along each end the angle is held.
+    pub rule: LeaveRule,
+}
+
+impl Leaves {
+    /// The same leaves held by `rule`.
+    #[must_use]
+    pub fn with_rule(self, rule: LeaveRule) -> Self {
+        Self { rule, ..self }
+    }
+}
+
+impl From<[Leave; 2]> for Leaves {
+    fn from(ends: [Leave; 2]) -> Self {
+        Self {
+            ends,
+            rule: LeaveRule::default(),
+        }
+    }
+}
+
+/// How far off its angle a wall was seen to leave an end that is not held to it at every point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Drift {
+    /// Which end.
+    pub(super) end: End,
+    /// The largest angle (radians) seen between the wall's tangent plane and the one asked for.
+    pub(super) by: f64,
+    /// Where on the section.
+    pub(super) at: Vec3,
+}
+
+impl Drift {
+    /// The warning of it, on the end's face `cap`, or on the body as a whole without one.
+    pub(super) fn warning(&self, cap: Option<FaceId>) -> Warning {
+        Warning {
+            entity: cap.map_or(Entity::Region(RegionId::OUTSIDE), Entity::Face),
+            kind: WarningKind::LeaveAngleOff {
+                last: self.end == End::End,
+                by: Rad::new(self.by),
+                at: self.at.to_array().map(Mm::new),
+            },
+        }
+    }
+}
+
+/// A skin turned at its ends ([`left`]).
+#[derive(Debug)]
+pub(super) struct Left {
+    pub(super) skin: Skinned<3>,
+    /// The limit it was held to, where the swell sets one.
+    pub(super) limited: Option<LimitedSwell>,
+    /// The ends [`LeaveRule::AlongEnd`] could not hold to their angle at every point.
+    pub(super) off: Vec<Drift>,
 }
 
 /// How far a loft's [`Leave`]s may swell its walls between the sections. At the end sections
@@ -219,7 +300,7 @@ pub(super) fn plain_only(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 
 /// The skin through `wires` at `v` that leaves the first and reaches the last as `leaves` say,
 /// measured against `free`, the skin through them at `v` with no end condition, and kept as near
-/// it as `swell` says; proved regular, and folded back on itself nowhere within `zone`. With the limit it was held to, where `swell` sets one.
+/// it as `swell` says; proved regular, and folded back on itself nowhere within `zone`.
 ///
 /// # Errors
 ///
@@ -231,12 +312,17 @@ pub(super) fn left(
     wires: &CompatibleCurves<3>,
     v: &[f64],
     free: &Skinned<3>,
-    leaves: [Leave; 2],
+    Leaves { ends: leaves, rule }: Leaves,
     swell: Swell,
     zone: f64,
     stop: &Stop,
-) -> Result<(Skinned<3>, Option<LimitedSwell>), LoftError> {
-    let (rows, [start, end], raised) = conditions(wires, free, leaves)?;
+) -> Result<Left, LoftError> {
+    let Conditions {
+        rows,
+        edges: [start, end],
+        raised,
+        off,
+    } = conditions(wires, free, leaves, rule)?;
     let [first, last] = leaves.map(|l| !l.is_default());
     let folds = LoftError::Refused(LoftRefusal::LeaveFolds { first, last });
     let mut made = skin(&rows, v, DEGREE, &Skin::Open { start, end })?;
@@ -256,18 +342,35 @@ pub(super) fn left(
         (made, limited) = (near, Some(limit));
     }
     if sound(&made.surface, zone, stop)? {
-        return Ok((made, limited));
+        return Ok(Left {
+            skin: made,
+            limited,
+            off,
+        });
     }
     Err(folds)
 }
 
-/// The rows the turned skin is made through and its condition at each end, and whether the
-/// rows are `wires` raised ([`along`]) and not `wires` themselves.
+/// What a turned skin is made of ([`conditions`]).
+struct Conditions {
+    /// The rows it is made through.
+    rows: CompatibleCurves<3>,
+    /// Its condition at each end.
+    edges: [Edge<3>; 2],
+    /// Whether the rows are the sections raised ([`along`]) and not the sections themselves.
+    raised: bool,
+    /// The turned ends that [`LeaveRule::AlongEnd`] asks for and that are held at the control
+    /// points only.
+    off: Vec<Drift>,
+}
+
+/// The rows and the end conditions of the skin through `wires` turned as `leaves` say by `rule`.
 fn conditions(
     wires: &CompatibleCurves<3>,
     free: &Skinned<3>,
     leaves: [Leave; 2],
-) -> Result<(CompatibleCurves<3>, [Edge<3>; 2], bool), LoftError> {
+    rule: LeaveRule,
+) -> Result<Conditions, LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
     let count = wires.count();
     let last = count
@@ -308,16 +411,55 @@ fn conditions(
             Field::Along(_) => Edge::Point,
         })
     };
-    let all = fields(true)?;
-    if !all.iter().any(|f| matches!(f, Field::Along(_))) {
-        return Ok((wires.clone(), at_points(all), false));
+    // The turned ends of `held` that are held at the control points, and how far off they are.
+    let off = |held: &[Field; 2]| -> Result<Vec<Drift>, LoftError> {
+        let mut out = Vec::new();
+        for ((field, leave), (end, row)) in held
+            .iter()
+            .zip(leaves)
+            .zip([(End::Start, 0), (End::End, last)])
+        {
+            let Field::Net(net) = field else { continue };
+            if leave.angle == 0.0 {
+                continue;
+            }
+            let section = wires.curve(row).ok_or_else(defect)?;
+            let sign = if end == End::Start { 1.0 } else { -1.0 };
+            let into = |net: &[Homogeneous]| net.iter().map(|d| d.scale(sign)).collect::<Vec<_>>();
+            let own = across(&free.surface, end).ok_or_else(defect)?;
+            let (by, at) =
+                along::drift(&section, &into(&own), &into(net), leave.angle).ok_or_else(defect)?;
+            out.push(Drift { end, by, at });
+        }
+        Ok(out)
+    };
+    let at_control_points = |held: [Field; 2], off: Vec<Drift>| Conditions {
+        rows: wires.clone(),
+        edges: at_points(held),
+        raised: false,
+        off,
+    };
+    if rule == LeaveRule::ControlPoints {
+        return Ok(at_control_points(fields(false)?, Vec::new()));
     }
-    let (rows, edges) = along::raised(wires, &all).ok_or_else(defect)?;
-    let degree = rows.curve(0).ok_or_else(defect)?.degree();
-    if degree > RAISED_MOST {
-        return Ok((wires.clone(), at_points(fields(false)?), false));
+    let held = fields(true)?;
+    if !held.iter().any(|f| matches!(f, Field::Along(_))) {
+        let off = off(&held)?;
+        return Ok(at_control_points(held, off));
     }
-    Ok((rows, edges, true))
+    let lines = along::lines(wires, &held).ok_or_else(defect)?;
+    if lines.degree > RAISED_MOST {
+        let held = fields(false)?;
+        let off = off(&held)?;
+        return Ok(at_control_points(held, off));
+    }
+    let (rows, edges) = along::raised(wires, &lines).ok_or_else(defect)?;
+    Ok(Conditions {
+        rows,
+        edges,
+        raised: true,
+        off: off(&held)?,
+    })
 }
 
 /// The free skin `free` on the raised rows `rows`: the same surface.
@@ -833,13 +975,13 @@ mod tests {
             &wires,
             &v,
             &today,
-            [l; 2],
+            [l; 2].into(),
             Swell::AsAsked,
             1e-5,
             &Stop::new(),
         )
         .unwrap()
-        .0
+        .skin
         .surface;
         let crease = |at: f64| {
             let n = |side| {
@@ -882,13 +1024,13 @@ mod tests {
                 &wires,
                 &v,
                 &today,
-                [Leave::default(); 2],
+                [Leave::default(); 2].into(),
                 Swell::AsAsked,
                 1e-5,
                 &Stop::new(),
             )
             .unwrap()
-            .0
+            .skin
             .surface;
             assert_eq!(s.degree(ParamAxis::V), 3);
             for i in 0..=10 {
@@ -925,13 +1067,13 @@ mod tests {
             &wires,
             &v,
             &today,
-            leaves,
+            leaves.into(),
             Swell::AsAsked,
             1e-5,
             &Stop::new(),
         )
         .unwrap()
-        .0
+        .skin
         .surface;
         let tilt = |d: Vec3, out: Vec3| fmath::atan2(d.dot(out), d.dot(UP));
         let (east, north) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
@@ -978,13 +1120,13 @@ mod tests {
             &wires,
             &v,
             &today,
-            leaves,
+            leaves.into(),
             Swell::AsAsked,
             1e-5,
             &Stop::new(),
         )
         .unwrap()
-        .0
+        .skin
         .surface;
         let side = [Approach::Above, Approach::Below];
         let into = |surface: &NurbsSurface<3>| -across(surface, 0.125, 1.0, side);

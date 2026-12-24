@@ -1534,6 +1534,19 @@ pub enum WarningKind {
         /// How many faces it had.
         faces: usize,
     },
+    /// A loft's end asks an angle that its wall is given only at the section's control points,
+    /// because the section has a piece that is neither a line nor a circular arc, or the wall
+    /// would need too high a degree (row `PF8131`). Between those points the wall drifts. The
+    /// entity is the end's face, or the outside region where the end has none.
+    LeaveAngleOff {
+        /// Whether it is the last section, not the first.
+        last: bool,
+        /// How far off the wall was seen to be: the largest of the places looked at, so it may be
+        /// a little farther off between them.
+        by: Rad,
+        /// Where that was, x, y and z.
+        at: [Mm; 3],
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).

@@ -434,6 +434,51 @@ pub(super) fn turned(
     }))
 }
 
+/// How many parts of each span an end is looked at in for how far it is off its angle.
+const LOOKS: u32 = 32;
+
+/// How far (radians) the leaving field `set` of `section` is seen off `free`'s turned by `angle`,
+/// both into the loft, one vector per control point, and where: the largest angle, at [`LOOKS`]
+/// parts of each span, between the wall's tangent plane and the free wall's turned about the
+/// section's tangent. The farthest seen, so a place between may be farther off. `None` where the
+/// section has no plane to turn in or no place has both planes.
+pub(super) fn drift(
+    section: &NurbsCurve<3>,
+    free: &[Homogeneous],
+    set: &[Homogeneous],
+    angle: f64,
+) -> Option<(f64, Vec3)> {
+    let (frame, _) = AngleFrame::of_end(section, free).ok()?;
+    let (sin, cos) = fmath::sin_cos(angle);
+    let way = if frame.counter { sin } else { -sin };
+    let mut most: Option<(f64, Vec3)> = None;
+    let spans = spans_of(section, free)?;
+    for (own, set) in spans.iter().zip(field_spans(section.knot_vector(), set)?) {
+        let (tx, tw) = (own.x.deriv_u(), own.w.deriv_u());
+        for i in 0..=LOOKS {
+            let s = f64::from(i) / f64::from(LOOKS);
+            let w = own.w.eval(s, 0.0);
+            let at = own.x.eval(s, 0.0) * (1.0 / w);
+            let Some(t) = (tx.eval(s, 0.0) - at * tw.eval(s, 0.0)).normalized() else {
+                continue;
+            };
+            let t = t.as_vec();
+            let across = |dx: &Form3, dw: &Form| {
+                let l = (dx.eval(s, 0.0) - at * dw.eval(s, 0.0)) * (1.0 / w);
+                l - t * l.dot(t)
+            };
+            let l = across(&own.dx, &own.dw);
+            let want = l * cos + t.cross(l) * way;
+            let got = across(&set.0, &set.1);
+            let by = fmath::atan2(want.cross(got).length(), want.dot(got));
+            if by.is_finite() && most.is_none_or(|(m, _)| by > m) {
+                most = Some((by, at));
+            }
+        }
+    }
+    most
+}
+
 /// The reach at the two ends of span `i`: its side's corners' ([`Reach`]; a side's end that
 /// is no corner reaches as its own), run linearly in `u` along the side.
 fn run(
@@ -563,14 +608,18 @@ fn times4((x, w): &(Form3, Form), by: [Option<&Form>; 2]) -> Option<[Form; 4]> {
     ])
 }
 
-/// The rows `wires` and the two ends' `fields` on one knot vector that holds them all
-/// ([module](self)): every row times the weight function of each end whose field is times its
-/// own, each span raised to the highest degree among them, the spans joined at the sections'
-/// knots. With the skin's condition at each end.
-pub(super) fn raised(
-    wires: &CompatibleCurves<3>,
-    fields: &[Field; 2],
-) -> Option<(CompatibleCurves<3>, [Edge<3>; 2])> {
+/// The rows of a skin and its two ends' fields, span by span, each line of them of one degree
+/// or another ([`lines`]).
+pub(super) struct Lines {
+    /// The rows, then the first end's field and the last's.
+    spans: Vec<Vec<[Form; 4]>>,
+    /// The highest degree among them.
+    pub(super) degree: usize,
+}
+
+/// The rows `wires` and the two ends' `fields` ([module](self)): every row times the weight
+/// function of each end whose field is times its own.
+pub(super) fn lines(wires: &CompatibleCurves<3>, fields: &[Field; 2]) -> Option<Lines> {
     let count = wires.count();
     let first = wires.curve(0)?;
     let knots = first.knot_vector();
@@ -629,6 +678,26 @@ pub(super) fn raised(
         .flatten()
         .map(|f| f.degrees().0)
         .max()?;
+    Some(Lines {
+        spans: lines,
+        degree,
+    })
+}
+
+/// `lines`, of the rows `wires`, on one knot vector that holds them all: each span raised to the
+/// highest degree among them, which is one a net takes, the spans joined at the sections' knots.
+/// With the skin's condition at each end.
+pub(super) fn raised(
+    wires: &CompatibleCurves<3>,
+    lines: &Lines,
+) -> Option<(CompatibleCurves<3>, [Edge<3>; 2])> {
+    let Lines {
+        spans: lines,
+        degree,
+    } = lines;
+    let (degree, count) = (*degree, wires.count());
+    let first = wires.curve(0)?;
+    let knots = first.knot_vector();
     // One line's control points on the joined knots: a span's first is the last of the one
     // before.
     let joined = |line: &[[Form; 4]]| -> Option<Vec<[f64; 4]>> {

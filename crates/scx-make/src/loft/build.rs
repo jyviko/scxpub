@@ -91,7 +91,7 @@ use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_columns, snapped_met,
 };
-use super::leave::{self, Leave, LimitedSwell, Swell};
+use super::leave::{self, Drift, Leave, LeaveRule, Leaves, Left, LimitedSwell, Swell};
 use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
@@ -202,6 +202,8 @@ pub struct Loft {
     /// Whether its walls may swell as far as its leaves carry them (the default) or are kept
     /// near the free loft ([`Loft::with_limited_swell`]).
     pub swell: Swell,
+    /// Where along each end the angle of its leave is held ([`Loft::with_leave_rule`]).
+    pub leave_rule: LeaveRule,
     /// The points its walls must join ([`Loft::with_connectors`]).
     pub connectors: Vec<Vec<SectionPoint>>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
@@ -218,6 +220,7 @@ impl Loft {
         Self {
             ends: [LoftEnd::Free, LoftEnd::Free],
             swell: Swell::AsAsked,
+            leave_rule: LeaveRule::AlongEnd,
             connectors: Vec::new(),
             corners: Vec::new(),
             folds: Vec::new(),
@@ -242,6 +245,25 @@ impl Loft {
     pub fn with_limited_swell(self) -> Self {
         Self {
             swell: Swell::Limited,
+            ..self
+        }
+    }
+
+    /// `ends` held by its rule.
+    const fn leaves(&self, ends: [Leave; 2]) -> Leaves {
+        Leaves {
+            ends,
+            rule: self.leave_rule,
+        }
+    }
+
+    /// Holding the angle of its [`Leave`]s by `rule`: [`LeaveRule::AlongEnd`] unless this says
+    /// otherwise, [`LeaveRule::ControlPoints`] for a loft that is to come out as it did before
+    /// that rule.
+    #[must_use]
+    pub fn with_leave_rule(self, rule: LeaveRule) -> Self {
+        Self {
+            leave_rule: rule,
             ..self
         }
     }
@@ -515,7 +537,7 @@ fn uncapped_within(
     plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
         let zone = cx.doc.resolution().zone().mm();
-        plan.turn(leaves, how.swell, zone, cx.stop)?;
+        plan.turn(how.leaves(leaves), how.swell, zone, cx.stop)?;
     }
     let zone = cx.doc.resolution().zone().mm();
     let us = plan.cuts(&plan.plain.surface).us;
@@ -550,7 +572,12 @@ fn loft_within(
         let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
         plan.owe(cx);
         if let Some(leaves) = leave::leaves_of(plan.ends)? {
-            plan.turn(leaves, how.swell, doc.resolution().zone().mm(), stop)?;
+            plan.turn(
+                how.leaves(leaves),
+                how.swell,
+                doc.resolution().zone().mm(),
+                stop,
+            )?;
         }
         Ok(plan)
     };
@@ -733,6 +760,12 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 .iter()
                 .copied()
                 .chain(faces.necks.iter().map(pinched))
+                .chain(plan.off.iter().map(|d| {
+                    d.warning(match d.end {
+                        End::Start => faces.start,
+                        End::End => faces.end,
+                    })
+                }))
                 .collect(),
         },
     })
@@ -779,6 +812,8 @@ pub(super) struct Plan {
     pub(super) plain: Skinned<3>,
     /// The limit `plain`'s swell was held to ([`LoftCertificate::limited`]).
     limited: Option<LimitedSwell>,
+    /// The ends its skin leaves off their angle.
+    off: Vec<Drift>,
     pub(super) ends: [LoftEnd; 2],
     /// Each drafted end's section as given, for its rider ([`DraftEnd`]).
     drafts: [Option<DraftEnd>; 2],
@@ -888,13 +923,13 @@ impl Plan {
     /// Its skin turned at its ends as `leaves` say, its swell as `swell` does.
     fn turn(
         &mut self,
-        leaves: [Leave; 2],
+        leaves: Leaves,
         swell: Swell,
         zone: f64,
         stop: &Stop,
     ) -> Result<(), MakeError> {
         stop.check()?;
-        (self.plain, self.limited) = leave::left(
+        let Left { skin, limited, off } = leave::left(
             &self.curves,
             &self.v,
             &self.plain,
@@ -903,6 +938,7 @@ impl Plan {
             zone,
             stop,
         )?;
+        (self.plain, self.limited, self.off) = (skin, limited, off);
         Ok(())
     }
 
@@ -1047,6 +1083,7 @@ impl Plan {
             v,
             plain,
             limited: None,
+            off: Vec::new(),
             ends,
             drafts,
             apex,

@@ -1232,7 +1232,7 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::WallsCross { at: [u, v], how }) => match how {
                 Crossed::Walls => write!(
                     f,
-                    "the loft walls cross between sections, near u = {u}, v = {v}"
+                    "the loft walls cross between sections, near u = {u}, v = {v}: where an end asks an angle or a strength, a smaller one may keep them apart"
                 ),
                 Crossed::Width => write!(
                     f,

@@ -12,7 +12,7 @@ use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{AngleFrame, DEGREE, Leave, Swell, across, left};
+use super::{AngleFrame, DEGREE, Drift, Leave, LeaveRule, Leaves, Left, Swell, across, left};
 use crate::loft::error::End;
 
 /// Four rational quarters in z = `z` round from `(-c, -c)`, the control point between two
@@ -99,14 +99,20 @@ fn ask(degrees: f64, strength: f64) -> Leave {
 
 /// The free skin through `sections` at `v` and the one `leaves` turn.
 fn both(sections: &[NurbsCurve<3>], v: &[f64], leaves: [Leave; 2]) -> [Skinned<3>; 2] {
+    let (free, made) = turned(sections, v, leaves.into());
+    [free, made.skin]
+}
+
+/// [`both`], with what is said of the turned one.
+fn turned(sections: &[NurbsCurve<3>], v: &[f64], leaves: Leaves) -> (Skinned<3>, Left) {
     let wires = CompatibleCurves::from_curves(sections).unwrap();
     let open = Skin::Open {
         start: Edge::Point,
         end: Edge::Point,
     };
     let free = skin(&wires, v, (v.len() - 1).min(DEGREE), &open).unwrap();
-    let (turned, _) = left(&wires, v, &free, leaves, Swell::AsAsked, 1e-5, &Stop::new()).unwrap();
-    [free, turned]
+    let made = left(&wires, v, &free, leaves, Swell::AsAsked, 1e-5, &Stop::new()).unwrap();
+    (free, made)
 }
 
 /// The end section `which` of `s` and the wall's leaving vector there, into the loft, as a
@@ -299,12 +305,64 @@ fn an_end_of_other_curves_is_turned_at_its_control_points() {
             3f64.to_radians(),
         ),
     ] {
-        let [free, turned] = both(&sections, &v, leaves);
-        assert_eq!(turned.surface.degree(ParamAxis::U), degree);
-        let (off, _) = worst(&free, &turned, End::Start, leaves[0].angle);
+        let [free, made] = both(&sections, &v, leaves);
+        assert_eq!(made.surface.degree(ParamAxis::U), degree);
+        let (off, _) = worst(&free, &made, End::Start, leaves[0].angle);
         assert!(off > least, "{off}");
-        let (kept, _) = worst(&free, &turned, End::End, 0.0);
+        let (kept, _) = worst(&free, &made, End::End, 0.0);
         assert!(kept < 1e-12, "{kept}");
+        // It is said so, with what is seen at the same places by another route.
+        let [along, points] = [LeaveRule::AlongEnd, LeaveRule::ControlPoints]
+            .map(|rule| turned(&sections, &v, Leaves::from(leaves).with_rule(rule)).1);
+        assert_eq!(along.skin.surface, points.skin.surface);
+        assert_eq!(points.off, []);
+        let [
+            Drift {
+                end: End::Start,
+                by,
+                ..
+            },
+        ] = along.off[..]
+        else {
+            panic!("{:?}", along.off);
+        };
+        assert!((by - off).abs() < 1e-12, "{by} {off}");
+    }
+}
+
+/// Rows that would pass the highest degree a net takes keep the sections', and both turned ends
+/// are held at their control points and say how far off they are: two arcs with an
+/// open curve of degree 28 between them.
+#[test]
+fn an_end_whose_rows_would_pass_the_highest_degree_says_so() {
+    let arc = |z: f64| {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[-10.0, 0.0, z], [0.0, 10.0, z], [10.0, 0.0, z]];
+        NurbsCurve::new(knots, points, Some(vec![1.0, FRAC_1_SQRT_2, 1.0])).unwrap()
+    };
+    let middle = |degree: u32| {
+        let ends = [0.0, 1.0].map(|k| vec![k; degree as usize + 1]);
+        let points = (0..=degree).map(|i| {
+            let x = f64::from(i) / f64::from(degree);
+            [20.0 * x - 10.0, 14.0 * x * (1.0 - x), 10.0]
+        });
+        let knots = KnotVector::new(degree as usize, ends.concat()).unwrap();
+        NurbsCurve::new(knots, points.collect(), None).unwrap()
+    };
+    let made = |degree: u32| {
+        let leaves = [ask(10.0, 1.0), ask(12.0, 1.0)];
+        let sections = [arc(0.0), middle(degree), arc(20.0)];
+        turned(&sections, &[0.0, 0.5, 1.0], leaves.into())
+    };
+    let (_, held) = made(4);
+    assert_eq!(held.off, []);
+    let (free, off) = made(28);
+    assert_eq!(off.skin.surface.degree(ParamAxis::U), 28);
+    let seen: Vec<End> = off.off.iter().map(|d| d.end).collect();
+    assert_eq!(seen, [End::Start, End::End]);
+    for (d, angle) in off.off.iter().zip([10f64, 12.0]) {
+        let (by, _) = worst(&free, &off.skin, d.end, angle.to_radians());
+        assert!(by > 1e-6 && (d.by - by).abs() < 1e-11, "{} {by}", d.by);
     }
 }
 
