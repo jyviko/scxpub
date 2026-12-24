@@ -334,13 +334,15 @@ fn a_film_that_ends_in_an_acute_corner_is_bounded_over_its_whole_footprint() {
         let tan = turn.tan();
         let gone = tan / 2.0 * 25.0 * g + 2.5 * lean * g * g;
         let zone = thin()[2];
+        // The triangle's area is read as its box's, `25 tan`, twice its own. Its leaning wall is
+        // read over all the film can reach, the box of the plate: two zones to each side of the
+        // face, `lean` aside a height, along the box's diagonal.
+        let walls = 4.0 * zone * lean * (60.0_f64 * 60.0 + 50.0 * 50.0 + 20.0 * 20.0).sqrt();
         covers(
             &done,
             Removal::Opened,
             gone * (1.0 - 1e-9),
-            // The triangle's area is read as its box's, twice its own; and its wall over all of
-            // the plate's underside, 78 across: 4 zones high at 0.25, 8e-4 of the box's 2.5 at most.
-            2.0 * (zone / g).max(1.0) * (1.0 + 4e-4),
+            2.0 * (zone / g).max(1.0) * (1.0 + walls / (25.0 * tan)) * (1.0 + 1e-5),
             &format!("wedge {g}"),
         );
     }
