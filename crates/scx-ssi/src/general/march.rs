@@ -6893,9 +6893,9 @@ mod node_tests {
             let deep = 10.0 * long;
             let [flat, dip] = dipping(k, long, deep);
             // `(4 t (1 - t))^3` is a tenth of the floor's depth where it leaves and comes back.
-            let part = (floor / 10.0_f64).cbrt();
+            let part = scx_num::fmath::cbrt(floor / 10.0);
             let leaves = 0.5 * (1.0 - (1.0 - part).sqrt());
-            let y = |t: f64| -deep * (4.0 * t * (1.0 - t)).powi(3);
+            let y = |t: f64| -deep * scx_num::fmath::powi(4.0 * t * (1.0 - t), 3);
             let (at, off) = (Point2::new(0.5 * long, y(0.5)), y(0.5) + floor * long);
             let on = [&flat, &dip].map(|s| s.point(at));
             assert!(
@@ -6936,7 +6936,7 @@ mod node_tests {
                     let mut held = m.held_about(st.p, r, Vec3::X, &AT, &vel, long).unwrap();
                     m.hold(&mut held, 0, Vec3::X, &AT, &vel, long).unwrap();
                     // A coincidence past the edge, it has left.
-                    let past = (0.1 * (floor + r / long)).cbrt();
+                    let past = scx_num::fmath::cbrt(0.1 * (floor + r / long));
                     let past = 0.5 * (1.0 - (1.0 - past).sqrt()) * long;
                     assert!(
                         held.left && held.to > 0.0 && held.to <= past,
