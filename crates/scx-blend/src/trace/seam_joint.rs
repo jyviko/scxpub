@@ -397,10 +397,10 @@ fn across_seams(own: &[Support; 2]) -> [Support; 2] {
 }
 
 /// Whether the way from `a` to `b` on a net that closes and has a pole is taken to lead over the
-/// pole and not across the seam: they stand more than a quarter of the way round apart. On a
-/// sphere, a point as near the pole and further round than that is nearer over the pole's side.
-/// The foot there is no crossing of the seam, and the net is read as it stands: the ball is
-/// found or not as before row `PF8037`.
+/// pole and not across the seam: they stand more than a quarter of the closed parameter interval
+/// apart. A quarter of the interval is a choice, not a fact about the way: where the knots stand
+/// decides what angle it is. It only keeps the net as it stands, and the ball is found or not as
+/// before row `PF8037`.
 fn over_a_pole(surface: &Surface, a: Point2, b: Point2) -> bool {
     let Surface::Nurbs(n) = surface else {
         return false;
