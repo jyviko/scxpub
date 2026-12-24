@@ -539,11 +539,17 @@ pub(super) fn settle(
             .or_insert(*p);
     }
     if let Some(Places { shut, .. }) = places {
-        for (r, group) in &mut stretches {
-            let of = || pieces.iter().zip(&roots).filter(|(_, k)| *k == r);
+        let mut sure: BTreeMap<usize, [Vec<[f64; 2]>; 2]> = BTreeMap::new();
+        for (p, &root) in pieces.iter().zip(&roots) {
+            compared(&mut due, 1, budget, stop)?;
+            for (of, range) in sure.entry(root).or_default().iter_mut().zip(p.sure) {
+                of.extend(range);
+            }
+        }
+        for (group, [s, t]) in stretches.values_mut().zip(sure.into_values()) {
             group.sure = [
-                unbroken(of().filter_map(|(p, _)| p.sure[0]), &|gap| shut(0, gap)),
-                unbroken(of().filter_map(|(p, _)| p.sure[1]), &|gap| shut(1, gap)),
+                unbroken(s, &|gap| shut(0, gap)),
+                unbroken(t, &|gap| shut(1, gap)),
             ];
         }
     }
@@ -587,11 +593,7 @@ pub(super) fn settle(
 
 /// The longest range `ranges` hold without a break, a gap that is `shut` being none. Pieces of
 /// one stretch that follow different equations may leave one between them.
-fn unbroken(
-    ranges: impl Iterator<Item = [f64; 2]>,
-    shut: &dyn Fn([f64; 2]) -> bool,
-) -> Option<[f64; 2]> {
-    let mut ranges: Vec<_> = ranges.collect();
+fn unbroken(mut ranges: Vec<[f64; 2]>, shut: &dyn Fn([f64; 2]) -> bool) -> Option<[f64; 2]> {
     ranges.sort_by(|p, q| p[0].total_cmp(&q[0]));
     let mut runs: Vec<[f64; 2]> = Vec::new();
     for [a, b] in ranges {
@@ -607,15 +609,19 @@ fn unbroken(
 /// Whether pieces of `on`, which `z` lies on, run over the whole of it one after another.
 fn covered(on: &[&Piece], z: &PairZero) -> bool {
     [true, false].into_iter().any(|by_s| {
-        let runs = || on.iter().filter(|p| p.by_s == by_s).map(|p| p.runs(z));
-        let Some([_, [lo, hi]]) = runs().next() else {
+        let mut runs: Vec<_> = on
+            .iter()
+            .filter(|p| p.by_s == by_s)
+            .map(|p| p.runs(z))
+            .collect();
+        let Some(&[_, [lo, hi]]) = runs.first() else {
             return false;
         };
-        let mut at = lo;
-        while let Some(next) = runs().find_map(|[[a, b], _]| (a <= at && at < b).then_some(b)) {
-            at = next;
-        }
-        at >= hi
+        runs.sort_by(|[p, _], [q, _]| p[0].total_cmp(&q[0]));
+        let end = runs
+            .iter()
+            .fold(lo, |at, &[[a, b], _]| if a <= at { at.max(b) } else { at });
+        end >= hi
     })
 }
 
@@ -728,6 +734,53 @@ mod tests {
                 [Some([0.0, 1.0]), Some([0.1, 0.9])]
             );
         }
+    }
+
+    /// Many stretches apart from each other, and a place that many pieces cover together, are
+    /// settled in time in proportion: each stretch read every piece, and each piece run over
+    /// looked at them all again.
+    #[test]
+    fn many_pieces_are_settled_in_one_pass() {
+        let n = 200_000_u32;
+        let settled = |pieces: Vec<Piece>, near: Vec<PairZero>| {
+            let places = Places {
+                long: &|_| false,
+                shut: &|_, _| false,
+            };
+            let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
+            settle(pieces, near, Some(places), &mut budget, &stop)
+                .unwrap_or_else(|e| unreachable!("{e:?}"))
+        };
+        let apart = (0..n)
+            .map(|i| f64::from(3 * i))
+            .map(|a| piece(a, a + 1.0, [a + 0.25, a + 0.75]));
+        let out = settled(apart.collect(), Vec::new());
+        assert_eq!(out.len(), 200_000);
+        for (i, z) in (0..n).zip(&out) {
+            let a = f64::from(3 * i);
+            let sure = z.sure.map(|r| r.map(|r| [r.min(), r.max()]));
+            assert_eq!(sure, [Some([a, a + 1.0]), Some([a + 0.25, a + 0.75])]);
+        }
+
+        let end = f64::from(n);
+        let chain = (0..n).rev().map(f64::from).map(|a| Piece {
+            within: [[a, a + 1.0], [-1.0, end + 1.0]],
+            ..piece(a, a + 1.0, [a, a + 1.0])
+        });
+        let place = |to: f64| PairZero {
+            at: [0.5 * to; 2],
+            within: extents([[0.0, to]; 2]).unwrap_or_else(|| unreachable!()),
+            proved: false,
+            to: None,
+            sure: [None; 2],
+        };
+        let out = settled(chain.collect(), vec![place(end)]);
+        let [run] = out[..] else {
+            unreachable!("{} answers", out.len())
+        };
+        assert!(run.proved);
+        assert_eq!(run.at, [0.0; 2]);
+        assert_eq!(run.to, Some([end; 2]));
     }
 
     /// Of a parameter with a gap between its pieces the longest part without one is sure.

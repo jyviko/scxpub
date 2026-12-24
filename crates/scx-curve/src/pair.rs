@@ -1199,6 +1199,7 @@ fn grouped(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<usize>> {
+    stop.check().map_err(|_| PropertyError::Stopped)?;
     let mut order: Vec<(usize, [f64; 2])> = boxes.iter().map(|&[s, _]| s).enumerate().collect();
     order.sort_by(|p, q| p.1[0].total_cmp(&q.1[0]));
     let mut root: Vec<usize> = (0..boxes.len()).collect();

@@ -1203,13 +1203,20 @@ fn shared(a: &Revolution, b: &Revolution, tol: f64) -> Option<OnAxis> {
                 wall,
                 delta,
             };
-            // One wall, its radii's difference in it; any other pair is read as before.
+            // One wall, its radii's difference in it; any other pair is read as before. The snap
+            // slides `b`'s wall along the axis too: by the tilt times the radius at the rims, and
+            // by what the lean shortens each height, counted from `b`'s origin (`1 - |cos|`, half the
+            // square of the tilt). Both together are within the tolerance, or the heights read off
+            // the shared axis are not the wall's: a short piece far from its origin was read as
+            // apart from the wall it crosses.
             if let (Form::Cylinder { r: q }, Form::Cylinder { r }) = (a.form, b.form)
                 && tilt > 0.0
             {
                 let wall = axes_apart(a, b) + tilt * tilt * r;
-                if wall + (r - q).abs() <= tol {
-                    return Some(on(wall, fmath::hypot(wall, tilt * r)));
+                let far = b.heights[0].abs().max(b.heights[1].abs());
+                let slide = tilt * r + 0.5 * tilt * tilt * far;
+                if wall + (r - q).abs() <= tol && slide <= tol {
+                    return Some(on(wall, fmath::hypot(wall, slide)));
                 }
             }
             let delta = off + tilt * b.reach;
