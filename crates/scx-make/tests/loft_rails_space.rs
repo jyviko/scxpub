@@ -850,7 +850,8 @@ fn sections_whose_knots_nearly_agree_stay_as_drawn() {
 
 /// PF7529's review: a section bent by `2^-14` mm at its middle, against a straight one drawn with
 /// its ends alone, on straight rails up the ends. The bend is on the sheet where it was drawn, at
-/// the origin and `2^23` mm out, with the bent section first or last. The far one was taken for a
+/// the origin and `2^23` mm out, with the bent section first or last (16 mm apart: nearer, the middles out
+/// there part by too little to say which way the loft runs). The far one was taken for a
 /// rounding of its place and left out.
 #[test]
 fn a_bend_in_a_section_far_from_the_origin_stays_on_the_loft() {
@@ -867,13 +868,13 @@ fn a_bend_in_a_section_far_from_the_origin_stays_on_the_loft() {
                     plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
                 }
             };
-            let sections = [section(far, bent_first), section(far + 1.0, !bent_first)];
-            let rails = [0.0, 2.0].map(|x| polyline(vec![[x, 0.0, far], [x, 0.0, far + 1.0]]));
+            let sections = [section(far, bent_first), section(far + 16.0, !bent_first)];
+            let rails = [0.0, 2.0].map(|x| polyline(vec![[x, 0.0, far], [x, 0.0, far + 16.0]]));
             let made = lofted(&sections, &rails, RailFit::Scale, 1e-4).unwrap();
             let (z, v) = if bent_first {
                 (far, 0.0)
             } else {
-                (far + 1.0, 1.0)
+                (far + 16.0, 1.0)
             };
             let row = sheet(&made).iso(ParamAxis::V, v).unwrap();
             let middle = Point3::from_array(row.point(0.5, Approach::Above).unwrap());
