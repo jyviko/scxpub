@@ -4920,6 +4920,7 @@ mod loops_error_tests {
             links: None,
             touches: Vec::new(),
             shortened: Vec::new(),
+            shut: Vec::new(),
         };
         for e in [ff.after_feet(defect), found.after_feet(defect)] {
             assert_eq!(

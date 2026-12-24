@@ -179,6 +179,7 @@ mod section;
 mod section_regions;
 mod shared_corner;
 mod sheet_operands;
+mod shelf_beside_rod;
 mod shifted_corner;
 mod slanted_cap_lens;
 mod sliver;

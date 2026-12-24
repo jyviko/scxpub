@@ -198,8 +198,8 @@ fn left_out((a, va): (&Brep, f64), (b, vb): (&Brep, f64), d: f64, of: &str) {
 /// A post that ends in a slanted flange, wide enough to hang over a second rod beside the post. The rod's near
 /// seam stands 5e-6 off the post and crosses the flange's underside 1.6e-5 under the rim. The flange lies
 /// outside the post, and the rod cuts it all the way round, so that crossing is a corner of the cut: what the
-/// two share is the same as with the seam turned away. The union and the difference fail with the seam there
-/// (PF8128), and are not asked here.
+/// two share is the same as with the seam turned away. The union and the difference are
+/// `shelf_beside_rod`'s (PF8128).
 #[test]
 fn a_flange_over_the_rods_is_cut_all_the_way_round() {
     let slope = 73.0_f64.to_radians().tan();
