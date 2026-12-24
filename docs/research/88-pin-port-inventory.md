@@ -155528,5 +155528,7 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   about the stall, four places each asked from both sides. The ten folds and nine sound sheets of PF7027's family read as they did.
 - Tests: `a_ball_rolled_round_a_bend_tighter_than_itself_folds` (r 1 round an ellipse whose least radius is 1/2; r 0.4 is clear),
   `the_cone_of_short_normals_is_that_of_long_ones`; `a_round_at_a_pin_on_a_slope_folds_past_two` holds the sound round `Full` clean.
-- Cost: the replayed SolidCraft calls 1,800,635 M without blends and 1,800,322 M with, instructions, before the cone was mended; no outcome changed. A round beside a stall is dear: the
+- Every stored body with this search, 12-24: 7,456 bodies, 23 blend faces, 7,838 curved and 527 planar NURBS faces, none a fold, none undecided.
+- Cost: the replayed SolidCraft calls, instructions, release: main 3d3daf602f 1,804,193 M, this search 1,806,933 M (+0.15%), the same outcomes. The second was built on
+  the older main abc695dc05, so the difference holds what main changed between the two. Before the cone was mended, blends asked or not came to the same within 0.02%. A round beside a stall is dear: the
   one above. sampled: none. retries: none. pin-shape: none.
