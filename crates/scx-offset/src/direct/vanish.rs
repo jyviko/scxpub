@@ -1450,3 +1450,85 @@ fn a_tilted_target_must_clear_both_caps_of_a_cylinder() {
         }
     }
 }
+
+/// A bevel 2e9 long from a round post to a flat end. Its own plane is turned by 1.3e-14, inside
+/// what counts as parallel to the ridge: moved out by a little over sqrt 2 it passes the ridge at
+/// the post and is 2.3e-5 short of it at the far end. An offset, a translation and the same plane
+/// as a replacement must all see that, whichever corner the bevel's loop starts at.
+///
+/// This asks the decision alone. The whole move is refused at the real ridge too, by the gate on
+/// the finished body: it does not take a flat face with an arc in a loop of this length.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_long_bevel_is_measured_at_both_ends_of_its_ridge() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{frame::Frame, math::Affine, units::Length};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let l = 2e9;
+    let drop = 2f64.sqrt() * 1.3e-14 * l;
+    let points = [
+        (0., 0., 0.),
+        (0., -10., 0.),
+        (0., -10., 8.),
+        (0., -8., 10.),
+        (0., 0., 10.),
+        (l, 0., 0.),
+        (l, -10., 0.),
+        (l, -10., 8. - drop),
+        (l, -8. + drop, 10.),
+        (l, 0., 10.),
+    ]
+    .map(|(x, y, z)| Point3::new(x, y, z));
+    let mut loops = vec![vec![0, 1, 2, 3, 4], vec![9, 8, 7, 6, 5]];
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        loops.push(vec![i, i + 5, j + 5, j]);
+    }
+    let bar = scx_make::polyhedron(&points, &loops, cx).unwrap().body;
+    // It meets both walls at x = 12.
+    let foot = Frame::new(Point3::new(0., -5., -5.), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let post = scx_make::cylinder(&foot, mm(13.), mm(20.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&bar, &post, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let (id, n) = b
+        .faces()
+        .find_map(|f| {
+            let (_, n) = outward_plane(f)?;
+            (n.y < -0.1 && n.z > 0.1).then_some((f.id(), n))
+        })
+        .unwrap();
+    assert_eq!(b.face(id).unwrap().uses().count(), 4);
+    assert!(n.x > 1.2e-14 && n.x < 1.4e-14, "{n:?}");
+    let reach = 2f64.sqrt() + 1.3e-14 * l;
+    for turn in 0..4 {
+        let mut draft = b.edit();
+        draft
+            .edit_face(id, |r| r.loops[0].uses.rotate_left(turn))
+            .unwrap();
+        let b = draft.finish(&doc).unwrap().0;
+        for (d, expected) in [(2f64.sqrt() + 3e-6, false), (reach + 1e-6, true)] {
+            let shift = Affine::translation(n * d);
+            let plane = b.face(id).unwrap().surface().transformed(&shift).unwrap().0;
+            let with = [(id, plane)];
+            for (route, ask) in [
+                Request::Motion(Motion::Offset(mm(d))),
+                Request::Motion(Motion::Translate(n * d)),
+                Request::Supports(&with),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let remove = all(&b, &[id], ask, cx, &mut Budget::unlimited())
+                    .unwrap()
+                    .is_some();
+                assert_eq!(remove, expected, "start {turn}, route {route}, {d}");
+            }
+        }
+    }
+}
