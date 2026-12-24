@@ -7442,7 +7442,11 @@ fn run<R: Reach>(
         && R::first_on().is_none()
         && !matches!(size, DefSize::Chords(_));
     let fit_open_end = matches!(curve, Curve::Nurbs(_))
-        && body.edge(e).is_some_and(|x| x.accuracy().is_some())
+        // a length a turn left of a proof does not say the curve is a fit (row PF8011)
+        && body.edge(e).is_some_and(|x| {
+            x.accuracy()
+                .is_some_and(|r| r.tells(body.resolution().zone()))
+        })
         && law.is_none()
         && joins
             .iter()

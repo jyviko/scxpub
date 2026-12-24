@@ -217,6 +217,13 @@ pub enum MoveRefusal {
         /// The faces moved.
         faces: Vec<FaceId>,
     },
+    /// A moved face would go past the floor of a hole in it, the top of a boss on it or, moved into
+    /// the material, the end of a wall at its outline, and past other faces: what stood under the
+    /// floor would be left as a step over the moved face, or a pit over the boss.
+    PassesEnd {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
     /// A moved face, or one beside it, is a net, the move passes other faces, and geometry promotion is
     /// off ([`Cx::promotes`]): the space it sweeps is made only of analytic faces, and the plain move would
     /// leave a wrong body.
@@ -289,13 +296,15 @@ pub fn move_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
     moved(body, faces, by, Sweep::Asked, cx)?
-        .map(|done| done.say_used_up(body))
+        .map(|done| done.say_used_up(body, faces))
         .ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// [`move_faces`] for a caller that reads the result's crossings itself (`scx-offset`'s direct
 /// edit, which opens or names them, and a round's carrying): a face that passes through another
-/// is neither refused nor resolved, unless its swept space says so.
+/// is neither refused nor resolved, unless its swept space says so. The faces used up on the way
+/// are stated in the report ([`Report::closed`](scx_brep::op::Report)) and not yet said: the
+/// operation made of this step says them of its own operand, once.
 ///
 /// # Errors
 ///
@@ -306,9 +315,7 @@ pub fn move_faces_unread(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, Sweep::Unread, cx)?
-        .map(|done| done.say_used_up(body))
-        .ok_or_else(|| LocalDefect::Boundary.into())
+    moved(body, faces, by, Sweep::Unread, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// [`move_faces_unread`], each face only moved and the faces beside it met: no space a flat face
@@ -325,9 +332,7 @@ pub fn move_faces_alone(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, Sweep::Alone, cx)?
-        .map(|done| done.say_used_up(body))
-        .ok_or_else(|| LocalDefect::Boundary.into())
+    moved(body, faces, by, Sweep::Alone, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// [`move_faces_unread`] where what the faces pass is known: taken with the space, or nothing but
@@ -344,7 +349,7 @@ pub fn move_faces_through(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
-    Ok(moved(body, faces, by, Sweep::Known, cx)?.map(|done| done.say_used_up(body)))
+    moved(body, faces, by, Sweep::Known, cx)
 }
 
 /// What becomes of the space a flat face sweeps through faces it is not beside, and of a face
@@ -362,8 +367,25 @@ enum Sweep {
 }
 
 /// The move with its swept space as `sweep` says: `None` only for [`Sweep::Known`].
-/// The faces used up on the way are stated in the report and not yet said.
+/// The faces used up on the way are stated in the report and not yet said. Every public move
+/// comes back through here, so a move that leaves nothing is refused here, read off the body it
+/// made whatever route made it (row `PF8394`).
 fn moved(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    sweep: Sweep,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    let done = moved_by_route(body, faces, by, sweep, cx)?;
+    if let Some(done) = &done {
+        something_left(&done.body, faces)?;
+    }
+    Ok(done)
+}
+
+/// [`moved`] by the route its motion and faces choose.
+fn moved_by_route(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
@@ -424,10 +446,7 @@ fn moved(
     if let Some(asks) = level_asks(body, faces, by)? {
         match crate::passes::squeezed::<Moved>(body, &asks, cx).map_err(pass_error)? {
             Some(_) if sweep == Sweep::Known => return Ok(None),
-            Some(Squeezed::Landed(done)) => {
-                something_left(&done.body, faces)?;
-                return Ok(Some(done));
-            }
+            Some(Squeezed::Landed(done)) => return Ok(Some(done)),
             Some(Squeezed::Closed(pre)) => {
                 // The planes that landed are gone; the rest move on, on the body the passes
                 // leave.
@@ -437,7 +456,6 @@ fn moved(
                     .filter(|&f| pre.body.face(f).is_some())
                     .collect();
                 if rest.is_empty() {
-                    something_left(&pre.body, faces)?;
                     return Ok(Some(pre));
                 }
                 let done = moved_as_given(&pre.body, &rest, (by, map), sweep, cx)?;
@@ -1079,6 +1097,7 @@ impl scx_brep::Located for MoveRefusal {
             | Self::NoSolid { faces }
             | Self::Touches { faces }
             | Self::SweepsOverlap { faces }
+            | Self::PassesEnd { faces }
             | Self::PassesAsNet { faces } => faces.loci(),
             Self::PassesThrough { faces } => faces.to_vec().loci(),
             Self::LooseTangentEdge { edge, .. } => edge.loci(),

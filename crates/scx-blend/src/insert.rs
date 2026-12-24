@@ -7030,6 +7030,7 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+mod net_floor;
 mod rim;
 mod ring;
 mod run_on_image;
@@ -17202,6 +17203,8 @@ fn once_routed(
             bound: area * zone,
         });
     }
+    // the floor spans of the made faces' nets that no rail states (row PF8087)
+    net_floor::state(&mut draft, made.iter().map(|m| m.face));
     cx.stop.check()?;
     let parted = supports_parted(body, &mut draft, plan, budget)?;
     let (out, changes) = draft
@@ -18152,9 +18155,14 @@ fn refuse_ends(
                     let crowd = crowded.iter().any(|c| c.vertex == *vertex);
                     // a support's own seam in a run-out end re-ends on its rail (#2843)
                     let seam = crate::runout::seam_in_end(body, plan, *vertex, f.sole());
-                    let others = plan
-                        .end_others(*vertex)
-                        .map_or(0, |c| c.iter().filter(|&&x| Some(x) != seam).count());
+                    // and the edge between two end faces smooth into each other runs on
+                    // between them to a rail's end (row PF7802)
+                    let smooth = crate::runout::smooth_seam(body, plan, *vertex, f.sole());
+                    let others = plan.end_others(*vertex).map_or(0, |c| {
+                        c.iter()
+                            .filter(|&&x| Some(x) != seam && smooth.is_none_or(|(s, _)| s != x))
+                            .count()
+                    });
                     if !cliff && !crowd && others != 2 {
                         return Err(InsertError::Crowded { vertex: *vertex });
                     }
@@ -19311,6 +19319,20 @@ struct SeamHit {
     cut: Option<Cut>,
 }
 
+/// The new vertices an edge may be re-ended at ([`Insert::reend_onto`]).
+#[derive(Debug, Clone, Copy)]
+enum Onto {
+    /// The nearest to its curve of those made at the corner for a rail on one of its faces.
+    Nearest,
+    /// This one, whatever old vertex it was made at, on one of its faces (row PF5718: a seam
+    /// cut for its corner, [`SeamCut`]).
+    Cut(VertexId),
+    /// This one, a rail's end on the support beside, on neither of its faces: the edge between
+    /// a round's two end faces runs on along both ([`crate::runout::smooth_seam`], which
+    /// proves it on them, row PF7802).
+    HandedOn(VertexId),
+}
+
 /// A seam to be re-ended at a vertex a rail made for it ([`SeamHit`]), by the re-end at
 /// corner `key`, which carries it across the rail there; `taken` once that is done. Every one
 /// is taken by the time the corners are re-ended, or the insert is refused there.
@@ -19989,7 +20011,23 @@ impl Insert<'_> {
             // a crowded end's edges on the face across from the end face keep ending at the
             // vertex; the run-out rail's support meets the end face from it (row PT15g)
             let crowd = self.crowded.iter().find(|c| c.vertex == v).copied();
+            // the edge between two end faces smooth into each other runs on to the end of the
+            // rail on the support beside the one that does not cut the round (row PF7802)
+            let smooth = match self.plan.corner(v).map(crate::Corner::blended) {
+                Some(&[e]) => crate::runout::smooth_seam(self.body, self.plan, v, e),
+                _ => None,
+            };
             for x in others.unwrap_or_default() {
+                if let Some((_, support)) = smooth.filter(|s| s.0 == x) {
+                    let mut ends = (self.verts.iter())
+                        .filter(|n| n.at == v && n.faces.contains(&support))
+                        .map(|n| n.id);
+                    let (Some(to), None) = (ends.next(), ends.next()) else {
+                        return Err(InsertError::Trim { edge: x, vertex: v });
+                    };
+                    self.reend_onto(x, v, v, Onto::HandedOn(to), budget)?;
+                    continue;
+                }
                 if self.rolls.removes(x)
                     || spokes.iter().any(|s| s.2.0.edge == x)
                     // a met crest end's support edge goes whole ([`Insert::meet_crests`])
@@ -26455,7 +26493,10 @@ impl Insert<'_> {
             let met = self.met_at.iter().find(|m| m.edge == edge);
             let joined = self.joined.contains(&edge) || shared.is_some() || met.is_some();
             // a met edge's record is its own section's and says nothing of the second face's
-            if (e.accuracy().is_some() && met.is_none()) || !(spline || joined) {
+            // what the body's turn left of a proof (row PF8011) was read on the edge's old faces
+            // and says nothing of this one's: measured, as an edge that states none is
+            let states = e.accuracy().is_some_and(|r| r.tells(zone));
+            if (states && met.is_none()) || !(spline || joined) {
                 continue;
             }
             // the owner's use of a lune's common section is its own rib's iso over that rib's
@@ -27425,17 +27466,16 @@ impl Insert<'_> {
         key: VertexId,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        self.reend_onto(x, v, key, None, budget)
+        self.reend_onto(x, v, key, Onto::Nearest, budget)
     }
 
-    /// [`Self::reend`], with `only` the one new vertex it may take (row PF5718: a seam cut
-    /// for its corner, [`SeamCut`]), whatever old vertex it was made at.
+    /// [`Self::reend`], at the new vertices `onto` lets it take.
     fn reend_onto(
         &mut self,
         x: EdgeId,
         v: VertexId,
         key: VertexId,
-        only: Option<VertexId>,
+        onto: Onto,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         if self.reend_across_seams(x, v, key, budget)? {
@@ -27480,12 +27520,12 @@ impl Insert<'_> {
         // where the rails vanish at `v` every edge there ends at their one point, an edge of
         // neither support with them
         let one = self.vanishes(v);
-        for n in self
-            .verts
-            .iter()
-            .filter(|n| only.map_or(n.at == key, |o| n.id == o))
-        {
-            if !one && !n.faces.iter().any(|f| on.contains(f)) {
+        for n in self.verts.iter().filter(|n| match onto {
+            Onto::Nearest => n.at == key,
+            Onto::Cut(o) | Onto::HandedOn(o) => n.id == o,
+        }) {
+            let handed_on = matches!(onto, Onto::HandedOn(_));
+            if !one && !handed_on && !n.faces.iter().any(|f| on.contains(f)) {
                 continue;
             }
             // a NURBS edge's foot by the certified search (row `BL14h`); the analytic kinds
@@ -27562,7 +27602,7 @@ impl Insert<'_> {
                 self.trims.extend(new.map(|n| (x, n)));
                 // should the edge stand after all, its uses there are asked again
                 for f in on {
-                    if self.asked_past_arc(v, f, x) && !self.refitted.contains(&(x, f)) {
+                    if !self.refitted.contains(&(x, f)) && self.asked_past_arc(v, f, x, budget)? {
                         self.refitted.push((x, f));
                     }
                 }
@@ -27570,15 +27610,43 @@ impl Insert<'_> {
             }
         }
         let new = new.ok_or_else(|| trim.clone())?;
+        // an edge handed on past its end is read there by the images it has: only where they
+        // run along it over all of it (row PF7802); one cut shorter is where it was
+        if matches!(onto, Onto::HandedOn(_))
+            && (new.min() < interval.min() || new.max() > interval.max())
+            && !self.runs_as_stored(x, &new)
+        {
+            return Err(trim);
+        }
         let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
         *g.ends.get_mut(k).ok_or_else(|| trim.clone())? = id;
         self.trimmed_to(x, new).ok_or(trim)?;
         for f in on {
-            if self.asked_past_arc(v, f, x) || self.refitted.contains(&(x, f)) {
+            if self.refitted.contains(&(x, f)) || self.asked_past_arc(v, f, x, budget)? {
                 self.past_last_arc(x, f, budget)?;
             }
         }
         Ok(())
+    }
+
+    /// Whether the draft's edge `x` and all its uses may be read over `new` as they are stored
+    /// ([`crate::runout::runs_as_stored`]).
+    fn runs_as_stored(&self, x: EdgeId, new: &Extent1d) -> bool {
+        let Some(edge) = self.draft.edge(x) else {
+            return false;
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Line(line),
+            ..
+        } = &edge.geometry().shape
+        else {
+            return false;
+        };
+        let uses: Option<Vec<_>> = edge
+            .uses()
+            .map(|u| u.map(|u| (u.face().surface(), u.geom(), u.bound())))
+            .collect();
+        uses.is_some_and(|uses| crate::runout::runs_as_stored(line, uses, new, self.res))
     }
 
     /// Puts edge `x` and its uses over `new`. `None` where `x` is not in the draft.
@@ -27605,12 +27673,51 @@ impl Insert<'_> {
 
     /// Whether an end at `v` running edge `x` on asks its use on face `f` again
     /// ([`Self::past_last_arc`]).
-    fn asked_past_arc(&self, v: VertexId, f: FaceId, x: EdgeId) -> bool {
-        self.plan.turned(v, f, x)
-            || self
-                .grown
-                .iter()
-                .any(|g| g.0 == f && scx_surface::swept_along_net(&g.1))
+    ///
+    /// A wall written as a net is asked where every other edge of it at `v` is proved to leave the
+    /// wall's tangent plane there ([`crate::free_cap::leaves_plane`]): no one plane is the wall's
+    /// along such an edge, and the blend ends on the wall carried on, as on a swept one (row PF7530).
+    /// Along an edge that stays in it, a straight one or a flat curve, that plane is where the end
+    /// belongs, not the wall carried on (the tilted nose, rows PF6136 and PF6137): the use is left as
+    /// it is and the end stays refused. So is one the read leaves open.
+    fn asked_past_arc(
+        &self,
+        v: VertexId,
+        f: FaceId,
+        x: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        if self.plan.turned(v, f, x) {
+            return Ok(true);
+        }
+        let own = self.grown.iter().find(|g| g.0 == f).map(|g| &g.1);
+        if !matches!(own, Some(Surface::Nurbs(_))) {
+            return Ok(own.is_some_and(scx_surface::swept_along_net));
+        }
+        let Some(at) = self.body.vertex(v) else {
+            return Ok(false);
+        };
+        // as far as the blend's ends stand from the vertex
+        let far = self.verts.iter().filter(|n| n.at == v);
+        let rho = far.fold(0.0_f64, |r, n| r.max((n.point - at.point()).length()));
+        let mut sides = at
+            .edges()
+            .filter(|e| e.id() != x && e.fins().any(|n| n.face == f))
+            .map(scx_brep::Edge::id)
+            .peekable();
+        if sides.peek().is_none() {
+            return Ok(false);
+        }
+        for side in sides {
+            match crate::free_cap::leaves_plane(self.body, f, v, side, rho, budget, self.stop) {
+                Ok(true) => {}
+                Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                // in the plane, or not read
+                Ok(false) | Err(_) => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     /// Edge `x`'s pcurve on end face `face`, a wall continued by its own end spans, where it is an angle on the surface's
@@ -28170,7 +28277,7 @@ impl Insert<'_> {
             .edge(seam)
             .and_then(|e| e.ends().iter().position(|&w| w == from))
             .ok_or_else(|| refused.clone())?;
-        self.reend_onto(seam, from, key, Some(vertex), budget)?;
+        self.reend_onto(seam, from, key, Onto::Cut(vertex), budget)?;
         if self.draft.edge(seam).and_then(|e| e.ends().get(k).copied()) != Some(vertex) {
             return Err(refused);
         }

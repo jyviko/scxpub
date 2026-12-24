@@ -1256,7 +1256,7 @@ fn ball_normal_about_axis(
 /// [`NurbsSurface::knot_lines`](scx_nurbs_surface::NurbsSurface::knot_lines). Such a knot
 /// line counts whether or not the partials jump there: declining costs pieces, never
 /// soundness. A procedural face (its definition's profile may have such knots) and a box
-/// that is not finite are not shown smooth.
+/// that is not finite, or whose knot lines cannot be told, are not shown smooth.
 fn smooth_normal(leg: &Leg<'_>, a: f64, b: f64) -> bool {
     match leg.surface {
         Surface::Plane(_)
@@ -1275,12 +1275,14 @@ fn smooth_normal(leg: &Leg<'_>, a: f64, b: f64) -> bool {
                     // rounding, cut off where the normal is read ([`leg_normal`]).
                     r.lo.is_finite()
                         && r.hi.is_finite()
-                        && n.knot_lines(axis, r.lo, r.hi).all(|l| {
-                            if l.own == lo || l.own == hi {
-                                !seam
-                            } else {
-                                l.times < p
-                            }
+                        && n.knot_lines(axis, r.lo, r.hi).is_some_and(|mut lines| {
+                            lines.all(|l| {
+                                if l.own == lo || l.own == hi {
+                                    !seam
+                                } else {
+                                    l.times < p
+                                }
+                            })
                         })
                 })
         }

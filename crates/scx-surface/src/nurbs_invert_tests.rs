@@ -314,7 +314,7 @@ fn split_whole(
     (lower, upper)
 }
 
-/// Row SD157: the nets halved, and split at a fraction, in place are the levels made whole,
+/// Row SD157: the nets halved, and split at a parameter, in place are the levels made whole,
 /// bit for bit, along either parameter, on every knot and weight kind.
 #[test]
 fn a_net_split_in_place_is_de_casteljaus_levels_made_whole() {
@@ -329,9 +329,9 @@ fn a_net_split_in_place_is_de_casteljaus_levels_made_whole() {
                 let (a, b) = halved_at(net, degrees, along_u, off);
                 let (x, y) = split_whole(net, degrees, along_u, |p, q| near_mid(p, q, off));
                 assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
-                let s = 0.3125;
-                let (a, b) = split_at(net, degrees, along_u, s);
-                let (x, y) = split_whole(net, degrees, along_u, |p, q| lerp(p, q, s, 0.0, 1.0));
+                let (t, lo, hi) = (0.9, 0.1, 3.0);
+                let (a, b) = split_at(net, degrees, along_u, t, (lo, hi));
+                let (x, y) = split_whole(net, degrees, along_u, |p, q| lerp(p, q, t, lo, hi));
                 assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
             }
         }
@@ -980,4 +980,10 @@ fn a_midpoint_is_told_from_the_middle() {
     assert!((off_half(0.0, 3.0 * least) - sixth).abs() < 1e-15);
     assert_eq!(off_half(2.0, 2.0 + 2.0 * h), 0.0);
     assert_eq!(off_half(0.0, 1.0), 0.0);
+    // Ends further apart than the largest number: the sum loses 2^970, a 2^-54 of the range,
+    // and the middle half of that. A share of the range too small for a number is not none.
+    let two_to = |n: i64| f64::from_bits(u64::try_from(1023 + n).unwrap() << 52);
+    let far = off_half(-(two_to(970) + two_to(918)), f64::MAX);
+    assert!((far / two_to(-55) + 1.0).abs() < 1e-9, "{far:e}");
+    assert_eq!(off_half(least, two_to(1000)), -f64::MIN_POSITIVE);
 }

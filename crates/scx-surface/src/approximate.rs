@@ -505,7 +505,8 @@ pub enum ApproximateError {
         /// The degree asked.
         degree: usize,
     },
-    /// The domain is not finite or has no width in a direction. `Refused`.
+    /// The domain is not finite or has no width in a direction, or lies so many periods out that
+    /// the source's breaks on it cannot be told. `Refused`.
     Domain,
     /// The source is not finite at a parameter of the grid or the samples. `Refused`.
     SourceNotFinite {

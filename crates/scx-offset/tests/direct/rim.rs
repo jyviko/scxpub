@@ -59,6 +59,26 @@ fn a_cap_can_land_on_or_pass_the_parallel_and_move_again() {
             b.face(ids[1]).unwrap().surface()
         );
         no_tool(&moved.changes);
+        // the land is used up after its own 0.2, on the rim the cap has now (row PF7500)
+        if w > 0. {
+            assert_eq!(moved.report.warnings, []);
+        } else {
+            let [w] = &moved.report.warnings[..] else {
+                panic!("{depth}: {:?}", moved.report.warnings)
+            };
+            let WarningKind::FaceUsedUp {
+                at,
+                after: Some(after),
+                clear: None,
+                others: 0,
+            } = w.kind
+            else {
+                panic!("{depth}: {w:?}")
+            };
+            let [x, y, z] = at.map(Mm::mm);
+            assert!((after.mm() - 0.2).abs() < 1e-8 && (z - depth).abs() < 1e-8);
+            assert!((x * x + y * y - 100.).abs() < 1e-8, "{depth}: {at:?}");
+        }
         let next = direct::move_faces(
             &moved.body,
             &[ids[0]],

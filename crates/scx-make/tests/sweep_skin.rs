@@ -447,6 +447,40 @@ fn a_leaning_disc_beside_the_path_is_refused_where_its_wall_may_cross_itself() {
     );
 }
 
+/// A small hole ahead of the path in a disc round it: the disc's wall runs back through its own section
+/// at the start, the hole's never does, so the hole's sections stack, though it neither goes round the
+/// path nor is nested (review 1264N). Leaning 30 degrees and sized by `m = 1 + 3 s`, the point `(x, y)`
+/// goes to `(m x, m y cos 30, s + y / 2)`, a volume element of `cos 30 m (m - 3 y / 2)`: with the area `A`
+/// and the mean height `y` of the hole its volume is `A cos 30 (3310 - 160 * 3 y / 2)`, and the disc's
+/// `pi cos 30 3310`. The hole is a circle, and a cubic over its chord
+/// `2 a` with its controls `a` apart and `h` deep, `1.05 a h` in area and `15 h / 49` deep on average.
+#[test]
+fn a_hole_that_goes_on_is_kept_where_the_outer_wall_runs_back() {
+    let q = Point2::new;
+    let (a, h, top) = (0.1, 0.2, -0.3);
+    let (from, to) = (q(-a, top), q(a, top));
+    let bowl = vec![
+        Segment::cubic(from, q(-0.5 * a, top - h), q(0.5 * a, top - h), to),
+        Segment::line(to, from),
+    ];
+    let round = vec![Segment::circle(q(0.0, -0.4), 0.1, Sense::Forward)];
+    for (what, hole, area, y) in [
+        ("circle", round, 0.01 * PI, -0.4),
+        ("bowl", bowl, 1.05 * a * h, top - 15.0 * h / 49.0),
+    ] {
+        // a hole goes clockwise
+        let hole = hole.iter().rev().map(Segment::reversed).collect();
+        let disc = vec![Segment::circle(q(0.0, 0.0), 1.0, Sense::Forward)];
+        let frame = railed(p(1.0, 0.0, 0.0), p(31.0, 0.0, L), RailFit::Scale);
+        let cx = &mut PlainCx::new();
+        let r = region(disc, vec![hole]);
+        let made = sweep(&r, &leaning(30.0), &up(L), &frame, &mut cx.cx(&doc())).unwrap();
+        assert_closed(&made.body);
+        let want = fmath::cos(PI / 6.0) * (PI * 3310.0 - area * (3310.0 - 240.0 * y));
+        assert_rel(measure(&made.body).volume, want, 1e-8, what);
+    }
+}
+
 /// An open chain that goes round the path is a sheet however fast it is sized.
 #[test]
 fn a_leaning_chain_round_the_path_is_sized_as_fast_as_asked() {

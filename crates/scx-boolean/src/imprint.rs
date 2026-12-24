@@ -55,6 +55,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::certified::gamma;
 use scx_num::domain::Clamp;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -949,6 +950,68 @@ fn sampled_shift(
     worst
 }
 
+/// How far the line of two planes with the stored normals `m` and `n` moves, at most, where each
+/// plane moves by up to its bound: to the far corner of the two strips' parallelogram,
+/// `sqrt(a^2 |n|^2 + b^2 |m|^2 + 2 a b |m.n|) / |m x n|` (docs/09 §3), `a` and `b` the bounds times
+/// the normals' lengths, or the bounds where a length is under 1, so it holds of a distance and of
+/// a residual against the stored normal. Rounded outward: the three dot products and
+/// `|m x n|^2 = |m|^2 |n|^2 - (m.n)^2` are exact before they are read, since at a shallow
+/// crossing the floating cross product loses more than any factor near 1 gives back. `None` where
+/// the planes are parallel or the figure is past the doubles.
+fn planes_shift([m, n]: [Vec3; 2], [a, b]: [f64; 2]) -> Option<f64> {
+    let dot = |u: Vec3, v: Vec3| {
+        [(u.x, v.x), (u.y, v.y), (u.z, v.z)]
+            .into_iter()
+            .fold(Expansion::default(), |sum, (p, q)| {
+                sum.add(&Expansion::of(p).mul(&Expansion::of(q)))
+            })
+    };
+    let (mm, nn, mn) = (dot(m, m), dot(n, n), dot(m, n));
+    let across = mm.mul(&nn).sub(&mn.mul(&mn));
+    if across.sign() <= 0 {
+        return None;
+    }
+    let [mm, nn, mn] = [mm, nn, mn].map(|e| Ivl::from(e.enclosure().mag()));
+    let reach = |g: f64, len2: Ivl| Ivl::from(g).mul_ulp(Ivl::from(len2.hi.max(1.0)).sqrt_ulp());
+    let (a, b) = (reach(a, mm), reach(b, nn));
+    let far = a
+        .mul_ulp(a)
+        .mul_ulp(nn)
+        .add_ulp(b.mul_ulp(b).mul_ulp(mm))
+        .add_ulp(Ivl::from(2.0).mul_ulp(a).mul_ulp(b).mul_ulp(mn))
+        .sqrt_ulp()
+        .div_ulp(across.enclosure().sqrt_ulp())
+        .hi;
+    far.is_finite().then_some(far)
+}
+
+/// The record of a crossing whose curve `r` states within its bound of each face
+/// ([`Claim::CurveOnSurfaces`]), where the faces' own crossing lies up to `shift` from it: the
+/// certificate at the larger of the two figures, since it holds of a larger one too. Any other
+/// record is left as it is. With no `shift` proved the edge states no figure and owes the proof.
+fn crossing_within(
+    r: Option<Arc<Recorded>>,
+    shift: Result<Accuracy, Owed>,
+) -> Option<Arc<Recorded>> {
+    let acc = match shift {
+        Ok(acc) => acc,
+        Err(owed) => return Some(owing(Basis::Sampled { owed }, None)),
+    };
+    match r.as_deref() {
+        Some(&Recorded {
+            acc: had,
+            basis: Basis::Certified(c),
+        }) if had < acc && c.claim == Claim::CurveOnSurfaces => Some(Arc::new(Recorded {
+            acc,
+            basis: Basis::Certified(Cert {
+                bound: acc.length(),
+                ..c
+            }),
+        })),
+        _ => r,
+    }
+}
+
 impl Build<'_> {
     /// The draft edges of the sections of `faces`, then of the two faces' boundary edges.
     fn near_pair(&self, ff: &FaceFace, faces: [FaceId; 2]) -> Vec<EdgeId> {
@@ -1395,6 +1458,9 @@ impl Build<'_> {
                     .map(stated_record)
                     .transpose()?,
             };
+            if let Some(shift) = Self::read_shift(ff, s) {
+                geom.accuracy = crossing_within(geom.accuracy.take(), shift);
+            }
             // A section traced on a procedural face's net states its bounds against the net
             // (PF2656). Where each side's gap from its face's surface is a certified bound, a
             // crossing the march proved with the gaps over every piece the section meets
@@ -1555,6 +1621,31 @@ impl Build<'_> {
             }
         }
         Ok(())
+    }
+
+    /// How far a crossing the closed forms gave of two faces read as planes, one of them a net at
+    /// least, may lie from the faces' own crossing (row PF8316): [`planes_shift`] of the readings'
+    /// bounds, where the larger bound alone is its distance from the farther face. A net `2.04e-6`
+    /// off its plane and one `0.21e-6` off its own, square to one another, cross `2.051e-6` from
+    /// the planes' line. The bounds are over the whole faces, so the figure may be larger than the
+    /// distance along this section.
+    ///
+    /// The debt where no finite bound is proved, and `None` for any other section. One of a cylinder
+    /// or a torus read keeps its distance from each face: two equal tubes that cross touch where
+    /// their two sections meet, and beside a touch the faces' own crossing may lie any way off.
+    fn read_shift(ff: &FaceFace, s: &crate::faceface::Section) -> Option<Result<Accuracy, Owed>> {
+        if s.contact != scx_ssi::analytic::Contact::Transversal || s.sampled.is_some() {
+            return None;
+        }
+        let ([Surface::Plane(a), Surface::Plane(b)], g) = ff.readings.get(&s.faces)? else {
+            return None;
+        };
+        let shift = planes_shift([a, b].map(|p| p.frame().z().into()), *g);
+        let acc = shift.and_then(|d| {
+            let d = scx_num::interval::round_up(d + s.near.mm());
+            Accuracy::new(Length::from_mm(d))
+        });
+        Some(acc.ok_or(Owed::NetGap))
     }
 
     /// How far the gaps `g` of a section's two nets (row PF2656) may move the crossing of the
@@ -4735,6 +4826,83 @@ mod next_foot_tests {
 }
 
 #[cfg(test)]
+mod planes_shift_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_num::fmath;
+
+    /// Row PF8316: two planes, each up to its own bound from the face it stands for, move their line
+    /// to the far corner of the parallelogram the two strips share; parallel ones have none.
+    #[test]
+    fn two_planes_bounds_move_their_line_to_the_strips_far_corner() {
+        let floor = Vec3::new(0.0, 0.0, 1.0);
+        for [a, b] in [[6.8e-7, 0.7e-7], [1e-6, 1e-6], [0.0, 2e-6]] {
+            for degrees in [90.0_f64, 96.0, 150.0, 20.0] {
+                let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+                // the corner solved for: z = a, and y sin + z cos = -b or b
+                let far = [-b, b]
+                    .map(|d| fmath::hypot((d - a * cos) / sin, a))
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                let got = planes_shift([floor, Vec3::new(0.0, sin, cos)], [a, b]).unwrap();
+                // `far` is itself rounded: a few parts in 1e16 of it
+                assert!(
+                    got > far * (1.0 - 1e-14) && got < far * (1.0 + 1e-12),
+                    "{degrees}: {got} for {far}"
+                );
+            }
+        }
+        assert_eq!(planes_shift([floor, -floor], [1e-6, 1e-6]), None);
+    }
+
+    /// Where the products of the determinant cancel, the figure is no less than the exact one: two
+    /// directions turned in their plane and 2e-4 apart, whose floating determinant is 5.55e-14 of
+    /// itself too large. Compared exactly, squared and multiplied out.
+    #[test]
+    fn a_shallow_crossing_of_turned_planes_is_not_understated() {
+        let (m, n) = (
+            [0.6, 0.8],
+            [0.599_839_988_001_066_7, 0.800_119_983_999_200_1],
+        );
+        let g = 1e-6;
+        let normals = [m, n].map(|[x, y]| Vec3::new(x, y, 0.0));
+        let got = planes_shift(normals, [g, g]).unwrap();
+        let of = Expansion::of;
+        let dot = |u: [f64; 2], v: [f64; 2]| of(u[0]).mul(&of(v[0])).add(&of(u[1]).mul(&of(v[1])));
+        let det = of(m[0]).mul(&of(n[1])).sub(&of(m[1]).mul(&of(n[0])));
+        let sum = dot(m, m).add(&dot(n, n)).add(&of(2.0).mul(&dot(m, n)));
+        let least = of(g).mul(&of(g)).mul(&sum);
+        let square = |x: f64| of(x).mul(&of(x)).mul(&det).mul(&det);
+        assert!(square(got).sub(&least).sign() >= 0, "{got}");
+        assert!(square(got * (1.0 - 1e-14)).sub(&least).sign() < 0, "{got}");
+        // the floating form the figure had, short of it
+        let (cross, along) = (
+            normals[0].cross(normals[1]).length(),
+            normals[0].dot(normals[1]),
+        );
+        let short = (2.0 * g * g * (1.0 + along)).sqrt() / cross * (1.0 + gamma(16));
+        assert!(square(short).sub(&least).sign() < 0, "{short}");
+    }
+
+    /// A crossing with no bound proved states no figure and names the debt; one with a bound keeps
+    /// its certificate at the larger figure.
+    #[test]
+    fn a_crossing_with_no_bound_proved_states_none_and_owes_it() {
+        let on = |d: f64| CurveBound::ToSurfaces(Length::from_mm(d)).cert(Reads::NONE);
+        let had = || Some(stated_record(on(1e-6)).unwrap());
+        let owes = crossing_within(had(), Err(Owed::NetGap)).unwrap();
+        assert_eq!(owes.basis, Basis::Sampled { owed: Owed::NetGap });
+        assert_eq!(owes.stated(), None);
+        let acc = Accuracy::new(Length::from_mm(2e-6)).unwrap();
+        assert_eq!(
+            crossing_within(had(), Ok(acc)),
+            Some(stated_record(on(2e-6)).unwrap())
+        );
+    }
+}
+
+#[cfg(test)]
 mod unbounded_tests {
     #![allow(clippy::unwrap_used)]
 
@@ -4920,6 +5088,7 @@ mod loops_error_tests {
             links: None,
             touches: Vec::new(),
             shortened: Vec::new(),
+            shut: Vec::new(),
         };
         for e in [ff.after_feet(defect), found.after_feet(defect)] {
             assert_eq!(

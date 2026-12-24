@@ -1685,6 +1685,43 @@ const HALVINGS: usize = 24;
 /// would run to `2^24` and past it, and a caller's budget may be unlimited.
 const PIECES: usize = 1 << 16;
 
+/// Whether edge `side` of `face` is proved to leave the face's tangent plane at `v`, by more than half the
+/// resolution somewhere within `rho` of `v` ([`stays_on`]; row PF7530). `false` where it stays in that
+/// plane and where the read is left open.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` runs out, [`SurfaceError::Stopped`] when `stop`
+/// is set.
+pub(crate) fn leaves_plane(
+    body: &Brep,
+    face: FaceId,
+    v: VertexId,
+    side: EdgeId,
+    rho: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let (Some(vertex), Some(EdgeShape::Curve { curve, interval })) =
+        (body.vertex(v), body.edge(side).map(scx_brep::Edge::shape))
+    else {
+        return Ok(false);
+    };
+    let Some(out) = tangent_outward_by(body, face, v, Some(side), budget, stop)? else {
+        return Ok(false);
+    };
+    let reach = Reach {
+        o: vertex.point(),
+        out,
+        rho,
+        tol: body.resolution().approx().mm(),
+    };
+    Ok(matches!(
+        stays_on(curve, *interval, reach, budget, stop)?,
+        Reading::Fails
+    ))
+}
+
 /// Whether the side edge `curve` stays on the plane `P` of `r`, to the resolution, wherever
 /// it lies in the reach (row `PF7662`): a rounded plate's contact line bends with the plate's
 /// side and lies in its flat top all the way. Each piece's certified box gives its distance
@@ -5461,6 +5498,54 @@ mod tests {
         for [x, y] in [[0.0, 2.0], [4.0, 0.0], [0.0, 0.0]] {
             let flat = Extent2d::from_bounds(0.0, 0.0, x, y).expect("box");
             assert_eq!(cut_cells(flat, [(0, 0.0), (1, 1.0)]), None, "{x} {y}");
+        }
+    }
+
+    /// A side edge is read against its face's tangent plane at the vertex to half the resolution, 5e-6,
+    /// within the reach ([`leaves_plane`], row PF7530): the rim of radius `d` of a wall leaning at 45
+    /// degrees rises `s^2 / (2 sqrt(2) d)` over that plane at `s` from the vertex, so within 0.2 it
+    /// leaves the plane up to `d = 2828.4`. On the disc it bounds the same rim is
+    /// flat.
+    #[test]
+    fn a_side_edge_leaves_its_faces_plane_by_more_than_the_ledge_allows() {
+        use scx_brep::Document;
+        use scx_num::frame::Frame as F;
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made;
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let at = Point3::new(0.0, 0.0, 0.0);
+        let frame = F::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        for (d, rho, wall) in [
+            (2.0, 0.2, true),
+            (2600.0, 0.2, true),
+            (3060.0, 0.2, false),
+            (3060.0, 0.25, true),
+        ] {
+            let made = made::cone(&frame, [d, d - 2.0].map(mm), mm(2.0), &doc).unwrap();
+            let body = &made.body;
+            let on_floor = |e: &scx_brep::Edge<'_>| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                curve.point(interval.min()).z.abs() < 1e-9
+                    && curve.point(0.5 * (interval.min() + interval.max())).z.abs() < 1e-9
+            };
+            let rim = body.edges().find(on_floor).unwrap();
+            let [v, _] = rim.geometry().ends;
+            for f in rim.fins().map(|f| f.face) {
+                let disc = matches!(body.face(f).unwrap().surface(), Surface::Plane(_));
+                let got = leaves_plane(
+                    body,
+                    f,
+                    v,
+                    rim.id(),
+                    rho,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert_eq!(got.unwrap(), wall && !disc, "{d} {rho} disc {disc}");
+            }
         }
     }
 

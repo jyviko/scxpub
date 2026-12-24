@@ -886,11 +886,12 @@ fn leave_read(
     // mid-bracket, a hair past its turn). The edge's seam is smooth or a kink as `crate::sides`
     // reads it, as for any crossing read on an iso line below: a rail on a helix piece ruled
     // past its open end crosses the smooth seam to the next piece and rolls on across it (row
-    // PF1955, pt-859a93d35e74df8c)
+    // PF1955, pt-859a93d35e74df8c). An angle line at one height is that iso line too (row PF7124: the
+    // seam between two bands of a wall revolved as a net)
     let mut ruled_iso: Vec<usize> = Vec::new();
     if lv.run.ruled().get(j).copied().unwrap_or(false) {
         for (k, c) in candidates.iter().enumerate() {
-            let Some((axis, at)) = iso::pcurve_iso(body, face_id, c, iso::iso_of) else {
+            let Some((axis, at)) = iso::pcurve_iso(body, face_id, c, iso::iso_or_still_of) else {
                 continue;
             };
             stop.check()?;
@@ -1521,9 +1522,13 @@ impl<'l> Leaver<'_, 'l> {
                 let Some(s) = fence::swept(self.surface, c) else {
                     // a pcurve read below as its graph (rows PF5771, PF6367): the system's
                     // double root at a smooth seam, read only in the pass that reads seams and
-                    // passed in the other, as an iso line's is
-                    if iso::iso_band(self.body, self.face, self.surface, c, self.continued())
-                        .is_none()
+                    // passed in the other, as an iso line's is. So is a curved support's fence,
+                    // which only that pass is given (row PF7124: the star's round between two
+                    // bands of a net wall, its rail on the cylinder's side reaching their seam)
+                    let fenced = !seams && fence::fence(self.surface, c, true, ruling).is_some();
+                    if !fenced
+                        && iso::iso_band(self.body, self.face, self.surface, c, self.continued())
+                            .is_none()
                     {
                         return Ok(Unsettled::Refused);
                     }
@@ -1605,10 +1610,12 @@ impl<'l> Leaver<'_, 'l> {
     }
 
     /// Whether the rail's support is its face's sweep carried past the face's domain by its
-    /// definition ([`Run::continued`]): the face's parameters over a wider domain. Only on the
+    /// definition ([`Run::continued`]), or its net ruled past it ([`Run::ruled`]): the face's
+    /// parameters over a wider domain. Only on the
     /// run's own blend, not a piece past a knot line.
     fn continued(&self) -> bool {
-        self.run.continued().get(self.j).copied().unwrap_or(false)
+        let of = |past: [bool; 2]| past.get(self.j).copied().unwrap_or(false);
+        (of(self.run.continued()) || of(self.run.ruled()))
             && self
                 .run
                 .blend()

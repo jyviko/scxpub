@@ -114,8 +114,12 @@ fn whole(angle: f64) -> f64 {
 /// side face: its centre `r` under the top, `sqrt(r^2 - (r - 10)^2)` from the far edge.
 fn far_edge_kept(angle: f64, r: f64) -> f64 {
     let far = HIGH / angle.to_radians().tan();
-    let c = far + (r * r - (r - HIGH).powi(2)).sqrt();
-    // the area between the arc and x = 20: that of the rectangle from x = c, plus the arc's
+    kept_beside(far + (r * r - (r - HIGH).powi(2)).sqrt(), r)
+}
+
+/// The volume left by a ball of radius `r > 10` that touches the top at x = `c`: the area between
+/// its arc and x = 20 is that of the rectangle from x = `c`, plus the arc's.
+fn kept_beside(c: f64, r: f64) -> f64 {
     let part = |z: f64| 0.5 * (z * (r * r - z * z).sqrt() + r * r * (z / r).asin());
     LONG * (HIGH * (20.0 - c) + part(r) - part(r - HIGH))
 }
@@ -312,6 +316,43 @@ fn plain_bowed(r0: f64, r1: f64, bow: f64) -> f64 {
     };
     let (t1, t2) = (total(600), total(1200));
     whole(90.0) + 2.0 / 3.0 * bow * HIGH * 20.0 - (t2 + (t2 - t1) / 3.0)
+}
+
+/// How far `e` is from the crossing of its two faces in `body`, at most, to first order in its
+/// distances from them on their images of it; `None` where they touch along it, or an image is none.
+fn off_crossing(body: &Brep, e: EdgeId) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let on: Vec<_> = body
+        .faces()
+        .flat_map(|f| f.uses().map(move |u| (f, u)))
+        .filter(|(_, u)| u.record().edge == e)
+        .collect();
+    let mut most = 0.0_f64;
+    for k in 0..=64 {
+        let t = interval.min() + interval.length() * f64::from(k) / 64.0;
+        let off: Vec<_> = on
+            .iter()
+            .filter_map(|(f, u)| {
+                let UseGeom::Pcurve { curve: image, .. } = u.geom() else {
+                    return None;
+                };
+                let at = image.point(t);
+                let n = f.surface().normal(at, [Approach::Above; 2])?.as_vec();
+                Some((n, (curve.point(t) - f.surface().point(at)).dot(n)))
+            })
+            .collect();
+        let [(n, a), (m, b)] = off[..] else {
+            return None;
+        };
+        let sin = n.cross(m).length();
+        if sin < 1e-3 {
+            return None;
+        }
+        most = most.max((a * a + b * b - 2.0 * a * b * n.dot(m)).max(0.0).sqrt() / sin);
+    }
+    Some(most)
 }
 
 /// What `body` states of its edges against what is measured of them on the faces it has: each
@@ -871,6 +912,43 @@ fn a_top_over_half_the_resolution_off_its_plane_rolls_past_with_a_warning() {
     }
 }
 
+/// Row `PF8484`: the end a net standing out of its plane. The Boolean that cuts it states a distance
+/// on its edge with the floor, inside the resolution, which says no more than an edge that states
+/// nothing: the edge stays the line it is when the end is put on its plane. Met again it is not
+/// found, and the round was refused `GapDoesNotClose`. The volume is the closed
+/// form's and what the end's bow adds over the section left, also in by as much.
+#[test]
+fn a_round_rolls_past_beside_an_end_that_stands_out_of_its_plane() {
+    let r = 12.0;
+    let touch = r / 48.0_f64.to_radians().tan();
+    // the bow over z from -5 to 15, past x = 40, times the section's width at z; z = 10 - 10 w^2,
+    // as the width's slope is unbounded where the ball touches the top
+    let n = 2000_u32;
+    let per_bow = (0..n).fold(0.0, |sum, i| {
+        let w = (f64::from(i) + 0.5) / f64::from(n);
+        let z = HIGH * (1.0 - w * w);
+        let wide = 20.0 - touch + (r * r - (z - (HIGH - r)).powi(2)).sqrt();
+        let u = (z + 5.0) / 20.0;
+        sum + wide * (4.0 * u * (1.0 - u) - 0.75) * 2.0 * HIGH * w / f64::from(n)
+    });
+    for end in [1e-7, 1e-6, 9e-6, -9e-6] {
+        let p = prism_ended([0.0; 2], end);
+        for proofs in PROOFS {
+            let size = Size::Radius(Length::from_mm(r));
+            let (v, faces, edges) = p
+                .blended(size, proofs, EdgeOverflow::RollPast)
+                .unwrap_or_else(|e| panic!("end {end:e} {proofs:?}: {e:?}"));
+            let truth = kept_beside(touch, r) + per_bow * end;
+            // the volume is asked to 1e-10 of itself, 7.2e-7
+            assert!(
+                (v - truth).abs() < 2e-6,
+                "end {end:e} {proofs:?}: {v} against {truth}"
+            );
+            assert_eq!((faces, edges), (6, 12), "end {end:e} {proofs:?}");
+        }
+    }
+}
+
 /// [`prism_bowed`] of 96 degrees with its top bowed by `bow`, every face a net, and a square
 /// hole through it from the top to the floor about (20, 5), `HOLE` to each side and turned by 30
 /// degrees, inside the strip a round of 12 takes. (A round hole's edge on the top is no line, and the
@@ -1046,6 +1124,50 @@ fn a_flat_side_beside_a_curved_top_does_the_same_as_a_plane_and_as_a_net() {
 }
 
 /// The truths themselves, against the figures an independent program gives.
+/// Row `PF8316`: two nets a Boolean reads as the planes they are nearest to cross off the
+/// planes' line by both distances at once, and the edge states that, not the larger of the two.
+#[test]
+fn an_edge_between_two_nets_read_as_planes_states_its_distance_from_their_crossing() {
+    for (top, end) in [(3e-6, 3e-6), (-3e-6, 3e-6), (5e-6, -3e-6), (-5e-6, -5e-6)] {
+        let p = prism_ended([top, 0.0], end);
+        let mut both = 0;
+        for e in p.body.edges() {
+            let Some(states) = e.accuracy().and_then(Recorded::stated) else {
+                continue;
+            };
+            let (states, is) = (states.length().mm(), off_crossing(&p.body, e.id()).unwrap());
+            assert!(
+                states >= is,
+                "{top:e} {end:e} {:?}: {is} over {states}",
+                e.id()
+            );
+            // here the top is 0.68 of its bow off its plane and the end 0.07; the end's bound is
+            // over its whole face, 0.68 of its bow, and the two planes are square to one another
+            let far = f64::hypot(0.68 * top, 0.07 * end);
+            let bound = f64::hypot(0.68 * top, 0.68 * end);
+            both += usize::from((is - far).abs() < 1e-3 * far && states < 1.001 * bound);
+        }
+        assert_eq!(both, 1, "{top:e} {end:e}: the top's edge at the end");
+    }
+}
+
+/// Row `PF8316`: the same edge on the body a round rolls past, which keeps the figure and owes
+/// a proof besides ([`overstated`] reads every edge).
+#[test]
+fn a_round_past_the_side_of_two_bowed_nets_overstates_no_edge() {
+    let size = Size::Radius(Length::from_mm(12.0));
+    for (top, end) in [(3e-6, 3e-6), (-3e-6, -3e-6)] {
+        let p = Prism {
+            promote: false,
+            ..prism_ended([top, 0.0], end)
+        };
+        for proofs in PROOFS {
+            let got = p.blended(size.clone(), proofs, EdgeOverflow::RollPast);
+            assert!(got.is_ok(), "{top:e} {end:e} {proofs:?}: {got:?}");
+        }
+    }
+}
+
 #[test]
 fn the_truths_are_the_independent_figures() {
     for (got, want) in [

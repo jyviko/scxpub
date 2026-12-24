@@ -2317,6 +2317,69 @@ fn two_pieces_of_one_curve_join_with_what_the_unrecorded_one_stands_off() {
     }
 }
 
+/// Row PF8402: the record [`Draft::joined_record`] gives an edge made of two, one recorded within
+/// `1e-9` of the plate and truly so, the other stating nothing, or a mark alone, and `4e-6` off it
+/// at its far end. It is no less than that distance, whichever piece is silent, in either order
+/// and under either proof mode, keeps the mark, and grows by a move of the curve.
+#[test]
+fn a_joined_record_is_true_of_the_piece_that_states_nothing() {
+    let h = 4e-6;
+    let zone = doc().resolution().zone();
+    for silent in [0, 1] {
+        let (za, zb) = if silent == 1 { (0.0, h) } else { (h, 0.0) };
+        let (near, tilt) = if silent == 1 {
+            (2e-4, Vec3::new(-h, 0.0, 1.0))
+        } else {
+            (1.0 - 2e-4, Vec3::new(0.0, h, 1.0))
+        };
+        let ends = [Point3::new(0.0, 0.0, za), Point3::new(1.0, 0.0, zb)];
+        let line = Curve::Line(Line::through(ends[0], ends[1]).unwrap());
+        let frame = Frame::new(Point3::new(1.0, 1.0, 0.0), tilt, Vec3::X).unwrap();
+        let arc = Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap();
+        for (at, curve, cut) in [
+            (0, line, near),
+            (1, Curve::Circle(arc), (near - 1.0) * 0.5 * PI),
+        ] {
+            for says in [None, Some(owing(TRACED, None))] {
+                let (d, _, pieces) = split_rim(at, &curve, cut, silent, says.as_ref(), None);
+                let face = d.faces().next().unwrap().id();
+                let mut larger = *stands_off(1e-9);
+                if let Some(mark) = &says {
+                    larger.basis = larger.basis.join(mark.basis);
+                }
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for order in [pieces, [pieces[1], pieces[0]]] {
+                        let what = format!("{at}, piece {silent} silent, {says:?}, {proofs:?}");
+                        let told = |by: f64| {
+                            let by = Length::from_mm(by);
+                            let r = d
+                                .joined_record(Arc::new(larger), order, &[face], by, (zone, proofs))
+                                .unwrap();
+                            assert!(!matches!(r.basis, Basis::Certified(_)), "{what}");
+                            if let Some(mark) = &says {
+                                let owed = mark.basis.owed();
+                                let kept: Vec<_> = r.basis.debts().sampled().collect();
+                                assert!(owed.is_some_and(|o| kept.contains(&o)), "{what}: {r:?}");
+                            }
+                            stated(Some(&r)).unwrap()
+                        };
+                        let still = told(0.0);
+                        assert!(
+                            (h * (1.0 - 1e-9)..=zone.mm()).contains(&still),
+                            "{what}: {still}"
+                        );
+                        let moved = told(3e-6);
+                        assert!(
+                            (moved - still - 3e-6).abs() <= 1e-15 && moved >= still + 3e-6,
+                            "{what}: {moved} after {still}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Row PF7873: arcs of one circle that state nothing, the first two `4e-9` apart. The edge they
 /// join into states that gap and how far they stand from their plane, certified: nothing, or
 /// `5e-6`. `2e-5` is past the resolution, and is stated without a certificate. With no gap the

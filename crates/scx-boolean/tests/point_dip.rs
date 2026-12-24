@@ -720,6 +720,16 @@ fn a_cavitys_corner_on_the_skin_from_within_is_one_vertex_of_both() {
             )
             .unwrap();
             assert!(check.is_clean(), "{what}: {check:?}");
+            // Emptied and filled again it is the same solid: the cavity's one vertex on the skin
+            // does not make the two one boundary.
+            let mut d = done.body.edit();
+            for r in done.body.regions().filter(|r| r.is_solid()) {
+                d.region_mut(r.id()).unwrap().solid = false;
+            }
+            let empty = d.finish(&Document::default()).unwrap().0;
+            let filled = empty.fill_closed_shells(&Document::default()).unwrap();
+            let v = volume(&filled);
+            assert!((v - want).abs() <= 1e-9 * want, "{what} filled: {v} {want}");
             let there: Vec<_> = done
                 .body
                 .vertices()

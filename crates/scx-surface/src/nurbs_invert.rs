@@ -121,7 +121,9 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 // The certified Bézier extraction is the NURBS surface's own (it keeps the hulls made from
 // it); the inversion, the certificates and the hulls here read it.
-pub(crate) use scx_nurbs_surface::bezier::{Hb, Patch, at, lerp, mid, patches, spans, up};
+pub(crate) use scx_nurbs_surface::bezier::{
+    Hb, Patch, SMALL_SHARE, at, lerp, mid, patches, spans, up,
+};
 
 /// Why a search stopped.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1172,21 +1174,34 @@ impl Piece {
 
 /// How far past the middle of `[lo, hi]`, as a fraction of it, the midpoint computed for it
 /// is: 0 where that is exact, else to a relative error under `2 eps`. Over an interval a few
-/// floating point values long it is a good part of it.
-fn off_half(lo: f64, hi: f64) -> f64 {
+/// floating point values long it is a good part of it. Over an interval longer than the largest
+/// number the fraction is taken of its halves; one below the least normal number is given as
+/// that number, which [`near_mid`] charges ([`SMALL_SHARE`]).
+pub(crate) fn off_half(lo: f64, hi: f64) -> f64 {
     let (s, e) = two_sum(lo, hi);
     // What the sum lost, and its half (in the subnormals); one of them is 0.
     let lost = e + (s - 2.0 * (0.5 * s));
     if lost == 0.0 {
         0.0
     } else {
-        -0.5 * (lost / (hi - lo))
+        let span = hi - lo;
+        let off = if span.is_finite() {
+            -0.5 * (lost / span)
+        } else {
+            -0.25 * (lost / (0.5 * hi - 0.5 * lo))
+        };
+        if off.abs() < f64::MIN_POSITIVE {
+            f64::MIN_POSITIVE.copysign(-lost)
+        } else {
+            off
+        }
     }
 }
 
 /// The point `1/2 + off` of the way from `a` to `b` and its error, `off` ([`off_half`], at
-/// most 1/2 in size) within `2 eps` of itself: the inputs' errors mixed as the values are,
-/// one rounding of each of the two sums, and under `5 eps` of the step, rounded up.
+/// most 1/2 in size) within `2 eps` of itself, or [`SMALL_SHARE`] where it is no more than the
+/// least normal number: the inputs' errors mixed as the values are, one rounding of each of the
+/// two sums, and under `5 eps` of the step, rounded up.
 fn near_mid(a: &Hb, b: &Hb, off: f64) -> Hb {
     let mut out = ([0.0; 4], [0.0; 4]);
     for k in 0..4 {
@@ -1194,8 +1209,11 @@ fn near_mid(a: &Hb, b: &Hb, off: f64) -> Hb {
         let (m, step) = (0.5 * (va + vb), off * (vb - va));
         let v = m + step;
         let mixed = (0.5 - off) * at(&a.1, k) + (0.5 + off) * at(&b.1, k);
-        let e = mixed * (1.0 + 8.0 * f64::EPSILON)
+        let mut e = mixed * (1.0 + 8.0 * f64::EPSILON)
             + f64::EPSILON * (0.5 * (m.abs() + v.abs()) * (1.0 + f64::EPSILON) + 6.0 * step.abs());
+        if off.abs() <= f64::MIN_POSITIVE {
+            e += SMALL_SHARE * ((vb - va).abs() + at(&a.1, k) + at(&b.1, k));
+        }
         if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
             *slot = v;
             *err = up(e);
@@ -1211,7 +1229,12 @@ pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec
 
 /// [`halved`], but `off` past the middle ([`off_half`]): where the piece's `uv` is halved, so
 /// that each part's net is the surface over the part's own `lo` and `hi`, its error included.
-fn halved_at(net: &[Hb], degrees: (usize, usize), along_u: bool, off: f64) -> (Vec<Hb>, Vec<Hb>) {
+pub(crate) fn halved_at(
+    net: &[Hb],
+    degrees: (usize, usize),
+    along_u: bool,
+    off: f64,
+) -> (Vec<Hb>, Vec<Hb>) {
     if off == 0.0 {
         // perf: [`near_mid`]'s own point there.
         return halved(net, degrees, along_u);
@@ -1271,15 +1294,19 @@ fn halved_bicubic(
     (lower.to_vec(), upper.to_vec())
 }
 
-/// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v` at the fraction `s` in
-/// `(0, 1)` of its rectangle.
+/// A net of degrees `(du, dv)` over `lo..hi` in `u` (`along_u`) or in `v`, split there at the
+/// parameter `t` between them: each part's net is the surface over the exact `lo..t` and
+/// `t..hi`, its error included. The step takes its fraction from the parameters ([`lerp`]),
+/// so the fraction's rounding is charged; a fraction rounded before it is not, where the
+/// step is taken from the far end (row PF8274).
 pub(crate) fn split_at(
     net: &[Hb],
     degrees: (usize, usize),
     along_u: bool,
-    s: f64,
+    t: f64,
+    (lo, hi): (f64, f64),
 ) -> (Vec<Hb>, Vec<Hb>) {
-    split_net(net, degrees, along_u, |a, b| lerp(a, b, s, 0.0, 1.0))
+    split_net(net, degrees, along_u, |a, b| lerp(a, b, t, lo, hi))
 }
 
 /// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v`, each line by de

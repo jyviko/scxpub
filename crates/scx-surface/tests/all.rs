@@ -57,6 +57,7 @@ mod pole_reach;
 mod pole_stretch;
 mod probe_extend_straight;
 mod project;
+mod rail_over_cut;
 mod recognize;
 mod ruled_strip;
 mod same_revolution;

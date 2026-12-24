@@ -294,7 +294,7 @@ impl SideCells {
 }
 
 /// Surface `s`'s cells over `extent` ([`SideCells::new`]), `charge` called before each cell is
-/// enclosed. `None` when a box cannot be enclosed.
+/// enclosed. `None` when a box cannot be enclosed or the lines between them cannot be told.
 ///
 /// # Errors
 ///
@@ -327,9 +327,12 @@ fn cells(
             ),
         ),
         Err(_) => (
-            vec![extent.x_min(), extent.x_max()],
-            vec![extent.y_min(), extent.y_max()],
+            Some(vec![extent.x_min(), extent.x_max()]),
+            Some(vec![extent.y_min(), extent.y_max()]),
         ),
+    };
+    let (Some(us), Some(vs)) = (us, vs) else {
+        return Ok(None);
     };
     let mut out = Vec::with_capacity(us.len().saturating_sub(1) * vs.len().saturating_sub(1));
     for u in us.windows(2) {
@@ -706,17 +709,7 @@ impl<'s> Candidates<'s> {
         // The one patch the piece is in, not the whole net's: a net of 16000 patches was
         // decomposed for every ask that came here, to cut a few of them (row PF6367).
         let patch = s.bezier_patch_holding(&hull.uv())?;
-        // `clipped` cuts a line of the net at the rounded share `(t - a) / (b - a)` of the patch's
-        // side, off by at most `1.5 eps` of it, and the second cut of a direction carries the first
-        // one's error: together under `6 eps` of the larger end. Cutting this much outside `p`
-        // keeps all of it.
-        let all = patch.uv()?;
-        let slack = |a: f64, b: f64| 16.0 * f64::EPSILON * a.abs().max(b.abs());
-        let (lo, hi) = (all.min(), all.max());
-        let (du, dv) = (slack(lo.x, hi.x), slack(lo.y, hi.y));
-        let (lo, hi) = (p.uv.min(), p.uv.max());
-        let wide = Extent2d::from_bounds(lo.x - du, lo.y - dv, hi.x + du, hi.y + dv)?;
-        patch.clipped(&wide)?.hull()
+        patch.clipped(&p.uv)?.hull()
     }
 
     /// Whether the ranges `ra` and `rb` along `axis` are further apart than the coincidence,
@@ -1787,7 +1780,10 @@ pub(super) fn onto_knots(s: &Surface, extent: &Extent2d, acc: Accuracy) -> Exten
         (across.norm() * (Ivl::from(b) - Ivl::from(a))).hi <= acc
     };
     let snap = |axis: ParamAxis, lo: f64, hi: f64| -> (f64, f64) {
-        let knots: Vec<f64> = n.knot_lines(axis, lo, hi).map(|k| k.at).collect();
+        // where the lines cannot be told, nothing is taken off
+        let knots: Vec<f64> = (n.knot_lines(axis, lo, hi).into_iter().flatten())
+            .map(|k| k.at)
+            .collect();
         let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
             return (lo, hi);
         };
@@ -1823,15 +1819,15 @@ fn apart_across(s: &Surface, p: Point2, q: Point2, degree: usize, acc: f64) -> b
 
 /// The distinct knots of a direction strictly inside `[lo, hi]`, on whichever copy of a closed
 /// net the range lies ([`NurbsSurface::knot_lines`](scx_nurbs_surface::NurbsSurface::knot_lines)),
-/// with `lo` and `hi` themselves as the ends.
+/// with `lo` and `hi` themselves as the ends. `None` where they cannot be told.
 pub(super) fn breaks(
     n: &scx_nurbs_surface::NurbsSurface<3>,
     axis: ParamAxis,
     lo: f64,
     hi: f64,
-) -> Vec<f64> {
+) -> Option<Vec<f64>> {
     let mut out = vec![lo];
-    out.extend(n.knot_lines(axis, lo, hi).map(|k| k.at));
+    out.extend(n.knot_lines(axis, lo, hi)?.map(|k| k.at));
     out.push(hi);
-    out
+    Some(out)
 }

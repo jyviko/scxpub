@@ -299,6 +299,22 @@ enum Pinched {
     Crevice,
 }
 
+/// Whether the contact of `faces` at `at` pinches a union's crevice under `pinch` ([`pinched_at`]).
+///
+/// # Errors
+///
+/// As [`pinched_at`].
+pub(crate) fn is_crevice(
+    ops: Operands<'_>,
+    pinch: Pinch,
+    faces: [Face<'_>; 2],
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    Ok(pinched_at(ops, pinch, faces, at, budget, stop)? == Some(Pinched::Crevice))
+}
+
 /// Whether a crevice's mouth is too narrow to be one: its lines stand no farther from each
 /// other than twice the coincidence and the zone, so each lies within the reach and the
 /// zone of the contact. There the lines end where the quadric's rim stands the zone off the

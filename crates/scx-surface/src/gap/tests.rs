@@ -2199,6 +2199,51 @@ fn an_allowance_under_rounding_ends_undecided_and_a_real_gap_is_found_past_it() 
     assert_eq!(run(1e-10).unwrap().exceeds(1e-17), Some(true));
 }
 
+/// Row PF8341: a line inside a net cylinder's wall by the allowance, asked to a width finer than
+/// the net's points are read to, with no budget limit: `Decide` ends after little work with the
+/// bracket it has, the true gap in it. A line that leans past the allowance at one end, or stays
+/// under it, is decided.
+#[test]
+fn a_line_the_allowance_off_a_net_ends_at_the_nets_own_resolution() {
+    let f = tilted();
+    let wall = cylinder(f, 5.0);
+    let Surface::Cylinder(k) = &wall else {
+        unreachable!()
+    };
+    let s = nurbs_of(&wall, (0.0, 0.0, k.arcs().length(), 60.0));
+    let a = 5e-6;
+    let run = |gap: f64, lean: f64| {
+        let mut budget = Budget::unlimited();
+        let from = at(&f, gap - 5.0, 0.0, 0.0);
+        let to = at(&f, gap + lean - 5.0, 0.0, 60.0);
+        let b = curve_surface_gap(
+            &line(from, to - from),
+            &over(0.0, 1.0),
+            &s,
+            Aim::Decide {
+                allowance: a,
+                width: 1e-6 * a,
+            },
+            &mut budget,
+            &Stop::new(),
+        );
+        assert!(budget.used() < 1 << 15, "{gap:e}: {} units", budget.used());
+        b
+    };
+    match run(a, 0.0) {
+        Err(GapError::Undecided {
+            reached,
+            why: Short::Precision,
+        }) => {
+            assert_eq!(reached.exceeds(a), None, "{reached:?}");
+            holds_within(reached, a, 1e-9);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(run(a, 1e-3 * a).unwrap().exceeds(a), Some(true));
+    assert_eq!(run(0.999 * a, 0.0).unwrap().exceeds(a), Some(false));
+}
+
 /// A gap equal to its allowance, with no budget limit: `Decide` ends once the bracket is
 /// within its width, still straddling, so the caller reads it as undecided; off the
 /// allowance it decides as `Against` does.

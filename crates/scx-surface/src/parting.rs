@@ -158,7 +158,8 @@ impl Heights {
 
     /// The end of a stretch from the start within `off`, the longest to a sixteenth of it; 0
     /// where none is found.
-    fn reach(&self, off: f64) -> f64 {
+    #[must_use]
+    pub fn reach(&self, off: f64) -> f64 {
         let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
         for _ in 0..REACH_DEPTH {
             if hi - lo <= hi / 16.0 {

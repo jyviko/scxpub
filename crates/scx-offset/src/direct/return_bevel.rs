@@ -8,6 +8,7 @@
 //! its ridge, and short of that it is the local edit's.
 use super::{Brep, Cx, Done, FaceId, Moved, OffsetError, Surface, Vec3};
 use crate::thin::outward_plane;
+use scx_brep::op::{Closure, Mm, UsedUp};
 use scx_brep::{FaceSide, Origin, Origins};
 use scx_num::{frame::Frame, units::Length, vector2d::Point2, vector3d::Point3};
 use scx_planar::{Region, Segment};
@@ -18,7 +19,8 @@ struct Patch {
     span: scx_make::Span,
     boundary: Vec<Segment>,
     ball: (Frame, Length),
-    closes: bool,
+    /// Where the bevel closes, if it does.
+    closed: Option<(UsedUp, f64)>,
 }
 
 /// Allow just roundoff at contact. Bound the displacement along
@@ -140,9 +142,9 @@ fn plan(
         let (a, v) = outward_plane(g)?;
         let c = v.dot(n);
         if c.abs() <= EPS {
-            caps.push((a, v));
+            caps.push((a, v, w));
         } else if c > EPS && v.cross(n).length() > EPS {
-            sides.push((a, v));
+            sides.push((a, v, w));
         } else {
             return None;
         }
@@ -161,16 +163,16 @@ fn plan(
         }
         let z = caps.first()?.1;
         let y = z.cross(n);
-        caps.retain(|&(a, v)| {
+        caps.retain(|&(a, v, w)| {
             if v.dot(z).abs() <= EPS && v.cross(y).length() <= EPS {
-                sides.push((a, v));
+                sides.push((a, v, w));
                 false
             } else {
                 true
             }
         });
     }
-    let &[(base, z), (top, other)] = caps.as_slice() else {
+    let &[(base, z, _), (top, other, _)] = caps.as_slice() else {
         return None;
     };
     if (z + other).length() > EPS || b.lumps().take(2).count() != 1 {
@@ -184,7 +186,9 @@ fn plan(
         return None;
     }
     let (mut l, mut r) = (None, None);
-    for (a, v) in sides {
+    let mut met = Vec::new();
+    for (a, v, w) in sides {
+        met.push(w);
         tick()?;
         let t = v.dot(y);
         if v.dot(z).abs() > EPS || t.abs() <= EPS {
@@ -327,12 +331,22 @@ fn plan(
         .zip(points.iter().cycle().skip(1))
         .map(|(&a, &b)| Segment::line(a, b))
         .collect();
+    let closed = reached.map(|limit| {
+        let at = p + n * limit + y * (a + limit * da) + z * (0.5 * (lo + hi));
+        let used = UsedUp {
+            face: id,
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met,
+            asked: Some(Mm::new(d)),
+        };
+        (used, limit.min(d))
+    });
     Some(Patch {
         frame,
         span: scx_make::Span::new(Length::from_mm(lo), Length::from_mm(hi)),
         boundary,
         ball,
-        closes,
+        closed,
     })
 }
 
@@ -370,7 +384,7 @@ pub(super) fn restore(
     let patch = combine(&prism.body, &sphere.body, scx_boolean::BooleanOp::Subtract)?;
     let mut made: Done<Moved> = combine(b, &patch.body, scx_boolean::BooleanOp::Union)?.kind();
     made.report = patch.report.kind().then(made.report);
-    if !a.closes {
+    if a.closed.is_none() {
         for (g, src) in &mut made.changes.faces.created {
             if src.iter().any(|o| matches!(o, Origin::Operand(..)))
                 && made
@@ -394,8 +408,10 @@ pub(super) fn restore(
     }
     made = super::support_chart(made, id, request, cx, &mut budget)?;
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    let zone = b.resolution().zone().mm();
     made.report = scx_brep::op::Report {
         work: budget.used(),
+        closed: Closure::events(b, a.closed.into_iter().collect(), zone),
         ..made.report
     };
     Ok(Some(made))

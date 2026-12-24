@@ -88,7 +88,6 @@ point r_8
 
 point r_8_nurbs
   note NURBS twin of r_8: Round 8: 22902.959114, and 22902.51 by counting points. Past 6.712 no ball stands square to the edge at the bar's seam. The pin builds it from bce254529d.
-  row PF7410
   mode sample
   param blend round
   param h 10.1
@@ -96,8 +95,7 @@ point r_8_nurbs
   param r 8.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF7410 verdict right=analytic
+  expect ahead
   twin pin round-refused-on-a-seam verdict right=analytic
   equivalence required both are the same solid, so the net owes the same round
 

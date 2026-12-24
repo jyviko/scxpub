@@ -180,6 +180,7 @@ mod screw_cross;
 mod screw_meridian;
 mod screw_plane;
 mod section;
+pub(crate) use section::{beside_tangents, may_meet};
 mod spindle;
 mod swept;
 mod tangent_cones;
@@ -889,7 +890,7 @@ fn lens_by(
             // Revolutions on one axis meeting only at shared poles (rows PF2641, PF3544, a
             // bend's two sides past its axis). perf: a definition match and an axis test per
             // procedural pair; the generators' control points where on one axis.
-            .or_else(|| axis_touch::at_poles(x, ae, y, be, tol.mm()))
+            .or_else(|| axis_touch::at_poles(a, ae, b, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()), Closed::Solved)
         }
         (_, Surface::Plane(p)) => {

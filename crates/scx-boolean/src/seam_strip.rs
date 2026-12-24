@@ -364,7 +364,8 @@ enum Line {
 /// lines' ends ([`crate::classify::strip_gap`], the bound the strips are read by): within the
 /// coincidence, every point of the strip lies within it of `other`. Each line end is paired
 /// with the nearer seam end. The stretches go with the seam only both or neither: one
-/// stretch alone would be left ending at a point nothing else reaches. A section's end must
+/// stretch alone would be left ending at a point nothing else reaches; one whose rim runs on there,
+/// lying on the same face, stays ([`runs_on`]). A section's end must
 /// pass through no entity its seam end does not (step 5 of the module docs), so the pair's
 /// stretch runs along an entity both lie on; a lying line's end is on its own seam, which
 /// bounds the wall the stretch lies in, and the stretch, where there is one, is itself a
@@ -443,8 +444,23 @@ fn touch_strip(
         .filter(|(_, s)| same(s.ends, l.ends))
         .map(|(i, _)| i)
         .collect();
-    out.extend(stretches.into_iter().flatten());
+    out.extend(
+        (stretches.into_iter().zip(pairs))
+            .filter(|(run, (_, _, end, _))| !runs_on(lying, run, *end))
+            .flat_map(|(run, _)| run),
+    );
     Some(out)
+}
+
+/// Whether the rim of the stretch `run` lies on the same face past the stretch's end `end` too: the stretch is then a
+/// part of a longer cut, no piece of the touch's own (a post's flange cutting a rod sunk into the post, the post's seam a hair
+/// beside the line they touch along: the cut follows the rim from one of its crossings to the other, through the line's end
+/// and the seam's; without the stretch it ended at both, and the rod was not cut, PF8128).
+fn runs_on(lying: &[Lying], run: &[usize], end: usize) -> bool {
+    let on = |l: &Lying| (l.side, l.edge, l.face);
+    let rims: Vec<_> = run.iter().filter_map(|&i| lying.get(i)).map(on).collect();
+    (lying.iter().enumerate())
+        .any(|(i, l)| !run.contains(&i) && l.ends.contains(&end) && rims.contains(&on(l)))
 }
 
 /// The lying pieces of a rim stretch from the point `a` to the point `b` ([`touch_strip`]):

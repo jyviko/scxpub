@@ -1010,7 +1010,7 @@ impl Unblended {
             scx_ssi::SsiError::Stopped => CornerError::Stopped,
             _ => bad(),
         })?;
-        if traced.owed.is_some() {
+        if traced.debts().next().is_some() {
             return Err(bad());
         }
         // the one branch through V
@@ -1821,7 +1821,7 @@ fn hermite(
 /// [`RIB_SPANS`] that stay within a tenth of `tol` of them at each span's quarter points (the
 /// pin lifts within a tenth of its tolerance), and is recorded with that distance and the
 /// larger offset. The pcurve is the line itself. `None` where an end stands off by more than
-/// `tol` or no count holds the fit.
+/// `tol`, no count holds the fit, or the knot lines crossed cannot be told.
 ///
 /// Every knot line crossed cuts the line, however near the next: a short piece can hold a
 /// whole bump of the round.
@@ -1862,7 +1862,7 @@ fn line_image(round: &Surface, uv: [Point2; 2], ends: [Point3; 2], tol: f64) -> 
             continue;
         };
         let (lo, hi) = (a.min(a + d), a.max(a + d));
-        cuts.extend(net.knot_lines(axis, lo, hi).map(|k| {
+        cuts.extend(net.knot_lines(axis, lo, hi)?.map(|k| {
             let slip = gamma(4) * (k.at.abs() + a.abs()) / d.abs();
             ((k.at - a) / d, slip)
         }));

@@ -48,7 +48,7 @@ use crate::error::SurfaceError;
 use crate::invert::Inversion;
 use crate::nurbs_invert;
 use crate::procedural::{TurnAt, WallLine};
-use crate::to_nurbs::{Enclosed, restrict, restrict_about};
+use crate::to_nurbs::{ABOUT, Enclosed, restrict, restrict_about};
 use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
 use crate::{cone, sphere, torus};
 
@@ -432,8 +432,9 @@ impl Surface {
     /// has no span of that rounding: the span beside it runs on to the end of `over` (PF7771).
     /// No point then moves, at the same uv, by more than `within` or by more than the rounding
     /// of its own coordinates; an end where one would is cut as [`Surface::to_nurbs`] cuts it,
-    /// and so is an end of the net's own domain. An analytic kind's image is
-    /// [`Surface::to_nurbs`]'s, which runs its arcs on past their breaks already.
+    /// and so is an end of the net's own domain. An analytic kind's
+    /// arcs run on past their breaks to such an end wherever they are the surface at the same uv
+    /// to a rounding (PF8396).
     ///
     /// # Errors
     ///
@@ -449,7 +450,7 @@ impl Surface {
             within,
         };
         dispatch!(self,
-            k => k.to_nurbs(over),
+            k => k.image_about(over, ABOUT),
             n => restrict_about(n, over, &trim),
             p => p.to_nurbs_about(over, &trim))
     }

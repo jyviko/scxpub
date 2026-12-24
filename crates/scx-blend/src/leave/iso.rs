@@ -108,13 +108,14 @@ fn edge_iso_read(
 
 /// Whether the support `support` is `face`'s surface in the face's own parameters; with
 /// `continued`, a procedural support is the face's sweep carried past its domain by its
-/// definition (`crate::Run::continued`, row `PF5771`), the same parameters over a wider domain.
+/// definition (`crate::Run::continued`, row `PF5771`) and a NURBS one its net ruled past it
+/// (`crate::Run::ruled`), the same parameters over a wider domain.
 fn same_parameters(body: &Brep, face: FaceId, (support, continued): (&Surface, bool)) -> bool {
     let Some(f) = body.face(face) else {
         return false;
     };
     match (support, f.surface()) {
-        (Surface::Nurbs(net), Surface::Nurbs(own)) => own == net,
+        (Surface::Nurbs(net), Surface::Nurbs(own)) => continued || own == net,
         (Surface::Nurbs(net), Surface::Procedural(p)) => p.exact_net().is_some_and(|n| n == &**net),
         // row PF5601: a procedural support read on its own definition (a draft wall with no
         // exact net), the face's own surface: its feet's parameters are the face's
@@ -573,7 +574,7 @@ pub(crate) fn iso_of(curve: &Curve2) -> Option<(usize, f64)> {
 
 /// [`iso_of`], or a line in angle and height whose height does not move: the other
 /// coordinate is `other` exactly over the whole line.
-fn iso_or_still_of(curve: &Curve2) -> Option<(usize, f64)> {
+pub(super) fn iso_or_still_of(curve: &Curve2) -> Option<(usize, f64)> {
     match curve {
         Curve2::AngleLine(l) if l.rate() == 0.0 => match l.axis() {
             AngleAxis::U => Some((1, l.other())),

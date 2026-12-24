@@ -26,6 +26,16 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use crate::error::SurfaceError;
 use scx_curve::arcs::Arcs;
 
+/// The most, in radians, the arcs of a net run on past their breaks may be off the definition at
+/// the same parameter, along one direction, both ends of it together ([`Arcs::runs_on`]). It is
+/// an allowance for that angle alone, given to each direction by itself; the rounding of
+/// evaluating the arc comes on top of it.
+pub(crate) const SAME_UV: f64 = 4.0 * f64::EPSILON;
+
+/// The share of [`SAME_UV`] of each of a direction's two ends, for a box that encloses a trimmed
+/// region ([`crate::Surface::to_nurbs_about`]).
+pub(crate) const ABOUT: f64 = 0.5 * SAME_UV;
+
 /// What one direction's extent may be.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Reach {
@@ -102,12 +112,23 @@ impl Dir {
     }
 
     /// The direction `axis` over `ext`, refused where it leaves `reach` ([`admit`]).
-    pub(crate) fn new(axis: ParamAxis, ext: Extent1d, reach: Reach) -> Result<Self, SurfaceError> {
+    /// An end past a break is on
+    /// the arc before it within the rounding [`Arcs::bezier_near`] allows, or where that stays
+    /// within the angle `apart` of the surface ([`Arcs::bezier_same`]): 0 for a box asked for
+    /// itself, whose thin last span may be what is asked about (a plane tangent to a torus's rim
+    /// `2e-14` short of its quarter crosses the band between, PF2606), [`ABOUT`] for one that only
+    /// encloses a region.
+    pub(crate) fn new(
+        axis: ParamAxis,
+        ext: Extent1d,
+        reach: Reach,
+        apart: f64,
+    ) -> Result<Self, SurfaceError> {
         admit(axis, ext, reach)?;
         let (lo, hi) = (ext.min(), ext.max());
         match reach {
             Reach::Arcs(arcs) => {
-                let (knots, ctrl) = arcs.bezier_near(lo, hi, 0.0);
+                let (knots, ctrl) = arcs.bezier_same(lo, hi, 0.0, apart);
                 Ok(Self {
                     degree: 2,
                     knots,
@@ -115,7 +136,7 @@ impl Dir {
                 })
             }
             Reach::ArcsNear(arcs, near) => {
-                let (knots, ctrl) = arcs.bezier_near(lo, hi, near);
+                let (knots, ctrl) = arcs.bezier_same(lo, hi, near, apart);
                 Ok(Self {
                     degree: 2,
                     knots,

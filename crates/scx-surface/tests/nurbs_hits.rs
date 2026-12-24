@@ -23,6 +23,9 @@
 //!   from a few tolerances inside the side it overlaps it, its feet on the patch (PF2712);
 //! - a line on a flat top leaving a round's contact line from its end touches the round there, at
 //!   any angle; one that runs along that line overlaps it (PF8250);
+//! - a line standing in a ball's cut rim is met at its end while that is within the tolerance
+//!   of the rim, and nowhere past it; a ball's equator overlaps the half ball it is the side
+//!   of all the way round, a bore's circle a ball's rim up to the tolerance (PF8360);
 //! - a line ending a rounding short of a patch meets it at its end, the hit's `uv` the end's
 //!   own foot, whichever end it is and however steeply it leaves (PF6533);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
@@ -1024,6 +1027,257 @@ fn a_line_on_a_flat_top_leaving_a_rounds_contact_line_touches_the_round_at_its_e
                 (t.max() - till).abs() < 0.05 * till,
                 "r {r}: {t:?} to {till}"
             );
+        }
+    }
+}
+
+/// A ball of radius 10 kept from `z = -6` up, where it is 8 wide, and a line standing in that rim
+/// `off` from it. The line leaves the rim upwards faster than the ball widens, so its end is its
+/// nearest point: `off` from the face, met within the tolerance and at no other place, whichever
+/// way it is read (row PF8360: at the tolerance less a rounding the call was undecided, where
+/// the ball itself is met).
+#[test]
+fn a_line_standing_in_a_balls_rim_meets_it_at_its_end_up_to_the_tolerance() {
+    let (s, se) = sphere(Point3::ORIGIN, 10.0);
+    // the v of z = -6 on the net's lower quarter arc
+    let rim = 0.5 * (2.0 - 2.0_f64.sqrt());
+    let se = Extent2d::from_bounds(se.min().x, rim, se.max().x, se.max().y).unwrap();
+    // of a tolerance, the one of the kernel's own bodies with its rounding
+    let tol = 1.000_000_003_552_717_3e-5;
+    let reach = Resolution::new(Length::from_mm(tol)).unwrap();
+    let ce = Extent1d::new(0.0, 6.0).unwrap();
+    for x in [
+        7.999_999,
+        7.999_995,
+        7.999_991,
+        7.999_990_1,
+        7.999_990_01,
+        7.999_99,
+        7.999_989_9,
+        7.999_98,
+    ] {
+        let off = 8.0 - x;
+        for (o, d, end) in [
+            ([x, 0.0, -6.0], [0.0, 0.0, 1.0], 0.0),
+            ([x, 0.0, 0.0], [0.0, 0.0, -1.0], 6.0),
+        ] {
+            let c = line(o, d);
+            let mut budget = Budget::unlimited();
+            let got = intersect_curve(&c, &ce, &s, &se, reach, &mut budget, &Stop::new())
+                .unwrap_or_else(|e| panic!("{x} from {end}: {e:?}"));
+            if off > tol {
+                assert!(got.is_empty(), "{x} from {end}: {got:?}");
+                continue;
+            }
+            let at_end = got.iter().any(|h| match *h {
+                CurveSurfaceHit::Point { t, .. } => t == end,
+                CurveSurfaceHit::Overlap { t } => t.min() == end || t.max() == end,
+            });
+            assert!(at_end, "{x} from {end}: {got:?}");
+            // `0.8 off + 0.6 t` from the ball, `t` from its end, once its foot is on the face
+            let last = (tol - 0.8 * off) / 0.6;
+            let last = if last > 0.75 * off {
+                last
+            } else {
+                (tol * tol - off * off).sqrt()
+            };
+            for h in &got {
+                let far = match *h {
+                    CurveSurfaceHit::Point { t, .. } => (t - end).abs(),
+                    CurveSurfaceHit::Overlap { t } => {
+                        (t.min() - end).abs().max((t.max() - end).abs())
+                    }
+                };
+                assert!(
+                    far <= last + tol / 32.0,
+                    "{x} from {end}: {got:?} past {last}"
+                );
+            }
+        }
+    }
+}
+
+/// The equator of a ball overlaps the half ball it is the side of over its whole turn, and so does
+/// one lifted off that side by a thousandth of the kernel's tolerance, to either side of it, turning
+/// either way (row PF8360: on the side line all round, it was asked how it leaves the side at
+/// ends it has not, and was undecided). One lifted by two tolerances meets it only from inside.
+#[test]
+fn a_balls_equator_overlaps_the_half_ball_beside_it_all_the_way_round() {
+    let r = 10.0;
+    let (s, se) = sphere(Point3::ORIGIN, r);
+    let half = Extent2d::from_bounds(se.min().x, 0.5, se.max().x, se.max().y).unwrap();
+    let ce = Extent1d::new(0.0, TAU).unwrap();
+    let tol = 1e-5;
+    for z in [0.0, 1e-3 * tol, -1e-3 * tol, 2.0 * tol, -2.0 * tol] {
+        for up in [1.0, -1.0] {
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, up),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            let (got, _) = scx_surface::intersect_curve_ranged(
+                &c.into(),
+                &ce,
+                &s,
+                &half,
+                Resolution::new(Length::from_mm(tol)).unwrap(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("lifted {z}, {up}: {e:?}"));
+            if z < -tol {
+                assert!(got.is_empty(), "lifted {z}, {up}: {got:?}");
+                continue;
+            }
+            let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+                panic!("lifted {z}, {up}: {got:?}");
+            };
+            assert_eq!((t.min(), t.max()), (0.0, TAU), "lifted {z}, {up}");
+        }
+    }
+}
+
+/// A bore's end circle in the rim of a ball kept from `z = -6` up, where it is 8 wide: `off` inside
+/// the rim all the way round, so `off` from the face. It overlaps the face over its whole turn up
+/// to the tolerance, and is clear of it past that (row PF8360: at the tolerance less a rounding no
+/// enclosure tells, and the search cut it in 160,000 pieces and gave up). Each such answer is the
+/// pin's sampled one, and says so.
+#[test]
+fn a_bore_opening_at_a_balls_rim_overlaps_it_all_round_up_to_the_tolerance() {
+    let (s, se) = sphere(Point3::ORIGIN, 10.0);
+    let rim = 0.5 * (2.0 - 2.0_f64.sqrt());
+    let se = Extent2d::from_bounds(se.min().x, rim, se.max().x, se.max().y).unwrap();
+    let reach = Resolution::new(Length::from_mm(1.000_000_003_552_717_3e-5)).unwrap();
+    let ce = Extent1d::new(0.0, TAU).unwrap();
+    for (radius, on) in [
+        (7.999_995, true),
+        (7.999_99, true),
+        (7.999_989_9, false),
+        (7.999_98, false),
+    ] {
+        let at = Point3::new(0.0, 0.0, -6.0);
+        let f = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let c = Circle::new(f, Length::from_mm(radius), Sense::Forward).unwrap();
+        let (got, sampled) = scx_surface::intersect_curve_ranged(
+            &c.into(),
+            &ce,
+            &s,
+            &se,
+            reach,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("radius {radius}: {e:?}"));
+        if !on {
+            assert!(got.is_empty(), "radius {radius}: {got:?}");
+            continue;
+        }
+        let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+            panic!("radius {radius}: {got:?}");
+        };
+        assert_eq!((t.min(), t.max()), (0.0, TAU), "radius {radius}");
+        assert!(sampled, "radius {radius}");
+    }
+}
+
+/// A circle just past the side of a half ball lies along it however big the ball: at radius 100
+/// and more the certified search had too long a curve to cut, a five hundredth of the tolerance
+/// past the side as at half of it (row PF8360). Two tolerances past, it is clear.
+#[test]
+fn a_circle_just_past_the_side_of_a_big_half_ball_overlaps_it() {
+    let tol = 1e-5;
+    for r in [100.0, 1000.0] {
+        let (s, se) = sphere(Point3::ORIGIN, r);
+        let half = Extent2d::from_bounds(se.min().x, 0.5, se.max().x, se.max().y).unwrap();
+        for (past, on) in [(0.002, true), (0.5, true), (2.0, false)] {
+            let at = Point3::new(0.0, 0.0, -past * tol);
+            let f = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let c = Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+            let (got, _) = scx_surface::intersect_curve_ranged(
+                &c.into(),
+                &Extent1d::new(0.0, TAU).unwrap(),
+                &s,
+                &half,
+                Resolution::new(Length::from_mm(tol)).unwrap(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("radius {r}, {past} past: {e:?}"));
+            match got.as_slice() {
+                [CurveSurfaceHit::Overlap { t }] if on => {
+                    assert_eq!((t.min(), t.max()), (0.0, TAU), "radius {r}, {past} past");
+                }
+                [] if !on => {}
+                _ => panic!("radius {r}, {past} past: {got:?}"),
+            }
+        }
+    }
+}
+
+/// A caller that takes no sampled answer keeps the search's proof of a circle just past the side of
+/// a half ball: the check that would answer it by samples leaves it alone (row PF8360).
+#[test]
+fn a_circle_just_past_a_side_is_proved_on_it_where_no_samples_are_taken() {
+    let (s, se) = sphere(Point3::ORIGIN, 10.0);
+    let half = Extent2d::from_bounds(se.min().x, 0.5, se.max().x, se.max().y).unwrap();
+    let at = Point3::new(0.0, 0.0, -2e-8);
+    let f = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let c = Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let got = scx_surface::curve_on_surface(
+        &c.into(),
+        &Extent1d::new(0.0, TAU).unwrap(),
+        &s,
+        &half,
+        Resolution::new(Length::from_mm(1e-5)).unwrap(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let scx_surface::OnSurface::Isolated(t) = got else {
+        panic!("{got:?}");
+    };
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!((t[0].min(), t[0].max()), (0.0, TAU));
+}
+
+/// A great circle of a ball tilted out of the equator crosses the side of the half ball above it
+/// and comes back: it overlaps that half for the half turn it is above, `|t| <= pi / 2` from its
+/// highest point, and not over the rest (row PF8360: a foot stopped on the side is no hit where
+/// the curve has gone).
+#[test]
+fn a_great_circle_that_leaves_a_half_ball_and_returns_overlaps_it_where_it_is_on_it() {
+    let (s, se) = sphere(Point3::ORIGIN, 10.0);
+    let half = Extent2d::from_bounds(se.min().x, 0.5, se.max().x, se.max().y).unwrap();
+    let ce = Extent1d::new(0.0, TAU).unwrap();
+    for tilt in [0.1, 0.5_f64] {
+        let (sin, cos) = (fmath::sin(tilt), fmath::cos(tilt));
+        let (z, x) = (Vec3::new(-sin, 0.0, cos), Vec3::new(cos, 0.0, sin));
+        let f = Frame::new(Point3::ORIGIN, z, x).unwrap();
+        let c = Circle::new(f, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let (got, _) = scx_surface::intersect_curve_ranged(
+            &c.into(),
+            &ce,
+            &s,
+            &half,
+            Resolution::new(Length::from_mm(1e-5)).unwrap(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("tilt {tilt}: {e:?}"));
+        // one run across the circle's start is given on past the turn
+        let on = |at: f64| {
+            got.iter().any(|h| match h {
+                CurveSurfaceHit::Overlap { t } => [at, at + TAU]
+                    .iter()
+                    .any(|&at| t.min() <= at && at <= t.max()),
+                CurveSurfaceHit::Point { .. } => false,
+            })
+        };
+        for i in 0..64 {
+            let t = TAU * (f64::from(i) + 0.5) / 64.0;
+            assert_eq!(on(t), fmath::cos(t) > 0.0, "tilt {tilt} at {t}: {got:?}");
         }
     }
 }

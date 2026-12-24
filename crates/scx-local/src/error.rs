@@ -677,6 +677,10 @@ impl fmt::Display for MoveRefusal {
             Self::PassesThrough { .. } => {
                 f.write_str("the move would take a face through another face of the body")
             }
+            Self::PassesEnd { .. } => f.write_str(
+                "the move takes the face past the end of a wall beside it: a hole's floor, a shelf or \
+                 a boss's foot or top; move it less far, or remove the hole, step or boss first",
+            ),
             Self::SweepsOverlap { .. } => f.write_str(
                 "one moved face adds material where another cuts it away, past other faces of \
                  the body; move them one at a time",

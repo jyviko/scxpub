@@ -80,6 +80,27 @@ impl<const D: usize> NurbsCurve<D> {
         )
     }
 
+    /// `C(u) - o` over a scalar, for `u` one value: the basis sums to one, so it is the sum over
+    /// the control points less `o`, each difference taken in `T`: of the stored `w P` less `w o`
+    /// where there are weights, the numbers [`NurbsCurve::point`] reads.
+    #[must_use]
+    pub fn point_less<T: Ranged>(&self, u: T, side: Approach, o: [f64; D]) -> [T; D] {
+        self.pieces(
+            u,
+            side,
+            [T::undefined(); D],
+            join,
+            |u, span| {
+                if self.degree() < SMALL {
+                    self.span_less::<T, SMALL>(u, span, &o)
+                } else {
+                    self.span_less::<T, FULL>(u, span, &o)
+                }
+            },
+            |_, _| None,
+        )
+    }
+
     /// `C(u)` and `C^(k)(u)` for `k` in `1..=K` over a scalar: in `f64` the arithmetic of
     /// [`NurbsCurve::derivs`]`::<{K + 1}>`; in an interval an enclosure of each over the
     /// interval.
@@ -680,6 +701,38 @@ impl<const D: usize> NurbsCurve<D> {
             w = w + alpha * T::lift(wq);
         }
         Some(moved(c.map(|x| x / w), o))
+    }
+
+    /// `C(u) - o` on the piece `span`, with scratch width `N > p` ([`NurbsCurve::point_less`]).
+    fn span_less<T: Ranged, const N: usize>(
+        &self,
+        u: T,
+        span: usize,
+        o: &[f64; D],
+    ) -> Option<[T; D]> {
+        let zero = T::lift(0.0);
+        let mut n = [zero; N];
+        values_over(self.knot_vector().window(span)?, u, &mut n);
+        let local = span - self.degree()..=span;
+        let mut c = [zero; D];
+        let (Some(weighted), Some(weights)) = (self.weighted_points(), self.weights()) else {
+            for (&alpha, q) in n.iter().zip(self.points().get(local)?) {
+                c = blend_about(c, alpha, q, 1.0, Some(*o));
+            }
+            return Some(c);
+        };
+        // the stored `w P` less `w o`, as [`NurbsCurve::point`] sums it: a `P` divided out of it
+        // is rounded already, by its distance from the world's origin
+        let mut w = zero;
+        for ((&alpha, q), &wq) in n
+            .iter()
+            .zip(weighted.get(local.clone())?)
+            .zip(weights.get(local)?)
+        {
+            c = blend_about(c, alpha, q, wq, Some(*o));
+            w = w + alpha * T::lift(wq);
+        }
+        Some(c.map(|x| x / w))
     }
 
     /// `C(u)` and `C^(k)(u)`, `k` in `1..=K`, on the piece `span`, with scratch width `N > p`:
