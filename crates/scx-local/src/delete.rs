@@ -353,8 +353,9 @@ pub enum DeleteUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A junction with other than one spoke between its two runs, or a vertex inside a run
-    /// with an edge off the gap.
+    /// A junction with other than one spoke between its two runs, a vertex inside a run
+    /// with an edge off the gap, or a junction left inside one smooth section whose two edges
+    /// could not be joined.
     Junction {
         /// The vertex.
         vertex: VertexId,
@@ -1296,6 +1297,10 @@ struct Plan {
     /// two faces: a stack's split carried across the gap ([`fuse_stack`], PF3200). The heal
     /// does not merge across them.
     splits: BTreeSet<usize>,
+    /// Vertices a closure leaves inside one smooth section, between a spoke and a new edge
+    /// traced apart from it ([`lens`], **Mated across**): the two edges are joined there
+    /// after the heal, or the deletion is refused.
+    smooth: BTreeSet<VertexId>,
     /// The pcurves a ring's traced section gives its new edge ([`ring`]).
     traced: Vec<Traced>,
     /// The records of new edges (by index into `edges`) built on a section traced by the
@@ -10167,6 +10172,19 @@ fn apply(
         if can_rewrite_joint(&draft, v, &protected, &pending).is_some() {
             let _join = draft.join_edges_at_anew(v, cx.doc);
         }
+    }
+    for &v in &plan.smooth {
+        // The heal has joined it already where the two edges are on one curve value.
+        if draft.vertex(v).is_none() {
+            continue;
+        }
+        draft
+            .join_curves_at_fitting(v, cx.doc, cx.settings.proofs, budget, cx.stop)
+            .map_err(|why| match why {
+                scx_brep::Refusal::Exhausted(x) => CurveError::Exhausted(x).into(),
+                scx_brep::Refusal::Stopped => LocalError::Stopped,
+                _ => DeleteUnsupported::Junction { vertex: v }.into(),
+            })?;
     }
     // caps on separate rims can leave the body in lumps (the pin's PlanarCap, PF1196)
     draft.split_lumps().map_err(LocalDefect::Full)?;

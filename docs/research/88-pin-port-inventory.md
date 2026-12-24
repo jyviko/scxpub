@@ -156570,3 +156570,35 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   the rail, within its estimate of 3.5e-6.
 - **Tests.** `lean_boss_round_past_rod_end` (marks in all modes, vertices too;
   `a_rail_grazing_the_disc_s_plane_crosses_it_where_the_ball_does`), `loft_boss_foot_round`.
+
+
+
+
+
+## PF7686 as built (12-24): a notch's ceiling between a bore and a round skin
+- Case: half a ring torus (30, 8) with a round notch of radius 0.7 broken out through its rim, ceiling at 3, the outer rim and the
+  notch's mouth rounded 0.8, shelled 0.6 (CAD acid test 1, step 5). It was refused `TopologyChanges`; the pin builds 4350.598.
+- The ceiling's offset is empty once the sunk skin stands no higher than it over the grown bore (`scx_offset::lens::ceiling_lens`,
+  closed form, a torus or a sphere about an axis square to the ceiling): here from a wall of 0.2243 on.
+  The axes count as square within the angle tolerance (1.745e-6 radians), and the reading is an upper bound with that lean in it: the bore's
+  axis taken where it passes the heights over the moved ceiling (not at its stored origin, which may stand anywhere on it), its drift there,
+  its oblique section, the skin's own tilt, every rounding outward. A bound at or below the moved ceiling shows its offset empty. One up to the section
+  tolerance above it (two zones, 2e-5) drops it too: a remnant no thicker than that is let go, not shown empty.
+- It is then deleted before the offset. The deletion was refused `NotEnclosed`: the bore grows past the ceiling but the skin
+  shrinks, and the rings of the extended rebuild hold only what lies outside a face. Now the bore and the skin are mated by their own
+  section from the one corner of the ceiling to the other (`scx_local::delete::lens::mated`, the pin's `eliminate_empty_lenses`),
+  chosen up front where the edges beside the lens lie on two curves or on one with no period,
+  and the lens is concave to the one neighbour and convex to the other; a lens convex to both is the extended rebuild's, as before. Spoke, arc and
+  spoke are joined into one edge at the corners (`Draft::join_curves_at_fitting`, the pin's `DeleteTopologicalVertex`), or the deletion is
+  refused: left as vertices, the offset put a ball notch's corners below the cavity's floor, and the shell was refused at every wall
+  that takes the ceiling.
+- A torus's band under the tube's seam (`v` below 0) is now read on the period its face's edges stand in (`extended::turned`), where
+  it was a loop open in uv by a whole period.
+- Volumes, scx | by slices | pin: outer and mouth 4371.709241 | 4371.709241; all rims 4350.598107 | 4350.598107 | 4350.598; the notch
+  alone 4407.812021 | 4407.812021 | 4407.812021.
+- At a wall of 0.79 (all rims, the inner rounds 0.01 in radius) the volume holds, 5639.300799, and the Full check finds nothing wrong but
+  leaves one pair of those rounds undecided.
+- A notch in a ball (radius 10, notch 1, ceiling 2) at a wall of 2 builds 1414.530113; the pin refuses it (docs/12
+  `shell-ball-notch-ceiling-gone-refused`).
+- Not built: a NURBS skin and bore (refused as before; the pin builds the notch alone so, 4407.812021 at 0.6 and 1523.751411 at 0.2).
+- Tests: `scx-offset/tests/acid_shells.rs`. Sampled: none. Retries: none.
