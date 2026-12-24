@@ -19,7 +19,7 @@ use scx_blend::{
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -533,7 +533,47 @@ fn a_pair_under_a_bowed_top_is_mitred() {
             let found = with_cx(&s, |cx| scx_check::check(&o.done.body, cx, Scope::Full)).unwrap();
             assert_eq!(found.class, Class::Solid, "{name}");
             assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+            assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
         }
+    }
+}
+
+/// The edge between the pair's two pieces, from `(2, 3, 20)` to `(0, 3, 18)`: each use's record
+/// covers what its face stands off the edge, read at 257 points. Beside a side bowed in one of
+/// them stands off by a quarter of the bow at least; beside one bowed out the pieces meet.
+fn joint_is_recorded(body: &Brep, bow: f64, name: &str) {
+    let near = |p: Point3, q: [f64; 3]| (p - Point3::new(q[0], q[1], q[2])).length() < 1e-3;
+    let ends = |e: &scx_brep::Edge<'_>| [e.start().point(), e.end().point()];
+    let joint = |e: &scx_brep::Edge<'_>| {
+        let [a, b] = ends(e);
+        let (top, low) = ([2.0, 3.0, 20.0], [0.0, 3.0, 18.0]);
+        near(a, top) && near(b, low) || near(b, top) && near(a, low)
+    };
+    let edge = body.edges().find(joint).unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        panic!("{name}: no curve");
+    };
+    let mut widest = 0.0_f64;
+    for u in edge.uses() {
+        let UseGeom::Pcurve {
+            curve: pc,
+            interval,
+        } = u.geom()
+        else {
+            panic!("{name}: no pcurve");
+        };
+        let off = (0..=256)
+            .map(|i| interval.evaluate(f64::from(i) / 256.0))
+            .map(|t| (u.face().surface().point(pc.point(t)) - curve.point(t)).length())
+            .fold(0.0, f64::max);
+        let held = u.bound().map_or(1e-12, |r| r.acc.length().mm());
+        assert!(off <= held, "{name}: {off:e} past {held:e}");
+        widest = widest.max(off);
+    }
+    if bow < 0.0 {
+        assert!(widest > -bow / 4.0, "{name}: {widest:e}");
+    } else {
+        assert!(widest < 1e-12, "{name}: {widest:e}");
     }
 }
 
@@ -565,10 +605,12 @@ fn a_corner_beside_a_bowed_side_is_rolled_round() {
                     "{name}: {off:e}"
                 );
                 if (1.2e-5..2.5e-5).contains(&size) {
+                    joint_is_recorded(&o.done.body, bow, &name);
                     let found =
                         with_cx(&s, |cx| scx_check::check(&o.done.body, cx, Scope::Full)).unwrap();
                     assert_eq!(found.class, Class::Solid, "{name}");
                     assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+                    assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
                 }
             }
         }

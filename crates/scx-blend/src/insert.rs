@@ -24003,18 +24003,7 @@ impl Insert<'_> {
         Ok(())
     }
 
-    /// How a new edge's `curve` over `interval` stands from its pcurve `pc` on `surface`, for
-    /// [`Insert::owe_between`]: the sample site [`scx_num::cert::BoundSite::PcurveEdgeGap`]
-    /// ([`pcurve_gap_under`], row PF3744).
-    ///
-    /// - Prove arm: the certified search, [`between_sections`] for a Join's line or conic
-    ///   section and [`between_samples`] for a spline.
-    /// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry"
-    ///   off (`sampled_trim_raise_distance`): a use seen within `reach` at samples states
-    ///   twice the largest distance seen, at least the fine width of an exact use (a
-    ///   thousandth of the zone), as [`Between::Within`], stamped
-    ///   `Deferred { PcurveEdgeGap }`. One not seen within `reach` is searched as under Prove,
-    ///   so an [`InsertError::Unbounded`] refusal is always proved.
+    /// [`section_gap`] under the insert's own mode and zone.
     fn gap_between(
         &self,
         surface: &Surface,
@@ -24022,28 +24011,7 @@ impl Insert<'_> {
         reach: Length,
     ) -> scx_num::cert::Estimate<Between> {
         let zone = self.res.zone();
-        let spline = matches!(curve, Curve::Nurbs(_));
-        let est = pcurve_gap_under(
-            self.proofs,
-            (surface, pc, curve, &interval),
-            reach,
-            || {
-                Ok::<_, core::convert::Infallible>(if spline {
-                    between_samples(surface, pc, curve, interval, zone, reach)
-                } else {
-                    between_sections(surface, pc, curve, interval, zone, reach)
-                })
-            },
-            // at least the fine width of an exact use, a thousandth of the zone (the width
-            // [`Between::Exact`] is searched to): a record of the zone itself would widen the
-            // face's accuracy and narrow the Full check's rim strips by it
-            |twice| {
-                let fine = zone / 1024.0;
-                Between::Within(if twice < fine { fine } else { twice })
-            },
-        );
-        let Ok(est) = est;
-        est
+        section_gap(self.proofs, surface, (pc, curve, interval), zone, reach)
     }
 
     /// Continues each end face's surface over every box the ends' cuts ran on to past its domain
@@ -27358,8 +27326,12 @@ impl Insert<'_> {
                     // is checked to ([`Insert::owe_between`]), not the pin's slip reach alone
                     let join = matches!(f.ends().get(k), Some(FaceEnd::Join { .. }));
                     let reach = slip_reach(join, res, tol);
-                    // what [`Insert::owe_between`] takes a gap up to
-                    let held = if join { reach } else { res.zone().mm() };
+                    // what [`Insert::owe_between`] takes a gap up to. None for an edge whose
+                    // uses all take a distance noted for it once the faces are in, over any
+                    // record made here (`stood`, `held`)
+                    let noted = (self.stood.iter().any(|s| s.0 == id))
+                        || self.held.iter().any(|h| h.0 == id);
+                    let held = (!noted).then(|| if join { reach } else { res.zone().mm() });
                     // D64 for a whole lune: the common section is the owner's rib (t2
                     // 1218zzDO, a Join's shape); each piece ends on its own rib's iso, the
                     // owner's its own section's, with that rib's own record as its edge would
@@ -27387,8 +27359,8 @@ impl Insert<'_> {
                         f,
                         rib,
                         edge_curve(id),
-                        res,
-                        [tol, reach, held],
+                        (res, self.proofs),
+                        (tol, reach, held),
                         budget,
                         stop,
                     ) {
@@ -30403,8 +30375,8 @@ fn against_rib(
     f: &BlendFace,
     rib: &Rib,
     edge: Option<(&Curve, Extent1d)>,
-    res: Resolution,
-    [tol, reach, held]: [f64; 3],
+    (res, proofs): (Resolution, Proofs),
+    (tol, reach, held): (f64, f64, Option<f64>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Result<Placed, InsertError>> {
@@ -30413,7 +30385,8 @@ fn against_rib(
     let span = rib.over();
     let [p0, p1] = [rib.curve().point(span.min()), rib.curve().point(span.max())];
     if (start - p1).length() >= (start - p0).length() {
-        return with_rib(f, rib, curve, over, res, [tol, reach, held], budget, stop);
+        let (res, reaches) = ((res, proofs), (tol, reach, held));
+        return with_rib(f, rib, curve, over, res, reaches, budget, stop);
     }
     // the edge's pcurve is taken as the reversed edge's (which runs from this face's rib's
     // start, as its own pcurve does: from a pole it is the meridian leaving it) run back
@@ -30514,17 +30487,17 @@ fn against_rib(
 /// from the slip test up front; where no lifted trim is proved the pin keeps the slipped line,
 /// and so does this, for the gap's own check to judge ([`Insert::owe_between`]). The pin's
 /// second fit at the slip reach is not ported. Over an interval that is not the rib's the line
-/// is run over the edge's ([`line_over`]) and kept where it stands within `held` of the edge,
-/// what the gap's own check takes; where it does not, a fit refused is refused by name
-/// ([`InsertError::Side`]).
+/// is run over the edge's ([`on_line`]) and kept, with its gap's record, where no sample stands past
+/// `held`, what the gap's own check takes; a gap proved past it is refused, by the name of a fit
+/// refused where the line slips ([`InsertError::Side`]).
 #[allow(clippy::too_many_arguments)]
 fn with_rib(
     f: &BlendFace,
     rib: &Rib,
     curve: &Curve,
     over: Extent1d,
-    res: Resolution,
-    [tol, reach, held]: [f64; 3],
+    (res, proofs): (Resolution, Proofs),
+    (tol, reach, held): (f64, f64, Option<f64>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Result<Placed, InsertError>> {
@@ -30544,18 +30517,11 @@ fn with_rib(
     // over another interval, the rib's line run over the edge's: the pin's line joins the
     // section's ends over the section's own interval, whatever the round's (row `PF7872`: a pair
     // rolled over an odd round's joint stood 5.5e-6 to 7.3e-6 mm apart there)
-    let line = (!own).then(|| line_over(rib, over)).flatten();
-    if let Some(line) = line
-        && !slips(|t| f.surface().point(line.point(t)), curve, over, held)
+    if !own
+        && let Some(held) = held
+        && let Some(on) = on_line(f.surface(), rib, (curve, over), held, (res, proofs))
     {
-        let curve = Curve2::Line(line);
-        return Some(Ok((
-            UseGeom::Pcurve {
-                curve,
-                interval: over,
-            },
-            None,
-        )));
+        return Some(on.map_err(|_| InsertError::Side { edge: f.lead() }));
     }
     let placed = match (pcurve_of(curve, f.surface(), over, res), f.surface()) {
         (Ok(pc), _) => Some(Ok((
@@ -30614,6 +30580,49 @@ fn slip_reach(join: bool, res: Resolution, tol: f64) -> f64 {
     if join { pin.min(res.xsect().mm()) } else { pin }
 }
 
+/// How a new edge's `curve` over `interval` stands from its pcurve `pc` on `surface`, for
+/// [`Insert::owe_between`] and [`on_line`]: the sample site [`scx_num::cert::BoundSite::PcurveEdgeGap`]
+/// ([`pcurve_gap_under`], row PF3744).
+///
+/// - Prove arm: the certified search, [`between_sections`] for a Join's line or conic
+///   section and [`between_samples`] for a spline.
+/// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry"
+///   off (`sampled_trim_raise_distance`): a use seen within `reach` at samples states
+///   twice the largest distance seen, at least the fine width of an exact use (a
+///   thousandth of the zone), as [`Between::Within`], stamped
+///   `Deferred { PcurveEdgeGap }`. One not seen within `reach` is searched as under Prove,
+///   so an [`InsertError::Unbounded`] refusal is always proved.
+fn section_gap(
+    proofs: Proofs,
+    surface: &Surface,
+    (pc, curve, interval): (&Curve2, &Curve, Extent1d),
+    zone: Length,
+    reach: Length,
+) -> scx_num::cert::Estimate<Between> {
+    let spline = matches!(curve, Curve::Nurbs(_));
+    let est = pcurve_gap_under(
+        proofs,
+        (surface, pc, curve, &interval),
+        reach,
+        || {
+            Ok::<_, core::convert::Infallible>(if spline {
+                between_samples(surface, pc, curve, interval, zone, reach)
+            } else {
+                between_sections(surface, pc, curve, interval, zone, reach)
+            })
+        },
+        // at least the fine width of an exact use, a thousandth of the zone (the width
+        // [`Between::Exact`] is searched to): a record of the zone itself would widen the
+        // face's accuracy and narrow the Full check's rim strips by it
+        |twice| {
+            let fine = zone / 1024.0;
+            Between::Within(if twice < fine { fine } else { twice })
+        },
+    );
+    let Ok(est) = est;
+    est
+}
+
 /// `rib`'s pcurve, where it is a line, run at an even rate over `over` in place of the rib's own
 /// interval, both in one sense. `None` for any other pcurve.
 fn line_over(rib: &Rib, over: Extent1d) -> Option<Line2> {
@@ -30623,6 +30632,48 @@ fn line_over(rib: &Rib, over: Extent1d) -> Option<Line2> {
     let rate = rib.over().length() / over.length();
     let from = rib.over().min() - rate * over.min();
     Line2::new(l.point(from), l.direction() * rate).ok()
+}
+
+/// `rib`'s line run over the `edge`'s interval ([`line_over`]) as the edge's use on `surface`, with
+/// the record of how far it stands from the edge. `None` where there is no such line, or where it
+/// slips past `held` at a sample ([`slips`]): the samples choose the line, and say nothing of the gap
+/// between them. The gap is searched here over the whole edge ([`section_gap`]), whatever the
+/// edge's kind, its own record or the face's end: [`Insert::owe_between`] passes over an edge
+/// with a record, and one that is no spline outside a join or where its ends and middle meet.
+///
+/// # Errors
+///
+/// The gap, where it is proved past `held`.
+fn on_line(
+    surface: &Surface,
+    rib: &Rib,
+    (curve, over): (&Curve, Extent1d),
+    held: f64,
+    (res, proofs): (Resolution, Proofs),
+) -> Option<Result<Placed, Bracket>> {
+    let line = line_over(rib, over)?;
+    if slips(|t| surface.point(line.point(t)), curve, over, held) {
+        return None;
+    }
+    let pc = Curve2::Line(line);
+    let reach = Length::from_mm(held);
+    let (between, stamp) =
+        section_gap(proofs, surface, (&pc, curve, over), res.zone(), reach).into_parts();
+    let bound = match (between, stamp.into_basis()) {
+        (Between::Off(gap), _) => return Some(Err(gap)),
+        // seen at samples (BoundSite::PcurveEdgeGap): recorded as seen, Deferred
+        (Between::Within(gap), Some(basis)) => {
+            Accuracy::new(gap).map(|acc| Arc::new(Recorded { acc, basis }))
+        }
+        (Between::Within(gap) | Between::Exact(gap), _) => certified(gap.mm()).ok(),
+        (Between::Undecided | Between::NotHere, _) => None,
+    };
+    let geom = UseGeom::Pcurve {
+        curve: pc,
+        interval: over,
+    };
+    // a gap neither proved nor seen owes its proof
+    Some(Ok((geom, bound.or_else(|| undecided(reach)))))
 }
 
 /// Whether `image`, a join's section on its face over the interval `over` of the edge `curve`
@@ -34012,6 +34063,112 @@ mod tests {
         assert!(!slips(|t| one.point(t), &one, over, SLIP_REACH * tol));
         // the arcs are nowhere a millimetre apart
         assert!(!slips(|t| one.point(t), &two, over, 1.0));
+    }
+
+    /// Row `PF7872` (t2 1248H): a rib's line run over another interval than its own carries its gap's
+    /// record, on a straight edge `(t, 0, 0)` too that meets it at its ends and its middle.
+    /// The section stands off by the cubic `high s (1 - s) (s - 1/2)`, at most `high sqrt(3) / 36`.
+    #[test]
+    fn a_line_over_another_interval_records_its_gap() {
+        use std::sync::Arc;
+
+        use super::{Rib, on_line, stands_apart};
+        use scx_curve::{Curve2, Line2};
+        use scx_num::cert::{Basis, Owed, Proofs};
+        use scx_num::units::Resolution;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+
+        let span = |a, b| Extent1d::new(a, b).unwrap();
+        let res = Resolution::default();
+        // a net ruled along z in u, its row `(x, y)` over -1 to 0 in v
+        let sheet = |knots: Vec<f64>, degree: usize, row: &[[f64; 2]]| {
+            let points = [0.0, 1.0]
+                .into_iter()
+                .flat_map(|z| row.iter().map(move |p| [p[0], p[1], z]))
+                .collect();
+            let net = Net::new(2, row.len(), points).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let along = KnotVector::new(degree, knots.iter().map(|k| k - 1.0).collect()).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(across, along, net, None).unwrap(),
+            ))
+        };
+        let cubic = |high: f64| {
+            let b = high / 6.0;
+            let row = [[0.0, 0.0], [1.0 / 3.0, -b], [2.0 / 3.0, b], [1.0, 0.0]];
+            sheet([[0.0; 4], [1.0; 4]].concat(), 3, &row)
+        };
+        let edge = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let rib = Rib {
+            grown: None,
+            curve: Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::X).unwrap()),
+            over: span(-1.0, 0.0),
+            on_blend: Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap()),
+            on_face: None,
+            sampled: None,
+            stands: None,
+            standoff: None,
+            corner: None,
+        };
+        let over = span(0.0, 1.0);
+        let [zone, join] = [res.zone().mm(), res.xsect().mm()];
+        let peak = 3.0_f64.sqrt() / 36.0;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let on = |s: &Surface, held| on_line(s, &rib, (&edge, over), held, (res, proofs));
+            // 4.6875e-6 at a quarter, inside the zone; and 1.5e-5, inside a join's reach alone
+            for (gap, held) in [(1e-4 * peak, zone), (1e-4 * peak, join), (1.5e-5, join)] {
+                let s = cubic(gap / peak);
+                let Some(Ok((geom, Some(record)))) = on(&s, held) else {
+                    panic!("{proofs:?} {gap:e}: no record");
+                };
+                let super::UseGeom::Pcurve {
+                    curve: pc,
+                    interval,
+                } = &geom
+                else {
+                    panic!("{geom:?}");
+                };
+                assert_eq!(*interval, over);
+                let quarter = (s.point(pc.point(0.25)) - edge.point(0.25)).length();
+                assert!(
+                    (quarter - 0.046_875 * gap / peak).abs() < 1e-15,
+                    "{quarter:e}"
+                );
+                // [`Insert::owe_between`]'s three points see none of it
+                assert!(!stands_apart(&s, pc, &edge, over, res.zone()));
+                let held_to = record.acc.length().mm();
+                assert!(
+                    held_to >= gap * (1.0 - 1e-12) && held_to <= held,
+                    "{proofs:?} {gap:e}: {held_to:e}"
+                );
+                // twice what the samples see is past a join's reach at 1.5e-5: searched
+                let deferred = Basis::Deferred {
+                    owed: Owed::PcurveEdgeGap,
+                };
+                if proofs == Proofs::Sample && gap < 1e-5 {
+                    assert_eq!(record.basis, deferred);
+                } else {
+                    assert!(matches!(record.basis, Basis::Certified(_)), "{record:?}");
+                }
+            }
+            // past the reach at a sample: no line, the trim is fitted
+            assert!(on(&cubic(1.5e-5 / peak), zone).is_none());
+            assert!(on(&cubic(1e-3), join).is_none());
+            // past it between two of the samples alone (a quarter and 0.3125): refused
+            let knots = vec![0.0, 0.0, 0.0, 0.255, 0.275, 0.29, 0.31, 1.0, 1.0, 1.0];
+            let row: Vec<[f64; 2]> = (0..7)
+                .map(|i| {
+                    let x = 0.5 * (knots[i + 1] + knots[i + 2]);
+                    [x, if i == 3 { 1e-4 } else { 0.0 }]
+                })
+                .collect();
+            let bump = sheet(knots, 2, &row);
+            let got = on(&bump, join);
+            assert!(matches!(got, Some(Err(_))), "{proofs:?}: {got:?}");
+        }
     }
 
     /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row
