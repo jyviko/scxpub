@@ -41,14 +41,14 @@ fn a_read_wall_is_as_near_as_its_edges_are_written() {
             u.edge().accuracy()
         );
     }
-    let walls: Vec<_> = wall.faces().map(|f| f.id()).collect();
+    let walls: Vec<_> = wall.faces().map(scx_brep::Face::id).collect();
     for (gap, meets) in [(0.0, true), (5e-6, true), (1e-3, false)] {
         let at = Point3::new(2.0005 + gap, -0.1, 3.9);
         let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
         let b = block(&at, [0.1, 0.2, 0.2].map(Length::from_mm), &doc)
             .unwrap()
             .body;
-        let sides: Vec<_> = b.faces().map(|f| f.id()).collect();
+        let sides: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
         for aim in [Aim::Against(1e-5), Aim::Width(1e-9)] {
             for first in [true, false] {
                 let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());

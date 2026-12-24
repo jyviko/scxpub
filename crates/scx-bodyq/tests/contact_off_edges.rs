@@ -58,9 +58,9 @@ fn post(e: f64, net: bool) -> (Brep, FaceId) {
     .unwrap();
     let (body, wall) = (made.body, made.faces.wall);
     let off = (e - R).abs();
-    let edges: Vec<_> = body.edges().map(|x| x.id()).collect();
-    let vertices: Vec<_> = body.vertices().map(|x| x.id()).collect();
-    let faces: Vec<_> = body.faces().map(|x| x.id()).collect();
+    let edges: Vec<_> = body.edges().map(scx_brep::Edge::id).collect();
+    let vertices: Vec<_> = body.vertices().map(scx_brep::Vertex::id).collect();
+    let faces: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
     let image = body.face(wall).unwrap();
     let image = image.surface().to_nurbs(&image.uv_box().unwrap()).unwrap();
     let mut d = body.edit();
@@ -149,7 +149,7 @@ fn holds(net: bool, z0: f64) {
             } else {
                 from_seam
             };
-            let all: Vec<_> = b.faces().map(|f| f.id()).collect();
+            let all: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
             for (first, aim) in [true, false]
                 .into_iter()
                 .flat_map(|f| aims().map(|a| (f, a)))
@@ -220,7 +220,7 @@ fn a_wall_nearer_than_its_edges_is_as_near_as_its_surface() {
     let (post, wall) = post(R - OFF, false);
     for gap in [0.0, 5e-6, 1e-3] {
         let b = beside(R + gap, 1.9, false);
-        let all: Vec<_> = b.faces().map(|f| f.id()).collect();
+        let all: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
         for aim in aims() {
             let mut budget = Budget::new(1_000_000);
             let got = faces_contact(&post, &[wall], &b, &all, aim, &mut budget, &Stop::new());
