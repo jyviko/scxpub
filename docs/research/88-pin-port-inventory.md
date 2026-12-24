@@ -159928,3 +159928,17 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
 - **Not covered (row PF8341):** the union of the two nets half a zone deep, both seams on the touching line, does not end within four minutes, with this change or
   without it.
 - sampled: none. retries: none.
+
+## PF8033 as built (2026-12-24): a trim cuts a sheet along its own join (pin #37086)
+
+- Case: a closed sheet cut by a sheet or plane that runs along one of its own edges: a ring halved in the plane of its outer equator, where
+  its seam lies, or a tube cut through its seam. An imprint makes no edge there, and scx took only the edges the tool made as cut lines, so the
+  regions stayed joined across the seam and the trim was refused (`DoesNotCut`).
+- Now `split_faces::own_joins` lists the target's edges between two faces that stage 2 found lying on a tool face, and `trim::cut_regions` takes
+  them as lines beside the cuts. `grazing::crossing` judges both alike, so a ridge that only touches the plane is still no cut (`OnlyTouches`);
+  the pin cuts there (docs/12 `trim-cuts-at-a-touch`). A join beside a face that shares a region with the tool is left as a join, as before.
+- `split_sheet` and `trim_to` share the step, so they part at such a join too.
+- `trim::without`: a removed face joins the regions on its two sides. A closed sheet the cut does not open keeps the empty space inside it;
+  every sheet was put in the outside before. The pin's `is_sheets_open_or_closed` needs nothing here: a sheet is a body with no solid region.
+
+sampled: a join stage 2 placed by sampling owes `CoincidentRange` or `NurbsEdgeFoot`, the kinds of those sites. retries: none.
