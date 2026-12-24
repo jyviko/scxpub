@@ -153943,9 +153943,14 @@ One block's spline edge, 20 long, on knots of length `L` from 1e-6 to 1e9, round
 - **The check, long knots (`L` 1e8 and 1e9, Sample).** `is_curve` (scx-surface `health.rs`, the pin's `IsDegenerateCurve`) held the partial itself to the net's
   tolerance, a length, and called a sound round a curve. The pin's own test reads the partial. What the partial spans across the domain is no width either:
   a flat strip that runs 20 mm in one short span between the 13 points spans `5e-7` at each of them. So the width is read off the net (`is_thin`): along `u` or `v`
-  every control point stands within the tolerance of its line's first, and the weights keep their ratios. That bounds the surface over every
-  span, so a surface called thin is thin. The other way round it can miss: a net of high degree stands wider than its surface by a factor of the degree, and a surface
+  every control point stands within `NET_TOL` (1e-6 mm) of its line's first, and the weights keep their ratios. That bounds the surface over every
+  span: it is within `NET_TOL` of its first control curve. Two rows may stand on opposite sides of that curve, so it is not a bound on the full width. The other way round it can miss: a net of high degree stands wider than its surface by a factor of the degree, and a surface
   that much under the tolerance goes on to the other checks. "All partials parallel" is still read at the 13 points, and the verdict stays sampled.
+- **The tolerance does not grow with the distance from the origin.** The pin's (and main's) second allowance, `1e-12 (1 + max |coordinate|)` of two corners, is gone from
+  this test: at `x = 2^26` it is 6.7e-5 mm, and a flat strip `2^-14` mm (6.1e-5, six zones) by 1 was called a curve there and not at `x = 0`. On main that took
+  knots 1 long; with the width read off the net it took any. Rounding is charged to the measure instead: a share of the distance between two stored points, and for a rational
+  net also a share of the coordinates, since it is evaluated from the stored `w P`. Where that share passes `NET_TOL` (about 1e9 mm out) nothing is shown.
+  `Flaw::Point` still has that allowance, as on main and in the pin.
 - **The body, short knots.** Where a net's or a rail's knot has no proved series its derivative is a difference, and the step was a share of `max(1, |t|)`.
   At `L` = 1e-5 the net's step was 23.3 mm of the edge and the row at the edge's end turned by 0.18 rad (`TrimShape` Sharp, `CurveShape`
   Radius); at 1e-4 it was 2 mm and 0.041 rad, which the check did not find; at 1e-6 the sampled rail stalled and the round was refused.
@@ -153956,6 +153961,8 @@ One block's spline edge, 20 long, on knots of length `L` from 1e-6 to 1e9, round
   1000.001, a station 5 mm from every cut was taken for one (on main too) and a mitre's row dropped. There the two points must also stand within `2 p SHORT_SPAN` of the control
   polygon's length (`p` the degree), what the parameter test allows at the end of a curve on even knots and legs over `[0, 1]`: 8e-3 mm on a cubic 222 long. Without the
   `p` a cap's station 4e-3 mm from the end knot of a clamped cubic (`pt-a3ca5c9db72efdf6#0`) became a row of its own, and a round proved on main was sampled. Stations nearer than the tolerance are one, as before.
+  The limit is a share of the whole polygon: on a long spine a station farther from a cut than the tolerance is still dropped, and on uneven or shifted knots
+  which stations the points are asked about at all depends on the parameters.
 - **Two other laws were tried over the difftest rows and left out.** A share of the whole knot length at every speed lost `pt-859a93d35e74df8c#0` under Sample
   (`trace_roll_on`). A share of the parameter that runs 1 mm lost it too, and turned `25836-round-tangent-chain-after-a-round-across-a-split-face#1`
   (`PcurveOffEdge`), `pt-5cba2cbe32c758ab#0` (`TrimShape` Sharp) and `pt-a3ca5c9db72efdf6#0` (proved, then sampled). Those rows hold only at main's step.
@@ -153968,5 +153975,5 @@ One block's spline edge, 20 long, on knots of length `L` from 1e-6 to 1e9, round
   20980's are 1.8 to 5 times tighter than the crossing's. Not added here.
 - tests: `a_spline_edges_blend_is_sound_whatever_its_parameters_speed` (Sample), `a_curve_is_told_by_its_width_whatever_the_knots`,
   `the_unit_is_neither_longer_than_the_curve_nor_lost_in_rounding`, `a_fast_span_between_the_points_read_counts`, `a_net_thin_but_for_its_weights_is_no_curve`,
-  `a_station_apart_on_the_spine_is_not_a_cut_near_in_parameter`.
+  `a_station_apart_on_the_spine_is_not_a_cut_near_in_parameter`, `a_narrow_strip_is_no_curve_wherever_it_stands`, `rounding_counts_against_a_thin_net`.
 - sampled: no new site. retries: none. Left: Prove refuses at 1e8 and 1e9 (`KnotLine`).

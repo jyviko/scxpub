@@ -7269,3 +7269,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin bce254529d, all fixes on): `WallFolds { largest: 1.46e-23 }` at (-20.446, -28.407, 30). Without the rounds it builds, 30698.146723; rounded with one hole 28615.565130, with two 29025.187852. Those three agree with the same sum.
 - scx (row PF7688): builds it in both modes, to 1e-9 of that sum.
 - Evidence: scx-offset `tests/rim_through_holes.rs`. Seen: pin bce254529d.
+
+### `narrow-strip-far-out-called-a-curve`
+
+**Far from the origin solidcore's surface check calls a sound narrow face a curve.**
+- Input: the flat strip `(2^26, u 2^-14, v)`, u and v in 0..1 (degree 1 net, every coordinate exact): 6.1e-5 mm wide, six zones, and 1 mm long, 67 m from the origin.
+- Truth: a rectangle. Its partials are square to each other, `2^-14` and 1 long, and the same strip at `x = 0` is sound.
+- solidcore (pin c72e97cac7, by reading, not run): `base_is_degenerate_curve` (surface/surface/p1.rs) also takes a partial as zero within `1e-12 (1 + max |coordinate|)`
+  of two corners where what it spans across the domain is within that too. At `2^26` that is 6.7e-5, so every `Su` is zero and the strip is a curve.
+- scx (row PF7499): the net against 1e-6 mm wherever it stands; rounding counts against the finding. Until then it had the pin's allowance.
+- Row: none. Evidence: scx-surface `health/tests.rs` `a_narrow_strip_is_no_curve_wherever_it_stands`.

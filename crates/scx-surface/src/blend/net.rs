@@ -4228,7 +4228,10 @@ const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 /// The parameters alone do not say so on a NURBS spine (row `PF7499`): its unit is an average
 /// and `|t|` moves with the knots' origin, so on uneven or shifted knots a share of them may
 /// run millimetres. There the points must be near too: within what the parameter test takes on
-/// even knots over `[0, 1]`, a unit and a `|t|` of one each ([`Spine::even_end_run`]).
+/// even knots over `[0, 1]`, a unit and a `|t|` of one each ([`Spine::even_end_run`]). That is a
+/// share of the whole control polygon, so on a long spine a station farther from a cut than
+/// `tolerance` can still be taken for it; and the first test is still the parameters', so on
+/// uneven or shifted knots which stations reach the second differs from curve to curve.
 fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
     let apart = || (spine.point(a) - spine.point(b)).length();
     let short = (b - a).abs() <= SHORT_SPAN * (spine.unit() + b.abs().max(a.abs()));

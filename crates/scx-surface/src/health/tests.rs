@@ -6,7 +6,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::{Flaw, internal_pole_of, net_turns_back, nurbs_health};
+use super::{Flaw, NET_TOL, internal_pole_of, net_turns_back, nurbs_health};
 
 fn clamped(degree: usize, interior: &[f64]) -> KnotVector {
     let mut k = vec![0.0; degree + 1];
@@ -456,6 +456,60 @@ fn a_net_thin_but_for_its_weights_is_no_curve() {
     };
     assert!(!flaws([1.0, 5.0, 1.0]).contains(&Flaw::Curve));
     assert_eq!(flaws([3.0, 3.0, 3.0]), vec![Flaw::Curve]);
+}
+
+/// Row `PF7499`: how narrow a curve is does not grow with the distance from the origin. A flat
+/// strip `2^-14` mm wide and 1 long, six zones, is sound at `x = 0` and at `x = 2^26`, narrow
+/// along `u` or along `v`, across knots `2^-10` or 1 long; one `1e-7` wide is a curve at each.
+#[test]
+fn a_narrow_strip_is_no_curve_wherever_it_stands() {
+    let wide = 1.0 / 16_384.0;
+    for x in [0.0, 67_108_864.0] {
+        for to in [1.0 / 1_024.0, 1.0] {
+            for along_u in [true, false] {
+                let strip = |wide: f64| {
+                    let short = KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
+                    let (u, v) = if along_u {
+                        (short, clamped(1, &[]))
+                    } else {
+                        (clamped(1, &[]), short)
+                    };
+                    #[allow(clippy::cast_precision_loss)]
+                    let s = surface(u, v, |i, j| {
+                        let (i, j) = if along_u { (i, j) } else { (j, i) };
+                        [x, wide * i as f64, j as f64]
+                    });
+                    nurbs_health(&s)
+                };
+                let case = format!("x {x:e}, knots {to:e}, along u {along_u}");
+                let sound = strip(wide);
+                assert!(sound.is_healthy(), "{case}: {sound:?}");
+                assert_eq!(strip(1e-7).flaws, vec![Flaw::Curve], "{case}");
+            }
+        }
+    }
+}
+
+/// Row `PF7499`: a rational surface is evaluated from `w P`, which stands a rounding of the
+/// coordinates off `P`. The net shows it thin where that rounding is far below the tolerance,
+/// and shows nothing where it is above; without weights the points are what is evaluated.
+#[test]
+fn rounding_counts_against_a_thin_net() {
+    let thin = |x: f64, weights: Option<[f64; 4]>| {
+        let points = [[x, 0.0, 0.0], [x, 0.0, 1.0], [x, 1e-7, 0.0], [x, 1e-7, 1.0]];
+        let s = NurbsSurface::new(
+            clamped(1, &[]),
+            clamped(1, &[]),
+            Net::new(2, 2, points.to_vec()).unwrap(),
+            weights.map(|w| Net::new(2, 2, w.to_vec()).unwrap()),
+        );
+        super::is_thin(&s.unwrap(), ParamAxis::U, NET_TOL)
+    };
+    let weights = Some([1.0, 3.0, 0.7, 2.1]);
+    let far = 17_179_869_184.0;
+    assert!(thin(0.0, weights) && thin(67_108_864.0, weights));
+    assert!(!thin(far, weights));
+    assert!(thin(0.0, None) && thin(far, None));
 }
 
 /// The unit normal of `s` at `uv` from the side `side`.

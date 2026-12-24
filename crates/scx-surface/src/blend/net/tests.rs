@@ -3100,8 +3100,8 @@ fn a_station_beside_a_cut_is_that_cut() {
     assert_eq!(kept(&[1.2, 1.9]), cuts);
 }
 
-/// Row `PF7499`: a station millimetres from every cut is its own, however near them its parameter
-/// stands: in a first span `2e-6` of the knots long that runs 10 of the spine's 20 mm, and on
+/// Row `PF7499`: on a spine 20 mm long a station 5 mm from every cut is its own, however near them
+/// its parameter stands: in a first span `2e-6` of the knots long that runs 10 of the 20 mm, and on
 /// knots a thousandth long far from zero. One near a cut on the spine as well is still that cut.
 #[test]
 fn a_station_apart_on_the_spine_is_not_a_cut_near_in_parameter() {
