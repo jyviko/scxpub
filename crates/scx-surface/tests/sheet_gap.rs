@@ -25,7 +25,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     CellPlace, Cylinder, GapError, Plane, Procedural, Region, Revolution, SheetGap, Short, Surface,
     Torus, WholeCell, sheet_surface_gap,
@@ -586,4 +586,68 @@ fn nets_of_a_whole_cylinder_with_their_seams_apart_lie_on_each_other() {
     };
     within(over(&b, &a, 1e-5), 0.0, 1e-5);
     exceeds(over(&wide, &a, 1e-5), 2e-5, 1e-5);
+}
+
+/// Row `PF7584`: a net flat but for a middle span one ulp wide, which rises to `0.5`. No
+/// parameter stands inside that span, so no point can be proved off; the bound must not read
+/// the flat span after it in its place and answer that the net is on the plane.
+#[test]
+fn a_bump_over_a_span_an_ulp_wide_is_not_missed() {
+    let a = 0.5_f64.next_up();
+    let b = a.next_up();
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let sheet = |u: KnotVector, xz: &[[f64; 2]]| {
+        let points = xz.iter().flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]]);
+        let net = Net::new(xz.len(), 2, points.collect()).unwrap();
+        Surface::from(NurbsSurface::new(u, line(), net, None).unwrap())
+    };
+    let from = sheet(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, a, a, b, b, 1.0, 1.0, 1.0]).unwrap(),
+        &[
+            [0.0, 0.0],
+            [0.5 * a, 0.0],
+            [a, 0.0],
+            [a, 1.0],
+            [b, 0.0],
+            [0.5 * (b + 1.0), 0.0],
+            [1.0, 0.0],
+        ],
+    );
+    let to = sheet(line(), &[[0.0, 0.0], [1.0, 0.0]]);
+    let r = charged(&from, &to, 1e-5).0;
+    assert!(matches!(r, Err(GapError::Undecided { .. })), "{r:?}");
+}
+
+/// Row `PF7584`: a polygon run along y whose last row ends `g` short of its first, its period
+/// stated. A flat strip across that opening is `g / 2` off it in the middle, which feet slid
+/// round through the stated period would hide.
+#[test]
+fn a_strip_over_the_opening_of_a_stated_period_is_off() {
+    let g = 1e-8;
+    let xz: [[f64; 2]; 6] = [
+        [g, 0.0],
+        [1.0 + g, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let line = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let sheet = |u: KnotVector, v: KnotVector, xz: &[[f64; 2]], [y0, y1]: [f64; 2]| {
+        let points = xz.iter().flat_map(|&[x, z]| [[x, y0, z], [x, y1, z]]);
+        let net = Net::new(xz.len(), 2, points.collect()).unwrap();
+        NurbsSurface::new(u, v, net, None).unwrap()
+    };
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+    let to = sheet(u, line(0.0, 1.0), &xz, [0.0, 1.0]);
+    let to = Surface::from(to.with_stated_period(ParamAxis::U).unwrap());
+    let ends = [[-0.1, 0.0], [0.1 + g, 0.0]];
+    let strip = sheet(line(0.0, 1.0), line(0.25, 0.75), &ends, [0.25, 0.75]);
+    let strip = Surface::from(strip);
+    exceeds(charged(&strip, &to, 1e-9).0, 0.5 * g, 1e-9);
+    within(
+        charged(&strip, &to, 0.6 * g).0,
+        0.5 * g * (1.0 - 1e-6),
+        0.6 * g,
+    );
 }

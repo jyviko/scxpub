@@ -250,9 +250,11 @@ fn places(
                         let [s, t] = where_in(map, aim);
                         at = [meet(at[0], along(u, s)), meet(at[1], along(v, t))];
                     }
-                    // A box of no width is in its neighbours' closure, where the cell has width.
+                    // A box of no width is in its neighbours' closure, where `from`'s part has
+                    // width. A part of none is the cell's touching a wrapped end of `from`: the
+                    // other end's points there may be others, so it is kept.
                     let gone = |x: Ivl, w: Ivl| x.lo > x.hi || (x.lo == x.hi && w.lo < w.hi);
-                    if gone(at[0], u) || gone(at[1], v) {
+                    if gone(at[0], whole[0]) || gone(at[1], whole[1]) {
                         continue;
                     }
                     let phi = corners(at, |x, y| {
@@ -267,7 +269,7 @@ fn places(
                         let e = 2.0 * near;
                         let (lo, hi) = (x.lo.max(b.lo - e), x.hi.min(b.hi + e));
                         let (a, z) = to.knot_vector(axis).ends();
-                        if to.period(axis).is_some() || lo > hi {
+                        if lo > hi {
                             x
                         } else {
                             Ivl::new(lo.clamp(a, z), hi.clamp(a, z))
@@ -356,6 +358,9 @@ fn where_in([a, b, c, d]: [f64; 4], aim: Ivl) -> [(f64, f64); 2] {
 }
 
 /// The difference over one block.
+// perf: a block costs its coefficients, about the square of the degrees' sum each way, and is
+// charged as one unit whatever they are (docs/88, PF7584), so a budget bounds the time less well
+// for two nets of high degree.
 fn composed_over(
     from: &NurbsSurface<3>,
     to: &NurbsSurface<3>,
@@ -606,8 +611,13 @@ fn difference(s: &[Bounded; 4], t: &[Bounded; 4]) -> Option<Difference> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
 mod tests {
+    use super::super::{Part, slid_bound};
     use super::*;
+    use crate::surface::Surface;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
 
     /// Every point of the unit square whose value is in the aim lies in the box, for forms that
     /// rise, fall, turn over between their sides or stand still along a side.
@@ -634,5 +644,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The polygon `xz` run along y over `[0, 1]`, its corners at the parameters `at`.
+    fn fence(xz: &[[f64; 2]], at: &[f64]) -> NurbsSurface<3> {
+        let (first, last) = (at[0], at[at.len() - 1]);
+        let knots = [&[first], at, &[last]].concat();
+        let points = xz.iter().flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]]);
+        NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(xz.len(), 2, points.collect()).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// A polygon that ends `G` short of where it starts, its period stated.
+    const G: f64 = 1e-8;
+    fn stated() -> NurbsSurface<3> {
+        let (g, z) = ([G, 0.0], [0.0, 0.0]);
+        fence(
+            &[g, [1.0 + G, 0.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, 0.0], z],
+            &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+        )
+        .with_stated_period(ParamAxis::U)
+        .unwrap()
+    }
+
+    fn feet(u: (f64, f64), v: (f64, f64)) -> [Point2; 4] {
+        [(u.0, v.0), (u.1, v.0), (u.0, v.1), (u.1, v.1)].map(|(x, y)| Point2::new(x, y))
+    }
+
+    /// Row `PF7584`: a strip lies in one plane with both ends of a net whose stated period joins
+    /// two rows `G` apart. The point of it midway in that gap is `G / 2` from the net, so neither
+    /// block may slide its foot across the gap and call the strip on the net.
+    #[test]
+    fn no_foot_slides_across_a_stated_period_whose_ends_stand_apart() {
+        let to = stated();
+        let strip = fence(&[[-0.1, 0.0], [0.1 + G, 0.0]], &[0.0, 1.0]);
+        let walk = Walk::of(&to, 1e-9);
+        let (u, v) = (Ivl::new(0.0, 1.0), Ivl::new(0.25, 0.75));
+        let found = walk.beside(0, 0.1, 4.9);
+        assert_eq!(found, 5.1);
+        let blocks = differences(
+            &strip,
+            &to,
+            (u, v),
+            &feet((4.9, found), (0.25, 0.75)),
+            &walk,
+        );
+        let blocks = blocks.unwrap();
+        assert_eq!(blocks.len(), 2);
+        let to = Surface::from(to);
+        for b in blocks {
+            let far = b.on.most(|x| norm(x).mag()).0;
+            let parts = [Part::Net(b.on)];
+            let slid = slid_bound(&to, (0.0, 0.0), &parts, b.feet, far).unwrap();
+            let bound = slid.upper;
+            assert!((0.499 * G..1e-6).contains(&bound), "{bound} {:?}", b.feet);
+        }
+    }
+
+    /// The same net as the one measured: a cell that starts at its wrapped end touches the last
+    /// row there and runs on from the first, `G` away. The row it touches is not in the closure
+    /// of what it runs on over, so it has a block of its own.
+    #[test]
+    fn a_wrapped_end_the_cell_only_touches_is_measured() {
+        let (from, v) = (stated(), Ivl::new(0.25, 0.75));
+        // From the first row's side: the last row's points are `G` off its end.
+        let to = fence(&[[G, 0.0], [1.0 + G, 0.0]], &[0.0, 1.0]);
+        let walk = Walk::of(&to, 1e-9);
+        let over = feet((0.0, 0.1), (0.25, 0.75));
+        let blocks = differences(&from, &to, (Ivl::new(5.0, 5.1), v), &over, &walk).unwrap();
+        let far = blocks.iter().map(|b| b.on.most(|x| norm(x).mag()).0);
+        assert!(far.fold(0.0, f64::max) >= 0.999 * G);
+        // And from the last row's side.
+        let to = fence(&[[-1.0, 0.0], [0.0, 0.0]], &[0.0, 1.0]);
+        let walk = Walk::of(&to, 1e-9);
+        let over = feet((0.9, 1.0), (0.25, 0.75));
+        let blocks = differences(&from, &to, (Ivl::new(-0.1, 0.0), v), &over, &walk).unwrap();
+        let far = blocks.iter().map(|b| b.on.most(|x| norm(x).mag()).0);
+        assert!(far.fold(0.0, f64::max) >= 0.999 * G);
     }
 }

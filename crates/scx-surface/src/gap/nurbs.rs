@@ -96,8 +96,12 @@ fn parts(kv: &KnotVector, t: Ivl, o: Ivl) -> Option<(Vec<Part>, bool)> {
         .iter()
         .zip(ends.iter().skip(1))
         .map(|(&a, &b)| {
-            let span = kv.span(a + (b - a) / 2.0, Approach::Above).ok()?;
-            Some((o, Ivl::new(a, b), span))
+            // The span that runs up from the low end. The middle of ends an ulp apart is one of
+            // them, and at the high one the span after this part's.
+            let span = kv.span(a, Approach::Above).ok()?;
+            let (lo, hi) = (*kv.knots().get(span)?, *kv.knots().get(span + 1)?);
+            let holds = (lo <= a || lo <= dlo) && (b <= hi || dhi <= hi);
+            holds.then_some((o, Ivl::new(a, b), span))
         })
         .collect::<Option<Vec<_>>>()?;
     Some((out, c1))

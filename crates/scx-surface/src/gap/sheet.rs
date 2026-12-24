@@ -55,7 +55,9 @@
 //! M_u| r_u + |m . M_v| r_v`: third order, and what `to`'s partials do along `to` itself (a pace
 //! that jumps at a knot) costs nothing. Where the box leaves `to`'s domain the map stops at the
 //! side, the fixed point is there, and what it falls short of its aim by is added at `to`'s pace
-//! (second order, in the cells along that side alone).
+//! (second order, in the cells along that side alone). A net's domain is its knots' even where it
+//! has a period: Brouwer asks for a continuous `T`, and the two end rows of a net whose period is
+//! only stated may stand apart ([`sides`]).
 //!
 //! **Two nets** are composed instead ([`difference`]), a cell of many knot spans at once, and
 //! cut one direction at a time.
@@ -1285,11 +1287,7 @@ fn slid_bound(
     // The box the feet are looked for in, a quarter larger than the least `r = |(a, b) . D| + |I -
     // (a, b) . M| r` with `M` over the box of `phi` alone, kept in the domain; where that has no
     // `r`, a larger box has none.
-    let dom = t.domain();
-    let sides = [dom.u, dom.v].map(|d| match d {
-        ParamDomain::Bounded(e) => Some((e.min(), e.max())),
-        _ => None,
-    });
+    let sides = sides(t, feet)?;
     let [[k00, k01], [k10, k11]] = turned(near);
     let det = (1.0 - k00) * (1.0 - k11) - k01 * k10;
     if !(k00 < 1.0 && k11 < 1.0 && det > 0.0) {
@@ -1351,6 +1349,34 @@ fn slid_bound(
         off.term_u + cost[0] * du.term_u + cost[1] * dv.term_u,
         off.term_v + cost[0] * du.term_v + cost[1] * dv.term_v,
     )))
+}
+
+/// The ends in each direction of the rectangle about `feet` a foot may slide in: `t` is continuous
+/// over it. A net's is its knots' in a periodic direction too, taken along by the whole periods
+/// the feet are off by: a period may be stated of a net whose two end rows stand apart
+/// ([`NurbsSurface::with_stated_period`]), so nothing slides across them. A formula's periodic
+/// direction is an angle, continuous all round, and has none. `None` where the feet are on both
+/// sides of a net's end.
+fn sides(t: &Surface, feet: [Ivl; 2]) -> Option<[Option<(f64, f64)>; 2]> {
+    let Surface::Nurbs(n) = t else {
+        let dom = t.domain();
+        return Some([dom.u, dom.v].map(|d| match d {
+            ParamDomain::Bounded(e) => Some((e.min(), e.max())),
+            _ => None,
+        }));
+    };
+    let one = |axis: ParamAxis, f: Ivl| {
+        let (a, b) = n.knot_vector(axis).ends();
+        let inside = a <= f.lo && f.hi <= b;
+        let Some(p) = n.period(axis).filter(|_| !inside) else {
+            return Some((a, b));
+        };
+        let o = Ivl::from(((f.mid() - a) / p).floor()) * Ivl::from(p);
+        let (lo, hi) = ((Ivl::from(a) + o).hi, (Ivl::from(b) + o).lo);
+        (lo <= f.lo && f.hi <= hi).then_some((lo, hi))
+    };
+    let [u, v] = feet;
+    Some([Some(one(ParamAxis::U, u)?), Some(one(ParamAxis::V, v)?)])
 }
 
 /// The two directions' of each, together.
