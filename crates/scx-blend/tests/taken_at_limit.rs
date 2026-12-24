@@ -399,6 +399,11 @@ fn a_top_beside_curved_sides_closes_to_its_ridge() {
             (0.0, false, false),
             (0.5e-5, false, false),
         ] {
+            // chamfers that leave a strip beside a curved side are refused at their corners (row
+            // `BL9`): not this test's
+            if chamfered && strip {
+                continue;
+            }
             let b = round_sided(ends);
             let top = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
             let size: f64 = limit + off;
@@ -432,6 +437,14 @@ fn a_top_beside_curved_sides_closes_to_its_ridge() {
                 let said = (o.done.report.warnings.iter())
                     .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
                     .count();
+                // the volume the ridge takes past the size asked is within what is recorded
+                let moved = (round_sided_blended(ends, chamfered, size).0 - want).abs();
+                let held: f64 = o.done.body.removed().iter().map(|r| r.bound).sum();
+                if warned && !(moved <= held && held <= 0.1) {
+                    cases
+                        .0
+                        .push(format!("{what}: {moved} moved, {held} recorded"));
+                }
                 if said != usize::from(warned) || o.done.body.removed().len() != said {
                     let w = &o.done.report.warnings;
                     cases.0.push(format!("{what}: warned {w:.300?}"));
