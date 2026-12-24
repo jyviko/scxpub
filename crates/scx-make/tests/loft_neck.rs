@@ -423,7 +423,8 @@ fn a_neck_out_of_proportion_says_how_far_it_moved_the_section() {
                 continue;
             };
             let dom = n.domain();
-            let at = |u: f64, v: f64| n.point([u, v], [Approach::Above; 2]).unwrap();
+            let at =
+                |u: f64, v: f64| Point3::from_array(n.point([u, v], [Approach::Above; 2]).unwrap());
             let (mut lo, mut hi) = (dom.y_min(), dom.y_max());
             if at(dom.x_min(), lo).z > 1.0 {
                 continue;
@@ -439,7 +440,10 @@ fn a_neck_out_of_proportion_says_how_far_it_moved_the_section() {
                 }
             }
             for k in 0..=64 {
-                let p = at(dom.x_min() + dom.width() * f64::from(k) / 64.0, lo);
+                let p = at(
+                    dom.x_min() + (dom.x_max() - dom.x_min()) * f64::from(k) / 64.0,
+                    lo,
+                );
                 let (x, y) = (p.x.abs() - 0.1, p.y.abs() - b);
                 // From the rectangle's boundary, inside it or outside.
                 let d = if x <= 0.0 && y <= 0.0 {

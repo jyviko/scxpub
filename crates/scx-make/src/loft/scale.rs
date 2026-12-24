@@ -120,7 +120,7 @@ pub(super) fn scale(
                     let once = sign != last && open.is_some_and(|o| o.rises == Some(sign));
                     if !once && (sign != last || open.is_some()) {
                         let (from, to) = open.map_or((c.from, c.from), |o| (o.from, o.to));
-                        unsure = unsure.or(Some(f64::midpoint(from, to)));
+                        unsure = unsure.or_else(|| Some(f64::midpoint(from, to)));
                     }
                     last_from = c.from;
                     (last, open) = (sign, None);
