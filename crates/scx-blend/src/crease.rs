@@ -162,6 +162,7 @@
 //! overflow in the plan or another chain rounding an edge of the face a round is off, unless
 //! every two regions are proved apart (`apart`, row `PF836`: [`RollWhy::Interacts`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -208,7 +209,9 @@ use crate::{
     PlanError, RollWhy, Size, WallCause, law_at_wedge,
 };
 
+mod nets;
 mod own_seam;
+pub(crate) use nets::Nets;
 mod rings;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
 pub(crate) use tip::Tip;
@@ -865,6 +868,7 @@ fn walled_off(
                 ask,
                 edge,
                 false,
+                &Nets::default(),
                 &mut flats,
                 budget,
                 cx,
@@ -1403,6 +1407,7 @@ pub(crate) fn past_sides(
             ask,
             *e,
             false,
+            &Nets::default(),
             &mut flats,
             budget,
             cx,
@@ -2122,6 +2127,7 @@ fn cut_rounds(
                 ask,
                 link.sole(),
                 off,
+                &Nets::default(),
                 &mut flats,
                 budget,
                 cx,
@@ -2984,6 +2990,7 @@ fn take(
         if solids(&done.body) == 0 {
             return Err(refuse(RollWhy::KeepsNothing { edge: first.edge }));
         }
+        let cut = without_rewritten(&at, &done.body, &done.changes);
         for &i in &tool.members {
             let Some(r) = rounds.get(i) else {
                 continue;
@@ -3019,21 +3026,21 @@ fn take(
             // traced back to it through the steps so far (row PF5598, as
             // [`crate::room::opened`])
             if r.turned.is_some()
-                && let Some(face) = strayed(body, step, plan, r, walls, &done.changes, &others)
+                && let Some(face) = strayed(body, step, plan, r, walls, &cut, &others)
             {
                 return Err(refuse(RollWhy::Blocked { face }));
             }
             // a run-on that changed a face farther off answers the refusal it had before
             let ran = pasts.map(|p| p.map(|(g, _)| g));
             if let Some(v) = ran_on
-                && ran_past(body, step, plan, r, &ran, &done.changes, &others).is_some()
+                && ran_past(body, step, plan, r, &ran, &cut, &others).is_some()
             {
                 return Err(refuse(RollWhy::Cap { vertex: v }));
             }
             // a region run off a face across its cliff that changed a face farther off: the
             // roll's refusal (row BL16-rest)
             let cliffs = cliffs_of.get(i).copied().unwrap_or([None; 2]);
-            if let Some(face) = ran_past(body, step, plan, r, &cliffs, &done.changes, &others) {
+            if let Some(face) = ran_past(body, step, plan, r, &cliffs, &cut, &others) {
                 return Err(refuse(RollWhy::Blocked { face }));
             }
             // a convex region that opened other air (a closed hollow, or past a sealed
@@ -3067,7 +3074,7 @@ fn take(
                 .into_iter()
                 .flatten()
             {
-                if changed_on((&at, changes.as_ref()), g, &done.changes) {
+                if changed_on((&at, changes.as_ref()), g, &cut) {
                     return Err(refuse(RollWhy::Crowded { vertex: v }));
                 }
             }
@@ -3143,13 +3150,23 @@ fn take(
     // its definition from its own section, or its pick would be told as not honoured though the
     // face made along it is there (row PF7129)
     let mut own: BTreeMap<EdgeId, Blend> = BTreeMap::new();
+    let mut nets = Nets::new(cx.promotes());
     for r in rounds.iter().filter(|r| r.blend.is_none()) {
         for &(chain, edge, k) in &r.arcs {
             if traced(plan, chain, edge).is_none()
                 && let Some(ask) = asks.get(k)
-                && let Some(blend) = blend_of(body, k, ask, edge, budget, cx)?
             {
-                own.insert(edge, blend);
+                // on the balls and planes the arc's nets are, as its round was read (PF6508)
+                nets.read_beside(
+                    body,
+                    [edge],
+                    cx.doc.resolution().approx().mm(),
+                    budget,
+                    cx.stop,
+                )?;
+                if let Some(blend) = blend_of(body, k, ask, edge, &nets, budget, cx)? {
+                    own.insert(edge, blend);
+                }
             }
         }
     }
@@ -3335,6 +3352,7 @@ pub(crate) fn tangent_ring(
         ask,
         link.sole(),
         false,
+        &Nets::default(),
         &mut flats,
         budget,
         cx,
@@ -3647,7 +3665,7 @@ pub(crate) fn solids(body: &Brep) -> usize {
 
 /// The round's definition of `edge` alone, its supports the edge's faces as the round
 /// stands on them (a chain whose trace kept no run, research 80 `BL15t`); `None` where the
-/// section is not one this module reads.
+/// section is not one this module reads. A net in `nets` is read as what it is there.
 ///
 /// # Errors
 ///
@@ -3657,15 +3675,16 @@ pub(crate) fn blend_of(
     ask_index: usize,
     ask: &BlendAsk,
     edge: EdgeId,
+    nets: &Nets,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Blend>, InsertError> {
     let mut flats = Flats::default();
-    Ok(
-        section(body, 0, ask_index, ask, edge, true, &mut flats, budget, cx)?
-            .ok()
-            .and_then(|r| r.blend),
-    )
+    Ok(section(
+        body, 0, ask_index, ask, edge, true, nets, &mut flats, budget, cx,
+    )?
+    .ok()
+    .and_then(|r| r.blend))
 }
 
 /// The round of `edge`: its section from the edge's faces and the ask's size.
@@ -3677,6 +3696,7 @@ fn section(
     ask: &BlendAsk,
     edge: EdgeId,
     off: bool,
+    nets: &Nets,
     flats: &mut Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -3766,7 +3786,7 @@ fn section(
                 },
             },
             // or a sphere or torus about the axis: a wall in every plane through it
-            Some(t) => match body.face(f).map(scx_brep::Face::surface) {
+            Some(t) => match nets.surface(body, f) {
                 Some(s) if about_axis(&t, s, tol) => Some(s.clone()),
                 Some(s) if matches!(ask.section, Section::Circle | Section::Chord) => {
                     meridian(&t, s, start, tol).and_then(|(centre, radius)| {
@@ -3932,7 +3952,7 @@ fn section(
                     &reading,
                     wedge,
                     size,
-                    |_| None,
+                    |f| nets.of(f),
                     budget,
                     cx.stop,
                 ) {
@@ -7142,6 +7162,47 @@ fn changed_off(
     None
 }
 
+/// `changes`, a Boolean's edit from `at` to `out`, less the net faces it wrote as the plane,
+/// cone or ball each is (geometry promotion, row `PF6194`) and did not cut: the Boolean writes
+/// every net of its result so, however far from the region, and the face keeps its edges, each
+/// as it was. For the checks of what a region reached ([`changed_off`], [`changed_on`]; row
+/// PF6508).
+///
+/// perf: a pass over the edges of the faces replaced, on each region's Boolean.
+fn without_rewritten<'c>(at: &Brep, out: &Brep, changes: &'c Changes) -> Cow<'c, Changes> {
+    let edges = |b: &Brep, f: FaceId| -> Option<Vec<Vec<(EdgeId, Sense)>>> {
+        Some(
+            b.face(f)?
+                .record()
+                .loops
+                .iter()
+                .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+                .collect(),
+        )
+    };
+    let rewritten = |f: FaceId| {
+        let net = |b: &Brep| {
+            b.face(f)
+                .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+        };
+        let same = |(e, _): &(EdgeId, Sense)| match (at.edge(*e), out.edge(*e)) {
+            (Some(a), Some(b)) => a.shape() == b.shape(),
+            _ => false,
+        };
+        net(at)
+            && !net(out)
+            && edges(at, f).is_some_and(|was| {
+                was.iter().flatten().all(same) && edges(out, f).is_some_and(|now| now == was)
+            })
+    };
+    if !changes.faces.replaced.iter().any(|(f, _)| rewritten(*f)) {
+        return Cow::Borrowed(changes);
+    }
+    let mut cut = changes.clone();
+    cut.faces.replaced.retain(|(f, _)| !rewritten(*f));
+    Cow::Owned(cut)
+}
+
 /// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any
 /// piece or new face of `at` it went to through the steps so far (`so_far`; `None`: `at` is
 /// `body`): the `besides_of` reading in [`take`] (row PF5610, the lineage of [`changed_off`]).
@@ -9584,6 +9645,7 @@ pub(crate) fn floor_gone(
             ask,
             link.sole(),
             off,
+            &Nets::default(),
             &mut flats,
             budget,
             cx,

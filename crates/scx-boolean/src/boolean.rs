@@ -431,7 +431,7 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let mut sampling = Sampling::new(cx.settings.proofs);
+    let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, found) = meet_sampling(
         ops,
         facts,

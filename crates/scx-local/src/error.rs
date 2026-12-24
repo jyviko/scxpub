@@ -616,6 +616,9 @@ impl fmt::Display for DomeUnsupported {
                 f,
                 "the outline's star shape was not decided on an edge within {limit} subdivisions"
             ),
+            Self::WeightRange { .. } => f.write_str(
+                "the outline's curves have weights too far apart to be written as one curve",
+            ),
         }
     }
 }
