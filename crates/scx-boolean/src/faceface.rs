@@ -2749,6 +2749,200 @@ fn walls_cross(
         .any(|f| bounds_a_crossing(ix, side, rim, f))
 }
 
+/// PF6397: the edge a section's piece runs along because the walls either side of it touch: an
+/// edge through a tangent merged point, between the piece's face of that side and a wall `w` that
+/// touches the piece's face of the other side, `g`, with the whole piece within `reach` of `w`.
+///
+/// Two walls whose lens is thinner than the resolution are one place there, and the closed form
+/// reads them as one touch. A cap that ends one of them meets the other where it meets its own:
+/// at its rim. Read against the rim alone, a slanted cap was cut again by the other wall, for the
+/// lens's cut in the cap's plane is wider than the lens is thick by one over the cosine of the
+/// slant (two rods of radius 5 sunk 8e-6, one capped at 45 degrees: 1.13e-5 inside the rim), and
+/// the cut met no other. So the walls' own answer decides for the cap too. Where they cross
+/// (a lens as deep as the resolution, or a union's leaning rods) the piece is a crossing's, kept.
+///
+/// The piece must come back to that edge, so that the two close a lens: a merged point that ends it
+/// is on the edge (`ends`), and an open end, where the closed form's curve runs out past the rim,
+/// has left the cap through `w` over the edge, within the piece ([`leaves_over`]). One that goes on
+/// to another edge parts a sliver from the face that is as long as it is, though its wall touches `g` all along (a groove's round
+/// lying a hair off a wedge's face), and is kept.
+///
+/// The walls are asked over `w`'s box grown to hold the whole piece: every point of it is within
+/// `far` of the merged point, on `w`'s edge, so its foot on `w` is within `2 far + reach` of that
+/// box along `w` (an arc is at most `pi / 2` chords). A wall that runs on smooth from the piece's
+/// own face (a face cut in its own plane) is so read where the piece is, and crosses there.
+// perf: an enclosed height over a wall for each open end, and one between. For a kept piece of a pair with a tangent merged point on an edge of either face: one
+// curve-surface gap search per wall across that edge, and one closed form where the piece is
+// within the reach of it.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn along_a_touch(
+    ops: Operands<'_>,
+    points: [&[Point]; 2],
+    near: &[usize],
+    of: &[Of<'_>; 2],
+    curve: &Curve,
+    (t, ends): (&Extent1d, [Option<usize>; 2]),
+    (reach, unites): (f64, bool),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Side, EdgeId)>, BooleanError> {
+    let [oa, ob] = *of;
+    let marks =
+        [(ends[0], t.min()), (ends[1], t.max())].map(|(i, x)| (i.map(|i| merged(points, i)), x));
+    let lens = if unites {
+        analytic::ThinLens::Cross
+    } else {
+        analytic::ThinLens::Touch
+    };
+    let mut asked: Vec<(Side, FaceId)> = Vec::new();
+    for &i in near {
+        let Some(q) = merged(points, i).filter(|q| q.tangent) else {
+            continue;
+        };
+        for (k, (mine, other)) in [(oa, ob), (ob, oa)].into_iter().enumerate() {
+            // The point's edges round the face; a closed rim's own vertex on the contact (its
+            // wall's seam there) is on that rim too.
+            let on_edge = |p: &Point, ed: Edge<'_>| {
+                p.on.get(k).into_iter().flatten().any(|o| match *o {
+                    On::Edge { edge, .. } => edge == ed.id(),
+                    On::Vertex(v) => ed.ends().contains(&v),
+                    On::Face { .. } => false,
+                })
+            };
+            let rims = (mine.face.uses().map(Use::edge))
+                .filter(|&ed| on_edge(q, ed))
+                .filter(|&ed| {
+                    (marks.iter()).all(|(p, _)| p.is_none_or(|p| p.is_some_and(|p| on_edge(p, ed))))
+                });
+            for ed in rims {
+                let e = ed.id();
+                for fin in ed.fins().filter(|fin| fin.face != mine.face.id()) {
+                    if asked.contains(&(mine.side, fin.face)) {
+                        continue;
+                    }
+                    asked.push((mine.side, fin.face));
+                    let Some(w) = ops.of(mine.side).face(fin.face) else {
+                        continue;
+                    };
+                    let (Some(we), Some(ge)) = (w.uv_box(), other.face.uv_box()) else {
+                        continue;
+                    };
+                    let Some(far) = farthest(curve, *t, q.at) else {
+                        continue;
+                    };
+                    let along = 2.0 * far + reach;
+                    let Some(we) = scx_surface::grown_to_hold(w.surface(), we, along) else {
+                        continue;
+                    };
+                    if !leaves_over(w, ed, curve, (t, ends.map(|i| i.is_none())), q.at) {
+                        continue;
+                    }
+                    let aim = Aim::Against(reach);
+                    match curve_surface_gap(curve, t, w.surface(), aim, budget, stop) {
+                        Ok(gap) if gap.exceeds(reach) == Some(false) => {}
+                        Err(GapError::Undecided {
+                            why: Short::Stopped,
+                            ..
+                        }) => return Err(BooleanError::Cancelled),
+                        Ok(_) | Err(_) => continue,
+                    }
+                    budget.charge(1)?;
+                    let g = other.face;
+                    let (sides, extents, accs) = match mine.side {
+                        Side::A => (
+                            [w.surface(), g.surface()],
+                            [&we, &ge],
+                            [w.accuracy(), g.accuracy()],
+                        ),
+                        Side::B => (
+                            [g.surface(), w.surface()],
+                            [&ge, &we],
+                            [g.accuracy(), w.accuracy()],
+                        ),
+                    };
+                    let [p, r] = accs;
+                    let rims = analytic::Rims::default();
+                    let met = ops.closed_form_lens(sides, extents, p, r, rims, lens)?;
+                    if let Closed::Solved(Intersection::Pieces { curves, points }) = met
+                        && !(curves.is_empty() && points.is_empty())
+                        && curves.iter().all(|c| c.contact == Contact::Tangent)
+                    {
+                        return Ok(Some((mine.side, e)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the piece `t` of `curve` is proved to cross the wall `w` between a place on it by `q` and
+/// each of its ends that is `open`, whose own nearest point of the edge `ed` is within the edge.
+/// `true` for a piece with no open end.
+///
+/// The place is one on the piece, the same for both ends: `q`'s foot where the piece holds it, else
+/// the piece's end nearer `q`. Each side is read by an enclosure of the point's height over the wall
+/// ([`crate::guard::height_over_wall`]) that is past the wall's own accuracy: the curve is
+/// connected, so with the place and an end on opposite sides it crosses the wall between them, on
+/// the piece; with both ends open, once either side of the place. The curve's crossings off the
+/// piece say nothing of it. Where a height is not told (its rounding is that of the place's distance
+/// from the wall's origin, 1e-10 at a radius of 1e6), or the wall has no such reading, the piece is
+/// not known to leave there.
+fn leaves_over(
+    w: Face<'_>,
+    ed: Edge<'_>,
+    curve: &Curve,
+    (t, open): (&Extent1d, [bool; 2]),
+    q: Point3,
+) -> bool {
+    let tips = || {
+        let ends = [t.min(), t.max()].into_iter().zip(open);
+        ends.filter_map(|(x, open)| open.then_some(x))
+    };
+    if tips().next().is_none() {
+        return true;
+    }
+    let EdgeShape::Curve {
+        curve: rim,
+        interval,
+    } = ed.shape()
+    else {
+        return false;
+    };
+    let beside = |x: f64| {
+        let foot = rim.invert(curve.point(x), Some(interval));
+        foot.is_ok_and(|x| x.is_inside())
+    };
+    if !tips().all(beside) {
+        return false;
+    }
+    // A closed curve's foot is given in the turn that starts at the piece's first end.
+    let Ok(read) = curve.invert(q, Some(t)) else {
+        return false;
+    };
+    let at = read.foot().at;
+    let place = if (t.min()..=t.max()).contains(&at) {
+        at
+    } else {
+        let [first, last] = [t.min(), t.max()].map(|x| curve.point(x).distance(q));
+        if first <= last { t.min() } else { t.max() }
+    };
+    let told = w.accuracy().map_or(0.0, |a| a.length().mm());
+    let outside = |x: f64| {
+        let h = crate::guard::height_over_wall(w.surface(), curve, x)?;
+        (h.mig() > told).then_some(h.lo > 0.0)
+    };
+    outside(place).is_some_and(|inner| tips().all(|x| outside(x) == Some(!inner)))
+}
+
+/// An upper bound on how far any point of `curve` over `t` is from `p`: the start's distance and
+/// the length. `None` where the length has no finite bound.
+fn farthest(curve: &Curve, t: Extent1d, p: Point3) -> Option<f64> {
+    let start = curve.point(t.min()).distance(p);
+    let length = curve.length_bracket(t, start).ok()?.upper;
+    Some((start + length) * (1.0 + gamma(8))).filter(|x| x.is_finite())
+}
+
 /// Whether the edge `ed` of `side` bounds a wall that crosses the wall `f` of the other side in
 /// two lines (PF6253, [`OwnCrossings`]): it meets `f` on those lines alone, and no stretch of it
 /// lies on `f`, though between them it may stand within the coincidence of `f` all along. The same
@@ -7042,11 +7236,7 @@ fn pairs<'o>(
         // A union keeps a lens under the tolerance between leaning cylinders as their
         // crossing, as main builds it; the other selections read it as one touch and leave
         // it out, named (PF4035; the 12-14 ruling on sub-resolution lenses by operation).
-        // The lens of two walls that cross closes past their rims on this pair (PF7021):
-        // the one decision of the walls' crossing holds here too.
-        let lens = if ix.crossings.close_the_lens(fa, fb) {
-            analytic::ThinLens::Closing
-        } else if found.pinch.is_some_and(crate::mouth::Pinch::unites) {
+        let lens = if found.pinch.is_some_and(crate::mouth::Pinch::unites) {
             analytic::ThinLens::Cross
         } else {
             analytic::ThinLens::Touch
@@ -9535,6 +9725,28 @@ fn sections(
                 .is_err()
         {
             *verdict = Verdict::Keep;
+        }
+    }
+    // PF6397: a piece kept inside a cap, though all of it lies in the lens of the cap's own wall
+    // and the other body's wall, which those two read as one touch, runs along the rim
+    // ([`along_a_touch`]).
+    if !(opened || welded) {
+        for ((t, verdict), &ends) in judged.iter_mut().zip(&held) {
+            if *verdict == Verdict::Keep
+                && let Some((side, e)) = along_a_touch(
+                    ops,
+                    points,
+                    near,
+                    of,
+                    &curve,
+                    (t, ends),
+                    (reach, unites),
+                    budget,
+                    stop,
+                )?
+            {
+                *verdict = Verdict::Along(side, e);
+            }
         }
     }
     for ((t, verdict), ends) in judged.into_iter().zip(held) {
@@ -15707,5 +15919,168 @@ mod kept_at_touch_tests {
             panic!("a moved image taken")
         };
         assert!(at.distance(Point3::new(0.0, 1e-3 / 4.0, 0.0)) < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod leaves_over_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::{Document, EdgeShape};
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::math::TWO_PI;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Surface;
+    use scx_testkit::bodies::made;
+
+    use super::leaves_over;
+
+    /// A curve that starts inside a rod's wall leaves over its rim only where its end is told to
+    /// be outside: one that ends on the wall, an ulp to either side of it, is on neither side.
+    #[test]
+    fn an_end_on_the_wall_to_rounding_has_not_left_over_it() {
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+        let rod = made::cylinder(&frame, mm(5.0), mm(20.0), &Document::default())
+            .unwrap()
+            .body;
+        let wall = (rod.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let rim = (rod.edges())
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                    if c.frame().origin().z > 10.0)
+            })
+            .unwrap();
+        let at = |x: f64| Point3::new(x, 0.0, 20.0);
+        let curve = Curve::Line(Line::new(at(0.0), Vec3::X).unwrap());
+        let leaves = |from: f64, to: f64| {
+            let t = Extent1d::spanning(from, to).unwrap();
+            leaves_over(wall, rim, &curve, (&t, [to < from, from < to]), at(from))
+        };
+        let inside = 5.0 - 8e-6;
+        assert!(leaves(inside, 5.0 + 1e-6));
+        assert!(leaves(5.0 + 1e-6, inside));
+        assert!(!leaves(inside, 5.0 - 1e-6));
+        for end in [5.0_f64.next_down(), 5.0, 5.0_f64.next_up()] {
+            assert!(!leaves(inside, end), "{end:?}");
+            assert!(!leaves(end, inside), "{end:?}");
+            assert!(!leaves(end, 5.0 + 1e-6), "{end:?}");
+        }
+    }
+
+    /// 1235Q: a line that stays outside a wall of radius 1e6 all along, its feet on the wall
+    /// rounded by more than its ends stand off it. `x^2 + (y - R)^2 - R^2` on the line
+    /// `y = 1e-9 x - 1e-12` is `(x - 1e-3)^2 + 1e-6 + y^2` to 1e-12, so it leaves nothing. One that
+    /// does pass through that wall is still told.
+    #[test]
+    fn a_line_beside_a_great_wall_has_not_left_over_it() {
+        let mm = Length::from_mm;
+        let r = 1e6;
+        let frame = Frame::new(Point3::new(0.0, r, 0.0), Vec3::Z, -Vec3::Y).unwrap();
+        let rod = made::cylinder(&frame, mm(r), mm(20.0), &Document::default())
+            .unwrap()
+            .body;
+        let wall = (rod.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let rim = (rod.edges())
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                    if c.frame().origin().z < 10.0)
+            })
+            .unwrap();
+        let leaves = |p: Point3, q: Point3| {
+            let way = (q - p).normalized().unwrap().as_vec();
+            let curve = Curve::Line(Line::new(p, way).unwrap());
+            let t = Extent1d::new(0.0, p.distance(q)).unwrap();
+            leaves_over(wall, rim, &curve, (&t, [false, true]), p)
+        };
+        let (p, q) = (Point3::new(0.0, -1e-12, 0.0), Point3::new(2e-3, 1e-12, 0.0));
+        assert!(!leaves(p, q));
+        assert!(!leaves(q, p));
+        let (inside, outside) = (Point3::new(0.0, 8e-6, 0.0), Point3::new(0.0, -1e-6, 0.0));
+        assert!(leaves(inside, outside));
+        assert!(leaves(outside, inside));
+    }
+
+    /// The rod of radius 5 on z, its wall and its rim at z = 0, asked of the piece `t` of `curve`
+    /// beside the rim's point (5, 0, 0).
+    fn by_the_rim(curve: &Curve, t: [f64; 2], open: [bool; 2]) -> bool {
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, -Vec3::X).unwrap();
+        let rod = made::cylinder(&frame, mm(5.0), mm(20.0), &Document::default())
+            .unwrap()
+            .body;
+        let wall = (rod.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let rim = (rod.edges())
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                    if c.frame().origin().z < 10.0)
+            })
+            .unwrap();
+        let t = Extent1d::new(t[0], t[1]).unwrap();
+        leaves_over(wall, rim, curve, (&t, open), Point3::new(5.0, 0.0, 0.0))
+    }
+
+    /// 1239L: the line `(5 - 1e-6, s, 0)` is `s^2 / 10 - 1e-6` over the wall, so it crosses at
+    /// `s = +-sqrt(1e-5)`, 3.162e-3. A piece past that crossing has not left over the wall, though
+    /// the line's foot by the rim's point, at `s = 0`, is inside; one that holds it has. Run either
+    /// way, with the other end on the rim or open too. A piece open at both ends leaves only with
+    /// a crossing either side of the place between them.
+    #[test]
+    fn a_piece_past_the_lines_crossing_has_not_left_over_the_wall() {
+        let line =
+            |way: Vec3| Curve::Line(Line::new(Point3::new(5.0 - 1e-6, 0.0, 0.0), way).unwrap());
+        let (on, back) = (line(Vec3::Y), line(-Vec3::Y));
+        let asked = |[a, b]: [f64; 2], [p, q]: [bool; 2]| {
+            let told = by_the_rim(&on, [a, b], [p, q]);
+            assert_eq!(
+                told,
+                by_the_rim(&back, [-b, -a], [q, p]),
+                "{a} {b}, reversed"
+            );
+            told
+        };
+        for open in [[true, true], [false, true], [true, false]] {
+            assert!(!asked([0.004, 0.006], open), "{open:?}");
+        }
+        // over the crossing: the place at the foot, and at the piece's end nearer it
+        assert!(asked([0.0, 0.006], [false, true]));
+        assert!(asked([0.002, 0.006], [false, true]));
+        assert!(!asked([0.002, 0.006], [true, true]));
+        assert!(!asked([0.0, 0.002], [false, true]));
+        // over both crossings
+        assert!(asked([-0.006, 0.006], [true, true]));
+        assert!(!asked([-0.002, 0.006], [true, true]));
+    }
+
+    /// The same of a circle, whose foot is read in the piece's own turn. It has radius 1, stands
+    /// beside the rod and dips 1e-6 into it at the rim's point: at the angle `a` from there it is
+    /// `(1 / 2 + 1 / 10) a^2 - 1e-6` over the wall, so it crosses at 1.291e-3 either way.
+    #[test]
+    fn a_circles_piece_is_read_in_its_own_turn() {
+        let frame = Frame::new(Point3::new(6.0 - 1e-6, 0.0, 0.0), Vec3::Z, -Vec3::X).unwrap();
+        let circle =
+            Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
+        for turn in [-TWO_PI, 0.0, TWO_PI, 2.0 * TWO_PI] {
+            let asked =
+                |a: f64, b: f64, open: [bool; 2]| by_the_rim(&circle, [turn + a, turn + b], open);
+            assert!(asked(-0.002, 0.002, [true, true]), "{turn}");
+            assert!(asked(0.0, 0.002, [false, true]), "{turn}");
+            assert!(asked(-0.002, 0.0, [true, false]), "{turn}");
+            assert!(asked(0.0005, 0.002, [false, true]), "{turn}");
+            assert!(asked(-0.002, -0.0005, [true, false]), "{turn}");
+            for open in [[true, true], [false, true], [true, false]] {
+                assert!(!asked(0.0015, 0.002, open), "{turn} {open:?}");
+                assert!(!asked(-0.002, -0.0015, open), "{turn} {open:?}");
+            }
+        }
     }
 }
