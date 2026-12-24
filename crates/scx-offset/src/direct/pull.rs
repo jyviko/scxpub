@@ -6,7 +6,11 @@
 //! ruling D129). The prism under the footprint is subtracted, so it takes
 //! only the material there and leaves a pocket or a step. The face it met,
 //! which nobody picked, stays, and so does the stock behind a hole
-//! through the post. A pull that ends flush leaves one joined face.
+//! through the post that ends where the post does. Past the end of any
+//! other hole in the end the stock under it would stand as a post: a
+//! body of planes takes the hole's floor along ([`crate::planar::past_ends`],
+//! before this rule), and any other is refused for now (row PF8500), read
+//! from the sides of the cut that still stand ([`advance_over`]). A pull that ends flush leaves one joined face.
 //!
 //! The rule is chosen from the input: every wall beside an end is square
 //! to it, and one end at least reaches a parallel face across a wall: one
@@ -265,19 +269,6 @@ pub(crate) fn past_flush(
     if !reached {
         return Ok(None);
     }
-    // The footprint keeps the gap a hole leaves in it, and past the hole's floor the stock under
-    // it would stand as a post: refused until the floor goes along (row PF8500). On a body of
-    // planes alone it does ([`crate::planar::past_ends`]).
-    if !crate::planar::takes(b, asks) {
-        let past: Vec<FaceId> = asks
-            .iter()
-            .filter(|&&(id, d)| crate::planar::cuts_past_floor(b, id, -d.mm()))
-            .map(|a| a.0)
-            .collect();
-        if !past.is_empty() {
-            return Err(super::topology(&past));
-        }
-    }
     let open: BTreeSet<FaceId> = feet
         .iter()
         .flatten()
@@ -419,7 +410,7 @@ fn less(
         Frame::toward_first(at, out, &[Vec3::X, Vec3::Y]).ok_or_else(|| super::topology(&[id]))?;
     let span = scx_make::Span::new(Length::from_mm(0.), Length::from_mm(height));
     let tool = prism(b, id, outline, &frame, span, cx, budget)?;
-    let (made, _) = cut(b, (id, own), &tool, &[], cx, budget)?;
+    let (made, _) = cut(b, (id, own), &tool, [&[]], cx, budget)?;
     Ok(super::own(made))
 }
 

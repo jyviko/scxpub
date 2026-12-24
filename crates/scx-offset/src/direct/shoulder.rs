@@ -221,6 +221,8 @@ pub(super) struct Prism {
     body: Brep,
     /// Its caps at the start and the end of the span.
     caps: [FaceId; 2],
+    /// The sides in the holes of its region, by hole.
+    gaps: Vec<Vec<FaceId>>,
     region: Region,
 }
 
@@ -243,6 +245,7 @@ pub(super) fn prism(
         .map_err(|e| super::feature::construction(&e))?;
     Ok(Prism {
         caps: [made.faces.start, made.faces.end],
+        gaps: made.faces.walls.into_iter().skip(1).collect(),
         body: made.body,
         region,
     })
@@ -275,20 +278,20 @@ pub(super) fn own_faces(b: &Brep, end: Face<'_>) -> BTreeSet<FaceId> {
 }
 
 /// `b` less the part of `tool` in the lumps `own` bound, faces of what
-/// is left of the end's lump, and `tool`'s faces `caps` as the operand's
-/// that was taken off. `id` is the face a refusal names.
+/// is left of the end's lump, and each set of `tool`'s faces `named` as the
+/// operand's that was taken off. `id` is the face a refusal names.
 ///
 /// # Errors
 ///
 /// The Booleans', and [`OffsetError::NoSolid`] where nothing is left.
-pub(super) fn cut(
+pub(super) fn cut<const N: usize>(
     b: &Brep,
     (id, own): (FaceId, &BTreeSet<FaceId>),
     tool: &Prism,
-    caps: &[FaceId],
+    named: [&[FaceId]; N],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<(Done<Moved>, BTreeSet<FaceId>), OffsetError> {
+) -> Result<(Done<Moved>, [BTreeSet<FaceId>; N]), OffsetError> {
     let invalid = || super::topology(&[id]);
     let lumps = lumps(b, own);
     let zone = b.resolution().zone().mm();
@@ -316,13 +319,13 @@ pub(super) fn cut(
     } else {
         None
     };
-    let caps: BTreeSet<FaceId> = match &inside {
-        Some(part) => caps
+    let named = named.map(|faces| match &inside {
+        Some(part) => faces
             .iter()
             .flat_map(|&c| part.changes.faces.kept(c))
             .collect(),
-        None => caps.iter().copied().collect(),
-    };
+        None => faces.iter().copied().collect(),
+    });
     let off = inside.as_ref().map_or(&tool.body, |part| &part.body);
     let made = super::stage(
         cx,
@@ -337,7 +340,7 @@ pub(super) fn cut(
     if made.body.lumps().next().is_none() {
         return Err(OffsetError::NoSolid);
     }
-    Ok((made, caps))
+    Ok((made, named))
 }
 
 /// The face of the end's own lump that the sweep of `region` stops on,
@@ -376,6 +379,33 @@ fn stops_on(
         }
     }
     Ok(None)
+}
+
+/// The sides of `tool` in the holes of the end `id`, but where what the hole shows is the stock the
+/// post stands on ([`crate::planar::stock_behind`]).
+fn open_gaps(b: &Brep, id: FaceId, tool: &Prism) -> Vec<FaceId> {
+    if tool.gaps.is_empty() {
+        return Vec::new();
+    }
+    let zone = b.resolution().zone().mm();
+    let kept: Vec<Point3> = crate::planar::stock_behind(b, id)
+        .into_iter()
+        .flat_map(|l| l.uses().map(|u| u.start().point()))
+        .collect();
+    let on_kept = |f: FaceId| {
+        tool.body.face(f).is_some_and(|f| {
+            f.uses().any(|u| {
+                kept.iter()
+                    .any(|&p| (u.start().point() - p).length() <= zone)
+            })
+        })
+    };
+    tool.gaps
+        .iter()
+        .filter(|hole| !hole.iter().any(|&f| on_kept(f)))
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// [`advance`] over `outline`, in the support's plane, for the support's
@@ -418,7 +448,17 @@ pub(super) fn advance_over(
         )?;
         (made.kind(), BTreeSet::from([ahead]))
     } else {
-        cut(b, (id, own), &tool, &[ahead], cx, budget)?
+        let gaps = open_gaps(b, id, &tool);
+        let (made, [caps, gaps]) = cut(b, (id, own), &tool, [&[ahead], &gaps], cx, budget)?;
+        // A side of the tool in a hole of the end bounds stock only past the hole's own end.
+        let stands =
+            |o: &Origin| matches!(o, Origin::Operand(_, Entity::Face(f)) if gaps.contains(f));
+        let faces = &made.changes.faces;
+        let created = faces.created.iter().any(|c| c.1.iter().any(stands));
+        if created || faces.merged.iter().any(|m| m.taken.iter().any(stands)) {
+            return Err(invalid());
+        }
+        (made, caps)
     };
     // The end is what the cap left, by its lineage: another face of the
     // body may lie in the same plane.

@@ -449,22 +449,17 @@ fn outer(l: Loop<'_>) -> bool {
     l.record().is_outer(l.face().surface()) != Some(false)
 }
 
-/// Whether the cut of `f` by `travel` passes the floor of a hole in it on a body that is not all
-/// planes, where the floor is not taken along yet (row PF8500): the face's own footprint would
-/// leave the stock under the floor standing. Read one wall deep: a floor behind a wider chamber
-/// is not found. A hole through a post that ends where the post does is not asked, as in
-/// [`Front::stands_on`].
-pub(crate) fn cuts_past_floor(body: &Brep, f: FaceId, travel: f64) -> bool {
+/// The inner loops of the plane face `f` whose gap a cut of its footprint leaves standing by right:
+/// a hole through a post that ends on the stock where every wall of the post does (as in
+/// [`Front::stands_on`], on any body whose walls there are square to the face).
+pub(crate) fn stock_behind(body: &Brep, f: FaceId) -> Vec<Loop<'_>> {
     let tol = body.resolution().zone().mm();
     let Some((face, (p, out))) = body
         .face(f)
         .and_then(|f| Some((f, crate::thin::outward_plane(f)?)))
     else {
-        return false;
+        return Vec::new();
     };
-    if face.loops().nth(1).is_none() {
-        return false;
-    }
     // How deep each tread across `wall` lies.
     let treads = |wall: Loop<'_>| -> Vec<f64> {
         wall.face()
@@ -476,7 +471,7 @@ pub(crate) fn cuts_past_floor(body: &Brep, f: FaceId, travel: f64) -> bool {
             .map(|(q, _)| (p - q).dot(out))
             .collect()
     };
-    let stands_on = |own: f64| {
+    let ends = |own: f64| {
         face.loops()
             .filter(|l| outer(*l))
             .flat_map(Loop::uses)
@@ -485,10 +480,8 @@ pub(crate) fn cuts_past_floor(body: &Brep, f: FaceId, travel: f64) -> bool {
     };
     face.loops()
         .filter(|l| !outer(*l))
-        .flat_map(Loop::uses)
-        .flat_map(across)
-        .flat_map(treads)
-        .any(|z| z > tol && z < travel - tol && !stands_on(z))
+        .filter(|l| l.uses().flat_map(across).flat_map(treads).any(ends))
+        .collect()
 }
 
 /// The solid `face` bounds.

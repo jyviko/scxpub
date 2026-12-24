@@ -307,8 +307,8 @@ fn a_turned_body_is_no_different() {
     }
 }
 
-/// A round hole's floor is not taken along yet (row PF8500), and the move is refused past it. Short
-/// of the floor it builds, and so does a round tube sunk into its plate.
+/// The end of a round hole is not taken along yet (row PF8500), and the move is refused past it.
+/// Short of the end it builds, and so does a round tube sunk into its plate.
 #[test]
 fn a_top_moved_past_a_round_holes_floor_is_refused() {
     let rod = |o: [f64; 3], r: f64, h: f64| {
@@ -322,6 +322,25 @@ fn a_top_moved_past_a_round_holes_floor_is_refused() {
     let b = less(&stock(), &[rod([15., 15., 40.], 3., 30.)]);
     moved(&b, 60., -15., 1200. * 45. - PI * 9. * 5.);
     refused(&b, 60., -30.);
+    // Wider below its mouth, round and square; short of the chamber's floor it builds.
+    let mouth = rod([15., 15., 45.], 3., 30.);
+    let round = less(&stock(), &[mouth.clone(), rod([15., 15., 40.], 6., 10.)]);
+    moved(&round, 60., -15., 1200. * 45. - PI * 36. * 5.);
+    refused(&round, 60., -30.);
+    let square = block([9., 9., 40.], [21., 21., 50.]);
+    refused(&less(&stock(), &[mouth, square]), 60., -30.);
+    // A drill's tip has no floor.
+    let tip = |z: f64| {
+        let at = Frame::new(Point3::new(20., 20., z), Vec3::Z, Vec3::X).unwrap();
+        run(Proofs::Prove, |cx| {
+            scx_make::cone(&at, [mm(0.), mm(3.)], mm(3.), cx)
+        })
+        .unwrap()
+        .body
+    };
+    let boss = with(&plate(), &[rod([20., 20., 20.], 6., 20.)]);
+    let drilled = less(&boss, &[rod([20., 20., 30.], 3., 20.), tip(27.)]);
+    refused(&drilled, 40., -25.);
     let post = with(&plate(), &[rod([20., 20., 20.], 6., 20.)]);
     let tube = less(&post, &[rod([20., 20., 20.], 3., 30.)]);
     moved(&tube, 40., -25., 1600. * 20. - PI * (36. - 9.) * 5.);

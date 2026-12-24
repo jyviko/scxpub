@@ -161203,6 +161203,7 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   the plate stops in it or passes it; the ring a tube cuts in its plate.
 - **Refused.** `TopologyChanges` where the top or floor reaches out past the face's own outline (an
   arm over the plate's side), and where a cut comes near another solid of the body.
-- **Round holes.** `direct/pull.rs` cut the footprint past a round hole's floor (36282.7433 for
-  36000). It refuses there until the floor goes along (PF8500). The reading is one wall deep: a floor
-  behind a wider chamber is not found.
+- **Round holes.** `direct/pull.rs` cut the footprint past a round hole's end (36282.7433 for
+  36000). A cut is now refused where a side it made in a hole of the face still stands after it, so
+  a chamber under the hole and a drill's tip are found too, until the hole's end goes along (PF8500).
+  A hole through a post that ends where the post does is not asked: its pin stays (D129).
