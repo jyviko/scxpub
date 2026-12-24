@@ -126,6 +126,7 @@ point five_rings_bosses_nurbs
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":255,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":255,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
+  twin scx PF7836 verdict right=analytic
   twin pin PF7836 verdict right=analytic
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
