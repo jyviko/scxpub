@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Closed forms over a whole turn of a circle or ellipse against a cylinder: how far it stands from
 //! the wall, and how far from the image of a sinusoid in the wall's uv ([`AngleWave2`]). No search:
 //! both distances are trigonometric polynomials whose vector coefficients are taken in intervals, so
