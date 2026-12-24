@@ -564,3 +564,96 @@ fn a_seam_on_an_asked_arcs_circle_is_no_edge_of_its_end_and_one_beside_it_is() {
         }
     }
 }
+
+/// The upright rounded with 4 as above, the ball's seam at 30 degrees parting the round's foot. The
+/// foot is nearest the pole, 1.657 off it, on one piece alone. Only one round over both pieces
+/// takes the pole and the seam with it. One piece planned alone, or the two with 1 and 2 in either
+/// order, leaves the seam an edge of the corner, as with a ball too small for the pole.
+#[test]
+fn a_seam_stays_an_edge_where_no_one_round_covers_both_sides_of_it() {
+    let foot = |deg: f64| {
+        let (s, c) = fmath::sin_cos(deg.to_radians());
+        let (x, y) = (4.0 - 4.0 * c, 4.0 - 4.0 * s);
+        [x, y, (2500.0 - x * x - y * y).sqrt()]
+    };
+    for (joined, up) in [(true, 60.0), (false, 25.0)] {
+        let sharp = on_pole(joined, 30.0);
+        let edge = edge_at(&sharp, [0.0, 0.0, up]);
+        let b = round(&sharp, &[edge], 4.0).expect("the upright");
+        let near = edge_at(&b, foot(45.0));
+        let [far] = [foot(5.0), foot(85.0)]
+            .map(|p| edge_at(&b, p))
+            .into_iter()
+            .filter(|&e| e != near)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("joined {joined}: the seam parts the foot once");
+        };
+        let ends = |e| b.edge(e).expect("an edge").ends();
+        let v = *ends(near)
+            .iter()
+            .find(|v| ends(far).contains(v))
+            .expect("the seam's foot");
+        let seam = b
+            .edges()
+            .find(|e| {
+                let mut f = e.fins().map(|f| f.face);
+                e.ends().contains(&v) && f.next() == f.next()
+            })
+            .expect("the seam")
+            .id();
+        let ask = |edges: &[scx_brep::EdgeId], r| BlendAsk {
+            edges: edges.to_vec(),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let planned = |asks: &[BlendAsk], case: &str| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let plan = scx_blend::plan(&b, asks, mm(1e-5), &mut budget, &Stop::new());
+            let plan = plan.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let corner = plan
+                .corner(v)
+                .expect("the seam's foot is an end or a joint");
+            corner.others().contains(&seam)
+        };
+        let built = |asks: &[BlendAsk], proofs| {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            blend_with(&b, asks, &BlendOptions::default(), &mut cx).map(|b| b.done.body)
+        };
+        let one = [ask(&[near, far], 2.0)];
+        for (case, asks, stays) in [
+            ("one ask of 2", one.to_vec(), false),
+            ("one ask of 1", vec![ask(&[near, far], 1.0)], true),
+            ("the far piece", vec![ask(&[far], 2.0)], true),
+            ("the near piece", vec![ask(&[near], 2.0)], true),
+            ("2 and 2", vec![ask(&[far], 2.0), ask(&[near], 2.0)], false),
+        ] {
+            let case = format!("joined {joined}, {case}");
+            assert_eq!(planned(&asks, &case), stays, "{case}");
+        }
+        for (n, f) in [(1.0, 2.0), (2.0, 1.0)] {
+            let (n, f) = (ask(&[near], n), ask(&[far], f));
+            for asks in [vec![n.clone(), f.clone()], vec![f, n]] {
+                let case = format!("joined {joined}, {asks:?}");
+                assert!(planned(&asks, &case), "{case}");
+                let got = built(&asks, Proofs::Prove).map(|b| b.faces().count());
+                let name = got.expect_err("two sizes on one arc").name();
+                assert_eq!(name, "blend_too_large", "{case}");
+            }
+        }
+        // a blend of one piece runs on over the seam to the other: the same solid
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let [want, by_far, by_near] = [&one[..], &[ask(&[far], 2.0)], &[ask(&[near], 2.0)]]
+                .map(|asks| {
+                    let case = format!("joined {joined}, {asks:?}, {proofs:?}");
+                    let got = built(asks, proofs).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    checked(&got, proofs, &case)
+                });
+            assert!((by_far - want).abs() < 2e-6, "{by_far}, {want}");
+            assert!((by_near - want).abs() < 2e-6, "{by_near}, {want}");
+        }
+    }
+}

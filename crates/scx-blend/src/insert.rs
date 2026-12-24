@@ -13976,7 +13976,10 @@ fn wraps(body: &Brep, at: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<Wrap> {
     for (i, &(arc, ask, asked)) in ends.iter().enumerate() {
         let pieces = asks.get(ask).map_or_else(
             || vec![arc],
-            |a| crate::ball_seam::run(at, arc, crate::plan::Reach::of_ask(a)),
+            |a| {
+                let reach = crate::plan::Reach::of_ask(a);
+                crate::ball_seam::run(at, arc, reach, |e| ask_of(e).is_some())
+            },
         );
         let other = ends
             .iter()

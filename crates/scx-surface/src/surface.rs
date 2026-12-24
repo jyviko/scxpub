@@ -573,9 +573,7 @@ impl Surface {
         // a ball bends alike everywhere, at its poles too, where its chart's partials do not say
         // so (row PF7490)
         if let Self::Sphere(s) = self {
-            let k = s.radius().mm().recip();
-            let out = n.dot(s.point(uv) - s.frame().origin()) > 0.0;
-            return Some([if out { -k } else { k }; 2]);
+            return Some([s.curvature(uv); 2]);
         }
         let jet = self.curvature_jet(uv, side);
         let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
@@ -1595,6 +1593,27 @@ pub(crate) mod tests {
             let s = Surface::from(ball);
             for v in [0.0, 0.1, 0.5, 0.999, 1.0] {
                 let got = s.principal_curvatures(Point2::new(0.3, v), [Approach::Above; 2]);
+                assert_eq!(got, Some([k, k]), "{sense:?}, v {v}");
+            }
+        }
+    }
+
+    /// Row `PF7490`: a small ball so far out that its placed points round to its centre bends as it
+    /// does at home, at its equator, at its poles and past one, where its chart's normal turns.
+    #[test]
+    fn a_ball_far_out_bends_as_at_home() {
+        let far = Point3::new(17_592_186_044_416.0, 0.0, 0.0); // 2^44
+        let frame = Frame::new(far, Vec3::Z, Vec3::X).unwrap();
+        for (sense, k) in [(Sense::Forward, -1024.0), (Sense::Reversed, 1024.0)] {
+            let ball = Sphere::new(frame, Length::from_mm(1.0 / 1024.0), sense).unwrap();
+            assert_eq!(
+                ball.point(Point2::new(0.0, 0.5)),
+                far,
+                "rounded to the centre"
+            );
+            let s = Surface::from(ball);
+            for (v, k) in [(0.5, k), (0.0, k), (1.0, k), (1.1, -k), (-0.1, -k)] {
+                let got = s.principal_curvatures(Point2::new(0.0, v), [Approach::Above; 2]);
                 assert_eq!(got, Some([k, k]), "{sense:?}, v {v}");
             }
         }

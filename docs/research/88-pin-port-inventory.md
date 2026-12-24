@@ -161409,7 +161409,8 @@ longer counts it (`ball_seam.rs`, `plan::corner_edges`). Each is read from the b
 1. **The corner is on the ball's pole.** Every meridian ends there; the seam has no direction of its own.
 2. **The pole is inside the band** a rolling ball takes off, at a smooth joint of an open chain. The rail passes beyond the pole. Closed edges had this rule
    (`short_seam`, the pin's `seams_short_of_rails`); both now read one function, `short_seam::ball_off`, against a plane or a cylinder in closed form. The open chain asks for
-   more: strictly between the edge's end planes, on both sides of the ball's face, and by more than the zone. At the limit, for a chamfer, and against any other surface the
+   more: one round of one constant radius over both edges beside the seam, asked or the pieces of one wrapped arc; strictly between that edge's end planes, on both sides of the
+   ball's face, and by more than the zone. A piece planned alone, or two pieces of two sizes, leaves the seam an edge. At the limit, for a chamfer, and against any other surface the
    seam stays an edge.
 3. **The seam runs on along the asked arc**, both on one stored circle: centre, radius and plane equal, not within a tolerance. The rail runs beside it. Where a seam is
    turned off the arc by a rounding the Boolean lays the arc on the seam's own circle, so this holds there too; a thousandth of a degree off it does not.
@@ -161418,16 +161419,18 @@ longer counts it (`ball_seam.rs`, `plan::corner_edges`). Each is read from the b
   longitude, from the pole to where it first meets the new boundary. Nothing is turned. A pole left inside the face gets its seam, one an edge runs on over is parted
   there with its line between, one the blend takes goes with its seam.
 - **PF7490, cut.** `Surface::principal_curvatures` had no answer at a ball's pole, where the chart is singular, so the corner fell to the N x N fill. A ball now answers
-  `1/R` everywhere.
+  `1/R` everywhere, its sign the chart's own (`Sphere::curvature`): the sense, turned past a pole. A placed point says nothing of it far out, where it rounds to the ball's centre.
 - **Why not everywhere.** The first form left out every ball seam at a corner. Its full run lost a ball's rim, valleys and a groove that build on main: their seams are
   crossed, and have to stay.
-- **Counts**, 696 blends in each mode (a 20 x 20 post joined to or cut from a ball of 50, nine sets of edges, the ball's axis along the post and square to it two ways; wedges of
+- **Counts**, 696 blends in each mode, main 5f0da7f54e (a 20 x 20 post joined to or cut from a ball of 50, nine sets of edges, the ball's axis along the post and square to it two ways; wedges of
   a ball; a ball's rim, notched; four balls' valleys; a groove; two turned boxes), alike in Prove and in Sample:
   | | main | 1 | 1, 2 | 1 to 3 | with the curvature |
   |---|---|---|---|---|---|
   | built | 534 | 590 | 592 | 612 | 618 |
 
-  None lost, no volume or count changed, no clean body unclean. 24 more bodies (the ball's axis through the notch's end) are not made: the Boolean refuses `HornPole`.
+  None lost, no volume or count changed, no clean body unclean. 24 more bodies (the ball's axis through the notch's end) were not made: the Boolean refused `HornPole`.
+  On main a2abd89270 they are, and with the band asked of one round over both pieces: main 542 in Prove and 546 in Sample, here 638 and 642, none lost, as without that condition. The 24 have
+  the volumes of the same solids with the axis elsewhere; 4 of them (the notch's end turned 2 and 3 degrees, seam 90) are refused `blend_trim` in Prove and built in Sample, as on main.
 - **Volumes** by quadrature written without the kernel, met to the 6 decimals printed, at every seam:
   | Edges | joined r 2 | joined r 4 | cut r 2 | cut r 4 |
   |---|---|---|---|---|
@@ -161448,7 +161451,8 @@ longer counts it (`ball_seam.rs`, `plan::corner_edges`). Each is read from the b
   (3) builds where the net's circle is laid by the turned placement and is refused `blend_corner` at home and moved, as on main.
 - Undecided under Prove: one new body, all three joined, r 4, seam 30 (a pair of rounds, `SsiRefused`), as with the seam elsewhere.
 - Tests: `sphere_pole_named` (the 96 in both modes; the upright at either pole; two uprights on one seam; either side of (2) and of (3) at home, moved and turned, with the
-  net's twin), `surface::tests::a_balls_poles_bend_as_the_rest_of_it`.
+  net's twin; one piece of a parted foot planned alone, and the two with 1 and 2 in either order), `surface::tests::a_balls_poles_bend_as_the_rest_of_it` and
+  `a_ball_far_out_bends_as_at_home`. A blend asked on one piece runs on over the seam to the other (pin #2864) and is the solid of both.
 - forgone: the pin's `sphere_seam_turns_off_corners`, which turns the seam. sampled: none. retries: none. splits: none.
 - slow-downs: none found. Instructions of the blend alone (test profile, r 4 unless said, Prove, main / here, measured with 1 to 3 on ec9bbf1661): the post's far upright
   2007 M / 2007 M, its foot joined 2042 M / 2042 M, off the pole 2265 M, 1308 M and 10541 M alike, a valley's crossing 2443 M and a groove 971 M alike. New: the upright,
