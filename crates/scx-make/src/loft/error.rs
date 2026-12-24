@@ -339,7 +339,7 @@ pub enum LoftRefusal {
         /// Which section.
         section: usize,
     },
-    /// The nearest point of a section in space has no fraction of its curve that reads back as it:
+    /// The nearest point of a section has no fraction of its curve that reads back as it, in space:
     /// the curve runs farther between one double and the next than the search answers to, as on a
     /// knot span far shorter than its curve's interval.
     PointNotHeld {

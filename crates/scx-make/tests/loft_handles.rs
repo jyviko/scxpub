@@ -453,6 +453,35 @@ fn a_profile_is_read_at_a_fraction_and_back() {
     assert_eq!(profile_fraction(&[], p2(0.0, 0.0), None), Ok(None));
 }
 
+/// Lines that are not joined, each from `(0, k)` to `(10, k)`: the end of one and the start of the
+/// next are different places, and each is named by a number that reads back as it, with its own
+/// distance. Held to one line, a point past its end is that end.
+#[test]
+fn the_ends_at_an_open_joint_are_told_apart() {
+    for n in [2_u32, 3, 7, 49, 100] {
+        let line = |k: u32| {
+            let y = f64::from(k);
+            Segment::line(p2(0.0, y), p2(10.0, y))
+        };
+        let lines: Vec<Segment> = (0..n).map(line).collect();
+        for k in 0..n {
+            let y = f64::from(k);
+            for (from, on) in [
+                (p2(0.0, y), p2(0.0, y)),
+                (p2(10.0, y), p2(10.0, y)),
+                (p2(11.0, y), p2(10.0, y)),
+            ] {
+                for hint in [None, Some(k as usize)] {
+                    let (f, gap) = profile_fraction(&lines, from, hint).unwrap().unwrap();
+                    let back = profile_point(&lines, f).unwrap();
+                    assert!(back.distance(on) < 1e-12, "{n} {k}: {back:?} for {from:?}");
+                    assert!((gap - from.distance(on)).abs() < 1e-12, "{n} {k}: {gap}");
+                }
+            }
+        }
+    }
+}
+
 /// The same squares with no connector pair every point with its like. A connector from the
 /// first square's first corner to the other's third folds the walls, so the pairing is refused
 /// as the loft is (the pin refuses it too, `WallsFold { section: 0 }`, since #27055).

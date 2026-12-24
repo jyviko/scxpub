@@ -40,6 +40,9 @@ use super::section::{
 use super::sheet::open_curves;
 use crate::error::MakeError;
 
+/// How near two points are the same place, as a share of the largest coordinate: what a spline's
+/// search for its nearest point answers to ([`scx_curve::Curve::invert_within`]).
+pub(super) const NEAR: f64 = 1e-12;
 /// Points tried on each knot span of a section's curve before the golden sections (the pin's
 /// nine).
 const SPAN_SAMPLES: u32 = 8;
@@ -118,13 +121,17 @@ pub fn profile_point(segments: &[Segment], fraction: f64) -> Result<Point2, Loft
 }
 
 /// The fraction (0 to 1) of a curve drawn as `segments` of equal share nearest `point`, and how
-/// far it is: on every segment, or on segment `hint` alone where it is one of them. `None` for
-/// no segments.
+/// far the point at that fraction is ([`profile_point`] reads it as the nearest point): on every
+/// segment, or on segment `hint` alone where it is one of them. `None` for no segments.
+///
+/// A joint's fraction is the start of the segment after it. Where that starts somewhere else (the
+/// segments are not joined there), the end of the one before is given by the last number that
+/// still names that segment.
 ///
 /// # Errors
 ///
 /// [`LoftRefusal::NotFinite`] for a point that is not finite; [`LoftRefusal::Degenerate`] for a
-/// segment of no length.
+/// segment of no length; [`LoftRefusal::PointNotHeld`] where no number names the segment.
 pub fn profile_fraction(
     segments: &[Segment],
     point: Point2,
@@ -138,11 +145,36 @@ pub fn profile_fraction(
     let hint = hint.filter(|h| *h < pieces.len());
     #[allow(clippy::cast_precision_loss)] // a count of segments
     let n = pieces.len() as f64;
-    Ok(nearest_piece(&pieces, point, hint).map(|(i, t, gap)| {
-        #[allow(clippy::cast_precision_loss)] // an index among them
-        let at = (i as f64 + t) / n;
-        (at, gap)
-    }))
+    let Some((segment, t, _)) = nearest_piece(&pieces, point, hint) else {
+        return Ok(None);
+    };
+    #[allow(clippy::cast_precision_loss)] // an index among them
+    let guess = (segment as f64 + t) / n;
+    let own = segments.get(segment).map(|s| s.point_at(t));
+    let mut best: Option<(f64, f64, f64)> = None;
+    for f in beside(guess) {
+        let (named, _) = share(segments.len(), f);
+        let read = profile_point(segments, f)?;
+        let off = own.map_or(f64::INFINITY, |on| read.distance(on));
+        let size = read.to_vec().length().max(1.0);
+        if (named == segment || off <= NEAR * size) && best.is_none_or(|b| off < b.0) {
+            best = Some((off, f, read.distance(point)));
+        }
+    }
+    match best {
+        Some((_, f, gap)) => Ok(Some((f, gap))),
+        None => Err(LoftError::Refused(LoftRefusal::PointNotHeld {
+            section: 0,
+            segment,
+        })),
+    }
+}
+
+/// `guess` and the two doubles on each side of it, kept in 0 to 1: a joint belongs to one of its
+/// two sides, and a rounding can cross it.
+pub(super) fn beside(guess: f64) -> [f64; 5] {
+    let (down, up) = (guess.next_down(), guess.next_up());
+    [guess, down, up, down.next_down(), up.next_up()].map(|f| f.clamp(0.0, 1.0))
 }
 
 /// The points the skin of the loft through `sections` pairs with `point` on section `section`:
