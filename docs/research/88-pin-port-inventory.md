@@ -154609,7 +154609,7 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 
 **Not told here.** Main answers one coincident region of a tiny window in up to nine pieces; that is as it was.
 
-**Tests** (`general/tests/tiny_windows.rs`, all six red on main): `sheets_that_cross_at_an_angle_in_a_small_window_are_no_coincident_piece`,
+**Tests** (`general/tests/tiny_windows.rs`; red on main, but for the one of sheets that lie together, which holds what was right): `sheets_that_cross_at_an_angle_in_a_small_window_are_no_coincident_piece`,
 `a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing`, `half_a_degree_tells_a_piece_from_a_crossing`,
 `sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece`, `sheets_that_lie_together_in_a_small_window_are_coincident`,
 `a_loft_s_strips_beside_a_pleat_are_no_coincident_piece`.
@@ -157714,6 +157714,69 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF7639 as built (12-23): a foot on part of a net is sought on that part
+
+**Cause.** `Out::place` sought a point's foot on the field side's whole net and then asked whether it lies in the extent. A
+net that crosses itself, asked against itself over two extents, has two places at every point of the crossing. The search
+gave the one in the other extent, every point read as outside, and the answer was empty, which callers take as proof
+that nothing meets.
+
+**Rule.** `feet_on`: a net asked over part of its domain, and not proved planar over the whole of it, is cut to its extent
+before the trace, and feet are sought on the cut. A net planar as a whole has one place at a point and is not cut. The
+choice is made from the net, never after a foot. The cut is made in floating point, so it is another net: it is only where feet
+are sought, and how far it lies from the face at most (`bezier::restriction_error`, proved from the net's own points) is charged to every
+distance proved with it (`Placed::apart`). Where that is more than the rounding of the part's points, or not proved, the net is not cut.
+
+**Pin** (bce254529d, all fixes on): both intersectors find the one line (x 4, y 0.382840, as tall as the extents share).
+
+**Tests** (`general/tests/own_crossing.rs`): `a_net_that_crosses_itself_meets_itself_between_two_extents` (red before for the
+straight hook over all six pairs of extents, either order; its two cells cut out as nets of their own, and a bent hook, were right and stay so),
+`cells_of_a_net_that_do_not_meet_share_nothing`.
+
+**Left.** `touch_end` and `crosses_at` still seek feet on the whole net. So does a net asked across its seam: `to_nurbs` makes the two
+lines there one, and that move is not charged, so such a net is not cut, and one that also crosses itself is answered as before.
+
+## PF7608 as built (12-23): a line over a face's corner is found, or proved to miss, however short the stretch
+
+**Cause.** Where a traced span's two ends lie past two sides that meet, `crossed` tried 63 fixed places along it. A line over
+the corner for less than a 64th of the span fell between them and was dropped: a wall over the corner of a skewed patch
+for 2e-6 to 1e-3 of its side was answered with nothing, not a touch.
+
+**Rule.** Over a plane or a net, `nearest_cross` halves the stretch that may come nearest the face until a point lies on it or
+every stretch is proved to miss it. The proofs, each with the chord's bend and both ends' rounding allowed for: by distance (the
+two ends are farther from the face, together, than the chord is long), or by a plane (through the foot of one end, with all the
+face on one side of it and both ends on the other). The face is held by its own control points over the extent, cut at the extent's own
+ends with their errors (`bezier::patches_within`), a plane's by its four corners enclosed. A plane's distance is read from the same
+planes, in intervals: the foot as evaluated only names the plane. Each point of the net side pays, in both proofs, for how far it may lie
+from its exact place: the box that holds the exact one, from the stored control points at its own parameters (`Surface::box_over`). The size
+of the evaluated point says too little: control points 2^40 out can sum to a point at the origin that is 2^-14 off. With no such box no stretch
+is proved to miss.
+A stretch no longer than rounding whose end is that near the face is a touch there, if that end is proved so near both surfaces (or within the
+resolution); its error is no less than what is proved. An end that is not is no vertex, and the stretch is owed. A touch settles that stretch only where all of it lies within
+the resolution of the touch, whose error is then no less than that. Whatever else is left open after 128 halvings, or
+whose parameters halve no further, is taken to miss, as before, and the answer owes `Owed::CornerPass` (24, class pending: Prove and
+Sample alike), with a touch found or without, and on an empty answer too. No input here reaches that; the tests cut the 128 short. Other
+kinds of field side keep the 63 places: PF7664. An answer names every debt it has (`Traced::debts`: the least code in `owed`, the rest in
+`also`), and a Boolean records them all. A caller that keeps one code for a curve still keeps the least: the blend's sections and corners,
+the projection, `curves_from_views`.
+
+**A touch cuts nothing.** A 4 x 3 x 2 block standing on one corner on a 30 x 30 x 5 block, all twelve faces nets: cut either way
+the bodies stay whole (24 and 4500 mm3, six faces), and united they are two (4524), Full clean, Prove and Sample, at 0
+and 1000 mm; the same before the change (scx-boolean `corner_on_net`).
+
+**Pin** (bce254529d, all fixes on; walls straight across a sharp corner): solidcore-ssi gives a crossing of the right length in all but the 3e-6 mm stretches 1000 mm
+out, where it gives nothing. The older intersector gives a crossing at 1.3e-4 mm and up, below that a touch or nothing.
+
+**Tests** (`general/tests/corner_clip.rs`): `a_wall_that_cuts_a_corner_off_meets_it_however_short_the_stretch` (red on main and on
+PF7015: 32 of 320 asks), `a_wall_across_a_sharp_corner_meets_it_however_short_the_stretch`, `a_wall_through_a_sharp_corner_touches_it`,
+`a_wall_that_runs_close_along_a_side_past_the_corner_is_settled` (these three hold what was right),
+`an_empty_answer_left_unsettled_at_a_corner_owes_its_proof`. For the review (1247T): `bezier_tests.rs` (a sliver whose far point is of
+size 2^40, lost by the restriction; the error of ordinary parts), and in `field/tests.rs` `a_place_lost_where_a_net_is_cut_is_not_proved_off_the_face`,
+`a_plane_extents_gap_is_no_more_than_the_distance`, `a_touch_does_not_settle_a_stretch_left_open_beside_it`.
+For the second review (1258I), there too: `a_net_side_evaluated_off_its_place_is_not_proved_to_miss`, `a_touch_settles_no_more_than_one_place`,
+`an_answer_owes_a_corner_pass_beside_its_other_debts`. For the third (1261V): `a_point_evaluated_onto_the_corner_is_no_touch`.
+
 ## PF8111 as built (12-24): a section keeps closed at a tangent rim
 
 - **The fault.** A wall's section that touches the wall's rim from below has its top at the rim's height. Rim and tool are placed apart, so the computed top can stand past the rim's

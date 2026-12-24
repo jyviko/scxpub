@@ -1530,6 +1530,7 @@ fn leaves_marched(
         touches: m.grazed,
         coincident: Vec::new(),
         owed: sampled_seeds(m.owed, rule, false, found),
+        also: Vec::new(),
         start_unheld: false,
         strips: Vec::new(),
         by_fits: false,
@@ -2281,6 +2282,7 @@ fn settled_to(
                 .into_iter()
                 .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
                 .min(),
+            also: Vec::new(),
             start_unheld: false,
             strips: Vec::new(),
             by_fits: false,

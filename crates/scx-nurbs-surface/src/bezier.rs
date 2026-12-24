@@ -13,6 +13,7 @@ use core::cmp::Ordering;
 
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
@@ -527,4 +528,99 @@ pub fn patches_over(
         .flat_map(|&a| sv.iter().map(move |&b| patch_at(n, a, b)))
         .collect::<Option<Vec<_>>>()?;
     Some((us, vs, patches))
+}
+
+/// The Bézier patches of `n` over `uv` alone, each over its span's part of `uv`, `u` spans
+/// outer ([`patch_on`]): blossomed from the net's own points at `uv`'s own ends, so each point
+/// is within its bound of the exact one, however little of a span is left. `None` where `uv`
+/// reaches past the domain or has no width.
+#[must_use]
+pub fn patches_within(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<Vec<Patch>> {
+    if !uv.is_contained_by(&n.domain(), 0.0) {
+        return None;
+    }
+    // Each span with a part of `lo..hi` of some width, and that part.
+    let parts = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, f64, f64)> {
+        let t = n.knots(axis);
+        spans_meeting(n, axis, lo, hi)
+            .into_iter()
+            .filter_map(|s| Some((s, t.get(s)?.max(lo), t.get(s + 1)?.min(hi))))
+            .filter(|(_, a, b)| a < b)
+            .collect()
+    };
+    let us = parts(ParamAxis::U, uv.x_min(), uv.x_max());
+    let vs = parts(ParamAxis::V, uv.y_min(), uv.y_max());
+    if us.is_empty() || vs.is_empty() {
+        return None;
+    }
+    us.iter()
+        .flat_map(|u| vs.iter().map(move |v| (u, v)))
+        .map(|(&(su, a, b), &(sv, c, d))| patch_on(n, su, sv, Point2::new(a, c), Point2::new(b, d)))
+        .collect()
+}
+
+/// How far at most a point of `part`, a net taken for `n` over `uv` alone (its restriction there,
+/// cut in floating point), lies from `n`'s own at the same parameters: proved, so what is proved
+/// of `part` holds of `n` over `uv` but for this. `None` where the two do not have the same
+/// spans over `uv`, or a weight is not proved positive.
+///
+/// Over one span both are quotients of the same Bernstein sums, of the points `X, W` of `n` and
+/// `x, w` of `part`. A coordinate of the first less `s`, the second's, is the sum of `(X - x) -
+/// s (W - w)` over the sum of `W`: no more than the most over the points of `|X - x| + |s| |W -
+/// w|`, over the least `W`, and `|s|` is no more than the most `|x / w|`.
+#[must_use]
+pub fn restriction_error(
+    n: &NurbsSurface<3>,
+    uv: &Extent2d,
+    part: &NurbsSurface<3>,
+) -> Option<f64> {
+    let (own, cut) = (patches_within(n, uv)?, patches(part));
+    if own.len() != cut.len() {
+        return None;
+    }
+    let held = |h: &Hb, k: usize| {
+        let (x, e) = (at(&h.0, k), at(&h.1, k));
+        Ivl::from(x) + Ivl::new(-e, e)
+    };
+    let mut most = 0.0_f64;
+    for (a, b) in own.iter().zip(&cut) {
+        if a.lo != b.lo || a.hi != b.hi || a.degrees != b.degrees || a.net.len() != b.net.len() {
+            return None;
+        }
+        let mut least = f64::INFINITY;
+        for h in a.net.iter().chain(&b.net) {
+            let w = held(h, 3);
+            // Not a number is skipped by `min` and `max`: nothing is proved with one.
+            if !w.is_finite() || w.lo <= 0.0 {
+                return None;
+            }
+            least = least.min(w.lo);
+        }
+        let mut off = [0.0_f64; 3];
+        for (k, off) in off.iter_mut().enumerate() {
+            let mut size = 0.0_f64;
+            for h in &b.net {
+                let q = held(h, k) / held(h, 3);
+                if !q.is_finite() {
+                    return None;
+                }
+                size = size.max(q.mag());
+            }
+            for (x, y) in a.net.iter().zip(&b.net) {
+                let way = (held(x, k) - held(y, k)).mag();
+                let lean = (held(x, 3) - held(y, 3)).mag();
+                let d = (Ivl::from(way) + Ivl::from(size) * Ivl::from(lean)) / Ivl::from(least);
+                if !d.is_finite() {
+                    return None;
+                }
+                *off = off.max(d.hi);
+            }
+        }
+        let d = norm3_upper(off);
+        if !d.is_finite() {
+            return None;
+        }
+        most = most.max(d);
+    }
+    Some(most)
 }

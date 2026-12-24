@@ -218,7 +218,14 @@ pub(crate) struct Rule {
     /// The mode the pair is asked under ([`Rule::under`]), for the sites the march's caller
     /// asks on the way (the sides' meetings, `rims`, row PF4388).
     proofs: Proofs,
+    /// How many points the search of a span over a face's corner places at most
+    /// ([`Rule::corner_tries`]).
+    corner_tries: usize,
 }
+
+/// [`Rule::corner_tries`], but in a test that sets it. Each halving of the stretch nearest the face
+/// places a point, and a stretch of 10 mm is down to rounding after some 45: enough to follow two.
+const CORNER_TRIES: usize = 128;
 
 impl Rule {
     /// The sampled arm, for this module's tests (no licence).
@@ -228,6 +235,7 @@ impl Rule {
         queried: false,
         starts: false,
         proofs: Proofs::Prove,
+        corner_tries: CORNER_TRIES,
     };
 
     /// Every span proved: the Prove arm.
@@ -236,6 +244,7 @@ impl Rule {
         queried: false,
         starts: false,
         proofs: Proofs::Prove,
+        corner_tries: CORNER_TRIES,
     };
 
     /// The sampled arm, made only with the fork's licence (research 105 §3.1).
@@ -245,6 +254,7 @@ impl Rule {
             queried: false,
             starts: false,
             proofs: Proofs::Prove,
+            corner_tries: CORNER_TRIES,
         }
     }
 
@@ -281,6 +291,22 @@ impl Rule {
     /// sites on the way are asked under ([`Rule::proofs`]).
     pub(crate) const fn under(self, proofs: Proofs) -> Self {
         Self { proofs, ..self }
+    }
+
+    /// This rule with its search of a corner cut off after `tries` points, for a test of what is
+    /// owed then: no input is known to use them up.
+    #[cfg(test)]
+    pub(crate) const fn cut_off_at(self, tries: usize) -> Self {
+        Self {
+            corner_tries: tries,
+            ..self
+        }
+    }
+
+    /// How many points the search of a span over a face's corner places at most
+    /// (`field::nearest_cross`).
+    pub(crate) const fn corner_tries(self) -> usize {
+        self.corner_tries
     }
 
     /// The mode the pair is asked under: [`Proofs::Prove`] unless set by [`Rule::under`].

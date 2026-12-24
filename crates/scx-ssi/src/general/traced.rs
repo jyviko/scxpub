@@ -52,7 +52,12 @@ pub struct Traced {
     /// lies within its exact band, unless a proved crossing tangency covers it and no tangent
     /// floor joins the answer (row PF2450).
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
+    ///
+    /// Where the answer owes several, the least kind; the rest are in `also`. A caller that records
+    /// what it is told records them all ([`Traced::debts`], row PF7569).
     pub owed: Option<Owed>,
+    /// What the answer owes beside `owed`, each kind once, in order; empty where `owed` is `None`.
+    pub also: Vec<Owed>,
     /// Whether the answer owes [`Owed::StartUnheld`] too, beside [`Self::owed`] (row PF7637): a
     /// start the sides' search found is not shown to be on a branch, and is no meeting shown to be
     /// lost. Either the patches are not shown to meet there, or its distance from the branches
@@ -116,17 +121,34 @@ impl SharedRegion {
 }
 
 impl Traced {
-    /// Every proof a result built from this answer owes for the tracing: [`Self::owed`],
-    /// [`Owed::StartUnheld`] where [`Self::start_unheld`], [`Owed::RimStripWidth`] where a
-    /// sliver was left out (`strips`) or a meeting was (`by_fits`), whatever `owed` holds, and
-    /// what its nodes owe where that is another ([`Node::owed`]: an arm that was read says which
-    /// branches there are, whatever the certificates of the branches say of their own fit).
+    /// Adds `kind` to what the answer owes.
+    pub(super) fn owe(&mut self, kind: Owed) {
+        let own = self.owed.into_iter().chain(self.also.iter().copied());
+        let mut all: Vec<Owed> = own.chain([kind]).collect();
+        all.sort_unstable();
+        all.dedup();
+        let mut all = all.into_iter();
+        self.owed = all.next();
+        self.also = all.collect();
+    }
+
+    /// Every proof a result built from this answer owes for the tracing, each kind once:
+    /// [`Self::owed`], what is in [`Self::also`], [`Owed::StartUnheld`] where
+    /// [`Self::start_unheld`], [`Owed::RimStripWidth`] where a sliver was left out (`strips`) or a
+    /// meeting was (`by_fits`), whatever `owed` holds, and what its nodes owe ([`Node::owed`]: an
+    /// arm that was read says which branches there are, whatever the certificates of the branches
+    /// say of their own fit).
     pub fn debts(&self) -> impl Iterator<Item = Owed> + '_ {
-        let start = self.start_unheld.then_some(Owed::StartUnheld);
+        let own = self.owed.into_iter().chain(self.also.iter().copied());
         let read = !self.strips.is_empty() || self.by_fits;
-        let strip = Some(Owed::RimStripWidth).filter(|w| read && self.owed != Some(*w));
-        let arm = (self.nodes.iter().find_map(|n| n.owed)).filter(|&o| self.owed != Some(o));
-        self.owed.into_iter().chain(start).chain(strip).chain(arm)
+        let beside = [
+            (self.start_unheld, Owed::StartUnheld),
+            (read, Owed::RimStripWidth),
+        ];
+        let named = |kind: Owed| self.owed == Some(kind) || self.also.contains(&kind);
+        let beside = beside.into_iter().filter(move |&(on, k)| on && !named(k));
+        let arm = (self.nodes.iter().find_map(|n| n.owed)).filter(|&kind| !named(kind));
+        own.chain(beside.map(|(_, kind)| kind)).chain(arm)
     }
 
     /// Whether the surfaces do not meet within the extents (proved).
@@ -175,6 +197,7 @@ impl Traced {
                 .map(SharedRegion::turned)
                 .collect(),
             owed: self.owed,
+            also: self.also,
             start_unheld: self.start_unheld,
             by_fits: self.by_fits,
             strips: self

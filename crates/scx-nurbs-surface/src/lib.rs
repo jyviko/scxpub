@@ -76,6 +76,8 @@ pub mod across;
 mod across_tests;
 mod bernstein;
 pub mod bezier;
+#[cfg(test)]
+mod bezier_tests;
 pub mod canal;
 #[cfg(test)]
 mod canal_tests;
