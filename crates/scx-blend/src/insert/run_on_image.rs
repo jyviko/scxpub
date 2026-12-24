@@ -17,7 +17,9 @@
 //!   is what the use then records.
 //! - The chart: a side closed on itself has several images of one point. The new image is the
 //!   one the use had, moved there by whole periods where the fit took another; where that is
-//!   not one clear move the use is refused.
+//!   not one clear move the use is refused. A move rounds the image's poles, and a surface fast
+//!   in its parameter makes a length of that, so a moved image is proved again as it is written
+//!   ([`on_its_chart`]), within the same aim, and records that proof, not the fit's.
 
 use std::sync::Arc;
 
@@ -29,18 +31,22 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap};
+use scx_surface::{Aim, GapError, Short, Surface, curve_surface_gap, pcurve_edge_gap};
 
-use super::{InsertError, on_net};
+use super::{InsertError, on_net, use_bound};
 
 /// A use's new image and bound, and where it is: its loop and its place there.
 pub(super) type Again = ([usize; 2], UseGeom, Option<Arc<Recorded>>);
+
+/// An image with the bound proved for it.
+type Proved = (Curve2, Option<Arc<Recorded>>);
 
 /// The uses of `loops`, on `surface`, that run on past their images, each with the image it
 /// takes; `curve_of` gives an edge's curve and interval. The other uses are not named, a
 /// second use of the same edge among them. `refused` where a use has no fit within its aim, or
 /// none on its own chart.
-// perf: one certified gap search and one fit per side rail run on over a bevel gap
+// perf: one certified gap search and one fit per side rail run on over a bevel gap, and one more
+// search where the fit is moved across a seam
 pub(super) fn images_again(
     surface: &Surface,
     loops: &[LoopRecord],
@@ -62,13 +68,32 @@ pub(super) fn images_again(
             let aim = aim_of(&curve, over, surface, res, refused, budget, stop)?;
             let (geom, bound) = on_net(surface, &curve, over, res, aim, budget, stop)
                 .ok_or_else(|| refused.clone())??;
-            let UseGeom::Pcurve { curve, interval } = geom else {
+            let UseGeom::Pcurve {
+                curve: fit,
+                interval,
+            } = geom
+            else {
                 return Err(refused.clone());
             };
-            let curve = had
-                .and_then(|had| on_chart_of(image, had, curve, surface))
+            // the part of the old image the fit covers too
+            let had = had
+                .and_then(|had| had.intersect(over))
+                .filter(|x| x.length() > 0.0)
                 .ok_or_else(|| refused.clone())?;
-            let geom = UseGeom::Pcurve { curve, interval };
+            let (fit, bound) = on_its_chart(
+                (image, had),
+                (fit, bound),
+                (&curve, over),
+                surface,
+                aim,
+                refused,
+                budget,
+                stop,
+            )?;
+            let geom = UseGeom::Pcurve {
+                curve: fit,
+                interval,
+            };
             out.push(([i, k], geom, bound));
         }
     }
@@ -117,11 +142,54 @@ fn runs_past(u: &EdgeUse) -> Option<(&Curve2, Option<Extent1d>)> {
         .then(|| (curve, interval.intersect(on).filter(|x| x.length() > 0.0)))
 }
 
-/// `fit` on the chart of `image`, which the use had over `had`: as it is, or moved by the whole
-/// periods it stands off. `None` where the ends and the middle of `had` do not agree on the
-/// move to within a quarter of the way round, or the side closes there without a period (a
-/// creased net: no move is a copy of the image).
-fn on_chart_of(image: &Curve2, had: Extent1d, fit: Curve2, surface: &Surface) -> Option<Curve2> {
+/// `fit` with its `bound`, on the chart of the `image` the use had over `had`. A fit that is there
+/// already keeps both. One moved there by whole periods is another curve, its poles rounded: the
+/// bound it gets is its own, proved against the edge's `curve` over the whole run `over`.
+/// `refused` where there is no such move ([`turns_to`]) or the moved image is not proved within
+/// `aim`.
+#[allow(clippy::too_many_arguments)]
+fn on_its_chart(
+    (image, had): (&Curve2, Extent1d),
+    (fit, bound): Proved,
+    (curve, over): (&Curve, Extent1d),
+    surface: &Surface,
+    aim: f64,
+    refused: &InsertError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Proved, InsertError> {
+    let turns = turns_to(image, had, &fit, surface).ok_or_else(|| refused.clone())?;
+    if turns == [0.0, 0.0] {
+        return Ok((fit, bound));
+    }
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let moved = scx_brep::pcurve::shifted(&fit, turns, periods).ok_or_else(|| refused.clone())?;
+    let width = Aim::Width(0.05 * aim);
+    let gap = match pcurve_edge_gap(surface, &moved, curve, &over, width, budget, stop) {
+        Ok(gap) => gap.upper(),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => return Err(InsertError::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => return Err(InsertError::Stopped),
+        Err(_) => return Err(refused.clone()),
+    };
+    if !(gap <= aim) {
+        return Err(refused.clone());
+    }
+    let bound = use_bound(Some(gap)).map_err(|_| refused.clone())?;
+    Ok((moved, bound))
+}
+
+/// How many whole periods `fit` stands off `image`, which the use had over `had`, along `u` and
+/// `v`. `None` where the ends and the middle of `had` do not agree on them to within a quarter
+/// of the way round, or the side closes there without a period (a creased net: no move is a
+/// copy of the image).
+fn turns_to(image: &Curve2, had: Extent1d, fit: &Curve2, surface: &Surface) -> Option<[f64; 2]> {
     let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
     let round = |axis: ParamAxis, d: &ParamDomain| match (d, surface) {
@@ -153,16 +221,14 @@ fn on_chart_of(image: &Curve2, had: Extent1d, fit: Curve2, surface: &Surface) ->
         }
         *m.get_mut(d)? = turns;
     }
-    if m == [0.0, 0.0] {
-        return Some(fit);
-    }
-    scx_brep::pcurve::shifted(&fit, m, periods)
+    Some(m)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use scx_num::extent2d::Extent2d;
+    use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
@@ -318,7 +384,7 @@ mod tests {
             let line = vec![[0.0, 0.0, up], [2.0, 0.0, up]];
             let edge = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, line, None).unwrap()));
             let mut u = a_use(Sense::Forward, image, over);
-            u.bound = super::super::use_bound(record).ok().flatten();
+            u.bound = use_bound(record).ok().flatten();
             let new = again(&side, vec![u], (&edge, over)).unwrap();
             let [(_, geom, bound)] = new.as_slice() else {
                 panic!("{new:?}")
@@ -367,7 +433,7 @@ mod tests {
         assert!(side.domain().u.period().is_some());
         let new = again(&side, uses.clone(), (&edge, run)).unwrap();
         assert_eq!(new.len(), 2);
-        for ((_, geom, _), u) in new.iter().zip(sides) {
+        for ((_, geom, bound), u) in new.iter().zip(sides) {
             let UseGeom::Pcurve { curve: on, .. } = geom else {
                 panic!("{geom:?}")
             };
@@ -375,12 +441,111 @@ mod tests {
                 let p = on.point(t);
                 assert!((p.x - u).abs() < 1e-5, "{p:?} at {t}, not on {u}");
             }
-            assert!(apart(&side, geom, &edge) < 1e-5);
+            let says = bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
+            let gap = apart(&side, geom, &edge);
+            assert!(gap <= says + 1e-12, "{u}: {gap:e}, {says:e}");
         }
 
         assert!(open.closes(ParamAxis::U) && open.period(ParamAxis::U).is_none());
         let side = Surface::Nurbs(Arc::new(open));
         let new = again(&side, uses, (&edge, run));
         assert!(matches!(new, Err(InsertError::Loop { .. })), "{new:?}");
+    }
+
+    /// A closed wall 2 high over the rectangle 1024 by 1000, `u` in `0..1` with its period: the
+    /// first side, along X from the origin, takes `h` of `u`, and the last, down Y to it, a
+    /// quarter. `u` runs `1024 / h` mm to its unit past the seam, and 4000 before it.
+    fn unequal(h: f64) -> Surface {
+        let round = [
+            [0.0, 0.0],
+            [1024.0, 0.0],
+            [1024.0, 1000.0],
+            [0.0, 1000.0],
+            [0.0, 0.0],
+        ];
+        let points = round
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 2.0]])
+            .collect();
+        let u = KnotVector::new(1, vec![0.0, 0.0, h, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+        let points = scx_nurbs_surface::Net::new(5, 2, points).unwrap();
+        let net = scx_nurbs_surface::NurbsSurface::new(u, v, points, None).unwrap();
+        let net = net.with_periods();
+        assert_eq!(net.period(ParamAxis::U), Some(1.0));
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    /// On [`unequal`]: the edge up the seam to `z = 1` and on to `(x, y, 2)`, its exact image
+    /// from `u = from` to `u = to`, and the image the use had, up the seam at `u = at`; what
+    /// [`on_its_chart`] makes of them, the fit recorded as exact.
+    fn moved(
+        side: &Surface,
+        [x, y]: [f64; 2],
+        [from, to]: [f64; 2],
+        at: f64,
+    ) -> (Curve, Extent1d, Result<Proved, InsertError>) {
+        let run = Extent1d::new(0.0, 2.0).unwrap();
+        let knots = vec![0.0, 0.0, 1.0, 2.0, 2.0];
+        let line = vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [x, y, 2.0]];
+        let line = NurbsCurve::new(KnotVector::new(1, knots.clone()).unwrap(), line, None);
+        let edge = Curve::Nurbs(Arc::new(line.unwrap()));
+        let fit = curve2(knots, 1, vec![[from, 0.0], [from, 1.0], [to, 2.0]]);
+        let had = curve2(vec![0.0, 0.0, 1.0, 1.0], 1, vec![[at, 0.0], [at, 1.0]]);
+        let refused = InsertError::Loop {
+            face: scx_brep::FaceId::from_raw(0),
+        };
+        let got = on_its_chart(
+            (&had, Extent1d::new(0.0, 1.0).unwrap()),
+            (fit, None),
+            (&edge, run),
+            side,
+            Resolution::default().approx().mm(),
+            &refused,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        (edge, run, got)
+    }
+
+    /// The record is the written image's, whichever way it was moved: up a period onto the fast
+    /// side of the seam, where the rounding of `1 + u` is a length, and down one onto the slow.
+    #[test]
+    fn a_moved_image_records_its_own_distance() {
+        let h = fmath::powi(2.0, -10);
+        let side = unequal(h);
+        // 0.3 of the first side past the seam, and 0.3 of the last before it
+        let up = ([0.3 * 1024.0, 0.0], [0.0, 0.3 * h], 1.0);
+        let down = ([0.0, 300.0], [1.0, 1.0 - 0.3 * 0.25], 0.0);
+        for (to, fit, at) in [up, down] {
+            let (edge, run, got) = moved(&side, to, fit, at);
+            let (image, bound) = got.unwrap();
+            let start = image.point(0.0).x;
+            assert!((start - at).abs() < 1e-15, "{start}, not {at}");
+            let says = bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
+            let geom = UseGeom::Pcurve {
+                curve: image,
+                interval: run,
+            };
+            let gap = apart(&side, &geom, &edge);
+            assert!(gap <= says, "at {at}: {gap:e} over {says:e}");
+            assert!(says < 1e-6, "at {at}: {says:e}");
+        }
+    }
+
+    /// t2's control: the image leaves the seam by `2^-54` of `u`, `2^-14` mm where the first side
+    /// takes `2^-30`, and `1 + 2^-54` is `1`. Moved, the exact fit misses the edge by six zones:
+    /// refused. Where the use had that chart, the fit and its record stay as they are.
+    #[test]
+    fn a_move_that_rounds_the_run_on_away_is_refused() {
+        let side = unequal(fmath::powi(2.0, -30));
+        let to = [fmath::powi(2.0, -14), 0.0];
+        let fit = [0.0, fmath::powi(2.0, -54)];
+        let (_, _, got) = moved(&side, to, fit, 1.0);
+        assert!(matches!(got, Err(InsertError::Loop { .. })), "{got:?}");
+        let (_, _, got) = moved(&side, to, fit, 0.0);
+        let (image, bound) = got.unwrap();
+        assert_eq!(image.point(2.0).x, fit[1]);
+        assert!(bound.is_none());
     }
 }
