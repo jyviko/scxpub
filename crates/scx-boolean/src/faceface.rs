@@ -329,7 +329,7 @@ pub(crate) struct Touch {
     /// the one side and the other's face.
     pub(crate) on: [Entity; 2],
     /// Whether the touch is one point: a corner not proved to leave the face
-    /// ([`corner_aside`]) is refused where the result keeps both sides of it.
+    /// ([`corner_on`]) is refused where the result keeps both sides of it.
     pub(crate) alone: bool,
 }
 
@@ -5999,7 +5999,7 @@ fn stage(
         budget,
         stop,
     )?;
-    out.edge_touches = edge_touches(ops, &found.points, &out);
+    out.edge_touches = edge_touches(ops, &found.points, &found.spans, &out);
     // One record per point: a lens held at a point a spread already removed is that lens.
     // PF4056: a selection that does not unite (a subtraction's, an intersection's) keeps no
     // vertex between the operands' solids at the lens, so a lens under the resolution is
@@ -6524,43 +6524,96 @@ fn corner_lines(
         .collect()
 }
 
-/// Whether the vertex `v` of `side` is a corner whose edges all leave the other side's `face` at
-/// `uv` to one side of it, past their rounding: a corner touching the face at that point alone
+/// How a corner of one side meets the other side's face it lies inside ([`corner_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CornerOn {
+    /// At that point alone: its edges all leave the face to one side.
+    Point,
+    /// Not at a point alone: edges leave to both sides, or one lies along the face.
+    Through,
+    /// Not proved either.
+    Unproved,
+}
+
+/// How the vertex `v` of `side` meets the other side's `face` at `uv`, by the side of the face
+/// each of its edges leaves to, past its rounding: by its direction, and where that lies in the
+/// face's tangent plane by how its curve bends against the face (a closed edge leaves both ways).
+/// A corner whose edges all leave to one side touches the face at that point alone
 /// ([`edge_touches`]), from outside its material (a cube's corner on a block's top, PF3384) or
-/// from inside it (a cavity's corner on the skin, PF7363). A curved edge is read by the
-/// direction it leaves in. An edge that leaves along the face, or has no direction there, or
-/// two edges to either side, prove nothing: a cylinder lying on a block's top, its seam vertex
-/// on the top, is a line contact the pieces along it read.
-// perf: a normal, and a first derivative per edge, for each vertex on a face's inside alone.
-fn corner_aside(ops: Operands<'_>, side: Side, v: VertexId, (face, uv): (FaceId, Point2)) -> bool {
+/// from inside it (a cavity's corner on the skin, PF7363). An edge stage 2 found lying on the
+/// face (`spans`) is a line contact, which the pieces along it read: a cylinder on a block's top,
+/// its seam on the top.
+// perf: a normal, and per edge a second derivative and at most one curvature of the face, for
+// each vertex held on a face's inside alone where no section or lying piece ends.
+fn corner_on(
+    ops: Operands<'_>,
+    side: Side,
+    v: VertexId,
+    (face, uv): (FaceId, Point2),
+    spans: &[Span],
+) -> CornerOn {
     let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
-    let body = ops.of(side);
-    let normal = ops
-        .of(side.other())
-        .face(face)
-        .and_then(|fc| fc.surface().normal(uv, [Approach::Above; 2]));
-    let (Some(n), Some(vx)) = (normal, body.vertex(v)) else {
-        return false;
+    let above = [Approach::Above; 2];
+    let surface = ops.of(side.other()).face(face).map(|fc| fc.surface());
+    let (Some(surface), Some(vx)) = (surface, ops.of(side).vertex(v)) else {
+        return CornerOn::Unproved;
     };
-    let n = n.as_vec();
-    // The side each edge leaves to, where it is past the rounding of the edge's ends.
-    let mut sides = vx.edges().map(|ed| {
-        let far = if ed.start().id() == v {
-            ed.end()
+    let Some(n) = surface.normal(uv, above).map(|n| n.as_vec()) else {
+        return CornerOn::Unproved;
+    };
+    // The side the curve leaves to from its end at `t`, its parameter running on by `way`.
+    let leaves = |curve: &Curve, t: f64, way: f64, size: f64| -> Option<bool> {
+        let at = if way > 0.0 {
+            Approach::Above
         } else {
-            ed.start()
+            Approach::Below
         };
-        let len = far.point().distance(vx.point());
-        let Ok(scx_bodyq::Leaving::Direction(d)) = scx_bodyq::leaving(body, ed.id(), v) else {
-            return None;
+        let [d1, d2] = curve.jet::<2>(t, at).d;
+        let (speed, u) = (d1 * way).length_and_unit()?;
+        let slack = 2.0 * rounding / size;
+        let up = u.as_vec().dot(n);
+        if up.abs() > slack {
+            return Some(up > 0.0);
+        }
+        let face_bend = surface.normal_curvature(uv, above, u.as_vec())?;
+        let bend = d2 / (speed * speed);
+        let up = bend.dot(n) - face_bend.along;
+        let slack = slack * (bend.length() + face_bend.largest);
+        (up.abs() > slack).then_some(up > 0.0)
+    };
+    let (mut to, mut unproved) = ([false; 2], false);
+    for ed in vx.edges() {
+        if spans
+            .iter()
+            .any(|x| x.side == side && x.edge == ed.id() && x.face == face)
+        {
+            return CornerOn::Through;
+        }
+        let EdgeShape::Curve { curve, interval } = ed.shape() else {
+            unproved = true;
+            continue;
         };
-        let up = d.dot(n);
-        (len > 0.0 && up.abs() > 2.0 * rounding / len).then_some(up > 0.0)
-    });
-    sides
-        .next()
-        .flatten()
-        .is_some_and(|first| sides.all(|s| s == Some(first)))
+        let middle = curve.point(interval.mid());
+        let size = middle.distance(vx.point());
+        for (end, t, way) in [
+            (ed.start(), interval.min(), 1.0),
+            (ed.end(), interval.max(), -1.0),
+        ] {
+            if end.id() != v {
+                continue;
+            }
+            match leaves(curve, t, way, size) {
+                Some(true) => to[0] = true,
+                Some(false) => to[1] = true,
+                None => unproved = true,
+            }
+        }
+    }
+    match (to, unproved) {
+        ([true, true], _) => CornerOn::Through,
+        ([false, false], _) | (_, true) => CornerOn::Unproved,
+        _ => CornerOn::Point,
+    }
 }
 
 /// The outward unit normal of the plane face `fc` (on `p`): toward the side whose shell is not
@@ -7038,7 +7091,12 @@ fn touch_lens(
 /// the face side holds it as the pin's isolated vertex (a lone vertex, D5, BO25), the other
 /// side's boundary passes through it already.
 // perf: one pass over the merged points, a face list per edge or vertex point; no geometry.
-fn edge_touches(ops: Operands<'_>, points: &[Point], found: &FaceFace) -> Vec<Touch> {
+fn edge_touches(
+    ops: Operands<'_>,
+    points: &[Point],
+    spans: &[Span],
+    found: &FaceFace,
+) -> Vec<Touch> {
     let mut out = Vec::new();
     for (i, p) in points.iter().enumerate() {
         if found.touches.iter().any(|t| t.point == Some(i)) {
@@ -7050,9 +7108,9 @@ fn edge_touches(ops: Operands<'_>, points: &[Point], found: &FaceFace) -> Vec<To
         // none of its edges at the point, where no section or lying piece of this stage
         // ends: a cube's corner standing on a block's top a hair over it, which no pair's
         // section reaches (the corner's faces meet the top's plane in lines that leave
-        // them at the corner). One point where its edges all leave the face to one side
-        // ([`corner_aside`]); else not proved so, and the build refuses to keep both sides
-        // unjoined there.
+        // them at the corner). One point where its edges all leave the face to one side,
+        // none where they cross it or one lies along it ([`corner_on`]); where neither is
+        // proved the build refuses to keep both sides unjoined there.
         let resting = Side::BOTH.into_iter().find_map(|side| {
             let (mine, theirs) = match side {
                 Side::A => (&p.on[0], &p.on[1]),
@@ -7073,7 +7131,11 @@ fn edge_touches(ops: Operands<'_>, points: &[Point], found: &FaceFace) -> Vec<To
         };
         let alone = match resting {
             _ if p.tangent => true,
-            Some((side, v, at)) if !ended() => corner_aside(ops, side, v, at),
+            Some((side, v, at)) if !ended() => match corner_on(ops, side, v, at, spans) {
+                CornerOn::Point => true,
+                CornerOn::Unproved => false,
+                CornerOn::Through => continue,
+            },
             _ => continue,
         };
         for side in Side::BOTH {
