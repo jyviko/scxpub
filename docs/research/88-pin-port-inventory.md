@@ -160577,3 +160577,20 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - Right already on main: 14073 r1#3. Undecided and right: pt-1c163c6a and pt-d60cc5d5, whose operands stand 1e-5 apart, the tolerance.
 - pin-shape: none. sampled: none new. retries: none new; the run traced on is row PT10b's.
 - perf: a run traced on may go further; a net strip reads its inside, one cell where the net is written flat.
+
+## PF8475 as built (2026-12-24)
+
+PR #414 by voki6, its point contact alone. A plane cut or move that stops exactly where a cone's rim or a ball's rims reach it leaves two thin
+ends of the material meeting at one vertex: main refused the move and the offset by name, and a cut kept the vertex (`VertexNotManifold`).
+`scx-boolean` `build/cusp.rs` takes each end back to a vertex of its own, by `sqrt(zone / bend)` along the common tangent; every shortened edge
+and its lift stay within the zone of the new vertex. Recorded as `Removal::Opened`, bound 8 s zone^2, one warning a vertex.
+
+What decides, all read from the finished corner: six edge ends on pieces of both operands; two straight, the rest conics; two planes at each
+straight edge, the third edge of the end on their material side (two hollows meeting inside material stay); and the two parts joined without the
+contact, across edges of two fins or as two shells of one solid region. A contact that alone holds two parts stays one vertex with its one
+finding, as `sole_links` rules for a line (PF3057). Every rule but a union's asks it, so the order of the cuts and an intersection give one
+answer. Where a later cut parts what was joined at an earlier one, the earlier opening stays, as with lines.
+
+Plate 30 x 20 x 5, pocket to the contact: cone 2577.958644, ball 2535.539212, the volumes the pinched cut had. The pin (d917cbe37f) refuses both
+moves and builds the cut pinched. Not taken: the PR's opening along a straight contact, which has no sole-link question (two posts over a
+wedge trough, 234, end `Defect(Build)`), and its exception in `mouth.rs`, which main does not need. A net's rims are not opened.

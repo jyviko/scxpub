@@ -2138,13 +2138,10 @@ fn selected(
             .collect();
         m.draft.note_removed_along(r, line, along);
     }
-    // A single tool plane can leave two pieces joined only at a rim. All face and edge joins are
-    // final here.
-    if !cellular
-        && crate::mouth::Pinch::of(rule)
-            == crate::mouth::Pinch::of(&Rule::of(crate::BooleanOp::Subtract))
-    {
-        cusp::open(&mut m.draft, &kept, reach, &mut warnings, budget, stop)?;
+    // PF8475: two thin ends of the material left meeting at one point are each taken back to a
+    // vertex of their own. All face and edge joins are final here.
+    if !cellular && crate::mouth::Pinch::of(rule).is_some_and(|p| !p.unites()) {
+        cusp::open(&mut m.draft, &kept, reach, &mut warnings, stop)?;
     }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this

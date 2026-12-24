@@ -7,16 +7,21 @@
 //! zone of its new vertex, both in space and lifted from its chart.
 //! The two tips of a point contact fit in two strips of length s and
 //! width 2 zones. Count both sides for the area bound.
+//!
+//! A contact that is the only link between two parts is no wall and stays
+//! one vertex (row PF8475). An edge shared by two contacts is trimmed at
+//! each of its own ends.
 
 use super::{Kept, Side};
 use crate::error::{BooleanDefect, BooleanError};
 use scx_brep::{
-    Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, Origin, UseGeom, VertexId, VertexRecord,
+    Draft, Drafting, EdgeId, EdgeShape, EdgeUse, Entity, Face, FaceId, Origin, RegionId, UseGeom,
+    VertexId, VertexRecord,
     op::{Removal, Removed, Warning, WarningKind},
 };
 use scx_curve::Curve;
 use scx_num::{
-    budget::{Budget, Stop},
+    budget::Stop,
     extent1d::Extent1d,
     frame::Sense,
     interval::Ivl,
@@ -312,56 +317,125 @@ fn profile(u: &EdgeUse, t: f64) -> Option<Point2> {
     Some(curve.point(t))
 }
 
-/// Only visit repeated vertices of a cutter plane. The two pieces can
-/// belong to one face (the cut opens only one end of a cavity).
+/// Whether the two fans of `o` are the two thin ends of one body's material, which taking each
+/// back thins no further than the resolution: at each straight edge two planes meet, and the
+/// end's third edge leaves each of them to its material side. Two hollows that meet at a point
+/// inside material are the same edges with the sides the other way round, and stay.
+fn narrows(d: &Draft, o: &Opening) -> Option<bool> {
+    for side in 0..2 {
+        let own: Vec<&Cut> = o.cuts.iter().filter(|c| c.side == side).collect();
+        let ridge = own.iter().find(|c| {
+            d.edge(c.end.0).is_some_and(|e| {
+                matches!(
+                    e.shape(),
+                    Some(EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    })
+                )
+            })
+        })?;
+        for fin in d.edge(ridge.end.0)?.fins() {
+            let face = d.face(fin.face)?;
+            let Surface::Plane(plane) = face.surface() else {
+                return Some(false);
+            };
+            let out = match solids(d, face)? {
+                [None, Some(_)] => plane.frame().z().as_vec(),
+                [Some(_), None] => -plane.frame().z().as_vec(),
+                _ => return Some(false),
+            };
+            let third = own.iter().find(|c| {
+                d.edge(c.end.0)
+                    .is_some_and(|e| e.fins().all(|f| f.face != fin.face))
+            })?;
+            let EdgeShape::Curve { curve, .. } = d.edge(third.end.0)?.shape()? else {
+                return None;
+            };
+            if (curve.point(third.t) - plane.frame().origin()).dot(out) >= 0. {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+/// The solid region on each side of `face`, its front and its back; a void side has none.
+fn solids(d: &Draft, face: Face<'_, Drafting<'_>>) -> Option<[Option<RegionId>; 2]> {
+    let [front, back] = face
+        .record()
+        .sides
+        .map(|s| d.region(d.shell(s)?.record().region));
+    Some([front?, back?].map(|r| r.is_solid().then(|| r.id())))
+}
+
+/// Whether the two fans of `o` belong to one piece of material without the contact: their faces
+/// are joined across edges of two fins, or bound one solid region as two shells. A contact that
+/// alone holds two parts together is their link, and stays as it is (ruling B of `PF3057`, which
+/// [`crate::mouth::sole_links`] reads for a line). Every contact at a point, and every edge of
+/// four fins, is left out at once, so two that only together hold the parts both stay.
+// perf: one pass over the edges, only for a contact that is otherwise opened.
+fn linked(d: &Draft, o: &Opening) -> Option<bool> {
+    let of = |side: usize| {
+        let c = o.cuts.iter().find(|c| c.side == side)?;
+        d.face(d.edge(c.end.0)?.fins().next()?.face)
+    };
+    let (one, two) = (of(0)?, of(1)?);
+    let mut parts = crate::classify::Joins::new(d.faces().map(Face::id));
+    for e in d.edges() {
+        if let [f, g] = e.fins().map(|x| x.face).collect::<Vec<_>>()[..] {
+            parts.join(f, g);
+        }
+    }
+    if parts.root(one.id()) == parts.root(two.id()) {
+        return Some(true);
+    }
+    let (own, other) = (solids(d, one)?, solids(d, two)?);
+    Some(own.iter().flatten().any(|r| other.contains(&Some(*r))))
+}
+
+/// Opens each vertex where the cut left two thin ends of one body meeting at a point: six edge
+/// ends, on pieces of both operands, whichever of them has the plane.
 pub(super) fn open(
     d: &mut Draft,
     kept: &BTreeMap<FaceId, Kept>,
     zone: f64,
     w: &mut Vec<Warning>,
-    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
-    let mut seen = BTreeSet::new();
-    let mut candidates = BTreeSet::new();
-    for (&f, k) in kept {
-        if k.side != Side::B {
-            continue;
-        }
-        let Some(face) = d.face(f) else { continue };
-        if !matches!(face.surface(), Surface::Plane(_)) {
-            continue;
-        }
-        for u in face.uses() {
-            budget.charge(1)?;
-            if let Some(v) = u.start()
-                && !seen.insert((k.of, v.id()))
-            {
-                candidates.insert(v.id());
-            }
-        }
-    }
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    let mut ends = BTreeMap::<VertexId, Vec<End>>::new();
+    // perf: one pass over the edges and one sort, on every cut that leaves a plain solid.
+    let mut ends: Vec<(VertexId, End)> = Vec::new();
     for e in d.edges() {
-        budget.charge(1)?;
-        for (i, v) in e.ends().into_iter().enumerate() {
-            if candidates.contains(&v) {
-                ends.entry(v).or_default().push((e.id(), i));
-            }
+        let [a, b] = e.ends();
+        ends.extend([(a, (e.id(), 0)), (b, (e.id(), 1))]);
+    }
+    ends.sort_unstable();
+    let mut found = Vec::new();
+    for at in ends.chunk_by(|a, b| a.0 == b.0) {
+        let [(v, _), _, _, _, _, _] = at else {
+            continue;
+        };
+        stop.check()?;
+        let es: Vec<End> = at.iter().map(|&(_, e)| e).collect();
+        let on = |side: Side| {
+            es.iter()
+                .filter_map(|&(e, _)| d.edge(e))
+                .flat_map(|e| e.fins().map(|f| f.face))
+                .any(|f| kept.get(&f).is_some_and(|k| k.side == side))
+        };
+        if on(Side::A)
+            && on(Side::B)
+            && let Some((o, area)) = point(d, *v, &es, zone)
+            && narrows(d, &o) == Some(true)
+            && linked(d, &o) == Some(true)
+        {
+            found.push((o, area));
         }
     }
-    let defect = || BooleanError::Defect(BooleanDefect::Build);
-    for (&v, es) in &ends {
-        if es.len() == 6 {
-            stop.check()?;
-            if let Some((corner, area)) = point(d, v, es, zone) {
-                corner.apply(d).ok_or_else(defect)?;
-                record(d, w, v, area, zone);
-            }
-        }
+    for (o, area) in found {
+        o.apply(d)
+            .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+        record(d, w, o.v, area, zone);
     }
     Ok(())
 }
