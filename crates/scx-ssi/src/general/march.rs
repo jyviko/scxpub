@@ -2984,6 +2984,9 @@ impl March<'_, '_> {
     /// The touches [`Self::stretch_touch`] looks for in the first step out from `s0` that holds
     /// one: below `s0` in the curve's parameter, and above. Without `both` the step's upper side
     /// is not read where the lower one holds a touch. Neither where one found cannot be placed.
+    ///
+    /// A parameter where `g` is exactly zero is the touch, at `s0` (then the only one), at a step
+    /// or halfway: it has no sign to halve a bracket by.
     fn touches_beside(
         &mut self,
         a: &Along<'_>,
@@ -2999,12 +3002,15 @@ impl March<'_, '_> {
             let tau = a.curve.jet::<1>(s, Approach::Above).d[0];
             Some((st, ja.normal()?.cross(jb.normal()?).dot(tau)))
         };
-        let Some((_, g0)) = at(self, s0) else {
+        let Some((st0, g0)) = at(self, s0) else {
             return Ok(none);
         };
         let speed = a.curve.jet::<1>(s0, Approach::Above).d[0].length();
         if !(speed > 0.0 && h > 0.0) {
             return Ok(none);
+        }
+        if g0 == 0.0 {
+            return Ok([Some((st0, s0)), None]);
         }
         let ds = h / speed / f64::from(TOUCH_SCAN);
         // The nearest bracket: the steps outward on both sides in turn.
@@ -3018,7 +3024,7 @@ impl March<'_, '_> {
                 let Some(&(sp, gp)) = last.get(k) else {
                     continue;
                 };
-                if g == 0.0 || (g < 0.0) != (gp < 0.0) {
+                if g != 0.0 && (g < 0.0) != (gp < 0.0) {
                     *bracket = Some(if dir < 0.0 {
                         [(s, g), (sp, gp)]
                     } else {
@@ -3039,7 +3045,7 @@ impl March<'_, '_> {
                     && s != sp
                     && g.abs() < gp.abs()
                     && g.abs() * (s - sp).abs() * speed <= self.tol * (gp - g).abs();
-                if ends {
+                if g == 0.0 || ends {
                     *bracket = Some([(s, g); 2]);
                     if both {
                         continue;
@@ -3056,7 +3062,7 @@ impl March<'_, '_> {
         }
         let mut out = none;
         for (slot, bracket) in out.iter_mut().zip(brackets) {
-            let Some([(mut lo, mut glo), (mut hi, _)]) = bracket else {
+            let Some([(mut lo, glo), (mut hi, _)]) = bracket else {
                 continue;
             };
             loop {
@@ -3069,8 +3075,10 @@ impl March<'_, '_> {
                 let Some((_, g)) = at(self, mid) else {
                     return Ok(none);
                 };
-                if g != 0.0 && (g < 0.0) == (glo < 0.0) {
-                    (lo, glo) = (mid, g);
+                if g == 0.0 {
+                    (lo, hi) = (mid, mid);
+                } else if (g < 0.0) == (glo < 0.0) {
+                    lo = mid;
                 } else {
                     hi = mid;
                 }
@@ -4894,7 +4902,8 @@ mod strip_tests {
         rule: Rule,
     ) -> Option<(f64, Vec<Owed>)> {
         const TOL: f64 = 1e-5;
-        const K: f64 = 5.56e-4;
+        // a power of two: the walls' lean is then exactly zero where `q` is
+        const K: f64 = 1.0 / 2048.0;
         let ku = || KnotVector::new(2, [[us[0]; 3], [us[1]; 3]].concat()).unwrap();
         let kv = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
         let (xs, qs) = (bernstein(us, &x), bernstein(us, &q));
@@ -4995,7 +5004,7 @@ mod strip_tests {
 
     /// PF7392: two touches in the search's first step, one to each side of where the arc came
     /// into the strip. The one it ran past ends it, not the one further back it never came by;
-    /// the one it cannot be told from (0.24 there), not a further one ahead; and neither where
+    /// the one it cannot be told from (within 0.27 there), not a further one ahead; and neither where
     /// it can be told from neither. Whichever way the side is written.
     #[test]
     fn an_arc_ends_at_the_nearer_touch_it_can_have_met_whichever_way_the_side_runs() {
@@ -5010,6 +5019,55 @@ mod strip_tests {
         assert_eq!(ends([-0.1, 0.1], 0.0), None);
         // under Prove the arc goes on
         assert_eq!(between([-0.9, 0.1], [0.3, 0.1, 0.0], Rule::CERTIFIED), None);
+    }
+
+    /// PF7392: a touch exactly at the end of the side, which the search's first step is clamped to,
+    /// 0.75 behind where the arc came into the strip: it is not to be mistaken for that point, and
+    /// the arc goes on, whichever way the side is written.
+    #[test]
+    fn a_touch_exactly_at_the_end_of_the_side_is_not_moved_to_where_the_arc_came_in() {
+        let run = [1.1, 0.75, 0.0];
+        let (us, way) = ([0.0, 32.0], [0.75, 16.75]);
+        assert_eq!(
+            ended_at(us, |u| u, |u| u, way, run, 0.5, Rule::SAMPLED),
+            None
+        );
+        let (us, way) = ([-32.0, 0.0], [-0.75, -16.75]);
+        assert_eq!(
+            ended_at(us, |u| -u, |u| -u, way, run, 0.5, Rule::SAMPLED),
+            None
+        );
+    }
+
+    /// PF7392: a touch exactly on a parameter the search reads is that touch, whichever way the
+    /// side is written and whichever sign the walls' lean has beside it. The side runs from -8 to
+    /// 24, the arc on it from 0 to 16: a step is 1.
+    #[test]
+    fn a_touch_exactly_on_a_step_of_the_search_is_kept() {
+        let ends = |q: &dyn Fn(f64) -> f64, aimed: f64| {
+            let run = [aimed + 0.3, aimed, 0.0];
+            let there = ended_at([-8.0, 24.0], |u| u, q, [0.0, 16.0], run, 0.5, Rule::SAMPLED);
+            let back = ended_at(
+                [-24.0, 8.0],
+                |u| -u,
+                |u| q(-u),
+                [0.0, -16.0],
+                run,
+                0.5,
+                Rule::SAMPLED,
+            );
+            [there, back].map(|e| e.map(|e| e.0))
+        };
+        for sign in [-1.0, 1.0] {
+            // one step behind: not met
+            assert_eq!(ends(&|x| sign * (x + 1.0), 0.0), [None; 2]);
+            // one step ahead, half a step ahead (the first halving), and where the arc came in
+            for touch in [1.0, 0.5, 0.0] {
+                assert_eq!(ends(&|x| sign * (x - touch), touch), [Some(touch); 2]);
+            }
+            // where the arc came in, with no change of sign there
+            assert_eq!(ends(&|x| sign * x * x, 0.0), [Some(0.0); 2]);
+        }
     }
 
     /// PF7392: an arc that runs 19.9 degrees aside of its way to the touch ends there, one that
