@@ -121,6 +121,7 @@ pub(crate) fn curved_rim(
                     rim: [left, right],
                 },
                 nets: false,
+                beside: false,
             });
         }
     }
@@ -267,6 +268,7 @@ mod tests {
                     rim: [e, e],
                 },
                 nets: false,
+                beside: false,
             }],
             rolled: false,
             owed: Vec::new(),

@@ -12720,10 +12720,7 @@ fn saddle_first(
     // perf: beside nets two passes where the fill took one (rows PF7566, PF7638): the fill was
     // another solid
     let saddle = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)?;
-    let held: Vec<VertexId> = saddle
-        .iter()
-        .flat_map(|s| s.corners.iter().map(|c| c.vertex))
-        .collect();
+    let held = (saddle.as_ref()).map_or_else(Vec::new, corner::saddle::Saddle::held);
     // perf: two passes where the one pass's patch would be another solid (row PF6656): 1.4 to 4.1
     // times that patch under `Sample`, at most 0.64 of the pin's own work on it; under `Prove` up to 7.6
     // times (a leaning post on stored planes, 8 times the pin), on nets less than the patch. A refusal
