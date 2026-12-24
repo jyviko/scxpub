@@ -4204,7 +4204,8 @@ fn a_spline_mitre_round_runs_on_the_centre_ellipse(name: &str, pin: f64, nets: u
         panic!("{name}: {} {}", land.category(), land.why());
     };
     assert_eq!(contract, &Ok(()), "{name}");
-    assert_eq!(*owed, None, "{name}");
+    // row PF8087: the net's spans that stopped at the bisection floor, said on its rails
+    assert_eq!(*owed, Some(Owed::NetSpanFloor), "{name}");
     let v = volume.clone().expect("the volume");
     assert!(
         (v - pin).abs() <= 1e-9 * pin,
