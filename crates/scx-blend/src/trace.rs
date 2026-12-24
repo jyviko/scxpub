@@ -1120,8 +1120,8 @@ impl Run {
     /// axis the bound is made of residuals to the support and its normal, which are no distance
     /// to the exact foot ([`Run::bound`]).
     ///
-    /// A closing piece's fit ([`Closed::fit`]) is added whole beside that: it comes after
-    /// `most_bound` is asked and is geometry, not rounding.
+    /// A closing piece's fit, or a net's distance from the still ball on it ([`Closed::fit`]), is
+    /// added whole beside that: `most_bound` is not asked of it, and it is geometry, not rounding.
     pub(crate) fn reaching(&self, tol: f64, bound: f64) -> f64 {
         match &self.closed {
             Some(c) => ((bound - c.fit).min(closed::REACH_SHARE * tol) + c.fit).min(bound),

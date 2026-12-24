@@ -125,6 +125,10 @@ pub(crate) const SHARE: f64 = 1e-3;
 /// ends beside closed-form runs at any distance from the origin.
 pub(crate) const REACH_SHARE: f64 = 0.5 * SHARE;
 
+/// The share of the tolerance a closed-form run's bound may reach with a net's own distance
+/// from the still ball in it ([`Closed::fit`]).
+const NET_SHARE: f64 = 0.5;
+
 /// How far off the radius (relative to it) the middle's foot may be.
 const ON_RADIUS: f64 = 1e-9;
 
@@ -157,8 +161,9 @@ pub(crate) fn most_bound(tol: f64, scale: f64) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Closed {
     pub(crate) bound: f64,
-    /// What of `bound` a closing piece's fit to the rails is ([`mitre::close`]), added after
-    /// [`most_bound`] was asked: geometry, not rounding. Naught without such a piece.
+    /// What of `bound` is geometry, not rounding, and not held to [`most_bound`]: a closing
+    /// piece's fit to the rails ([`mitre::close`]), or how far a net read as wide as a still
+    /// ball stands off it ([`still::Turned::fit`]). Naught without either.
     pub(crate) fit: f64,
     pub(crate) leaves: Vec<Leave>,
     /// The rail that is one point, where one is (row `BL31b`).
@@ -765,6 +770,7 @@ pub(crate) fn run(
     }
     let mut centre = None;
     let mut sampled = None;
+    let mut fit = 0.0;
     let own;
     let ask = match still {
         Some(Turned {
@@ -774,7 +780,9 @@ pub(crate) fn run(
             tm,
             shape: turned,
             sampled: owed,
+            fit: apart,
         }) => {
+            fit = apart;
             shape = Some(turned);
             centre = c;
             sampled = owed;
@@ -818,7 +826,10 @@ pub(crate) fn run(
     {
         return Ok(None);
     }
-    if !(bound <= most_bound(ask.tol, scale)) {
+    // a net read as wide as the ball stands off it by its own fit, which the bound counts: under
+    // Prove a side's round is a net to 6e-8 of the canal it stands for (row PF7913)
+    let held = fit == 0.0 || bound <= NET_SHARE * ask.tol;
+    if !(held && bound - fit <= most_bound(ask.tol, scale)) {
         return Ok(None);
     }
 
@@ -1067,7 +1078,6 @@ pub(crate) fn run(
     let revolves = matches!(out.section(), Section::Conic(_))
         && Extent1d::new(ask.lims[0], ask.lims[1]).is_some_and(|reach| out.revolves(reach));
     let mut bound = bound;
-    let mut fit = 0.0;
     let mut close = None;
     if exact.is_none() && !revolves {
         // a mitre seam's net closes on its tip by the pin's tangent piece, from a knot
@@ -1083,7 +1093,7 @@ pub(crate) fn run(
             return Ok(None);
         };
         bound = up(bound + gap);
-        fit = gap;
+        fit = up(fit + gap);
         close = Some((end, piece));
     }
     Ok(Some(Made {

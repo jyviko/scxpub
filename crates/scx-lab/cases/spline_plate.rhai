@@ -37,11 +37,14 @@
 //   arch  one    chord 2  1030.365483313  10955.458799027  21259.113632154
 //   s     one    chord 2   716.110957975   7974.540429486  15135.650009232
 //
-// The end of the `arch` rounded too, all of radius 2 (the same integrals: the top edge's round
-// takes the outline's end to 40 - o; the chain's rounds the upright's corner by 2 before the
-// outline is moved in). One face more for `top`, three for `chain`. The top at radius 1 is there
-// too; a chain narrower than the side's round has no such integral. Row PF7913.
-//   top 2     10918.619371794      top 1     10931.104571047      chain 2   10917.831527120
+// The end of the `arch` rounded too (row PF7913). `top`: at each height the side moved in by its
+// round, cut at 40 - o of the end's. `chain` at the side's radius: the upright's corner rounded
+// first, then the outline moved in; narrower: the farthest a ball of the end's round reaches,
+// its centre a quarter turn of 2 - r about the centre curve of the side's. One face more for
+// `top`, three for `chain`.
+//   end    1               1.9             2
+//   top    10931.104571    10920.267388    10918.619372
+//   chain                  10919.541919    10917.831527
 //
 // Known: PF7546 (the NURBS form's join keeps faces the plain one does not). At size 3 on `s`
 // solidcore gives the straight end of the contact line a face of its own, 9 faces for 8. The join

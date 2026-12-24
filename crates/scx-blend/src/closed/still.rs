@@ -72,6 +72,9 @@ pub(super) struct Turned {
     pub(super) shape: Shape,
     /// The proof owed where the ball was read by the face's curvature ([`focal`]).
     pub(super) sampled: Option<Owed>,
+    /// What of the shape's bound is how far the net read by its curvature stands off the ball:
+    /// geometry, not rounding ([`super::Closed::fit`]).
+    pub(super) fit: f64,
 }
 
 /// The still ball's run (module docs), or `None` where the edge has none.
@@ -157,6 +160,7 @@ pub(super) fn turned(
 
     // the rail on the collapsed face is the circle, met at both ends by the face's own edges
     let mut bound = short;
+    let mut apart = off;
     let mut scale = c.to_vec().length() + r;
     for (i, t) in [lims[0], half, lims[1]].into_iter().enumerate() {
         let p = spine.point(t);
@@ -167,9 +171,10 @@ pub(super) fn turned(
         if i == 1 && side(k, foot.0)? != UvSide::Inside {
             return Ok(None);
         }
-        bound = bound.max((p - foot.1).length());
+        apart = apart.max((p - foot.1).length());
         scale = scale.max(p.to_vec().length());
     }
+    bound = up(2.0 * bound.max(apart) + rounding(scale));
     for (v, t) in [edge.start(), edge.end()].into_iter().zip(lims) {
         if !on_rim(ask, k, v.id(), spine.point(t), budget, stop)? {
             return Ok(None);
@@ -193,7 +198,7 @@ pub(super) fn turned(
         tm: half,
         shape: Shape {
             rails,
-            bound: up(2.0 * bound.max(off) + rounding(scale)),
+            bound,
             scale,
             round: Some(round),
             pole: Some(Pole {
@@ -204,6 +209,7 @@ pub(super) fn turned(
             rim: Vec::new(),
         },
         sampled: focal.then_some(focal::OWED),
+        fit: if focal { (2.0 * apart).min(bound) } else { 0.0 },
     }))
 }
 
@@ -389,6 +395,7 @@ pub(super) fn lune(
                 rim: Vec::new(),
             },
             sampled: None,
+            fit: 0.0,
         },
         tip,
     )))
