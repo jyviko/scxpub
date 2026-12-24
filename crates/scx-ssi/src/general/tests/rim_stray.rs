@@ -15,18 +15,21 @@
 
 use std::sync::Arc;
 
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
 use super::super::Survey;
 use super::super::field;
-use super::super::traced::{Branch, Traced};
+use super::super::traced::{Branch, OnSurface, Traced};
+use super::super::zeros::{Chain, Open};
 use crate::error::SsiError;
 
 const DIP: f64 = 6e-6;
@@ -69,6 +72,12 @@ fn ring(varies: bool, most: f64) -> Surface {
 /// A straight bevel, `v` across it from `y = 0` to 1 at height `SLOPE y - h(x)`: each span
 /// of `heights` is one unit of `x`, its row the Bernstein coefficients of `h` over it.
 fn straight(heights: &[[f64; 5]]) -> (Surface, Extent2d) {
+    turned(heights, 0.0)
+}
+
+/// [`straight`], shifted in `y` by `turn` a unit of `x` past the first span: its rail turns at
+/// the knot there, and the heights stay.
+fn turned(heights: &[[f64; 5]], turn: f64) -> (Surface, Extent2d) {
     let mut knots = vec![0.0];
     let mut points = Vec::new();
     let mut end = 0.0;
@@ -76,7 +85,8 @@ fn straight(heights: &[[f64; 5]]) -> (Surface, Extent2d) {
         let at = |i: usize| end + f64::from(u8::try_from(i).unwrap()) / 4.0;
         knots.extend([end; 4]);
         for (i, h) in row.iter().enumerate().skip(usize::from(k > 0)) {
-            points.extend([[at(i), 0.0, -h], [at(i), 1.0, SLOPE - h]]);
+            let y = turn * (at(i) - 1.0).max(0.0);
+            points.extend([[at(i), y, -h], [at(i), y + 1.0, SLOPE - h]]);
         }
         end += 1.0;
     }
@@ -136,7 +146,7 @@ fn section(varies: bool, most: f64, plane_first: bool) -> Vec<[f64; 3]> {
         .map(|b| {
             let on = &b.pcurves[usize::from(plane_first)];
             let d = b.curve.domain();
-            let c = scx_curve::Curve::Nurbs(Arc::clone(&b.curve));
+            let c = Curve::Nurbs(Arc::clone(&b.curve));
             let at = |k: u32| d.min() + (d.max() - d.min()) * f64::from(k) / 512.0;
             let len = (0..512)
                 .map(|k| c.point(at(k + 1)).distance(c.point(at(k))))
@@ -271,6 +281,77 @@ fn a_rail_that_leaves_the_plane_just_past_a_knot_leaves_one_curve() {
             );
         }
     }
+}
+
+/// The rail of the last test, turning at the knot: the second span runs off in `y` too. The
+/// stretch from the knot to the crossing is `5e-6` long and ends `2.5e-6` off the first span's
+/// line, so a chord past the knot misses the rail's corner by that much. The curve holds its
+/// stated bounds there, and the corner within them.
+#[test]
+fn a_run_past_a_knot_where_the_rail_turns_holds_its_stated_bounds() {
+    let (s, e, turn) = (1.7e-5, 5e-6, 0.5);
+    // h = s (t - e) (1.2 - t) over the second span
+    let past = quartic([-1.2 * e, 1.2 + e, -1.0, 0.0, 0.0].map(|c| s * c));
+    let along = [0.0, 3e-10, -3e-10, 3e-10, past[0]];
+    let (net, uv) = turned(&[along, past], turn);
+    for first in [false, true] {
+        let found = branches(&net, &uv, first);
+        assert_eq!(found.len(), 1, "{first}: {found:?}");
+        let b = &found[0];
+        let side = usize::from(first);
+        let claim = b.certificate.curve.to_surfaces().mm();
+        let OnSurface::Within(on) = b.certificate.on_surface[side] else {
+            panic!("{first}: a net has no closed form");
+        };
+        let d = b.curve.domain();
+        let curve = Curve::Nurbs(b.curve.clone());
+        let x = |t: f64| curve.point(t).x;
+        // the parameter at `x`, which the curve runs along or against
+        let at = |to: f64| {
+            let (mut lo, mut hi) = (d.min(), d.max());
+            if x(lo) > x(hi) {
+                std::mem::swap(&mut lo, &mut hi);
+            }
+            for _ in 0..200 {
+                let m = 0.5 * (lo + hi);
+                if x(m) < to { lo = m } else { hi = m }
+            }
+            0.5 * (lo + hi)
+        };
+        for k in -40..=80_i32 {
+            let to = 1.0 + 2.5e-7 * f64::from(k);
+            let t = at(to);
+            let p = curve.point(t);
+            let off = (net.point(b.pcurves[side].point(t)) - p).length();
+            assert!(off <= on.mm(), "{first} {to}: {off:e} over {:e}", on.mm());
+            let t = (to - 1.0).max(0.0);
+            let graph = (s * (t - e) * (1.2 - t) / SLOPE).max(0.0);
+            let miss = (p.y - turn * t - graph).abs();
+            assert!(
+                miss <= claim + SPAN,
+                "{first} {to}: {miss:e} over {claim:e}"
+            );
+        }
+    }
+}
+
+/// Far from the parameters' origin a chain a thousandth long has its ends within the rounding
+/// that tells two places apart, and is no point; one whose ends are the same bits is.
+#[test]
+fn a_short_chain_far_out_in_the_parameters_is_no_point() {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let chain = |to: f64| {
+        let u = f64::from(1_u32 << 30);
+        Chain {
+            verts: vec![(Point2::new(u, 0.0), 0.0), (Point2::new(u, to), 0.0)],
+            ends: Some([Open::Rim; 2]),
+            sag: 0.0,
+            net: 0.0,
+            d2: 0.0,
+        }
+    };
+    assert!(!field::is_point(&plane, &chain(1e-3), 1e-5));
+    assert!(field::is_point(&plane, &chain(0.0), 1e-5));
 }
 
 /// The rail lies over the plane by up to `6e-6`, dips under it for `e` before its knot at 1,

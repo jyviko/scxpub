@@ -5782,7 +5782,7 @@ fn close_rim_gaps(
         .iter()
         .filter_map(|c| Some((c, c.ends?)))
         .flat_map(|(c, e)| {
-            let point = is_point(c);
+            let point = is_point(ns, c, tol);
             [(e[0], c.verts.first()), (e[1], c.verts.last())]
                 .into_iter()
                 .filter(|(o, _)| *o == Open::Rim)
@@ -5790,7 +5790,7 @@ fn close_rim_gaps(
         })
         .collect();
     let mut added = Vec::new();
-    for (&(edge, fixed, along), &(_, _, d2)) in sides.iter().zip(spans.iter()) {
+    for &(edge, fixed, along) in &sides {
         for (from, up_the_side) in [(along[0], false), (along[1], true)] {
             let past = |x: f64| if up_the_side { x > from } else { x < from };
             // The side goes on as a span from here.
@@ -5828,7 +5828,7 @@ fn close_rim_gaps(
             if between {
                 continue;
             }
-            if let Some((uv, strip, sign)) = stretch_strip(
+            if let Some((uv, strip, sign, d2)) = stretch_strip(
                 ns,
                 form,
                 ne,
@@ -5859,7 +5859,7 @@ fn stretch_strip(
     (edge, fixed): (usize, f64),
     [a, b]: [f64; 2],
     tol: f64,
-) -> Option<(Extent2d, f64, i8)> {
+) -> Option<(Extent2d, f64, i8, f64)> {
     let over = |depth: f64| match edge {
         0 => Extent2d::from_bounds(fixed, a, (fixed + depth).min(ne.x_max()), b),
         1 => Extent2d::from_bounds((fixed - depth).max(ne.x_min()), a, fixed, b),
@@ -5877,14 +5877,14 @@ fn stretch_strip(
     .length();
     let uv = over(tol / across)?;
     let g = form.field(&Net::of(ns, &uv)?)?;
-    let (_, j, _) = cell_bounds(ns, &uv)?;
+    let (_, j, d2) = cell_bounds(ns, &uv)?;
     let (len, jac) = if edge < 2 {
         (uv.x_length(), *j.first()?)
     } else {
         (uv.y_length(), *j.get(1)?)
     };
     let (strip, sign) = strip_off(&g, edge, Ivl::from(len) * Ivl::from(jac))?;
-    (strip <= 0.125 * tol).then_some((uv, strip, sign))
+    (strip <= 0.125 * tol).then_some((uv, strip, sign, d2))
 }
 
 /// The loose ends of `chains`, in the net side's uv.
@@ -5982,11 +5982,20 @@ fn same_place(a: Point2, b: Point2) -> bool {
     (a.x - b.x).abs() + (a.y - b.y).abs() <= 1e-12 * (1.0 + a.x.abs() + a.y.abs())
 }
 
-/// Whether the traced chain `c` has no length: one place ([`same_place`]).
-fn is_point(c: &Chain) -> bool {
-    c.verts
-        .first()
-        .is_some_and(|p| c.verts.iter().all(|v| same_place(v.0, p.0)))
+/// Whether the traced chain `c` is one place: its vertices are ([`same_place`]), and all of it
+/// lies within an eighth of the tolerance of its first in space, a rim span's bar. The first
+/// alone is relative to the parameters' own size, and far from their origin holds a chain
+/// longer than that.
+pub(super) fn is_point(ns: &Surface, c: &Chain, tol: f64) -> bool {
+    let Some(&(first, _)) = c.verts.first() else {
+        return false;
+    };
+    let at = ns.point(first);
+    c.verts.iter().all(|v| same_place(v.0, first))
+        && c.verts
+            .iter()
+            .map(|v| up((ns.point(v.0) - at).length() + chord_net(first, v.0, c.d2)))
+            .all(|far| far <= 0.125 * tol)
 }
 
 /// Whether the traced chain `c` has no length and lies on the rim run `run`, off its ends: a
@@ -5994,7 +6003,7 @@ fn is_point(c: &Chain) -> bool {
 /// knot, row PF7189). Over a run the field leaves the rim at a signed rate, so its zeros by
 /// the rim are one graph over it, the curve the run stands for: the chain is a point of that
 /// curve, and written beside it would be a touch where there is none.
-fn point_of_run(c: &Chain, run: &Chain) -> bool {
+fn point_of_run(ns: &Surface, c: &Chain, run: &Chain, tol: f64) -> bool {
     let (Some(&(p, _)), Some(&(a, _)), Some(&(b, _))) =
         (c.verts.first(), run.verts.first(), run.verts.last())
     else {
@@ -6002,7 +6011,7 @@ fn point_of_run(c: &Chain, run: &Chain) -> bool {
     };
     let on = |x: f64, a: f64, b: f64| a.min(b) <= x && x <= a.max(b);
     c.ends.is_some()
-        && is_point(c)
+        && is_point(ns, c, tol)
         && !same_place(p, a)
         && !same_place(p, b)
         && on(p.x, a.x, b.x)
@@ -6031,7 +6040,6 @@ fn touch_of_run(ns: &Surface, n: &Near, run: &Chain, tol: f64) -> bool {
 /// `chains`. An end no chain continues stays [`Open::Loose`], refused by [`runs`] unless
 /// it lies outside the field side's extent or [`leave_rim`] proves it on the rim.
 fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
-    chains.retain(|c| !runs.iter().any(|r| point_of_run(c, r)));
     for mut run in runs {
         for end in 0..2 {
             let Some(ends) = run.ends else { break };
@@ -7177,6 +7185,7 @@ pub(super) fn traced(
         for (k, n) in alone.iter_mut().zip(&near) {
             *k = !runs.iter().any(|r| touch_of_run(ns, n, r, tol));
         }
+        chains.retain(|c| !runs.iter().any(|r| point_of_run(ns, c, r, tol)));
         join_rim_runs(&mut chains, runs);
     }
     // A closed loop no deeper than the coincidence is a touch (04 11-30, SS4 thin lens),
