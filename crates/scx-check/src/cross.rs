@@ -2692,7 +2692,7 @@ fn pair<'n, 'b: 'n>(
             bands,
             trims: banded_trims,
             short,
-        } = if general::in_closed_form(a.surface(), b.surface(), res, within) {
+        } = if general::in_closed_form(a.surface(), &ea, b.surface(), &eb, res, within) {
             band::Banded::default()
         } else {
             // Each face as its bands read it (`by_definition` above): its definition, no

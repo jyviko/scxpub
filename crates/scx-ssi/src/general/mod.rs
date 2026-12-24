@@ -442,11 +442,20 @@ pub fn intersect_within_under(
 /// ring tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205). The
 /// form holds the whole curves, so such a pair is answered over any extents, a crease's
 /// coincident strip included; asked at the tolerances [`intersect`] reads (`res`, `within`).
-/// Decided from the surfaces alone.
+/// Decided from the surfaces, and from the extents only where a pair is the form's to its numbers'
+/// rounding at one crossing of its axes and not at the other (PF7390): any smaller extents are
+/// then answered so too.
 #[must_use]
-pub fn in_closed_form(a: &Surface, b: &Surface, res: Resolution, within: Length) -> bool {
+pub fn in_closed_form(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    res: Resolution,
+    within: Length,
+) -> bool {
     let bar = within.mm().min(res.approx().mm());
-    tube::tangent(a, b, (res.approx().mm(), tube::stored(a, b)), bar).is_some()
+    tube::tangent(a, ae, b, be, (res.approx().mm(), tube::stored(a, b)), bar).is_some()
         || ring_pair::tangent(a, b)
 }
 
@@ -995,7 +1004,7 @@ fn intersect_here(
     }
     let near = (res.approx().mm(), stored);
     let closed = || tube::closed(a, ae, b, be, near, bar);
-    match tube::tangent(a, b, near, bar) {
+    match tube::tangent(a, ae, b, be, near, bar) {
         Some(true) => match closed()? {
             Some(t) => Ok(t),
             None => traced_here(
