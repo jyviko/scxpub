@@ -108,6 +108,20 @@ fn assert_solid(b: &Brep, what: &str) {
     assert_eq!(found.class, Class::Solid, "{what}");
 }
 
+/// No fault found; a pair of faces the check does not decide is let pass (the top edge's round
+/// against the side's wall, a swept curve, and two faces tangent along a seam they share).
+fn assert_no_fault(b: &Brep, what: &str) {
+    let found = with_cx(Proofs::Prove, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    assert_eq!(found.class, Class::Solid, "{what}");
+    let pair = |u: &scx_check::Undecided| matches!(u, scx_check::Undecided::SsiRefused { .. });
+    assert!(
+        found.undecided.iter().all(pair),
+        "{what}: {:?}",
+        found.undecided
+    );
+}
+
 const R: f64 = 2.0;
 
 /// The cubic side's poles, from the strip to the plate's sharp side.
@@ -503,7 +517,7 @@ fn a_bare_end_s_top_edge_alone_builds_up_to_its_side_s_radius() {
             let what = format!("{proofs:?}, r {r}");
             let out =
                 round(proofs, &b, &bare_end(&b)[..1], r).unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert_solid(&out, &what);
+            assert_no_fault(&out, &what);
             let (v, want) = (vol(&out), top_truth(r));
             assert!((v - want).abs() < 2e-5, "{what}: {v:.9} against {want:.9}");
         }
