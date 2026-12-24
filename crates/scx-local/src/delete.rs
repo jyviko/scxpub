@@ -2492,13 +2492,16 @@ fn toward_origin(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 /// the second plane. Even overlapping boxes are safe to separate
 /// when this exceeds the support of the whole ball. Leave a band on
 /// both planes and the radius, and compare squared lengths exactly.
+/// The band also holds what either face or its rim states: the cap
+/// starts at the flat's rim, which stands that far off its plane.
 fn apart_on_ball(body: &Brep, gone: &[FaceId], other: FaceId, tol: f64) -> Option<()> {
     let [id] = gone else { return None };
     let flat = body.face(*id)?;
     let Surface::Plane(p) = flat.surface() else {
         return None;
     };
-    let Surface::Plane(q) = body.face(other)?.surface() else {
+    let other = body.face(other)?;
+    let Surface::Plane(q) = other.surface() else {
         return None;
     };
     let mut uses = flat.uses();
@@ -2527,13 +2530,17 @@ fn apart_on_ball(body: &Brep, gone: &[FaceId], other: FaceId, tol: f64) -> Optio
     {
         return None;
     }
+    let band = [flat, other]
+        .into_iter()
+        .filter_map(scx_brep::Face::rim_accuracy)
+        .fold(tol, |b, a| b.max(a.length().mm()));
     cap_misses_plane(
         s.frame(),
         s.radius().mm(),
         p.frame(),
         front(flat),
         q.frame(),
-        tol,
+        band,
     )
 }
 

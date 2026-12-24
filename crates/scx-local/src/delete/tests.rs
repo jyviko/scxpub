@@ -1532,3 +1532,120 @@ fn cap_clearance_uses_the_plane_spanned_by_the_recorded_axes() {
     assert!(apart(0.));
     assert!(!apart(-1.5e-15));
 }
+
+/// Sound for every frame a record may hold: the axes lean and stretch by up to the eight
+/// roundings `Frame::from_axes` takes, the ball is up to 1e15, the planes' origins lie far
+/// along them, and the two planes' line runs just inside, on and just outside the ball. The
+/// truth is that line's distance from the centre, by exact arithmetic on the stored spans.
+#[test]
+fn cap_separation_never_passes_a_plane_that_crosses_the_cap() {
+    use scx_num::expansion::Expansion;
+    let of = Expansion::of;
+    let span = |f: &Frame| {
+        let (x, y) = (*f.x(), *f.y());
+        let minor = |a, b, c, d| of(a).mul(&of(d)).sub(&of(b).mul(&of(c)));
+        [
+            minor(x.y, x.z, y.y, y.z),
+            minor(x.z, x.x, y.z, y.x),
+            minor(x.x, x.y, y.x, y.y),
+        ]
+    };
+    let dot = |a: &[Expansion; 3], b: &[Expansion; 3]| {
+        let mut out = of(0.0);
+        for (a, b) in a.iter().zip(b) {
+            out = out.add(&a.mul(b));
+        }
+        out
+    };
+    let place = |f: &Frame| f.origin().to_vec().to_array().map(of);
+    // The line is nearer the centre than `radius`.
+    let crosses = |p: &Frame, q: &Frame, radius: f64| {
+        let (n, m) = (span(p), span(q));
+        let (h, k) = (dot(&n, &place(p)), dot(&m, &place(q)));
+        let (nn, mm, nm) = (dot(&n, &n), dot(&m, &m), dot(&n, &m));
+        let near = h.mul(&h).mul(&mm).add(&k.mul(&k).mul(&nn));
+        let near = near.sub(&h.mul(&k).mul(&nm).mul(&of(2.0)));
+        let sine = nn.mul(&mm).sub(&nm.mul(&nm));
+        near.sub(&of(radius).mul(&of(radius)).mul(&sine)).sign() < 0
+    };
+    let lean = 7.0 * f64::EPSILON;
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut crossed, mut passed) = (0, 0);
+    for radius in [0.25, 10.0, 1e6, 1e9, 1e12, 1e15] {
+        for past in [
+            -1e-3, -1e-9, -1e-12, -1e-14, -1e-15, -3e-16, 0.0, 3e-16, 1e-15, 1e-14, 1e-12, 1e-9,
+            1e-3,
+        ] {
+            let d = radius * half * (1.0 + past);
+            for (a, b) in [-lean, 0.0, lean]
+                .into_iter()
+                .flat_map(|a| [-lean, 0.0, lean].map(|b| (a, b)))
+            {
+                for (slide, long) in [(0.0, 1.0), (1e3, 1.0), (-1e3, 1.0), (0.0, 1.0 + lean / 2.0)]
+                {
+                    let (x, z) = (Vec3::new(1.0, 0.0, a), Vec3::Z * long);
+                    let o = Point3::ORIGIN + Vec3::Z * d + x * (slide * radius);
+                    let p = Frame::from_axes(o, x, z).unwrap();
+                    let (x, z) = (Vec3::new(b, 0.0, 1.0), Vec3::X * long);
+                    let o = Point3::ORIGIN + Vec3::X * d + x * (slide * radius);
+                    let q = Frame::from_axes(o, x, z).unwrap();
+                    let apart = super::cap_misses_plane(&Frame::WORLD, radius, &p, false, &q, 2e-5)
+                        .is_some();
+                    let meets = crosses(&p, &q, radius);
+                    assert!(!(apart && meets), "{radius} {past} {a} {b} {slide} {long}");
+                    crossed += usize::from(meets);
+                    passed += usize::from(apart);
+                    if past == 1e-3 && radius > 1.0 {
+                        assert!(apart, "clear of it: {radius} {a} {b} {slide} {long}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(crossed > 1000 && passed > 180, "{crossed} {passed}");
+}
+
+/// Two flats 0.04 clear of each other on a ball are apart, but not where the rim of the one
+/// deleted states 0.05: its cap may start that much lower.
+#[test]
+fn a_cap_starts_as_low_as_its_rim_states() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let doc = Document::default();
+    let mut body = scx_make::sphere(&Frame::WORLD, mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    for corner in [
+        Point3::new(-20.0, -20.0, 8.0),
+        Point3::new(6.2, -20.0, -20.0),
+    ] {
+        let at = Frame::new(corner, Vec3::Z, Vec3::X).unwrap();
+        let tool = scx_make::block(&at, [mm(40.0); 3], &mut PlainCx::new().cx(&doc)).unwrap();
+        let cut = boolean(
+            &body,
+            &tool.body,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        );
+        body = cut.unwrap().body;
+    }
+    let flat = |b: &Brep, n: Vec3| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n).abs() > 0.99))
+            .unwrap()
+            .id()
+    };
+    let (top, side) = (flat(&body, Vec3::Z), flat(&body, Vec3::X));
+    assert!(super::apart_on_ball(&body, &[top], side, 1e-5).is_some());
+    assert!(super::apart_on_ball(&body, &[side], top, 1e-5).is_some());
+    let rim = body.face(top).unwrap().uses().next().unwrap().edge().id();
+    let mut d = body.edit();
+    d.edge_mut(rim).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(mm(0.05)).unwrap(),
+        basis: Basis::Stated,
+    }));
+    let stated = d.finish(&doc).unwrap().0;
+    assert!(super::apart_on_ball(&stated, &[top], side, 1e-5).is_none());
+    assert!(super::apart_on_ball(&stated, &[side], top, 1e-5).is_none());
+}
