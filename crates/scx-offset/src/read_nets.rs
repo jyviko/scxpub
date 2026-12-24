@@ -106,8 +106,10 @@ pub(crate) fn read(
                 continue;
             }
         }
-        let estimated = held && matches!(p.proof(), NetProof::Deferred { .. });
-        if !estimated && !matches!(p.proof(), NetProof::Certified { .. }) {
+        // a held chamfer's sampled spans claim no bound, so its proof is never one to its aim
+        let certified = matches!(p.proof(), NetProof::Certified { .. });
+        let estimated = held && !certified;
+        if !certified && !estimated {
             return Ok(None);
         }
         // The face's box is a rounded-out enclosure: a face running to the profile's ends
