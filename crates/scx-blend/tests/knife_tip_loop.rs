@@ -577,6 +577,33 @@ fn the_nurbs_twin_s_round_is_the_plain_one_s() {
     }
 }
 
+/// Row `PF7787`: the NURBS twin at sizes refused as too large ("4.49 fits" at 9 with the sphere's
+/// seam at 0, "0.0 fits" at 6 with it at 90 degrees). The band-cut check read balls on the
+/// sphere's far side, their feet past its net's poles, and took them for the round's own; on the
+/// exact sphere such a ball is not judged (`PF2688`). In either mode, with promotion on or off.
+#[test]
+fn the_nurbs_twin_s_round_is_not_judged_by_a_ball_past_its_pole() {
+    for (seam, r) in [(Vec3::X, 9.0), (Vec3::Y, 6.0)] {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, seam).unwrap();
+        let twin = nurbs_twin(&cut_with_sphere(&frame), &[]).unwrap().body;
+        let truth = opened_volume(r);
+        for (proofs, off) in [
+            (Proofs::Sample, true),
+            (Proofs::Sample, false),
+            (Proofs::Prove, true),
+        ] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(off);
+            let (v, bar) = rounded_with_bar_under(&twin, r, settings);
+            assert!(
+                (v - truth).abs() <= bar,
+                "seam {seam:?} r {r} {proofs:?} off {off}: {v} != {truth} within {bar}"
+            );
+        }
+    }
+}
+
 /// Row `PF7410`: past 10.05 no ball fits under the bar and the round is refused. No size is
 /// named: 0.1136 was, the first point where the two links' balls agree, which is every point (they
 /// are one ball).

@@ -159632,9 +159632,8 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   `round-refused-short-of-the-largest-ball`).
 - **Not built:** the sphere's seam at 180 degrees at 10.03 (`LoopOpenInUv` on the sphere's face at finish; 10 and 10.04 build, and
   the seam at 0 and 90 builds all three); the sphere's seam at 45 degrees at 10.04, 0.01 under the largest ball: the foot of the vertex on the centres' path is gone,
-  and no plane is chosen. The NURBS twin with the sphere's seam at 90 degrees, 6 and 8;
-  with promotion on, 8 and 9, as too large (the lab's point `r_8_nurbs`; main refuses every net of this body tried). The band-cut check is
-  suspected there, not confirmed.
+  and no plane is chosen. The NURBS twin as too large at 9, and with the
+  sphere's seam at 90 degrees at 6: row PF7787 below.
 - **Lab.** `bar_through_sphere`, its points beside bce254529d. Not published: the full check of the nets at 6.5 and 10 takes many minutes each.
 - `sphere_box`'s point `edges_all_seam_15` builds with this change alone too; main builds it since PF7074.
 ## `PF8309` as built (2026-12-24): a flat face beside a closing tip is judged by the tip, not by a box round it
@@ -159861,3 +159860,29 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - The sections are read at the stations: nothing here bounds the skin between them (`PathSkin`, `LeanFold`).
 - The pin asks nothing of the kind and builds the crossing bodies (`bug:rail-sized-leaning-walls-cross`).
 - sampled: no new site. retries: none. slow-downs: every pair of stations is read, only for a leaning profile whose sections pass one another (`// perf:` at the site); not measured.
+
+## PF7787 as built: the band-cut check and a ball past a net's pole (12-24, `area-lab-net-knife-1`)
+
+The NURBS twin of the body above was refused as too large where its plain body builds: at 9 with the sphere's seam at 0 ("4.49 fits"), at
+6 with it at 90 degrees ("0.0 fits"), with promotion on or off.
+
+- **Cause.** `band_cut::judge`. Newton can settle on a ball whose foot is past the sphere's pole: the parameters run back over the sphere
+  there and the normal is turned over, so the ball stands `R + r` from the centre (34 at 9), outside the solid, where the round's own stand at
+  `R - r` (16). Such a section keeps nothing and was read as a cut. On the exact sphere it is not judged (PF2688, `foot_past_a_pole`), but that
+  read `Surface::pole_lines`, which lists none for a net.
+- **As built** (`past_a_pole`). On a net a side is a pole where `Surface::collapsed_side` has it one point: from every control point of
+  that side, to the proved bound of their own rounding, no sampling and no tolerance. Any of the four sides. The net is not read as a
+  sphere. A side that is one point does not say that the normal turns over past it; a solve that ends there is unreliable evidence for a
+  cut, and that is all the rule rests on: the section is left unjudged, as on the exact sphere.
+- **Not seen** (owed with `BandCutSections`): a cut whose only sections land past a pole. The control below does not cover it.
+- **A real cut beside a pole is still found**: a bridge over a slot with the pole in the middle of its top, on the sphere and on its net, in
+  both modes, refused as too large at 5 and not at 3, where it does not ask that the round builds (`a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too`).
+- **Measured** (the net, promotion off, Sample, import check, the sphere's seam at 0, 30, 45, 90, 135, 180, 225 and 270, twelve sizes from 2 to 10.04), on
+  PF7410 as merged: 53 of 96 built without the rule, 74 with it, none lost and none refused as too large; the plain body builds 89. Before
+  PF7410 was merged, on its earlier commits: 55 and 76. There, full check clean at seam 0 r 9 and seam 90 r 6 in both modes, and seam 0 r 8 in
+  Sample; the whole run of seam 0 r 8, instructions: net Sample 6.07G to 5.90G, net Prove 6.99G to 6.29G, plain 3.902G either way.
+- **Still refused, another cause** (22 of the 96, row `PF8037`): `Order` at seam 90 r 8.5, 135 r 6 and 270 r 8.5; `EndBall` at 90 r 8, 135 r 7,
+  225 r 6 and 7, and 270 r 8; `Folds` at 30 r 6.5, 180 r 7, 10 and 10.04, and 45, 90, 135, 225 and 270 r 10.04; `SeamUndecided` at 30 r 6, 7,
+  7.5, 9 and 9.5. The plain body is refused too at 135 and 225 r 6 and 7, and at 45, 135 and 225 r 10.04.
+- Tests: `the_nurbs_twin_s_round_is_not_judged_by_a_ball_past_its_pole`, `a_point_past_a_net_s_pole_is_past_the_sphere_s`, and the control.
+  sampled: none new (`BandCutSections` covers the sections left unjudged, as before). retries: none. pin-shape: none.
