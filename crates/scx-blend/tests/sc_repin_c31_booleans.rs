@@ -606,3 +606,57 @@ fn the_two_sides_of_a_flush_side_that_dips_add_up() {
         ),
     ]);
 }
+
+/// #37335, the plate SolidCraft 0.69.0 left whole (`flush_side_that_dips_saved.rs`): a side flush with a box's
+/// top, 0.05 up at one control point and 1 down at the next. The box's top is the cut plate's seventh face, between
+/// the side's two flush ends.
+#[test]
+fn a_side_that_dips_through_a_box_is_cut_level_with_its_top() {
+    let mut points: Vec<[f64; 2]> = (0..16).map(|x| [f64::from(x), 0.0]).collect();
+    points[3][1] = 0.05;
+    points[4][1] = -1.0;
+    let p = plate(&Frame::WORLD, &points, simple_knots(16, 5), 3.0, 2.0);
+    let got = combined(&p, &under(16.0, 3.0), BooleanOp::Subtract);
+    let n = got.as_ref().map(faces);
+    none_of(vec![
+        fault("cut", got, 89.999_717_181_382, 1e-6),
+        (n != Ok(7)).then(|| format!("{n:?} faces, not 7")),
+    ]);
+}
+
+/// #37335 (`a_box_cut_by_a_side_that_changes_sides_along_its_top_is_right_or_refused`, from plain values in place of
+/// its 160 points): a side that twice goes from under the box's top to above it along a stretch that lies on it,
+/// and once clean through it between the two. What hangs below the top is the integral of the side, 0.933935 mm2.
+#[test]
+fn a_side_that_changes_sides_along_a_box_s_top_is_cut_whole() {
+    let mut points: Vec<[f64; 2]> = (0..24).map(|x| [f64::from(x), 0.0]).collect();
+    for (at, y) in [(0, -0.2), (10, 0.3), (12, -0.4), (22, 0.2)] {
+        points[at][1] = y;
+        points[at + 1][1] = y;
+    }
+    let p = plate(&Frame::WORLD, &points, simple_knots(24, 5), 3.0, 2.0);
+    let tool = under(24.0, 3.0);
+    let hangs = 2.0 * 0.933_935_467_134;
+    // the plate is 23 by 3 by 2 less the side's own integral, -0.2
+    let all = 2.0 * (69.0 + 0.2);
+    none_of(vec![
+        fault(
+            "overlap",
+            combined(&p, &tool, BooleanOp::Intersect),
+            hangs,
+            1e-4,
+        ),
+        fault(
+            "plate cut",
+            combined(&p, &tool, BooleanOp::Subtract),
+            all - hangs,
+            1e-4,
+        ),
+        fault(
+            "box cut",
+            combined(&tool, &p, BooleanOp::Subtract),
+            25.0 * 5.0 * 4.0 - hangs,
+            1e-4,
+        ),
+    ]);
+}
