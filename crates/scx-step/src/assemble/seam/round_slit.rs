@@ -877,7 +877,7 @@ mod tests {
             loops.insert(1, vec![(e, s), (e, s.reversed())]);
         }
         let points = point
-            .map(|p| asm.add_vertex(40, p).unwrap())
+            .map(|p| asm.add_vertex(40, p).unwrap().id())
             .into_iter()
             .collect();
         asm.add_face(FaceSpec {
