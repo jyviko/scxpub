@@ -5195,7 +5195,8 @@ fn hermite_ends(
                     found = Some(t);
                     break;
                 }
-                Err(crate::runout::Missed::NoCrossing) => {}
+                // (one rail's crossing is never a second)
+                Err(crate::runout::Missed::NoCrossing | crate::runout::Missed::SecondFar) => {}
                 Err(crate::runout::Missed::Exhausted(x)) => {
                     return Err(crate::GeomError::Exhausted(x));
                 }

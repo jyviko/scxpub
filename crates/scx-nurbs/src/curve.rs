@@ -897,6 +897,9 @@ struct Raised<P> {
     points: Vec<P>,
     /// How many entries of the list are done.
     done: usize,
+    /// How many knots and points stood after the place of an insertion, and moved for it.
+    #[cfg(test)]
+    moved: usize,
 }
 
 /// [`NurbsCurve::with_knots_raised`] on a curve's `knots` and (homogeneous) `points` of degree
@@ -929,12 +932,17 @@ fn raise<P: Control>(
     let (mut knots, mut points) = (Unread(knots), Unread(points));
     let mut rw: Vec<P> = Vec::with_capacity(degree + 1);
     let mut new: Vec<P> = Vec::with_capacity(2 * degree);
+    #[cfg(test)]
+    let mut moved = 0;
     let mut insert = |u: f64, want: usize| {
         let (&low, &high) = (ends.0?, ends.1?);
-        // The knots up to `u`, and the degree's worth after them that its factors read.
-        let near = all.len() + knots.0.partition_point(|&k| k <= u) + degree;
-        knots.fill(&mut all, near);
+        // The knots up to `u`, and the degree's worth after them that its factors read: counted
+        // from `u`, so no more than those are held after it, however many an insertion before
+        // this one read.
+        let upto = all.len() + knots.0.partition_point(|&k| k <= u);
+        knots.fill(&mut all, upto);
         let above = all.partition_point(|&k| k <= u);
+        knots.fill(&mut all, above + degree);
         let s = above - all.partition_point(|&k| k < u);
         if s >= want {
             return Some(());
@@ -966,6 +974,10 @@ fn raise<P: Control>(
         if !ok(&new) {
             return None;
         }
+        #[cfg(test)]
+        {
+            moved += (all.len() - above) + (out.len() - last);
+        }
         out.splice(first + 1..last, new.iter().copied());
         all.splice(above..above, core::iter::repeat_n(u, times));
         Some(())
@@ -980,6 +992,8 @@ fn raise<P: Control>(
         knots: all,
         points: out,
         done,
+        #[cfg(test)]
+        moved,
     }
 }
 
@@ -1715,22 +1729,28 @@ mod tests {
         assert!(all(&l) && all(&r));
     }
 
+    /// `c` with each knot of `list` raised by an insertion of its own: what raising them in
+    /// one pass is held to.
+    fn one_by_one<const D: usize>(
+        c: &NurbsCurve<D>,
+        list: &[(f64, usize)],
+    ) -> Result<NurbsCurve<D>> {
+        let mut c = c.clone();
+        for &(u, want) in list {
+            let have = c.knot_vector().multiplicity(u);
+            if have < want {
+                c = c.insert_knot(u, want - have)?;
+            }
+        }
+        Ok(c)
+    }
+
     /// PF2922: raising many knots in place is the curve `insert_knot` gives knot by knot, bit
     /// for bit (points, weights, knots), and the same first error: on random curves of every
     /// knot and weight kind, with new knots, existing ones raised, a knot raised past the
     /// degree and one outside the domain.
     #[test]
     fn raising_knots_in_place_is_inserting_them_one_by_one() {
-        let one_by_one = |c: &NurbsCurve<3>, list: &[(f64, usize)]| -> Result<NurbsCurve<3>> {
-            let mut c = c.clone();
-            for &(u, want) in list {
-                let have = c.knot_vector().multiplicity(u);
-                if have < want {
-                    c = c.insert_knot(u, want - have)?;
-                }
-            }
-            Ok(c)
-        };
         let mut rng = Rng::new(2922);
         let (mut built, mut refused) = (0, 0);
         for d in curves(29) {
@@ -1785,5 +1805,39 @@ mod tests {
             }
         }
         assert!(built > 50 && refused > 20, "{built} {refused}");
+    }
+
+    /// PF7602: raising the knots of a long curve moves a fixed number of entries a knot. A cubic
+    /// of `n` simple knots, each raised to three, and the same with a new knot in every span:
+    /// an insertion moves the degree's worth of knots after it and one point, whatever `n` is.
+    /// Reading the degree's worth again at each knot moved 3,009,000 knots at `n = 3000`.
+    #[test]
+    fn raising_the_knots_of_a_long_curve_moves_a_few_a_knot() {
+        for n in [300_u32, 3000] {
+            let inside = || (1..=n).map(f64::from);
+            let end = f64::from(n + 1);
+            let knots: Vec<f64> = [0.0; 4]
+                .into_iter()
+                .chain(inside())
+                .chain([end; 4])
+                .collect();
+            let points: Vec<[f64; 2]> = (0..n + 4)
+                .map(|i| [f64::from(i), f64::from(i * i % 7)])
+                .collect();
+            let raised: Vec<(f64, usize)> = inside().map(|u| (u, 3)).collect();
+            let between: Vec<(f64, usize)> =
+                inside().flat_map(|u| [(u, 2), (u + 0.5, 1)]).collect();
+            for list in [raised, between] {
+                let new = raise(&knots, &points, 3, &list, |_| true);
+                assert_eq!(new.done, list.len());
+                assert!(new.moved <= 4 * list.len(), "{n}: {} moved", new.moved);
+                if n == 300 {
+                    let kv = KnotVector::new(3, knots.clone()).unwrap();
+                    let c = NurbsCurve::new(kv, points.clone(), None).unwrap();
+                    let want = one_by_one(&c, &list);
+                    assert_eq!(c.with_knots_raised(&list), want);
+                }
+            }
+        }
     }
 }

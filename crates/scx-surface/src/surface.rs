@@ -944,13 +944,44 @@ impl Surface {
         }
     }
 
+    /// [`Self::invert`]'s foot of `p`, the next of a run of points along the surface, `from`
+    /// the foot of the last (`None` at the first): Newton from `from` where its foot is proved
+    /// the surface's only nearest one, else the search over the whole surface. The answer is
+    /// the search's either way; `from` changes only the work.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn invert_along(
+        &self,
+        p: Point3,
+        from: Option<Point2>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Point2, SurfaceError> {
+        let proved = match (self, from) {
+            (Self::Nurbs(n), Some(from)) => nurbs_invert::proved_foot(n, p, from, budget, stop)?,
+            // A definition whose foot is its net's own (the others are polished after).
+            (Self::Procedural(q), Some(from)) if q.foot_is_nets() => {
+                nurbs_invert::proved_foot(q.net(), p, from, budget, stop)?
+            }
+            _ => None,
+        };
+        if let Some(at) = proved {
+            return Ok(at);
+        }
+        Ok(self.invert(p, None, None, budget, stop)?.foot().at)
+    }
+
     /// A foot of `p`, the next of a run of points along the surface, `from` the foot of the
     /// last: Newton from `from` ([`Self::point_near`]), kept only where it is within `within`
     /// of `p`. Where it is not (Newton stopped short, or stayed on another sheet, or on the
     /// far side of a cusp or a seam the run has crossed), and at the first point of a run
     /// (`from` `None`), the nearest point over the whole surface ([`Self::invert`]). `within`
-    /// is the distance at which the caller takes a point of the surface as `p`'s place: of two
-    /// sheets that near each other, either is.
+    /// is the distance at which the caller takes a point of the surface as `p`'s place. Of two
+    /// sheets both that near `p` it may be on the farther: for a caller that asks only whether
+    /// the surface is within `within`, not for one that reads the surface at the foot
+    /// ([`Self::invert_along`]).
     ///
     /// Only the distance is held: another point of the surface may be nearer, and Newton may
     /// have stopped short of its own minimum. Not for a caller that reads the normal there.

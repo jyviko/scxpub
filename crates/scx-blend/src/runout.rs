@@ -330,6 +330,9 @@ pub(crate) enum Missed {
     /// The crossing, at this parameter, lies on the edge's curve past its far end (the end
     /// that is not the vertex): the end may be a spoke ([`spoke`], row `BL35s`).
     PastFar(f64),
+    /// A second rail of one end that crosses its side edge's line past the far end, where the
+    /// first is a spoke ([`Missed::PastFar`]): it did cross, and only one can be a spoke.
+    SecondFar,
     /// The rail comes nearest the edge, at this parameter, short of it and inside the
     /// edge's interval: the edge dips away from the rail there (row NG4,
     /// [`FaceEnd::Crest`](crate::FaceEnd::Crest)).
@@ -446,9 +449,13 @@ pub(crate) fn cut_on_trace(
         Ok((t, _)) => Ok(inner.min(reached) <= t && t <= inner.max(reached)),
         Err(Missed::Exhausted(x)) => Err(TraceError::Exhausted(x)),
         Err(Missed::Stopped) => Err(TraceError::Stopped),
-        Err(Missed::NoCrossing | Missed::Unread | Missed::Crest(_) | Missed::PastFar(_)) => {
-            Ok(false)
-        }
+        Err(
+            Missed::NoCrossing
+            | Missed::SecondFar
+            | Missed::Unread
+            | Missed::Crest(_)
+            | Missed::PastFar(_),
+        ) => Ok(false),
     }
 }
 
@@ -1961,7 +1968,10 @@ pub(crate) struct SpokeAt {
 /// planes (no search): `S_k`, `F` and `X` planes, `e_k` and `N` lines, `W` with the three
 /// edges `e_k`, `N` and `M` only; `M` leaving `W` into `F`'s outer side and the spoke
 /// running into `X`'s inner side, each by more than [`CLEAR`]; `R` on `e_k`'s line past `W`
-/// by more than `reach`. `None` otherwise (refused as before).
+/// by more than `reach`; `N` leaving `W` to the side of `e_k`'s line the other rail's foot is on
+/// (row PF7333). The cut runs from that foot to `R`, so it lies on that side alone: an `N` that
+/// leaves to the other side never meets it, and the end is read as turned back
+/// ([`crate::turned_back`]), a concave round's beside a step. `None` otherwise.
 pub(crate) fn spoke(
     body: &Brep,
     run: &Run,
@@ -2032,6 +2042,12 @@ pub(crate) fn spoke(
     if !(m_out.dot(out_f) > CLEAR && u.dot(out_x) < -CLEAR) {
         return None;
     }
+    let o = run.blend().supports().get(1 - k)?;
+    let foot = o.surface().point(o.rail().point(t)) - r;
+    let n_out = leaving(body, n, w)?;
+    if !on_foot_side(u, n_out, foot) {
+        return None;
+    }
     let past = (r - pw).dot(u);
     let off = (r - pw) - u * past;
     (past > reach && off.length() <= reach).then_some(SpokeAt {
@@ -2043,6 +2059,13 @@ pub(crate) fn spoke(
         beyond,
         end: r,
     })
+}
+
+/// Whether a direction `n` leaves the line along the unit `u` to the side `foot` lies on, all
+/// on one plane ([`spoke`], row PF7333). Along the line itself is neither side.
+fn on_foot_side(u: Vec3, n: Vec3, foot: Vec3) -> bool {
+    let square = |x: Vec3| x - u * x.dot(u);
+    square(n).dot(square(foot)) > 0.0
 }
 
 /// The unit outward normal of plane face `g` (away from the solid); `None` for any other
@@ -2352,5 +2375,29 @@ mod tests {
             "the face alone is proved a plane"
         );
         assert!(matches!(read(&body, front), Surface::Nurbs(_)));
+    }
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::*;
+
+    /// The end face's next edge to the foot's side of the side edge, to the other, and exactly
+    /// along it either way (row PF7333): only the first can meet the round's cut.
+    #[test]
+    fn only_an_edge_leaving_to_the_foots_side_meets_the_cut() {
+        let v = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+        let (u, foot) = (v(0.0, 1.0), v(3.0, -3.0));
+        for (n, meets) in [
+            (v(1.0, 0.0), true),
+            (v(1.0, -4.0), true),
+            (v(1.0, 4.0), true),
+            (v(-1.0, 0.0), false),
+            (v(-1.0, -4.0), false),
+            (v(0.0, 1.0), false),
+            (v(0.0, -1.0), false),
+        ] {
+            assert_eq!(on_foot_side(u, n, foot), meets, "{n:?}");
+        }
     }
 }

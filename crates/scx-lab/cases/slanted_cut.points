@@ -698,8 +698,7 @@ point flat_left_chamfer_6_nurbs
   equivalence required the two hold the same faces, so the blend is one solid
 
 point flat_left_cylinder_round_2_27
-  note A cylinder with its seam exactly at the crease's end: cutting the ring by the flat's plane gives the wall both an inside and an outside seed. Moved 0.01 degrees or 0.01 mm it builds. Volume by an integral apart from either kernel: 12338.291078.
-  row PF7317
+  note A cylinder with its seam exactly at the crease's end: the flat's plane meets the ring's band in a second, short branch beside the seam. Volume by an integral apart from either kernel: 12338.291078.
   mode sample
   param angle 20.0
   param blend round
@@ -711,11 +710,10 @@ point flat_left_cylinder_round_2_27
   param seam 0.0
   param t 0.3
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_whole_rim","node":6,"outcome":"blend_whole_rim","rank":0,"volume":null}
+  expect ahead
 
 point flat_left_cylinder_round_2_27_nurbs
-  note NURBS twin of flat_left_cylinder_round_2_27: A cylinder with its seam exactly at the crease's end: cutting the ring by the flat's plane gives the wall both an inside and an outside seed. Moved 0.01 degrees or 0.01 mm it builds. Volume by an integral apart from either kernel: 12338.291078.
+  note NURBS twin of flat_left_cylinder_round_2_27: A cylinder with its seam exactly at the crease's end: the flat's plane meets the ring's band in a second, short branch beside the seam. Volume by an integral apart from either kernel: 12338.291078.
   row PF7257
   mode sample
   param angle 20.0
@@ -730,3 +728,5 @@ point flat_left_cylinder_round_2_27_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":6,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":6,"outcome":"blend_via_setback","rank":0,"volume":null}
+  twin scx PF7257 verdict right=analytic
+  equivalence required the two hold the same faces, so the blend is one solid
