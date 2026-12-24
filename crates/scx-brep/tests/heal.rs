@@ -522,7 +522,7 @@ fn a_protected_id_that_is_not_an_edge_is_refused_before_any_write() {
     let e = d.heal(&kept, &doc()).unwrap_err();
     assert_eq!(e.entity, ghost.into());
     assert!(d.merge_faces(&kept, &doc()).is_err());
-    assert!(d.join_edges(&kept).is_err());
+    assert!(d.join_edges(&kept, &doc()).is_err());
     assert_eq!(totals(&d), before);
     // A removed edge is as absent as one never made.
     let first = d.edges().next().unwrap().id();
@@ -553,7 +553,7 @@ fn a_big_lattice_heals_and_the_parts_agree_with_the_whole() {
     let whole = d.heal(&none(), &doc()).unwrap();
     let faces = parts.merge_faces(&none(), &doc()).unwrap();
     assert_eq!(faces.faces.len(), cells(n) - 6);
-    let joined = parts.join_edges(&none()).unwrap();
+    let joined = parts.join_edges(&none(), &doc()).unwrap();
     // Each cube edge of 20 pieces takes 19 joins.
     assert_eq!(joined.edges.len(), 12 * 19);
     assert_eq!(counts(&parts), counts(&d));
@@ -582,12 +582,15 @@ fn named_entities_that_are_not_candidates_are_refused() {
         Err(Refusal::Absent(_))
     ));
     assert!(matches!(
-        d.join_edges_at(VertexId::from_raw(99_999), &none()),
+        d.join_edges_at(VertexId::from_raw(99_999), &none(), &doc()),
         Err(Refusal::Absent(_))
     ));
     // A corner vertex has three edges, not the free vertex of two.
     let v = d.vertices().find(|v| v.edges().count() == 3).unwrap().id();
-    assert_eq!(d.join_edges_at(v, &none()), Err(Refusal::NotACandidate));
+    assert_eq!(
+        d.join_edges_at(v, &none(), &doc()),
+        Err(Refusal::NotACandidate)
+    );
     // Faces first: a protected edge between two faces on one plane is named and left.
     let mid = l.edges[&(1, [1, 0, 2])];
     let kept: BTreeSet<EdgeId> = [mid].into();
@@ -634,7 +637,7 @@ fn one_join_by_name() {
     let b = l.edges[&(0, [1, 0, 0])];
     let v = d.edge(a).unwrap().ends()[1];
     assert_eq!(d.edge(b).unwrap().ends()[0], v);
-    let j = d.join_edges_at(v, &none()).unwrap();
+    let j = d.join_edges_at(v, &none(), &doc()).unwrap();
     assert_eq!((j.survivor, j.absorbed, j.vertex), (a, b, v));
     assert!(d.edge(b).is_none() && d.vertex(v).is_none());
     let EdgeShape::Curve { interval, .. } = d.edge(a).unwrap().shape().unwrap().clone() else {
@@ -747,7 +750,7 @@ fn a_split_edge_is_two_edges_and_joins_back() {
             .name(),
         "split_edge_absent"
     );
-    let j = d.join_edges_at(v, &none()).unwrap();
+    let j = d.join_edges_at(v, &none(), &doc()).unwrap();
     assert_eq!((j.survivor, j.absorbed), (a, b));
     assert_eq!(counts(&d), before.0);
     checked(&d);
@@ -899,11 +902,11 @@ fn joining_a_chain_at_once_equals_the_single_joins() {
             let mut a = l.draft.clone();
             a.merge_faces(&protected, &doc()).unwrap();
             let mut b = a.clone();
-            let joined = a.join_edges(&protected).unwrap();
+            let joined = a.join_edges(&protected, &doc()).unwrap();
             let mut count = 0;
             let mut still = protected.clone();
             for v in vertex_ids(&b) {
-                if let Ok(j) = b.join_edges_at(v, &still) {
+                if let Ok(j) = b.join_edges_at(v, &still, &doc()) {
                     still.remove(&j.absorbed);
                     count += 1;
                 }
@@ -917,9 +920,9 @@ fn joining_a_chain_at_once_equals_the_single_joins() {
         let mut a = generate(Kind::Cylinder, 3, k).unwrap().draft;
         a.merge_faces(&none(), &doc()).unwrap();
         let mut b = a.clone();
-        a.join_edges(&none()).unwrap();
+        a.join_edges(&none(), &doc()).unwrap();
         for v in vertex_ids(&b) {
-            let _ = b.join_edges_at(v, &none());
+            let _ = b.join_edges_at(v, &none(), &doc());
         }
         assert_eq!(dump(&a), dump(&b), "cylinder {k}");
     }
@@ -987,7 +990,7 @@ fn a_split_edge_on_another_line_record_joins_back_as_a_line() {
     for u in [iv2.min(), iv2.max()] {
         assert!((other.point(u) - line.point(2.0 * u + 0.1)).length() <= 1e-15);
     }
-    assert!(d.join_edges_at(v, &none()).is_err());
+    assert!(d.join_edges_at(v, &none(), &doc()).is_err());
     let j = d.join_curves_at(v, &doc()).unwrap();
     assert_eq!((j.survivor, j.absorbed, j.vertex), (a, b, v));
     assert_eq!(counts(&d), before);
@@ -1103,7 +1106,7 @@ fn a_line_running_on_into_a_longer_spline_joins_into_one_edge() {
     // the check.
     let (mut d, vs, ids) = line_and_arc_plate(true);
     // the pair are on different curves: `join_edges_at` leaves them
-    assert!(d.join_edges_at(vs[1], &none()).is_err());
+    assert!(d.join_edges_at(vs[1], &none(), &doc()).is_err());
     let j = d.join_curves_at(vs[1], &doc()).unwrap();
     assert_eq!((j.survivor, j.absorbed, j.vertex), (ids[0], ids[1], vs[1]));
     assert_eq!(counts(&d), (1, 3, 3));
@@ -1145,7 +1148,7 @@ fn a_line_and_a_spline_that_run_against_each_other_join_into_one_edge() {
     };
     for backward in [0, 1] {
         let (mut d, vs, ids) = plate_with_one_backward(true, Some(backward));
-        assert!(d.join_edges_at(vs[1], &none()).is_err());
+        assert!(d.join_edges_at(vs[1], &none(), &doc()).is_err());
         let j = d.join_curves_at(vs[1], &doc()).unwrap();
         assert_eq!((j.survivor, j.absorbed, j.vertex), (ids[0], ids[1], vs[1]));
         assert_eq!(counts(&d), (1, 3, 3));
@@ -1211,7 +1214,7 @@ fn a_turning_corner_and_a_point_on_the_face_are_no_joins() {
     // (the testkit's oracle reads no lone vertex: the draft is compared as it was instead)
     let before = dump(&d);
     for v in [vs[0], point] {
-        assert!(d.join_edges_at(v, &none()).is_err(), "{v:?}");
+        assert!(d.join_edges_at(v, &none(), &doc()).is_err(), "{v:?}");
         assert_eq!(dump(&d), before, "{v:?}");
     }
 }
@@ -1313,7 +1316,7 @@ fn a_split_spline_arc_joins_back_as_a_circle() {
         interval: own.domain(),
         curve: Curve::Nurbs(Arc::new(own)),
     };
-    assert!(d.join_edges_at(v, &none()).is_err());
+    assert!(d.join_edges_at(v, &none(), &doc()).is_err());
     // an exact pair keeps the joined B-spline: the arc is within a scaled zero of it, and an
     // exact edge has no accuracy to grow
     let mut exact = d.clone();
@@ -1930,7 +1933,7 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
                 if whole {
                     d.join_curves_at(v, &doc())
                 } else {
-                    d.join_edges_at(v, &none())
+                    d.join_edges_at(v, &none(), &doc())
                 }
             };
             let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), None);
@@ -1966,7 +1969,7 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
         }
         // the whole chain at once
         let (mut d, vs, es) = rim_at(origin, 1e3, &arcs(turn, apart), None);
-        let healed = d.join_edges(&BTreeSet::new()).unwrap();
+        let healed = d.join_edges(&BTreeSet::new(), &doc()).unwrap();
         assert_eq!(healed.edges.len(), 2, "{turn}");
         let e = d.edges().next().unwrap();
         assert!(es.contains(&e.id()) && vs.len() == 3);
@@ -1990,7 +1993,7 @@ fn a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in() {
             }
         })
         .unwrap();
-        let healed = d.join_edges(&BTreeSet::from([es[3]])).unwrap();
+        let healed = d.join_edges(&BTreeSet::from([es[3]]), &doc()).unwrap();
         assert_eq!(healed.edges.len(), 2, "{turn}");
         let bound = d.edge(es[0]).unwrap().accuracy().unwrap().acc.length().mm();
         assert!(bound >= 1e-6 + 0.999e3 * apart, "{turn}: {bound}");
@@ -2129,4 +2132,175 @@ fn a_join_of_a_marked_edge_and_an_unrecorded_one_states_no_less_than_either_stan
     assert_eq!(rec.basis, TRACED);
     let says = rec.acc.length().mm();
     assert!((8e-6..8.1e-6).contains(&says), "{says}");
+}
+
+/// Row PF7873: edge `at` of [`line_and_arc_plate`], in the plane `z = 0`, put on `curve` and
+/// split at its parameter `cut`. One piece states `1e-9`, the other (`silent`: the first or
+/// the second) as `says`, its use bound by `used`.
+fn split_rim(
+    at: usize,
+    curve: &Curve,
+    cut: f64,
+    silent: usize,
+    says: Option<&Arc<Recorded>>,
+    used: Option<&Arc<Recorded>>,
+) -> (Draft, VertexId, [EdgeId; 2]) {
+    let (mut d, _, ids) = line_and_arc_plate(false);
+    let first = ids[at];
+    let (v, second) = d.split_edge(first, cut).unwrap();
+    let pieces = [first, second];
+    for (i, e) in pieces.into_iter().enumerate() {
+        let g = d.edge_mut(e).unwrap();
+        let EdgeShape::Curve { interval, .. } = g.shape else {
+            panic!("a curve")
+        };
+        g.shape = EdgeShape::Curve {
+            curve: curve.clone(),
+            interval,
+        };
+        g.accuracy = if i == silent {
+            says.cloned()
+        } else {
+            Some(stands_off(1e-9))
+        };
+    }
+    let f = d.faces().next().unwrap().id();
+    d.edit_face(f, |r| {
+        for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            if u.edge == pieces[silent] {
+                u.bound = used.cloned();
+            }
+        }
+    })
+    .unwrap();
+    (d, v, pieces)
+}
+
+/// Row PF7873: two pieces of one curve, one recorded within `1e-9` of the plate and truly so, the
+/// other stating nothing, or a mark alone, and up to `h` off it. A record is of its own piece, so
+/// the edge they join into states the other's distance, whichever comes first, whether its use
+/// says so or not, joined as they stand, with new pcurves or as a chain of three. Where the
+/// other lies in the plate the figure stays fine.
+#[test]
+fn two_pieces_of_one_curve_join_with_what_the_unrecorded_one_stands_off() {
+    let unit = |from: Point3, to: Point3| Curve::Line(Line::through(from, to).unwrap());
+    for h in [4e-6, 0.0] {
+        for silent in [0, 1] {
+            // each curve rises from the recorded piece's far end, a 1/5000th of it recorded, but
+            // for the spline, whose recorded half lies in the plate
+            let (za, zb) = if silent == 1 { (0.0, h) } else { (h, 0.0) };
+            let line = unit(Point3::new(0.0, 0.0, za), Point3::new(1.0, 0.0, zb));
+            let near = if silent == 1 { 2e-4 } else { 1.0 - 2e-4 };
+            let tilt = if silent == 1 {
+                Vec3::new(-h, 0.0, 1.0)
+            } else {
+                Vec3::new(0.0, h, 1.0)
+            };
+            let frame = Frame::new(Point3::new(1.0, 1.0, 0.0), tilt, Vec3::X).unwrap();
+            let arc =
+                Curve::Circle(Circle::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap());
+            let quarter = 0.5 * std::f64::consts::PI;
+            let poles = [
+                [0.0, 0.0, 0.0],
+                [0.25, 0.0, 2.0 * za],
+                [0.5, 0.0, 0.0],
+                [0.75, 0.0, 2.0 * zb],
+                [1.0, 0.0, 0.0],
+            ];
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap();
+            let spline = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots, poles.to_vec(), None).unwrap(),
+            ));
+            let cases = [
+                ("line", 0, line, near),
+                ("arc", 1, arc, (near - 1.0) * quarter),
+                ("spline", 0, spline, 0.5),
+            ];
+            for (name, at, curve, cut) in &cases {
+                for says in [None, Some(owing(TRACED, None))] {
+                    for used in [None, Some(stands_off(4.1e-6))] {
+                        for way in ["as they stand", "anew", "chain"] {
+                            let what = format!(
+                                "{name}, {h} off, piece {silent} silent ({}), use {}, {way}",
+                                says.is_some(),
+                                used.is_some()
+                            );
+                            let (mut d, v, pieces) =
+                                split_rim(*at, curve, *cut, silent, says.as_ref(), used.as_ref());
+                            let e = match way {
+                                "as they stand" => {
+                                    d.join_edges_at(v, &none(), &doc()).unwrap().survivor
+                                }
+                                "anew" => d.join_edges_at_anew(v, &doc()).unwrap().survivor,
+                                _ => {
+                                    let e = pieces[silent];
+                                    let EdgeShape::Curve { interval, .. } =
+                                        d.edge(e).unwrap().shape().unwrap().clone()
+                                    else {
+                                        panic!("a curve")
+                                    };
+                                    d.split_edge(e, interval.mid()).unwrap();
+                                    let healed = d.join_edges(&none(), &doc()).unwrap();
+                                    assert_eq!(healed.edges.len(), 2, "{what}");
+                                    healed.edges[0].survivor
+                                }
+                            };
+                            let rec = *d.edge(e).unwrap().accuracy().unwrap();
+                            let told = stated(Some(&rec)).unwrap();
+                            assert!(
+                                (h.max(1e-9) * (1.0 - 1e-9)..=h + 1e-7).contains(&told),
+                                "{what}: {told}"
+                            );
+                            let mark = says.as_ref().and_then(|r| r.basis.owed());
+                            assert_eq!(rec.basis.owed(), mark, "{what}");
+                            assert!(!matches!(rec.basis, Basis::Certified(_)), "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row PF7873: arcs of one circle that state nothing, the first two `4e-9` apart. The edge they
+/// join into states that gap and how far they stand from their plane, certified: nothing, or
+/// `5e-6`. `2e-5` is past the resolution, and is stated without a certificate. With no gap the
+/// edge goes on stating nothing.
+#[test]
+fn unrecorded_pieces_of_one_curve_join_with_their_gap_and_their_distance() {
+    for apart in [0.0, 4e-12] {
+        for low in [0.0, 5e-6, 2e-5] {
+            for chain in [false, true] {
+                let arcs = [
+                    (0.0, 4.0, 0.0),
+                    (4.0 + apart, 5.0, 0.0),
+                    (5.0, 6.0, 0.0),
+                    (6.0, TAU, 0.0),
+                ];
+                let origin = Point3::new(0.0, 0.0, 0.0);
+                let (mut d, vs, es) = rim_at(origin, 1e3, &arcs, None);
+                let f = d.faces().next().unwrap().id();
+                let under = Frame::new(Point3::new(0.0, 0.0, -low), Vec3::Z, Vec3::X).unwrap();
+                d.face_mut(f).unwrap().surface = Surface::Plane(Plane::new(under));
+                if chain {
+                    let healed = d.join_edges(&BTreeSet::from([es[3]]), &doc()).unwrap();
+                    assert_eq!(healed.edges.len(), 2);
+                } else {
+                    d.join_edges_at(vs[1], &none(), &doc()).unwrap();
+                }
+                let rec = d.edge(es[0]).unwrap().accuracy().copied();
+                let what = format!("{apart} apart, {low} over, chain {chain}");
+                if apart == 0.0 {
+                    assert_eq!(rec, None, "{what}");
+                    continue;
+                }
+                let rec = rec.unwrap();
+                let told = rec.acc.length().mm();
+                let least = low + 0.999e3 * apart;
+                assert!((least..least + 1e-7).contains(&told), "{what}: {told}");
+                let proved = matches!(rec.basis, Basis::Certified(_));
+                assert_eq!(proved, low < 1e-5, "{what}");
+            }
+        }
+    }
 }
