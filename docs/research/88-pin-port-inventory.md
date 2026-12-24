@@ -152799,8 +152799,8 @@ pin-shape: none.
 ## PF7021 as built (2026-12-22): a chamfer that starts between the other rod's ends, in a thin lens
 
 Extends the one decision of "PF6645 as built" (`scx_boolean::own_crossing::OwnCrossings`). One rod ends in a chamfer, the other runs
-on past it. The lens of the two walls then closes past the rim, on the chamfer and the other wall, in one curve from one of the
-walls' lines to the other.
+on past it. The lens of the two walls then goes on past the rim, between the chamfer and the other wall. It closes in one curve from one of the
+walls' lines to the other, unless that wall ends before it does or a flare widens it: then two curves run on from the lines to that end.
 - `Walls::beyond` takes a rim between the other wall's ends, by more than the reach. The chamfer must leave the rim's level for good, as before.
   The rim's corners, off the lines, are apart from the other wall. The chamfer's own edges are not: they cross that wall where the curve does.
 - **At exactly the resolution** the chamfer and the wall overlap by no more than the tolerance all over the lens, and the closed form
@@ -152865,6 +152865,9 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
     else the corner. At the end and not at the nearer of the two: past the crossing the wall between the closing curve and the top edge is thinner than the resolution all the way, and
     joined to the corner that strip stayed in the body (8 unions the check could not decide).
   - 5 to 4.5 over 2 (8, `VertexNotManifold`): the edge crosses the wall 2.4e-5 below or more and passes the top edge 5e-6 beside it. They do not meet there; no point is made of them.
+  That holds for the pieces of the rim at that end alone (12-24): the wall's own seam, or its other rim, is no part of it. A chamfer's edge that crosses the wall on that
+  wall's seam meets the seam, in both readings of the pair (each edge against the face the other bounds) and both orders. Before, one of the two readings gave nothing;
+  no finished body was lost by it (the aligned rods below come out the same either way).
 - **Against main now**, by volume, contract and no finding, and by a clean Full check: none lost of 10,656 (the 6,336, the 1,440 and 2,880 more near the crossing lines).
 - **What stays without a body or a right one** (PF7400), by volume and validity 1,881: 1,408 errors (362 refusals by name, 1,046 defects of the operation) and 473 bodies outside the tolerance, by 5.7e-6 mm3 at most, 467 of them with
   a part named as taken out. All with a chamfer but 4: those are thin common parts at a flare, refused by name.
