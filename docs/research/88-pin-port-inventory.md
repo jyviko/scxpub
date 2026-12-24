@@ -160507,3 +160507,18 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
   and two slides that `.._claims_no_crossing_at_a_node`) and the module's own.
 - The pin (d917cbe37f, every upstream fix on) builds the like boolean, the ring's hole and itself moved in common, at the case's slide and at
   0.1, 0.5 and 2.4 along y, each on the closed volume to 1e-13 of it. The whole slide was not run on it.
+
+## PF8346 as built (2026-12-24): a rim's distance from a plane is read at its crest
+
+- **Cases.** Two rods 20 long, of radius 3 and `3 + dr`, crossing at their middles on nearly one axis: the common part of eight pairs leaning about 4.36e-6 each kept an edge 1.0003e-5 to
+  1.0044e-5 off an end plane with nothing recorded, a definite `EdgeOffFace` of the Full check, under Sample and Prove alike.
+- **Cause.** One rod's rim runs along the other's end between two points merged there. Their gaps widen the coincidence it is read at to 1.35e-5 to 1.42e-5, rightly. The pcurve writer then read the
+  rim's distance from the plane at nine even samples. The crest stood between two of them, each within the resolution, so the writer took the rim to be on the plane and recorded no distance.
+- **Fix** (`scx_surface::pcurve`, `stands_within` and `conic_crest`): a circle or an ellipse over a plane is read at the turning points of its height, `h + A cos t + B sin t`, too. The loops
+  writer certifies and records the distance, as it did for any edge a sample showed off. `pcurve_of_projection` reads the same. No tolerance changed.
+- **The record** (`Build::write_loops`): a gap carried on past the zone is stated to the first search's width (a 64th of the zone), as one that never straddled the zone is. Stated to
+  the carried bracket it was nearer the gap than the check's own search goes, and Prove left the edge undecided.
+- **Results.** All eight are Full clean with nothing left open under Sample and Prove, their volumes within 1e-10 mm3 of an integral made outside the kernel. Three net twins, tried under Sample,
+  are the same. With the operands swapped six of the eight are the same.
+- **Not cured.** The other two (leans 4.357931e-6 and 4.358625e-6) are refused with the operands swapped, `Defect(Seeds)`, as before this change.
+- sampled: none new. retries: none. slow-downs: two or three points more for each conic written on a plane, not measured. splits: none.

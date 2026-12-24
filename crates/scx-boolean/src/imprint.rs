@@ -1964,12 +1964,21 @@ impl Build<'_> {
             // last digits (a line's closed form, PF2235: 8.6e-17 over on `pt-08fb8142`).
             // The record takes the larger where the reading is within the coincidence: still
             // a bound on the edge's distance, and the writer's next reading is within it.
-            let mm = if miss <= within {
-                gap.upper().max(miss)
+            // A gap carried on and proved past the zone is stated to the first search's width, as one
+            // that never straddled it is: the body check's own search stops wider than the carried
+            // bracket, and could not confirm a bound that near the gap (PF8346: a rim 1.0003e-5
+            // off the plane it runs along).
+            let held = carried && gap.lower() <= zone;
+            let upper = if carried && !held {
+                (gap.upper() + zone / 64.0).min(within)
             } else {
                 gap.upper()
             };
-            let held = carried && gap.lower() <= zone;
+            let mm = if miss <= within {
+                upper.max(miss)
+            } else {
+                upper
+            };
             match self.on_own_faces(edge, &curve, interval, mm, held, budget, stop)? {
                 Some(cert) => self.record_cert(edge, cert)?,
                 None => self.record_gap(edge, mm)?,
