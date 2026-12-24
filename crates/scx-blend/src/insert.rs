@@ -17329,9 +17329,9 @@ fn nothing_between(
                 || x.far != y.vertex
                 || y.far != x.vertex
                 || !x.pieces.iter().eq(y.pieces.iter().rev())
-                || facing
-                    .iter()
-                    .any(|&(v, _, w)| (v, w) == (x.vertex, y.vertex))
+                || facing.iter().any(|&(v, e, w)| {
+                    (v, w) == (x.vertex, y.vertex) && x.pieces.first() == Some(&e)
+                })
             {
                 continue;
             }
@@ -32447,7 +32447,15 @@ mod tests {
                     let mut ends = [end(i, low, -1.0, p), end(j, high, 1.0, q)];
                     ends.sort_by_key(|e| e.chain);
                     let first = ends[0].edge;
-                    let got = nothing_between(b, &ends, &mut Budget::unlimited(), &Stop::new());
+                    let met = [(ends[0].vertex, ends[0].pieces[0], ends[1].vertex)];
+                    let other = [(ends[0].vertex, ends[0].pieces[1], ends[1].vertex)];
+                    let ask = |facing: &[FacingCrest]| {
+                        nothing_between(b, &ends, facing, &mut Budget::unlimited(), &Stop::new())
+                    };
+                    // ends that meet on one section are no gap's (row PF7422), whatever is left
+                    assert!(ask(&met).is_ok());
+                    let got = ask(&[]);
+                    assert_eq!(got.is_ok(), ask(&other).is_ok());
                     match got {
                         Ok(()) => true,
                         Err(InsertError::Geom {
