@@ -1820,7 +1820,7 @@ fn rebuild<K>(
             cx,
             &mut budget,
             |cx| {
-                scx_blend::blend_with(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)
+                scx_blend::blend_step(&moved, &blend_asks, &opts, cx).map_err(OffsetError::Reblend)
             },
             |m| Some(&m.done.report),
         )?;

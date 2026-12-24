@@ -281,10 +281,18 @@ pub(crate) struct Span {
     /// Whether the span is a stretch the pin's coincident drop reads, sampled
     /// ([`Owed::CoincidentRange`], 80 `BO23m`).
     pub(crate) ranged: bool,
-    /// The distance from the face it was read at: the coincidence distance, and the gap of
-    /// the net a procedural face is read through ([`read_as`]). Only an open end of the span
-    /// is judged by it (`faceface::left_at_rim`, `PF745`).
+    /// The farthest from the face it can stand: the coincidence distance, and twice the gap of
+    /// the net a procedural face is read through ([`read_as`]), once for the reading, taken
+    /// that much wider so none is missed, and once for the net's own distance from the face
+    /// (row PF2812: a box's edge out of a screwed wall stood 1.57e-5 off the wall where its
+    /// span was read to 1.32e-5 off the net). Only an open end of the span is judged by it
+    /// (`faceface::left_at_rim`, `PF745`).
     pub(crate) read: f64,
+    /// How far from a point on it, all along, the scrap of the span past that point may lie
+    /// and be the point: the coincidence distance and the gap once, by which the net's window
+    /// closes apart from the face's. No distance from the face, so not [`Self::read`] (row
+    /// PF2812).
+    pub(crate) stub: f64,
     /// The largest gap between two overlap pieces the span was bridged over ([`ef`],
     /// PF2989, PF3002), and the edge's point there: the edge's measured distance from the
     /// face, below the coincidence. The result records it ([`crate::build`]).
@@ -3320,6 +3328,72 @@ fn clearance(s: &Surface, p: Point3) -> Option<f64> {
     exact.then(|| (a - b).abs())
 }
 
+/// PF7023: whether the surfaces `wall`, which holds the vertex or edge point `p`, and `other`,
+/// within `reach` of `p`, are proved to pass each other beside `p`: they cross, the crossing
+/// stands more than `reach` from `p`, and on its far side `wall` leaves `other`'s
+/// coincidence altogether. A corner there is close to `other` only because the crossing is near;
+/// it is not where the two meet.
+///
+/// Read from `p` along `wall`'s steepest way towards `other` and away from it. With `a` the angle
+/// between the two normals, a step `u` along `wall`'s tangent plane changes the height over
+/// `other`'s tangent plane by `u sin a`, give or take the bends: `wall` leaves its tangent plane by
+/// at most `k u^2 / 2 (1 + y^2)` (`k` its greatest curvature near, [`bend_bound`], `y = k u` at most
+/// a half), and `other` its own by the same with its curvature and a step of at most `1.3 u`.
+/// - `p` itself is within `reach` of `other`, up to what is not known of its height. That is asked here, for
+///   every caller: a point farther off is no corner in the coincidence, and nothing is proved of it.
+/// - At `u = 2 reach / sin a` the tilt is worth `2 reach`. Where the height or `reach`, the larger, and
+///   the bends there are together worth less than that, one way the height has changed sign, and the
+///   other way it is past `reach`. This is what tells a crossing from a touch: a ball's pole a hair past a plane, or two
+///   nearly equal balls, turn back within the coincidence, and their bends are worth more.
+/// - Within `reach` of `p` the tilt and the bends close less than the height, so the crossing is
+///   farther than that. Nearer, the point is on the section.
+///
+/// A NURBS or procedural surface has no bend bound here: not proved. The caller reads a NURBS
+/// face as the plane, cylinder or torus it is proved to be, where it is one, and gives in `read` how
+/// far the two readings may stand from their faces, together: that much of every height is not known.
+// perf: two closed-form feet.
+pub(crate) fn passes_beside(
+    wall: &Surface,
+    other: &Surface,
+    p: Point3,
+    (reach, read): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    let mut foot = |s: &Surface| {
+        if matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
+            return None;
+        }
+        let f = s.invert(p, None, None, budget, stop).ok()?.into_foot();
+        let n = s.normal(f.at, [Approach::Above; 2])?;
+        Some((f.point, *n))
+    };
+    let (Some((q, nw)), Some((at, no))) = (foot(wall), foot(other)) else {
+        return false;
+    };
+    // The readings' bound, the point's own distance from its wall, and the rounding of its
+    // coordinates.
+    let slack = read + p.distance(q) + rounding_of_copies(size_of(&[p])).mm();
+    let h = (p - at).dot(no).abs();
+    let sin = nw.cross(no).length();
+    if h <= slack || h > reach + slack || sin <= 0.0 {
+        return false;
+    }
+    // The most the two bends are worth over a step `u`; `None` where not bounded.
+    let bends = |u: f64| {
+        let far = 1.3 * u;
+        let of = |s: &Surface, o: Point3, x: f64| {
+            let k = bend_bound(s, o, 2.0 * x)?;
+            let y = k * x;
+            (y <= 0.5).then_some(k * x * x / 2.0 * (1.0 + y * y))
+        };
+        Some(of(wall, q, u)? + of(other, at, far)?)
+    };
+    // A chord of `reach` is a tangent step of at most as much.
+    let clear = bends(reach).is_some_and(|b| h > sin * reach + b + slack);
+    clear && bends(2.0 * reach / sin).is_some_and(|b| h.max(reach) + b + slack < 2.0 * reach)
+}
+
 /// PF2882: the greatest curvature of the analytic surface `s` within `span` of its point
 /// `at`, or `None` where none is read: a plane's 0, a cylinder's or sphere's
 /// `1 / radius`, a torus's `max(1 / minor, 1 / (major - minor))` (none for a horn torus), a
@@ -3964,6 +4038,65 @@ fn on_face(
                 intersect_curve_apart(curve, interval, &surface, &over, res, apart, budget, stop)
                     .map_err(on_surface)?;
         }
+        // PF7023, PF7302: an end at a corner stands for the run's root as well (`classify`), an edge
+        // starting within the coincidence of the face and crossing it farther on. Where one of
+        // the edge's walls passes the face beside the corner (`passes_beside`), the crossing is a
+        // hit of its own: the section of the two crosses the edge there and never reaches the corner.
+        // The corner's own hit stays. A line against a plane has its root already, and a NURBS curve
+        // keeps it beside its end (PF1085).
+        // perf: per end hit of a conic edge, or of a straight one on a curved face, two closed-form feet per wall (a NURBS wall read
+        // once more); a second read only where a wall passes.
+        else if !matches!(
+            (curve, &*surface),
+            (Curve::Line(_), Surface::Plane(_)) | (Curve::Nurbs(_), _)
+        ) {
+            let mut past = [false; 2];
+            for (slot, (t, v)) in past
+                .iter_mut()
+                .zip([(interval.min(), v0), (interval.max(), v1)])
+            {
+                let Some(p) = at(t)
+                    .and_then(|_| ops.of(side).vertex(v))
+                    .map(scx_brep::Vertex::point)
+                else {
+                    continue;
+                };
+                for wall in ed.fins().filter_map(|fin| ops.of(side).face(fin.face)) {
+                    let own = Readings::default()
+                        .of(ops, side, wall, budget, stop)?
+                        .map(|r| (r.surface().clone(), r.gap));
+                    let (own, own_gap) = own
+                        .as_ref()
+                        .map_or_else(|| (wall.surface(), 0.0), |(s, g)| (s, *g));
+                    if passes_beside(own, &surface, p, (reach, gap + own_gap), budget, stop) {
+                        *slot = true;
+                        break;
+                    }
+                }
+            }
+            if past.contains(&true) {
+                let ends: Vec<Point3> = hits
+                    .iter()
+                    .filter_map(|h| match h {
+                        CurveSurfaceHit::Point { point, .. } => Some(*point),
+                        CurveSurfaceHit::Overlap { .. } => None,
+                    })
+                    .collect();
+                let more = intersect_curve_apart(
+                    curve, interval, &surface, &over, res, past, budget, stop,
+                )
+                .map_err(on_surface)?;
+                hits.extend(more.into_iter().filter(|h| {
+                    matches!(h, CurveSurfaceHit::Point { point, .. }
+                        if ends.iter().all(|q| q.distance(*point) > reach))
+                }));
+                let place = |h: &CurveSurfaceHit| match h {
+                    CurveSurfaceHit::Point { t, .. } => *t,
+                    CurveSurfaceHit::Overlap { t } => t.min(),
+                };
+                hits.sort_by(|p, q| place(p).total_cmp(&place(q)));
+            }
+        }
     }
     // Two copies of one curve, the edge's and the face's, may be apart by their recorded
     // accuracies, and by the contact tolerance (the resolution) where nothing larger is
@@ -4387,7 +4520,8 @@ fn on_face(
                             face: f,
                             t: *interval,
                             ranged,
-                            read: reach + gap,
+                            read: reach + 2.0 * gap,
+                            stub: reach + gap,
                             bridged: None,
                         });
                     }
@@ -4650,7 +4784,8 @@ fn on_face(
                     face: f,
                     t,
                     ranged,
-                    read: reach + gap,
+                    read: reach + 2.0 * gap,
+                    stub: reach + gap,
                     bridged: bridges.iter().find(|b| b.0 == t).map(|b| (b.1, b.2)),
                 });
             }

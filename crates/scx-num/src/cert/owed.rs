@@ -144,6 +144,7 @@ owed_kinds! {
     WallsOrder = 212, "walls_order", "none", decision;
     StepRailMeet = 213, "step_rail_meet", "solidcore::blend::fillet_geom::p4::rail_crossing_nearest", decision;
     PartingSamples = 215, "parting_samples", "none", decision;
+    EndReads = 91, "end_reads", "solidcore::blend::fillet_executive::session::ball_regular::largest_curvature_toward_ball", decision;
     LeaveCross = 214, "leave_cross", "solidcore::query::face::p2::curve_on_classify_cached", decision;
     JoinedGap = 217, "joined_gap", "solidcore::curve::curve::p6::Curve::curve_max_distance_between", bound(rerun);
     JoinMatch = 218, "join_match", "solidcore::heal::stitch::p2::Stitch::do_stitching_body", decision;
@@ -205,4 +206,6 @@ owed_kinds! {
     LawArcLength = 71, "law_arc_length", "solidcore::blend::fillet_law::arc_length::ArcLengthMap::for_edge", pending;
     RoundedPole = 88, "rounded_pole", "none", pending;
     RunsBack = 89, "runs_back", "none", pending;
+    WallColumnOrder = 92, "wall_column_order", "none", pending;
+    WallFoot = 83, "wall_foot", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
 }
