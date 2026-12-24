@@ -9,16 +9,19 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::Brep;
 use scx_p21::Exchange;
+use scx_step::pmi::{self, counts, elements};
 use scx_step::validation::{
     Answer, Finding, Found, Kind, Measured, On, Outcome, PartBodies, PartItem, Quantity, Report,
     Unchecked, Value, Why, check, compare, covered, needed, read, unit_name,
 };
-use scx_step::write::{Body, Part, WriteOptions};
+use scx_step::write::{Body, Child, Part, WriteOptions};
 
 mod validation_files;
 
-use validation_files::{block, file, open, plate};
+use validation_files::{at, block, block_at, file, frame, open, plate, run};
 
 /// A file of one part (`PRODUCT_DEFINITION` #12, its shape #13) with a solid (#20) and a surface
 /// model (#24), in millimetres (#1), and `entities` after them.
@@ -464,7 +467,7 @@ fn a_pmi_elements_figures_need_a_unit_with_a_size() {
              #110=DATUM('','',#13,.F.,'A');\n\
              #199=PROPERTY_DEFINITION_REPRESENTATION(#100,#101);\n"
         ));
-        let [stated] = &scx_step::pmi::elements::stated(&ex)[..] else {
+        let [stated] = &elements::stated(&ex)[..] else {
             panic!("one element")
         };
         assert_eq!(stated.datum_references.as_deref(), Some("A"));
@@ -768,6 +771,283 @@ fn a_part_written_and_read_back_matches_its_own_values() {
         assert_eq!(bare.outcome(), Outcome::NotStated);
         assert_eq!(bare.answers.len(), 3);
     }
+}
+
+/// What a PMI element is on, by its faces' area and its edges' length, and its datums.
+type Figures = (f64, f64, Option<String>);
+
+/// The box round `points`, by its sizes along X, Y and Z.
+fn sizes(points: impl Iterator<Item = [f64; 3]>) -> [f64; 3] {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in points {
+        lo = std::array::from_fn(|k| lo[k].min(p[k]));
+        hi = std::array::from_fn(|k| hi[k].max(p[k]));
+    }
+    std::array::from_fn(|k| hi[k] - lo[k])
+}
+
+/// The corners of a face or an edge of `b`, a body of planes square to the axes.
+fn corners(b: &Brep, item: pmi::Item) -> Vec<[f64; 3]> {
+    let ends = |e| b.edge(e).unwrap().ends().to_vec();
+    let vertices = match item {
+        pmi::Item::Edge(e) => ends(e),
+        pmi::Item::Face(f) => b
+            .face(f)
+            .unwrap()
+            .uses()
+            .flat_map(|u| ends(u.edge().id()))
+            .collect(),
+        _ => panic!("{item:?} is no face and no edge"),
+    };
+    vertices
+        .into_iter()
+        .map(|v| {
+            let p = b.vertex(v).unwrap().point();
+            [p.x, p.y, p.z]
+        })
+        .collect()
+}
+
+/// A block 40 x 30 x 12 with a void 10 x 10 x 4 in it, off its middle, and PMI on faces and edges
+/// of both, placed twice, once turned: written and read back, every value the file states is what
+/// came back. The part's volume, area and centre and what is measured of the body read are the
+/// closed forms. The area and the length each PMI element states are those of the faces and edges
+/// it is on in the body read, its datums and the counts are those written.
+#[test]
+fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
+    let (outer, inner) = ([40.0, 30.0, 12.0], [10.0, 10.0, 4.0]);
+    let void = block_at([10.0, 10.0, 4.0], inner);
+    let body = run(|cx| boolean(&block(outer), &void, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    // The face, or the edge, whose corners are those of `body` in the box from `lo` to `hi`.
+    let is = |item, lo: [f64; 3], hi: [f64; 3]| {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let c = corners(&body, item);
+        (0..3).all(|k| {
+            c.iter().all(|p| near(p[k], lo[k]) || near(p[k], hi[k]))
+                && c.iter().any(|p| near(p[k], lo[k]))
+                && c.iter().any(|p| near(p[k], hi[k]))
+        })
+    };
+    let face = |lo, hi| {
+        let mut faces = body.faces().map(|f| pmi::Item::Face(f.id()));
+        let item = faces.find(|&i| is(i, lo, hi)).unwrap();
+        pmi::On { body: 0, item }
+    };
+    let edge = |lo, hi| {
+        let mut edges = body.edges().map(|e| pmi::Item::Edge(e.id()));
+        let item = edges.find(|&i| is(i, lo, hi)).unwrap();
+        pmi::On { body: 0, item }
+    };
+    let bottom = face([0.0; 3], [40.0, 30.0, 0.0]);
+    let top = face([0.0, 0.0, 12.0], outer);
+    let floor = face([10.0, 10.0, 4.0], [20.0, 20.0, 4.0]);
+    let ceiling = face([10.0, 10.0, 8.0], [20.0, 20.0, 8.0]);
+    let long = edge([0.0; 3], [40.0, 0.0, 0.0]);
+    let within = edge([10.0, 10.0, 4.0], [10.0, 10.0, 8.0]);
+    let datum = |letters: &str, on| pmi::Datum {
+        letters: letters.into(),
+        items: vec![on],
+    };
+    let distance = |from, to, value| pmi::Dimension {
+        measured: pmi::Measured::Distance {
+            location: pmi::Location::Linear,
+            from: vec![from],
+            to: vec![to],
+        },
+        value,
+        limits: Some(pmi::Limits::Deviations {
+            upper: 0.1,
+            lower: -0.1,
+        }),
+        qualifier: None,
+        datum: None,
+    };
+    let tolerance = |kind, name: &str, to: &[&str], items| pmi::Tolerance {
+        kind,
+        name: name.into(),
+        value_mm: 0.05,
+        zone: pmi::Zone::Width,
+        material: None,
+        datums: to
+            .iter()
+            .map(|l| {
+                pmi::Compartment(vec![pmi::DatumRef {
+                    letters: (*l).into(),
+                    material: None,
+                }])
+            })
+            .collect(),
+        items,
+        lower: Vec::new(),
+    };
+    let given = pmi::Pmi {
+        datums: vec![datum("A", bottom), datum("B", long)],
+        dimensions: vec![distance(bottom, top, 12.0), distance(floor, ceiling, 4.0)],
+        tolerances: vec![
+            tolerance(pmi::ToleranceKind::Flatness, "F1", &[], vec![floor]),
+            tolerance(pmi::ToleranceKind::Straightness, "F2", &[], vec![within]),
+            tolerance(
+                pmi::ToleranceKind::Parallelism,
+                "F3",
+                &["A", "B"],
+                vec![top, ceiling],
+            ),
+        ],
+        ..pmi::Pmi::default()
+    };
+    let child = |placement| Child {
+        part: 0,
+        placement,
+        name: "",
+    };
+    let parts = [
+        Part {
+            name: "hollow",
+            bodies: vec![Body::new("body", &body)],
+            pmi: given.clone(),
+            ..Part::default()
+        },
+        Part {
+            name: "pair",
+            children: vec![
+                child(at([100.0, 0.0, 0.0])),
+                child(frame([0.0, 50.0, 7.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])),
+            ],
+            ..Part::default()
+        },
+    ];
+    let opened = open(&file(&parts, &WriteOptions::default()));
+    assert_eq!(opened.import.built.len(), 1, "built once");
+    assert_eq!(opened.import.read.products.placed.len(), 2, "placed twice");
+
+    // The part: 14400 - 400 of volume, the void's faces with the block's, two shells.
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-6 * y.abs();
+    let m = opened.measured[&0];
+    let centre: [f64; 3] = [
+        (14400.0 * 20.0 - 400.0 * 15.0) / 14000.0,
+        (14400.0 * 15.0 - 400.0 * 15.0) / 14000.0,
+        6.0,
+    ];
+    assert!(
+        near(m.volume, 14000.0) && near(m.area, 4080.0 + 360.0),
+        "{m:?}"
+    );
+    assert!(
+        m.centroid.iter().zip(centre).all(|(x, y)| near(*x, y)),
+        "{m:?}"
+    );
+    assert_eq!((m.shells, m.closed), (2, true));
+    let report = opened.compare();
+    let said: Vec<(Kind, Outcome)> = report.answers.iter().map(|a| (a.kind, a.outcome)).collect();
+    let matches = Outcome::Matches;
+    assert_eq!(
+        said,
+        [
+            (Kind::Volume, matches),
+            (Kind::Area, matches),
+            (Kind::Centre, matches)
+        ]
+    );
+    assert_eq!(report.outcome(), matches);
+    assert_eq!(
+        check(
+            &opened.ex,
+            &read(&opened.ex),
+            &opened.parts,
+            &opened.measured
+        ),
+        []
+    );
+
+    // The PMI: every record comes back, on the body read.
+    let got = pmi::read(&opened.ex);
+    assert_eq!(got.skipped, []);
+    let [of_part] = &got.parts[..] else {
+        panic!("one part has PMI: {got:?}")
+    };
+    let (back, lost) = pmi::on_bodies(&of_part.pmi, &opened.import.built);
+    assert_eq!(lost, []);
+    // What each record is on there, by its faces' area and its edges' length, and its datums.
+    let on = |items: Vec<pmi::On>, datums: Option<String>| -> Figures {
+        let (mut area, mut length) = (0.0, 0.0);
+        for i in items {
+            let b = &opened.import.built[i.body].body;
+            let s = sizes(corners(b, i.item).into_iter());
+            let sides: Vec<f64> = s.into_iter().filter(|x| *x > 1e-9).collect();
+            match (i.item, &sides[..]) {
+                (pmi::Item::Face(_), [u, v]) => area += u * v,
+                (pmi::Item::Edge(_), [l]) => length += l,
+                other => panic!("{other:?}"),
+            }
+        }
+        (area, length, datums)
+    };
+    let mut expected: Vec<Figures> = Vec::new();
+    for d in &back.datums {
+        expected.push(on(d.items.clone(), None));
+    }
+    for d in &back.dimensions {
+        let pmi::Measured::Distance { from, to, .. } = &d.measured else {
+            panic!("{d:?}")
+        };
+        expected.push(on([&from[..], &to[..]].concat(), None));
+    }
+    for t in &back.tolerances {
+        let letters: Vec<&str> = t.datums.iter().map(|c| c.0[0].letters.as_str()).collect();
+        let datums = if letters.is_empty() {
+            "none".to_owned()
+        } else {
+            letters.join(",")
+        };
+        expected.push(on(t.items.clone(), Some(datums)));
+    }
+    let mut stated: Vec<Figures> = elements::stated(&opened.ex)
+        .into_iter()
+        .map(|s| {
+            (
+                s.area.unwrap_or(0.0),
+                s.length.unwrap_or(0.0),
+                s.datum_references,
+            )
+        })
+        .collect();
+    let order = |a: &Figures, b: &Figures| {
+        let key = |f: &Figures| (f.0.round(), f.1.round());
+        let ((a0, a1), (b0, b1)) = (key(a), key(b));
+        a0.total_cmp(&b0)
+            .then(a1.total_cmp(&b1))
+            .then(a.2.cmp(&b.2))
+    };
+    stated.sort_by(order);
+    expected.sort_by(order);
+    let none = || Some("none".to_owned());
+    let closed: [Figures; 7] = [
+        (0.0, 4.0, none()),
+        (0.0, 40.0, None),
+        (100.0, 0.0, none()),
+        (200.0, 0.0, None),
+        (1200.0, 0.0, None),
+        (1300.0, 0.0, Some("A,B".to_owned())),
+        (2400.0, 0.0, None),
+    ];
+    for of in [&stated, &expected] {
+        assert_eq!(of.len(), closed.len(), "{of:?}");
+        for (x, y) in of.iter().zip(&closed) {
+            assert!(
+                near(x.0, y.0) && near(x.1, y.1) && x.2 == y.2,
+                "{x:?} {y:?}"
+            );
+        }
+    }
+    // The counts, those of the PMI given.
+    let counted: Vec<(counts::Count, u64)> = counts::stated(&opened.ex)
+        .iter()
+        .map(|c| (c.count, c.value))
+        .collect();
+    assert_eq!(counted, given.counts());
+    assert_eq!(counts::check(&opened.ex, &got), []);
 }
 
 /// [`check`] says of a file what [`compare`] says, but for what it passes over.

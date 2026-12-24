@@ -49,7 +49,12 @@ pub fn at(o: [f64; 3]) -> Frame {
 
 /// A block with a corner at the origin.
 pub fn block(size: [f64; 3]) -> Brep {
-    run(|cx| scx_make::block(&at([0.0; 3]), size.map(Length::from_mm), cx))
+    block_at([0.0; 3], size)
+}
+
+/// A block with its least corner at `o`.
+pub fn block_at(o: [f64; 3], size: [f64; 3]) -> Brep {
+    run(|cx| scx_make::block(&at(o), size.map(Length::from_mm), cx))
         .unwrap()
         .body
 }
