@@ -153411,6 +153411,14 @@ never reached the test, so no larger piece changes its answer.
 **Pin** (bce254529d, all fixes on). Bilinear squares at 1 to 90 degrees in windows 2e-6 wide: coincident in neither of its two
 intersectors. At 0.1 degrees the older one says coincident, solidcore-ssi a crossing. The loft's asks: `bug:tiny-crossing-of-two-strips-lost`.
 
+**A round that builds now, with one pair undecided.** scx-blend `a_side_edge_whose_fold_changes_sign_is_not_smooth`, the round
+0.3 at 60 degrees: main refuses it (`RibNeedsGeneral`), and it now builds. It removes 6.065074 mm3 (closed form without the twist
+6.065116), it is one solid, and no finding is definite. The Full check leaves its two walls undecided (`SsiRefused`, unresolved over 7.5e-6 at
+(1.5e-5, -2.907, 1.208)), so it is NOT a clean body. The walls are a plane and a bilinear net that run on into each other within
+1e-5 rad over their whole width, and the fold passes through zero at that place. The check's ask is the same, and refused the
+same, with `leans` and without it. For the untouched prism and for the chamfer the check asks only a short piece beside the edge
+and is clean; for the round it asks both walls whole. The test holds the volume, no finding, and that one pair, in both proof modes.
+
 **Not told here.** Main answers one coincident region of a tiny window in up to nine pieces; that is as it was.
 
 **Tests** (`general/tests/tiny_windows.rs`, all six red on main): `sheets_that_cross_at_an_angle_in_a_small_window_are_no_coincident_piece`,
