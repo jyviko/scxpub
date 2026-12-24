@@ -63,8 +63,8 @@ const BOXES: usize = 4096;
 ///
 /// - an end of the stretch is on `p`'s side: its parameter is the side's to the rounding of
 ///   that parameter's own range, and the side's point there is within `tol` of it;
-/// - the side from there to `p` runs along the other patch: a pcurve on that patch is within
-///   `tol` of it at every parameter ([`Work::other_pcurve`], the stretches' own test);
+/// - the side from there to `p` runs along the other patch: a pcurve clipped into that patch's
+///   extent is within `tol` of it at every parameter ([`Work::runs_along`]);
 /// - from there to past `p`, to where the side is further than `tol` from the other patch or
 ///   ends, the side meets the other patch nowhere further than `tol` along it from the
 ///   stretch's end ([`Work::stays_off`]).
@@ -150,7 +150,7 @@ impl Work<'_> {
         let Some(over) = Extent1d::spanning(from.t, to).filter(|o| o.length() > 0.0) else {
             return Ok(false);
         };
-        if self.runs_along(rim, over)?.is_none() {
+        if !self.runs_along(rim, over)? {
             return Ok(false);
         }
         // Past the point, as far again each time, until the side is proved off the patch or
@@ -423,13 +423,17 @@ fn strays(rim: &Rim, t: f64, p: Point3) -> Option<f64> {
     off.is_finite().then_some(off.hi)
 }
 
-/// Whether `rim`'s point at `t` is on the other patch at `uv`, its foot there, to rounding: no
-/// distance between the two nets is shown once each parameter is given its own rounding. That is one
-/// number either way for the side's, and for the foot's what it lacks to be square under the point
-/// as well, which is how far the search for the foot stopped short. The patch ends at its extent, so
-/// a foot on its side with the point past it stands apart.
+/// Whether `rim`'s point at `t` and the other patch at `uv`, its foot there, are compatible with a
+/// meeting to rounding: the two nets' enclosures overlap in each coordinate once each parameter is
+/// given its own rounding. That is one number either way for the side's, and for the foot's the
+/// linear step it lacks to be square under the point as well, which is how far the search for the
+/// foot stopped short. The patch ends at its extent, so a foot on its side with the point past it
+/// stands apart.
 ///
-/// The bound is computed for the point, from the enclosures of the two nets ([`less_over`]).
+/// It is a numerical check and no proof of a meeting. `false` shows that the two boxes of parameters
+/// hold no common point; coordinates that overlap do not show that they hold one, and the foot's
+/// step is a linear reading. The enclosures ([`less_over`]) are computed for the point, so
+/// no length here is a chosen one.
 pub(super) fn meets(rim: &Rim, t: f64, uv: Point2) -> bool {
     let (s, e) = (rim.other.s, &rim.other.e);
     let p = rim.curve.point(t);
@@ -493,10 +497,10 @@ mod reach_tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use std::sync::Arc;
 
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::Net;
 
-    use scx_curve::Curve;
+    use scx_curve::{Curve, Curve2};
 
     use super::super::super::loops::Side;
     use super::*;
@@ -671,6 +675,111 @@ mod reach_tests {
             }
         }
         (k, z, lo)
+    }
+
+    /// What `ask` answers of the side `(t, 100 v(t), 0)`, `v(t) = 2e-7 - 4 dip t (1 - t)`, against
+    /// the plane `(u, 100 v, 0)`, a net over `-1 <= v <= 1` trimmed to `0 <= v`. The side lies on
+    /// the net everywhere, `100 (dip - 2e-7)` past the trimmed patch at its middle, and `100 dip`
+    /// from the chord between its ends' feet.
+    fn of_dip<T>(dip: f64, ask: impl Fn(&mut Work, &Rim) -> T) -> T {
+        let dipped = [2e-7, 2e-7 - 2.0 * dip, 2e-7];
+        let pts = dipped
+            .iter()
+            .zip([0.0, 0.5, 1.0])
+            .flat_map(|(v, x)| [[x, 100.0 * v, 0.0], [x, 100.0 * v, 1.0]])
+            .collect();
+        let bent = net(pts, 1.0);
+        let wide = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            Net::new(
+                2,
+                2,
+                vec![
+                    [0.0, -100.0, 0.0],
+                    [0.0, 100.0, 0.0],
+                    [1.0, -100.0, 0.0],
+                    [1.0, 100.0, 0.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        );
+        let wide = (
+            Surface::Nurbs(Arc::new(wide.unwrap())),
+            Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+        );
+        let [this, other] = [&bent, &wide].map(|(s, e)| {
+            let Surface::Nurbs(n) = s else { unreachable!() };
+            Patch { s, n, e: *e }
+        });
+        let mut w = Work {
+            tol: TOL,
+            approx: 0.5 * TOL,
+            res: Resolution::new(Length::from_mm(TOL)).unwrap(),
+            proofs: Proofs::Prove,
+            budget: &mut Budget::unlimited(),
+            stop: &Stop::new(),
+            out: Rims::default(),
+            beside: Vec::new(),
+            met: Vec::new(),
+        };
+        let rim = w.rim(0, Side::VLow, &this, &other).ok().flatten().unwrap();
+        ask(&mut w, &rim)
+    }
+
+    /// The side's own image on the plane, exact.
+    fn dip_image(dip: f64) -> Curve2 {
+        let v = [2e-7, 2e-7 - 2.0 * dip, 2e-7];
+        let pts = vec![[0.0, v[0]], [0.5, v[1]], [1.0, v[2]]];
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        Curve2::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+    }
+
+    /// A pcurve on the untrimmed plane with no gap, whose middle is forty tolerances past the
+    /// trimmed patch and only 4e-7 of its size in the parameter, does not show the side on the
+    /// patch. One half a tolerance past it does, and not where the gap takes up the rest.
+    #[test]
+    fn a_pcurve_past_the_patch_s_end_counts_the_way_back() {
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let holds = |dip: f64, gap: f64| {
+            of_dip(dip, |w, rim| {
+                let pc = dip_image(dip);
+                let on = w.reach(rim.other, &pc, rim, over).ok().unwrap().unwrap();
+                assert!(on.mm() < 1e-12, "{on:?}");
+                w.holds_clipped(rim.other, &pc, over, Length::from_mm(gap))
+                    .ok()
+                    .unwrap()
+            })
+        };
+        assert!(!holds(6e-7, 0.0));
+        assert!(holds(2.05e-7, 0.0));
+        assert!(holds(2.05e-7, 0.49 * TOL));
+        assert!(!holds(2.05e-7, 0.51 * TOL));
+        // In the extent all along: the gap alone.
+        assert!(holds(1e-7, TOL));
+    }
+
+    /// The same two sides through the pcurve the walk makes: the chord is off the side, the one
+    /// found leaves the trimmed patch as the side does.
+    #[test]
+    fn a_side_that_leaves_the_patch_between_its_ends_is_not_within_it() {
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        for (dip, within) in [(6e-7, false), (2.05e-7, true)] {
+            of_dip(dip, |w, rim| {
+                let [q0, qm, q1] =
+                    [0.0, 0.5, 1.0].map(|t| w.foot(rim.other, rim.curve.point(t)).ok().unwrap().0);
+                assert!(w.line(rim, over, q0, q1, TOL).ok().unwrap().is_none());
+                let found = w.other_pcurve(rim, over, [q0, qm, q1], TOL).ok().unwrap();
+                let v = found.unwrap().0.point(0.5).y;
+                assert!((v - (2e-7 - dip)).abs() < 1e-8, "{v:e}");
+                assert_eq!(
+                    w.stays_within(rim, 0.0, 1.0).ok().unwrap(),
+                    within,
+                    "{dip:e}"
+                );
+            });
+        }
     }
 
     /// The side comes down to the plane's own height only past the plane's end, 7 thousand times the

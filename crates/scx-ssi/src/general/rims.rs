@@ -49,6 +49,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -82,6 +83,10 @@ const SAME: f64 = 1e-4;
 
 /// The most times a short range's point is moved nearer the other patch.
 const REFINE: usize = 16;
+
+/// The most pieces a pcurve is halved into to show it holds clipped into the patch's extent
+/// ([`Work::holds_clipped`]; a choice of the search).
+const CLIPPED: usize = 256;
 
 /// How the two surfaces stand to each other along a stretch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,8 +149,8 @@ pub(super) struct RimPoint {
     pub(super) uv: [Point2; 2],
     /// The distance from `point` to the other surface.
     pub(super) gap: Length,
-    /// Whether the two meet at the point to rounding ([`rise::meets`]). Otherwise the search only
-    /// came within the tolerance.
+    /// Whether the two are compatible with a meeting at the point to rounding ([`rise::meets`], a
+    /// numerical check). Otherwise the search only came within the tolerance.
     pub(super) meets: bool,
     /// Whether the side crosses the other patch or touches it.
     pub(super) contact: Contact,
@@ -793,6 +798,55 @@ impl Patch<'_> {
         }
     }
 
+    /// An upper bound of how far the surface's point at any parameters in `at` is from its point
+    /// there clipped into the patch's extent: along `u` and then `v`, each by the most `at` is past
+    /// the extent times the most the partial is over the way. Nought where `at` is in the extent;
+    /// `None` where the partials have no enclosure.
+    ///
+    /// A closed net's parameters are taken into its domain, so a way past the domain's end goes over
+    /// the cut, where its two ends are up to [`NurbsSurface::cut_gap`] apart: once for the way and
+    /// once for an end on the cut, which is read from either side.
+    fn clip_cost(&self, at: Point2<Ivl>) -> Option<f64> {
+        let axes = [
+            (ParamAxis::U, at.x, self.e.x_interval()),
+            (ParamAxis::V, at.y, self.e.y_interval()),
+        ];
+        if !axes.iter().all(|(_, q, _)| q.is_finite()) {
+            return None;
+        }
+        let less = |a: f64, b: f64| {
+            if a > b {
+                (Ivl::from(a) - Ivl::from(b)).hi
+            } else {
+                0.0
+            }
+        };
+        let past = axes.map(|(_, q, e)| less(e.min(), q.lo).max(less(q.hi, e.max())));
+        if past == [0.0; 2] {
+            return Some(0.0);
+        }
+        // The box of `at` and of all it is clipped to.
+        let [u, v] =
+            axes.map(|(_, q, e)| q.hull(Ivl::new(e.clamp_value(q.lo), e.clamp_value(q.hi))));
+        let way = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?;
+        let jet = self.s.jet1_over(way)?;
+        let mut cost = Ivl::from(0.0);
+        for (((axis, ..), past), d) in axes.into_iter().zip(past).zip([jet.su, jet.sv]) {
+            if past == 0.0 {
+                continue;
+            }
+            if let Some(period) = self.n.period(axis) {
+                if past >= period {
+                    return None;
+                }
+                cost = cost + Ivl::from(2.0) * Ivl::from(self.n.cut_gap(axis)?);
+            }
+            let speed = norm3_upper(d.to_array().map(Ivl::mag));
+            cost = cost + Ivl::from(speed) * Ivl::from(past);
+        }
+        cost.is_finite().then_some(cost.hi)
+    }
+
     /// Whether the surface has one point and one normal at `uv`, to `tol`.
     fn is_regular(&self, uv: Point2, tol: f64) -> bool {
         matches!(self.s.collapse(uv, tol), Ok(Collapse::Neither)) && normal(self.s, uv).is_some()
@@ -1096,7 +1150,8 @@ impl Work<'_> {
     /// stops where the side runs along the patch, and [`Work::settled`] moves a touch there. The
     /// point is kept unless there is a place where
     ///
-    /// - the side meets the patch, as trimmed, to rounding ([`rise::meets`]), and
+    /// - the side and the patch, as trimmed, are compatible with a meeting to rounding
+    ///   ([`rise::meets`]), and
     /// - the side stays within the tolerance of the patch all the way from the point to it
     ///   ([`Work::stays_within`]), so the two are in one contact. A meeting beyond that is another
     ///   one, which the search finds as its own.
@@ -1171,30 +1226,23 @@ impl Work<'_> {
         }
     }
 
-    /// Whether the side is shown to stay within the tolerance of the other patch from `a` to `b`:
-    /// a pcurve that lies in the patch's extent is within it at every parameter.
+    /// Whether the side is shown to stay within the tolerance of the other patch, as trimmed, from
+    /// `a` to `b` ([`Work::runs_along`]). Where that is undecided it is not shown.
     fn stays_within(&mut self, rim: &Rim, a: f64, b: f64) -> Result<bool, Cut> {
         let Some(over) = Extent1d::spanning(a, b).filter(|o| o.length() > 0.0) else {
             return Ok(false);
         };
-        // The pcurve is no curve of an answer, which is held to half the tolerance.
-        let approx = core::mem::replace(&mut self.approx, self.tol);
-        let along = self.runs_along(rim, over);
-        self.approx = approx;
-        let slack = EFF_ZERO_SQRT * rim.other.e.max_dimension();
-        Ok(along?.is_some_and(|pc| {
-            pc.extent_over(over.min(), over.max(), slack)
-                .is_some_and(|x| {
-                    [x.min(), x.max()]
-                        .iter()
-                        .all(|&q| rim.other.e.contains_point(q, slack))
-                })
-        }))
+        match self.runs_along(rim, over) {
+            Err(Cut::Undecided) => Ok(false),
+            shown => shown,
+        }
     }
 
-    /// A pcurve of the side over `over` on the other patch, within the tolerance of the side at
-    /// every parameter.
-    fn runs_along(&mut self, rim: &Rim, over: Extent1d) -> Result<Option<Curve2>, Cut> {
+    /// Whether the side is shown within the tolerance of the other patch, as trimmed, at every
+    /// parameter of `over`: a pcurve is within it on the patch's surface, and clipped into the
+    /// patch's extent it still is ([`Work::holds_clipped`]). The pcurve is no curve of an answer,
+    /// which is held to half the tolerance.
+    fn runs_along(&mut self, rim: &Rim, over: Extent1d) -> Result<bool, Cut> {
         let ends = [over.min(), over.mid(), over.max()].map(|t| rim.curve.point(t));
         let [p0, pm, p1] = ends;
         let feet = [
@@ -1203,7 +1251,49 @@ impl Work<'_> {
             self.foot(rim.other, p1)?.0,
         ];
         let feet = self.unseam(rim, ends, feet);
-        Ok(self.other_pcurve(rim, over, feet)?.map(|(pc, _, _)| pc))
+        match self.other_pcurve(rim, over, feet, self.tol)? {
+            Some((pc, gap, _)) => self.holds_clipped(rim.other, &pc, over, gap),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether a curve within `gap` of `pc`'s image on `on`'s surface over `over` is within the
+    /// tolerance of `on` as trimmed. The pcurve's gap is taken on the surface, which goes on past
+    /// the patch's extent, and a fitted pcurve may leave the extent between its ends. Each of its
+    /// points is clipped into the extent, and the most that moves it on the surface over a piece
+    /// of the pcurve ([`Patch::clip_cost`]) is added to the gap. The pcurve is halved until
+    /// every piece holds.
+    // perf: one box of the pcurve where it lies in the extent; else also one enclosure of the
+    // patch's partials for each piece that may leave it.
+    fn holds_clipped(
+        &mut self,
+        on: &Patch,
+        pc: &Curve2,
+        over: Extent1d,
+        gap: Length,
+    ) -> Result<bool, Cut> {
+        let tol = self.tol;
+        let holds = |at: Point2<Ivl>| {
+            on.clip_cost(at)
+                .is_some_and(|by| is_near((Ivl::from(gap.mm()) + Ivl::from(by)).hi, tol))
+        };
+        let mut left = vec![[over.min(), over.max()]];
+        let mut read = 0;
+        while let Some([a, b]) = left.pop() {
+            read += 1;
+            self.budget.charge(1).map_err(|e| Cut::End(e.into()))?;
+            self.stop.check().map_err(|_| Cut::End(SsiError::Stopped))?;
+            if holds(pc.enclose_over(a, b)) {
+                continue;
+            }
+            let m = a.midpoint(b);
+            // No piece holds about a point that does not.
+            if read >= CLIPPED || m <= a || m >= b || !holds(pc.point_over(Ivl::from(m))) {
+                return Ok(false);
+            }
+            left.extend([[m, b], [a, m]]);
+        }
+        Ok(true)
     }
 
     /// How the side stands to the other patch at `t`; `None` where the patch has no normal.
