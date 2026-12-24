@@ -5733,3 +5733,75 @@ fn a_pocket_does_not_return_a_pinched_vertex_at_the_end_of_a_cone() {
         no_tool(&out.changes);
     }
 }
+
+/// The pocket of [`channel_stock`] with its wall pushed in to `x`, and an opening of `round` in
+/// its way at x = 22: what a first push leaves, cut whole.
+fn split_wall(tool: &Brep, x: f64, cx: &mut Cx<'_>) -> Brep {
+    let base = channel_stock(-1., false, false, cx);
+    let cut = |b: &Brep, tool: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(b, tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let b = cut(&base, tool, cx);
+    let more = scx_make::block(&frame(13., 7., -1.), [mm(x - 13.), mm(6.), mm(7.)], cx)
+        .unwrap()
+        .body;
+    cut(&b, &more, cx)
+}
+
+/// The faces of `b` that lie at `x`, planes or nets.
+fn walls_at(b: &Brep, x: f64) -> Vec<FaceId> {
+    let zone = b.resolution().zone().mm();
+    let on = |p: Point3| (p.x - x).abs() < zone;
+    b.faces()
+        .filter(|f| {
+            f.uses().all(|u| match u.edge().shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    on(u.start().point()) && on(curve.point(interval.mid()))
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// A bore of radius 4 leaves two slivers of a pocket's wall, each between the pocket's side and
+/// the bore. Pushed on, a sliver closes 0.254 on, where the bore comes to that side, and its plane
+/// meets both again past the bore's middle: a body closed there has the bore's flanks filled up,
+/// and a push into the stock adds material (row PF8431). It is refused by name.
+#[test]
+fn a_sliver_beside_a_bore_does_not_come_back_on_the_far_side() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let bore = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let plain = split_wall(&bore, 19.1, cx);
+    let nets = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+    for (b, what) in [(&plain, "plain"), (&nets, "nets")] {
+        let before = valid(b, cx);
+        let slivers = walls_at(b, 19.1);
+        assert_eq!(slivers.len(), 2, "{what}");
+        for picks in [&slivers[..], &slivers[..1], &slivers[1..]] {
+            // Before it closes the sliver runs on, and takes stock away.
+            for d in [0.1, 0.2] {
+                let made = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx).unwrap();
+                let v = valid(&made.body, cx);
+                assert!(v < before, "{what}, {d}: {v} for {before}");
+            }
+            for d in [0.5, 3., 5.5, 5.6, 6., 6.5, 9.] {
+                let n = picks.len();
+                let moved = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx)
+                    .map(|m| valid(&m.body, cx));
+                assert!(moved.is_err(), "{what}, {n}, {d}: {moved:?} for {before}");
+                let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-d))).collect();
+                let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+                    .map(|m| valid(&m.body, cx));
+                assert!(offset.is_err(), "{what}, {n}, {d}: {offset:?} for {before}");
+            }
+        }
+    }
+}

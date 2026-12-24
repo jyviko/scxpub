@@ -161400,3 +161400,21 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF8431 as built (2026-12-24): an edge that closes on the way does not come back
+
+- **The fault.** The replacement puts a moved face's corners on its new plane and read no place between. A sliver of
+  a pocket's wall that ends on a bore closed 0.254 on and was built again on the bore's far side, 6 on: 2436.506108
+  grew to 2453.980603, and to 2471.455098 with both slivers. No check of the finished body sees it.
+- **The rule** (`scx-local` `replace/returned.rs`). A plane face moved parallel to itself: each corner runs along the
+  edge its two standing faces share. Where the two ends of one of the face's edges cross on the way, strictly between
+  the old plane and the new one, the replacement is refused, `GapDoesNotClose` with `EdgeVanishes`. Two straight rails
+  are not read: they cross once at most, and the edge then ends reversed, which was refused before.
+- **Nets.** A moved net that is a plane within the zone is read as one, a net circle round its closure.
+- **Swept**, wall slivers beside bores of radius 2, 3, 3.2 and 4, a cone and a ball, plain and as nets, in and out,
+  both operations: no volume changed the wrong way. Before the nets were read, five of those bodies, all nets beside round bores, did.
+- **Cost**, best time of a plain offset or move with the check and without it, one run: a pocket wall of planes 0 to
+  1.8 % more, a sliver beside a bore 1.2 to 2.8 %, the same of nets 4.3 to 4.5 % (26.3 to 27.5 ms).
+- **Limits.** Faces that turn, and curved faces, are not followed. A corner with more than one edge off the face is
+  not read. A net's open arc is followed to its end alone.
+- **solidcore** gives the same wrong body for one sliver: docs/12 `sliver-closes-and-comes-back-past-a-bore`.

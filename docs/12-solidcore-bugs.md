@@ -3800,6 +3800,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx (PF7269): the hollow goes with the space round it, in all four, at the closed forms.
 - Row: PF7269. Evidence: scx-offset `tests/swallowed_hollow.rs` `a_hollow_a_holes_wall_passes_is_gone`. Seen: pin 6fc7c8262c.
 
+### `sliver-closes-and-comes-back-past-a-bore`
+
+**A flat face that closes to nothing on its way is built again past the place where it closed, and a push into the stock adds material.**
+
+- Input: a 30 x 20 x 5 plate with a pocket 8 to 14 by 7 to 13 right through, a bore of radius 4 through it at (22, 10), and the pocket cut on to x = 19.1, which leaves its wall as two slivers 0.245 wide. One sliver offset, or moved, 6 or 6.5 into the stock.
+- Truth: 0.254 on, the bore comes to the pocket's side and the sliver is gone. No push into the stock can give more volume than the 2436.506108 it starts from.
+- solidcore (d917cbe37f, the application's fixes on, run): 2453.980603 at 6 and 2451.904018 at 6.5, the bore's flank filled up. From 0.5 to 5.5 and at 8.9 and 9 it refuses, and with both slivers picked at every distance tried, 0.1 to 9.
+- scx (PF8431): did the same, and with both slivers 2471.455098 at 6. Now refused by name, `EdgeVanishes`, in the face offset and the direct move, on nets too.
+- Evidence: crates/scx-offset/tests/direct.rs `a_sliver_beside_a_bore_does_not_come_back_on_the_far_side`. Row: PF8431.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
