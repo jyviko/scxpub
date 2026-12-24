@@ -351,7 +351,7 @@ point s_curvature
 
 point s_curvature_nurbs
   note NURBS twin of s_curvature: As arch_curvature on the s side.
-  row PF7660
+  row PF7771
   mode sample
   param nurbs on
   param round curvature
