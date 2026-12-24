@@ -62,7 +62,7 @@ fn owed(draft: &Draft, id: FaceId) -> Option<(Owed, Vec<EdgeId>)> {
         .filter(|u| along_side(u, [v.min(), v.max()]))
         .collect();
     let states = |u: &&EdgeUse| {
-        let fins = draft.edge(u.edge).map(|e| e.fins());
+        let fins = draft.edge(u.edge).map(scx_brep::Edge::fins);
         let faces = fins
             .into_iter()
             .flatten()
