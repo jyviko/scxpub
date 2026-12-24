@@ -6,6 +6,5 @@ miss the face, as the pin's trace takes a span none of whose sampled points lies
 (`trace2d::Emit::point_at`): a crossing of the corner shorter than the search told apart may be
 lost. A span that passes the corner within rounding is not this: it is a touch there.
 A touch found at one place settles that place alone: what stays open beside it is owed too, and so
-is an empty answer. An answer names one debt, the least code, so one that owes `TraceMargin` as
-well names that alone (until row PF7569).
+is an empty answer, beside any other debt of the answer.
 Owed: a proof that the span misses the face, or the crossing.

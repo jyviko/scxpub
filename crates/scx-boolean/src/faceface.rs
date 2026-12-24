@@ -7792,7 +7792,8 @@ fn pairs<'o>(
                 out.decided.extend(decided.map(|basis| ([fa, fb], basis)));
                 // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
                 // built from the answer as a sampled answer's proof is.
-                out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
+                out.sampled
+                    .extend(traced.debts().map(|owed| ([fa, fb], owed)));
                 // PF3006: a sliver left out is read at stations (`Owed::RimStripWidth`), owed
                 // by the result built from the answer.
                 if !traced.strips.is_empty() {

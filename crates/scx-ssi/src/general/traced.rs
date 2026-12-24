@@ -48,7 +48,12 @@ pub struct Traced {
     /// lies within its exact band, unless a proved crossing tangency covers it and no tangent
     /// floor joins the answer (row PF2450).
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
+    ///
+    /// Where the answer owes several, the least kind; the rest are in `also`. A caller that records
+    /// what it is told records them all ([`Traced::debts`], row PF7569).
     pub owed: Option<Owed>,
+    /// What the answer owes beside `owed`, each kind once, in order; empty where `owed` is `None`.
+    pub also: Vec<Owed>,
     /// The strips thinner than the resolution that a branch along a patch's side stands in
     /// for (row PF3006): where a side lies along the other patch within the coincidence and
     /// the surfaces cross beside it, not on it, the side is the curve and the sliver between
@@ -100,6 +105,21 @@ impl SharedRegion {
 }
 
 impl Traced {
+    /// Adds `kind` to what the answer owes.
+    pub(super) fn owe(&mut self, kind: Owed) {
+        let mut all: Vec<Owed> = self.debts().chain([kind]).collect();
+        all.sort_unstable();
+        all.dedup();
+        let mut all = all.into_iter();
+        self.owed = all.next();
+        self.also = all.collect();
+    }
+
+    /// Every kind the answer owes, `owed` first.
+    pub fn debts(&self) -> impl Iterator<Item = Owed> + '_ {
+        self.owed.into_iter().chain(self.also.iter().copied())
+    }
+
     /// Whether the surfaces do not meet within the extents (proved).
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -146,6 +166,7 @@ impl Traced {
                 .map(SharedRegion::turned)
                 .collect(),
             owed: self.owed,
+            also: self.also,
             strips: self
                 .strips
                 .into_iter()

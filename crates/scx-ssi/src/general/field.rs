@@ -2215,6 +2215,18 @@ fn trace_margin(at: Point2, e: &Extent2d) -> f64 {
 }
 
 impl Out<'_> {
+    /// Notes on the answer each debt this stage took on, beside what it owes already.
+    fn owe(&self, traced: &mut Traced) {
+        for (set, owed) in [
+            (&self.margined, Owed::TraceMargin),
+            (&self.unsettled, Owed::CornerPass),
+        ] {
+            if set.get().is_some() {
+                traced.owe(owed);
+            }
+        }
+    }
+
     fn place(
         &self,
         uv: Point2,
@@ -2758,9 +2770,9 @@ fn crossed(
     Ok(result)
 }
 
-/// How far the net side's point `p` may lie from the exact one at its parameters: a net's, the
-/// pin's `evaluation_rounding` ([`point_rounding`], as [`Out::apart_over`] takes it), any other
-/// kind's, a formula of fewer steps than `gamma(64)` counts.
+/// How far about the net side's point `p` lies from the exact one at its parameters, by the size
+/// of `p`: what ends a search of a span, and proves nothing. A point near the origin summed from
+/// terms far from it is off by their rounding, not its own ([`stray`] is a bound).
 fn point_slack(ns: &Surface, p: Point3) -> f64 {
     let size = p.max_dimension();
     match ns {
@@ -2771,13 +2783,32 @@ fn point_slack(ns: &Surface, p: Point3) -> f64 {
     }
 }
 
+/// How far `s`'s point `p`, evaluated at `uv`, may lie from the exact one, proved: the box that
+/// holds the exact one, from the stored control points or the kind's own numbers
+/// ([`Surface::box_over`]). Infinite where there is none.
+fn stray(s: &Surface, uv: Point2, p: Point3) -> f64 {
+    let held = Extent2d::from_point(uv).and_then(|e| s.box_over(e));
+    held.map_or(f64::INFINITY, |b| {
+        let far = |lo: f64, hi: f64, x: f64| up((hi - x).abs().max((x - lo).abs()));
+        let [x, y, z] = [
+            far(b.x_min(), b.x_max(), p.x),
+            far(b.y_min(), b.y_max(), p.y),
+            far(b.z_min(), b.z_max(), p.z),
+        ];
+        up(up(x + y) + z)
+    })
+}
+
+/// A point of the net side with how far it may lie from its exact place ([`stray`]).
+type Strayed = (Placed, f64);
+
 /// A vertex inside the face on the span between `ends`, both outside, over a plane or a net: the
 /// stretch that may come nearest the face is halved until a point is inside or every stretch is
 /// proved to miss it (row PF7608: a wall over the sharp corner of a net for 9e-6 mm of its 10).
 ///
 /// A stretch from `x` to `y` is proved to miss the face in one of two ways. The net side strays
-/// from the chord by [`chord_net`] at most, and each end from its exact place by [`point_slack`],
-/// which both allow for.
+/// from the chord by [`chord_net`] at most, and each end from its exact place by [`stray`],
+/// which both allow for. Where that is not bounded, no stretch from there is proved to miss.
 ///
 /// - By distance: `x` and `y` are farther from the face, together, than the chord is long
 ///   ([`face_gap`], a proved lower bound).
@@ -2786,9 +2817,11 @@ fn point_slack(ns: &Surface, p: Point3) -> f64 {
 ///   a side of the face a little way off is far longer than it is distant, and is settled so at
 ///   once.
 ///
-/// A stretch no longer than rounding (16 [`point_slack`]s) is one place. Where its end is that
+/// A stretch no longer than rounding (16 [`point_slack`]s) is not halved. Where its end is that
 /// near the face it is a touch there, at its corner, and that end is the vertex (its run is one
-/// point). Stretches beside it are the same touch. Whatever else is left open leaves the span
+/// point). The touch settles a stretch only where all of it, its straying and its way to the face
+/// counted, is proved within the resolution of the vertex, one physical place; the vertex's error
+/// is then no less than that. Whatever else is left open leaves the span
 /// unsettled, with a touch found or without: a stretch not proved to miss after
 /// [`Rule::corner_tries`] halvings, one whose parameters halve no further before it is that short,
 /// one place not shown to be on the face, a second touch elsewhere. That part is taken to miss
@@ -2809,50 +2842,63 @@ fn nearest_cross(
 ) -> Result<Option<Placed>, SsiError> {
     let hull = face_hull(out.fs, out.fe);
     let hull = hull.as_deref();
+    // Each point with how far it may lie from its exact place.
+    let bounded = |v: Placed| (v, stray(out.ns, v.uv, v.p));
     let slack = |x: &Placed, y: &Placed| point_slack(out.ns, x.p).max(point_slack(out.ns, y.p));
-    // The most a stretch may be long, exact end to exact end and with its straying.
-    let long = |x: &Placed, y: &Placed| {
+    // The most a stretch may be long, its ends each `off` from their exact places at the most,
+    // and with its straying.
+    let long = |x: &Placed, y: &Placed, off: f64| {
         let way = (y.p - x.p).length();
-        up(way * (1.0 + gamma(16)) + 2.0 * (chord_net(x.uv, y.uv, d2) + slack(x, y)))
+        up(way * (1.0 + gamma(16)) + 2.0 * (chord_net(x.uv, y.uv, d2) + off))
     };
-    // How far a stretch reaches past the face, at the most: below 0 it holds no point of it.
-    let reach = |x: &Placed, y: &Placed| {
-        let past =
-            up(long(x, y) + 2.0 * slack(x, y)
-                - below(face_gap(out, hull, x) + face_gap(out, hull, y)));
-        let stray = up(chord_net(x.uv, y.uv, d2) + slack(x, y));
-        let missed = past < 0.0
+    // About how far a stretch reaches past the face: the farthest is halved first. `None` where it
+    // is proved to hold no point of the face.
+    let reach = |(x, rx): &Strayed, (y, ry): &Strayed| {
+        let gaps = below(face_gap(out, hull, x) + face_gap(out, hull, y));
+        let past = |off: f64| up(long(x, y, off) + 2.0 * off - gaps);
+        let off = rx.max(*ry);
+        let strays = up(chord_net(x.uv, y.uv, d2) + off);
+        let missed = past(off) < 0.0
             || hull.is_some_and(|h| {
                 [x, y]
                     .iter()
-                    .any(|v| clear_by(h, out.fs.point(v.q), v.p, &[x.p, y.p]) > stray)
+                    .any(|v| clear_by(h, out.fs.point(v.q), v.p, &[x.p, y.p]) > strays)
             });
-        (!missed).then_some(past)
+        (!missed).then(|| past(slack(x, y)))
     };
     let mut touch: Option<Placed> = None;
     let mut unsettled = false;
-    let mut open: Vec<(f64, [Placed; 2])> = Vec::new();
+    let mut open: Vec<(f64, [Strayed; 2])> = Vec::new();
+    let ends = ends.map(bounded);
     open.extend(reach(&ends[0], &ends[1]).map(|r| (r, ends)));
     let mut tries = out.rule.corner_tries();
     while let Some(k) = (0..open.len()).max_by(|&i, &j| {
         let at = |k: usize| open.get(k).map_or(f64::NEG_INFINITY, |s| s.0);
         at(i).total_cmp(&at(j))
     }) {
-        let (_, [x, y]) = open.swap_remove(k);
+        let (_, [bx, by]) = open.swap_remove(k);
+        let ((x, rx), (y, ry)) = (bx, by);
         let near = 16.0 * slack(&x, &y);
-        if long(&x, &y) <= near {
+        if long(&x, &y, slack(&x, &y)) <= near {
             let off = |v: &Placed| up((v.p - out.fs.point(v.q)).length());
             let v = if off(&y) < off(&x) { y } else { x };
-            let same = touch.is_none_or(|t| (t.p - v.p).length() <= 16.0 * near);
-            if off(&v) <= near && same {
-                if touch.is_none() {
-                    touch = Some(Placed {
-                        inside: true,
-                        past: 0,
-                        err: up(err + near),
-                        ..v
-                    });
-                }
+            if off(&v) > near {
+                unsettled = true;
+                continue;
+            }
+            let t = touch.get_or_insert(Placed {
+                inside: true,
+                past: 0,
+                err: err + near,
+                ..v
+            });
+            // From the touch to the far end of the stretch, and from there to the face.
+            let foot = out.fs.point(v.q);
+            let beside = up((v.p - t.p).length() * (1.0 + gamma(16)));
+            let on = up(off(&v) + stray(out.fs, v.q, foot));
+            let whole = up(up(beside + long(&x, &y, rx.max(ry))) + on);
+            if whole <= out.floor {
+                t.err = t.err.max(up(err + whole));
             } else {
                 unsettled = true;
             }
@@ -2872,8 +2918,9 @@ fn nearest_cross(
         if p.inside {
             return Ok(Some(p));
         }
+        let p = bounded(p);
         open.extend(
-            [[x, p], [p, y]]
+            [[bx, p], [p, by]]
                 .into_iter()
                 .filter_map(|s| reach(&s[0], &s[1]).map(|r| (r, s))),
         );
@@ -6997,7 +7044,7 @@ pub(super) fn traced(
                     // or its bounds missed the bar, and the dense cubic writes the branch
                     // instead (PF968 B). The branch stands on its own certificate; the answer
                     // owes the retry, and the caller holding `cx` notes it.
-                    traced.owed = Some(Owed::ScxRetry);
+                    traced.owe(Owed::ScxRetry);
                 }
                 traced.branches.push(b);
                 hulls.push(hull);
@@ -7109,14 +7156,7 @@ pub(super) fn traced(
             if nside == 0 { o } else { o.turned() }
         })
         .collect();
-    for (set, owed) in [
-        (&out.margined, Owed::TraceMargin),
-        (&out.unsettled, Owed::CornerPass),
-    ] {
-        if set.get().is_some() {
-            traced.owed = Some(traced.owed.map_or(owed, |o| o.min(owed)));
-        }
-    }
+    out.owe(&mut traced);
     Ok(traced)
 }
 

@@ -157448,12 +157448,17 @@ every stretch is proved to miss it. The proofs, each with the chord's bend and b
 two ends are farther from the face, together, than the chord is long), or by a plane (through the foot of one end, with all the
 face on one side of it and both ends on the other). The face is held by its own control points over the extent, cut at the extent's own
 ends with their errors (`bezier::patches_within`), a plane's by its four corners enclosed. A plane's distance is read from the same
-planes, in intervals: the foot as evaluated only names the plane.
-A stretch no longer than rounding whose end is that near the face is a touch there. Whatever else is left open after 128 halvings, or
+planes, in intervals: the foot as evaluated only names the plane. Each point of the net side pays, in both proofs, for how far it may lie
+from its exact place: the box that holds the exact one, from the stored control points at its own parameters (`Surface::box_over`). The size
+of the evaluated point says too little: control points 2^40 out can sum to a point at the origin that is 2^-14 off. With no such box no stretch
+is proved to miss.
+A stretch no longer than rounding whose end is that near the face is a touch there. It settles that stretch only where all of it lies within
+the resolution of the touch, whose error is then no less than that. Whatever else is left open after 128 halvings, or
 whose parameters halve no further, is taken to miss, as before, and the answer owes `Owed::CornerPass` (24, class pending: Prove and
 Sample alike), with a touch found or without, and on an empty answer too. No input here reaches that; the tests cut the 128 short. Other
-kinds of field side keep the 63 places: PF7664. An answer names one debt, the least code: one that owes `TraceMargin` too names that alone, and
-stays pending, until PF7569 carries both.
+kinds of field side keep the 63 places: PF7664. An answer names every debt it has (`Traced::debts`: the least code in `owed`, the rest in
+`also`), and a Boolean records them all. A caller that keeps one code for a curve still keeps the least: the blend's sections and corners,
+the projection, `curves_from_views`.
 
 **A touch cuts nothing.** A 4 x 3 x 2 block standing on one corner on a 30 x 30 x 5 block, all twelve faces nets: cut either way
 the bodies stay whole (24 and 4500 mm3, six faces), and united they are two (4524), Full clean, Prove and Sample, at 0
@@ -157468,3 +157473,5 @@ PF7015: 32 of 320 asks), `a_wall_across_a_sharp_corner_meets_it_however_short_th
 `an_empty_answer_left_unsettled_at_a_corner_owes_its_proof`. For the review (1247T): `bezier_tests.rs` (a sliver whose far point is of
 size 2^40, lost by the restriction; the error of ordinary parts), and in `field/tests.rs` `a_place_lost_where_a_net_is_cut_is_not_proved_off_the_face`,
 `a_plane_extents_gap_is_no_more_than_the_distance`, `a_touch_does_not_settle_a_stretch_left_open_beside_it`.
+For the second review (1258I), there too: `a_net_side_evaluated_off_its_place_is_not_proved_to_miss`, `a_touch_settles_no_more_than_one_place`,
+`an_answer_owes_a_corner_pass_beside_its_other_debts`.

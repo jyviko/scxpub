@@ -281,6 +281,9 @@ fn answer(
             return Err(Cut::Undecided);
         }
     }
+    for kind in rest.debts() {
+        out.owe(kind);
+    }
     let mut touches = Vec::with_capacity(rest.touches.len());
     for t in rest.touches {
         if !on_branch(t.point, &out.branches, reach, budget, stop)? {
@@ -302,7 +305,6 @@ fn answer(
     out.nodes.extend(rest.nodes);
     out.touches = touches;
     out.coincident = rest.coincident;
-    out.owed = out.owed.or(rest.owed);
     Ok(out)
 }
 

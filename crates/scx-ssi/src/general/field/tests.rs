@@ -1269,3 +1269,118 @@ fn a_touch_does_not_settle_a_stretch_left_open_beside_it() {
         }
     }
 }
+
+/// Row PF7608's review: a net side whose control points lie 2^40 out and whose points lie near the
+/// origin, evaluated 2^-14 off. By the evaluated points it passes the plane's extent; the exact line
+/// runs inside it. It is not taken to miss with nothing owed.
+#[test]
+fn a_net_side_evaluated_off_its_place_is_not_proved_to_miss() {
+    let two = |k: i32| scx_num::fmath::powi(2.0, k);
+    let (far, t) = (two(40), 0.1);
+    let ns = bezier(
+        [2, 2],
+        vec![
+            [far, 0.0, 0.0],
+            [far, 1.0, 0.0],
+            [-9.0 * far, 0.0, 1.0],
+            [-9.0 * far, 1.0, 1.0],
+        ],
+    );
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let at = Point3::new(0.0, 0.0, t);
+    let fs = Surface::Plane(Plane::new(
+        Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ));
+    let fe = Extent2d::from_bounds(-1.0, 0.0, -two(-15), 0.5).unwrap();
+    for rule in [super::Rule::CERTIFIED, super::Rule::SAMPLED] {
+        let out = Out {
+            rule,
+            ..out(&ns, &whole, &fs, &fe)
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ends = [0.0, 1.0].map(|v| {
+            let v = out.place(Point2::new(t, v), 0.0, &mut budget, &stop);
+            v.unwrap()
+        });
+        assert!(ends.iter().all(|v| !v.inside && v.p.x == 0.0), "{ends:?}");
+        let got = nearest_cross(&out, ends, 0.0, 0.0, &mut budget, &stop).unwrap();
+        assert!(got.is_some() || out.unsettled.get().is_some());
+    }
+}
+
+/// A touch settles the stretch it is found in only where all of it is within the resolution, and
+/// says no less than that of its own place: the wall's touch at the corner, asked at a resolution
+/// it keeps and at one below its rounding.
+#[test]
+fn a_touch_settles_no_more_than_one_place() {
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let fs = bezier(
+        [2, 2],
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+    );
+    let ns = bezier(
+        [2, 2],
+        vec![
+            [0.0, 1.0, -1.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 2.0, -1.0],
+            [1.0, 2.0, 1.0],
+        ],
+    );
+    for (floor, settled) in [(1e-9, true), (1e-17, false)] {
+        let out = Out {
+            floor,
+            ..out(&ns, &whole, &fs, &whole)
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ends = [0.0, 1.0].map(|u| {
+            let v = out.place(Point2::new(u, 0.5), 0.0, &mut budget, &stop);
+            Placed {
+                inside: false,
+                ..v.unwrap()
+            }
+        });
+        let got = nearest_cross(&out, ends, 0.0, 0.0, &mut budget, &stop).unwrap();
+        assert_eq!(out.unsettled.get().is_none(), settled, "{floor}: {got:?}");
+        let v = got.unwrap();
+        assert!(v.p.distance(Point3::new(0.0, 1.0, 0.0)) <= v.err, "{v:?}");
+    }
+}
+
+/// An answer that owes several proofs names each, whatever was found and in whatever order.
+#[test]
+fn an_answer_owes_a_corner_pass_beside_its_other_debts() {
+    use scx_num::cert::Owed;
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let fs = Surface::Plane(Plane::new(Frame::WORLD));
+    let touch = Touch {
+        point: Point3::ORIGIN,
+        uv: [Point2::new(0.0, 0.0); 2],
+    };
+    for touches in [Vec::new(), vec![touch]] {
+        for retried in [false, true] {
+            let out = out(&fs, &whole, &fs, &whole);
+            out.margined.get_or_init(|| ());
+            out.unsettled.get_or_init(|| ());
+            let mut t = super::Traced {
+                touches: touches.clone(),
+                ..Default::default()
+            };
+            let mut want = vec![Owed::TraceMargin, Owed::CornerPass];
+            if retried {
+                t.owe(Owed::ScxRetry);
+                want.push(Owed::ScxRetry);
+            }
+            out.owe(&mut t);
+            out.owe(&mut t);
+            want.sort_unstable();
+            assert_eq!(t.debts().collect::<Vec<_>>(), want);
+            assert_eq!(t.turned().unwrap().debts().collect::<Vec<_>>(), want);
+        }
+    }
+}
