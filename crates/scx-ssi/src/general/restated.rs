@@ -42,6 +42,12 @@
 //! it by the certified gap search: the certificate's hold over the whole branch, and beside a
 //! pole, where a surface turns over in microns, that is far more than the span is off.
 //!
+//! A stretch that closes at no size (past a pole the curve all but meets) is bound by the proved
+//! span beside it: a crossing lies within that span's bound of their common point, and every point
+//! of the stretch within the stretch's own reach of it, as the march bounds a span by a node. Only
+//! where that reach is within the bound the trace itself states; a longer one leaves the crossing
+//! not claimed.
+//!
 //! # Past the domain
 //!
 //! `|d| <= off` holds inside the net's domain, where the basis is positive. Along a direction
@@ -215,6 +221,8 @@ fn reached(
         .flatten()
         .fold(0.0_f64, |m, x| m.max(x.abs()));
     let mut worst = 0.0_f64;
+    // The stretches with no proof, from the last: a span next to the one before it runs on from it.
+    let mut open: Vec<[f64; 2]> = Vec::new();
     while let Some(([t0, t1], depth, on)) = spans.pop() {
         stop.check()?;
         budget.charge(1)?;
@@ -224,7 +232,21 @@ fn reached(
         }
         let mid = 0.5 * (t0 + t1);
         if depth == HALVINGS || !(t0 < mid && mid < t1) {
-            return Ok(None);
+            let run = match open.last_mut() {
+                Some(run) if run[0] == t1 => {
+                    run[0] = t0;
+                    *run
+                }
+                _ => {
+                    open.push([t0, t1]);
+                    [t0, t1]
+                }
+            };
+            // No span further on shortens it.
+            if from_ends(&curve, run, [lo, hi], scale).is_none_or(|r| r > d) && run[0] > lo {
+                return Ok(None);
+            }
+            continue;
         }
         for half in [[t0, mid], [mid, t1]] {
             let mut on = on;
@@ -234,7 +256,33 @@ fn reached(
             spans.push((half, depth + 1, on));
         }
     }
-    Ok(worst.is_finite().then_some(worst))
+    let mut to = worst;
+    for run in open {
+        match from_ends(&curve, run, [lo, hi], scale) {
+            Some(r) if r <= d => to = to.max(up(worst + r)),
+            _ => return Ok(None),
+        }
+    }
+    Ok(to.is_finite().then_some(to))
+}
+
+/// How far at most the curve over `run` goes from its nearer end inside `dom`, where a proved span
+/// ends; `None` where neither end is.
+fn from_ends(curve: &Curve, run: [f64; 2], dom: [f64; 2], scale: f64) -> Option<f64> {
+    let [t0, t1] = run;
+    let e = curve.enclose_over(t0, t1);
+    let from = |t: f64| {
+        let p = curve.point(t);
+        let far = |x: Ivl, p: f64| (x.hi - p).max(p - x.lo);
+        let (x, y, z) = (far(e.x, p.x), far(e.y, p.y), far(e.z, p.z));
+        // the point's own rounding with it
+        up(up((x * x + y * y + z * z).sqrt()) + 16.0 * f64::EPSILON * scale)
+    };
+    [(t0, t0 > dom[0]), (t1, t1 < dom[1])]
+        .into_iter()
+        .filter(|&(_, inside)| inside)
+        .map(|(t, _)| from(t))
+        .reduce(f64::min)
 }
 
 /// The residual of the pcurve `p` over the parameters `[t0, t1]`, at most the `on` that holds of
@@ -681,6 +729,23 @@ mod tests {
         near(wrapped.home(Ivl::new(-0.6, 0.6)), &[[0.0, 1.0]]);
         // the weight runs out before u = 2
         assert_eq!(along(0.5, -1.5)[0], f64::INFINITY);
+    }
+
+    /// A stretch reaches from its nearer end that a proved span meets: not from the curve's own
+    /// ends, and from none where it is the whole curve.
+    #[test]
+    fn a_stretch_with_no_proof_is_bound_from_the_proved_span_beside_it() {
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 3.0, 3.0]).unwrap();
+        let points = vec![[0.0; 3], [1.0, 0.0, 0.0], [1.0, 2.0, 0.0]];
+        let c = Curve::Nurbs(std::sync::Arc::new(
+            NurbsCurve::new(kv, points, None).unwrap(),
+        ));
+        let r = |run: [f64; 2]| from_ends(&c, run, [0.0, 3.0], 2.0);
+        for (run, want) in [([0.0, 0.5], 0.5), ([2.5, 3.0], 0.5), ([1.25, 2.0], 0.75)] {
+            let got = r(run).unwrap();
+            assert!(got >= want && got < want + 1e-12, "{run:?}: {got}");
+        }
+        assert_eq!(r([0.0, 3.0]), None);
     }
 
     /// What a branch of each kind says once its surfaces are known to stand off: a crossing with no
