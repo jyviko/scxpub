@@ -197,6 +197,13 @@ pub enum MoveRefusal {
         /// The faces moved.
         faces: Vec<FaceId>,
     },
+    /// A moved face is a net and passes through or lands on other faces, and geometry promotion is
+    /// off ([`Cx::promotes`]): the space it sweeps is made only of a plane, and the plain move would
+    /// leave a wrong body.
+    PassesAsNet {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
 }
 
 /// What a move does not do yet.
@@ -385,12 +392,17 @@ fn pass_error(e: PassError) -> LocalError {
 
 /// [`crate::swept::moved_through`] of a move, its flat nets read as the planes they are: the sweep
 /// reads heights over planes, and a flat net moved past another face is no less wrong for being
-/// one. The body is read as a Boolean writes it ([`with_analytics`], the pin's
-/// `CopyAndAddAnalytics`: only a net proved to be the surface over its whole domain, every id kept), so
-/// a swept body's faces are the analytic ones its Boolean would have made. A net that is
-/// flat but has no plane's structure is left to the replacement, as before.
+/// one. The planes are read as a Boolean writes them ([`with_analytics`], the pin's
+/// `CopyAndAddAnalytics`: only a net proved to be the surface over its whole domain, every id
+/// kept), and only the spaces are made of them: `body` itself goes into the Booleans, so no
+/// net of the result is written otherwise than a Boolean writes it. A net that is flat but has
+/// no plane's structure is left to the replacement, as before (row PF7893).
 ///
-/// perf: that reading, only where a moved face is a net.
+/// With promotion off ([`Cx::promotes`]) no body is made of that reading: it only says that the move
+/// passes other faces, which is refused ([`MoveRefusal::PassesAsNet`]).
+///
+/// perf: that reading, only where a moved face is a net; with promotion off the sweep too, for its answer
+/// alone.
 fn swept(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -430,7 +442,14 @@ fn swept(
         };
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
-    crate::swept::moved_through(&read, &onto, cx)
+    let done = crate::swept::moved_through_read(body, &read, &onto, cx)?;
+    if done.is_some() && !cx.promotes() {
+        return Err(MoveRefusal::PassesAsNet {
+            faces: with.iter().map(|w| w.0).collect(),
+        }
+        .into());
+    }
+    Ok(done)
 }
 
 /// [`move_faces`] on `faces` as given, after the passes: each face's moved surface given to
@@ -849,7 +868,8 @@ impl scx_brep::Located for MoveRefusal {
             Self::TouchesBlend { faces }
             | Self::Separates { faces }
             | Self::Touches { faces }
-            | Self::SweepsOverlap { faces } => faces.loci(),
+            | Self::SweepsOverlap { faces }
+            | Self::PassesAsNet { faces } => faces.loci(),
             Self::LooseTangentEdge { edge, .. } => edge.loci(),
             Self::NotFinite => Vec::new(),
         }

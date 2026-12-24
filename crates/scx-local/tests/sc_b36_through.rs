@@ -409,6 +409,108 @@ fn a_floor_moved_past_the_underside_takes_nothing_off_below_it() {
     }
 }
 
+/// A pocketed block, a half ring cut round the pocket in its top: a torus's net is one a Boolean
+/// leaves a net.
+fn ringed() -> (Brep, Brep, FaceId) {
+    let ring =
+        scx_testkit::bodies::made::torus(&along([24.0, 25.0, 20.0], Z), mm(15.0), mm(2.0), &doc());
+    let b = cut(&pocketed(), &ring.unwrap().body);
+    let floor = level(&b, FLOOR);
+    let faces: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    let net = nurbs_twin_of(&b, &faces).unwrap().body;
+    (b, net, floor)
+}
+
+/// The sweep of a net floor makes what a Boolean makes: the faces keep the ids the analytic body's
+/// keep, and each face and edge is on the kind of geometry the net body less the same box has.
+#[test]
+fn a_swept_nets_faces_are_as_a_boolean_leaves_them() {
+    let (flat, net, floor) = ringed();
+    let move_out = |b: &Brep| with_cx(|cx| move_faces(b, &[floor], down(-5.5), cx)).unwrap();
+    let (want, got) = (move_out(&flat).body, move_out(&net).body);
+    let ids = |b: &Brep| {
+        b.faces()
+            .map(|f| f.id())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(ids(&want), ids(&got));
+    let kind = |s: &Surface| core::mem::discriminant(s);
+    // A box a little inside the pocket's outline touches no wall: the Boolean's own writing.
+    let less = cut(&net, &block([18.0, 21.0, -0.5], [30.0, 29.0, 5.0]));
+    let kinds = |b: &Brep| {
+        let mut k: Vec<String> = b
+            .faces()
+            .map(|f| format!("{:?}", kind(f.surface())))
+            .collect();
+        k.sort();
+        k.dedup();
+        k
+    };
+    assert_eq!(kinds(&got), kinds(&less));
+    let lines = |b: &Brep| {
+        let line = |e: &scx_brep::Edge<'_>| {
+            matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(_),
+                    ..
+                }
+            )
+        };
+        b.edges()
+            .filter(line)
+            .map(|e| e.id())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let old: std::collections::BTreeSet<_> = net.edges().map(|e| e.id()).collect();
+    let kept = |b: &Brep| lines(b).intersection(&old).copied().collect::<Vec<_>>();
+    assert!(kept(&got).iter().all(|e| kept(&less).contains(e)));
+    // The ring's nets are the twin's, to the bit.
+    for f in net.faces().filter(|f| {
+        flat.face(f.id())
+            .is_some_and(|x| matches!(x.surface(), Surface::Torus(_)))
+    }) {
+        assert_eq!(got.face(f.id()).unwrap().surface(), f.surface());
+    }
+}
+
+/// With promotion off no net is read as a plane to make a body: the move past the underside is
+/// refused by name, one onto it too, and one that passes nothing is made on the nets as they are.
+#[test]
+fn a_net_floor_past_the_underside_is_refused_with_promotion_off() {
+    let flat = pocketed();
+    let faces: Vec<FaceId> = flat.faces().map(|f| f.id()).collect();
+    let net = nurbs_twin_of(&flat, &faces).unwrap().body;
+    let floor = level(&flat, FLOOR);
+    let d = doc();
+    let settings = scx_brep::op::Settings::new().with_geometry_promotion_disabled(true);
+    let ask = |b: &Brep, by: f64| {
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let trace = scx_brep::op::NoTrace;
+        let mut cx = scx_brep::op::Cx::new(&d, &settings, &mut scratch, &stop, &trace);
+        move_faces(b, &[floor], down(-by), &mut cx)
+    };
+    for by in [5.0, 5.49, 5.5, 5.51] {
+        let e = ask(&net, by).unwrap_err();
+        let named = matches!(
+            &e,
+            LocalError::Refused(scx_local::LocalRefusal::Move(
+                scx_local::MoveRefusal::PassesAsNet { faces }
+            )) if faces[..] == [floor]
+        );
+        assert!(named, "{by}: {e:?}");
+        // A stored plane is no promotion.
+        holds(&ask(&flat, by).unwrap().body, 57_200.0, 10);
+    }
+    let short = ask(&net, 4.5).unwrap().body;
+    assert!(
+        short
+            .faces()
+            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    holds(&short, 57_270.0, 11);
+}
+
 /// The same past a bore under the floor and out, on nets: the bore's 50 outside the pocket stays
 /// cut once, and a floor stopped under the bore counts it once too.
 #[test]

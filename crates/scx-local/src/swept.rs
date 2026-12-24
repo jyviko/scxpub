@@ -347,8 +347,20 @@ pub fn moved_through<K>(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<K>>, LocalError> {
+    moved_through_read(body, body, with, cx)
+}
+
+/// [`moved_through`] of `body`, its planes read on `read`: the same body, every id kept, some of its
+/// nets written as the surfaces they are. The spaces come from `read`; they are added to and cut
+/// from `body` itself, so the result is what a Boolean makes of it.
+pub(crate) fn moved_through_read<K>(
+    body: &Brep,
+    read: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, LocalError> {
     let since = cx.scratch.unreported();
-    let mut done = through(body, with, cx)?;
+    let mut done = through(body, read, with, cx)?;
     // What the reading cost goes with the body it made. Where the move is left to the caller it
     // stays with the scratch, for the caller's own report.
     if let Some(done) = &mut done {
@@ -357,8 +369,9 @@ pub fn moved_through<K>(
     Ok(done)
 }
 
-/// [`moved_through`], what it only read noted as unreported.
+/// [`moved_through_read`], what it only read noted as unreported.
 fn through<K>(
+    given: &Brep,
     body: &Brep,
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
@@ -518,7 +531,7 @@ fn through<K>(
         let (Some(s), Some((f, to)), Some(land)) = (spaces.get(i), with.get(i), land.get(i)) else {
             continue;
         };
-        let from = made.as_ref().map_or(body, |d| &d.body);
+        let from = made.as_ref().map_or(given, |d| &d.body);
         let mut step = joined(from, &s.body, s.add, cx)?;
         let end = land.as_ref().filter(|_| s.web.is_some());
         raise_films(
@@ -763,9 +776,10 @@ fn order(body: &Brep, spaces: &[Space], cx: &mut Cx<'_>) -> Result<Option<Vec<us
 /// Proof. A film at the space's end lies between `end` and a flat face `g` of `from` read as one
 /// place with it, and within the space's own walls run on past `end`. Somewhere over the space the
 /// two are no more than the coincidence `reach` apart, and nowhere over the bodies' box, `size`
-/// across, more than `deep = reach + tilt size`. So the film lies in the space made `2 deep` longer,
-/// and over the plane in that space's box: its [`rectangle`]. Where the longer space is
-/// not made, a film still lies over the two bodies it is between, in the box of `from` and the space.
+/// across, more than `deep = reach + tilt size`. (The plane of a flat net of `from` is read on
+/// `body`, where the moved faces are planes.) So the film lies in the space made `2 deep` longer, and
+/// over the plane in that space's box: its [`rectangle`]. Where the longer space is not made, a film
+/// still lies over the two bodies it is between, in the box of `from` and the space.
 ///
 /// Every new record is raised, whichever pair it is of: a bound may be loose. Not proved here: a film
 /// at a face that is not flat, or leans over [`STEEP`] against the end, or along the space's sides.
@@ -811,8 +825,9 @@ fn raise_films(
         .flat_map(|p| [p.x, p.y, p.z])
         .fold(0.0_f64, |a, x| a.max(x.abs()));
     let reach = coincidence_reach_3d(res, Accuracy::ZERO, Accuracy::ZERO, far).mm();
-    let tilt = from
+    let tilt = body
         .faces()
+        .chain(from.faces())
         .filter_map(|g| match g.surface() {
             Surface::Plane(g) => {
                 let m = g.frame().z().as_vec();
