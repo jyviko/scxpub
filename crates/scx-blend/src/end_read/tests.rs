@@ -249,9 +249,20 @@ fn reads(poles: &[[f64; 2]], on_left: bool, want: [Option<Vec3>; 2]) {
 
 /// [`reads`] for one pcurve on the knots `at`, over its whole domain; run the other way on them.
 fn reads_on(at: &KnotVector, poles: &[[f64; 2]], on_left: bool, want: Option<Vec3>) {
+    reads_net(&creased(), at, poles, on_left, want);
+}
+
+/// [`reads_on`] on `net`, whose limits at its pole are [`creased`]'s.
+fn reads_net(
+    net: &NurbsSurface<3>,
+    at: &KnotVector,
+    poles: &[[f64; 2]],
+    on_left: bool,
+    want: Option<Vec3>,
+) {
     let (a, b) = (at.domain().min(), at.domain().max());
     for stored in Stored::all() {
-        let net = Surface::Nurbs(Arc::new(stored.net(creased())));
+        let net = Surface::Nurbs(Arc::new(stored.net(net.clone())));
         let want = want.map(|n| if stored.turned() { -n } else { n });
         // what lies on the left stays there but where the parameters are turned over
         let left = if on_left == stored.turned() {
@@ -315,6 +326,40 @@ fn an_edge_back_on_the_crease_at_its_middle_has_its_own_side() {
             reads(&poles(u), on_left, [Some(flat), None]);
             reads(&poles(u.map(|u| 1.0 - u)), on_left, [Some(steep), None]);
         }
+    }
+}
+
+/// [`creased`] with its crease at `u = c` in place of 1/2, its points as they are.
+fn creased_at(c: f64) -> NurbsSurface<3> {
+    let net = creased();
+    let u = knots(1, &[0.0, 0.0, c, 1.0, 1.0]);
+    NurbsSurface::new(
+        u,
+        net.knot_vector(ParamAxis::V).clone(),
+        net.points().clone(),
+        None,
+    )
+    .unwrap()
+}
+
+/// The crease at `u = 2^-36`, and an edge that first goes to the lower side of it by `2^-49`: a rounding of
+/// the domain, but 3e-5 mm on the net, six tolerances. It then crosses to `u = 3/4`. It comes in
+/// from the lower piece, and with the first step the other way from the upper one.
+#[test]
+fn an_edge_that_dips_by_a_rounding_of_the_domain_has_the_side_it_dips_to() {
+    let [flat, steep] = creased_limits();
+    let ulps = |k: i32| (0..k).fold(1.0, |x, _| 0.5 * x);
+    let (c, dip) = (ulps(36), ulps(49));
+    let net = creased_at(c);
+    let at = knots(1, &[0.0, 0.0, 0.5, 1.0, 1.0]);
+    for on_left in [true, false] {
+        for (step, want) in [(-dip, flat), (dip, steep)] {
+            let poles = [[c, 0.0], [c + step, 0.5], [0.75, 1.0]];
+            reads_net(&net, &at, &poles, on_left, Some(want));
+        }
+        // and one that stays below
+        let below = [[c, 0.0], [c - dip, 0.5], [0.0, 1.0]];
+        reads_net(&net, &at, &below, on_left, Some(flat));
     }
 }
 

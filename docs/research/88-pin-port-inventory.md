@@ -155554,9 +155554,11 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   where that is within the tolerance (a chamfer is held to the same sine by its setback, and a law by its largest size, neither of which is a width). Nothing along the edge comes into it, so neither its length nor a split of it. At a pole a face has no normal of
   its own, and a net's pole stored a rounding off one point (PF6850's ball) gives any direction for one: there it is the limit the edge comes in to,
   on the parameter its pcurve ends at (`end_read`; `NurbsSurface::pole_normal`, which now carries a bound on its error; a cone's apex and a turned face's end in closed form).
-  A net creased along a knot has two limits at a pole on it, and the edge's is the one over the piece its pcurve is proved to come in from (`end_read::Leg::run`; reviews 1238S and 1242F): a stretch
-  of the pcurve from the end, the whole or a half, a quarter and so on, lies on one side of the crease by its enclosure, and its far end stands off by more than the tolerance. Of an edge proved to run
-  along the crease (the whole within the tolerance by the enclosures of the pcurve and of the net's partial across, or its piece at the end holding the crease's parameter, `Curve2::held_at`) it is the
+  A net creased along a knot has two limits at a pole on it, and the edge's is the one over the piece its pcurve is proved to come in from (`end_read::Leg::run`; reviews 1238S, 1242F and 1250Q): a stretch
+  of the pcurve from the end, the whole or a half, a quarter and so on, goes past the crease to one side only, and its far end stands off by more than the tolerance. The side is the sign of
+  the stretch's Bernstein numerators against the knot, read exactly from the stored points and enclosed only over a part of a span (`end_read::one_side`): it has no tolerance, so a dip of a rounding of the
+  domain, which is six tolerances long on a net with a narrow span there, counts. Of an edge that holds the crease's parameter on its piece at the end (`Curve2::held_at`) it is the piece its face lies on.
+  So it is, by convention, of an edge that stays within the tolerance of the crease over its whole length, by the enclosures of the pcurve and of the net's partial across, whichever side it is on: it is the
   piece its face lies on. Where neither is proved both limits are read, and one that differs, or a limit of the second order or more that turns with the line in, leaves the normal unread. The pcurve's
   middle alone decides nothing: a cubic may be back on the crease there, and an interval one ulp long has its middle at an end. An edge's own direction at an end is taken from inside its interval, by the
   distances to its two ends.

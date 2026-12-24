@@ -30,6 +30,7 @@ use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{dot_error, gamma, unit_error, unit_error_of};
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -40,6 +41,9 @@ use scx_surface::Surface;
 
 use crate::TraceError;
 use crate::chain::{curve_of, read};
+use one_side::one_side;
+
+mod one_side;
 
 /// An edge's end, as its faces' normals there give it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,21 +190,22 @@ enum Run {
 }
 
 impl Leg<'_> {
-    #[allow(clippy::float_cmp)] // a domain's end is met at itself; a half is the stretch's own end or not
-    /// How the pcurve leaves the line of `net` at `x` along `axis`, a rounding of `on`, its end
-    /// taken into the net's domain. `None` where neither is proved, or a point does not read.
+    /// How the pcurve leaves the line of `net` at `x` along `axis`, the knot `on` is met at, which is its
+    /// end taken into the net's domain. `None` where neither is proved, or a point does not read.
     ///
-    /// - **Leaves**: a stretch from the end lies on one side of the line, by the enclosure of the
-    ///   pcurve over it, and its far end stands off the line's point beside it by more than `tol`.
-    ///   The stretch is the whole edge, or a half of the last one tried: a pcurve may come back to the
-    ///   line, or cross it, further on.
-    /// - **Along**: the whole edge lies within `tol` of the line, by the enclosures of the pcurve and
-    ///   of the net's partial across the line; or its piece at the end holds the line's parameter
-    ///   ([`Curve2::held_at`]). The face is then to one side of the way the edge runs.
+    /// - **Leaves**: a stretch from the end goes past the line to one side only, with no rounding
+    ///   allowed the other way ([`one_side`]), and its far end stands off the line's point beside it by
+    ///   more than `tol`. The stretch is the whole edge, or a half of the last one tried: a pcurve
+    ///   may come back to the line, or cross it, further on.
+    /// - **Along**: its piece at the end holds the line's parameter exactly ([`Curve2::held_at`]); or, by
+    ///   convention, the whole edge lies within `tol` of the line, by the enclosures of the pcurve and of
+    ///   the net's partial across the line, whichever side of it that is on. The face is then to one side of
+    ///   the way the edge runs.
     ///
     /// No single point decides it: a middle back on the line, or one that rounds to an end, is no evidence.
-    /// perf: a stretch costs an enclosure and up to four points. The first decides an edge that
-    /// stays on its side; one with no answer halves down to its parameter's rounding.
+    /// perf: a stretch costs its coefficients' signs, an enclosure and two points. The first
+    /// decides an edge that stays on its side; one with no answer is halved 52 times.
+    #[allow(clippy::float_cmp)] // a domain's end is met at itself; a half is the stretch's own end or not
     fn run(
         &self,
         net: &NurbsSurface<3>,
@@ -240,21 +245,14 @@ impl Leg<'_> {
         } else {
             x
         };
-        // what the enclosure of a pcurve over a stretch may stand out past its points: a blossom takes
-        // eight interval operations a level on the point and on its weight, of the size of the poles
-        let size = lo.abs().max(hi.abs());
-        let (ops, size) = match self.curve {
-            Curve2::Nurbs(n) => (
-                16 * (n.degree() + 1),
-                n.points()
-                    .iter()
-                    .filter_map(|p| p.get(k))
-                    .fold(size, |m, c| m.max(c.abs())),
-            ),
-            _ => (64, size),
+        // the line on the copy of a closed net the pcurve runs on, exactly
+        let line = match net.period(axis) {
+            Some(period) => {
+                let turns = ((at - on) / period).round();
+                Expansion::of(x).add(&Expansion::of(turns).mul(&Expansion::of(period)))
+            }
+            None => Expansion::of(x),
         };
-        let rounding = gamma(ops) * size;
-        let near = (on - x).abs() + rounding;
         // the left of an edge that runs up v along a line of u is its lower u, and of one that runs up u
         // along a line of v its upper v
         let left = if k == 0 { -self.left } else { self.left };
@@ -265,7 +263,7 @@ impl Leg<'_> {
         };
         let [held_u, held_v] = self.curve.held_at(self.from, inward);
         let held = if k == 0 { held_u } else { held_v };
-        if held.is_some_and(|h| (h + shift[0] - x).abs() <= rounding) {
+        if held.is_some_and(|h| Expansion::of(h).sub(&line).sign() == 0) {
             return Some(Run::Along(left * of(self.into).1));
         }
         let mut to = self.to;
@@ -277,20 +275,17 @@ impl Leg<'_> {
             let (a, c) = of(self.curve.point(to).to_array());
             let far = [a + shift[0], c + shift[1]];
             let (there, beside) = (point(far[0], far[1])?, point(x, far[1])?);
-            if off.mag() <= near && to != self.to {
-                return None;
-            }
             if gap(there, beside) > tol {
-                match (off.hi <= near, off.lo >= -near) {
-                    (true, false) => return Some(Run::Leaves(-1.0)),
-                    (false, true) => return Some(Run::Leaves(1.0)),
-                    _ => {}
+                if let Some(side) = one_side(self.curve, k, &line, [self.from, to]) {
+                    return Some(Run::Leaves(side));
                 }
             } else if to == self.to && within(net, axis, x, [off, across], tol) {
                 return Some(Run::Along(left * (far[1] - on_across)));
             }
             let half = self.from + 0.5 * (to - self.from);
-            if half == self.from || half == to {
+            // a stretch no longer than a rounding of the edge says nothing of it
+            let least = f64::EPSILON * (self.to - self.from).abs();
+            if half == self.from || half == to || (half - self.from).abs() < least {
                 return None;
             }
             to = half;
@@ -425,6 +420,12 @@ fn sides(
     let (lo, hi) = (vector.domain().min(), vector.domain().max());
     // a parameter its own distance or the range's rounding from a knot is on it
     let near = off + gamma(8) * lo.abs().max(hi.abs());
+    let at = |x: f64| vector.knots().partition_point(|&k| k < x);
+    let close = vector.knots().get(at(x - near)..at((x + near).next_up()));
+    if close.is_some_and(|w| w.first() != w.last()) {
+        // two knots as near: which piece the end is on is not known
+        return [None, None];
+    }
     let i = vector.knots().partition_point(|&k| k < x);
     let knot = [i.checked_sub(1), Some(i)]
         .into_iter()
