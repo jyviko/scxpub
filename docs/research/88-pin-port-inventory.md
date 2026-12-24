@@ -159357,7 +159357,7 @@ analytic pocket does; before, it was refused `blend_unrolled`.
   search stops at 512 (`MAX_PIECES`). Measured with a higher limit: decided in both modes.
 - Control: a fold of one bevel put up through the torus face 0.7 mm from its rail, in the strip a turn over from the band, is still found, in both
   modes (`groove_on_host::a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found`).
-- Not this cause, still open: 15 degrees at s 1.412966, 2.4e-5 past the wrap, where the two long rails pass so near each other that neither gets a band (PF7774);
+- Not this cause, still open: 15 degrees at s 1.412966, 2.4e-5 past the wrap, where the two long rails pass so near each other that neither gets a band (PF7774; decided since, see there);
   5 degrees at s 1.5, refused by the union's own torus against bevel, on a face 0.996 turns long (PF7775).
 - Case lab: `groove_tip_in_sphere` `torus_tilt_wrap` is at its truth, 69010.53002, and among the points scx alone passes; `torus_tilt_between` stays
   undecided (PF7774).
@@ -159671,3 +159671,21 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - `Candidates::cut` (scx-ssi `pieces.rs`) asked for 16 ulps more than its piece to make up for the cut; it asks for the piece now.
 - Pin: `BezierPatches::pieces_about` cuts at the same rounded share and widens it by 8 eps each way, which covers it.
 - sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.
+## PF7774 as built (2026-12-24): the slit 2.4e-5 past its wrap
+
+- Turned 15 degrees, s 1.412966. The body is at its truth, 69019.163004 against 69019.163059, and the full check is clean in both modes: every pair of faces is proved.
+- No change of its own. Before PF5548 the body had 20 edges, the two long rails got no band where they pass so near each other, and the torus against either bevel was left undecided.
+  With PF5548 it has 15 edges, and with PF7435 the two pairs are settled. Which of the two does it was not measured apart.
+- The blend still owes `Owed::EditPairs` for the union's pairs under Sample. Prove refuses this slit in one wall's own chamfer, PF7436's kind.
+- Held by `groove_on_host::a_turned_slits_bevels_that_run_round_are_decided` and the case lab's `torus_tilt_between`.
+
+### PF7775, open: a bevel's rail that leaves the torus face's window at a shallow angle
+
+- The slit turned 5 degrees, both rims chamfered 1.5 (and 2 degrees at 1.342295, 0.1 degrees at 1.499838). Under Sample the union of the two chamfered parts refused the torus against a
+  bevel. Main now builds them by itself. The sides' search changed for PF7109, PF7882 and PF5548 in between; which change does it was not bisected.
+- Truths, the ray integral of the two parts' union at 400 by 2000: 69010.202039, 69025.406872, 69010.169642. Held in both modes by
+  `groove_on_host::a_turned_slits_rail_that_leaves_the_toruss_window_is_united`.
+- A rule for it was written and is NOT in: a start past the end of a crossing stretch is left out where it is proved to be on that stretch's own curve. On a grid of 432 turned slits under
+  Sample the answers were the same with and without it: 418 at their volumes, 14 refused. That may hold only because PF5548 refuses some of these slits before the union is reached
+  (PF8437): three of them were refused in the union on an older main and built there with the rule and PF7435 on top. The row stays open until PF8437 is cured and the grid has run both ways again.
+- sampled: none. retries: none. slow-downs: none, no kernel change.
