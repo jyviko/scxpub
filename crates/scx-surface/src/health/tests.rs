@@ -1041,3 +1041,70 @@ fn a_fold_flat_to_rounding_keeps_its_flag() {
         }
     }
 }
+
+/// A quarter round of radius 6 about the z axis, closed along U: `arcs` cubic arcs a turn, `C1`
+/// at double knots, from the rail of radius `rail` (V low) out and down to `rail + 6`. The last
+/// row is the first moved by `gap` along the turn.
+fn round_on_a_rail(arcs: u32, rail: f64, gap: f64) -> NurbsSurface<3> {
+    use scx_num::fmath::{cos, sin};
+    let half = core::f64::consts::PI / f64::from(arcs);
+    // the arm of a cubic arc of a unit circle over the angle `2 half`
+    let arm = 4.0 / 3.0 * sin(0.5 * half) / cos(0.5 * half);
+    let mut turn = vec![[1.0, 0.0], [1.0, arm]];
+    for k in 1..arcs {
+        let a = 2.0 * half * f64::from(k);
+        let (c, s) = (cos(a), sin(a));
+        turn.push([c + arm * s, s - arm * c]);
+        turn.push([c - arm * s, s + arm * c]);
+    }
+    turn.extend([[1.0, -arm], [1.0, 0.0]]);
+    let knots: Vec<f64> = (1..arcs)
+        .flat_map(|k| [f64::from(k) / f64::from(arcs); 2])
+        .collect();
+    let bend = 6.0 * 4.0 / 3.0 * (2.0_f64.sqrt() - 1.0);
+    let section = [
+        [rail, 0.0],
+        [rail + bend, 0.0],
+        [rail + 6.0, bend - 6.0],
+        [rail + 6.0, -6.0],
+    ];
+    let last = turn.len() - 1;
+    surface(clamped(3, &knots), clamped(3, &[]), |i, j| {
+        let ([x, y], [r, z]) = (turn[i], section[j]);
+        [r * x, r * y + if i == last { gap } else { 0.0 }, z]
+    })
+}
+
+/// A round whose net closes to rounding, its last row 5e-12 mm past its first, is healthy: the
+/// closing step is no turn of the net.
+#[test]
+fn a_closed_net_whose_end_rows_differ_by_rounding_is_healthy() {
+    for gap in [0.0, 5e-12, -5e-12] {
+        let s = round_on_a_rail(16, 2e-4, gap);
+        assert_eq!(nurbs_health(&s).flaws, vec![], "gap {gap:e}");
+    }
+}
+
+/// A wall whose section leaves its seam along `x` and comes back to it along `-x` folds there,
+/// whichever way rounding moves its last row off its first.
+#[test]
+fn a_closed_net_that_doubles_back_at_its_seam_is_flagged() {
+    let section = [
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [6.0, -2.0],
+        [8.0, 1.0],
+        [5.0, 3.0],
+        [2.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let g = 5e-12;
+    for gap in [[0.0, 0.0], [g, 0.0], [-g, 0.0], [0.0, g], [0.0, -g]] {
+        let s = surface(clamped(3, &[0.25, 0.5, 0.75]), clamped(1, &[]), |i, j| {
+            let [dx, dy] = if i == 6 { gap } else { [0.0; 2] };
+            let z = if j == 0 { 0.0 } else { 4.0 };
+            [section[i][0] + dx, section[i][1] + dy, z]
+        });
+        assert_eq!(nurbs_health(&s).flaws, vec![Flaw::Folds], "gap {gap:?}");
+    }
+}
