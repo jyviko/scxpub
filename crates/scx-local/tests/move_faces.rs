@@ -1532,3 +1532,102 @@ fn turning_parallel_ends_checks_an_unoriented_solid() {
     let unchecked = m.body.edit().finish_unoriented(&doc()).unwrap().0;
     assert!(mv(&unchecked, &ids, by).is_ok());
 }
+
+/// A cylinder of radius 11 and length `len` about `z`, its middle at the origin, cut by the
+/// planes `x = flat` and `y = 9.5`.
+fn cut_rod(len: f64, flat: f64) -> Brep {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::frame::Frame;
+
+    let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    with_cx(|cx| {
+        let stock = scx_make::cylinder(&at(0., 0., -len / 2.), mm(11.), mm(len), cx)
+            .unwrap()
+            .body;
+        let size = [mm(15. - flat), mm(24.5), mm(2. * len)];
+        let cutter = scx_make::block(&at(flat, -15., -len), size, cx).unwrap();
+        boolean(&stock, &cutter.body, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// [`cut_rod`] at `x = -9.5` with its round walls as rational nets, turned by `turn` about
+/// `(1, 2, 3)` and then moved by `by`; and its flat at `x = -9.5`.
+fn far_rod_on_nets(len: f64, turn: f64, by: Vec3) -> (Brep, FaceId) {
+    let source = cut_rod(len, -9.5);
+    let flat = source
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(s) if s.frame().z().as_vec().x.abs() > 0.99))
+        .unwrap()
+        .id();
+    let mut draft = source.edit();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    for face in source
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+    {
+        let net = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        draft.face_mut(face.id()).unwrap().surface =
+            Surface::Nurbs(std::sync::Arc::new(net).with_smooth_periods());
+        draft
+            .write_pcurves_fitting(
+                face.id(),
+                &doc(),
+                scx_brep::op::Proofs::Prove,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+    }
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), turn).unwrap();
+    draft.transform(&turn, &doc()).unwrap();
+    draft.transform(&Affine::translation(by), &doc()).unwrap();
+    (draft.finish(&doc()).unwrap().0, flat)
+}
+
+/// A straight crossing close to tangency. At a distant placement
+/// the field supplies fewer points to the proof of the same run.
+#[test]
+fn a_sparse_crossing_still_proves_the_shifted_flat_on_a_nurbs_wall() {
+    let (part, flat) = far_rod_on_nets(17., 0.23, Vec3::new(630000., -220500., 693000.));
+    for distance in [1.49, 1.499] {
+        let expected = cut_rod(17., -9.5 - distance);
+        let result = moved(&part, &[flat], Motion::Offset(mm(distance)), vol(&expected));
+        assert_eq!(result.changes.faces.kept(flat).len(), 1);
+        assert_eq!(result.body.faces().len(), expected.faces().len());
+        assert_eq!(result.body.edges().len(), expected.edges().len());
+        assert_eq!(result.body.vertices().len(), expected.vertices().len());
+    }
+}
+
+/// The same crossing on walls up to a hundred times longer, at home and far out, in both
+/// proof modes. A straight run thins to one span however long the wall is, so the proof of
+/// that span may not cost more, or fail, for its length.
+#[test]
+fn a_long_net_wall_proves_the_shifted_flat_as_a_short_one_does() {
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+
+    for len in [60., 1700.] {
+        for by in [Vec3::ZERO, Vec3::new(630000., -220500., 693000.)] {
+            let (part, flat) = far_rod_on_nets(len, 0.23, by);
+            for distance in [1.49, 1.4999] {
+                let expected = cut_rod(len, -9.5 - distance);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let (d, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+                    let mut settings = Settings::new();
+                    settings.proofs = proofs;
+                    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                    let by = Motion::Offset(mm(distance));
+                    let done = move_faces(&part, &[flat], by, &mut cx)
+                        .unwrap_or_else(|e| panic!("{len} {distance} {proofs:?}: {e:?}"));
+                    close(vol(&done.body), vol(&expected));
+                    assert_eq!(class(&done.body), Class::Solid);
+                    assert_eq!(done.body.faces().len(), expected.faces().len());
+                    assert_eq!(done.body.edges().len(), expected.edges().len());
+                    assert_eq!(done.body.vertices().len(), expected.vertices().len());
+                }
+            }
+        }
+    }
+}
