@@ -506,7 +506,7 @@ fn with_slit(body: &Brep, f: FaceId, [a, b]: [Point3; 2], first: bool) -> Brep {
     let mut t = body.edit();
     let ends = [a, b].map(|p| t.add_vertex(VertexRecord::new(p)).unwrap());
     let along = scx_curve::Curve::Line(scx_curve::Line::through(a, b).unwrap());
-    let over = scx_num::extent1d::Extent1d::new(0.0, (b - a).length()).unwrap();
+    let over = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
     let e = t
         .add_edge(EdgeGeom::new(
             EdgeShape::Curve {
@@ -600,7 +600,7 @@ fn a_slit_that_runs_in_from_the_outline_is_taken_out() {
     let mut t = block.edit();
     let to = t.add_vertex(VertexRecord::new(tip)).unwrap();
     let line = scx_curve::Line::through(corner, tip).unwrap();
-    let interval = scx_num::extent1d::Extent1d::new(0.0, (tip - corner).length()).unwrap();
+    let interval = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
     let shape = EdgeShape::Curve {
         curve: scx_curve::Curve::Line(line),
         interval,
