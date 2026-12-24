@@ -7593,22 +7593,27 @@ impl ReadFloor {
             let d = foot(o);
             (d.cross(z).norm(), d.dot(z))
         };
-        // the floor's frame, the point it leans about, how far that stands off the edge's axis,
+        // an axis's direction, and how far its frame's stored directions move the surface about it
+        let axis_of = |f: &Frame| Some((held(f.z().as_vec()).unit()?, out_of_square(f)));
+        // the floor's axis, the point it leans about, how far that stands off the edge's axis,
         // how far the foot is off the floor, and the normal of the floor about the edge's axis
-        let (frame, o, shift, gap, n) = match surface {
+        let ((z, skew), o, shift, gap, n) = match surface {
             Surface::Plane(p) => {
-                let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
-                let unit_z = held(z).unit()?;
+                // its points are its origin and its stored x and y alone: far from the origin the
+                // stored z is not square to them, and the plane has no other skew
+                let [x, y] = [p.frame().x(), p.frame().y()].map(|d| held(d.as_vec()));
+                let (z, o) = (x.cross(y).unit()?, p.frame().origin());
                 // a plane turns about where it meets the axis, here to rounding
-                let on = centre + axis * ((o - centre).dot(z) / axis.dot(z));
-                let off = between(on, o).dot(unit_z).mag();
-                (p.frame(), on, off, foot(o).dot(unit_z).mag(), about)
+                let along = between(o, centre).dot(z).mid() / held(axis).dot(z).mid();
+                let on = centre + axis * along;
+                let off = between(on, o).dot(z).mag();
+                ((z, 0.0), on, off, foot(o).dot(z).mag(), about)
             }
             Surface::Cylinder(c) => {
                 let o = c.frame().origin();
                 let (across, _) = radial(o, held(c.frame().z().as_vec()).unit()?);
                 let gap = (across - Ivl::from(c.radius().mm())).mag();
-                (c.frame(), o, off_axis(o), gap, x0)
+                (axis_of(c.frame())?, o, off_axis(o), gap, x0)
             }
             Surface::Cone(c) => {
                 let (z, o) = (held(c.frame().z().as_vec()).unit()?, c.frame().origin());
@@ -7624,17 +7629,16 @@ impl ReadFloor {
                 let grows = Ivl::from(c.slope() * along * nappe);
                 let n = (x0 - times(about, grows)).unit()?;
                 let gap = (across - there * Ivl::from(nappe)).mag();
-                (c.frame(), o, off_axis(o), gap, n)
+                (axis_of(c.frame())?, o, off_axis(o), gap, n)
             }
             _ => return None,
         };
-        let sine = held(frame.z().as_vec()).unit()?.cross(about).norm().hi;
+        let sine = z.cross(about).norm().hi;
         let faces = n.dot(held(outward));
         // a turn moves a place by its chord, twice the sine of half the angle: at most twice the
         // angle's own sine, being acute. The stored directions move it by `skew` more, their
         // axis turned by at most twice that and the surface about it by as much again.
-        let skew = Ivl::from(out_of_square(frame));
-        let lean = (Ivl::from(2.0 * sine) + Ivl::from(4.0) * skew).hi;
+        let lean = (Ivl::from(2.0 * sine) + Ivl::from(4.0) * Ivl::from(skew)).hi;
         (sine <= DIR_TOL && faces.mig() > 0.0).then_some(Self {
             far,
             n: if faces.hi < 0.0 { n.map(|x| -x) } else { n },
@@ -11792,5 +11796,39 @@ mod tests {
         let (s, to) = floor.meets(feet, tol).unwrap();
         assert!((s - 0.4).abs() < 1e-9, "{s}");
         assert!((to - Vec3::new(4.0, 0.0, -6.0)).length() < 1e-9, "{to:?}");
+    }
+
+    /// A plane whose origin stands far off along it (review 1254D): its x climbs by 2^-50, within
+    /// what a frame may hold, so 2^33 from the origin it stands 7.6e-6 over where its z says. The
+    /// foot is within the tolerance of it, the chord's crossing at 45 degrees is not: refused.
+    /// The same plane with its x square to the axis is taken from there.
+    #[test]
+    fn a_plane_with_its_origin_far_off_is_read_by_its_own_two_directions() {
+        let tol = 1e-5;
+        let feet = [Vec3::new(0.0, 0.0, -10.0), Vec3::new(10.0, 0.0, 0.0)];
+        let read = |away: f64, climb: f64| {
+            let origin = Point3::new(-away, 0.0, 0.0);
+            let frame = Frame::from_axes(origin, Vec3::new(1.0, 0.0, climb), Vec3::Z).unwrap();
+            assert_eq!(frame.x().z.to_bits(), climb.to_bits());
+            let start = Point3::new(100.0, 0.0, 8.0);
+            let about = (Point3::new(0.0, 0.0, 8.0), Vec3::Z, start);
+            let plane = Surface::Plane(scx_surface::Plane::new(frame));
+            ReadFloor::about(&plane, about, Vec3::new(0.0, 0.0, -8.0), Vec3::Z).unwrap()
+        };
+        let (away, climb) = (fmath::powi(2.0, 33), fmath::powi(2.0, -50));
+        let floor = read(away, climb);
+        let off = (away + 100.0) * climb;
+        assert!((floor.gap - off).abs() < 1e-9 && off < tol, "{}", floor.gap);
+        assert!(floor.meets(feet, tol).is_none());
+        // farther off, the foot itself is off the plane
+        assert!(read(fmath::powi(2.0, 40), climb).gap > 9e-4);
+        // the chord from 10 down to 10 out crosses 8 down at 2 out
+        for away in [0.0, away, fmath::powi(2.0, 40)] {
+            let floor = read(away, 0.0);
+            assert!(floor.gap < 1e-9, "{}", floor.gap);
+            let (s, to) = floor.meets(feet, tol).unwrap();
+            assert!((s - 0.2).abs() < 1e-12, "{s}");
+            assert!((to - Vec3::new(2.0, 0.0, -8.0)).length() < 1e-9, "{to:?}");
+        }
     }
 }

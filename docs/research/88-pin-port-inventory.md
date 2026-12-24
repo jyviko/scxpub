@@ -156669,6 +156669,8 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   more than the tolerance, and the plain reading gave a foot nearly 3 tolerances off the cone no gap. What the frame does not hold is the
   foot's gap; the crossing's own residual off the line is added; a turn counts as twice its sine, the bound of its chord
   (`a_cone_with_its_origin_far_off_is_read_to_what_its_frame_holds`).
+- A plane floor's normal is the product of its stored x and y, which its points are made of, not its stored z (review 1254D): 2^33 from its
+  origin the two part by most of the tolerance (`a_plane_with_its_origin_far_off_is_read_by_its_own_two_directions`).
 - Tests: `rim_chamfer_past_wall`: boss, counterbore, half a boss, straight step; five sizes, equal and two distances; both overflow and
   both wall-foot settings; closed forms by Pappus, each Full clean.
 - Not held: rims written as nets are refused with the size that fits, as before (row PF7912); solidcore's default keeps the far edge (PF7858).
