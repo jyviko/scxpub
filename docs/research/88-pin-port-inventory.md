@@ -152386,7 +152386,7 @@ sampled: none. retries: none.
 
 ## PF7500 slice 2 as built (2026-12-24): face move and face offset
 
-The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one warning for each event; what builds is unchanged; a warning never refuses.
+The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one warning for each event; what builds is unchanged but for the wrong body below; a warning never refuses.
 
 - **Who says it.** The step that closes a face states it in `Report::closed` (`Closure`: the faces, each with its place and what met over it, and how far the move had
   gone). The operation's public entry turns the list into warnings once, on the finished body (`Done::say_used_up`). Shells and thickens are made of the same steps
@@ -152402,16 +152402,41 @@ The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one wa
   winding rule (`used_up.rs`), which solves the end of the move alone and keeps no distance. There the closing is the largest `t` at which the face's plane still has
   a point on the right side of the others: a linear programme in three unknowns, walked from a corner of the face, `t` growing at every step. A convex body gives all
   its planes, any other the planes across the face's own edges; there `after` is told only where the result shows those faces meeting.
-  The walk ends on a numerical check: the planes at the last corner, summed with no negative weight, are `t` alone within 1e-9 (`sum_of`). Else the corner is not made out, and nothing is said. It serves the warning only and proves no deletion.
+  The walk ends on a numerical check: the planes at the last corner, summed with no negative weight, are `t` alone within 1e-9 (`sums`). Else the corner is not made out, and nothing is said. It proves no deletion.
 - **Every public move says it:** `move_faces`, and `move_faces_unread`, `_alone` and `_through`, whose callers are operations made of such steps. A direct edit so carries what its steps say until slice 3
   says it once on its own body; a step raised past the end and cut back can name a place past the cut. A round drops the step's report.
-- **Wrong as before, not touched here (row PF7962):** a tapered top of three or five sides pushed past its point comes back with a second cone.
-- **Not said yet:** a branch eroded away (`extinct.rs`), a ring round a cylinder (`scx_local::ring`), a meridian section
+- **Not said yet:** a whole body moved in at one distance where it is built from its parts (`by_shell.rs`: a four-sided spike beside a post, every face in 3.5, is right and
+  silent); a branch eroded away (`extinct.rs`), a ring round a cylinder (`scx_local::ring`), a meridian section
   (`regions::by_section`); by the winding rule, a face not convex on a body that is not, and one that another part of the body grew over.
-- Still refused, slice 4: a boss pushed past its point beside anything higher, and a tapered pocket's floor past where its walls meet.
+- **A wrong body found by the tests, and mended (row PF7962).** A tapered top of three or five sides (or four, no two opposite walls meeting level) past its point, pushed out
+  or its walls pushed in: the winding rule wound once round the walls run on turned over and built a second cone, 187.5 for 166.67 at 5 past the point of a three-sided
+  block, 44.44 for 41.04 with its walls 1 in. Such a face now comes off as a strip does (`lens.rs`, `used_up::shut_among_planes`), its closing read from its own
+  neighbours' planes, and only where those that close it meet over it: the end of an arm between two level walls closes too, and stays with the winding rule.
+  The route is picked from the planes, without the zone's slack by which warnings are grouped, and shown on the finished body. Picked: a sum of their normals with no negative weight is the
+  face's normal, and the same sum of their distances is at most the face's moved height plus the resolution's `xsect` (`used_up::top_of`). Walls that stop a part of a zone short of
+  closing the face leave it to the winding rule. That sum is read to rounding and proves nothing alone. Shown: the faces the walls became end under that height, and every
+  other face, however low, is clear of the tip as it was before the move and as it is after, down to where the top stood (`lens.rs` `tip_alone`, `tip_clear`), or the offset is refused
+  by the top's name. So an arm across the tip is refused also where the top was asked past everything. A three-sided top under an arm is refused wherever the arm stands, also clear
+  of the tip: the deletion of the top is (`scx_local::delete_faces`).
+  So a three- or five-sided boss beside a post is right too (main: right at its point and with every face moved in, a second cone past it), and a four-sided one,
+  which main refuses.
+  Even blocks 5 from the axis at the foot, 6 high, walls meeting at 10, the top pushed out (tests in `used_up.rs`):
+
+  | sides | push | truth | main c5fbaa1463 | now | pin c72e97cac7, `offset_faces` and `transform_face` |
+  |---|---|---|---|---|---|
+  | 3 | 3.9 | 433.012269 | 433.012269 | the same | 433.012269 |
+  | 3 | 4 | 433.012702 | right, silent | right, `FaceUsedUp` | refused, `EdgeVanishes` |
+  | 3 | 9 | 433.012702 | **487.139290**, 8 faces | right, `EndedShort` 4 of 9 | refused, `EdgeVanishes` |
+  | 5 | 3.9 | 302.725751 | 302.725751 | the same | 302.725751 |
+  | 5 | 4 | 302.726053 | right, silent | right, `FaceUsedUp` | refused, `EdgeVanishes` |
+  | 5 | 9 | 302.726053 | **340.566810**, 12 faces | right, `EndedShort` 4 of 9 | refused, `EdgeVanishes` |
+
+  With the top and bottom on nets, main and now: built at 3.9, refused by name (`EdgeVanishes`) at 4 and 9.
+- Still refused, slice 4: a top whose tip would meet another part of the body, and a tapered pocket's floor past where its walls meet.
 - Changed expectations: three tests of `step_landing.rs` and one of `passes_with_ball.rs` asserted silence where a riser, a chamfer or an arc closes exactly or on the way.
   Each expects one warning.
-- Tests, all from closed forms: `scx-offset` `used_up.rs` (tapered blocks: the top to its point, past it, past a ridge; the walls in; both; a boss on a plate), `offset_closes.rs`, `step_landing.rs`; `scx-local` `move_faces.rs`.
+- Tests, all from closed forms: `scx-offset` `used_up.rs` (tapered blocks: the top to its point, past it, past a ridge; the walls in; both; a boss on a plate; three to five sides beside a higher post, and under an arm; three-
+  and five-sided tops short of their point, at it and past it, on planes and with the top and bottom on nets, and between walls moved in), `offset_closes.rs`, `step_landing.rs`; `scx-local` `move_faces.rs`.
 
 sampled: none. retries: none. The pin says nothing where it builds, and refuses a top pushed to its point or past it (`EdgeVanishes`).
 
