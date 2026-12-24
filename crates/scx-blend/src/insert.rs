@@ -465,6 +465,65 @@ fn side_of(
     Ok((offset != 0.0 && offset.is_finite()).then_some(offset > 0.0))
 }
 
+/// Row `PF7372`: whether the loop of `hit`'s edge, a loop of the face `rec` that rail `r` (its
+/// curve and range `rail`) is not on, touches the rail from the side the blend takes: read as
+/// [`side_of`] with the two curves changed over, at the middles between this touch and the
+/// edge's next meetings with the rail (`hits`) or its ends, where the edge is past the reach
+/// from the rail. A loop runs with its face on its left about the surface's normal, so the
+/// face is on the rail's left where its use there runs forward. A touch has no middle on the
+/// face's side: an edge with one there crosses the rail, and is cut by it. `false` too where
+/// the two are on one loop, where neither side is read, and for an edge the face uses twice (a
+/// seam), which bounds no mouth.
+fn beyond_rail(
+    (rail, over): (&Curve, Extent1d),
+    r: EdgeId,
+    hit: &Hit,
+    hits: &[Hit],
+    rec: &FaceRecord,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let on = |e: EdgeId| {
+        rec.loops
+            .iter()
+            .enumerate()
+            .find_map(|(i, l)| l.uses.iter().find(|u| u.edge == e).map(|u| (i, u.sense)))
+    };
+    let (Some((lr, sense)), Some((le, _))) = (on(r), on(hit.edge)) else {
+        return Ok(false);
+    };
+    let uses = rec.loops.iter().flat_map(|l| &l.uses);
+    if lr == le || uses.filter(|u| u.edge == hit.edge).count() > 1 {
+        return Ok(false);
+    }
+    let others = || hits.iter().filter(|o| o.edge == hit.edge).map(|o| o.te);
+    let before = others()
+        .filter(|&t| t < hit.te)
+        .fold(hit.interval.min(), f64::max);
+    let after = others()
+        .filter(|&t| t > hit.te)
+        .fold(hit.interval.max(), f64::min);
+    let swapped = Hit {
+        tr: hit.te,
+        te: hit.tr,
+        edge: r,
+        curve: rail.clone(),
+        interval: over,
+        gap: hit.gap,
+        proved: hit.proved,
+        inside: hit.inside,
+    };
+    let mut beyond = false;
+    for t in [0.5 * (before + hit.te), 0.5 * (hit.te + after)] {
+        match side_of(&hit.curve, t, &swapped, &rec.surface, budget, stop)? {
+            Some(left) if left == (sense == Sense::Forward) => return Ok(false),
+            Some(_) => beyond = true,
+            None => {}
+        }
+    }
+    Ok(beyond)
+}
+
 /// Where a fit's bound is ([`InsertError::TooLarge`]): the face it is on and, where named,
 /// the point of it the blend reaches at the size that fits (the pin's `FaceFit` and
 /// `BandFit`, #24997): on the edge's middle alone, a closed edge's limit can be on the far
@@ -20007,6 +20066,15 @@ impl Insert<'_> {
                     }
                     for s in sides {
                         s?;
+                    }
+                    // row PF7372: a mouth touching the rail from the strip the blend takes is
+                    // not on the face any more; joined to the face's loop below it would be
+                    // hidden from the room check, its wall left standing through the blend
+                    if beyond_rail((&rc, ri), r, h, &hits, &rec, budget, self.stop)? {
+                        return Err(InsertError::Consumed {
+                            face,
+                            loops: rec.loops.len(),
+                        });
                     }
                     found.push((r, h.tr, h.edge, h.te, h.gap, h.proved, face));
                 }
