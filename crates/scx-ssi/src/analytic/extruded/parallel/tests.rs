@@ -649,6 +649,55 @@ fn a_rise_and_a_dip_beside_a_strip_keep_their_lines_when_turned() {
     }
 }
 
+/// The same side upright, the plane turned by 1e-15 about its x, so that along the rulings its height
+/// changes by 4e-16 mm: the true section leaves the side's end along a curve, and is as far from it as
+/// where the side is 4e-16 up, over 1e-5 mm on. The end's line answers for it and says so.
+#[test]
+fn a_side_s_end_answers_for_the_rounding_beside_it_with_its_true_bound() {
+    let points = (0..12)
+        .map(|i| {
+            let y = match i {
+                3 => 0.007_432_072_195_712_461_5,
+                4 => -0.261_707_758_106_173_86,
+                _ => 0.0,
+            };
+            [0.2 * f64::from(i), y, 0.0]
+        })
+        .collect();
+    let mut knots = vec![0.0; 5];
+    knots.extend((0..=7).map(f64::from));
+    knots.extend([7.0; 5]);
+    let c = NurbsCurve::new(KnotVector::new(5, knots).unwrap(), points, None).unwrap();
+    let at = |t: f64| c.point(t, scx_nurbs::Approach::Above).unwrap();
+    let (mut lo, mut hi) = (0.0, 0.1);
+    for _ in 0..60 {
+        let m = 0.5 * (lo + hi);
+        if at(m)[1] < 4e-16 { lo = m } else { hi = m }
+    }
+    let far = at(lo)[0];
+    assert!(far > 1e-5 && far < 1e-4, "{far:e}");
+    let (s, se) = swept(c, Vec3::Z, [0.0, 0.4]);
+    let top = plane(Point3::ORIGIN, Vec3::new(0.0, 1.0, -1e-15), Vec3::X);
+    let mm = |x: f64| Length::from_mm(x);
+    let got = intersect(
+        &s,
+        &se,
+        &top,
+        &rect(-5.0, -5.0, 5.0, 5.0),
+        [Accuracy::new(mm(1e-5)).unwrap(); 2],
+        Resolution::new(mm(1e-5)).unwrap(),
+    );
+    let Closed::Solved(Intersection::Mixed { curves, .. }) = got else {
+        panic!("{got:?}");
+    };
+    let end = curves.iter().find(|c| ends(c)[0].x.abs() < 1e-12);
+    let near = end.map(|c| c.near.mm());
+    assert!(
+        near.is_some_and(|n| n >= far && n <= 2.0 * far),
+        "{far:e} {near:?}"
+    );
+}
+
 /// scx's own extrude of the partly coincident polyline (a ruled net of two rows `10 y`
 /// apart over `v` in `[2, 3]`, the pin's `IsNurbSurfaceSurfOfExtrusion`): the same strip and
 /// crossing as the procedural extrusion (and its crease directrix `x = 1`), the net's own
