@@ -161573,7 +161573,14 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - For every operation: a side that follows the patch's own side neither ends nor cuts the range (`Work::follows_side`, proved over the middle half);
   a span ending at a touch concedes no more than its distance from
   the walls, and its branch then claims the walls alone (`CurveBound::ToSurfaces`).
-- Results (Sample, one run an offset, 3e-6 to 3e-5): common and join build at each but 1.1e-5, no definite finding, some pairs undecided or unchecked. The
-  cut is refused at 6e-6 to 1.1e-5 and 2e-5 to 2.2e-5, else builds with no definite finding; from 1.3e-5 two `LoopsCross` stay undecided.
-- Open: at 1.5e-5 to 2e-5 the walls' second curve in the common and the join is recorded 3.2e-5 to 4.2e-5 wide. Not traced.
+- At any size (area-lab-taper-loft-12): a side's strip is read by the signed gap of the walls (`strip_foot`), so the crossing beside a side is that side's
+  wherever it lies in the strip; a start further than the coincidence from the side stays a start (`Pair::in_strip`); an arc whose last step runs past two
+  touches ends at the one it came by (`march::arrival_touch`).
+- Results (Sample, both signs, -1e-5 to 2e-5, at 0.1, 0.3 and 1 of the size): common and join build at each but 1.1e-5 and 1.2e-5, no definite finding, every
+  edge known to 1.2e-5 or better. At full size, 7e-6 to 8.5e-6 either way, one or two `LoopsCross` stay undecided in the common, and its full
+  check takes about 7 minutes at 8e-6 to 9e-6 (busy host; under 5 at the others). On NURBS walls, both small
+  sizes: the same, the join at 1.3e-5 with two undecided. main refused most of these at full size and at 0.3, and built all of them at 0.1.
+- `Whole` is asked under Sample only: as proved, the second curve's end at a touch inside the strip is `Uncertified` (the common and the join at 0.1 of the
+  size and 1.3e-5, which main builds). Under Prove the pair is as on main: refused at 7e-6 to 9e-6 at every size (`EdgeSurface`).
+- The cut is as on main at every offset run on both: the volume right, `RadialOrder` at the touch at the small sizes from 6e-6 to 1e-5 (PF8391), or refused.
 - sampled: the conceded span rests on the march's own debts (`RimStripWidth`, `MarchCert`), no new one. retries: none.

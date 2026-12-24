@@ -360,6 +360,7 @@ fn meet(
         mm(1e-3),
         true,
         proofs,
+        SideReach::Half,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

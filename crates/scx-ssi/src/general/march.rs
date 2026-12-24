@@ -315,9 +315,17 @@ impl Rule {
         self.corner_tries
     }
 
-    /// This rule, a side a stretch on the other surface up to `sides` off it.
+    /// This sampled rule, a side a stretch on the other surface up to `sides` off it. A proved
+    /// one keeps [`SideReach::Half`]: where such a side ends in the inside, the walls' second
+    /// curve ends at a touch beside it, and only the sampled arm takes its last span at its
+    /// distance from the walls (row PF7452: the cone 1.3e-5 aside of the loft at a tenth of the
+    /// size, `Uncertified` so, whose crossings are proved without it).
     pub(crate) const fn with_sides(self, sides: SideReach) -> Self {
-        Self { sides, ..self }
+        if self.sampled {
+            Self { sides, ..self }
+        } else {
+            self
+        }
     }
 
     /// How far off the other surface a side is still a stretch on it: [`SideReach::Half`]
@@ -2839,7 +2847,7 @@ impl March<'_, '_> {
             off,
             at,
             along,
-        }) = self.along_node(e, h)?
+        }) = self.along_node(e, from, h)?
         else {
             return Ok(None);
         };
@@ -2894,7 +2902,7 @@ impl March<'_, '_> {
     ) -> Result<Option<(Vert, usize)>, SsiError> {
         match self.along_end(e, verts.last().map(|v| v.p), d, h)? {
             Some(end) => Ok(Some(end)),
-            None => self.strip_end(e, d, h),
+            None => self.strip_end(e, verts.last().map(|v| v.p), d, h),
         }
     }
 
@@ -2929,11 +2937,17 @@ impl March<'_, '_> {
 
     /// The last vertex of an arc whose step lands at `e` inside the coincidence strip of a
     /// crossing curve of [`Self::along`] ([`strip_foot`], row PF3006), arriving along the unit
-    /// `d`, with its node: the vertex is the curve's point at `e`'s foot on the side, a
+    /// `d` from the arc's last vertex `from`, with its node: the vertex is the curve's point at `e`'s foot on the side, a
     /// [`NodeKind::Stretch`] node whose distance to the intersection is `e`'s distance to it
     /// (the section stands within the coincidence all the way from the side to `e`), or the
     /// coincidence. `None` where `e` is in no such strip.
-    fn strip_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
+    fn strip_end(
+        &mut self,
+        e: &State,
+        from: Option<Point3>,
+        d: Vec3,
+        h: f64,
+    ) -> Result<Option<(Vert, usize)>, SsiError> {
         let (mut found, mut i) = (None, 0);
         while found.is_none() {
             let Some(a) = self.along.get(i) else {
@@ -2954,7 +2968,7 @@ impl March<'_, '_> {
             };
             // Where the surfaces touch within the step, the node is the touch, as
             // [`Self::along_node`] takes it.
-            found = if let Some((touch, _)) = self.stretch_touch(a, t, h)? {
+            found = if let Some((touch, _)) = self.arrival_touch(a, t, from, h)? {
                 Some(touch)
             } else {
                 let [pa, pb] = a.pcurves;
@@ -3043,7 +3057,7 @@ impl March<'_, '_> {
             // Both touches of the nearest step that holds one are judged before either is
             // taken: which comes first is only the way the curve is written.
             let mut fit = self
-                .touches_beside(a, from, within, true)?
+                .touches_beside(a, from, within, Sides::Step)?
                 .into_iter()
                 .flatten()
                 .filter_map(|(touch, s)| {
@@ -3097,10 +3111,15 @@ impl March<'_, '_> {
     /// state and, at a touch, the curve's tangent ([`AlongNode`]). Two curves of the
     /// intersection meet only where the surfaces touch (where they cross, the intersection is
     /// one curve), so the node is the point of the curve where the normals agree
-    /// ([`Self::stretch_touch`]) when one lies within the step `h` of the exit: the exit
+    /// ([`Self::arrival_touch`]) when one lies within the step `h` of the exit: the exit
     /// itself is solved on a rim that is all intersection there, which fixes no point of it
     /// (PF1685).
-    fn along_node(&mut self, e: &State, h: f64) -> Result<Option<AlongNode>, SsiError> {
+    fn along_node(
+        &mut self,
+        e: &State,
+        from: Option<Point3>,
+        h: f64,
+    ) -> Result<Option<AlongNode>, SsiError> {
         for a in self.along {
             let f = match a
                 .curve
@@ -3124,7 +3143,7 @@ impl March<'_, '_> {
                     d.x.abs() <= self.uv_tol(e, k, 0) && d.y.abs() <= self.uv_tol(e, k, 1)
                 });
             if sheet {
-                let (at, off, along) = match self.stretch_touch(a, f.at, h)? {
+                let (at, off, along) = match self.arrival_touch(a, f.at, from, h)? {
                     Some((t, _)) if a.strip.is_some() => (t, t.gap, Some(Arrival::Across)),
                     Some((t, s)) => {
                         let tau = a.curve.jet::<1>(s, Approach::Above).d[0];
@@ -3164,13 +3183,35 @@ impl March<'_, '_> {
         s0: f64,
         h: f64,
     ) -> Result<Option<(State, f64)>, SsiError> {
-        let [below, above] = self.touches_beside(a, s0, h, false)?;
+        let [below, above] = self.touches_beside(a, s0, h, Sides::First)?;
         Ok(below.or(above))
     }
 
-    /// The touches [`Self::stretch_touch`] looks for in the first step out from `s0` that holds
-    /// one: below `s0` in the curve's parameter, and above. Without `both` the step's upper side
-    /// is not read where the lower one holds a touch. Neither where one found cannot be placed.
+    /// The touch an arc ends at whose last step, of `h`, ran from its vertex `from` to the curve
+    /// `a` at `s0`: [`Self::stretch_touch`]'s where the window holds a touch to one side of `s0`
+    /// only. Where it holds one to each side, the nearer `from`: the arc comes by that one first,
+    /// and the other lies ahead of its exit (row PF7452: a loft's circle that touches a cone at
+    /// `x = -3.8` and `3.8`; an arc come down at the first ran out over the rim at `0.04` in a step
+    /// of 6, and was ended at the second, 3.9 of stretch from its last vertex).
+    // perf: the window is read to its end on a side with no touch, once for an arc that ends here.
+    fn arrival_touch(
+        &mut self,
+        a: &Along<'_>,
+        s0: f64,
+        from: Option<Point3>,
+        h: f64,
+    ) -> Result<Option<(State, f64)>, SsiError> {
+        let Some(from) = from else {
+            return self.stretch_touch(a, s0, h);
+        };
+        Ok(match self.touches_beside(a, s0, h, Sides::Each)? {
+            [Some(x), Some(y)] if y.0.p.distance(from) < x.0.p.distance(from) => Some(y),
+            [below, above] => below.or(above),
+        })
+    }
+
+    /// The touches [`Self::stretch_touch`] looks for within `h` of `s0`, below `s0` in the curve's
+    /// parameter and above, as far as `sides` asks. Neither where one found cannot be placed.
     ///
     /// A parameter where `g` is exactly zero is the touch, at `s0` (then the only one), at a step
     /// or halfway: it has no sign to halve a bracket by.
@@ -3179,7 +3220,7 @@ impl March<'_, '_> {
         a: &Along<'_>,
         s0: f64,
         h: f64,
-        both: bool,
+        sides: Sides,
     ) -> Result<[Option<(State, f64)>; 2], SsiError> {
         let none = [None, None];
         let at = |m: &Self, s: f64| -> Option<(State, f64)> {
@@ -3205,6 +3246,9 @@ impl March<'_, '_> {
         let mut brackets = [None; 2];
         for i in 1..=TOUCH_SCAN {
             for ((k, dir), bracket) in [-1.0, 1.0].into_iter().enumerate().zip(&mut brackets) {
+                if bracket.is_some() {
+                    continue;
+                }
                 let s = a.over.clamp_value(s0 + dir * ds * f64::from(i));
                 self.budget.charge(1)?;
                 let Some((_, g)) = at(self, s) else { continue };
@@ -3217,7 +3261,7 @@ impl March<'_, '_> {
                     } else {
                         [(sp, gp), (s, g)]
                     });
-                    if both {
+                    if sides != Sides::First {
                         continue;
                     }
                     break;
@@ -3234,7 +3278,7 @@ impl March<'_, '_> {
                     && g.abs() * (s - sp).abs() * speed <= self.tol * (gp - g).abs();
                 if g == 0.0 || ends {
                     *bracket = Some([(s, g); 2]);
-                    if both {
+                    if sides != Sides::First {
                         continue;
                     }
                     break;
@@ -3243,7 +3287,11 @@ impl March<'_, '_> {
                     *l = (s, g);
                 }
             }
-            if brackets.iter().any(Option::is_some) {
+            let done = match sides {
+                Sides::First | Sides::Step => brackets.iter().any(Option::is_some),
+                Sides::Each => brackets.iter().all(Option::is_some),
+            };
+            if done {
                 break;
             }
         }
@@ -5597,6 +5645,17 @@ fn assemble(
 /// An extent edge: the surface (0 or 1) and the axis across it.
 type ExtentEdge = (usize, usize);
 
+/// How far [`March::touches_beside`] looks to either side of a parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sides {
+    /// To the first touch, the lower side of a step first.
+    First,
+    /// Through the first step that holds a touch, on both sides of it.
+    Step,
+    /// To the first touch on each side.
+    Each,
+}
+
 /// Where an exit lands on a curve of `March::along` (`March::along_node`).
 struct AlongNode {
     /// The node, made if new.
@@ -6530,6 +6589,78 @@ mod strip_tests {
         assert_eq!(ends([-0.1, 0.1], 0.0), None);
         // under Prove the arc goes on
         assert_eq!(between([-0.9, 0.1], [0.3, 0.1, 0.0], Rule::CERTIFIED), None);
+    }
+
+    /// Row PF7452: a last step of 6 over the side between its two touches. The arc ends at the one
+    /// on the side it came from, whichever is nearer its exit, whichever way the side is written.
+    #[test]
+    fn a_step_out_between_two_touches_ends_at_the_one_the_arc_came_by() {
+        const TOL: f64 = 1e-5;
+        const K: f64 = 1.0 / 2048.0;
+        let ended = |dir: f64, roots: [f64; 2], from: f64| {
+            let ku = || KnotVector::new(2, vec![-8.0, -8.0, -8.0, 8.0, 8.0, 8.0]).unwrap();
+            let kv = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+            let xs = [-8.0, 0.0, 8.0].map(|u| dir * u);
+            let qs = bernstein([-8.0, 8.0], |u| (dir * u - roots[0]) * (dir * u - roots[1]));
+            let sheet = |k: f64| {
+                let row = |(x, q): (f64, f64)| [[x, 0.0, 0.0], [x, 2.0, 2.0 * k * q]];
+                let net = Net::new(3, 2, xs.into_iter().zip(qs).flat_map(row).collect()).unwrap();
+                let s = NurbsSurface::new(ku(), kv.clone(), net, None).unwrap();
+                Surface::Nurbs(Arc::new(s))
+            };
+            let (floor, wall) = (sheet(0.0), sheet(K));
+            let e = Extent2d::from_bounds(-8.0, 0.0, 8.0, 2.0).unwrap();
+            let side = NurbsCurve::new(ku(), xs.map(|x| [x, 0.0, 0.0]).to_vec(), None).unwrap();
+            let foot =
+                Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+            let along = [Along {
+                curve: &Curve::Nurbs(Arc::new(side)),
+                over: Extent1d::new(-8.0, 8.0).unwrap(),
+                pcurves: &[foot.clone(), foot],
+                strip: Some((0, RimSide::VLow)),
+                aim: None,
+            }];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let res = Resolution::new(Length::from_mm(TOL)).unwrap().approx().mm();
+            let mut m = March::new(
+                [&floor, &wall],
+                [&e, &e],
+                &along,
+                TOL,
+                res,
+                None,
+                &mut budget,
+                &stop,
+            );
+            let way = Vec3::new(-from, -1.0, 0.0);
+            let last = Vert {
+                p: Point3::new(from, 1.0, 0.0),
+                uv: [Point2::new(dir * from, 1.0); 2],
+                t: way * (1.0 / way.length()),
+                vel: [Vec2::new(0.0, 0.0); 2],
+                node: None,
+                arrive: None,
+                sided: false,
+                limited: None,
+            };
+            let t = last.t;
+            let exit = m.state([Point2::new(0.0, 0.0); 2]).unwrap();
+            m.curve_end(&[last], &exit, t, 6.0).unwrap().unwrap().0.p.x
+        };
+        for dir in [1.0, -1.0] {
+            // both touches in one step of the search, then the other in an earlier one
+            for (roots, from, want) in [
+                ([-3.8, 3.8], -4.2, -3.8),
+                ([-3.8, 3.8], 4.2, 3.8),
+                ([-3.8, 1.5], -4.2, -3.8),
+                ([-1.5, 3.8], 4.2, 3.8),
+                // the only touch, ahead
+                ([-7.0, 1.5], -4.2, 1.5),
+            ] {
+                let x = ended(dir, roots, from);
+                assert!((x - want).abs() < 1e-9, "{x}, not {want}, written {dir}");
+            }
+        }
     }
 
     /// PF7392: a touch exactly at the end of the side, which the search's first step is clamped to,

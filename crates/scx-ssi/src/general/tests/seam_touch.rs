@@ -63,6 +63,7 @@ fn walls_either_side_of_a_shared_seam_line_meet_along_it() {
             mm(1e-3),
             true,
             Proofs::Sample,
+            super::super::SideReach::Half,
             &mut budget,
             &Stop::new(),
         );

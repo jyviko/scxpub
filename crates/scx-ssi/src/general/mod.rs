@@ -647,7 +647,8 @@ pub enum SideReach {
 /// it, the face pair included where nothing is left of it. Under [`Proofs::Prove`] and
 /// [`Proofs::Defer`] (a decision runs as under Prove there) it is [`intersect_crossing`]'s
 /// answer, unmarked, bit for bit. `sides` is how near the other surface a side has to be to
-/// stand for the section beside it ([`intersect_crossing`] asks [`SideReach::Half`]).
+/// stand for the section beside it, for the sampled march alone: the proved one asks
+/// [`SideReach::Half`], as [`intersect_crossing`] does.
 ///
 /// # Errors
 ///

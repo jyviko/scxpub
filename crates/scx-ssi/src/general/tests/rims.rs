@@ -559,7 +559,7 @@ fn a_side_off_the_patch_is_a_stretch_as_far_as_asked_where_its_image_is_fitted()
             [wall(f, [-1.0, 1.0], [off * TOL, 1.0]), uneven]
         };
         for (sides, stretches) in [(SideReach::Half, half), (SideReach::Whole, whole)] {
-            each_by(Rule::CERTIFIED.with_sides(sides), make, |pair, first, r| {
+            each_by(Rule::SAMPLED.with_sides(sides), make, |pair, first, r| {
                 assert_eq!(r.stretches.len(), stretches, "{off}: {:?}", r.stretches);
                 assert!(r.undecided.is_empty(), "{off}: {:?}", r.undecided);
                 for s in &r.stretches {
@@ -593,7 +593,7 @@ fn a_stretch_to_the_whole_coincidence_ends_with_room_for_its_image() {
         [foot, uneven]
     };
     each_by(
-        Rule::CERTIFIED.with_sides(SideReach::Whole),
+        Rule::SAMPLED.with_sides(SideReach::Whole),
         make,
         |pair, first, r| {
             let [s] = r.stretches.as_slice() else {
@@ -991,6 +991,47 @@ fn a_crossing_stretch_s_strip_is_as_wide_as_the_walls_stand_within_the_coinciden
             assert_eq!(at(5.0, 0.5), None);
             // Past the stretch's end the foot is on no stretch.
             assert_eq!(at(1.0, 0.0), None);
+        }
+    }
+}
+
+/// Row PF7452: the leaning wall's foot stands `0.9` of the coincidence under the floor or over it.
+/// Under it the wall crosses the floor `0.9 tol / sin 0.05` in, where the two stand no way apart:
+/// that crossing is in the strip, and so is the wall until it is the coincidence over the floor.
+/// Over it the wall leaves the coincidence a tenth of the way in.
+#[test]
+fn a_strip_holds_the_crossing_of_a_foot_past_half_the_coincidence_off() {
+    let ang = 0.05;
+    let width = TOL / fmath::sin(ang);
+    for f in frames() {
+        for (low, near) in [(-0.9, 1.9), (0.9, 0.1)] {
+            let (s, c) = fmath::sin_cos(ang);
+            let a = patch(&f, [2.0, 8.0], [0.0, 1.0], |i, j| {
+                let v = line([0.0, 1.0], j);
+                [line([2.0, 8.0], i), v * c, low * TOL + v * s]
+            });
+            let b = floor(&f, [0.0, 10.0], [-5.0, 5.0], 0.0);
+            for (pair, first) in [([&a, &b], 0), ([&b, &a], 1)] {
+                let whole = Rule::SAMPLED.with_sides(SideReach::Whole);
+                let r = ask_by(pair[0], pair[1], whole);
+                let [s] = &r.stretches[..] else {
+                    panic!("{low}: {r:?}");
+                };
+                let held = |v: f64| {
+                    strip_foot(
+                        [&pair[0].0, &pair[1].0],
+                        TOL,
+                        first,
+                        Side::VLow,
+                        &s.over,
+                        &s.pcurves,
+                        Point2::new(5.0, v * width),
+                    )
+                    .is_some()
+                };
+                assert!(held(0.0) && held(0.98 * near), "{low}");
+                assert!(!held(1.02 * near + 0.01), "{low}");
+            }
         }
     }
 }

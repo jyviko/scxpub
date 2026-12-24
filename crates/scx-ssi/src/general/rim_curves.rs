@@ -42,7 +42,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::math::EFF_ZERO_SQRT;
+use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -315,7 +315,7 @@ pub(super) fn first_touch_is_whole(
     let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let near = Length::from_mm(tol);
-    let found = rims(pair.s, pair.e, res, near, pair.proofs(), &mut budget, &stop).ok()??;
+    let found = rims(pair.s, pair.e, res, near, pair.rule, &mut budget, &stop).ok()??;
     let touch = found.stretches.iter().find(|s| s.kind == Kind::Tangent)?;
     Some([
         pair.touches_within(touch, band.unwrap_or(tol)),
@@ -818,7 +818,7 @@ impl Pair<'_> {
     fn is_of_the_fits(&self, uv: [Point2; 2], s: &Stretch) -> bool {
         s.kind == Kind::Tangent
             && self.fit > 0.0
-            && stands_in(self.s, self.fit, uv, s)
+            && stands_in(self.s, self.fit, uv, s).is_some()
             && self.touches_within(s, self.fit)
     }
 
@@ -1028,7 +1028,7 @@ impl Pair<'_> {
                 // the stretch along it, it starts no curve.
                 // perf: a pcurve and some tens to hundreds of enclosures for each start next to
                 // a stretch, as [`in_contact`] says; none where no stretch ends on its side.
-                Class::Start if !self.in_strip(p.uv, &found.stretches) => {
+                Class::Start if !self.in_strip(p.uv, &found.stretches, true) => {
                     if let Some(read) = self.in_contact(p, &beside, budget, stop)? {
                         by_fits |= read;
                         continue;
@@ -1239,7 +1239,7 @@ impl Pair<'_> {
                     return Ok(true);
                 }
             }
-            Ok(self.in_strip(uv, stretches))
+            Ok(self.in_strip(uv, stretches, false))
         };
         let (mut out, searched) = settled(
             [a, b],
@@ -1589,15 +1589,22 @@ impl Pair<'_> {
     /// the side (as [`Pair::strip`] reads it): the walls stand within the coincidence all the
     /// way from the side to the start. The stretch, which the answer takes as the section
     /// there, stands in for the crossing that starts there (the wedge between them is thinner
-    /// than the resolution, recorded by [`Pair::strip`]), so it is no start of its own.
+    /// than the resolution, recorded by [`Pair::strip`]), so it is no start of its own. It stands
+    /// in for it only where the start is within the coincidence of the side: a start is on a
+    /// side, and the curve of the face across that side ends in it, which the stretch's end is
+    /// one place with only to there (row PF7452: a cone's circle `8e-6` beside a loft's, their walls crossing `1.02e-5` up the
+    /// loft's corner; ended at the corner's foot, the two faces' curves did not meet). `start`
+    /// says whether the point is one on a side; one the interior search lands on
+    /// (`known` in [`Pair::rest`]) ends no curve of another face.
     ///
     /// Read at the start's foot only, to first order: sampled, as the strip
     /// (`Owed::RimStripWidth`). Not the crossing's own width `d / rate`: the start is on the
     /// crossing, so that test would be a knife edge there.
-    fn in_strip(&self, uv: [Point2; 2], stretches: &[Stretch]) -> bool {
-        stretches
-            .iter()
-            .any(|s| s.kind == Kind::Crossing && stands_in(self.s, self.tol, uv, s))
+    fn in_strip(&self, uv: [Point2; 2], stretches: &[Stretch], start: bool) -> bool {
+        stretches.iter().any(|s| {
+            s.kind == Kind::Crossing
+                && stands_in(self.s, self.tol, uv, s).is_some_and(|off| !start || off <= self.tol)
+        })
     }
 
     /// Whether the start `p` is where one of the crossing `stretches` leaves the other patch
@@ -1840,11 +1847,15 @@ fn relative_bend(
 /// The parameter of the foot of `at` (a point of surface `own`'s patch) on the crossing
 /// stretch along `own`'s `side` over `over`, with pcurves `pcurves` (caller's order), where
 /// `at` lies in the stretch's coincidence strip (row PF3006): the foot (the side's parameter
-/// held at `at`) is inside the stretch, and `at` stands across the side from it by `off` with
-/// `d + rate off + bend off^2 / 2 <= tol`, `d` the walls' gap at the foot, `rate` the rate
-/// they close at going across the side and `bend` the most their slopes part per unit across
+/// held at `at`) is inside the stretch, to the parameter's rounding, and `at` stands across the
+/// side from it by `off` with `max(|d|, |d + rate off|) + bend off^2 / 2 <= tol`, `d` the walls'
+/// gap at the foot, `rate` the rate it changes at going from the side to `at`, negative
+/// where they close ([`SideFoot::parting`]), and `bend` the most their slopes part per unit across
 /// ([`SideFoot::bend`], enclosed over balls about the feet): the walls stand within the
-/// coincidence all the way from the side to `at`. `None` otherwise.
+/// coincidence all the way from the side to `at`. `None` otherwise. Signed, as the crossing the
+/// stretch stands for lies where the gap closes: with the two sizes added, a stretch past half
+/// the coincidence off the other wall held no crossing of its own in its strip (row PF7452: a
+/// loft's circle `0.9` of it off a cone, the crossing beside it traced as a second curve).
 ///
 /// Read at the foot only (`d` and `rate` not enclosed): sampled, as the strip's width
 /// (`Owed::RimStripWidth`). With the foot's parameter, `off`.
@@ -1861,14 +1872,16 @@ pub(super) fn strip_foot(
         Side::ULow | Side::UHigh => at.y,
         Side::VLow | Side::VHigh => at.x,
     };
-    if !over.contains_value(t, 0.0) {
+    if !over.contains_value(t, EFF_ZERO * over.max_dimension()) {
         return None;
     }
+    let t = over.clamp_value(t);
     let f = side_foot(walls, own, side, pcurves, t)?;
     let off = (f.s[0].point(at) - f.point).length();
     let bend = f.bend(off.max(f.gap))?;
     let bend = bend.lo.abs().max(bend.hi.abs());
-    (f.gap + f.rate * off + bend * off * off / 2.0 <= tol).then_some((t, off))
+    let gap = f.gap.max((f.gap + f.parting * off).abs());
+    (gap + bend * off * off / 2.0 <= tol).then_some((t, off))
 }
 
 /// The two walls at a point of a side of one, looking across the side ([`side_foot`]).
@@ -1884,6 +1897,8 @@ struct SideFoot<'a> {
     /// How far apart the walls stand there, and how fast that changes going across.
     gap: f64,
     rate: f64,
+    /// `rate` signed: how fast the gap grows going from the side into its patch.
+    parting: f64,
 }
 
 impl SideFoot<'_> {
@@ -1920,14 +1935,21 @@ fn side_foot<'a>(
         .jet::<1>(foot, [Approach::Above; 2])
         .get(across.0, across.1)?;
     let point = so.point(foot);
+    let gap = (point - sx.point(ux)).dot(n);
+    let inward = match side {
+        Side::ULow | Side::VLow => 1.0,
+        Side::UHigh | Side::VHigh => -1.0,
+    };
+    let rate = into.dot(n) / into.length();
     Some(SideFoot {
         s: [so, sx],
         at: [foot, ux],
         point,
         into,
         n,
-        gap: (point - sx.point(ux)).dot(n).abs(),
-        rate: into.dot(n).abs() / into.length(),
+        gap: gap.abs(),
+        rate: rate.abs(),
+        parting: inward * rate * gap.signum(),
     })
 }
 
@@ -1946,13 +1968,13 @@ pub(super) fn stands_for(s: [&Surface; 2], tol: f64, uv: [Point2; 2], off: f64) 
 
 /// Whether the stretch `s` stands in for a crossing of the walls at `uv` (caller's order): the
 /// walls are within `tol` all the way across the side to it ([`strip_foot`]), and it
-/// cannot be told from the stretch's point there ([`stands_for`]).
-fn stands_in(walls: [&Surface; 2], tol: f64, uv: [Point2; 2], s: &Stretch) -> bool {
+/// cannot be told from the stretch's point there ([`stands_for`]). How far off the side it is
+/// then, `None` where the stretch does not stand in for it.
+fn stands_in(walls: [&Surface; 2], tol: f64, uv: [Point2; 2], s: &Stretch) -> Option<f64> {
     let (own, side) = s.on;
-    uv.get(own).is_some_and(|&at| {
-        strip_foot(walls, tol, own, side, &s.over, &s.pcurves, at)
-            .is_some_and(|(_, off)| stands_for(walls, tol, uv, off))
-    })
+    let &at = uv.get(own)?;
+    let (_, off) = strip_foot(walls, tol, own, side, &s.over, &s.pcurves, at)?;
+    stands_for(walls, tol, uv, off).then_some(off)
 }
 
 /// The crossing's own band at the point at `uv` (caller's order): `tol` over the sine of the
