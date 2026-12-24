@@ -1258,6 +1258,45 @@ fn the_only_flat_on_a_bar_loses_its_chord_to_an_end_that_goes_far() {
     });
 }
 
+/// PF7830. Two flats across from each other on a bar that also leans along them. The end comes in
+/// a little while one flat goes past its last chord: that flat goes, and the other, which lies
+/// beside the wall that closes, stays as it is.
+#[test]
+fn a_flat_goes_while_the_end_comes_in_beside_the_flat_across() {
+    in_both(|cx| {
+        let lean = Vec3::new(-0.03_f64, -0.05, 1.);
+        let z = lean / lean.length();
+        let a = 200_f64.to_radians();
+        let x = Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.);
+        let at = Frame::new(Point3::new(-1., 1., 0.) - z * 8.5, z, x).unwrap();
+        let post = scx_make::cylinder(&at, mm(11.), mm(17.), cx).unwrap().body;
+        let b = flat(&post, 180., Vec3::Y, 11.75, cx);
+        let b = flat(&b, 0., Vec3::Y, 9.75, cx);
+        let side = b
+            .faces()
+            .find(|g| {
+                matches!(g.surface(), Surface::Plane(t)
+                    if t.frame().z().as_vec().x.abs() > 0.99 && t.frame().origin().x > 0.)
+            })
+            .unwrap()
+            .id();
+        let cap = facing(&b, -z);
+        let s = -z.x;
+        let last = 11. * (1. - s * s).sqrt() - 10.75 + 8.3 * s;
+        let want = volume_of_one(s, 0.25, -8.3, 8.5);
+        let end = moved_plane(&b, cap, z * 0.2);
+        for d in [last - 4e-6, last, last + 0.01] {
+            let flat = moved_plane(&b, side, Vec3::X * d);
+            for pair in [[flat.clone(), end.clone()], [end.clone(), flat]] {
+                let made = direct::replace_faces(&b, &pair, cx).unwrap();
+                assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{d}");
+                assert!(made.changes.faces.kept(side).is_empty());
+                no_tool(&made.changes);
+            }
+        }
+    });
+}
+
 /// PF7830, PF7845. The end stops within the resolution of the place where it loses the flat's
 /// chord. Whether the two moves come together or one after the other, the solid is the one the
 /// planes bound.

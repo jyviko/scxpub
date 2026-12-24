@@ -260,9 +260,9 @@ pub(super) fn event(
 
 /// How far the flat `id` goes along `n` before its own move, for a cap that
 /// moves from `cap` to `target`: with the cap, where the cap alone would lose
-/// the chord. None where other faces part the wall. A wall that only the flat
-/// opens closes on the flat's old edge when the flat goes, and that edge does
-/// not run on to every place the cap can go.
+/// the chord. None where other faces part the wall, or the cap comes in. A wall
+/// that only the flat opens closes on the flat's old edge when the flat goes,
+/// and that edge does not run on to every place the cap can go out to.
 fn slide(b: &Brep, id: FaceId, n: Vec3, cap: Side, target: Side) -> Option<f64> {
     let mut wall = None;
     for u in b.face(id)?.uses() {
@@ -274,7 +274,8 @@ fn slide(b: &Brep, id: FaceId, n: Vec3, cap: Side, target: Side) -> Option<f64> 
         }
     }
     let (q, m) = cap;
-    Some(((target.0 - q).dot(m) * m.dot(n)).min(0.))
+    let out = (target.0 - q).dot(m);
+    (out > 0.).then(|| (out * m.dot(n)).min(0.))
 }
 
 /// At first contact a fixed chord can end in a single vertex
