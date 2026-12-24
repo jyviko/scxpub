@@ -157133,3 +157133,19 @@ refused and the test's own stage. Its description names the options that fail to
   some of the twins run for many minutes. Those recorded show their row: PF7833 (`acid_1_half_torus`), PF7834 (`acid_7_holed_cone`), PF7836 (`acid_2_spline_tray`,
   `acid_9_twisted_loft`, the drum's five rings), PF7739 and PF7742 (the drum). PF7835 has the time: the half torus with notch and rounds
   gives no answer in 15 minutes and is named at the failing step in its case; the drum's ring takes over a minute to be refused.
+
+## PF8147 as built (2026-12-24): a closed spline's seam written as a bound of its own
+
+A spline face closed at two poles, cut by a rim, with its seam (pole to pole, out and back) written as a second bound, was refused
+(`loop_orientation`) unless the file marked the seam as the outer bound. `seam_slit_outer` knew the sphere and the revolution only.
+
+- `scx_step::assemble::seam::round_slit::Assembler::spline_seam_outer`: the first slit that runs from pole to pole, lies on one of the
+  spline's meridians (`column_of`, shared with `column_slit`) and is proved farther than the allowance from every other loop
+  (`Curve::meetings`) is made the outer bound. A spline closed round `v` is exchanged for the same surface with `u` and `v` swapped.
+- Not the pin's test: `mark_seam_outer` reads the seam's angle about the world's z axis and leaves a spline closed round `v` out, where it then
+  drops the seam and reads the piece cut off (docs/12 `spline-seam-loop-round-v-read-as-slit`).
+- Where no slit is shown to be the seam the face is left as read. The pin takes the mark off a slit marked outer that is no meridian.
+- Truth: 703.7167544041135 in all eight cases of `a_cut_spline_ellipsoid_with_its_seam_as_a_bound_of_its_own_is_the_large_side`
+  (either parameter round, either bound marked, the seam on the first column or a quarter turn from it).
+
+sampled: none new (a pole that is itself read from samples owes `SplinePoleSampled` as before). retries: none.
