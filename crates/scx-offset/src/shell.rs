@@ -267,6 +267,13 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
+    // An open round's pieces on nets of one surface are joined as those nets, before the reading below:
+    // read as a cylinder each, they are two, apart by their own roundings (row `PF7670`).
+    if let Some(nets) = one_nets(body, open)
+        && let Some(done) = opened_as_one(body, open, Some(nets), (thickness, join), cx)?
+    {
+        return Ok(done);
+    }
     // The solid's NURBS faces that are a plane, cone, cylinder or sphere are read as that surface,
     // every id kept, as the thicken's are (row `PF7975`): what is decided from the faces' closed
     // forms (a wall that closes, a round that is gone) is then decided for them too, on the body
@@ -752,6 +759,50 @@ fn no_room(
     )
 }
 
+/// The shell of `body` with its open faces that are pieces of one joined ([`one_opening`]), those on
+/// the nets `nets` put on them; `None` where there are none.
+fn opened_as_one(
+    body: &Brep,
+    open: &[FaceId],
+    nets: Option<OneNets>,
+    (thickness, join): (Length, Join),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let Some((whole, joined)) = one_opening(body, open, nets, cx)? else {
+        return Ok(None);
+    };
+    let left: Vec<FaceId> = open
+        .iter()
+        .copied()
+        .filter(|&f| whole.face(f).is_some())
+        .collect();
+    let mut done = shell(&whole, &left, thickness, join, cx)?;
+    // What is said of the one face is said of each piece asked open that it is made of.
+    let faces = &joined.faces;
+    let pieces = |f: FaceId| {
+        open.iter()
+            .copied()
+            .filter(move |&p| p != f && faces.kept(p).contains(&f))
+    };
+    let said: Vec<Warning> = done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.entity {
+            Entity::Face(f) => Some(pieces(f).map(|p| Warning {
+                entity: Entity::Face(p),
+                kind: w.kind,
+            })),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    done.report.warnings.extend(said);
+    done.report.warnings.sort();
+    let changes = joined.then(done.changes, &done.body, |o| o);
+    Ok(Some(Done::new(done.body, changes, done.report)))
+}
+
 /// [`shell`] past its up-front refusals: the open face's pieces joined, the seams cleared, and the pin's
 /// retry with the seams clear of their rims' features, then with its spheres placed about their
 /// rims' axes.
@@ -764,37 +815,8 @@ fn hollowed_once_or_twice(
 ) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     // A dome or round in several faces opens as one (`one_opening`).
-    if let Some((whole, joined)) = one_opening(body, open, cx)? {
-        let left: Vec<FaceId> = open
-            .iter()
-            .copied()
-            .filter(|&f| whole.face(f).is_some())
-            .collect();
-        let mut done = shell(&whole, &left, thickness, join, cx)?;
-        // What is said of the one face is said of each piece asked open that it is made of.
-        let faces = &joined.faces;
-        let pieces = |f: FaceId| {
-            open.iter()
-                .copied()
-                .filter(move |&p| p != f && faces.kept(p).contains(&f))
-        };
-        let said: Vec<Warning> = done
-            .report
-            .warnings
-            .iter()
-            .filter_map(|w| match w.entity {
-                Entity::Face(f) => Some(pieces(f).map(|p| Warning {
-                    entity: Entity::Face(p),
-                    kind: w.kind,
-                })),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        done.report.warnings.extend(said);
-        done.report.warnings.sort();
-        let changes = joined.then(done.changes, &done.body, |o| o);
-        return Ok(Done::new(done.body, changes, done.report));
+    if let Some(done) = opened_as_one(body, open, None, (thickness, join), cx)? {
+        return Ok(done);
     }
     let hollowed = |body: &Brep, cx: &mut Cx<'_>| hollow(body, open, thickness, join, cx);
     let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match cleared {
@@ -890,9 +912,9 @@ fn fell_back(
 fn one_opening(
     body: &Brep,
     open: &[FaceId],
+    nets: Option<OneNets>,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, OffsetError> {
-    let nets = one_nets(body, open);
     let ball = |f: FaceId| {
         nets.as_ref().and_then(|(_, on)| on.get(&f)).or_else(|| {
             open.contains(&f)
@@ -1018,13 +1040,16 @@ const fn unjoined(cause: LocalDefect) -> OffsetError {
     OffsetError::Local(LocalError::Defect(cause))
 }
 
+/// A body with open net faces put on one net, and that net by face ([`one_nets`]).
+type OneNets = (Draft, BTreeMap<FaceId, Surface>);
+
 /// `body`'s open faces on nets that go on one another across the edges between them, each such
 /// group put on one net, the first face's run on over the others, and that net by face; `None`
 /// where there is none (row `PF7670`). A round split in two and then stretched has a net for each
 /// piece, over its own window of the one surface: the two records differ, the surface does not,
 /// proved and not sampled ([`scx_blend::OneNet`]). The pin reads each net as its cylinder and
 /// compares those (`same_analytic_surface`); a net that is no cylinder it leaves split.
-fn one_nets(body: &Brep, open: &[FaceId]) -> Option<(Draft, BTreeMap<FaceId, Surface>)> {
+fn one_nets(body: &Brep, open: &[FaceId]) -> Option<OneNets> {
     let net = |f: FaceId| {
         open.contains(&f)
             && body
