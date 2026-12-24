@@ -820,12 +820,11 @@ fn restarted(body: &Brep) -> bool {
 }
 
 /// A half pipe's end wall meets its floor in a half circle, whose round's seam leaves the plane
-/// the cap's round is wrapped in. Where the cap turns under the ball, as this cylinder does, its
-/// group is built again in one call (row `PT67f`); a flat cap's is not
-/// ([`a_half_pipe_in_a_flat_top_is_rolled_round_its_floor`]). Two such pipes apart cost one second
-/// start, not one each (row `PF7456`), and a post beside them keeps its own order.
+/// the top's round is wrapped in: its group was built again in one call (row `PT67f`), once for
+/// two such pipes apart (row `PF7456`). The half circles go first and the ball rolls round them
+/// now (row `PF7525`), with no second start, and a post beside them keeps its own order.
 #[test]
-fn two_half_pipes_start_again_once_beside_a_post() {
+fn two_half_pipes_need_no_second_start_beside_a_post() {
     const LONG: f64 = 80.0;
     const R: f64 = 0.5;
     let held = |b: &Brep| {
@@ -850,7 +849,7 @@ fn two_half_pipes_start_again_once_beside_a_post() {
             .collect();
         with_cx(Proofs::Sample, |cx| {
             let out = blend_with(&body, &asks, &BlendOptions::default(), cx).unwrap();
-            assert!(restarted(&out.done.body));
+            assert!(!restarted(&out.done.body));
             if asks.len() > slots.len() {
                 let found = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
                 assert!(found.list.is_empty(), "{:?}", found.list);
@@ -863,8 +862,7 @@ fn two_half_pipes_start_again_once_beside_a_post() {
     let (two, both) = run(&[12.0, 40.0], false);
     let twice = 2.0 * (one - bare);
     assert!((two - bare - twice).abs() < 1e-5, "{two}, {one}");
-    // two starts are about twice one pipe's work, three about three times (3.1 before PF7456):
-    // held halfway between
+    // two pipes are about twice one's work; a start over would add to it
     assert!(2 * both <= 5 * work, "work {both}, one pipe {work}");
     let (all, _) = run(&[12.0, 40.0], true);
     let post = all - two;

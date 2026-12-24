@@ -153329,7 +153329,7 @@ test of each open plane face, not measured on other shells.
   holds one of its ends. A group that cannot go first holds back only its own corners. PF7282's refusal (a rail that leaves elsewhere, no room on a run) is asked
   of the groups that do go first, no longer of the whole plan.
 - The size of `K` against its neighbours is not asked: with PF7558's patch at the back end the bodies are at the ball's volume from `K` 0.3 to 1.5.
-- A cylinder and a cone do not bend both ways and keep the patch: PF7525.
+- A cylinder and a cone do not bend both ways and kept the patch here; rolled since (PF7525, below).
 - A mixed plan may now be refused where main built; no loss of a right body was seen. Two grids of mixed plans, main and this, under Sample (spheres 20
   and 8, both tori, the twisted wall; every edge, or the corner's own with a far corner of another kind):
   - the step moved, 960 plans: none main built is refused, 118 it refused are built;
@@ -157861,3 +157861,31 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - Under Prove the star's hole corner builds at rp 9, 10 and 12 with one test of the Full check undecided, and is refused at rp 30 (`geom_pcurve`).
 - With `nurbs` on the corner is refused (`trace_undecided`).
 - sampled: none new. retries: none. slow-downs: one fit for each edge of a swept wall run on past its end (not timed).
+
+## PF7525 as built (12-24): a step's concave edge on every floor
+
+- `corner::saddle::rolled` no longer asks how the floor bends: a concave round between two convex ones of one size goes first where its group can go first, wherever a convex one would,
+  on a cylinder, a cone, a cubic, an offset or drafted wall and a leaning plane. Only the ring torus (`ring_corner`) keeps the one pass, the same solid there.
+- The one-pass patch was another solid on all of them. Of 48 bodies (cylinders 20 and 8, three cubics, leaning steps, a half pipe sunk in a cylinder; both modes)
+  main is 1.4e-4 to 0.51 mm3 off the volume from outside the kernel, clean in the check; this is within 5e-9 under Prove and 8.3e-6 under Sample.
+  The offset wall at `K` 0.3 is 2.3e-5 over under Prove (solidcore 8.3e-3).
+- The truths: the Steiner sum over the ball's centres, for the leaning steps and the half pipe on a plane with the centres' set written out by hand; that sum gives the
+  flat step's known values with no lean. The half pipe's was looked at a second time by columns of highest balls (converging on it, 0.04 of 49.2 mm3 left at the finest).
+- Three of these bodies (cylinder 20 and the offset wall with `K` 0.3, the half pipe with `r` 0.5) were refused under Prove on the branch's first base: `EndSliver`, the first
+  pass's end edge ending 1.1e-16 past its own curve's knot. PF7288, in main since, drops such a knot from the link's spine; with it all three build and nothing was added here.
+- A taper wall that folds at its joints is built up to 1.3e-3 (draft 0.05) and 4.4e-3 mm (0.087) off the cubic's exact offset (PF7924), so
+  `pf2845_a_drafted_wall_folding...` holds what the ball takes off, not the body's volume.
+- Mixed plans, main and this, under Sample: 156 on flat, cylinder and cubic walls. Of the 141 main answered in 100 s, none it built
+  is refused and 5 it refused are built. Of the 15 it did not, 14 are built; the last, a slot of 1 in the cylinder whose foot rounds leave 2e-4 of the edge, is refused
+  `Rib` where main, given longer, builds a body 5.1e-3 mm3 off the outside volume (946.4058031): PF7852's kind.
+- Cost of the blend, instructions (both before PF7288; release, one core, Sample | Prove, main to this; `K` 1, the rest 0.5): cylinder 20 120.3 G to 0.42 G |
+  184.4 G to 2.6 G; cylinder 8 within 0.3 G of it; cubic 0.8 124.7 to 5.6 | 166.1 to 15.4; leaning -15 116.0 to 0.51 | 170.6 to 4.5; half pipe `r` 0.5 2.7 to 2.0 |
+  63.8 to 18.1, `r` 1 3.4 to 2.4 | 47.0 to 23.9; the flat step 0.23 | 0.32 before and after. The pin was not measured.
+- sampled: none new (the half pipe's `r` 1 row goes from `MixedCorner` to `RailBand`). retries: one fewer: the
+  half pipe's five rows with `ScxRetry` are at built truth. splits: none.
+- Tests: scx-blend `odd_edge` (cylinders 20 and 8, a cone, five sizes, both modes); `t_blend_replay`'s curved, leaning, drafted and half-pipe corners at the ball's volumes;
+  `pass_order`'s half pipes, which build with no second start now.
+- A ball that rolls off a concave round too shallow for it (`leaning_walls`, a plate 0.71 deep) is refused as the rail's overflow (`BL16`). `PF6826`'s wrap named the place
+  (`WrapOffRound`); in two passes the second does not know which round its failing rail left, so the name is left out.
+- Open: the second start itself (`mixed_passes`' `starts`, PT67f, PF7456). Its one known case was the half pipe with every edge one size, now rolled; nine other ways to ask it
+  (one long edge or the end edges another size, chamfers, setbacks) do not reach it either. It may be dead code.
