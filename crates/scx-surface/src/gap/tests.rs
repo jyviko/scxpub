@@ -5798,3 +5798,53 @@ fn a_pcurve_on_a_nets_cut_is_read_on_both_sides_of_it() {
     assert_eq!(met(&round, (0.0, 4.0)), [true; 4]);
     assert_eq!(met(&round, (0.3, 0.3)), second);
 }
+
+/// A half circle of two rational quarters trimmed a rounding or a few past the knot between them,
+/// at either end, asked for its distance from points 1 mm off it: decided, where the span the
+/// trim leaves beside the knot has no float to cut it at (row PF8409: a rod whose foot stands
+/// 2.7e-14 mm past a thread's end was refused).
+#[test]
+fn a_curve_trimmed_a_rounding_from_a_knot_has_a_decided_distance() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let c = 0.4 * PI;
+    let w = 0.5_f64.sqrt();
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, c, c, 2.0 * c, 2.0 * c, 2.0 * c]).unwrap();
+    let points = vec![
+        [3.0, 0.0, 0.0],
+        [3.0, 3.0, 0.0],
+        [0.0, 3.0, 0.0],
+        [-3.0, 3.0, 0.0],
+        [-3.0, 0.0, 0.0],
+    ];
+    let arc = NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0, w, 1.0])).unwrap();
+    let mut wrong = Vec::new();
+    for steps in 1..=4 {
+        let (mut up, mut down) = (c, c);
+        for _ in 0..steps {
+            (up, down) = (up.next_up(), down.next_down());
+        }
+        for (lo, hi) in [(0.0, up), (down, 2.0 * c)] {
+            let o = over(lo, hi);
+            let curve = Curve::Nurbs(Arc::new(arc.trimmed(o).unwrap()));
+            let x = if lo == 0.0 { 1.0 } else { -1.0 };
+            for r in [2.0, 4.0] {
+                let p = Point3::new(x * r * 0.6, r * 0.8, 0.0);
+                let aim = Aim::Decide {
+                    allowance: 1e-5,
+                    width: 1e-8,
+                };
+                let mut budget = Budget::new(1 << 20);
+                let b = point_curve_gap(p, &curve, &o, aim, &mut budget, &Stop::new());
+                if b.as_ref().ok().and_then(|b| b.exceeds(1e-5)) != Some(true) {
+                    wrong.push((steps, lo, r, b));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 16: {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+}

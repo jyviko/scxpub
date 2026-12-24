@@ -4155,7 +4155,37 @@ impl Nearest<'_> {
             0.0
         };
         let low = by_chord.max(di.lo);
+        let m = a + (b - a) / 2.0;
+        let low = if m > a && m < b {
+            low
+        } else {
+            low.max(self.span_below(a, b))
+        };
         if low.is_nan() { 0.0 } else { -low }
+    }
+
+    /// A lower bound on `d` over `[a, b]`, no float between them, read off the box of the control
+    /// points where that is a whole span of the curve; zero elsewhere. A curve trimmed a rounding
+    /// from a knot keeps a span that wide, whose jets are divided by the width: it was bounded by
+    /// zero for good, and a point 1 mm off the curve ended undecided (row PF8409). A piece cut
+    /// down to one rounding of a wider span is left at its jets' bound: the search has reached
+    /// its rounding there and ends on it ([`Search::run`]), where a better bound for that piece
+    /// alone had it cut every other piece as far.
+    fn span_below(&self, a: f64, b: f64) -> f64 {
+        let Curve::Nurbs(n) = self.curve else {
+            return 0.0;
+        };
+        let ends = n.domain();
+        if !(a >= ends.min() && a < ends.max()) {
+            return 0.0;
+        }
+        let Ok(s) = n.knot_vector().span(a, Approach::Above) else {
+            return 0.0;
+        };
+        if n.knots().get(s..=s + 1) != Some(&[a, b][..]) {
+            return 0.0;
+        }
+        box_below(&self.p, &span_box(n, s), n.weights().is_some())
     }
 }
 
