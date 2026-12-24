@@ -19,6 +19,7 @@ mod direct_calls;
 mod drawn_curve_walls;
 mod drawn_profiles;
 mod drawn_stadium;
+mod drilled_loft;
 mod drum_sleeve;
 mod editable_sheet;
 mod elbow_seam;

@@ -706,6 +706,19 @@
 //! distance from the other face (module `rims`, row `PF6988`): where they are clear a branch
 //! beside one is on its way out from the vertex, and no contact (row `PF7315`).
 //!
+//! **Surfaces that run on past a shared vertex** (row `PF8567`). A loft's two walls beside a
+//! seam line are two nets that meet smoothly all along it. A bore that takes the seam away but
+//! for one end leaves the faces that vertex alone in common, yet their uv boxes both still reach
+//! the whole line, and the general intersector, asked there, refuses it as a contact of every
+//! order (`DegenerateForm`). The faces stand apart but at the vertex, the line itself trimmed
+//! off. So where two faces share vertices and no edge, and at one of them the second surface's
+//! tangent plane keeps within the allowance of the first's for the length of the smaller face
+//! ([`corner::runs_on`]), each ask is first given to the two faces' cells (module `parted`), a
+//! cell with no point of its face dropped: an ask is left out where every pair of cells is
+//! proved further apart than the reach, or has one inside a shared vertex's ball. The ball's
+//! radius is the allowance less the vertex's gap, so a common point in it is within the allowance
+//! of the edges that end there: no crossing.
+//!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
 //! No pair is granted over [`PAIR_WORK`] of its share, however large the check's budget (row
@@ -3172,7 +3185,15 @@ fn pair<'n, 'b: 'n>(
                 .all(|(rim, window)| *rim.fills.get_or_init(|| parted::fills(rim, *window)))
         };
         if check_contact && at_corners.is_empty() && !filled() {
-            match parted::parted([a, b], [ea, eb], 4.0 * allowed, parted::PAIRS, budget, stop) {
+            match parted::parted(
+                [a, b],
+                [ea, eb],
+                &[],
+                4.0 * allowed,
+                parted::PAIRS,
+                budget,
+                stop,
+            ) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(h) => return halt(h, open, out),
@@ -3652,6 +3673,23 @@ fn pair<'n, 'b: 'n>(
         let mut spent_kept: [BTreeMap<BoxKey, bool>; 2] = Default::default();
         let mut ranges = BTreeMap::new();
         let mut sides = [a.cell_sides(), b.cell_sides()];
+        // Chosen from the topology and the two normals before anything is asked. A common point
+        // of the faces within `allowed - gap` of a shared vertex is within the allowance of both
+        // faces' edges that end there, so no crossing.
+        let runs_on = !check_contact && !refused_at_once && pads == [0.0; 2] && {
+            let span = span_of_box(box_a).min(span_of_box(box_b));
+            at_corners
+                .iter()
+                .any(|&v| corner::runs_on([a, b], charted, v, span, allowed))
+        };
+        let held: Vec<(Point3, f64)> = if runs_on {
+            (corners_of().iter())
+                .filter(|k| k.gap < allowed)
+                .map(|k| (k.at, allowed - k.gap))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for (ea, eb) in formed {
             // A box whose image lies in a proved ball (module doc, "Corners decided first"),
             // or that holds no point of its face (module doc, "Outside the face"), leaves no
@@ -3671,6 +3709,17 @@ fn pair<'n, 'b: 'n>(
             };
             if !refused_at_once && (spent(0, ea) || spent(1, eb)) {
                 continue;
+            }
+            // Two surfaces that run on into each other at the one vertex their faces share
+            // (module doc, "Surfaces that run on past a shared vertex", row PF8567).
+            // perf: PF8567: up to `parted::PAIRS` pairs of cells an ask, only on such a pair; an
+            // ask they do not part is asked as before.
+            if runs_on {
+                match parted::parted([a, b], [ea, eb], &held, reach, parted::PAIRS, budget, stop) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(h) => return halt(h, open, out),
+                }
             }
             if !bands.is_empty() {
                 match apart_along_axis([sa, sb], [ea, eb], reach, &mut ranges, budget, stop) {

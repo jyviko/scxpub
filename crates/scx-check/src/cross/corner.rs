@@ -3396,6 +3396,26 @@ fn passage_arcs(
     Some(arcs)
 }
 
+/// Whether the surfaces of `faces`, as read (`surfaces`), run on into each other at `vertex`: a
+/// tangent plane of the second there lies within `allowed` of the first's out to `r` from it. It only chooses how a pair is asked, and proves nothing. `false` where a normal
+/// is not had.
+pub(super) fn runs_on(
+    [a, b]: [Face<'_>; 2],
+    [sa, sb]: [&Surface; 2],
+    vertex: VertexId,
+    r: f64,
+    allowed: f64,
+) -> bool {
+    let normal = |f: Face<'_>, s: &Surface| {
+        s.normal(foot(f, vertex)?, [Approach::Above; 2])
+            .map(scx_num::vector3d::UnitVec3::as_vec)
+    };
+    match (normal(a, sa), normal(b, sb)) {
+        (Some(m), Some(n)) => m.cross(n).length() * r <= allowed,
+        _ => false,
+    }
+}
+
 /// What the geometry at `vertex` (at `v`, of edge-end gap `gap`, [`super::corners`]) proves
 /// for faces `a` and `b` at allowance `allowed`, against branches of largest claim `claim`
 /// (module doc), reaching at least `least` (a dropped tube end run's reach from the vertex,
