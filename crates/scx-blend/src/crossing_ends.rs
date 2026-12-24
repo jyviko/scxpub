@@ -22,6 +22,13 @@
 //! chamfer still cuts the part below: the passes are then each built on the part as asked
 //! and the solids intersected.
 //!
+//! **Where a run is broken.** A pick that leaves its run goes in another pass than the pick it
+//! shares a corner with, so the two meet at that corner as two picks meet across `e` (row
+//! `PF7768`): both ends are told, and the later pick's edge is cut there as far as the earlier
+//! one's band reaches along it, `d / sin(turn)`, which counts towards the edge being covered.
+//! Unsaid, a turn of less than 10 degrees read as a smooth end, whose cap left a stub, and a
+//! wide band left the later pass no edge.
+//!
 //! **Where the bands meet.** Along `e`, from `V_i` towards `V_j` (length `L`), the band of
 //! `E_i` on `A` reaches `d_i / sin(theta_i)`, `theta_i` the angle between `E_i` and `e` at
 //! `V_i` and `d_i` the chamfer's setback. The bands overlap across `e` where
