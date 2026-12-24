@@ -74,8 +74,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::tol::coincidence_reach_3d;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
@@ -104,10 +103,6 @@ struct Space {
     /// Where it ends on a face less than the zone past the new plane: how it closes the web
     /// between, its area at most, and its thickness at most (mm² and mm).
     web: Option<(Removal, f64, f64)>,
-    /// The way it goes, along the face's normal.
-    way: Vec3,
-    /// The face it ends on.
-    cap: FaceId,
 }
 
 /// A face the way ends less than the zone short of, over all of the way: its plane and the most
@@ -341,8 +336,6 @@ fn space(
         lies,
         add,
         web,
-        way,
-        cap,
     }))
 }
 
@@ -745,13 +738,9 @@ fn summed<K>(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<K>>, LocalError> {
     let mut made: Option<Done<K>> = None;
-    for i in order {
-        let Some(s) = spaces.get(i) else {
-            continue;
-        };
+    for s in order.into_iter().filter_map(|i| spaces.get(i)) {
         let from = made.as_ref().map_or(body, |d| &d.body);
-        let mut step = joined(from, &s.body, s.add, cx)?;
-        raise_films(&mut step, from, s, cx)?;
+        let step = joined(from, &s.body, s.add, cx)?;
         let mut changes = step.changes;
         tool_faces_as(&mut changes, |g| {
             let f = *s.lies.get(&g)?;
@@ -985,141 +974,6 @@ fn order(body: &Brep, spaces: &[Space], cx: &mut Cx<'_>) -> Result<Option<Vec<us
         out.push(left.remove(at));
     }
     Ok(Some(out))
-}
-
-/// Raises the bounds `step`, the Boolean of `from` with the space `s`, put on the films it left
-/// out there to [`film_bound`]: it states the area on one face times the zone, short where the
-/// walls beside a film lean and carry it wider. PF7541 bounds that in the Boolean, for all it
-/// leaves out, and takes this function away.
-///
-/// Every new record is raised, whichever pair it is of: a bound may be loose.
-///
-/// perf: the space's end replaced once more, and one height test per flat face, only where a film
-/// was left out.
-fn raise_films(
-    step: &mut Done<scx_boolean::NoItems>,
-    from: &Brep,
-    s: &Space,
-    cx: &mut Cx<'_>,
-) -> Result<(), LocalError> {
-    let mut old = from.removed().to_vec();
-    let mut new = Vec::new();
-    for (i, r) in step.body.removed().iter().enumerate() {
-        match old.iter().position(|o| o == r) {
-            Some(k) => {
-                old.swap_remove(k);
-            }
-            None => new.push(i),
-        }
-    }
-    if new.is_empty() {
-        return Ok(());
-    }
-    let Some(bound) = film_bound(from, &step.body, s, cx)? else {
-        return Ok(());
-    };
-    let mut draft = step.body.edit();
-    for i in new {
-        draft.raise_removed(i, bound);
-    }
-    // Only the records change: the changes stand as they are.
-    step.body = draft
-        .finish(cx.doc)
-        .map_err(|un| LocalError::from(LocalDefect::Finish(un.cause)))?
-        .0;
-    Ok(())
-}
-
-/// The volume at most, mm³, of a film between the flat end of the space `s` and a flat face `g` of
-/// `from`, read as one place with it by the Boolean that made `result`. Infinite where a body has
-/// no box; `None` where the end is no plane.
-///
-/// Proof. What is left out is material of one of the two bodies, what is closed is material of the
-/// result, so either lies in `whole`, the box of all three. Somewhere over it the end and `g` are
-/// no more than the coincidence reach apart, `reach` by the largest coordinate and the largest
-/// record of either body. So over all of it they are no more than `deep` apart along the end's
-/// normal: `reach` and the rise of `g` over it. The film also lies within the space's own walls,
-/// run on past the end by `deep` at most: in the box of the space made [`longer`] by `2 deep` along that
-/// normal, whose second `deep` is far over the rounding of its corners on the same walls. So it
-/// lies over that box's [`rectangle`] on the end, or over that of `whole` where the longer space is
-/// not made, `deep` thick.
-///
-/// Not proved here: a film at a face that is not flat, or leans over [`STEEP`] against the end, or
-/// along the space's sides.
-fn film_bound(
-    from: &Brep,
-    result: &Brep,
-    s: &Space,
-    cx: &mut Cx<'_>,
-) -> Result<Option<f64>, LocalError> {
-    let Some(Surface::Plane(end)) = s.body.face(s.cap).map(Face::surface) else {
-        return Ok(None);
-    };
-    let on = end.frame();
-    let (Some(a), Some(b)) = (from.bounding_box(), s.body.bounding_box()) else {
-        return Ok(Some(f64::INFINITY));
-    };
-    // Nothing is left of a body cut away whole.
-    let whole = result
-        .bounding_box()
-        .into_iter()
-        .fold(a.union(b), Extent3d::union);
-    let far = whole
-        .corners()
-        .iter()
-        .flat_map(|p| [p.x, p.y, p.z])
-        .fold(0.0_f64, |a, x| a.max(x.abs()));
-    let worst = |b: &Brep| {
-        b.faces()
-            .filter_map(Face::rim_accuracy)
-            .fold(Accuracy::ZERO, |a, x| if x > a { x } else { a })
-    };
-    let reach = coincidence_reach_3d(cx.doc.resolution(), worst(from), worst(&s.body), far).mm();
-    let n = on.z().as_vec();
-    let tilt = from
-        .faces()
-        .filter_map(|g| match g.surface() {
-            Surface::Plane(g) => {
-                let tilt = g.frame().z().as_vec().cross(n).length() + 4.0 * f64::EPSILON;
-                // Heights are linear, so the corners hold them all.
-                let over = gaps(whole, on, g.frame(), s.way);
-                let near = tilt <= STEEP
-                    && over.iter().any(|h| h.lo <= 2.0 * reach)
-                    && over.iter().any(|h| h.hi >= -2.0 * reach);
-                near.then_some(tilt)
-            }
-            _ => None,
-        })
-        .fold(0.0_f64, f64::max);
-    // The height over a plane grows by the tangent, no more than twice the sine here.
-    let deep = reach + 2.0 * tilt * whole.size().length();
-    let b = longer(s, 2.0 * deep, cx)?
-        .and_then(|l| l.bounding_box())
-        .unwrap_or(whole);
-    let [x, y] = rectangle(b, on).map(|i| Ivl::from(i.hi) - Ivl::from(i.lo));
-    Ok(Some((x * y * Ivl::from(deep)).hi))
-}
-
-/// The space `s` with its flat end moved out `by`, mm, along the end's own normal, its walls run
-/// on; `None` where they do not close there.
-fn longer(s: &Space, by: f64, cx: &mut Cx<'_>) -> Result<Option<Brep>, LocalError> {
-    let Some(Surface::Plane(end)) = s.body.face(s.cap).map(Face::surface) else {
-        return Ok(None);
-    };
-    let (on, n) = (end.frame(), end.frame().z().as_vec());
-    // The end leans on the way by a cosine of `SQUARE` or more, so the sign is sure.
-    let out = if n.dot(s.way) < 0.0 { -n } else { n };
-    let Some(to) = Frame::new(on.origin() + out * by, n, on.x().as_vec()) else {
-        return Ok(None);
-    };
-    match replace_faces(&s.body, &[(s.cap, Surface::Plane(Plane::new(to)))], cx) {
-        Ok(done) => {
-            cx.scratch.note_unreported(done.report.work);
-            Ok(Some(done.body))
-        }
-        Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => Err(e),
-        Err(_) => Ok(None),
-    }
 }
 
 /// `made` with the webs its spaces closed on its record and in its report, each on the moved
