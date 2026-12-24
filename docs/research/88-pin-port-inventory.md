@@ -157141,12 +157141,15 @@ refused and the test's own stage. Its description names the options that fail to
   `faces_alike` passes over a point whose foot is on an end of either surface's domain and which stands off it sideways (PF4403), and any distance above zero stood off. A face that fills
   its net has every vertex and edge middle there, a rounding off.
 - The PR: within the zone of its foot a point is on the surface, and its normal is read.
-- Ours: with that alone two kinds of point give the wrong side, where the old rule gave the right one. A net that closes on itself at an angle (a drop's tip) has two normals there, and the
-  nearest end of the old wall need not go with the nearest end of the new one: such a point is passed over (`creased`). A new net whose folded margin (PF4403) ends within the zone of a vertex
-  reads against the face: a point `new` ends on is heard only where no other decides, and only where all of them agree.
+- Ours: that holds of the old surface alone, which the face's points are on. With it for both, two kinds of point gave the wrong side where the old rule gave none or the right one. A net that
+  closes on itself at an angle (a drop's tip) has two normals there, and the nearest end of the old wall need not go with the nearest end of the new one: such a point is passed over (`creased`).
+  A new net whose folded margins (PF4403) end within the zone of the face's points reads against the face, and where both margins fold back every point agrees on it: a point `new` ends on has no
+  say. Where no other point decides, the place inside at the mean of the points' places on the old surface is read; where that has no foot along its normal, the replacement is refused.
+- This is stricter than the rule before the PR in one case: a point exactly on the new net's end was heard.
 - Neither kind was met by an operation in the sweep: a drop's wall is refused before (`Seam`). The unit tests hold them.
-- Sweep: an egg, a D, a wave and PF4403's barrel, as made and on nets, nine places each, moved, shelled open and closed, Sample and Prove: 1,152 runs. The egg's 8 refusals build, at the closed-form volume and
-  clean; every other answer is main's.
+- Sweep: an egg, a D, a wave and PF4403's barrel, as made and on nets, nine places each, moved, shelled open and closed, Sample and Prove: 1,152 runs. The egg's 8 refusals build, at the
+  closed-form volume and clean; every other answer is main's. It was run before a point
+  `new` ends on lost its say (it was then heard where all such points agreed), and not repeated.
 - Not covered: a vertex or edge recorded wider than the zone may stand farther than that to the side of its foot, and is still passed over.
-- sampled: none. retries: none. splits: none. slow-downs: where the new surface ends on a face's vertices, all the face's points are read, not the first; not measured.
-- Tests: `replace::alike_tests` (four), scx-offset `tests/net_cap_on_its_ends.rs`; `shell_barrel_open_rim` holds PF4403.
+- sampled: none. retries: none. splits: none. slow-downs: where the new surface ends on a face's vertices, all the face's points are read and then one inside, not the first; not measured.
+- Tests: `replace::alike_tests` (six), scx-offset `tests/net_cap_on_its_ends.rs`; `shell_barrel_open_rim` holds PF4403.
