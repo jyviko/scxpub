@@ -87,7 +87,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use crate::Pole;
-use crate::approximate::{ApproximateError, Ended, NetCells};
+use crate::approximate::{ApproximateError, BoxJet, Ended, NetCells};
 use crate::blend::NetError;
 use crate::edit::{UvMap, scale_of, similar};
 use crate::error::SurfaceError;
@@ -480,6 +480,29 @@ impl Closed {
         }
     }
 
+    /// [`Self::point`] as a box jet in `u` over `t`, a conic's from its Taylor coefficients
+    /// in closed form ([`Arcs::cos_sin_taylor`]).
+    fn box_jet<const W: usize>(&self, t: Ivl, near: f64) -> Point3<BoxJet<W>> {
+        match *self {
+            Self::Line { .. } => self.point(BoxJet::variable(t, 0), near),
+            Self::Conic { o, a, b } => {
+                let cs = TURN.cos_sin_taylor::<W>(t, TURN.piece(near, Approach::Above));
+                let axis = |o: f64, a: f64, b: f64| {
+                    let mut x = cs.map(|(c, s)| Ivl::from(a) * c + Ivl::from(b) * s);
+                    if let Some(p) = x.first_mut() {
+                        *p = Ivl::from(o) + *p;
+                    }
+                    BoxJet::along_u(x)
+                };
+                Point3::new(
+                    axis(o.x, a.x, b.x),
+                    axis(o.y, a.y, b.y),
+                    axis(o.z, a.z, b.z),
+                )
+            }
+        }
+    }
+
     fn jet<const D: usize>(&self, t: f64, side: Approach) -> CurveJet<D> {
         match *self {
             Self::Line { o, d } => CurveJet {
@@ -769,6 +792,16 @@ impl Profile {
             Shape::Closed(c) => c.point(t, near),
             Shape::Nurbs(n) => Point3::from_array(n.point_over(t, side)),
             Shape::Meridian(m) => m.point(t, side),
+        }
+    }
+
+    /// [`Self::point_on`] as a box jet in `u` over `t`, from above at a knot.
+    fn box_jet<const W: usize>(&self, t: Ivl, near: f64) -> Point3<BoxJet<W>> {
+        match &self.shape {
+            Shape::Closed(c) => c.box_jet(t, near),
+            Shape::Nurbs(_) | Shape::Meridian(_) => {
+                self.point_on(BoxJet::variable(t, 0), near, Approach::Above)
+            }
         }
     }
 
