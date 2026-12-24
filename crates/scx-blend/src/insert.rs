@@ -21367,10 +21367,11 @@ impl Insert<'_> {
     /// point `p`), one function for the pin's two shared rail-end vertices:
     /// - where the end is cut by another link's Join section (row PF4403,
     ///   [`Self::joined_foot`]), the vertex at that section's foot;
-    /// - where a turn mitre's side rails share one vertex at the side edge
-    ///   ([`BlendFace::side_meet`], the pin's `RailXEdgeuse` vertex: sampled rails standing
-    ///   off the edge, row `PF1955`, or rails reaching it apart within the corner tolerance,
-    ///   row `PF4528`), that vertex, made at the crossing by the first of them.
+    /// - where a turn mitre's rails share one vertex ([`BlendFace::meet`]: at the side edge
+    ///   the pin's `RailXEdgeuse` vertex, sampled rails standing off the edge, row `PF1955`,
+    ///   or rails reaching it apart within the corner tolerance, row `PF4528`; at a split of
+    ///   the shared support, rails reaching it so, row `PF7802`), that vertex, made at the
+    ///   crossing by the first of them.
     ///
     /// The rail end's distance from it is recorded on it (as the face's sampled basis owes
     /// it), and certified once the edges are in ([`cover_ends`]); elsewhere
@@ -21388,9 +21389,7 @@ impl Insert<'_> {
         let face = f.rails().get(j).map(FaceRail::face);
         let basis = f.sampled();
         let joined = self.joined_foot(f, j, k);
-        let meet = (f.side_meet.get(k).copied().flatten())
-            .filter(|m| m.0 == j)
-            .map(|(_, x)| x);
+        let meet = f.meet.get(k).and_then(|m| m.get(j).copied().flatten());
         let Some(x) = joined.or(meet) else {
             return self.vertex_within(at, p, face, reach, apart);
         };
