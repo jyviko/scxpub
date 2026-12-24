@@ -3084,6 +3084,54 @@ mod self_chart {
         assert!(on_degree(10).is_some());
     }
 
+    /// Row PF7877 (review 1243G): at one parameter there is no piece, and at a knot no span
+    /// either: the gap is the point's own, not nothing.
+    #[test]
+    fn one_parameter_of_the_curve_is_bracketed_at_its_point() {
+        let f = tilted();
+        let r = 2.0;
+        let s = cylinder(f, r);
+        let whole = over(0.0, 2.0);
+        let ang = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64];
+        // a tenth of a millimetre outside the cylinder throughout
+        let c = cubic(
+            &f,
+            &ang.map(|a| {
+                (
+                    (r + 0.1) * fmath::cos(a),
+                    (r + 0.1) * fmath::sin(a),
+                    0.1 * a,
+                )
+            }),
+        );
+        let ends = [Point2::new(0.0, 0.0), Point2::new(1.0, 0.1)];
+        let on = OnChart::new(c.clone(), s.chart().unwrap(), whole, ends).unwrap();
+        let p = Curve2::OnChart(Arc::new(on));
+        let Curve::Nurbs(n) = &c else { unreachable!() };
+        let mut ts = n.knots().to_vec();
+        ts.push(0.35);
+        for t in ts {
+            let here = over(t, t);
+            let truth = sampled(&f, &c, r, here);
+            assert!(truth > 0.05, "{t}: {truth}");
+            let mut budget = Budget::new(1_000);
+            let got = pcurve_edge_gap(
+                &s,
+                &p,
+                &c,
+                &here,
+                Aim::Width(1e-9),
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(
+                got.lower() <= truth + 1e-12 && truth <= got.upper() + 1e-12,
+                "{t}: {truth} {got:?}"
+            );
+        }
+    }
+
     /// Over part of the curve, the pieces are clipped to it: the values at their ends are
     /// the part's, so the bracket is the part's own gap, not the whole curve's.
     #[test]
@@ -5588,4 +5636,56 @@ fn a_held_search_whose_pieces_stay_unbounded_when_too_narrow_to_cut_ends_undecid
     // the two ends and 52 halvings of [1, 2] to a piece too narrow to cut (54 units, where
     // the search used to end), then cuts until the work has doubled
     assert_eq!(budget.used(), 108, "{} units", budget.used());
+}
+
+/// Row PF7877 (review 1243G): a net repeating every 1 from `2^30`, and a pcurve along its cut a
+/// little below zero. Its copy in the net ends just below the net's end, though every rounded
+/// product puts it at the start: the first and the last stretch both hold it. A pcurve clear of
+/// the cut is read where it runs alone, one a turn wide everywhere, and a direction that does not
+/// repeat is cut to the net.
+#[test]
+fn a_pcurve_on_a_nets_cut_is_read_on_both_sides_of_it() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    let a = f64::from(1_u32 << 30);
+    let b = a + 1.0;
+    let pad = nurbs::NetPad {
+        bound: 0.0,
+        box_: Extent2d::from_bounds(a, 0.0, b, 1.0).unwrap(),
+        periods: [Some(1.0), None],
+    };
+    let up = |u: f64| Curve2::Line(Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+    // which of the net's four stretches the boxes meet
+    let met =
+        |pc: &Curve2, over: (f64, f64)| {
+            let boxes = pad.read_by(pc, over);
+            assert!(boxes.iter().all(|q| {
+                a <= q.x_min() && q.x_max() <= b && 0.0 <= q.y_min() && q.y_max() <= 1.0
+            }));
+            [0.0, 0.25, 0.5, 0.75].map(|k| {
+                boxes
+                    .iter()
+                    .any(|q| a + k <= q.x_max() && q.x_min() <= a + k + 0.25)
+            })
+        };
+    let (first, last, second) = (
+        [true, false, false, true],
+        [false, false, false, true],
+        [false, true, false, false],
+    );
+    let below = -1.0 / f64::from(1_u32 << 24);
+    for over in [(0.0, 1.0), (0.4, 0.4)] {
+        for turns in [0.0, -1.0, -5.0, 1.0] {
+            assert_eq!(met(&up(turns), over), first, "{turns}");
+        }
+        assert_eq!(met(&up(below), over), first);
+        assert_eq!(met(&up(b), over), first);
+        assert_eq!(met(&up(-0.125), over), last);
+        assert_eq!(met(&up(a + 7.375), over), second);
+        // no double tells one turn from the next out there
+        assert_eq!(met(&up(1e300), over), [true; 4]);
+    }
+    let round = Curve2::Line(Line2::new(Point2::new(0.0, -3.0), Vec2::new(1.0, 1.0)).unwrap());
+    assert_eq!(met(&round, (0.0, 4.0)), [true; 4]);
+    assert_eq!(met(&round, (0.3, 0.3)), second);
 }

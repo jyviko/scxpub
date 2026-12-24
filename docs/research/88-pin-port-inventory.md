@@ -154289,3 +154289,41 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   `a_run_goes_on_across_a_circles_start`; scx-make `thread_out_of_end.rs`, red without the reading; scx-make `axes_spindles.rs`; the points `axes_seams_30_60_45` and
   `one_tilt_0_1`, a spindle and its copy leaning 0.1 mm, which now has the pin's 4 faces.
 - The ray fire uses the same solve. sampled: no new site (`CurveSurfaceSeeds`). retries: the pin's second solve and saddle seeds, inside one local solve.
+
+## PF7877 as built (2026-12-24): a pcurve's gap is proved on a net that states an estimate
+
+- `pcurve_edge_gap` promises a bound. On a procedural surface with no exact net it reads the net and adds the net's bound; an
+  offset fitted without its proof (Sample, Defer) states twice the largest distance seen at its samples there. The sheet of PF7055
+  with a bump between the samples: a line across it lies 0.37 off the face, and the answer was a rounding.
+- The rule, in one place: `pcurve_edge_gap` is proved whatever mode the surface was made in, and never reads an estimate. A mode
+  that takes a use's gap from samples asks `pcurve_gap_under`, which reads the definition at samples and whose answer carries
+  `Owed::PcurveEdgeGap`. So no caller's record changes kind: each that writes `Basis::Certified` now has a bound to write.
+- `NetPad::proved` puts the proved gap in the pad, over the pieces of the net the pcurve runs through only
+  (`Procedural::proved_gap_about`, `approximate::NetCells`: the net's spans cut at the base's breaks). The whole net's gap
+  (PF7071's `proved_gap`) would charge a trim for a fault in the middle of its face: the sheet's own rim is within the zone.
+  A piece's bound is kept with the surface; each ask is charged its work, and no answer depends on who asked first.
+- The claim is about offset nets whose proof was deferred, over the parameters of the net's box (and whole shared periods from it). A
+  pcurve past an end that is no period's by a parameter's rounding is read on the end, as on every net; further out the net is not read.
+- One parameter (`Extent1d::point`) is a range too. It has no piece between two cuts, and three readers took no piece for no gap: the
+  proof over the net's cells, the composed gap of any net (older than this row: a point of a NURBS face 0.37 off was said to be on it), and
+  the closed form of a curve on its own cylinder, cone, sphere or torus chart at a knot. The first encloses the point; the others leave it
+  to the search, which reads the point itself. A cover that meets no cell now has no bound.
+- The turns by which a pcurve is moved into a net's box are the neighbours of the rounded one too, taken off outward, as `homed` does. One
+  rounded product put a copy just below the net's end at its start, from periods of about `2^30` on.
+- No bound (a piece with no enclosure): `GapError::Undecided` at once, `Short::Precision`.
+- The use writers size a search by the points it evaluates (4096 and 8 a knot). `gap_budget` adds what the proof is charged
+  (`pcurve_net_proof`), so a proof never ends a search that ended before. `standing_off_bracket` reads how wide a bracket through the
+  net stays from the proved gap too.
+- `orient.rs` `face_bound` widened the net's hull by the estimate. It now reads such a face by its definition (`range_along`). It is
+  the fallback for a face with no box of its own; the test asks it directly.
+- Readers of the estimate, looked at: `through_net` (curve and sheet gaps) takes certified nets only; `read_as`, `box_over`, hulls,
+  the check's face pairs, `proved` walls: PF7055, PF7071. Records that say it is an estimate: `row_record`, the join's lifts, the
+  writer of STEP files (`proof()`). `open_end` records its lift Sampled. Left: `health/procedural.rs` clears a self-crossing by
+  distance with twice the estimate, and has no budget to prove with (a row of its own is asked for).
+- Callers of `pcurve_edge_gap`, all of which take the answer as proof: scx-brep (use writers, need, heal, transform, seams), scx-check
+  gaps, scx-blend (closed, insert, turn, cut_edges, geom, strip), scx-ssi (rims, compact), scx-repair, scx-step, scx-offset, scx-deform,
+  scx-import-sc. None had to change but the ones with a budget of their own.
+- Reached: the blend, Boolean, rig and pin-test difftests under Sample, and the offset and check tests that fit offsets under Sample,
+  never read a gap through such a net; the Boolean tests do in 8 calls on one net (estimate 1.7e-13, proved 1.4e-10, 162 units).
+- slow-downs: one line across a sampled offset of a 15 x 15 sheet (net of 51 rows; instructions:u, release, one core, best of 3): main 0.17M
+  an ask; here 79M at the first ask, which proves the pieces crossed, and 0.23M at each later one. `// perf:` at `pcurve_net_proof`.

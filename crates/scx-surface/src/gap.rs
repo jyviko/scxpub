@@ -3469,6 +3469,14 @@ pub fn pcurve_gap_under<T, E: MarkSampled>(
 /// twice the bound, so an aim's width is asked of the net's own gap: a straddling bracket
 /// ends at most the width plus twice the bound wide (`PF1648`).
 ///
+/// The answer is proved whatever mode the surface was made in. An offset's net fitted without
+/// its proof states an estimate, twice the largest distance seen at samples
+/// ([`Procedural::pad_is_estimate`]): it is never read here. The net's gap is proved over the
+/// cells the pcurve runs through, on `budget`, and kept with the surface (row PF7877). That proof
+/// holds at the parameters of the net's box: a pcurve past an end that is no period's by a
+/// parameter's rounding is read on the end, and one further out is not read through the net. A mode
+/// that takes a use's gap from samples asks [`pcurve_gap_under`], whose answer carries its debt.
+///
 /// # Errors
 ///
 /// As [`curve_surface_gap`], but a procedural surface is never [`GapError::Procedural`].
@@ -3520,6 +3528,27 @@ fn gap_over(
             return analytic_gap(surface, pcurve, curve, (lo, hi), aim, budget, stop);
         }
     };
+    // A net fitted without its proof states an estimate: its gap is proved where the pcurve
+    // runs, whatever the mode (row PF7877).
+    let pad = match (pad, surface) {
+        (Some(pad), Surface::Procedural(p)) => {
+            let open = |why| GapError::Undecided {
+                reached: Bracket {
+                    lower: 0.0,
+                    upper: f64::INFINITY,
+                },
+                why,
+            };
+            let pad = pad
+                .proved(p, pcurve, (lo, hi), budget, stop)
+                .map_err(open)?;
+            if pad.bound == f64::INFINITY {
+                return Err(open(Short::Precision));
+            }
+            Some(pad)
+        }
+        (pad, _) => pad,
+    };
     // Through a net within its bound, a bracket is never narrower than twice the bound:
     // the width asked is the net's own gap's ([`Aim::widened`], `PF1648`).
     let aim = match pad {
@@ -3556,7 +3585,8 @@ fn gap_over(
         },
     };
     let cells = compose::PcurveOnCells(&field);
-    if cells.composes() {
+    // One parameter has no piece to compose: the search reads the point (row PF7877).
+    if lo < hi && cells.composes() {
         // A plane's chart of a NURBS curve is a polynomial only inside the curve's spans.
         if let Curve2::OnChart(o) = pcurve
             && let Some(Curve::Nurbs(c)) = compose::on_plane(o)
@@ -3742,6 +3772,31 @@ pub fn pcurve_gap_route(
         Way::Analytic => GapRoute::Analytic,
         Way::Net(..) => GapRoute::Net,
     })
+}
+
+/// What [`pcurve_edge_gap`] has to prove of `surface` before it reads a pcurve's gap over `over`
+/// through a net that states an estimate ([`Procedural::pad_is_estimate`]): the proved distance of
+/// the net from the surface along the pcurve, at the parameters of it that lie in the net's box
+/// or a whole number of shared periods from it (mm, infinite where none is proved), and the budget
+/// units the proof is charged. Nothing is said of a part of the pcurve past the box. An `over` of
+/// one parameter is that point. `None` where the gap is not read so. For a caller that sizes its
+/// budget by the search alone, or reads how wide a bracket through the net must stay
+/// (row PF7877). The proof is kept with the surface, so asking first costs nothing twice.
+// perf: 37M instructions a cell of the net on PF7071's 12 x 12 sheet, once a cell
+#[must_use]
+pub fn pcurve_net_proof(surface: &Surface, pcurve: &Curve2, over: &Extent1d) -> Option<(f64, u64)> {
+    let Surface::Procedural(p) = surface else {
+        return None;
+    };
+    if !p.pad_is_estimate() {
+        return None;
+    }
+    let range = range(over).ok()?;
+    let mut budget = Budget::unlimited();
+    let pad = nurbs::NetPad::of(p)
+        .proved(p, pcurve, range, &mut budget, &Stop::new())
+        .map_or(f64::INFINITY, |pad| pad.bound);
+    Some((pad, budget.used()))
 }
 
 /// A route of [`pcurve_edge_gap`] ([`GapRoute`]), with what it reads by. One lives for one

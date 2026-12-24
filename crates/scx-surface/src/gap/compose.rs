@@ -1112,7 +1112,8 @@ impl PcurveOnCells<'_> {
 
     /// The largest gap over the pieces between consecutive `cuts`, to `aim`: cut at every
     /// knot of the pcurve, and of the curve where it is rational or not C1. A unit of the
-    /// budget for each piece built and each halving.
+    /// budget for each piece built and each halving. One cut alone has no piece: nothing is
+    /// bounded there ([`Short::Precision`]), and a single parameter is the search's to read.
     pub(super) fn gap(
         &self,
         cuts: &[f64],
@@ -1140,6 +1141,9 @@ impl PcurveOnCells<'_> {
             lower,
             upper: f64::INFINITY,
         };
+        if todo.is_empty() {
+            return Err((unbounded(0.0), Short::Precision));
+        }
         let mut built = 1;
         while let Some((a, b, depth)) = todo.pop() {
             let short = |why| (unbounded(out.bracket.lower), why);

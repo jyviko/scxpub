@@ -87,7 +87,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use crate::Pole;
-use crate::approximate::{ApproximateError, Ended};
+use crate::approximate::{ApproximateError, Ended, NetCells};
 use crate::blend::NetError;
 use crate::edit::{UvMap, scale_of, similar};
 use crate::error::SurfaceError;
@@ -2123,7 +2123,7 @@ pub struct Procedural {
     rebuilt: Rebuilt,
     /// The proved gap of a net whose bound is an estimate, once asked for
     /// ([`Procedural::proved_gap`]): knowledge about the value, no part of it.
-    proved: OnceLock<ProvedGap>,
+    proved: Proved,
 }
 
 /// [`Procedural::proved_gap`]'s answer, kept with the work it took: a later ask is charged the
@@ -2132,6 +2132,21 @@ pub struct Procedural {
 struct ProvedGap {
     gap: f64,
     work: u64,
+}
+
+/// What has been proved of a net whose bound is an estimate: its whole gap, and the gap over each
+/// of its cells asked for ([`Procedural::proved_gap_about`]).
+#[derive(Debug, Clone, Default)]
+struct Proved {
+    whole: OnceLock<ProvedGap>,
+    cells: OnceLock<Option<ProvedCells>>,
+}
+
+/// The pieces of a net and the proved gap of each asked for.
+#[derive(Debug, Clone)]
+struct ProvedCells {
+    cells: NetCells,
+    gaps: Box<[OnceLock<ProvedGap>]>,
 }
 
 /// The surface's value: its definition, net, bound and how its fit ended. What is known
@@ -2279,7 +2294,7 @@ impl Procedural {
                 bound,
                 ended,
                 rebuilt: Rebuilt::Fitted,
-                proved: OnceLock::new(),
+                proved: Proved::default(),
             }
             .with_net_periods());
         }
@@ -2296,7 +2311,7 @@ impl Procedural {
                 bound,
                 ended,
                 rebuilt: Rebuilt::Fitted,
-                proved: OnceLock::new(),
+                proved: Proved::default(),
             }
             .with_net_periods());
         }
@@ -2319,7 +2334,7 @@ impl Procedural {
             bound,
             ended,
             rebuilt: Rebuilt::Fitted,
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         }
         .with_net_periods())
     }
@@ -2446,7 +2461,7 @@ impl Procedural {
             } else {
                 Rebuilt::Unknown
             },
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         })
     }
 
@@ -2497,7 +2512,7 @@ impl Procedural {
             bound,
             ended,
             rebuilt: Rebuilt::Unknown,
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         }
         .with_net_periods())
     }
@@ -2518,7 +2533,7 @@ impl Procedural {
             bound,
             ended: base.ended,
             rebuilt: Rebuilt::Placed(base),
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         })
     }
 
@@ -2777,7 +2792,7 @@ impl Procedural {
             return Ok(self.net_pad());
         }
         stop.check().map_err(|_| SurfaceError::Stopped)?;
-        if let Some(p) = self.proved.get() {
+        if let Some(p) = self.proved.whole.get() {
             budget.charge(p.work).map_err(SurfaceError::Exhausted)?;
             return Ok(p.gap);
         }
@@ -2791,7 +2806,90 @@ impl Procedural {
         };
         let work = budget.used().saturating_sub(before);
         // two threads that prove it at once find the same
-        Ok(self.proved.get_or_init(|| ProvedGap { gap, work }).gap)
+        Ok(self
+            .proved
+            .whole
+            .get_or_init(|| ProvedGap { gap, work })
+            .gap)
+    }
+
+    /// [`Procedural::proved_gap`] at the parameters in `boxes` alone (inside the net's box; row
+    /// PF7877): the certificate of the net's pieces ([`NetCells`]) that meet them. What the fit's samples missed
+    /// in the middle of a face says nothing of its rim. Each piece is proved at the first ask for
+    /// it and kept with the surface; a later ask charges `budget` the same work. Infinite where
+    /// the boxes meet no piece: what was not looked at is not proved.
+    ///
+    /// # Errors
+    ///
+    /// As [`Procedural::proved_gap`].
+    pub(crate) fn proved_gap_about(
+        &self,
+        boxes: &[Extent2d],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, SurfaceError> {
+        let Definition::Offset(o) = &self.def else {
+            return Ok(self.net_pad());
+        };
+        if !self.pad_is_estimate() {
+            return Ok(self.net_pad());
+        }
+        let known = self.proved.cells.get_or_init(|| {
+            let cells = o.net_cells()?;
+            let gaps = (0..cells.len()).map(|_| OnceLock::new()).collect();
+            Some(ProvedCells { cells, gaps })
+        });
+        let Some(ProvedCells { cells, gaps }) = known else {
+            return Ok(f64::INFINITY);
+        };
+        // perf: every piece proved before, so nothing is set up to prove one: the same charges
+        // and the same answer as below
+        let kept = |at: usize| gaps.get(at).and_then(OnceLock::get);
+        let mut places = cells.places(boxes).peekable();
+        if places.peek().is_none() {
+            return Ok(f64::INFINITY);
+        }
+        if let Some(known) = places.map(kept).collect::<Option<Vec<_>>>() {
+            let mut most = 0.0_f64;
+            for p in known {
+                stop.check().map_err(|_| SurfaceError::Stopped)?;
+                budget.charge(p.work).map_err(SurfaceError::Exhausted)?;
+                most = most.max(p.gap);
+                if most == f64::INFINITY {
+                    break;
+                }
+            }
+            return Ok(most);
+        }
+        let got = o.net_gap_about(
+            (cells, boxes),
+            &|at, budget, prove| {
+                let slot = gaps.get(at);
+                if let Some(p) = slot.and_then(OnceLock::get) {
+                    budget.charge(p.work)?;
+                    return Ok(p.gap);
+                }
+                let before = budget.used();
+                let gap = match prove(budget) {
+                    Err(e @ (ApproximateError::Exhausted(_) | ApproximateError::Stopped(_))) => {
+                        return Err(e);
+                    }
+                    // no enclosure of the net or its definition there: no bound is proved
+                    got => got.unwrap_or(f64::INFINITY),
+                };
+                let work = budget.used().saturating_sub(before);
+                // two threads that prove it at once find the same
+                Ok(slot.map_or(gap, |s| s.get_or_init(|| ProvedGap { gap, work }).gap))
+            },
+            budget,
+            stop,
+        );
+        match got {
+            Ok(gap) => Ok(gap),
+            Err(ApproximateError::Exhausted(e)) => Err(SurfaceError::Exhausted(e)),
+            Err(ApproximateError::Stopped(_)) => Err(SurfaceError::Stopped),
+            Err(_) => Ok(f64::INFINITY),
+        }
     }
 
     /// How far this surface's points lie from its net's at the same parameters, over the
@@ -3750,7 +3848,7 @@ impl Procedural {
                 }
                 _ => Rebuilt::Unknown,
             },
-            proved: OnceLock::new(),
+            proved: Proved::default(),
         };
         (s, UvMap::negating(axis))
     }
@@ -3822,7 +3920,7 @@ impl Procedural {
                     bound,
                     ended: self.ended,
                     rebuilt,
-                    proved: OnceLock::new(),
+                    proved: Proved::default(),
                 };
                 return Ok((s, UvMap::IDENTITY));
             }
