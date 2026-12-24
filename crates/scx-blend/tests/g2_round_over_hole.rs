@@ -292,8 +292,9 @@ impl Profile {
 /// and a triple point over 104.77° to 119.08°; at 8.6 one over 101.30° to 121.20°). There the
 /// wall foot lies past the polar axis of the rim, `|C'|^2 - (F - C) . C'' < 0` (row BL44 read
 /// at a held chamfer's feet), and the foot is on the wall, so the fold is in the kept sheet:
-/// the chamfer is refused as [`TraceError::Folds`] at a station within that band, on either
-/// symmetric half (the body is symmetric across the plane `y = 25`).
+/// the plan finds [`TraceError::Folds`] at a station within that band, on either symmetric half
+/// (the body is symmetric across the plane `y = 25`), and the blend refuses the chamfer as too
+/// large, with no size named.
 #[test]
 fn the_g2_rim_chamfers_past_the_rims_fold_are_refused_where_the_sheet_crosses_itself() {
     use scx_blend::{InsertError, PlanError, TraceError};
@@ -304,24 +305,33 @@ fn the_g2_rim_chamfers_past_the_rims_fold_are_refused_where_the_sheet_crosses_it
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let asked = blend_with(
+        let ask = BlendAsk {
+            edges: rim,
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        };
+        let planned = scx_blend::plan(
             &body,
-            &[BlendAsk {
-                edges: rim,
-                size: Size::Chamfer(Chamfer::Equal(mm(d))),
-                section: Section::Chord,
-            }],
-            &BlendOptions::default(),
-            &mut cx,
+            std::slice::from_ref(&ask),
+            body.resolution().zone(),
+            &mut Budget::unlimited(),
+            &stop,
         );
-        let (edge, t) = match asked {
-            Err(InsertError::Plan(PlanError::Trace {
+        let (edge, t) = match planned {
+            Err(PlanError::Trace {
                 cause: TraceError::Folds { edge, t },
                 ..
-            })) => (edge, t),
+            }) => (edge, t),
+            Err(e) => panic!("{d}: {e:?}"),
+            Ok(_) => panic!("{d}: planned"),
+        };
+        match blend_with(&body, &[ask], &BlendOptions::default(), &mut cx) {
+            Err(InsertError::TooLarge { edge: e, fits, .. }) => {
+                assert_eq!((e, fits), (edge, 0.0), "{d}");
+            }
             Err(e) => panic!("{d}: {e:?}"),
             Ok(_) => panic!("{d}: built"),
-        };
+        }
         let EdgeShape::Curve { curve, .. } = body.edge(edge).unwrap().shape() else {
             panic!("{d}: edge {edge:?} has no curve");
         };

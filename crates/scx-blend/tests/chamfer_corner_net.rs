@@ -172,16 +172,22 @@ fn net(u: KnotVector, points: &[[Point3; 2]], weights: Option<Vec<f64>>) -> Surf
     ))
 }
 
-/// The chord face `s` as five points by two, two conic arcs along each rail that keep the rails'
+/// Conic arcs along each rail of [`in_conics`]. The rails held along the leaning walls are no
+/// conics: two arcs miss them by up to 2.8e-5.
+const ARCS: usize = 8;
+
+/// The chord face `s` as [`ARCS`] conic arcs along each rail that keep the rails'
 /// ends, their directions there and the conics' shoulders: another parametrisation than the
 /// blend's, on the same surface to about a millionth.
 fn in_conics(s: &Surface, over: Extent2d) -> Surface {
     let (lo, hi) = (over.min(), over.max());
-    let us = [lo.x, 0.5 * (lo.x + hi.x), hi.x];
-    let mut rows = vec![[Point3::ORIGIN; 2]; 5];
-    let mut weights = vec![1.0; 10];
+    let us: Vec<f64> = (0..=ARCS)
+        .map(|k| lo.x + (hi.x - lo.x) * (k as f64 / ARCS as f64))
+        .collect();
+    let mut rows = vec![[Point3::ORIGIN; 2]; 2 * ARCS + 1];
+    let mut weights = vec![1.0; 2 * rows.len()];
     for (j, v) in [lo.y, hi.y].into_iter().enumerate() {
-        for k in 0..2 {
+        for k in 0..ARCS {
             let ((a, ta), (b, tb)) = (rail(s, us[k], v), rail(s, us[k + 1], v));
             // where the two tangents pass nearest each other
             let (d, n) = (b - a, ta.cross(tb));
@@ -209,7 +215,12 @@ fn in_conics(s: &Surface, over: Extent2d) -> Surface {
             weights[2 * (2 * k + 1) + j] = rise / (1.0 - rise);
         }
     }
-    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let mut knots = vec![0.0; 3];
+    for k in 1..ARCS {
+        knots.extend([k as f64; 2]);
+    }
+    knots.extend([ARCS as f64; 3]);
+    let u = KnotVector::new(2, knots).unwrap();
     net(u, &rows, Some(weights))
 }
 

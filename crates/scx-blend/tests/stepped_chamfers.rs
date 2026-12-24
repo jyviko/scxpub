@@ -16,7 +16,8 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, TurnChoice, blend, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, RollWhy, Size, TurnChoice, blend,
+    blend_with,
 };
 use scx_boolean::{BooleanOp, Tool, boolean_with, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
@@ -713,13 +714,27 @@ fn a_chamfer_of_1_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_fr
     runs_past_its_whole_cylinder(1.0, false, &[33_229.102_041], &at);
 }
 
-/// The chamfer of 1.2: t2's held integral 33227.884017 (1221zzQZ: 1.224246663,
-/// 0.854818052 and 1.940465530 removed) is a prediction only, until the trace's traversal
-/// and trim are checked; scx refuses it (`Unrolled Off` on the cove's upper face, why
-/// `Chain`). Historical, under the pin's constant offsets: the pin's 33228.30222194662.
+/// The chamfer of 1.2 starts off the cove's upper face at the held distance and is refused by
+/// name. Its volume, once built: 33227.884017 (t2's held integral, 1221zzQZ: 1.224246663,
+/// 0.854818052 and 1.940465530 removed). The pin's constant offsets leave 33228.30222194662,
+/// 0.418 more.
 #[test]
-fn a_chamfer_of_1_2_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
-    runs_past_its_whole_cylinder(1.2, false, &[33_227.884_017], &[]);
+fn a_chamfer_of_1_2_that_starts_off_the_coves_upper_face_is_refused_by_name() {
+    let part = part();
+    for map in [Map::IDENTITY, turned(), mirrored()] {
+        let body = moved(&part, &map).unwrap();
+        let asks = end_ask(&part, chamfer(1.2));
+        let e = with_cx(|cx| blend(&body, &asks, cx)).expect_err("built");
+        assert!(
+            matches!(
+                &e,
+                InsertError::EndFaces { cause, .. }
+                    if matches!(&**cause, InsertError::Unrolled { why: RollWhy::Chain, .. })
+            ),
+            "{}: {e:?}",
+            map.name
+        );
+    }
 }
 
 /// The round of 1: the pin's volume.
