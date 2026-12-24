@@ -6578,15 +6578,15 @@ mod node_tests {
         }
     }
 
-    /// Two bowls that differ by `x y / 60`, their crossing hidden by the rounding to 7.9e-6 from the
+    /// Two shallow bowls that differ by `x y / 60`, their crossing hidden by the rounding to 7.9e-6 from the
     /// node, and an edge 1.15e-5 down the arm: it is walked to that edge. Its graph is shown over 1.6
     /// to 2.1 resolutions alone, which the first step's halvings may pass by.
     #[test]
     fn an_arm_that_ends_just_past_the_resolution_is_there() {
         let r = 1e-5;
         let (bowl, near) = (
-            raised(0.25, 0.0, 0.25, 10.0),
-            raised(0.25, 0.016, 0.25, 10.0),
+            raised(0.025, 0.0, 0.025, 10.0),
+            raised(0.025, 0.016, 0.025, 10.0),
         );
         let (cut, whole) = (above(-1.15 * r), above(-1.0));
         for (s, e) in [
