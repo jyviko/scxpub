@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector3d::Vec3;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 /// A boss narrowing upward by a draft (degrees; a hole where below 0: it widens), of this radius at
@@ -42,7 +43,7 @@ impl Wall {
     /// The solid inside the wall between two heights, its seam `turn` degrees from +x.
     fn solid(self, [lo, hi]: [f64; 2], turn: f64) -> Brep {
         let (s, c) = (fmath::sin(turn.to_radians()), fmath::cos(turn.to_radians()));
-        let f = frame([0.0, 0.0, lo], [0.0, 0.0, 1.0], [c, s, 0.0]);
+        let f = frame(p3(0.0, 0.0, lo), Vec3::Z, Vec3::new(c, s, 0.0));
         let (a, b, h) = (mm(self.radius(lo)), mm(self.radius(hi)), mm(hi - lo));
         with_cx(|cx| {
             if self.draft == 0.0 {

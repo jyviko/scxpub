@@ -252,11 +252,11 @@ if shape == "edge" {
     expect(out, #{ check: "clean", reduced: COMPARED });
     show(out);
 } else if shape == "boss" {
-    let plate = box(frame([-30.0, 0.0, 0.0], Z, X), 60.0, 30.0, 10.0);
+    let plate = box(frame([-30.0, -30.0, 0.0], Z, X), 60.0, 60.0, 10.0);
     let behind = box(frame([-40.0, -40.0, -5.0], Z, X), 80.0, 40.0, 60.0);
     let foot = frame([0.0, 0.0, 6.0], Z, X);
-    let stands = subtract(tapered(foot, disc([0.0, 0.0], 12.0), 20.0, 5.0), behind);
-    let body = union(plate, stands);
+    let stands = tapered(foot, disc([0.0, 0.0], 12.0), 20.0, 5.0);
+    let body = subtract(union(plate, stands), behind);
     expect(body, #{ check: "clean" });
     show(body);
     let rounded = round(body, between(plate, stands), r0, #{ law: rest, smooth: smooth, start: [12.0, 0.0, 10.0] });
