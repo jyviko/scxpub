@@ -953,7 +953,7 @@ fn clear_of(
             s.range_along(d, b)
                 .is_some_and(|r| ((dot(d, p) - r) / own).lo > reach)
         };
-        if past(to) || past(nearest.1) || face.side_of_cell(b) == Some(UvSide::Outside) {
+        if past(to) || past(nearest.1) || off_face(face, b) {
             continue;
         }
         if far <= reach && face.contains_uv(mid) != Some(UvSide::Outside) {
@@ -993,29 +993,12 @@ enum Bound {
     Unproved,
 }
 
-/// Whether the box `b` of `face`'s surface holds no point of the face: its middle is outside,
-/// and the face's boundary stays farther from the middle than the box does.
-fn off_face(
-    face: Face<'_>,
-    b: Extent2d,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BooleanError> {
-    let mid = Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y));
-    if face.contains_uv(mid) != Some(UvSide::Outside) {
-        return Ok(false);
-    }
-    let p = face.surface().point(mid);
-    let Some(bx) = face.surface().box_over(b) else {
-        return Ok(false);
-    };
-    let far = apart_of(&bx, p).hi;
-    for u in face.uses() {
-        if near_edge(u.edge(), p, far, budget, stop)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// Whether the box `b` of `face`'s surface is proved to hold no point of the face, by its
+/// trims in uv and what closes them where one ends short of the next. Never by the edges: a trim
+/// may stand off its edge by its record, so a box farther from every edge than its own
+/// size may still cross the trim. A box not told is not off.
+fn off_face(face: Face<'_>, b: Extent2d) -> bool {
+    face.side_of_cell(b) == Some(UvSide::Outside)
 }
 
 /// Whether no point of `face` within the band stands past the reach from `t`, the surface of one
@@ -1063,7 +1046,7 @@ fn bound(
                 return Ok(Bound::Past(p, None));
             }
         }
-        if off_face(face, b, budget, stop)? {
+        if off_face(face, b) {
             continue;
         }
         let width = |h: Option<Ivl>| h.map_or(f64::INFINITY, |h| h.hi - h.lo);
@@ -1199,7 +1182,7 @@ fn bound_beside(
             // No chain comes to this point of the face, or `t` has no frame near it.
             return Ok(Bound::Unproved);
         }
-        if off_face(face, b, budget, stop)? {
+        if off_face(face, b) {
             continue;
         }
         // Halved the way its heights vary more; where neither way is read, the longer across it.
@@ -2602,8 +2585,188 @@ mod tests {
             let near = Point3::new(1.88 + x, 0.0, 0.0);
             let (mid, ..) = surface_foot(face, Side::A, near, &mut budget, &stop).unwrap();
             let b = Extent2d::from_bounds(mid.x - half, mid.y - half, mid.x + half, mid.y + half);
-            let got = off_face(face, b.unwrap(), &mut budget, &stop).unwrap();
+            let got = off_face(face, b.unwrap());
             assert_eq!(got, off, "{x}");
+        }
+    }
+
+    /// A flat face with a hole whose side at x = 0 in uv has its edge at x = 8, recorded, all
+    /// in units of 1e-6 mm: material from the trim on, the other edges far away.
+    fn displaced() -> Brep {
+        use scx_brep::{
+            Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord, UseGeom,
+            VertexRecord,
+        };
+        use scx_curve::{Curve2, Line2};
+        let doc = scx_brep::Document::default();
+        let mut draft = Draft::new();
+        let out = draft
+            .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+            .unwrap();
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        // Each loop's corners, and the trim of its side that is not its edge's own.
+        let outer = [
+            [-510.0, -510.0],
+            [514.0, -510.0],
+            [514.0, 514.0],
+            [-510.0, 514.0],
+        ];
+        let hole = [
+            [-400.0, -300.0],
+            [-400.0, 300.0],
+            [8.0, 300.0],
+            [8.0, -300.0],
+        ];
+        let loops = [
+            (outer, None),
+            (hole, Some((2, [[0.0, 292.0], [0.0, -292.0]]))),
+        ]
+        .into_iter()
+        .map(|(corners, moved)| {
+            let at = corners.map(|[x, y]| {
+                let p = Point3::new(x * UNIT, y * UNIT, 0.0);
+                (p, draft.add_vertex(VertexRecord::new(p)).unwrap())
+            });
+            let uses = (0..4)
+                .map(|i| {
+                    let ((p, a), (q, b)) = (at[i], at[(i + 1) % 4]);
+                    let shape = EdgeShape::Curve {
+                        curve: Curve::Line(scx_curve::Line::new(p, q - p).unwrap()),
+                        interval: whole,
+                    };
+                    let edge = draft.add_edge(EdgeGeom::new(shape, [a, b])).unwrap();
+                    let trim = moved.filter(|m| m.0 == i).map(|m| m.1);
+                    let [a, b] = trim
+                        .unwrap_or([corners[i], corners[(i + 1) % 4]])
+                        .map(|[x, y]| Point2::new(x * UNIT, y * UNIT));
+                    let geom = UseGeom::Pcurve {
+                        curve: Curve2::Line(Line2::new(a, b - a).unwrap()),
+                        interval: whole,
+                    };
+                    let mut used = EdgeUse::new(edge, Sense::Forward, geom);
+                    used.bound = trim.map(|_| {
+                        std::sync::Arc::new(Recorded {
+                            // The ends are 8 off both ways.
+                            acc: Accuracy::new(Length::from_mm(11.4 * UNIT)).unwrap(),
+                            basis: scx_num::cert::Basis::Stated,
+                        })
+                    });
+                    used
+                })
+                .collect();
+            LoopRecord::new(uses)
+        })
+        .collect();
+        let surface = Surface::Plane(Plane::new(Frame::WORLD));
+        draft
+            .add_face(FaceRecord::new(surface, [out, out], loops))
+            .unwrap();
+        draft.finish(&doc).unwrap().0
+    }
+
+    const UNIT: f64 = 1e-6;
+
+    /// A box is off a face by the face's trims, not by its edges, which may stand off them: one
+    /// whose middle is farther from the edge than its corners still holds what lies between
+    /// (row PF6666, review 1239W).
+    #[test]
+    fn a_box_over_a_trim_off_its_edge_is_on_the_face() {
+        let body = displaced();
+        let face = body.faces().next().unwrap();
+        for ([x0, y0, x1, y1], off) in [
+            // The middle is 40 from the edge and 34.06 from the corners.
+            ([-66.0, -2.0, 2.0, 2.0], false),
+            ([-66.0, -2.0, -1.0, 2.0], true),
+            // Over what joins the trim's end to the next one's start, 4 from the nearest edge.
+            ([1.0, 294.0, 4.0, 298.0], false),
+            ([1.0, 296.0, 3.0, 298.0], true),
+        ] {
+            let b = Extent2d::from_bounds(x0 * UNIT, y0 * UNIT, x1 * UNIT, y1 * UNIT);
+            assert_eq!(off_face(face, b.unwrap()), off, "{x0} {y0} {x1} {y1}");
+        }
+    }
+
+    /// A dip past the reach of 10 that is within 1.8 of (0.1, 6), so on the face only between the
+    /// trim at 0 and 1.9, short of the edge at 8: seen, past a ball and past a net (row
+    /// PF6666, review 1239W).
+    #[test]
+    fn a_dip_between_a_trim_and_its_edge_is_seen() {
+        use scx_brep::{Draft, FaceRecord, RegionId, ShellRecord};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let (x, y, wide) = (0.1, 6.0, 1.8);
+        let body = displaced();
+        let face = body.faces().next().unwrap();
+        let band = Extent3d::from_corners(
+            Point3::new(-20.0 * UNIT, -14.0 * UNIT, -UNIT),
+            Point3::new(20.0 * UNIT, 26.0 * UNIT, UNIT),
+        )
+        .unwrap();
+        // A ball of radius 12.5 about a point over the plane.
+        let ball = {
+            let up = (2.5_f64 * 2.5 - wide * wide).sqrt();
+            let at = Point3::new(x * UNIT, y * UNIT, up * UNIT);
+            let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let r = Length::from_mm(12.5 * UNIT);
+            let s = Surface::Sphere(Sphere::new(f, r, Sense::Forward).unwrap());
+            let mut draft = Draft::new();
+            let out = draft
+                .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+                .unwrap();
+            draft
+                .add_face(FaceRecord::new(s, [out, out], vec![]))
+                .unwrap();
+            draft.finish(&scx_brep::Document::default()).unwrap().0
+        };
+        // The bowl z = 0.04 (r^2 - 1.8^2) - 10 about the same place, over 60 each way.
+        let bend = 0.04;
+        let bowl = {
+            let square = |c: f64| {
+                let (a, b) = (-60.0 - c, 60.0 - c);
+                [a * a, a * b, b * b]
+            };
+            let (xs, ys) = (square(x), square(y));
+            let mut points = Vec::new();
+            for (i, u) in [-60.0, 0.0, 60.0].into_iter().enumerate() {
+                for (j, v) in [-60.0, 0.0, 60.0].into_iter().enumerate() {
+                    let z = bend * (xs[i] + ys[j] - wide * wide) - 10.0;
+                    points.push([u * UNIT, v * UNIT, z * UNIT]);
+                }
+            }
+            let knots = || KnotVector::new(2, vec![-60.0, -60.0, -60.0, 60.0, 60.0, 60.0]);
+            let net = Net::new(3, 3, points).unwrap();
+            let net = NurbsSurface::new(knots().unwrap(), knots().unwrap(), net, None).unwrap();
+            whole_sheet(&net, 60.0, [-60.0, 60.0])
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for (tool, past) in [(&ball, -1.0), (&bowl, 1.0)] {
+            let sheet = Sheet::new(tool, Side::B);
+            let on = tool.faces().next().unwrap();
+            let by = BTreeSet::from([on.id()]);
+            let than = Against {
+                from: &sheet,
+                by: &by,
+                past,
+                reach: 10.0 * UNIT,
+                band: &band,
+            };
+            let got = if past < 0.0 {
+                bound(face, on.surface(), &than, &mut budget, &stop)
+            } else {
+                // Where the bowl comes up through the plane.
+                let far = x + (10.0 / bend + wide * wide).sqrt();
+                let cut = |_: &mut Budget| {
+                    let on_face = Point2::new(far * UNIT, y * UNIT);
+                    Ok(Some([on_face, Point2::new(far, y)]))
+                };
+                bound_beside(face, on.surface(), &than, cut, &mut budget, &stop)
+            };
+            let Bound::Past(p, _) = got.unwrap() else {
+                panic!("past {past}: not seen");
+            };
+            let (px, py) = (p.x / UNIT, p.y / UNIT);
+            let aside = (px - x) * (px - x) + (py - y) * (py - y);
+            assert!(px > 0.0 && aside < wide * wide, "{p:?}");
         }
     }
 
