@@ -62,6 +62,7 @@ mod faceface;
 mod filled;
 mod film;
 mod foot_along;
+mod footprint;
 mod geom;
 mod given;
 mod grazing;

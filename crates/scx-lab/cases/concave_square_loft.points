@@ -505,6 +505,7 @@ point leave_first
   note Failure: only the base leaves at its angle; pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
   row PF6126
   mode sample
+  runs full
   param a0 15.0
   param a1 30.0
   param bot 0.0
@@ -527,6 +528,7 @@ point leave_first_nurbs
   note NURBS twin of leave_first: Failure: only the base leaves at its angle; pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
   row PF6126
   mode sample
+  runs full
   param a0 15.0
   param a1 30.0
   param bot 0.0

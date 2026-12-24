@@ -918,17 +918,6 @@ impl Draft {
         self.t.leaving_out().removed.push(r);
     }
 
-    /// Raises the bound of the feature at `at` of [`Draft::removed`] to `bound`, where it is less:
-    /// an operation that knows more of what a step of it left out than the step did (PF7149's
-    /// moves, until PF7541). Nothing where there is no such feature or `bound` is NaN.
-    pub fn raise_removed(&mut self, at: usize, bound: f64) {
-        if let Some(r) = self.t.leaving_out().removed.get_mut(at)
-            && bound > r.bound
-        {
-            r.bound = bound;
-        }
-    }
-
     /// [`Draft::note_removed`] of a feature collapsed into the contact `piece`
     /// ([`Brep::removed_on`]), which the draft's `edges` lie along ([`Brep::removed_along`]).
     /// The faces at the edges are its two walls, on two surfaces between them: the contact stays an

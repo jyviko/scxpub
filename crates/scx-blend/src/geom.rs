@@ -1543,8 +1543,8 @@ pub enum GeomError {
     /// The tolerance is not finite and above zero, or a march's gap from its surfaces is
     /// not an accuracy (not finite and at least zero).
     Tolerance,
-    /// A rolling ball of varying radius closed on itself, or not cut by end faces at each
-    /// end (research 80 rows `BL56c`, `BL7n-b`, `PF1092`): the envelope's joins and corners
+    /// A rolling ball of varying radius closed on itself, or not cut by end faces or a smooth
+    /// vertex's cap at each end (research 80 rows `BL56c`, `BL7n-b`, `PF1092`): the envelope's joins and corners
     /// are not built.
     RollingBallLaw {
         /// The traced edge.
@@ -2647,7 +2647,8 @@ enum EndAt {
     /// edge, whose unit tangent there toward the vertex is given in support order.
     OpenHermite(VertexId, [Vec3; 2]),
     /// A smooth vertex's cap on the plane square to the edge, whose rails cross it apart from
-    /// the vertex's spine parameter (row `PF973`): the round cut by that plane is the rib. The
+    /// the vertex's spine parameter (row `PF973`), or whose ball changes its radius (row
+    /// `PF6401`): the round cut by that plane is the rib. The
     /// face is the cap's first support, named in a refusal.
     Square(VertexId, FaceId, Frame),
     /// A roll-on's section at a smooth seam (row `BL47b`): the join and the crossing.
@@ -3375,9 +3376,11 @@ fn ready(
         *slot = match plan.corner(v).map(crate::Corner::kind) {
             Some(CornerKind::End(EndKind::AtSmooth { .. })) => {
                 let at_v = tv.get(end).copied();
+                // a ball whose radius changes touches along a circle that leans off the cap's
+                // plane: that plane's cut of the round is the rib (row PF6401)
                 if let Some(cap) = crate::corner::smooth_cap(body, plan, v, e)
                     && let Surface::Plane(p) = &cap.plane
-                    && cap.spokes.iter().any(|s| Some(s.t) != at_v)
+                    && (law_varies(blend) || cap.spokes.iter().any(|s| Some(s.t) != at_v))
                 {
                     *plane = Some((cap.spokes[0].face, cap.spokes.map(|s| s.t)));
                     *sq = Some(*p.frame());
@@ -4144,12 +4147,14 @@ fn ready(
     }
     // a rolling ball of varying radius is its exact cone (row BL56c), or elsewhere the net
     // of its touch circles (row PF1092), and each end cut by an end face (or two, row
-    // `BL7n-b`), not a section of the cross-section round, or a law corner's (row PT200)
+    // `BL7n-b`) or a smooth vertex's cap (row PF6401), not a section of the cross-section round, or a law corner's (row PT200)
     if law_varies(blend)
         && (run.closed().is_some()
             || !ends.iter().zip(kinds).all(|(at, kind)| {
-                matches!(at, EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::OnPlane(..))
-                    || kind == Some(CornerKind::End(EndKind::Vanishes))
+                matches!(
+                    at,
+                    EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::OnPlane(..) | EndAt::Square(..)
+                ) || kind == Some(CornerKind::End(EndKind::Vanishes))
                     || (matches!(at, EndAt::Corner(..))
                         && kind == Some(CornerKind::Join(JoinKind::Plain))
                         && match at {
@@ -8921,8 +8926,29 @@ impl Ctx<'_> {
                     return Ok(false);
                 };
                 for h in hits {
-                    let CurveSurfaceHit::Point { point, .. } = h else {
-                        return Ok(false);
+                    let point = match h {
+                        CurveSurfaceHit::Point { point, .. } => point,
+                        // the rail runs along the cut's surface there, as a round as wide as
+                        // its wall ends along the wall's far edge, on the face across it: the
+                        // cut, on that surface too, is clear where the two are proved to come
+                        // near each other at the rail's end alone (row `PF7063`)
+                        // perf: one search of the cut against the rail's stretch
+                        CurveSurfaceHit::Overlap { t } => {
+                            let (run, cut) = (rail.curve(), rib.curve());
+                            match run.meets_only_at(
+                                t,
+                                cut,
+                                rib.over(),
+                                reach,
+                                l,
+                                2.0 * reach,
+                                self.stop,
+                            ) {
+                                Ok(true) => continue,
+                                Ok(false) => return Ok(false),
+                                Err(_) => return Err(GeomError::Stopped),
+                            }
+                        }
                     };
                     if (point - l).length() <= reach {
                         continue;

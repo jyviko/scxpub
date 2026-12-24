@@ -109,6 +109,7 @@ use scx_surface::{
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod across;
+mod beside;
 mod cap;
 impl scx_brep::Located for ReplaceRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
@@ -4819,6 +4820,7 @@ impl Work<'_, '_> {
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
+        let into = self.round_sides(v);
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
@@ -4836,17 +4838,12 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                let run = run.as_ref().filter(|_| {
-                    !self.new.contains_key(&t)
-                        || !parallel_circle_cut(
-                            c,
-                            body.face(t).map(Face::surface),
-                            &s,
-                            old,
-                            self.tol,
-                        )
-                });
-                match self.hit_contact(c, &s, (old, run), (&prefer, &touching), corners) {
+                // a cut that crossed the circle here runs on along its own branch
+                let across = self.new.contains_key(&t)
+                    && parallel_circle_cut(c, body.face(t).map(Face::surface), &s, old, self.tol);
+                let run = run.as_ref().filter(|_| !across);
+                let into = if across { &[] } else { into.as_slice() };
+                match self.hit_contact(c, &s, (old, run), (&prefer, &touching, into), corners) {
                     Ok(Some((at, p, HitContact::Crossing))) => {
                         found = Some(p);
                         // The crossing's own parameter, on the run itself: no other occurrence
@@ -5160,7 +5157,7 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         Ok(self
-            .hit_contact(c, s, (old, None), (prefer.as_slice(), &[]), corners)?
+            .hit_contact(c, s, (old, None), (prefer.as_slice(), &[], &[]), corners)?
             .map(|(_, p, _)| p))
     }
 
@@ -5172,18 +5169,26 @@ impl Work<'_, '_> {
     /// into a round it was tangent to cuts the round's arc, not the circle past it, PF1430).
     /// With `touching`, two moved faces tangent at the vertex ([`Self::touching_at`]), a hit
     /// whose lead in nearness is less than how much farther it lies past those faces' own
-    /// domains gives way first (row PF2571).
+    /// domains gives way first (row PF2571). Beside the ruling of a round that stays, `into` the
+    /// way into its face there ([`Self::round_sides`]), a hit on the other side of it gives way
+    /// to one on the face's.
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
         (old, run): (Point3, Option<&Extent1d>),
-        (prefer, touching): (&[Point3], &[FaceId]),
+        (prefer, touching, into): (&[Point3], &[FaceId], &[Vec3]),
         corners: &[Point3; 8],
     ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
         let Some(mut hits) = self.crossings(c, s, old, corners)? else {
             return Ok(None);
         };
+        if !into.is_empty() && hits.len() > 1 {
+            let faces = |p: Point3| into.iter().all(|&d| (p - old).dot(d) > self.tol);
+            if hits.iter().any(|&(_, p, _)| faces(p)) {
+                hits.retain(|&(_, p, _)| faces(p));
+            }
+        }
         // Where two moved faces touch at the vertex their offsets' meet is near tangent, and
         // the faces' continuations past their sides can meet it again beside it (a second
         // strand joined to the meet's in a V at the continuations' joint, the slot loft's
@@ -6537,6 +6542,14 @@ fn gap(faces: Vec<FaceId>, cause: GapCause) -> ReplaceRefusal {
     ReplaceRefusal::GapDoesNotClose { faces, cause }
 }
 
+/// The sine two unit normals may differ by and still be one plane's, moved parallel to itself.
+const SAME_DIRECTION: f64 = 64. * f64::EPSILON;
+
+/// Whether unit `a` and `b` are parallel to rounding.
+fn same_direction(a: Vec3, b: Vec3) -> bool {
+    a.cross(b).length() <= SAME_DIRECTION
+}
+
 /// Parallel plane cuts of a circle have two branches on opposite sides
 /// of a fixed diameter. At a transverse junction the nearer hit continues
 /// the old branch, even past the trim. Preferring a far hit on the old
@@ -6555,9 +6568,8 @@ fn parallel_circle_cut(
     };
     let n = from.frame().z().as_vec();
     let side = n.cross(circle.frame().z().as_vec());
-    let eps = 64. * f64::EPSILON;
-    n.cross(to.frame().z().as_vec()).length() <= eps
-        && side.length() > eps
+    same_direction(n, to.frame().z().as_vec())
+        && side.length() > SAME_DIRECTION
         && (old - circle.frame().origin()).dot(side).abs() > tol * side.length()
 }
 

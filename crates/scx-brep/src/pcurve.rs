@@ -1117,15 +1117,35 @@ impl Draft {
             EdgeShape::Curve { curve, interval } => {
                 let interval = *interval;
                 // The pin's glue keeps a NURBS curve's recorded trim curve on a NURBS face
-                // (`glue_edges_general`); it drops the curve onto the surface (`pcurve_of`'s
-                // iso line) only where it builds one anew.
+                // (`glue_edges_general`), and its offset of a face the source's uv curve on the
+                // offset surface (`offset_surface_rail`); it drops the curve onto the surface
+                // (`pcurve_of`'s iso line) only where it builds one anew. A drop finds one of a
+                // closed surface's two ends for both uses of its seam, and an offset records no
+                // closure to move the second by (row PF7493); a blend's exact net records it, and
+                // its edges are dropped. On an offset a record is kept only where it is
+                // certified, else the gap is searched (row PF2495).
                 let kept = match (&given, curve, surface) {
-                    (Some(g), Curve::Nurbs(_), Surface::Nurbs(_)) => Some(g),
+                    (Some(g), Curve::Nurbs(_), Surface::Nurbs(_)) => Some(g.clone()),
+                    (Some(g), Curve::Nurbs(_), Surface::Procedural(p))
+                        if matches!(p.definition(), Definition::Offset(_)) =>
+                    {
+                        Some(Given {
+                            bound: g
+                                .bound
+                                .clone()
+                                .filter(|r| matches!(r.basis, Basis::Certified(_))),
+                            ..g.clone()
+                        })
+                    }
                     _ => None,
                 };
                 let (pc, projected, bound, proof) = if let Some(g) = kept {
-                    let bound = given_bound(g, surface, curve, interval, (zone, face), re, proofs)?;
-                    (g.pcurve.clone(), false, bound, None)
+                    // a record not certified is not taken for the gap, but may cover it (PF7470)
+                    let bound = within_given(
+                        given_bound(&g, surface, curve, interval, (zone, face), re, proofs),
+                        given.as_ref(),
+                    )?;
+                    (g.pcurve, false, bound, None)
                 } else {
                     let mut exact = pcurve_standing(curve, surface, interval, res);
                     // An exact chart form ending at a pole whose angle turns there (a weld's
@@ -1387,7 +1407,8 @@ fn off_surfaces(r: Option<&Recorded>) -> Option<&Recorded> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. } => true,
+        | Basis::Decided { .. }
+        | Basis::Several(_) => true,
     })
 }
 
@@ -1884,7 +1905,8 @@ fn seam_moved_bound(
                 | Basis::Stated
                 | Basis::Sampled { .. }
                 | Basis::Deferred { .. }
-                | Basis::Decided { .. } => true,
+                | Basis::Decided { .. }
+                | Basis::Several(_) => true,
             }
     };
     Ok(match u.bound.as_deref() {
@@ -2285,7 +2307,8 @@ fn widened(bound: Option<&Recorded>, by: f64) -> Option<Arc<Recorded>> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     Some(Arc::new(Recorded {
         acc: Accuracy::new(grow(r.acc.length()))?,
@@ -3007,8 +3030,8 @@ fn certified(gap: Length) -> Option<Arc<Recorded>> {
     })
 }
 
-/// The record `found` for an exact form's use, or, where its gap is not proved within the
-/// edge's reach, the record its caller gave the use, where that covers the proved upper end of
+/// The record `found` for an exact form's use, or a kept trim's on an offset face, or, where
+/// its gap is not proved within the edge's reach, the record its caller gave the use, where that covers the proved upper end of
 /// the gap (whatever its basis: the search is what holds it). A caller that raised a use to the
 /// gap a [`PcurveWriteError::PastReach`] named gives it back so, and the use is written with the
 /// wider bound it states (PF7470: a saved trim along a side of an offset face, whose gap is
@@ -3146,7 +3169,8 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     Some(Arc::new(Recorded {
         acc: Accuracy::new(bound)?,
@@ -3285,7 +3309,8 @@ fn covering(
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. } => record.acc.length().mm(),
+        | Basis::Decided { .. }
+        | Basis::Several(_) => record.acc.length().mm(),
     };
     // A sixteenth of it, so that a form well inside is seen to be.
     // perf: no finer than a millionth of the zone: searched to the samples' rounding, a circle's

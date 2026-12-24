@@ -169,8 +169,8 @@ use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
     ArcForm, CurvatureJump, InnerJoin, IsoAchieved, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec,
-    MatchedStation, Neighbour, PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill,
-    n_sided, n_sided_tangent, stands_as_height_field,
+    MatchedStation, Neighbour, PatchError, PatchSide, RingBreak, RingEdge, Tangency, coons,
+    fill_matched, iso_fill, n_sided, n_sided_tangent, ring_breaks, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -1344,15 +1344,37 @@ struct FaceAcross<'a> {
 }
 
 impl<'a> MatchSide<'a> {
-    /// The part of the side between fractions `lo` and `hi` of its run, run the same way.
-    fn part(&self, lo: f64, hi: f64) -> Option<MatchSide<'a>> {
-        // The run's own end exactly at its end.
-        let at = |t: f64| match (t >= 1.0, self.sense) {
-            (true, Sense::Forward) => self.interval.max(),
-            (true, Sense::Reversed) => self.interval.min(),
-            (false, _) => self.at(t),
+    /// The side cut where the ring's `breaks` on it lie, in the run's order: each piece with
+    /// the fraction of the run it starts at.
+    ///
+    /// The run's two ends stay the interval's own to the bit, and a break on one of the curve's
+    /// knots is cut at that knot as the break carries it: a cut a rounding off it leaves the
+    /// piece a span of that rounding, which no solve can take (row PF7479). No knot is looked
+    /// for here, since on a chart far from zero the one next to a trim's end may be the trim's
+    /// neighbour and not its end.
+    fn cut(&self, breaks: &[RingBreak]) -> Option<Vec<(f64, MatchSide<'a>)>> {
+        let (start, end) = match self.sense {
+            Sense::Forward => (self.interval.min(), self.interval.max()),
+            Sense::Reversed => (self.interval.max(), self.interval.min()),
         };
-        let (a, b) = (at(lo), at(hi));
+        let mut cuts = vec![(0.0, start)];
+        cuts.extend(
+            breaks
+                .iter()
+                .filter(|b| b.at > 0.0)
+                .map(|b| (b.at, b.knot.unwrap_or_else(|| self.at(b.at)))),
+        );
+        cuts.sort_by(|p, q| p.0.total_cmp(&q.0));
+        cuts.dedup();
+        let ends = cuts.iter().skip(1).map(|c| c.1).chain([end]);
+        cuts.iter()
+            .zip(ends)
+            .map(|(&(at, from), to)| Some((at, self.part(from, to)?)))
+            .collect()
+    }
+
+    /// The part of the side from the curve's parameter `a` to `b`, run the same way.
+    fn part(&self, a: f64, b: f64) -> Option<MatchSide<'a>> {
         Some(MatchSide {
             curve: self.curve,
             interval: Extent1d::new(a.min(b), a.max(b))?,
@@ -1638,28 +1660,51 @@ fn place_matched(
         // patch_edges against the pin's patch_edges_report: box top 1.25e8 against 0.72e8
         // (1.74x), cylinder end ring 1.64e9 against 1.42e9 (1.15x); hexagon, not measured
         // since the edges stay the body's own (PF6637), 4.72e8 against 2.05e8 (2.31x).
-        // The pin's pieces (`kernel::fill::loop_pieces`): a loop of one edge in four equal
-        // pieces of its parameter, of two edges in two each.
-        let per = match n {
-            1 => 4,
-            2 => 2,
-            _ => 1,
-        };
-        let mut pieces = Vec::with_capacity(n * per);
-        for side in &sides {
-            for j in 0..per {
-                let (lo, hi) = (j as f64 / per as f64, (j + 1) as f64 / per as f64);
-                let mut piece = side.part(lo, hi).ok_or_else(defect)?;
+        // Fewer than three corners: the ring's four sides, stretches of the loop of about one
+        // length (the pin's `ring_sides`, #27981). Each edge is cut where a side starts inside
+        // it, on its own knots where they are near: a cut at a quarter of its parameter left a
+        // sliver of a span beside a knot, and equations no solve could take (row PF7479).
+        let edges_of: Vec<RingEdge<'_>> = sides
+            .iter()
+            .map(|s| RingEdge {
+                curve: s.curve,
+                interval: s.interval,
+                sense: s.sense,
+            })
+            .collect();
+        let breaks = ring_breaks(&edges_of, &corner);
+        let mut pieces = Vec::with_capacity(n + 4);
+        // The edge each piece is cut from, and the piece each of the ring's sides starts at.
+        let mut per_edge = Vec::with_capacity(n);
+        let mut ring = breaks.map(|_| [0usize; 4]);
+        for (k, side) in sides.iter().enumerate() {
+            let on: Vec<RingBreak> = breaks
+                .iter()
+                .flatten()
+                .filter(|b| b.edge == k)
+                .copied()
+                .collect();
+            let cut = side.cut(&on).ok_or_else(defect)?;
+            per_edge.push(cut.len());
+            for (at, mut piece) in cut {
                 // From G2 the general fill reads each face's height jet to the order asked
                 // (PF1848, PF3029).
                 if let Some(face) = piece.across.as_mut() {
                     face.jet = (continuity.order() >= 2).then_some(continuity.order());
                 }
+                for (slot, _) in ring
+                    .iter_mut()
+                    .flatten()
+                    .zip(breaks.iter().flatten())
+                    .filter(|(_, b)| b.edge == k && b.at == at)
+                {
+                    *slot = pieces.len();
+                }
                 pieces.push(piece);
             }
         }
         let piece_corner = corners(&pieces)?;
-        let Some(layout) = IsoLayout::of(&piece_corner) else {
+        let Some(layout) = IsoLayout::of(&piece_corner, ring) else {
             // A crown or points have no other fill: the general fill's refusal of the layout.
             // A plain G1 loop with no layout here (fewer than three corners, not four
             // edges) is the caller's tangent n-sided patch, chosen from the corners before
@@ -1703,7 +1748,8 @@ fn place_matched(
         // Each piece's whole edge: a piece of an arc edge is cut from the edge's held form.
         let wholes: Vec<Extent1d> = sides
             .iter()
-            .flat_map(|s| core::iter::repeat_n(s.interval, per))
+            .zip(&per_edge)
+            .flat_map(|(s, count)| core::iter::repeat_n(s.interval, *count))
             .collect();
         let spec = IsoSpec {
             tol,
@@ -1718,11 +1764,12 @@ fn place_matched(
             // against the pin's `patch_edges_with` through a point at G0: lens 1.17G (pin
             // 0.86G), snow 10.9G (pin 10.3G; main took 55.6G to refuse); a whole circle as
             // main (G1 4.10G against the pin's 1.19G, row PF4909).
-            arcs: if per == 1 {
+            arcs: if pieces.len() == n {
                 ArcForm::Held
             } else {
                 ArcForm::Pieces(&wholes)
             },
+            ring,
         };
         let made = PlainCx::metered(budget, &doc, stop, |cx| {
             iso_fill(&patch_sides, &mut piece_stations, &spec, cx)
@@ -1742,11 +1789,11 @@ fn place_matched(
         // One patch is joined by its corners; the others by their pieces, each run's in its
         // order.
         let by_run = (layout != IsoLayout::One).then(|| {
-            made.faces
-                .borders
-                .chunks(per)
-                .map(|c| c.iter().flatten().copied().collect::<Vec<_>>())
-                .collect::<Vec<_>>()
+            let mut borders = made.faces.borders.iter();
+            per_edge
+                .iter()
+                .map(|c| borders.by_ref().take(*c).flatten().copied().collect())
+                .collect::<Vec<Vec<_>>>()
         });
         let joined = join_in(
             body,
@@ -2743,4 +2790,101 @@ fn neighbour_joins(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A line of 10 mm on `[base, base + 1]`, with knots at `inner`.
+    fn line(base: f64, inner: &[f64]) -> Curve {
+        let mut knots = vec![base, base];
+        knots.extend(inner);
+        knots.extend([base + 1.0, base + 1.0]);
+        let points = knots[1..knots.len() - 1]
+            .iter()
+            .map(|k| [10.0 * (k - base), 0.0, 0.0])
+            .collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+    }
+
+    fn side(curve: &Curve, a: f64, b: f64, sense: Sense) -> MatchSide<'_> {
+        MatchSide {
+            curve,
+            interval: Extent1d::new(a, b).unwrap(),
+            sense,
+            across: None,
+        }
+    }
+
+    /// The pieces' ends in the run's order, each piece run `sense`'s way.
+    fn ends(pieces: &[(f64, MatchSide<'_>)], sense: Sense) -> Vec<[f64; 2]> {
+        pieces
+            .iter()
+            .map(|(_, p)| {
+                assert_eq!(p.sense, sense);
+                match sense {
+                    Sense::Forward => [p.interval.min(), p.interval.max()],
+                    Sense::Reversed => [p.interval.max(), p.interval.min()],
+                }
+            })
+            .collect()
+    }
+
+    /// The chart's start far from zero, and its step there: 2^-18, 3.8e-5 mm on the line.
+    const FAR: f64 = 17_179_869_184.0;
+    const STEP: f64 = 1.0 / 262_144.0;
+
+    /// A trim one step inside its curve's first and last knots keeps its own ends to the bit,
+    /// whole and cut, on a chart from 0 and on one from 2^34, whichever way it runs. (Its ends
+    /// were moved onto the knots beside them, 3.8e-5 mm away, on the far chart alone.)
+    #[test]
+    fn a_trim_beside_a_knot_keeps_its_own_ends() {
+        for base in [0.0, FAR] {
+            let c = line(base, &[]);
+            let (a, b) = (base + STEP, base + 1.0 - STEP);
+            for (sense, run) in [(Sense::Forward, [a, b]), (Sense::Reversed, [b, a])] {
+                let s = side(&c, a, b, sense);
+                assert_eq!(ends(&s.cut(&[]).unwrap(), sense), [run], "{base} {sense:?}");
+                let half = RingBreak {
+                    edge: 0,
+                    at: 0.5,
+                    knot: None,
+                };
+                let cut = s.cut(&[half]).unwrap();
+                assert_eq!((cut[0].0, cut[1].0), (0.0, 0.5));
+                let m = base + 0.5;
+                let want = [[run[0], m], [m, run[1]]];
+                assert_eq!(ends(&cut, sense), want, "{base} {sense:?}");
+            }
+        }
+    }
+
+    /// Of two knots one step apart, the one the break was put on is the one cut at.
+    #[test]
+    fn a_cut_at_one_of_two_close_knots_is_at_that_one() {
+        for base in [0.0, FAR] {
+            let pair = [base + 0.25, base + 0.25 + STEP];
+            let c = line(base, &pair);
+            let (a, b) = (base, base + 1.0);
+            for (sense, run) in [(Sense::Forward, [a, b]), (Sense::Reversed, [b, a])] {
+                for knot in pair {
+                    let at = (knot - run[0]).abs();
+                    let on = RingBreak {
+                        edge: 0,
+                        at,
+                        knot: Some(knot),
+                    };
+                    let cut = side(&c, a, b, sense).cut(&[on]).unwrap();
+                    let want = [[run[0], knot], [knot, run[1]]];
+                    assert_eq!(ends(&cut, sense), want, "{base} {sense:?}");
+                }
+            }
+        }
+    }
 }

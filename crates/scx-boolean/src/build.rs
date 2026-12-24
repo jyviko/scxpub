@@ -29,6 +29,7 @@
 //!   keep a piece there, each such piece gets a point loop at the touch's vertex
 //!   ([`cells::touches`]).
 
+use core::f64::consts::TAU;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -49,6 +50,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
@@ -173,8 +175,11 @@ pub(crate) fn loses(
 /// loop that passes its one end on `p`'s boundary. `e` then bounds `p` twice beside the
 /// other side's two faces, the edge of four fins in radial order that D5 builds and the
 /// seam case already gives (75 BO31 as built): where the line lies no longer decides the
-/// outcome. `false` where the slit has no such place (both ends on `p`'s boundary, an end
-/// it passes twice, a closed `e`) or no exact pcurve on `p`: the contact is then refused.
+/// outcome. A boundary that passes the end more than once (a seam crossed there, or another
+/// slit's end) takes it at the one corner it leaves into ([`corner_takes`], row PF7624: a
+/// ring's touch crossed by the ring's own seam). `false` where the slit has no such place (both
+/// ends on `p`'s boundary, no one corner, a closed `e`) or no exact pcurve on `p`: the contact is
+/// then refused.
 #[allow(clippy::too_many_arguments)]
 fn slit(
     m: &mut Imprint,
@@ -219,11 +224,10 @@ fn slit(
     }
     let [a0, a1] = &arrive;
     // Out from the boundary end and back, or both ways from the start for a loop alone.
-    let (seq, at) = match (a0.as_slice(), a1.as_slice()) {
-        ([], []) => ([(e, Sense::Forward), (e, Sense::Reversed)], None),
-        ([at], []) => ([(e, Sense::Forward), (e, Sense::Reversed)], Some(*at)),
-        ([], [at]) => ([(e, Sense::Reversed), (e, Sense::Forward)], Some(*at)),
-        _ => return Ok(false),
+    let (seq, passes) = match (a0.is_empty(), a1.is_empty()) {
+        (_, true) => ([(e, Sense::Forward), (e, Sense::Reversed)], a0),
+        (true, false) => ([(e, Sense::Reversed), (e, Sense::Forward)], a1),
+        (false, false) => return Ok(false),
     };
     // A contact off the face within the coincidence (a cylinder sunk 1e-5 into a flat face:
     // its tangent line stands the tolerance off the face, no exact pcurve) is fitted as the
@@ -284,6 +288,19 @@ fn slit(
     };
     let Some(mut lr) = written.pop() else {
         return Err(defect());
+    };
+    let at = match passes.as_slice() {
+        [] => None,
+        [at] => Some(*at),
+        many => {
+            let rec = m.draft.face(p).ok_or_else(defect)?.record();
+            let first = lr.uses.first().ok_or_else(defect)?;
+            let mut takes = many.iter().filter(|at| corner_takes(rec, **at, first));
+            let (Some(at), None) = (takes.next(), takes.next()) else {
+                return Ok(false);
+            };
+            Some(*at)
+        }
     };
     // Where the slit's uv must start: the arriving use's end, or for a loop alone the
     // face's own uv of the contact's middle.
@@ -1313,7 +1330,7 @@ fn selected(
         m.draft.note_removed(Removed {
             how: film.how,
             area: film.area,
-            bound: film.area * ops.a.resolution().zone().mm(),
+            bound: film.volume,
         });
         filmed.insert(film.faces);
     }
@@ -1373,7 +1390,7 @@ fn selected(
             m.draft.note_removed(Removed {
                 how: Removal::Closed,
                 area: dent.area,
-                bound: dent.area * zone,
+                bound: dent.volume,
             });
         }
     }
@@ -4360,6 +4377,56 @@ fn use_end(u: &EdgeUse, end: bool) -> Point2 {
     }
 }
 
+/// The direction of travel of `u`'s image in uv where it starts, or where it ends (`end`).
+/// `None` for a point use.
+fn use_dir(u: &EdgeUse, end: bool) -> Option<Vec2> {
+    let UseGeom::Pcurve { curve, interval } = &u.geom else {
+        return None;
+    };
+    let forward = u.sense == Sense::Forward;
+    let d = if end == forward {
+        curve.tangent_dir(interval.max(), Approach::Below)
+    } else {
+        curve.tangent_dir(interval.min(), Approach::Above)
+    }?
+    .as_vec();
+    Some(if forward { d } else { -d })
+}
+
+/// Whether `cut`, a use leaving the vertex the use `(l, i)` of `rec` arrives at, leaves it into
+/// the face there: between that use's way back and the next use of its loop, counter-clockwise
+/// in uv from the next one (a face lies left of its uses). Not within [`pinch::TIED`] of either,
+/// where a rounding would say which side it is on. Two sides within it of each other are a
+/// spur's tip, the face all round it, only where they are one edge there and back on one image;
+/// otherwise a wedge too narrow to tell from a slit, which takes nothing.
+fn corner_takes(rec: &FaceRecord, (l, i): (usize, usize), cut: &EdgeUse) -> bool {
+    let Some(uses) = rec.loops.get(l).map(|lp| &lp.uses) else {
+        return false;
+    };
+    let (Some(here), Some(next)) = (uses.get(i), uses.get(i + 1).or_else(|| uses.first())) else {
+        return false;
+    };
+    let (Some(back), Some(out), Some(x)) = (
+        use_dir(here, true),
+        use_dir(next, false),
+        use_dir(cut, false),
+    ) else {
+        return false;
+    };
+    let turn = |d: Vec2| {
+        let a = fmath::atan2(out.cross(d), out.dot(d));
+        if a < 0.0 { a + TAU } else { a }
+    };
+    let spur = here.edge == next.edge && here.sense != next.sense && here.geom == next.geom;
+    let corner = match turn(-back) {
+        _ if spur => TAU,
+        a if a <= pinch::TIED || a >= TAU - pinch::TIED => return false,
+        a => a,
+    };
+    let at = turn(x);
+    at > pinch::TIED && at < corner - pinch::TIED
+}
+
 /// Whether draft edge `e` is collapsed (a pole, or a lone vertex's).
 fn is_collapsed(m: &Imprint, e: EdgeId) -> bool {
     m.draft
@@ -4511,7 +4578,7 @@ fn join_edges(
 /// A closed curve's period.
 const fn period(c: &Curve) -> Option<f64> {
     match c {
-        Curve::Circle(_) | Curve::Ellipse(_) => Some(core::f64::consts::TAU),
+        Curve::Circle(_) | Curve::Ellipse(_) => Some(TAU),
         _ => None,
     }
 }
@@ -4559,7 +4626,7 @@ fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, reach: f64) -> Optio
     }
     // `b`'s start on `a`: its x axis in `a`'s (x, sense y).
     let x = fb.x().as_vec();
-    let at = scx_num::fmath::atan2(x.dot(fa.y().as_vec()) * sa, x.dot(fa.x().as_vec()));
+    let at = fmath::atan2(x.dot(fa.y().as_vec()) * sa, x.dot(fa.x().as_vec()));
     Some((at, reach / ra))
 }
 
@@ -5246,7 +5313,7 @@ mod circle_join_tests {
         Ok(r.map(|r| *r))
     }
 
-    /// Two pieces sampled at different sites are one edge that owes one of the two proofs and
+    /// Two pieces sampled at different sites are one edge that owes both proofs (row PF7569) and
     /// states the larger length, the same in either order; so is a sampled piece beside an
     /// exact, a measured or a certified one. None of them claims a bound.
     #[test]
@@ -5255,12 +5322,14 @@ mod circle_join_tests {
             sampled(2e-6, Owed::TraceMargin),
             sampled(3e-6, Owed::MarchCert),
         );
-        let owed = Owed::TraceMargin.min(Owed::MarchCert);
         for (a, b) in [(p, q), (q, p)] {
-            assert_eq!(
-                joined(Some(&a), Some(&b), 0.0),
-                Ok(Some(sampled(3e-6, owed)))
-            );
+            let got = joined(Some(&a), Some(&b), 0.0).unwrap().unwrap();
+            assert_eq!(got.acc, q.acc);
+            let mut owed: Vec<_> = got.basis.debts().sampled().collect();
+            owed.sort_unstable();
+            let mut want = [Owed::TraceMargin, Owed::MarchCert];
+            want.sort_unstable();
+            assert_eq!(owed, want);
         }
         for other in [
             None,

@@ -677,7 +677,7 @@ impl PoleNormalRead {
 
     /// What the normal rests on: `None` for the certified limit, the debt for the mean.
     #[must_use]
-    pub const fn owed(&self) -> Option<Owed> {
+    pub fn owed(&self) -> Option<Owed> {
         match self {
             Self::Limit(_) => None,
             Self::Mean { .. } => MEAN_BASIS.owed(),

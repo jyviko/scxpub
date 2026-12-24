@@ -273,6 +273,11 @@
 //! runs on the sign of the first partials' `J` (the `cusp` module doc, row `PF5556`): a core
 //! decided alone is taken out of its face's asks, a product proved out of that product only.
 //!
+//! Where both faces are collapsed to the vertex and leave it to opposite sides of a plane (the
+//! two lobes of a loft drawn down to a point), the product of their regions there is proved to
+//! meet only at the vertex from the sign of their radial partials across that plane, and is
+//! taken out (the `opposite` module doc, row `PF7206`).
+//!
 //! **Asks apart** (row SD47). Cutting the boxes by bands and corner holes leaves many small
 //! asks (1207 after-boss round: 2,348 for the boss cylinder against the round), most of
 //! them over parts of the faces far from each other, where the intersector finds nothing
@@ -710,11 +715,14 @@ mod cusp;
 mod fan;
 mod narrow;
 mod necked;
+mod opposite;
 mod parted;
 mod rims;
 mod ruling;
 mod side;
 mod wedge;
+
+pub(crate) use self::band::speeds;
 
 /// The uv box a pair asks of face `f`: its [`Face::uv_box`], the hull of its pcurves'
 /// enclosures, unless `f` is on a torus and that box spans more than a turn in either
@@ -2886,6 +2894,20 @@ fn pair<'n, 'b: 'n>(
                     Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
                 }
             }
+            // Two faces collapsed to the vertex on opposite sides of it (row `PF7206`,
+            // [`opposite`] module doc): the product of their regions there, proved to meet
+            // only at the vertex, is taken out. A shared edge into the vertex leaves it on one
+            // side of any plane, so there is nothing to try with one.
+            let joined = |e: &EdgeId| body.edge(*e).is_some_and(|e| e.ends().contains(&k.vertex));
+            if poles() && !shared.iter().any(joined) {
+                let faces = [(a, ea), (b, eb)];
+                match opposite::taken(faces, k.vertex, k.at, accs_mm, allowed, budget, stop) {
+                    Ok(Some([ra, rb])) => asked.cut_product(ra, rb),
+                    Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
+                    Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
+                    Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
+                }
+            }
             // The ball's reach is chosen once, from the geometry, before anything is asked:
             // at least the dropped runs' reach, and far enough that the certified image of
             // each face's uv hull of the foot and its dropped runs lies in it, so the hole
@@ -3614,7 +3636,7 @@ fn crossing_tolerance(
         return None;
     }
     let across = |s: &Surface, e: Extent2d| {
-        let [du, dv] = band::speeds(s, e)?;
+        let [du, dv] = speeds(s, e)?;
         Some((du * (e.x_max() - e.x_min())).min(dv * (e.y_max() - e.y_min())))
     };
     let width = across(s[0], ea)?.min(across(s[1], eb)?);
@@ -3654,7 +3676,7 @@ fn part_beside(s: &Surface, e: Extent2d, near: &Extent3d, by: f64) -> Option<Ext
         let m = c.mid();
         let (lo, hi) = (c.min(), c.max());
         // the longer side in space
-        let [du, dv] = band::speeds(s, c)?;
+        let [du, dv] = speeds(s, c)?;
         let halves = if du * (hi.x - lo.x) >= dv * (hi.y - lo.y) {
             [
                 Extent2d::from_bounds(lo.x, lo.y, m.x, hi.y),

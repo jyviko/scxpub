@@ -36,6 +36,8 @@
 //! On a round bar with square ends, a shallow side flat can lose
 //! or recover a chord at either end, or disappear at the last one.
 //! Other flats must stay clear of its sweep.
+//! A cap that passes a whole conical band (a chamfer or a countersink)
+//! goes on along the cylinder behind it, short of its far rim (`rim`).
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -59,6 +61,7 @@ use crate::breakthrough::Read;
 mod end;
 mod feature;
 mod return_bevel;
+mod rim;
 mod separated;
 mod shoulder;
 mod slide;
@@ -641,6 +644,17 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    if !closes && let Some(mut healed) = rim::heal(body, faces, request, cx, &mut budget)? {
+        // Account for both searches and closing the old land once.
+        healed.report = scx_brep::op::Report {
+            work: budget.used(),
+            ..healed.report
+        };
+        let moved = cx.metered(&mut budget, |cx| {
+            construct(&healed.body, faces, request, false, cx)
+        })?;
+        return Ok(healed.then(moved));
+    }
     let scan = budget.used();
     let mut made = cx.metered(&mut budget, |cx| {
         construct(body, faces, request, closes.as_deref(), cx)
@@ -727,6 +741,15 @@ fn construct(
             && let Some(made) =
                 cx.metered(&mut remaining, |cx| end::trim(body, *id, new, None, cx))?
         {
+            return Ok(include(own(made), prior));
+        }
+    }
+    // A pair with a face moved out; the next takes only pairs moved in.
+    if let [a, b] = faces {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::paired(body, [*a, *b], request, cx)
+        })? {
             return Ok(include(own(made), prior));
         }
     }
@@ -869,7 +892,23 @@ fn support_chart(
                 }
             })
             .ok_or_else(invalid)?;
-        draft.write_pcurves(piece, cx.doc).map_err(|_| invalid())?;
+        // Beside a rim a section can keep an edge that lies on the plane
+        // within the resolution only. Its pcurve is a proved fit.
+        let before = budget.used();
+        let fit = draft
+            .write_pcurves_fitting(piece, cx.doc, scx_brep::op::Proofs::Prove, budget, cx.stop)
+            .map_err(|e| match e {
+                scx_brep::PcurveWriteError::Fit { cause, .. } => match cause {
+                    scx_brep::FitCause::Stopped => OffsetError::Stopped,
+                    scx_brep::FitCause::Exhausted(_) => OffsetError::Exhausted,
+                    _ => invalid(),
+                },
+                _ => invalid(),
+            });
+        cx.scratch.note_charged(budget.used() - before);
+        if !fit?.iter().all(|u| u.proved && u.raise.is_none()) {
+            return Err(invalid());
+        }
     }
     tick(cx, budget)?;
     let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;

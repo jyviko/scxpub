@@ -33,6 +33,7 @@ mod mesh;
 mod planar;
 mod pole_patch;
 mod shell;
+mod spline_block;
 mod wreck;
 
 use core::fmt;
@@ -51,6 +52,7 @@ pub use check::Invariant;
 pub use loose::loose;
 pub use pole_patch::{POLE_PATCH_L, pole_patch};
 pub use shell::quarter_shell;
+pub use spline_block::{SplineBlock, spline_block};
 pub use wreck::broken;
 
 /// The resolution the generators build pcurves to: its approximation tolerance is

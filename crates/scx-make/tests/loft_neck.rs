@@ -3,17 +3,22 @@
 //! on one axis with a narrow one near the first. The skin's width is one cubic in the
 //! parameter up the loft. Where it goes through 0 and back it is refused by name. Where it comes
 //! down to 0 to the last digit nothing tells whether the wall touches itself, and it is built and
-//! owes its neck. One that stays wider than that, however little, is a loft like another.
+//! owes its neck. One that stays wider than that, however little, is a loft like another. Where the
+//! sections are turned half round to each other the body is two lobes that share one vertex, with a
+//! warning there (PF7206).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use core::f64::consts::{PI, SQRT_2};
 
-use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
-use scx_check::{Scope, check};
-use scx_make::MakeError;
-use scx_make::loft::{Crossed, Loft, LoftError, LoftRefusal, Section, loft, loft_uncapped};
+use scx_brep::op::{Outcome as _, PlainCx, Scratch, WarningKind};
+use scx_brep::{Brep, Document, Entity};
+use scx_check::{Finding, Scope, Undecided, check};
+use scx_make::loft::{
+    Crossed, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft, loft_to_point,
+    loft_uncapped,
+};
+use scx_make::{Made, MakeError};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -21,7 +26,9 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 /// The heights of the three sections.
 const HEIGHTS: [f64; 3] = [0.0, 2.0, 40.0];
@@ -42,12 +49,51 @@ fn square(z: f64, wide: f64, angle: f64) -> Section {
 }
 
 fn made(sections: &[Section]) -> Result<Brep, LoftRefusal> {
+    whole(sections).map(|m| m.body)
+}
+
+fn whole(sections: &[Section]) -> Result<Made<LoftFaces>, LoftRefusal> {
     let doc = Document::default();
     match loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)) {
-        Ok(m) => Ok(m.body),
+        Ok(m) => Ok(m),
         Err(MakeError::Loft(LoftError::Refused(r))) => Err(r),
         Err(e) => unreachable!("{e:?}"),
     }
+}
+
+/// `m` is two lobes that share a vertex at `at` and nothing else: warned of there, and the one
+/// thing the full check finds. Its volume is `truth`, a sum of parts none of which is below 0, so
+/// neither lobe is inside out.
+fn pinched_at(m: &Made<LoftFaces>, at: Point3, truth: f64, faces: usize) {
+    let open = pinched_but_for(m, at, truth, faces);
+    assert!(open.is_empty(), "{open:?}");
+}
+
+/// [`pinched_at`], but for the pairs of faces the check does not decide.
+fn pinched_but_for(m: &Made<LoftFaces>, at: Point3, truth: f64, faces: usize) -> Vec<Undecided> {
+    let named: Vec<(Entity, Point3)> = m
+        .warnings()
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Pinched { at: [x, y, z] } => {
+                Some((w.entity, Point3::new(x.mm(), y.mm(), z.mm())))
+            }
+            _ => None,
+        })
+        .collect();
+    let [(Entity::Vertex(v), p)] = named[..] else {
+        unreachable!("{:?}", m.warnings())
+    };
+    assert!(p.distance(at) < 1e-5, "{p:?} {at:?}");
+    assert_eq!(m.body.vertex(v).unwrap().point(), p);
+    assert_eq!(m.body.faces().len(), faces);
+    let got = volume_of(&m.body);
+    assert!((got - truth).abs() < 1e-6, "{got} {truth}");
+    let doc = Document::default();
+    let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    let only = matches!(found.list[..], [Finding::VertexNotManifold { vertex, .. }] if vertex == v);
+    assert!(only, "{:?}", found.list);
+    found.undecided
 }
 
 fn squares(widths: [f64; 3], angle: f64) -> Result<Brep, LoftRefusal> {
@@ -230,10 +276,9 @@ fn a_round_waist_that_runs_through_its_axis_is_refused() {
 }
 
 /// A circle that starts on the other side is matched half a turn round: the scale of the slices
-/// goes from 1 to less than 0 once, through one point, with a solid on either side of it. It is
-/// built, with no vertex at the point yet, and says so (PF7206).
+/// goes from 1 to less than 0 once, through one point, with a lobe on either side of it.
 #[test]
-fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
+fn a_circle_turned_half_round_is_two_lobes() {
     for (r, first, last) in [
         ([20.0, 15.0, -18.0], 1.0, -1.0),
         ([20.0, -15.0, -18.0], -1.0, -1.0),
@@ -248,7 +293,7 @@ fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
             round(20.0, 15.0, first),
             round(40.0, 18.0, last),
         ];
-        let body = made(&sections).unwrap();
+        let m = whole(&sections).unwrap();
         // The middle section is at the mean, over the net's five points on a circle and its four
         // corners off it, of the first step's share.
         let share = |out: f64| {
@@ -269,8 +314,153 @@ fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
         // Of degree 5: exact by three Gauss points.
         let x = 0.5 * 0.6_f64.sqrt();
         let truth = (5.0 * of(0.5 - x) + 8.0 * of(0.5) + 5.0 * of(0.5 + x)) / 18.0;
-        let got = volume_of(&body);
-        assert!((got - truth).abs() < 1e-6, "{got} {truth}");
-        assert!(owes_its_neck(&body), "{:?}", body.noted());
+        // Where the width goes through 0.
+        let root = (wide[1] * wide[1] - 4.0 * wide[2] * wide[0]).sqrt();
+        let t = [root, -root]
+            .map(|q| 0.5 * (q - wide[1]) / wide[2])
+            .into_iter()
+            .find(|t| (0.0..1.0).contains(t))
+            .unwrap();
+        let up = high[0] + t * (high[1] + t * high[2]);
+        pinched_at(&m, Point3::new(0.0, 0.0, up), truth, 4);
     }
+}
+
+/// On to a point through a neck. The scale is the quadratic that is 1 and 0.01 at the sections, the
+/// second at `s` across, and 0 at the point: `(1 - v)(1 - c v)`, 0 at `v = 1 / c` too, and the lobe
+/// past it ends in the point. The slices, of area `A` at first, hold `A` times the integral of the
+/// scale squared over the height.
+#[test]
+fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
+    let rect = |z: f64, a: f64| {
+        let p = [(a, 0.5 * a), (-a, 0.5 * a), (-a, -0.5 * a), (a, -0.5 * a)]
+            .map(|(x, y)| Point2::new(x, y));
+        let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+        Section::new(level(z), sides.collect())
+    };
+    // The second section by the ways of the net's points, `out` from the middle at first.
+    let share = |out: f64| {
+        let (a, b) = (
+            fmath::hypot(0.99 * out, 10.0),
+            fmath::hypot(0.01 * out, 2.0),
+        );
+        a / (a + b)
+    };
+    // Five of a circle's are on it and four at the corners about it.
+    let round = (5.0 * share(10.0) + 4.0 * share(10.0 * SQRT_2)) / 9.0;
+    let rects = || [rect(0.0, 10.0), rect(10.0, 0.1)];
+    let circles = || [circle(0.0, 10.0), circle(10.0, 0.1)];
+    // Far to the side it is by the heights, 10 of 12.
+    for (sections, area, faces, out, s) in [
+        (rects(), 200.0, 9, 0.0, share(10.0 * 1.25_f64.sqrt())),
+        (circles(), 100.0 * PI, 3, 0.0, round),
+        (rects(), 200.0, 9, 40.0, 5.0 / 6.0),
+        (circles(), 100.0 * PI, 3, 40.0, 5.0 / 6.0),
+    ] {
+        let to = Point3::new(out, 0.0, 12.0);
+        let doc = Document::default();
+        let m = loft_to_point(&sections, to, LoftEnd::Free, &mut PlainCx::new().cx(&doc)).unwrap();
+        // By their coefficients from the square down: `y` at 0, `s` and 1.
+        let quadratic = |y: [f64; 3]| {
+            let way = (y[1] - y[0]) / s;
+            let c = (y[2] - y[0] - way) / (1.0 - s);
+            [c, way - c * s, y[0]]
+        };
+        let of = |[a, b, c]: [f64; 3], v: f64| (a * v + b) * v + c;
+        let scale = quadratic([1.0, 0.01, 0.0]);
+        let (side, high) = (quadratic([0.0, 0.0, out]), quadratic([0.0, 10.0, 12.0]));
+        let v = 1.0 / scale[0];
+        let place = Point3::new(of(side, v), 0.0, of(high, v));
+        // Of degree 5: exact by three Gauss points.
+        let slab = |v: f64| {
+            let k = of(scale, v);
+            k * k * (2.0 * high[0] * v + high[1])
+        };
+        let x = 0.5 * 0.6_f64.sqrt();
+        let truth = area * (5.0 * slab(0.5 - x) + 8.0 * slab(0.5) + 5.0 * slab(0.5 + x)) / 18.0;
+        let open = pinched_but_for(&m, place, truth, faces);
+        // The square lobes are thin at the point, 0.006 wide at a distance of 1 from it far to the
+        // side, and the check does not decide two of their walls that share an edge into it. No
+        // pair of the two lobes, no two opposite walls and nothing of the round ones is left open.
+        for pair in &open {
+            let Undecided::SsiRefused { a, b, .. } = *pair else {
+                unreachable!("{pair:?}")
+            };
+            let edges = |f| -> Vec<_> {
+                let face = m.body.face(f).unwrap();
+                face.loops()
+                    .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                    .collect()
+            };
+            let (ea, eb) = (edges(a), edges(b));
+            assert!(ea.iter().any(|e| eb.contains(e)), "{out} {pair:?}");
+        }
+        assert!(open.is_empty() || faces == 9, "{out} {open:?}");
+    }
+}
+
+/// A second section a little out of the first one's proportion, 0.1 by 0.05000005 for 10 by 5: the
+/// two widths come down to 0 one just after the other, and are written as one point. Drawing the row together there moves the first lobe all along, and the wire inside it by
+/// some of that: the certificate's bound covers it, and the neck is owed.
+#[test]
+fn a_neck_out_of_proportion_says_how_far_it_moved_the_section() {
+    let rect = |z: f64, a: f64, b: f64| {
+        let p = [(a, b), (-a, b), (-a, -b), (a, -b)].map(|(x, y)| Point2::new(x, y));
+        let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+        Section::new(level(z), sides.collect())
+    };
+    let of = |b: f64| {
+        let doc = Document::default();
+        let sections = [rect(0.0, 10.0, 5.0), rect(10.0, 0.1, b)];
+        let to = Point3::new(0.0, 0.0, 12.0);
+        let m = loft_to_point(&sections, to, LoftEnd::Free, &mut PlainCx::new().cx(&doc)).unwrap();
+        let warned = |w: &&scx_brep::op::Warning| matches!(w.kind, WarningKind::Pinched { .. });
+        assert_eq!(m.warnings().iter().filter(warned).count(), 1);
+        // How far the walls' row at the section's height is from the section.
+        let (mut far, mut walls) = (0.0_f64, 0);
+        for f in m.body.faces() {
+            let Surface::Nurbs(n) = f.surface() else {
+                continue;
+            };
+            let dom = n.domain();
+            let at =
+                |u: f64, v: f64| Point3::from_array(n.point([u, v], [Approach::Above; 2]).unwrap());
+            let (mut lo, mut hi) = (dom.y_min(), dom.y_max());
+            if at(dom.x_min(), lo).z > 1.0 {
+                continue;
+            }
+            walls += 1;
+            // Every row is level, before the neck and after it alike.
+            for _ in 0..80 {
+                let mid = f64::midpoint(lo, hi);
+                if at(dom.x_min(), mid).z < 10.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            for k in 0..=64 {
+                let p = at(
+                    dom.x_min() + (dom.x_max() - dom.x_min()) * f64::from(k) / 64.0,
+                    lo,
+                );
+                let (x, y) = (p.x.abs() - 0.1, p.y.abs() - b);
+                // From the rectangle's boundary, inside it or outside.
+                let d = if x <= 0.0 && y <= 0.0 {
+                    -x.max(y)
+                } else {
+                    fmath::hypot(x.max(0.0), y.max(0.0))
+                };
+                far = far.max(d);
+            }
+        }
+        assert_eq!(walls, 4);
+        let bound = m.faces.certificate.through;
+        assert!(far <= bound + 1e-14, "{far} {bound}");
+        (far, bound, owes_its_neck(&m.body))
+    };
+    let (far, bound, owes) = of(0.050_000_05);
+    assert!(far > 1e-10 && bound < 1e-6 && owes, "{far} {bound} {owes}");
+    let (_, bound, owes) = of(0.05);
+    assert!(bound < 1e-11 && !owes, "{bound} {owes}");
 }

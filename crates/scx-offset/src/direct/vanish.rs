@@ -66,7 +66,7 @@ fn beside(o: Point3, axis: Vec3, q: Point3) -> Point3 {
     Point3::new(at(o.x, axis.x), at(o.y, axis.y), at(o.z, axis.z))
 }
 
-fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f64> {
+pub(super) fn distance(request: Request<'_>, index: usize, p: Point3, n: Vec3) -> Option<f64> {
     match request {
         Request::Motion(Motion::Offset(d)) => Some(d.mm()),
         Request::Motion(Motion::Translate(v)) => Some(v.dot(n)),

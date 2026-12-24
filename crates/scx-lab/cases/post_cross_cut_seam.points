@@ -320,6 +320,7 @@ point ring_seam_83_nurbs
   note NURBS twin of ring_seam_83: Four slots round the wall, the seam at 83 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7705
   mode sample
+  runs full
   param blend round
   param nurbs on
   param off 10.0
@@ -356,6 +357,7 @@ point ring_seam_84_nurbs
   note NURBS twin of ring_seam_84: Four slots round the wall, the seam at 84 degrees, ending on the cut's curved edge beside its corner. Target, at every seam: 4233.945700 mm3, 18 faces. Recorded: scx refuses blend_via_setback; the pin refuses TooLarge.
   row PF7705
   mode sample
+  runs full
   param blend round
   param nurbs on
   param off 10.0

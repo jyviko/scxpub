@@ -86,7 +86,9 @@
 //!
 //! - [`Finding::SurfaceFlaw`]: the surface is a point or a curve, has an internal pole or a
 //!   degenerate control row, or its net doubles back. These are the pin's sampled tests,
-//!   not proved bounds, and say so in their `basis`.
+//!   not proved bounds, and say so in their `basis`. An offset surface whose sides run
+//!   together, or cross, no farther from a seam edge of its face than that edge records has
+//!   none there (`PF7493`).
 //!
 //! and by the nesting of each face's loops ([`crate::nest_loops`], the pin's face test 37):
 //!
@@ -1504,9 +1506,11 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
         if only.is_some_and(|only| !only.contains(&e.id())) {
             continue;
         }
-        if let Some(owed) = e.accuracy().and_then(|r| r.basis.deferred()) {
-            out.push((Entity::Edge(e.id()), owed));
-        }
+        let owed = e
+            .accuracy()
+            .into_iter()
+            .flat_map(|r| r.basis.debts().deferred());
+        out.extend(owed.map(|owed| (Entity::Edge(e.id()), owed)));
         ends.insert(e.start().id());
         ends.insert(e.end().id());
     }
@@ -1514,9 +1518,11 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
         if only.is_some() && !ends.contains(&v.id()) {
             continue;
         }
-        if let Some(owed) = v.accuracy().and_then(|r| r.basis.deferred()) {
-            out.push((Entity::Vertex(v.id()), owed));
-        }
+        let owed = v
+            .accuracy()
+            .into_iter()
+            .flat_map(|r| r.basis.debts().deferred());
+        out.extend(owed.map(|owed| (Entity::Vertex(v.id()), owed)));
     }
     out
 }

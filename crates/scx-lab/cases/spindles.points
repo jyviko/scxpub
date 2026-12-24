@@ -235,6 +235,7 @@ point stars_two_nurbs
   note NURBS twin of stars_two: Two stars of four spindles, 45 degrees apart about the spindle they share: 14 faces, 958.578016785 by quadrature.
   row PF7134
   mode sample
+  runs full
   param bodies star
   param copy moved
   param cut round
@@ -277,6 +278,7 @@ point stars_four_nurbs
   note NURBS twin of stars_four: Four stars 45 degrees apart about the spindle they share: 26 faces, 1420.839188280 by quadrature.
   row PF7134
   mode sample
+  runs full
   param bodies stars
   param copy moved
   param cut round

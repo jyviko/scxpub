@@ -1621,10 +1621,11 @@ pub(super) fn own_band(
         uses: vec![r_hi, r_lo],
         of: a.face,
     });
+    // In the frame the gate holds its boxes in, as every other closure's.
     let reach = made
         .body
         .face(made.faces)
-        .and_then(scx_brep::Face::bounding_box)
+        .and_then(|f| work.held.face(f, body.resolution().zone().mm()))
         .ok_or(LocalDefect::NoBox)?;
     Ok(Some(reach))
 }
@@ -1882,10 +1883,12 @@ pub(super) fn own_band_run(
     let ci = plan.edges.len();
     plan.edges.push((ccurve.clone(), civl, [x_own; 2]));
     let mut ends = vec![(mi, usize::from(mfwd)), (ci, 0), (ci, 1)];
+    // In the frame the gate holds its boxes in, as every other closure's.
+    let zone = body.resolution().zone().mm();
     let mut reach = made
         .body
         .face(made.faces)
-        .and_then(scx_brep::Face::bounding_box)
+        .and_then(|f| work.held.face(f, zone))
         .ok_or(LocalDefect::NoBox)?;
     let run_on = if let Some((x_b, (lcurve, livl, lfwd), grown)) = ext {
         let li = plan.edges.len();
@@ -1894,7 +1897,7 @@ pub(super) fn own_band_run(
         let g = grown
             .body
             .face(grown.faces)
-            .and_then(scx_brep::Face::bounding_box)
+            .and_then(|f| work.held.face(f, zone))
             .ok_or(LocalDefect::NoBox)?;
         reach = reach.union(g);
         Some((li, dir(lfwd)))
@@ -2159,10 +2162,11 @@ fn pole_run(
     plan.fresh.push((to.point, vec![(idx, pole_slot)]));
     let pole_idx = plan.poles.len();
     plan.poles.push((idx, pole_slot));
+    // In the frame the gate holds its boxes in, as every other closure's.
     let reach = made
         .body
         .face(made.faces)
-        .and_then(scx_brep::Face::bounding_box)
+        .and_then(|f| work.held.face(f, body.resolution().zone().mm()))
         .ok_or(LocalDefect::NoBox)?;
     Ok(Some(PoleRun {
         meridian: idx,

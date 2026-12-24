@@ -39,13 +39,20 @@
 //! the second's and the third's centres have to reach the first's (six equations), proved
 //! alike over the three surfaces' jets.
 //!
-//! **Four or more spheres** (row `PF5326`, the pin's `classify_ball` with
-//! `spherical_offsets_meet`): every edge at the vertex rounded alike, between as many faces,
-//! all spheres wider than the ball. The first three offsets' root is proved in a box by
-//! Krawczyk's test, and every further sphere's offset has to hold the whole box within the
-//! approximation tolerance (the pin's `sphere_offset_contains_root`); else no one ball
-//! touches them all, and the corner is not this module's. The corner is the sphere between
-//! all the rounds' arcs.
+//! **Four or more faces.** Every edge at the vertex rounded alike, between as many faces: all
+//! spheres wider than the ball (row `PF5326`, the pin's `classify_ball` with
+//! `spherical_offsets_meet`), or planes and free faces, one free at least, between straight edges
+//! (row `PF7984`). The ball is the one of three of them, proved in a box by Krawczyk's test, and
+//! every further face has to be the ball's radius from that whole box, within the approximation
+//! tolerance (the pin's `sphere_offset_contains_root`): a sphere or a plane by its form, a free
+//! face at its foot, itself proved over the box ([`Further::foot`]). Else (a pyramid on an oblong
+//! base, whose offsets meet in a ridge) no one ball touches them all, and the corner is not this
+//! module's. The corner is the sphere between all the rounds' arcs.
+//!
+//! The three are chosen by the faces' geometry, never by their order in the body
+//! ([`widest`]): the normals at the vertex furthest from one plane. Beside a free face each foot has
+//! to be on its face's own trimmed region too, else the corner stays as it was. No face is read
+//! as a plane for it; the pin puts such faces on their planes first.
 //!
 //! **What holds it to the rounds.** Each foot is looked for on the rails of the two rounds that
 //! touch its face, within their runs, and has to be within the corner's reach of both. A rail's
@@ -69,7 +76,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
-use scx_num::units::Resolution;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -111,13 +118,39 @@ struct Faces {
     by: f64,
     /// The free faces, by their place in `on`.
     free: Vec<(usize, Free)>,
-    /// Four or more supports (row `PF5326`): the faces past the first three, all spheres
-    /// like them, with their spheres about the vertex; the ball's centre, found from the
-    /// first three, has to lie on each one's offset too.
-    more: Vec<(FaceId, Quadric)>,
-    /// The approximation tolerance, within which a further sphere's offset has to hold the
+    /// Four or more supports (rows `PF5326`, `PF7984`): the faces past the three that define the
+    /// ball, each of which it has to touch too.
+    more: Vec<Further>,
+    /// The approximation tolerance, within which a further face's offset has to hold the
     /// centre (the pin's `tol`).
     tol: f64,
+}
+
+/// A face past the three that define the ball ([`Faces::more`]).
+#[derive(Debug, Clone)]
+struct Further {
+    face: FaceId,
+    /// Its surface about the vertex; a free face's tangent plane there.
+    kind: Support,
+    free: Option<Free>,
+}
+
+impl Further {
+    /// The foot on this face of the ball `by` along the normals (module docs), about the
+    /// vertex, where the face is that far from every point of `held`, the box its centre is
+    /// proved in, within `tol`; else `None`. `c` is the centre's numerical representative,
+    /// which need not lie in `held`: the box says nothing about geometry placed at `c`.
+    fn foot(&self, c: Vec3, held: [Ivl; 3], by: f64, tol: f64) -> Option<Vec3> {
+        let normal = match (&self.free, self.kind) {
+            (Some(free), _) => free.normal_from(c, held, by, tol)?,
+            (None, Support::Quadric(q)) => {
+                let off = q.offset(by);
+                holds_root(&off, held, tol).then(|| off.normal(c))??
+            }
+            (None, Support::Torus { .. }) => return None,
+        };
+        Some(c - normal * by)
+    }
 }
 
 /// A face that is neither a quadric nor a torus (module docs, row `PF1933`).
@@ -133,6 +166,41 @@ struct Free {
 }
 
 impl Free {
+    /// The normal, out of the material, at the foot of `c` on the surface, where every point of the
+    /// box `held` about `c` (about the vertex) has a foot whose signed distance to it is `by`
+    /// within `tol`; else `None`. The feet are Newton's root from the vertex's parameters, proved
+    /// for the whole box at once by Krawczyk's test, and the distances are enclosed over them.
+    fn normal_from(&self, c: Vec3, held: [Ivl; 3], by: f64, tol: f64) -> Option<Vec3> {
+        let start = self.start.to_array();
+        let Ok(root) = newton(start, |x| {
+            Ok::<_, Infallible>(self.jet_at(x).map(|j| foot_system(&j, self.at, c)))
+        });
+        let x = root?;
+        let (_, columns) = foot_system(&self.jet_at(x)?, self.at, c);
+        let inverse = columns.inverse_of_columns()?;
+        let patch = Patch::at(&self.surface, Point2::new(x[0], x[1]))?;
+        let centre = Vec3::new(held[0], held[1], held[2]);
+        let over = |[u, v]: [Ivl; 2]| Some(foot_system(&patch.jet(u, v)?, self.at, centre));
+        let Ok(feet) = krawczyk_region(
+            x,
+            inverse,
+            |y| Ok::<_, Infallible>(over(y).map(|v| v.0)),
+            |y| Ok(over(y).map(|v| v.1)),
+        );
+        let [u, v] = feet?.root;
+        // the way from the feet to the centres, along the normals there
+        let j = patch.jet(u, v)?;
+        let n = j.su.cross(j.sv);
+        let at = Vec3::new(self.at.x, self.at.y, self.at.z).map(Ivl::from);
+        let from = centre - (j.p - at);
+        let gap = from.dot(n) * Ivl::from(self.sign) / n.dot(n).sqrt() - Ivl::from(by);
+        if !(gap.lo >= -tol && gap.hi <= tol) {
+            return None;
+        }
+        let n = self.surface.normal(Point2::new(x[0], x[1]), ABOVE)?;
+        Some(n.as_vec() * self.sign)
+    }
+
     /// The surface's jet at `x` in `f64`, `None` where a partial is missing.
     fn jet_at(&self, x: [f64; 2]) -> Option<Jet<f64>> {
         let j = self.surface.jet::<2>(Point2::new(x[0], x[1]), ABOVE);
@@ -145,6 +213,61 @@ impl Free {
             svv: j.get(0, 2)?,
         })
     }
+}
+
+/// The foot of the centre `c` (about the vertex `at`) on a surface, at the jet `j`: the partials
+/// square to the way from `c`, and that system's Jacobian in `(u, v)` by columns.
+fn foot_system<T: Trig>(j: &Jet<T>, at: Point3, c: Vec3<T>) -> ([T; 2], [[T; 2]; 2]) {
+    let at = Vec3::new(T::lift(at.x), T::lift(at.y), T::lift(at.z));
+    let d = j.p - at - c;
+    let across = j.su.dot(j.sv) + d.dot(j.suv);
+    (
+        [d.dot(j.su), d.dot(j.sv)],
+        [
+            [j.su.dot(j.su) + d.dot(j.suu), across],
+            [across, j.sv.dot(j.sv) + d.dot(j.svv)],
+        ],
+    )
+}
+
+/// The places in `normals` of the three furthest from one plane, for four or more faces: the
+/// greatest triple product. The normals are taken in the order of their components, whatever order they
+/// come in, and the first of equal triples in it, so the same faces give the same three.
+/// `None` where two normals are the same (no order tells their faces apart).
+fn widest(normals: &[Vec3]) -> Option<[usize; 3]> {
+    let key = |i: usize| normals.get(i).map(|n| n.to_array());
+    let mut by_normal: Vec<(usize, [f64; 3])> = (0..normals.len())
+        .map(|i| Some((i, key(i)?)))
+        .collect::<Option<_>>()?;
+    let order = |a: &[f64; 3], b: &[f64; 3]| {
+        let mut each = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| (x + 0.0).total_cmp(&(y + 0.0)));
+        each.find(|o| o.is_ne())
+            .unwrap_or(core::cmp::Ordering::Equal)
+    };
+    by_normal.sort_by(|a, b| order(&a.1, &b.1));
+    if by_normal
+        .iter()
+        .zip(by_normal.iter().skip(1))
+        .any(|(a, b)| order(&a.1, &b.1).is_eq())
+    {
+        return None;
+    }
+    let mut best: Option<(f64, [usize; 3])> = None;
+    for (i, &(a, _)) in by_normal.iter().enumerate() {
+        for (j, &(b, _)) in by_normal.iter().enumerate().skip(i + 1) {
+            for &(c, _) in by_normal.iter().skip(j + 1) {
+                let [na, nb, nc] = [normals.get(a)?, normals.get(b)?, normals.get(c)?];
+                let wide = na.dot(nb.cross(*nc)).abs();
+                if best.is_none_or(|(w, _)| wide > w) {
+                    best = Some((wide, [a, b, c]));
+                }
+            }
+        }
+    }
+    best.map(|(_, at)| at)
 }
 
 /// The ball beside a free face at the jet `j` of its foot (module docs): the two other
@@ -290,13 +413,8 @@ impl Faces {
         if !faces.windows(2).all(|w| w.first() < w.get(1)) {
             return None;
         }
-        let &[a, b, c, ..] = faces.as_slice() else {
-            return None;
-        };
-        let on = [a, b, c];
         let at = body.vertex(corner.vertex())?.point();
-        let mut free: Vec<(usize, Free)> = Vec::with_capacity(3);
-        let mut of = |i: usize, f: FaceId| {
+        let of = |f: FaceId| {
             let f = body.face(f)?;
             let surface = plan.surface_of(f.id(), f.surface());
             let solid = |side: FaceSide| f.shell(side).region().is_solid();
@@ -306,7 +424,8 @@ impl Faces {
                 _ => return None,
             };
             if let Some(kind) = Support::of(surface, at) {
-                return Some(if sign > 0.0 { kind } else { kind.turned() });
+                let kind = if sign > 0.0 { kind } else { kind.turned() };
+                return Some((kind, None));
             }
             // free faces (row `PF1933`), seen here by their tangent planes at the vertex
             let (mut budget, stop) = (Budget::new(FOOT_WORK), Stop::new());
@@ -316,113 +435,153 @@ impl Faces {
                 .into_foot()
                 .at;
             let n = surface.normal(start, ABOVE)?.as_vec() * sign;
-            free.push((
-                i,
-                Free {
-                    surface: surface.clone(),
-                    sign,
-                    start,
-                    at,
-                },
-            ));
-            Some(Support::Quadric(Quadric::Plane {
+            let free = Free {
+                surface: surface.clone(),
+                sign,
+                start,
+                at,
+            };
+            let kind = Support::Quadric(Quadric::Plane {
                 o: Vec3::new(0.0, 0.0, 0.0),
                 n,
-            }))
+            });
+            Some((kind, Some(free)))
         };
-        let kinds = [of(0, a)?, of(1, b)?, of(2, c)?];
-        // four or more (the pin's `classify_ball`, row `PF5326`): all spheres; four or more
-        // planes are `super::ball`'s own (BL29b)
-        let mut more = Vec::with_capacity(faces.len().saturating_sub(3));
-        for (i, &f) in faces.iter().enumerate().skip(3) {
-            match of(i, f)? {
-                Support::Quadric(q @ Quadric::Sphere { .. }) => more.push((f, q)),
-                _ => return None,
-            }
+        let mut seen: Vec<Further> = Vec::with_capacity(faces.len());
+        for &face in &faces {
+            let (kind, free) = of(face)?;
+            seen.push(Further { face, kind, free });
         }
-        let sphere = |k: &Support| matches!(k, Support::Quadric(Quadric::Sphere { .. }));
-        if !more.is_empty() && (!free.is_empty() || !kinds.iter().all(sphere)) {
+        // four or more (the pin's `classify_ball`, row `PF5326`): all spheres, or planes and
+        // free faces along lines (row `PF7984`); planes alone are `super::ball`'s own (BL29b)
+        let nets = seen.len() > 3 && seen.iter().any(|f| f.free.is_some());
+        if nets {
+            if !super::line_rounds_on_nets(body, plan, asks, corner) {
+                return None;
+            }
+        } else if seen.len() > 3
+            && !seen
+                .iter()
+                .all(|f| matches!(f.kind, Support::Quadric(Quadric::Sphere { .. })))
+        {
             return None;
         }
         let by = match bend {
             Bend::Convex => -r,
             Bend::Concave => r,
         };
-        let further = more.iter().map(|(_, q)| Support::Quadric(*q));
-        if !kinds
-            .iter()
-            .copied()
-            .chain(further)
-            .all(|k| k.holds(r, by, tol))
-        {
+        if !seen.iter().all(|f| f.kind.holds(r, by, tol)) {
             return None;
         }
-        let [n0, n1, n2] = kinds.map(|k| k.normal(Vec3::new(0.0, 0.0, 0.0)));
+        let normals = seen
+            .iter()
+            .map(|f| f.kind.normal(Vec3::new(0.0, 0.0, 0.0)))
+            .collect::<Option<Vec<_>>>()?;
+        let three = if seen.len() > 3 {
+            widest(&normals)?
+        } else {
+            [0, 1, 2]
+        };
+        let [n0, n1, n2] = three.map(|i| normals.get(i).copied());
         if !(n0?.dot(n1?.cross(n2?)).abs() > INDEPENDENT) {
             return None;
         }
+        let [a, b, c] = three.map(|i| seen.get(i).cloned());
+        let first = [a?, b?, c?];
+        let mut i = 0;
+        seen.retain(|_| {
+            i += 1;
+            !three.contains(&(i - 1))
+        });
         let found = Self {
-            on,
-            kinds,
+            on: first.each_ref().map(|f| f.face),
+            kinds: first.each_ref().map(|f| f.kind),
             by,
-            free,
-            more,
+            free: first
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, f)| Some((i, f.free?)))
+                .collect(),
+            more: seen,
             tol,
         };
-        // the pin's `spherical_offsets_meet`: the further offsets hold the centre the first
-        // three's proves, else no ball (a setback)
-        if !found.more.is_empty() && found.ball().is_none() {
-            return None;
+        if !found.more.is_empty() {
+            // the pin's `spherical_offsets_meet`: the further offsets hold the centre the three
+            // prove, else no ball (a setback).
+            // perf: PF7984: beside a net among four or more faces the ball is proved here, at
+            // each reading of the route, and once more where it is placed
+            let (_, feet) = found.ball()?;
+            // each foot is where two rounds' rails end, so off its face's region they do not
+            // reach it: the corner stays as it was. A foot is within `tol` of its surface.
+            let near = Length::from_mm(2.0 * tol);
+            let on_its_face = |(f, p): (FaceId, &Vec3)| {
+                let (mut budget, stop) = (Budget::new(FOOT_WORK), Stop::new());
+                scx_bodyq::point_on_face(body, f, at + *p, near, &mut budget, &stop)
+                    .is_ok_and(|on| on.is_some())
+            };
+            if nets && !found.faces().zip(&feet).all(on_its_face) {
+                return None;
+            }
         }
         Some(found)
     }
 
-    /// The ball's centre and its feet on the faces, `on`'s and then `more`'s, about the
-    /// vertex.
+    /// The faces, `on`'s and then `more`'s.
+    fn faces(&self) -> impl Iterator<Item = FaceId> + Clone + '_ {
+        self.on
+            .iter()
+            .copied()
+            .chain(self.more.iter().map(|f| f.face))
+    }
+
+    /// The ball's centre and its feet on the faces ([`Faces::faces`]), about the vertex.
     fn ball(&self) -> Option<(Vec3, Vec<Vec3>)> {
-        let three = match self.free.as_slice() {
+        let free = match self.free.as_slice() {
             [] => None,
-            [(i, free)] => Some(self.ball_beside(*i, free)),
-            [(i, a), (k, b)] => Some(self.ball_between([*i, *k], [a, b])),
-            [(_, a), (_, b), (_, c)] => Some(self.ball_among([a, b, c])),
+            [(i, free)] => Some(self.ball_beside(*i, free)?),
+            [(i, a), (k, b)] => Some(self.ball_between([*i, *k], [a, b])?),
+            [(_, a), (_, b), (_, c)] => Some(self.ball_among([a, b, c])?),
             _ => return None,
         };
-        if let Some(three) = three {
-            return three.map(|(c, feet)| (c, feet.to_vec()));
-        }
-        let off = self.kinds.map(|k| k.offset(self.by));
-        let c = match off {
-            // four or more spheres (row `PF5326`, the pin's `spherical_offsets_meet`): the
-            // first three offsets' root, proved in a box, which every further sphere's
-            // offset has to hold within the tolerance
-            _ if !self.more.is_empty() => {
-                let (c, held) = proved(&off)?;
-                let meets = self
-                    .more
-                    .iter()
-                    .all(|(_, q)| holds_root(&q.offset(self.by), held, self.tol));
-                meets.then_some(c)?
-            }
-            [
-                Support::Quadric(a),
-                Support::Quadric(b),
-                Support::Quadric(c),
-            ] => centre(&[a, b, c])?,
-            _ => proved(&off)?.0,
+        let (c, feet, held) = if let Some((c, feet, held)) = free {
+            (c, feet, Some(held))
+        } else {
+            let off = self.kinds.map(|k| k.offset(self.by));
+            let (c, held) = match off {
+                // four or more: the three offsets' root, proved in a box
+                _ if !self.more.is_empty() => {
+                    let (c, held) = proved(&off)?;
+                    (c, Some(held))
+                }
+                [
+                    Support::Quadric(a),
+                    Support::Quadric(b),
+                    Support::Quadric(c),
+                ] => (centre(&[a, b, c])?, None),
+                _ => (proved(&off)?.0, None),
+            };
+            // the offset's normal at the centre is the face's at the foot
+            let foot = |k: Support| Some(c - k.offset(self.by).normal(c)? * self.by);
+            let [p, q, s] = self.kinds.map(foot);
+            (c, [p?, q?, s?], held)
         };
-        // the offset's normal at the centre is the face's at the foot
-        let further = self.more.iter().map(|(_, q)| Support::Quadric(*q));
-        let foot = |k: Support| Some(c - k.offset(self.by).normal(c)? * self.by);
-        let feet = self.kinds.iter().copied().chain(further).map(foot);
-        Some((c, feet.collect::<Option<_>>()?))
+        let mut feet = feet.to_vec();
+        for f in &self.more {
+            feet.push(f.foot(c, held?, self.by, self.tol)?);
+        }
+        Some((c, feet))
     }
 }
+
+/// The ball's centre about the vertex, its feet on the three faces that define it, and the box
+/// the centre is proved in.
+type Proved = (Vec3, [Vec3; 3], [Ivl; 3]);
 
 impl Faces {
     /// [`Faces::ball`] beside the free face `i` (module docs): Newton's root in its foot's
     /// parameters from the vertex's, proved alone in a box about it by Krawczyk's test on the
     /// surface's piece there.
-    fn ball_beside(&self, i: usize, free: &Free) -> Option<(Vec3, [Vec3; 3])> {
+    fn ball_beside(&self, i: usize, free: &Free) -> Option<Proved> {
         let mut others = (0..3)
             .filter(|&j| j != i)
             .filter_map(|j| self.kinds.get(j).map(|k| k.offset(self.by)));
@@ -449,7 +608,7 @@ impl Faces {
             |y| Ok::<_, Infallible>(over(y).map(|v| v.0)),
             |y| Ok(over(y).map(|v| v.1)),
         );
-        held?;
+        let held = over(held?.root)?.2.to_array();
         let mut feet = [Vec3::new(0.0, 0.0, 0.0); 3];
         for (k, (foot, kind)) in feet.iter_mut().zip(self.kinds).enumerate() {
             *foot = if k == i {
@@ -459,7 +618,7 @@ impl Faces {
                 c - kind.offset(by).normal(c)? * by
             };
         }
-        Some((c, feet))
+        Some((c, feet, held))
     }
 }
 
@@ -467,7 +626,7 @@ impl Faces {
     /// [`Faces::ball`] between the free faces `i` (module docs): Newton's root in both
     /// feet's parameters from the vertex's, proved alone in a box about it by Krawczyk's test
     /// on both surfaces' pieces there.
-    fn ball_between(&self, i: [usize; 2], free: [&Free; 2]) -> Option<(Vec3, [Vec3; 3])> {
+    fn ball_between(&self, i: [usize; 2], free: [&Free; 2]) -> Option<Proved> {
         let third = (0..3).find(|j| !i.contains(j))?;
         let q = self.kinds.get(third)?.offset(self.by);
         let [a, b] = free;
@@ -502,7 +661,7 @@ impl Faces {
             |y| Ok::<_, Infallible>(over(y).map(|v| v.0)),
             |y| Ok(over(y).map(|v| v.1)),
         );
-        held?;
+        let held = over(held?.root)?.2.to_array();
         let mut feet = [Vec3::new(0.0, 0.0, 0.0); 3];
         for (k, (foot, kind)) in feet.iter_mut().zip(self.kinds).enumerate() {
             *foot = if k == i[0] {
@@ -514,7 +673,7 @@ impl Faces {
                 c - kind.offset(by).normal(c)? * by
             };
         }
-        Some((c, feet))
+        Some((c, feet, held))
     }
 }
 
@@ -522,7 +681,7 @@ impl Faces {
     /// [`Faces::ball`] among three free faces, `on`'s order (module docs): Newton's root in
     /// all three feet's parameters from the vertex's, proved alone in a box about it by
     /// Krawczyk's test on the three surfaces' pieces there.
-    fn ball_among(&self, free: [&Free; 3]) -> Option<(Vec3, [Vec3; 3])> {
+    fn ball_among(&self, free: [&Free; 3]) -> Option<Proved> {
         let (at, by) = (free[0].at, self.by);
         let signs = free.map(|f| f.sign);
         let [[u0, v0], [u1, v1], [u2, v2]] = free.map(|f| f.start.to_array());
@@ -570,9 +729,9 @@ impl Faces {
             |y| Ok::<_, Infallible>(over(y).map(|v| v.0)),
             |y| Ok(over(y).map(|v| v.1)),
         );
-        held?;
+        let held = over(held?.root)?.2.to_array();
         let feet = j.map(|j| j.p - (at - Point3::ORIGIN));
-        Some((c, feet))
+        Some((c, feet, held))
     }
 }
 
@@ -935,19 +1094,23 @@ fn proved(of: &[Support; 3]) -> Option<(Vec3, [Ivl; 3])> {
     held.map(|h| (Vec3::new(x[0], x[1], x[2]), h.root))
 }
 
-/// Whether the sphere `of` (an offset, about the vertex) holds every point of `root` within
-/// `tol`: the distance from its centre less its radius, over the box, in `[-tol, tol]` (the
-/// pin's `sphere_offset_contains_root`; about the vertex, so a part far from the origin does
-/// not widen the box before the centre is taken off). Not a sphere: `false`.
+/// Whether the sphere or plane `of` (an offset, about the vertex) holds every point of `root`
+/// within `tol`: for a sphere the distance from its centre less its radius, for a plane the
+/// distance from it, over the box, in `[-tol, tol]` (the pin's `sphere_offset_contains_root`;
+/// about the vertex, so a part far from the origin does not widen the box before the centre is
+/// taken off). Any other: `false`.
 fn holds_root(of: &Quadric, root: [Ivl; 3], tol: f64) -> bool {
-    let Quadric::Sphere { o, r, .. } = *of else {
-        return false;
+    let gap = match *of {
+        Quadric::Sphere { o, r, .. } => {
+            // the squares of an interval, `[0, mag²]` where it holds 0
+            let square = |x: Ivl| Ivl::new(x.mig() * x.mig(), x.mag() * x.mag());
+            let [x, y, z] = root;
+            let d = |x: Ivl, o: f64| square(x - Ivl::from(o));
+            (d(x, o.x) + d(y, o.y) + d(z, o.z)).sqrt() - Ivl::from(r)
+        }
+        Quadric::Plane { .. } => of.form(root).0,
+        Quadric::Round { .. } => return false,
     };
-    // the squares of an interval, `[0, mag²]` where it holds 0
-    let square = |x: Ivl| Ivl::new(x.mig() * x.mig(), x.mag() * x.mag());
-    let [x, y, z] = root;
-    let d = |x: Ivl, o: f64| square(x - Ivl::from(o));
-    let gap = (d(x, o.x) + d(y, o.y) + d(z, o.z)).sqrt() - Ivl::from(r);
     gap.lo >= -tol && gap.hi <= tol
 }
 
@@ -979,12 +1142,12 @@ pub(super) fn solve(
     let point = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let (c, feet) = found.ball().ok_or(CornerError::NoBall)?;
     let (centre, r) = (point + c, found.by.abs());
-    let faces = found.on.iter().chain(found.more.iter().map(|(f, _)| f));
+    let faces = found.faces();
     let foot = |f: FaceId| {
         faces
             .clone()
             .zip(&feet)
-            .find_map(|(g, p)| (*g == f).then_some(point + *p))
+            .find_map(|(g, p)| (g == f).then_some(point + *p))
             .ok_or(CornerError::Faces)
     };
     let dirs: Vec<Vec3> = feet.iter().map(|p| *p - c).collect();
