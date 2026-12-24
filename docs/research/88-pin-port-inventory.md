@@ -157414,3 +157414,21 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF7527 as built (12-24): a sheet parted off its iso lines is thickened
+
+A lofted tube split by a plane along its length was refused `Edge` by the thicken: two pieces of one spline surface, joined by a smooth edge
+that is no iso line.
+
+- **Why it was refused.** The offset of a spline surface is a net fitted over the box it is asked on. Each piece asked on its own box, so the two
+  offsets were two nets, and an image of the edge would lie on one of them only.
+- **What it does now.** Pieces of one surface joined so, directly or through others (`thicken::shared_offsets`), take one offset over all their
+  boxes together, with what that offset owes. The edge's image is made from one use's pcurve, and its record is proved for the other use's
+  own (`spline_rim::image::also_holds`); where that gap is not proved within the aim, the edge is refused as before.
+- **Still refused, by name.** Such an edge between two different spline surfaces (`Edge`); a piece with a crease that ends tangent, whose offset
+  is extended past that side (`Net`).
+- **The pin** makes each face's offset apart and one image per use, and moves a lifted trim curve to the other use where both lie on one surface
+  (`same_surface_twin`). One offset for all needs no such move.
+- Tests: `a_saddle_parted_askew_is_thickened_and_its_faces_moved_on` (three pieces, both sides, both proof modes; volume and areas by Steiner's
+  formula), `a_split_lofted_tubes_face_is_thickened_and_moved_on` (the area by an integral over the splines, made outside the program).
+- sampled: none. retries: none.
