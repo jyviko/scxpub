@@ -1165,3 +1165,45 @@ fn a_flat_takes_the_plane_asked_for_beside_its_first_chord_point() {
         }
     });
 }
+
+/// PF7713. A stroke shorter than the resolution can take the last of a flat. What it leaves,
+/// 7e-6 high along the whole post, is recorded whichever way the wall's axis is stored.
+#[test]
+fn a_last_stroke_under_the_resolution_records_what_it_leaves() {
+    in_both(|cx| {
+        for down in [false, true] {
+            let side = (Point3::new(0.6, 0., 0.), Vec3::new(1., 1., 0.));
+            let (b, ..) = oblique(down, side, cx);
+            let id = b
+                .faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.5)
+                })
+                .unwrap()
+                .id();
+            let last = 1. - 0.6 / 2_f64.sqrt();
+            let near =
+                direct::move_faces(&b, &[id], Motion::Offset(mm(last - 1.5e-5)), cx).unwrap();
+            let kept = near.changes.faces.kept(id);
+            let [face] = kept[..] else {
+                panic!("{down}: {kept:?}")
+            };
+            assert!(near.body.removed().is_empty());
+            let end =
+                direct::move_faces(&near.body, &[face], Motion::Offset(mm(8e-6)), cx).unwrap();
+            assert!(end.changes.faces.kept(face).is_empty());
+            let [r] = end.body.removed() else {
+                panic!("{down}: {:?}", end.body.removed())
+            };
+            let depth: f64 = 7e-6;
+            let area = 10. * 2. * (depth * (2. - depth)).sqrt();
+            // A circular segment fills 2/3 of its rectangle, and a little more.
+            assert!(
+                r.area >= area * (1. - 1e-6) && r.area <= area * (1. + 1e-6),
+                "{down}: {r:?}"
+            );
+            assert!(r.bound >= area * depth * 2. / 3. && r.bound <= area * depth * (1. + 1e-6));
+            assert!((valid(&end.body, cx) - 10. * std::f64::consts::PI).abs() < 1e-8);
+        }
+    });
+}
