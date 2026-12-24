@@ -160895,14 +160895,17 @@ it is and the net is not read as a sphere.
   it is off a corner, farther than the distance, with the curve near on either side. The bounds are at the distance itself; no angle is
   chosen. A closed curve's joint is a corner; its ends have to be the same control point. Where that fails the first curve is read
   against instead, and where both fail there is no answer. A leftover shorter than the distance beside a stretch is proved to run on
-  with it, or searched like any other. A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
+  with it, or searched like any other. A proved search gives one meeting a place, which is one contact at the distance `r` only where no
+  corner is within `50 r / cos(T / 2)` of it and neither curve bends within `1000 r` (40.02 and 801 are derived in the module docs); else no
+  answer. Rests on `Curve::one_run` seeing a corner knot (row PF8438). A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
 - sampled: `Owed::SphereEdgeMeetings` (46), pending: `band_crossings` where that search is not proved whole. It makes no contact there, builds, and
   the result owes the proof. Reached by `edge_contact::a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere` and
   `repin_shells::a_split_sphere_notched_across_its_seam_shells_closed` (a contact at an end the second search does not prove alone).
   `sphere_region` never takes it: there an unproved search is the refusal.
 - retries: none (the second search is of the ranges the first left). slow-downs, not measured: one curve-curve search per span on a sphere and
   boundary edge of its face, both edges with every face on the other's sphere; where not proved at once, up to 8 stretches of 20 feet and a proof
-  each, a search of each range left and one curve's up to 64 pieces told apart from each other (a traced edge of 484 points, 8 pieces: 1.6 ms, its first search up to 155 ms;
-  68 points, 6 pieces: 0.24 ms; two circles, or edges that only cross, are not asked); every edge against every edge for two faces of one sphere with no place found in both.
+  each, a search of each range left, one curve's up to 64 pieces told apart from each other, and 20 points and two bounds for each of its
+  corners beside a stretch (a traced edge of 484 points against its copy: 1.9 ms after a first search of 134 ms; 68 points: 0.45 ms after
+  30 ms; 481 points with a corner at each: 3.2 ms after 80 ms); a bound of the bend of two edges that meet; every edge against every edge for two faces of one sphere with no place found in both.
 - Tests: `scx-boolean/tests/one_sphere.rs`, closed-form volumes; `one_sphere::tests` and `together::tests` for a patch turned over and edges that
   run out and back; the rib-ball test asserts the debt and its warning. Pin bug: `leant-ball-parts-united-lose-the-ball`.

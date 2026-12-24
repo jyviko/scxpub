@@ -38,15 +38,23 @@
 //!
 //! What is left of the first curve is searched, and a proved search gives one meeting for each
 //! place. The place may hold a second contact, joined to the first by nothing within the
-//! distance, where a corner stands between the two or an end of one curve is near the other on
-//! either side of a corner. So neither may be by a meeting, or by the end of a stretch that the
-//! search goes on from ([`alone`]). Elsewhere a place is one contact. Where the tangents of the
-//! two are proved apart (0.05 rad, [`Curve::proved_places`]), two contacts in it would be within
-//! `2 r / sin 0.05`, 40 `r`, of each other, and between them the squared distance, taken evenly
-//! along both curves, is convex where neither bends within a radius of `1000 r`: the gain
-//! `sin^2 0.05` outweighs the bend's `2.4 r / 1000 r`. Where one is a conic or a line that the
-//! other is near in one run ([`Curve::one_run`]), that run is broken only past an end of the
-//! first, which would then have two places on the other either side of a corner of it.
+//! distance. It does not where neither curve bends within a radius `R` of `1000 r`
+//! ([`bends_little`]), no corner is by the meeting, and no end of one curve is near the other on
+//! either side of a corner ([`alone`]); a list with a meeting for which that is not proved is no
+//! answer. Two ways a place is proved to hold one meeting:
+//!
+//! - The tangents of the two are proved `a = 0.05` rad apart, either way round
+//!   ([`Curve::proved_places`]). Then a plane has those of one curve on one side of it, by
+//!   `sin a` at least, and those of the other on the other side. Two contacts differ by at most
+//!   `2 r` across it, so the stretch `M` between them is at most `2 r / sin a`, 40.02 `r`, along
+//!   either curve, and a corner in it is that near the meeting. Paired evenly along the two
+//!   stretches, the gap at the part `s` is within `y M^2 / R`, `y = s (1 - s)`, of the straight
+//!   mean of the gaps at the ends, which is at most `sqrt(r^2 - y D^2) <= r - y D^2 / 2 r`, `D`
+//!   the difference of the two chords, at least `M sin a` but for the bend's `1e-4` of it. So it
+//!   is at most `r` all along where `R >= 2 r / sin^2 a`, 801 `r`: the two are one contact.
+//! - One is a conic or a line, and the other is within the distance of the whole of it in one run
+//!   ([`Curve::one_run`]). That run is broken only past an end of the first, by the other curve
+//!   leaving that end and coming back to it: at a corner, or in a bend tighter than `R`.
 //!
 //! Decided in that order for every pair; the second search is of other ranges than the first.
 
@@ -86,11 +94,11 @@ const PIECES: usize = 64;
 const CORNER_HALVINGS: u32 = 48;
 
 /// How many distances from a corner a meeting has to be for its place to be one contact: more
-/// than the 40 two contacts of one place can be apart (module docs).
+/// than the 40.02 two contacts of one place can be apart along a curve (module docs).
 const BY_CORNER: f64 = 50.0;
 
-/// The least radius, in distances, either curve may bend within where what is left is searched
-/// (module docs).
+/// The least radius, in distances, either curve may bend within for a proved meeting to be one
+/// contact (module docs: 801 is enough).
 const LEAST_BEND: f64 = 1000.0;
 
 /// The Newton steps to where a stretch passes a corner. They only place the range that is
@@ -167,13 +175,18 @@ pub(crate) fn together(
     };
     if met.proved || one {
         let points = points(&met);
-        return Ok(
-            alone([(c, over), (d, d_over)], &points, r).then_some(Together {
-                points,
-                runs,
-                from_ends: Vec::new(),
-            }),
-        );
+        // perf: a bound of each curve's second derivative, and `alone`'s, only for two curves
+        // that meet
+        let whole = one
+            || points.is_empty()
+            || (alone([(c, over), (d, d_over)], &points, r)
+                && bends_little(c, over, LEAST_BEND * r)
+                && bends_little(d, d_over, LEAST_BEND * r));
+        return Ok(whole.then_some(Together {
+            points,
+            runs,
+            from_ends: Vec::new(),
+        }));
     }
     if met.owed.is_some() {
         return Ok(None);
@@ -590,37 +603,31 @@ impl Pair<'_> {
     /// neither a meeting found nor a stretch's ([`alone`]).
     fn with_rest(&mut self, mut out: Together) -> Result<Option<Together>, BooleanError> {
         let (c, over) = self.c;
-        let mut held: Vec<Run> = out.stretches().copied().collect();
-        held.sort_by(|x, y| x.over[0].min().total_cmp(&y.over[0].min()));
-        // the meetings, and the ends of stretches the search goes on from
+        let mut held: Vec<Extent1d> = out.stretches().map(|x| x.over[0]).collect();
+        held.sort_by(|x, y| x.min().total_cmp(&y.min()));
+        // each meeting of a search, a stretch's own end among them
         let mut by: Vec<[f64; 2]> = Vec::new();
-        let mut from = (over.min(), None);
-        let stretches = held.iter().map(|x| {
-            let [start, end] = x.ends();
-            ((start[0], Some(start)), (end[0], Some(end)))
-        });
-        let last = ((over.max(), None), (over.max(), None));
-        for (to, next) in stretches.chain([last]) {
-            if let Some(rest) = Extent1d::new(from.0, to.0).filter(|x| x.min() < x.max()) {
+        let mut from = over.min();
+        let last = [over.max(), over.max()];
+        for [to, next] in held.iter().map(|t| [t.min(), t.max()]).chain([last]) {
+            if let Some(rest) = Extent1d::new(from, to).filter(|x| x.min() < x.max()) {
                 if !bends_little(c, rest, LEAST_BEND * self.r) {
                     return Ok(None);
                 }
                 let Some(met) = self.search(rest)?.filter(|x| x.proved) else {
                     return Ok(None);
                 };
-                // a meeting where a stretch ends is that stretch's
-                let new = points(&met).into_iter();
-                let new =
-                    new.filter(|&[t, _]| !held.iter().any(|x| x.over[0].contains_value(t, 0.0)));
-                let new: Vec<[f64; 2]> = new.collect();
-                by.extend(new.iter().copied().chain(from.1).chain(to.1));
-                out.points.extend(new);
+                by.extend(points(&met));
             }
-            if next.0 > from.0 {
-                from = next;
-            }
+            from = from.max(next);
         }
-        Ok(alone([self.c, self.d], &by, self.r).then_some(out))
+        if !by.is_empty() && !alone([self.c, self.d], &by, self.r) {
+            return Ok(None);
+        }
+        // a meeting where a stretch ends is that stretch's
+        by.retain(|&[t, _]| !held.iter().any(|x| x.contains_value(t, 0.0)));
+        out.points.extend(by);
+        Ok(Some(out))
     }
 
     /// Whether no point of the first curve over `held` has a place within the distance on
@@ -1203,6 +1210,13 @@ mod tests {
                 held,
                 "{off}"
             );
+            // the same through the reading that is proved at once
+            for (x, y) in [
+                ((&across, far), (&long, whole)),
+                ((&long, whole), (&across, far)),
+            ] {
+                assert_eq!(read(x, y).is_some(), held, "{off}");
+            }
             let turned = met.map(|[t, u]| [u, t]);
             assert_eq!(
                 alone([(&long, whole), (&across, far)], &turned, R),
@@ -1217,14 +1231,18 @@ mod tests {
         }
     }
 
-    /// The two sides of the least radius a curve may bend within where it is searched again.
+    /// The two sides of the least radius a curve may bend within for its meetings to be told.
     #[test]
     fn a_curve_bends_little_from_a_thousand_distances_on() {
         for (radius, little) in [(990.0, false), (1010.0, true)] {
             let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
             let c = Circle::new(f, Length::from_mm(radius * R), Sense::Forward).unwrap();
-            let got = bends_little(&Curve::Circle(c), over(0.0, 1.0), LEAST_BEND * R);
-            assert_eq!(got, little, "{radius}");
+            let (c, turn) = (Curve::Circle(c), over(0.5, 2.5));
+            assert_eq!(bends_little(&c, turn, LEAST_BEND * R), little, "{radius}");
+            // crossed once, square to it
+            let (up, on) = (ray([0.0; 2], [0.0, 1.0]), over(0.0, 2e3 * R));
+            assert_eq!(read((&c, turn), (&up, on)).is_some(), little, "{radius}");
+            assert_eq!(read((&up, on), (&c, turn)).is_some(), little, "{radius}");
         }
     }
 
