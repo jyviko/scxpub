@@ -7643,9 +7643,15 @@ pub enum CornerError {
         face: FaceId,
     },
     /// Two chamfers turned into each other at both ends, whose turns' crossings on a closed
-    /// face lie past each other round it, or are too near to tell (row `PF1992`,
+    /// face lie past each other round it, or within the room their rails are read to (row `PF1992`,
     /// `turns_passed`): the strip they cut from it laps itself.
     TurnsPassed {
+        /// The closed face.
+        face: FaceId,
+    },
+    /// As [`Self::TurnsPassed`], but whether the turns pass each other is not settled: a turn on, the
+    /// strip's rails stand so near that room that neither is shown (row `PF1992`).
+    TurnsNotToldApart {
         /// The closed face.
         face: FaceId,
     },
@@ -7752,6 +7758,10 @@ impl fmt::Display for CornerError {
             Self::TurnsPassed { .. } => f.write_str(
                 "the turns at the two ends of the chamfers pass each other round their closed \
                  face (row PF1992)",
+            ),
+            Self::TurnsNotToldApart { .. } => f.write_str(
+                "whether the turns at the two ends of the chamfers pass each other round their \
+                 closed face is open: they come too near to tell (row PF1992)",
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
@@ -10342,6 +10352,7 @@ impl scx_brep::Located for CornerError {
             Self::SplitEndOffSupport { face }
             | Self::SideCutOffFace { face }
             | Self::TurnsPassed { face }
+            | Self::TurnsNotToldApart { face }
             | Self::ArcOffFloor { face } => face.loci(),
             Self::Faces
             | Self::NoBall

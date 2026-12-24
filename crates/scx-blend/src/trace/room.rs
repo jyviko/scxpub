@@ -33,6 +33,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::math::EFF_ZERO_SQRT;
@@ -478,17 +479,85 @@ pub(crate) fn led_from(s: &Arc<Surface>) -> Arc<Surface> {
 
 /// How far, relative to the size of its coordinates, a net that is flat may read off its
 /// plane: what turning and moving it leaves of a flat one, a few of the last bits, with room.
-/// On coordinates up to 10 mm that is 1e-12 mm, up to 1 m 1e-10 mm. It only admits the patch to
-/// the wider clip: no plane takes its place, every station and bound is read on the patch
-/// itself, so what it stands off the plane is in the answer already, and added to the trace's
-/// bound it would be counted twice.
+/// On coordinates up to 10 mm that is 1e-12 mm, up to 1 m 1e-10 mm. It only says how far a net is
+/// carried on for the search ([`flat_past`], and which walls the trace carries on): no plane takes
+/// its place, and every station and bound is read on the patch itself. Which law a chamfer is made
+/// by is asked of [`plane_net`].
 const FLAT: f64 = 1e-13;
 
-/// Whether `s` is a plane all over its domain and past it: a plane, or a net whose control points
-/// lie in one to the rounding of their coordinates ([`FLAT`]), weights above zero or none. Its
-/// sections are straight then, and a distance along one is the distance across. (Row `PF1992`,
-/// review 1245B: a net within a tolerance of a plane is not one: a ripple inside the tolerance,
-/// steep where it is short, adds length to its sections, and past its face it may leave.)
+/// Whether `s` is a plane all over its domain and past it, exactly: a plane, or a net whose control
+/// points as stored lie in one with no rounding, a rational one's with its weights (`(w P, w)`, all
+/// `w` above zero). Every point of it, past its domain too, is in that plane then: its sections are
+/// straight, and a distance along one is the distance across. (Row `PF1992`, reviews 1245B and
+/// 1257M point 2: a net within any allowance of a plane is not one. A ripple inside the allowance,
+/// steep where it is short, adds length to its sections, and a short last span carried on leaves the
+/// plane by far more than its points stand off it.)
+pub(crate) fn plane_net(s: &Surface) -> bool {
+    match s {
+        Surface::Plane(_) => true,
+        Surface::Nurbs(n) => coplanar(n).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Whether `n`'s control points as stored are exactly coplanar ([`plane_net`]); `None` where they
+/// give no plane.
+// perf: three points and a plane in exact terms, then one sum a point up to the first that is off
+fn coplanar(n: &NurbsSurface<3>) -> Option<bool> {
+    let rows: Vec<[f64; 4]> = match (n.weighted_points(), n.weights()) {
+        (Some(points), Some(weights)) => (points.points().iter().zip(weights.points()))
+            .map(|(&[x, y, z], &w)| [x, y, z, w])
+            .collect(),
+        _ => (n.points().points().iter())
+            .map(|&[x, y, z]| [x, y, z, 1.0])
+            .collect(),
+    };
+    if !rows.iter().all(|r| r[3] > 0.0) {
+        return Some(false);
+    }
+    // three points well apart, so that the plane is one
+    let at = |i: usize| (n.points().points().get(i)).map(|p| Vec3::from(*p));
+    let first = at(0)?;
+    let farthest = |of: &dyn Fn(Vec3) -> f64| {
+        (0..rows.len())
+            .filter_map(|i| Some((i, of(at(i)? - first))))
+            .max_by(|p, q| p.1.total_cmp(&q.1))
+            .map(|(i, _)| i)
+    };
+    let second = farthest(&|p| p.length())?;
+    let along = at(second)? - first;
+    let third = farthest(&|p| along.cross(p).length())?;
+    let of = |i: usize| rows.get(i).map(|r| r.map(Expansion::of));
+    let [a, b, c] = [of(0)?, of(second)?, of(third)?];
+    // the plane's four numbers: the minors of the three rows, one column left out of each
+    let minor = |[i, j, k]: [usize; 3]| -> Option<Expansion> {
+        let two = |p: usize, q: usize| -> Option<Expansion> {
+            Some((b.get(p)?.mul(c.get(q)?)).sub(&b.get(q)?.mul(c.get(p)?)))
+        };
+        let sum = a.get(i)?.mul(&two(j, k)?).sub(&a.get(j)?.mul(&two(i, k)?));
+        Some(sum.add(&a.get(k)?.mul(&two(i, j)?)))
+    };
+    let plane = [
+        minor([1, 2, 3])?,
+        minor([0, 2, 3])?.neg(),
+        minor([0, 1, 3])?,
+        minor([0, 1, 2])?.neg(),
+    ];
+    if plane.iter().all(|m| m.sign() == 0) {
+        return None;
+    }
+    Some(rows.iter().all(|r| {
+        (plane.iter().zip(r))
+            .fold(Expansion::default(), |sum, (m, &x)| {
+                sum.add(&m.mul(&Expansion::of(x)))
+            })
+            .sign()
+            == 0
+    }))
+}
+
+/// Whether `s` is a plane, or a net whose control points lie in one to the rounding of their
+/// coordinates ([`FLAT`]), weights above zero or none: what the search for a rail's end carries on.
 pub(crate) fn flat_net(s: &Surface) -> bool {
     match s {
         Surface::Plane(_) => true,
@@ -892,7 +961,7 @@ mod tests {
         let rows = [0.0, 5.0, 5.0 + 5e-7, 5.0 + 1e-6, 10.0];
         assert!(flat_net(&wall(&rows, &[0.0; 5])));
         let rippled = wall(&rows, &[0.0, 0.0, 4e-6, 0.0, 0.0]);
-        assert!(!flat_net(&rippled));
+        assert!(!flat_net(&rippled) && !plane_net(&rippled));
         let at = |v: f64| rippled.point(Point2::new(0.5, v));
         let long: f64 = rows
             .windows(2)
@@ -900,6 +969,53 @@ mod tests {
             .sum();
         assert!(long - 10.0 > 5e-6, "{long}");
         assert!(!flat_net(&wall(&[0.0, 9.0, 10.0], &[0.0, 0.0, 1e-6])));
+    }
+
+    /// Review 1257M point 2: the law is chosen by the stored points alone, wherever the wall stands
+    /// and however short its last span. The ripple 4e-6 high and 1e-6 wide, its heights in `y`, passes
+    /// for flat once the wall stands at z = 1e8, whose rounding is larger; a last quadratic span 1e-5
+    /// wide with its last control 5e-14 up passes too, and carried on by half stands 1.2e-4 off. Neither
+    /// is a plane, and the flat ones are, moved or leaning by an exact slope.
+    #[test]
+    fn only_a_net_whose_stored_points_are_coplanar_is_a_plane() {
+        let ruled = |knots: Vec<f64>, degree: usize, points: &[[f64; 2]], z: f64, lean: f64| {
+            let along = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let up = scx_nurbs::KnotVector::new(degree, knots).unwrap();
+            let net = [z, z + 16.0]
+                .iter()
+                .flat_map(|&z| points.iter().map(move |&[x, y]| [x, y + lean * x, z]))
+                .collect();
+            let net = scx_nurbs_surface::Net::new(2, points.len(), net).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(along, up, net, None).unwrap()))
+        };
+        let (a, b, c) = (5.0, 5.0 + 5e-7, 5.0 + 1e-6);
+        let knots = || vec![0.0, 0.0, a, b, c, 10.0, 10.0];
+        let ripple = |h: f64| [[0.0, 0.0], [a, 0.0], [b, h], [c, 0.0], [10.0, 0.0]];
+        let far = ruled(knots(), 1, &ripple(4e-6), 1e8, 0.0);
+        assert!(flat_net(&far), "the case: flat to the rounding of 1e8");
+        assert!(!plane_net(&far));
+        for (z, lean) in [(0.0, 0.0), (1e8, 0.0), (1e8, 0.5)] {
+            assert!(
+                plane_net(&ruled(knots(), 1, &ripple(0.0), z, lean)),
+                "{z} {lean}"
+            );
+        }
+
+        let last = 1.0 - 1e-5;
+        let knots = || vec![0.0, 0.0, 0.0, last, 1.0, 1.0, 1.0];
+        let row = |up: f64| {
+            let x = [0.0, 0.5 * last, 0.5 * (last + 1.0), 1.0];
+            [[x[0], 0.0], [x[1], 0.0], [x[2], 0.0], [x[3], up]]
+        };
+        let bent = ruled(knots(), 2, &row(5e-14), 0.0, 0.0);
+        assert!(flat_net(&bent) && !plane_net(&bent));
+        assert!(plane_net(&ruled(knots(), 2, &row(0.0), 0.0, 0.0)));
+        let Surface::Nurbs(n) = &bent else {
+            panic!("a net");
+        };
+        let to = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.5).unwrap();
+        let on = Surface::Nurbs(Arc::new(n.extended(to).unwrap())).point(Point2::new(0.0, 1.5));
+        assert!(on.y > 1.2e-4 && on.y < 1.3e-4, "{on:?}");
     }
 
     /// The pin's along-edge reach (`oblique_end_reach`): a prism's top edge from (0, 0) to

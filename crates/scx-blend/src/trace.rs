@@ -5652,14 +5652,14 @@ fn run<R: Reach>(
     };
     let at_held = match held_asked {
         Some(held) => {
-            // the faces the shortcut reads that are planes, a wall written as a NURBS plane too:
-            // flat over its whole net to the rounding of its points ([`room::flat_net`]), so
-            // past the face as well. A net within a tolerance of a plane may ripple inside it,
-            // and the distance is measured along the ripple
+            // the faces the shortcut reads that are planes, a wall written as a NURBS plane too
+            // where its stored points are exactly in one ([`room::plane_net`]), so past the face as
+            // well. A net within any allowance of a plane may ripple inside it or leave it past its
+            // end, and the distance is measured along the net: it keeps the held law and its debts
             let next = ran_on.iter().flatten().filter_map(|n| body.edge(*n));
             let next = next.flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>());
             let flats: BTreeSet<FaceId> = (reading.faces.into_iter().chain(next))
-                .filter(|&f| body.face(f).is_some_and(|x| room::flat_net(x.surface())))
+                .filter(|&f| body.face(f).is_some_and(|x| room::plane_net(x.surface())))
                 .collect();
             let planes = |faces: [FaceId; 2]| faces.iter().all(|f| flats.contains(f));
             let reach = held[0].max(held[1]).mm();

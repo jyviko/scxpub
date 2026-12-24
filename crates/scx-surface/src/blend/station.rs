@@ -1548,6 +1548,9 @@ fn seam_crossing(
 /// How far, in millimetres along the face rolled off, the point read there for the seam's may
 /// stand from it ([`seam_crossing`]): as far as a seam's curve may stand off the end of its face's
 /// domain in a sound body at the default resolution. A crossing past the domain stands farther.
+/// It holds for bodies at that resolution alone, and measures only what lies along the face: a seam
+/// recorded looser than this, as one of a body of a coarser resolution may be, is refused, and how
+/// far the seam stands off the face is not read here.
 const SEAM_OFF: f64 = 1e-5;
 
 /// The seam's point of [`seam_crossing`] and the seam's parameter there, its `uv` not read:

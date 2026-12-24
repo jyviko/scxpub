@@ -62,6 +62,13 @@ fn rail(h: &dyn Fn(f64) -> f64, end: f64, at: &[f64], turned: bool, lift: f64) -
 }
 
 fn lapped(rails: [&FaceRail; 2]) -> bool {
+    match lap(rails) {
+        Some(Lap::Open) => panic!("not settled"),
+        found => found == Some(Lap::Shown),
+    }
+}
+
+fn lap(rails: [&FaceRail; 2]) -> Option<Lap> {
     laps(
         rails,
         ParamAxis::U,
@@ -137,6 +144,46 @@ fn a_strip_beside_itself_is_told_apart_past_the_room() {
             assert_eq!(lapped(rails), lap, "{climb} {what}");
         });
     }
+}
+
+/// t2 1257M point 3: two short pieces side by side 1.04 of the room apart, across their run, each from
+/// (0, 0) to (0.08, 0.08) of the room. Their boxes stand 0.927 apart and their diagonals are 0.113, which
+/// was read as a meeting. They are apart; 0.96 of the room apart they meet; and within a thousandth of the
+/// room neither is shown, and that is said.
+#[test]
+fn a_meeting_is_two_points_within_the_room() {
+    let piece = |off: f64| {
+        let by = off * WITHIN * core::f64::consts::FRAC_1_SQRT_2;
+        let at = |t: f64| [0.08 * WITHIN * t - by, 0.08 * WITHIN * t + by, 0.0];
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let curve = NurbsCurve::new(knots, vec![at(0.0), at(1.0)], None).unwrap();
+        // one period on where it is the second
+        let on = Line2::new(Point2::new(off.signum(), 0.0), Vec2::new(0.0, 1.0)).unwrap();
+        FaceRail {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            on_support: Curve2::Line(on),
+            ..rail(&|t| t, 1.0, &[], false, 0.0)
+        }
+    };
+    let turn = Turn {
+        axis: ParamAxis::U,
+        half: 0.5,
+        off: 0.0,
+    };
+    let read = |off: f64| {
+        let pair = [&piece(0.0), &piece(off)];
+        meet(
+            pair,
+            Some(turn),
+            WITHIN,
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert_eq!(read(1.04), Meeting::Apart);
+    assert_eq!(read(0.96), Meeting::Met);
+    assert_eq!(read(1.001), Meeting::Near);
 }
 
 /// A strip short of a turn is apart from itself, its tips 0.1 from each other round the tube; with
