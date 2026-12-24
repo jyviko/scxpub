@@ -11,8 +11,8 @@ use scx_lab::case::Value;
 use scx_lab::points::Dim;
 use scx_lab::points::{
     Agreement, Answer, Checked, Equivalence, Expect, Free, Judged, Kernel, Missed, Passing,
-    PinWrong, PointFile, Refused, Right, Status, TestPoint, Truth, TwinKnown, adopt, check, missed,
-    passing, passing_text, report_line, set_pin, twin_base,
+    PinWrong, PointFile, Refused, Right, Runs, Status, TestPoint, Truth, TwinKnown, adopt, check,
+    missed, passing, passing_text, report_line, set_pin, twin_base,
 };
 use scx_lab::run::Mode;
 
@@ -95,8 +95,40 @@ fn every_wrong_pin_body_is_on_record_with_its_truth() {
     assert!(seen > 0, "no wrong pin body is marked");
 }
 
+/// Says a line of a passing test, which the test harness would keep: straight to stderr.
+fn say(line: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+/// PF8070: a branch's CI run still builds something of every case, and a NURBS point of each
+/// case that has one.
+#[test]
+fn every_case_keeps_a_nurbs_point_in_the_regular_set() {
+    let nurbs = |f: &PointFile| {
+        let on = Value::Text("on".to_string());
+        f.points.iter().any(|p| p.values.get("nurbs") == Some(&on))
+    };
+    for name in published() {
+        let text = std::fs::read_to_string(cases_dir().join(format!("{name}.points")))
+            .unwrap_or_else(|e| unreachable!("{name}.points: {e}"));
+        let file = PointFile::parse(&text).unwrap_or_else(|e| unreachable!("{name}.points: {e}"));
+        let regular = file.regular();
+        assert!(!regular.points.is_empty(), "{name}: every point is marked");
+        assert!(
+            nurbs(&regular) || !nurbs(&file),
+            "{name}: every NURBS point is marked `runs full`; leave the cheapest one out"
+        );
+    }
+}
+
+/// Every point on main, on the merge gates and by hand; on a branch's CI run the regular set,
+/// and every point of the cases the branch changed ([`Runs`], PF8070). It says what it skipped.
 #[test]
 fn every_point_of_every_published_case_holds() {
+    let setting = std::env::var(Runs::SETTING).ok();
+    let runs = Runs::of(setting.as_deref());
+    let (mut skipped, mut twins, mut held) = (0, 0, std::collections::BTreeMap::new());
     let mut cases = Vec::new();
     let mut jobs: Vec<(usize, PointFile)> = Vec::new();
     for name in published() {
@@ -127,6 +159,13 @@ fn every_point_of_every_published_case_holds() {
                     p.name
                 );
             }
+        }
+        let whole = file;
+        let file = runs.take(&name, &whole);
+        for p in whole.points.iter().filter(|p| file.get(&p.name).is_none()) {
+            skipped += 1;
+            twins += usize::from(twin_base(&whole, p).is_some());
+            *held.entry(name.clone()).or_insert(0_usize) += 1;
         }
         // a job is a point with its NURBS twin (the twin gate compares the two)
         for p in file.points.iter().filter(|p| twin_base(&file, p).is_none()) {
@@ -191,6 +230,22 @@ fn every_point_of_every_published_case_holds() {
             }
         }
     }
+    let which = setting.as_deref().unwrap_or("not set");
+    if skipped == 0 {
+        say(&format!(
+            "lab points: all {total} run ({}: {which})",
+            Runs::SETTING
+        ));
+    } else {
+        let of: Vec<String> = held.iter().map(|(c, n)| format!("{c} {n}")).collect();
+        say(&format!(
+            "lab points: NOT A FULL RUN ({}: {which}): {total} run, {skipped} skipped, {twins} of \
+             them NURBS twins whose twin gate was not checked; main and the merge gates run them. \
+             Skipped: {}",
+            Runs::SETTING,
+            of.join(", ")
+        ));
+    }
     assert!(total > 0);
     assert!(
         bad.is_empty(),
@@ -231,6 +286,7 @@ fn cube(name: &str, s: f64, pin: Answer, expect: Expect) -> TestPoint {
         row: Some("PF5896".to_string()),
         signature: None,
         mode: Mode::Sample,
+        full_only: false,
         values,
         pin,
         pin_wrong: None,

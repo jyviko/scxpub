@@ -50,6 +50,7 @@ jobs:
       lab: ${{ steps.lane.outputs.lab }}
       view: ${{ steps.lane.outputs.view }}
       pin: ${{ steps.lane.outputs.pin }}
+      points: ${{ steps.lane.outputs.points }}
     steps:
       - id: look
         continue-on-error: true
@@ -104,7 +105,7 @@ jobs:
         run: |
           # no paths: ci_lane.py's answer for main, for a gate, and for doubt (every lab job)
           full() {
-            python3 .github/scripts/ci_lane.py --ref "$REF" < /dev/null > lane.txt || printf 'lane=full\nlight=false\nlab=true\nview=true\npin=true\n' > lane.txt
+            python3 .github/scripts/ci_lane.py --ref "$REF" < /dev/null > lane.txt || printf 'lane=full\nlight=false\nlab=true\nview=true\npin=true\npoints=all\n' > lane.txt
             cat lane.txt >> "$GITHUB_OUTPUT"; echo "CI lane: full ($1)"; exit 0
           }
           case $REF in refs/heads/main|refs/heads/ci/gate-*) full "main or a merge gate";; esac
@@ -407,7 +408,11 @@ jobs:
         run: cargo xtask warm-target prepare --target crates/scx-lab/target ${{ github.ref == 'refs/heads/main' && '--writer' || '' }}
       - run: cargo metadata --locked --format-version 1 --manifest-path crates/scx-lab/Cargo.toml > /dev/null # its own Cargo.lock, as lint checks the root's (PF7075)
       - run: cargo clippy --manifest-path crates/scx-lab/Cargo.toml --all-targets -- -D warnings
+      # which test points: all on main and the gates, without those marked `runs full` on a branch, but
+      # for the cases it changed (ci_lane.py; PF8070). Not set, or not read, is all
       - run: cargo test --manifest-path crates/scx-lab/Cargo.toml
+        env:
+          SCX_LAB_POINTS: ${{ needs.gate.outputs.points }}
       # the library builds for the browser (the viewer's worker), the kernel crates under it too
       - run: rustup target add wasm32-unknown-unknown && cargo build --manifest-path crates/scx-lab/Cargo.toml --lib --target wasm32-unknown-unknown
       - name: Seal the build directory

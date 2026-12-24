@@ -633,6 +633,17 @@ rules unit-tested in `lint` (`test_ci_lane.py`, and the step itself in `test_lan
 
 Any doubt (no base, an API error, 300 files or more) is the full lane.
 
+**Test points of full runs only (PF8070).** The case lab's points test builds every point of every
+published case. About 50 of them hold most of its cost and are marked `runs full` in their
+`.points` file. A branch's or pull request's run skips those, except in a case whose `.rhai` or
+`.points` file it changed, which runs whole; main, the merge gates, a `*-full` request, a run by
+hand and any doubt build every point. `ci_lane.py` works it out (its `points=` line) and the `lab`
+job passes it on as `SCX_LAB_POINTS`. A skipped run says so in the test's output, with the number
+of points and of twin gates not checked. No point is removed by a mark, every case keeps a NURBS
+point in the regular set (`every_case_keeps_a_nurbs_point_in_the_regular_set`), and a marked point
+that an unmarked twin is gated against still runs. `scx-lab points check` builds every point unless
+`--regular` or `--marked` is given, and the release notes always build every one.
+
 **Lint first.** `tests`, `difftest`, `rig`, `xplat`, `fast` and the case lab's jobs start only once `lint` has passed or was
 not needed (skipped in a light lane, and on main when the same tree already passed). When it fails they are skipped, and the
 run ends as a failure that names lint. A good run, a merge gate too, takes longer by the time lint takes (about 6 minutes on 12-22).
