@@ -352,3 +352,65 @@ point s_curvature_nurbs
   twin scx PF7546 verdict,faces:8/11 right=analytic
   twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
+
+point end_top
+  note The end wall's top edge rounded as wide as the side's round it runs into. Derived volume 10918.619372.
+  row PF7913
+  mode sample
+  param end top
+  param end_size 2.0
+  param nurbs off
+  param round constant
+  param side arch
+  param sides one
+  param size 2.0
+  param tool none
+  pin {"area":3407.1408125208623,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":10918.6193717673}
+  expect match
+
+point end_top_nurbs
+  note NURBS twin of end_top: The end wall's top edge rounded as wide as the side's round it runs into. Derived volume 10918.619372.
+  mode sample
+  param end top
+  param end_size 2.0
+  param nurbs on
+  param round constant
+  param side arch
+  param sides one
+  param size 2.0
+  param tool none
+  pin {"area":3407.140103959108,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":10918.619371647259}
+  expect match
+
+point end_chain
+  note The end's whole tangent chain at the side's own radius, where the ball stands still. Derived volume 10917.831527.
+  row PF7913
+  mode prove
+  param end chain
+  param end_size 2.0
+  param nurbs off
+  param round constant
+  param side arch
+  param sides one
+  param size 2.0
+  param tool none
+  pin {"area":3406.212791907869,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":10917.831527141507}
+  expect match
+
+point end_chain_nurbs
+  note NURBS twin of end_chain: The end's whole tangent chain at the side's own radius, where the ball stands still. Derived volume 10917.831527.
+  row PF7913
+  mode prove
+  param end chain
+  param end_size 2.0
+  param nurbs on
+  param round constant
+  param side arch
+  param sides one
+  param size 2.0
+  param tool none
+  pin {"area":3406.2120745161506,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":10917.831527019127}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_station","node":2,"outcome":"trace_station","rank":0,"volume":null}
+  twin scx PF7913 verdict right=analytic
+  equivalence required solidcore builds the same solid from either input
