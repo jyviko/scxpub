@@ -169,7 +169,8 @@ fn a_foot_is_where_a_point_stands_off_along_the_normal() {
     let wall = Cylinder::new(frame(), Length::from_mm(2.0), Sense::Forward).unwrap();
     let wall = Surface::Cylinder(wall);
     let (angle, z) = (0.7, 1.3);
-    let uv = Point2::new(angle, z);
+    // The wall's `u` is the arc length.
+    let uv = Point2::new(2.0 * angle, z);
     let out = Vec3::new(cos(angle), sin(angle), 0.0);
     let round = Vec3::new(-sin(angle), cos(angle), 0.0);
     let at = |r: f64| Point3::new(0.0, 0.0, z) + out * r;
