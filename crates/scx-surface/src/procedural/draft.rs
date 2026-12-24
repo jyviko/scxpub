@@ -387,6 +387,17 @@ impl DraftWall {
         )
     }
 
+    /// [`DraftWall::column_over`] of a conic or line generator over `u`, within the arc that
+    /// holds `near`: its closed form read over `u` in a series of the second order, whose
+    /// coefficients enclose `G`, `G'` and `G''` there.
+    pub(crate) fn closed_column_over(&self, u: Ivl, near: f64) -> (Point3<D1<Ivl>>, Vec3<D1<Ivl>>) {
+        let x = Ser::<Ivl, 3>::variable(u, Ivl::from(1.0), 0, 2);
+        let g = self.profile.point_on(x, near, Approach::Above);
+        let d = |i: usize| Vec3::new(g.x.partial(i, 0), g.y.partial(i, 0), g.z.partial(i, 0));
+        let p = d(0);
+        self.column_over(Point3::new(p.x, p.y, p.z), d(1), d(2))
+    }
+
     /// `[S, S_u, S_v]` at `v` from a first-order line at `u` ([`DraftWall::column_first`]):
     /// `g + w v`, `g' + w' v` and `w`, placed. [`DraftWall::at`] in series stored to the
     /// first order gives these values, but its product also adds the zero terms of `v` as a
