@@ -4774,7 +4774,7 @@ fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
 /// the image had a knot span that long, whose pole on the inner knot the check found on the input
 /// already. Now the input is clean and the round holds its closed form: over the height
 /// `h = q a / (a + q)` of the contact on the ball, the ring between the ball and the round's
-/// circle, centred `R = sqrt((a + q)^2 - q^2)` from the axis. The bound is the round's area (2.75
+/// circle, centred `R = sqrt((a + q)^2 - q^2)` from the axis. The bound is the round's area (2.68
 /// mm2, taken as 3) moved by the body's accuracy. The check finds nothing wrong; it leaves only
 /// the ball's net against the three round faces tangent to it open (row PF8610), as it did
 /// beside the pole's finding.
