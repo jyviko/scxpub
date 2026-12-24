@@ -155,11 +155,10 @@ use crate::tag::{SlotKind, Tag};
 ///   `Blend::narrows`); no earlier version's chamfer narrowed, so its tag 7 names none.
 pub const FORMAT_VERSION: u16 = 34;
 
-/// Versions below [`FORMAT_VERSION`] this reader does not know: 29 (set aside for row PF1992, whose
-/// format is 34), 30 (row PF5361) and 32 (row PF7730), reserved for formats not in this code yet. A
-/// record of one is
-/// [`ReadCause::BadVersion`], kind `Unsupported`. The row that adds its format takes its number
-/// off this list.
+/// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
+/// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for
+/// row PF5361. A record of one is [`ReadCause::BadVersion`], kind `Unsupported`. A row that writes one
+/// of them takes its number off this list.
 pub(crate) const UNKNOWN_VERSIONS: [u16; 3] = [29, 30, 32];
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the

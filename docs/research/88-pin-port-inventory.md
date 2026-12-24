@@ -143797,6 +143797,9 @@ Retries: none.
 - PF7095: a slit turned off the torus's mirror plane is `F = C_a ∪ C_b`, each wall's part cut by a slab over its
   own whole rim, five Booleans. A slit whose bisector mirrors the torus keeps the bisector's trim, eight Booleans:
   the same body, chosen by the slit's shape before anything is cut (`groove_tip::host::mirrors`).
+  This is built at every size, past the one where the two chamfers' turns meet round the tube (1.412942 at no tilt) too.
+  The torus's NURBS image is not `groove_tip`'s: the blend chamfers it with PF1992's held law, and past that size
+  refuses it by name (`CornerError::TurnsPassed`), as no face trimmed at the turns bounds the body.
 
   Why both (measured before the trim was split, the union for every slit, on main 2942fa090e): 432 slits a mode
   (half 5 and 10; zA 6.15, 7, 8; twelve tilts from -15 to 20; s at 0.2, 0.6, 0.95, 0.9999, 1.00005 and 1.0615 of

@@ -24,7 +24,9 @@ use scx_testkit::bodies::Kind;
 
 mod common;
 
-use common::{body, dec, dec_text, doc, gapped, recorded, round_trip};
+use common::{
+    as_version, as_version_text, body, dec, dec_text, doc, gapped, recorded, round_trip, slots,
+};
 use scx_num::cert::{Basis, Debts, Owed, SeveralDebts};
 
 #[test]
@@ -136,6 +138,15 @@ fn a_record_that_owes_several_proofs_keeps_them() {
         let back = dec_text(&write_text(&b).unwrap()).unwrap();
         let v = back.vertices().next().unwrap();
         assert_eq!(v.accuracy().unwrap().basis, basis);
+        // version 33 wrote the list first, and its records still open with every proof on it
+        let (bytes, text) = (encode(&b).unwrap(), write_text(&b).unwrap());
+        for old in [
+            dec(&as_version(&bytes, 33)).unwrap(),
+            dec_text(&as_version_text(&text, 33)).unwrap(),
+        ] {
+            assert_eq!(slots(&old), slots(&b));
+            assert_eq!(encode(&old).unwrap(), bytes);
+        }
     }
     // a set of one debt, or of none, set on a draft is that debt's own basis, or none: no record
     // the reader refuses can be written
