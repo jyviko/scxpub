@@ -371,7 +371,9 @@ pub(super) fn one_turned(
 ///
 /// Nothing past the stretch, nothing to prove. Else, at each end of the stretch one of the two at
 /// most runs on, and each generator, over its window and the stretch, climbs its axis all the way
-/// ([`climb`]). What runs on then stands past the stretch's end in height and all of the other
+/// ([`climb`]), the two the same way along one axis as `t` pairs them: over a stretch no higher
+/// than the gaps they may agree and yet be walked one up and one down (review 1247F), and both
+/// then run on to one side. What runs on then stands past the stretch's end in height and all of the other
 /// before it, up to `slack`: how far the readings, the axes and the two ends may stand apart. A
 /// place on both is within `slack` in height of that end, so within `slack / least` of it.
 fn only_there(
@@ -390,7 +392,8 @@ fn only_there(
     if a == [false; 2] && b == [false; 2] {
         return true;
     }
-    if t.v_on_a(both.min()) > t.v_on_a(both.max()) {
+    let backwards = t.v_on_a(both.min()) > t.v_on_a(both.max());
+    if backwards {
         b.reverse();
     }
     if a.iter().zip(b).any(|(&a, b)| a && b) {
@@ -403,6 +406,11 @@ fn only_there(
     let (Some((ka, ga)), Some((kb, gb))) = (ka, kb) else {
         return false;
     };
+    // the second's sense along the first's axis, as the first's parameter grows
+    let paired = kb.sense * t.turn * if backwards { -1.0 } else { 1.0 };
+    if ka.sense * paired <= 0.0 {
+        return false;
+    }
     let slack = ga + gb + cut[0].gap + cut[1].gap + t.gap + t.tilt * kb.far;
     // (twice: the products' own rounding)
     2.0 * slack <= left * ka.least.min(kb.least)

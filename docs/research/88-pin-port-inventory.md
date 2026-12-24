@@ -154305,14 +154305,16 @@ well, were still refused as a thin wall.
   ends. Where their whole ranges are not one, both are cut to the stretch they share (`Turning::over`, the cut's rounding counted in the gap) and compared there.
 - **Past that stretch** (review 1243O): the map is used on the stretch only, each window clipped to it, and the answer is given only where nothing past it can meet
   (`twin::only_there`): no window reaches past it, or at each end one of the two at most runs on and both generators climb their axis all the way
-  (`scx_surface::climb`: every leg of the control polygon, read in enclosures), so heights tell the parts apart up to the readings' own gaps. Else the general
+  (`scx_surface::climb`: every leg of the control polygon, read in enclosures), the two the same way along one axis as the map pairs them (review 1247F: a stretch
+  no higher than the gaps can be walked one up and one down), so heights tell the parts apart up to the readings' own gaps. Else the general
   method answers. Before that, two generators that agree on a stretch and part past it, or cross past it, were taken for one surface with corners alone checked.
 - **A joined face's pole**: two wedges at a spindle's tip, joined across the other copy's seam, gave the merged loop one wedge's pole pcurve
   (`pcurve_pole_needs_edge`). Where the surface has a period along the pole's own line the merge now leaves the pole to the writer, which places it from the uses
   either side as it does an elementary surface's. Any other pole keeps the pcurve it had.
 - **Not read**: `same_surface` still tells two nets apart unless they are equal; nets whose generators have different knots over the stretch they share.
 - Tests: scx-surface `a_turn_s_angle_is_its_point_s`, scx-ssi `the_nets_of_a_revolution_and_its_turned_copy_cover_each_other`,
-  `nets_of_one_revolution_cut_at_different_heights_cover_their_common_stretch`, `generators_that_agree_on_a_common_stretch_only_are_not_one_surface`, scx-make
+  `nets_of_one_revolution_cut_at_different_heights_cover_their_common_stretch`, `generators_that_agree_on_a_common_stretch_only_are_not_one_surface`,
+  `a_climbing_generator_is_one_surface_with_its_parts_whichever_way_the_axis_points`, scx-make
   `a_spindles_net_turned_about_its_own_axis_is_one_body`.
 - **Debts that went away**: two walls that are nets of one round cylinder and share whole sides, or face each other over parts of each, were
   joined on the pin's sampled steps and owed `BoundaryCurve` or `CoincidentPatches`. They are proved now and owe nothing. Two such walls of

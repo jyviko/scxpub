@@ -155,6 +155,9 @@ fn farthest(r: &Revolution, n: Vec3, points: &[[f64; 3]]) -> Option<(usize, Vec3
 /// How a generator that never turns back along its axis runs ([`climb`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Climb {
+    /// 1 where it goes the way of the revolution's own axis as its parameter grows, -1 where it
+    /// goes against it.
+    pub sense: f64,
     /// The least part of a way along the generator that goes along the axis, in `(0, 1]`: two
     /// of its points `h` apart along the axis are at most `h / least` apart.
     pub least: f64,
@@ -191,7 +194,8 @@ pub fn climb(r: &Revolution) -> Option<Climb> {
         }
         least = least.min(part);
     }
-    Some(Climb { least, far })
+    let sense = if up { 1.0 } else { -1.0 };
+    Some(Climb { sense, least, far })
 }
 
 /// The place of a homogeneous control point, enclosed; `None` where its weight is not above 0.

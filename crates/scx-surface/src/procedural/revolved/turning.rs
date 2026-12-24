@@ -345,10 +345,13 @@ mod tests {
             crate::climb(&r)
         };
         let up = of(&[(2.0, 0.0), (5.0, 4.0), (5.0, 9.0)]).expect("climbs");
-        assert!((up.least - 0.8).abs() < 1e-12, "{up:?}");
+        assert!((up.least - 0.8).abs() < 1e-12 && up.sense > 0.0, "{up:?}");
         assert!((up.far - 106f64.sqrt()).abs() < 1e-12, "{up:?}");
         let down = of(&[(5.0, 9.0), (5.0, 4.0), (2.0, 0.0)]).expect("climbs");
-        assert!((down.least - 0.8).abs() < 1e-12, "{down:?}");
+        assert!(
+            (down.least - 0.8).abs() < 1e-12 && down.sense < 0.0,
+            "{down:?}"
+        );
         assert!(of(&[(5.0, 2.0), (3.0, -0.5), (3.0, 0.0)]).is_none());
         assert!(of(&[(2.0, 1.0), (4.0, 1.0), (5.0, 3.0)]).is_none());
     }
