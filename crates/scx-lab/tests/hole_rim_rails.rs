@@ -120,7 +120,11 @@ fn rails_hold(hx: f64, d: f64, nurbs: &str) {
     for e in body.edges() {
         let made = e
             .fins()
-            .filter(|f| surface_kind(body.face(f.face).unwrap().surface()) == "procedural")
+            .filter(|f| {
+                // the chamfer across the flat top is an exact cone, and nothing else here is one
+                let kind = surface_kind(body.face(f.face).unwrap().surface());
+                kind == "procedural" || kind == "cone"
+            })
             .count();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
