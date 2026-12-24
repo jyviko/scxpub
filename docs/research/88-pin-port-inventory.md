@@ -152850,8 +152850,9 @@ pin-shape: none.
   Before / after / pin bce254529d: 134 bends 3.648 / 1.880 / 1.365 G; 36 bends 1.358 / 0.766 / 1.289; 9 bends 0.834 / 0.447 /
   0.965; 300 bends 6.099 / 3.163 / 1.761; left and right, 72 bends 2.832 / 1.415 / 2.473, 144 5.363 / 2.479 / 2.524, 288 12.144 /
   4.855 / 1.696; a disc leaning 70 by a rail 0.957 / 0.860 / 1.377; a rail of 400 legs 4.385 / 2.186, the pin not measured.
-  Still over twice the pin: 288 bends, 2.9 times (5345 stations; main was 3.2 times). The pin takes no station for a joint and
-  reads nothing there: the joints' stations are what hold the walls to the zone (PF7343).
+  Still over twice the pin: 288 bends, 2.9 times (5345 stations; main was 3.2 times). The pin
+  (`srf_adv::p6::sweep_scale`) has a station at a joint and adds none beside it for its sake: ours there hold the walls to
+  half the zone (PF7343).
 
 ## PF6917 as built (12-22): a leaning sweep that folds is refused
 
