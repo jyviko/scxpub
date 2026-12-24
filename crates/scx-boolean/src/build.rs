@@ -2045,7 +2045,7 @@ fn selected(
         warnings.extend(done.warnings);
         (done.raised, done.across)
     };
-    // PF7300: a contact along a wall's ruling the result does not join is said, on a face of it.
+    // PF7300: a contact found along a wall's ruling that the result does not join is said, on a face of it.
     for t in &ff.near {
         let pieces = kept
             .iter()
@@ -2056,7 +2056,8 @@ fn selected(
                 kind: WarningKind::TouchNotJoined {
                     at: [t.at.x, t.at.y, t.at.z].map(Mm::new),
                     gap: Mm::new(t.gap),
-                    bound: Mm::new(t.bound),
+                    bound: t.bound.map(Mm::new),
+                    within: Mm::new(t.reach),
                     proved: t.proved,
                 },
             });

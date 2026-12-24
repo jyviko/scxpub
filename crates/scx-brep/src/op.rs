@@ -1536,15 +1536,25 @@ pub enum WarningKind {
     },
     /// A Boolean's two operands touch along a line at the entity, a face of one of them, and the
     /// result does not join them there: a long wall leaning a hair from a flat face is within the
-    /// resolution of it over a part of its length only, and the solids are built as standing
-    /// apart. The body is right to the resolution. One for each contact.
+    /// coincidence of it over a part of its length only, and the solids are built as standing
+    /// apart. The body is right to that coincidence (`within`).
+    ///
+    /// Each names a representative place of a contact detected on a pair of faces that nothing else
+    /// answers. It is no list of every contact: two separate stretches on one ruling (a rod over a
+    /// slot across it) are named once, a pair of faces with a section elsewhere is not searched, and
+    /// a stretch shorter than the wall is wide within the coincidence is passed over, its length
+    /// read before the faces' boundaries.
     TouchNotJoined {
         /// A place of the contact, x, y and z, on the curved wall.
         at: [Mm; 3],
-        /// How far the flat face is from there.
+        /// How far the flat face is from there; an estimate where there is no `bound`.
         gap: Mm,
-        /// How far `gap` may be from the true distance.
-        bound: Mm,
+        /// How far `gap` may be from the true distance; `None` where that is not certified, and
+        /// the contact then is not proved either.
+        bound: Option<Mm>,
+        /// The distance within which the two count as touching: the resolution, or the larger
+        /// accuracy recorded on one of the two faces.
+        within: Mm,
         /// Whether the contact is proved; `false` where neither it nor clearance is, so that the
         /// two may touch.
         proved: bool,

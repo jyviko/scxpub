@@ -12,22 +12,24 @@
     missing_docs,
     clippy::pedantic,
     clippy::unwrap_used,
+    clippy::indexing_slicing,
     clippy::panic,
     clippy::float_cmp
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Mm, NoTrace, Report, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity};
 use scx_make::{Span, extrude};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Proofs, Recorded};
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -36,6 +38,8 @@ use scx_testkit::bodies::made::{block, cylinder};
 const LONG: f64 = 1000.0;
 /// The resolution.
 const R: f64 = 1e-5;
+/// `2^30`.
+const FAR: f64 = 1_073_741_824.0;
 
 fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -121,6 +125,7 @@ fn said(gap: f64, tilt: f64, z: [f64; 2], near: Option<[f64; 2]>) {
                             at,
                             gap: off,
                             bound,
+                            within,
                             proved,
                         } = w.kind
                         else {
@@ -132,7 +137,9 @@ fn said(gap: f64, tilt: f64, z: [f64; 2], near: Option<[f64; 2]>) {
                         assert!(proved, "{what}: {w:?}");
                         assert!(z0 <= at[2] && at[2] <= z1, "{what}: {at:?}");
                         // the place is on the wall, its height over the top the distance said
-                        let (off, bound) = (off.mm(), bound.mm());
+                        let (off, bound) = (off.mm(), bound.unwrap().mm());
+                        // the resolution: neither face records more
+                        assert!((within.mm() - R).abs() < 1e-9, "{what}: {within:?}");
                         assert!(
                             (off - at[1].abs()).abs() <= bound,
                             "{what}: {off} at {at:?}"
@@ -189,6 +196,144 @@ fn a_wall_touching_all_along_is_joined_and_says_nothing() {
             assert_eq!(done.body.edges().filter(|&e| four(e)).count(), 1);
             let told = |k: &WarningKind| matches!(k, WarningKind::TouchNotJoined { .. });
             assert!(!done.report.warnings.iter().any(|w| told(&w.kind)));
+        }
+    }
+}
+
+/// The one touch `done` says: its height over the top `y = 0`, the gap, its bound, the distance
+/// held to and whether it is proved.
+fn the_touch<C: core::fmt::Debug>(done: &Report<C>) -> (f64, f64, Option<f64>, f64, bool) {
+    let said: Vec<_> = (done.warnings.iter())
+        .filter_map(|w| match w.kind {
+            WarningKind::TouchNotJoined {
+                at,
+                gap,
+                bound,
+                within,
+                proved,
+            } => Some((at[1].mm(), gap.mm(), bound.map(Mm::mm), within.mm(), proved)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", done.warnings);
+    said[0]
+}
+
+/// The block `|x| <= 3` under `y = 0`, its top a plane whose origin is `far` along `-x`; turned
+/// about the z axis, `up` its normal.
+fn base_from_afar(far: f64, up: Vec3) -> Brep {
+    // x of the plane is the block's x, its y is -z
+    let x = Vec3::new(up.y, -up.x, 0.0);
+    let at = Frame::new(Point3::ORIGIN - x * far, up, x).unwrap();
+    let corner = |x: f64, z: f64| Point2::new(far + x, -z);
+    let c = [
+        corner(-3.0, 501.0),
+        corner(3.0, 501.0),
+        corner(3.0, -1.0),
+        corner(-3.0, -1.0),
+    ];
+    let sides = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+    let span = Span::new(Length::from_mm(-1.0), Length::from_mm(0.0));
+    under(Proofs::Prove, |cx| extrude(&region, &at, span, cx))
+        .unwrap()
+        .body
+}
+
+/// A plane whose origin is `2^30` away along itself, and a lowest ruling at `x = 2^-23`, which the
+/// plane's own `u` cannot hold: the point its foot gives is `2^-23` beside the nearest one and its
+/// distance 1.4e-9 too long at a gap of 5e-6. The gap said is the height, within its bound.
+#[test]
+fn the_gap_over_a_plane_with_a_far_origin_is_the_height() {
+    let axis = Vec3::new(0.0, 3e-8, 1.0);
+    let beside = Frame::new(Point3::new(1.0 / 8_388_608.0, 2.0, 0.0), axis, Vec3::X).unwrap();
+    let [r, h] = [2.0, LONG].map(Length::from_mm);
+    let rod = cylinder(&beside, r, h, &Document::default()).unwrap().body;
+    let b = base_from_afar(FAR, Vec3::Y);
+    let volumes = 6.0 * 502.0 + LONG * 4.0 * PI;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let done = under(proofs, |cx| boolean(&b, &rod, BooleanOp::Union, cx)).unwrap();
+        assert!((volume(&done.body) - volumes).abs() < 1e-9 * volumes);
+        let (y, gap, bound, _, proved) = the_touch(&done.report);
+        let bound = bound.unwrap();
+        assert!(proved && bound < 1e-11, "{gap} +- {bound}");
+        assert!((gap - y).abs() <= bound, "{gap} +- {bound}, not {y}");
+    }
+}
+
+/// The same plane turned, so that its height itself rounds by up to about 1e-7 so far from its
+/// origin, and a rod whose nearest place is 1e-7 short of the resolution off it: neither a touch
+/// nor clearance is proved, and the warning says so. Its bound still holds.
+#[test]
+fn a_touch_nearer_the_resolution_than_its_bound_is_not_proved() {
+    let up = Vec3::new(-0.6, 0.8, 0.0);
+    let gap = R - 1e-7;
+    let at = Point3::ORIGIN + up * (2.0 + gap);
+    let leaning = Frame::new(at, Vec3::Z + up * 3e-8, Vec3::X).unwrap();
+    let [r, h] = [2.0, LONG].map(Length::from_mm);
+    let rod = cylinder(&leaning, r, h, &Document::default()).unwrap().body;
+    let b = base_from_afar(FAR, up);
+    let volumes = 6.0 * 502.0 + LONG * 4.0 * PI;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let done = under(proofs, |cx| boolean(&b, &rod, BooleanOp::Union, cx)).unwrap();
+        assert!((volume(&done.body) - volumes).abs() < 1e-9 * volumes);
+        let (_, said, bound, within, proved) = the_touch(&done.report);
+        let bound = bound.unwrap();
+        assert!(!proved, "{said} +- {bound}");
+        assert!(
+            said - bound <= within && within < said + bound,
+            "{said} +- {bound}"
+        );
+        // from `gap` at the rod's end to the resolution, on the plane as it is stored
+        assert!(
+            (said - R).abs() < 1e-7 + bound && bound < 1e-6,
+            "{said} +- {bound}"
+        );
+    }
+}
+
+/// A top recorded as good to 2e-5 only, and a rod 1.5e-5 off it and more: past the resolution and
+/// within that record, so the touch is one of the faces' accuracy, and the warning says which
+/// distance it was held to.
+#[test]
+fn a_touch_within_a_faces_larger_accuracy_names_that_accuracy() {
+    let own = base(WHOLE);
+    let loose = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(2e-5)).unwrap(),
+        basis: Basis::Measured,
+    });
+    let top = own
+        .faces()
+        .find(|f| f.surface().point(f.uv_box().unwrap().mid()).y == 0.0)
+        .unwrap()
+        .id();
+    let mut d = own.edit();
+    for u in d
+        .face_mut(top)
+        .unwrap()
+        .loops
+        .iter_mut()
+        .flat_map(|l| &mut l.uses)
+    {
+        u.bound = Some(loose.clone());
+    }
+    let b = d.finish(&Document::default()).unwrap().0;
+    let wall = rod(1.5e-5, 3e-8);
+    let volumes = 6.0 * (LONG + 2.0) + LONG * 4.0 * PI;
+    for (body, touches) in [(&own, false), (&b, true)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let done = under(proofs, |cx| boolean(body, &wall, BooleanOp::Union, cx)).unwrap();
+            assert!((volume(&done.body) - volumes).abs() < 1e-9 * volumes);
+            if !touches {
+                let told = |k: &WarningKind| matches!(k, WarningKind::TouchNotJoined { .. });
+                assert!(!done.report.warnings.iter().any(|w| told(&w.kind)));
+                continue;
+            }
+            let (y, gap, bound, within, proved) = the_touch(&done.report);
+            assert!(proved && (within - 2e-5).abs() < 1e-9, "within {within}");
+            assert!(gap > R && (gap - y).abs() <= bound.unwrap(), "{gap} at {y}");
         }
     }
 }

@@ -160451,9 +160451,15 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - **The case.** A long wall leaning a hair over a flat face, a net's valley or a plain rod 1000 long tilted 3e-8, is within the
   resolution of it over a part of its length only (a third here). The two have no section, so stage 4 answers them as apart and the
   Boolean builds two solids standing clear, silently. The body is right to the resolution and stays; what was missing is the word.
-- **What is new.** `WarningKind::TouchNotJoined { at, gap, bound, proved }`, one for each contact, on a face of the result: a place of the
-  contact on the wall, how far the flat face is from there, how far that figure may be off, and whether the contact is proved. `proved: false`
-  is given only where neither the contact nor clearance is. It never refuses and never changes a body.
+- **What is new.** `WarningKind::TouchNotJoined { at, gap, bound, within, proved }`, one for each representative contact detected on a pair of
+  faces nothing else answers, on a face of the result: a place of the contact on the wall, how far the flat face is from there, how far that
+  figure may be off, the distance the two were held to, and whether the contact is proved. `within` is the resolution, or a face's larger
+  recorded accuracy: past the resolution the touch is one of that accuracy only. No body changes. In the survey below nothing refused; the
+  search charges the caller's budget and passes on a foot's failure, so that is a result, not a promise.
+- **The gap is certified** (`near_touch.rs`, `Pair::enclosed`), the wall's point enclosed with its rounding. Over a plane it is the height in interval
+  arithmetic, not the distance to the foot's point, whose `u` and `v` round as far as the origin is away (1.4e-9 too long for an origin 2^30
+  off). Over a net it lies between the wall's height over all the net's face and the distance to the net's point at the foot found, so
+  the search's own stop is in the bound. Where a surface has no enclosure the gap is the distance read, called an estimate: no bound, not proved.
 - **How it is found.** After stage 4, for each pair of a plane (or a net read as one) and a cylinder or an extrusion (its net included) that has
   no section and no shared region:
   - `scx_ssi::analytic::near_rulings`: the height over the plane is the generator's plus a term linear along the ruling, the same for
@@ -160467,9 +160473,12 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
   the rest is now said. Four tests state that, their bodies unchanged.
 - **Cost**, instructions for the Boolean alone: a hole and a groove clear of the sides +0.06% and +0.02%; where there is such a contact +0.14M on 0.54M
   (rod) and +1.7M on 2.7M (net).
-- **Not covered.** A pair that also has a section elsewhere (a second valley of one wall); a stretch no longer than the wall is wide there;
-  walls that are no extrusion (cones, twisted nets). The touch line itself is PF7555.
+- **Not covered**, so the warnings are no list of every contact. A second stretch of one ruling (a rod over a slot across it: one warning);
+  a pair that also has a section elsewhere (its search is not run); a stretch no longer than the wall is wide there, its length read
+  before the trims; a place that a point, a section or a lying edge of any pair, not only its own, passes near; a contact with neither face in
+  the result there; walls that are no extrusion (cones, twisted nets). The touch line itself is PF7555.
 - **Pin** (d917cbe37f, the rod of radius 2 on its cylinder and on nets): the same bodies apart, 9 faces, and no word. Beyond solidcore.
 - Tests: `scx-ssi` `near/tests.rs` (the stretch's ends and width in closed form), `scx-make` `touch_not_joined.rs` (valley and rod, own surfaces
-  and nets, union and both differences, both orders, both modes; clear, cut to the faces, and touching all along).
+  and nets, union and both differences, both orders, both modes; clear, cut to the faces, and touching all along; a plane with a far origin, a
+  touch neither proved nor clear, a face of larger accuracy), `near_touch.rs` (a distance with no enclosure).
 - sampled: none. retries: none. slow-downs: one pass over the pairs without a section, `// perf:` in `near_touch.rs`.

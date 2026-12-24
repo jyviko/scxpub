@@ -8,10 +8,21 @@
 //! is found here is only said.
 //!
 //! The rulings are [`near_rulings`]'s. Each stretch is cut to both trimmed faces by halving: a
-//! piece all of which is outside either face goes, and a place inside both, its distance read
-//! from the wall's own point there, is a contact. A contact that a section, a lying edge or a
-//! merged point holds already is none of these: one nearer the place than the wall is wide
-//! within the coincidence.
+//! piece all of which is outside either face goes, and a place inside both, its distance enclosed
+//! from the wall's own point there ([`Pair::enclosed`]), is a contact. A contact that a section, a
+//! lying edge or a merged point holds already is none of these: one nearer the place than the wall
+//! is wide within the coincidence.
+//!
+//! This names a representative of each contact it detects, on the pairs nothing else answers; it is
+//! no list of every contact. Left out are
+//!
+//! - a second stretch of one ruling: a rod over a slot across it touches on both sides of the slot,
+//!   and one place is named;
+//! - every pair with a section, a shared region or a stated tangent anywhere, whose search is not
+//!   run, wherever else the two come near;
+//! - a stretch shorter than the wall is wide within the coincidence, measured before either face's
+//!   trims are read;
+//! - a place that a point, a section or a lying edge of any pair passes near.
 //!
 //! Beyond solidcore, which says nothing of such a contact either.
 
@@ -20,21 +31,20 @@ use std::collections::{BTreeSet, VecDeque};
 use scx_brep::{EdgeShape, Entity, Face, FaceId, Stage, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{NearRuling, near_rulings};
 use scx_surface::{Plane, Surface};
 
 use crate::boolean::Interference;
 use crate::error::{BooleanError, NurbsSite};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, face_foot, passes_within};
+use crate::geom::{FaceFoot, Operands, Side, face_foot, passes_within};
 
 /// The most pieces one stretch is cut into.
 const PIECES: usize = 64;
-
-/// The rounding allowed a distance read between two surfaces, relative to the operands' size.
-const REL_SLACK: f64 = 1e-12;
 
 /// A contact along a ruling the result does not join.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,10 +53,12 @@ pub(crate) struct NearTouch {
     pub(crate) faces: [FaceId; 2],
     /// A place of it, on the wall.
     pub(crate) at: Point3,
-    /// How far the other face is from there.
+    /// How far the other face is from there: an estimate where there is no `bound`.
     pub(crate) gap: f64,
-    /// How far `gap` may be from the true distance.
-    pub(crate) bound: f64,
+    /// How far `gap` may be from the true distance, where that is enclosed.
+    pub(crate) bound: Option<f64>,
+    /// The coincidence the two were held to: the resolution, or a face's larger accuracy.
+    pub(crate) reach: f64,
     /// Whether the place is proved inside both faces and within the coincidence; else neither
     /// that nor its being clear of either is.
     pub(crate) proved: bool,
@@ -64,8 +76,27 @@ enum Met {
     Open(NearTouch),
 }
 
-/// The contacts along rulings of every pair of a plane and a wall that `ff` gives no section
-/// and no shared region of, one a contact, the proved ones first.
+/// What is said of a place whose distance was read as `read` and enclosed as `enclosed`, `inside`
+/// where it is proved inside both faces: the gap, its bound and whether the contact is proved;
+/// `None` where it is farther than `reach`.
+fn told(
+    read: f64,
+    enclosed: Option<Ivl>,
+    inside: bool,
+    reach: f64,
+) -> Option<(f64, Option<f64>, bool)> {
+    let Some(d) = enclosed.filter(|d| d.is_finite()) else {
+        return (read <= reach).then_some((read, None, false));
+    };
+    let gap = d.mid();
+    let off = Ivl::from(gap);
+    let bound = (off - Ivl::from(d.lo)).hi.max((Ivl::from(d.hi) - off).hi);
+    (d.lo <= reach).then_some((gap, Some(bound), inside && d.hi <= reach))
+}
+
+/// The contacts along rulings of the pairs of a plane and a wall that `ff` gives no section and
+/// no shared region of, a representative place each, the proved ones first (the module's
+/// documentation says which are left out).
 ///
 /// # Errors
 ///
@@ -128,6 +159,7 @@ pub(crate) fn find(
                     wall,
                     on,
                     plane_side,
+                    plane,
                     reach,
                 };
                 out.extend(pair.along(ops, found, ff, &ruling, budget, stop)?);
@@ -152,6 +184,8 @@ struct Pair<'a> {
     wall: Face<'a>,
     on: Face<'a>,
     plane_side: Side,
+    /// The plane `on` is, or is read as.
+    plane: Plane,
     reach: f64,
 }
 
@@ -224,22 +258,80 @@ impl Pair<'_> {
         let uv = ruling.uv(across, along);
         let at = self.wall.surface().point(uv);
         let foot = face_foot(self.on, self.plane_side, at, budget, stop)?;
-        let bound = REL_SLACK * ops.size();
         let sides = [self.wall.contains_uv(uv), foot.side];
-        if sides.contains(&Some(UvSide::Outside)) || foot.distance > self.reach + bound {
+        if sides.contains(&Some(UvSide::Outside)) {
             return Ok(Met::Clear);
         }
+        let (enclosed, on_inside) = self
+            .enclosed(uv, at, &foot)
+            .map_or((None, false), |(d, inside)| (Some(d), inside));
+        let inside = on_inside && sides == [Some(UvSide::Inside); 2];
+        let Some((gap, bound, proved)) = told(foot.distance, enclosed, inside, self.reach) else {
+            return Ok(Met::Clear);
+        };
         if held(ops, found, ff, at, ruling.width + self.reach, budget, stop)? {
             return Ok(Met::Held);
         }
         Ok(Met::Open(NearTouch {
             faces: self.faces,
             at,
-            gap: foot.distance,
+            gap,
             bound,
-            proved: sides == [Some(UvSide::Inside); 2] && foot.distance + bound <= self.reach,
+            reach: self.reach,
+            proved,
             width: ruling.width,
         }))
+    }
+
+    /// The distance to the flat face's surface of the wall's point at `uv`, and of `at`, that point
+    /// rounded: certified, the evaluations' rounding included. With it whether the nearest place is
+    /// proved inside the flat face. `None` where a surface cannot be enclosed.
+    ///
+    /// A plane's is the height over it, not the distance to the point its foot gives, whose `u` and
+    /// `v` round as far as its origin is away. A net's lies between the wall's height over the whole
+    /// of the net's face, which no point of it is nearer than, and the distance to its point at
+    /// `foot`, which the nearest is no farther than, however short the search for it stopped.
+    fn enclosed(&self, uv: Point2, at: Point3, foot: &FaceFoot) -> Option<(Ivl, bool)> {
+        let p = self
+            .wall
+            .surface()
+            .box_over(Extent2d::from_point(uv)?)?
+            .union(Extent3d::from_point(at)?);
+        let spans = |e: &Extent3d| {
+            let (a, b) = (e.min(), e.max());
+            Vec3::new(Ivl::new(a.x, b.x), Ivl::new(a.y, b.y), Ivl::new(a.z, b.z))
+        };
+        let length = |v: Vec3<Ivl>| (v.x.square() + v.y.square() + v.z.square()).sqrt();
+        let lift = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+        let f = self.plane.frame();
+        // the plane is what its two axes span, whatever its stored normal rounds to
+        let n = match self.on.surface() {
+            Surface::Plane(_) => lift(*f.x()).cross(lift(*f.y())),
+            _ => lift(*f.z()),
+        };
+        let size = |h: Ivl| {
+            let d = Ivl::new(h.mig(), h.mag()) / length(n);
+            Ivl::new(d.lo.max(0.0), d.hi)
+        };
+        let o = f.origin();
+        if matches!(self.on.surface(), Surface::Plane(_)) {
+            let h = (spans(&p) - lift(Vec3::new(o.x, o.y, o.z))).dot(n);
+            let [u, v] = self.plane.foot_over(&p, 0.0);
+            let side = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)
+                .and_then(|cell| self.on.side_of_cell(cell));
+            return Some((size(h), side == Some(UvSide::Inside)));
+        }
+        let q = self.on.surface().box_over(Extent2d::from_point(foot.uv)?)?;
+        let most = length(spans(&p) - spans(&q)).hi;
+        let over = self
+            .on
+            .surface()
+            .range_along(*f.z(), self.on.uv_enclosure()?)?;
+        let least = size(spans(&p).dot(n) - over).lo;
+        Some((
+            Ivl::new(least.min(most), most),
+            foot.side == Some(UvSide::Inside),
+        ))
     }
 }
 
@@ -307,5 +399,44 @@ impl NearTouch {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::interval::Ivl;
+
+    use super::told;
+
+    /// Reach 1, distances exact in binary.
+    #[test]
+    fn a_distance_that_is_not_enclosed_is_told_as_an_estimate_with_no_bound() {
+        assert_eq!(told(0.5, None, true, 1.0), Some((0.5, None, false)));
+        assert_eq!(
+            told(0.5, Some(Ivl::whole()), true, 1.0),
+            Some((0.5, None, false))
+        );
+        assert_eq!(told(1.5, None, true, 1.0), None);
+    }
+
+    /// The bound reaches both ends, and only a distance all within the reach is proved.
+    #[test]
+    fn an_enclosed_distance_is_told_with_its_bound() {
+        for (d, inside, proved) in [
+            (Ivl::new(0.25, 0.75), true, true),
+            (Ivl::new(0.25, 0.75), false, false),
+            (Ivl::new(0.75, 1.25), true, false),
+        ] {
+            // the distance read is not what is told
+            let (gap, bound, is) = told(7.0, Some(d), inside, 1.0).unwrap();
+            let bound = bound.unwrap();
+            assert!(
+                gap - bound <= d.lo && d.hi <= gap + bound,
+                "{gap} +- {bound}"
+            );
+            assert!(bound < 0.25 + 1e-15, "{bound}");
+            assert_eq!(is, proved);
+        }
+        assert_eq!(told(0.5, Some(Ivl::new(1.25, 1.5)), true, 1.0), None);
     }
 }
