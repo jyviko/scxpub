@@ -400,8 +400,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 - [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
 
-- [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
-
 ## Wrong solids
 
 ### `pin-torus-box-corner-folded-round`
@@ -7089,14 +7087,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (0711cd35e3, the application's fixes on, run): raised 5 and 10 it builds 10500 and 12000; raised 15 both `transform_face` and `offset_faces` refuse, "an edge of its offset closes to nothing".
 - scx (PF7508): 13500 by `scx_offset::direct::move_faces` and `offset_faces`. `scx_local::move_faces` refuses it too for now (PF7500).
 - Row: none. Evidence: crates/scx-offset/tests/direct.rs `a_tread_raised_past_the_upper_top_leaves_it`.
-### `rods-on-nearly-one-axis-refused`
-
-**solidcore refuses to join, cut or intersect two rods crossing on nearly one axis, or gives a body that fails its own check.**
-- Input (row PF7179): two rods 20 long crossing at their middles, of radius 3 and `3 + dr`, each axis leaning L from z, their leans turned 45 degrees.
-- Truth (rays from the common centre, integrated outside both kernels): at L 4.5e-5 and `dr` 1e-7 the union is 565.508600978 and the common part 565.464792013; at L 1e-5 and `dr` 1e-9, 565.491545551 and 565.481810118. The full table is `TRUTH` in the test below.
-- solidcore (pin 6fc7c8262c, every fix on, about the origin and at x 2000, the same at both): at L 4.5e-5 refuses all three operations at `dr` 1e-7 and 1e-5 (`Status(1001)`, `NotSolid`); at L 1e-5 refuses all at every `dr` tried, 0 to 1e-3. At L 4.5e-4 and `dr` 1e-5 the union and the difference have the right volume and fail its own check 8 and 4 times ("Face has partially Coincident Edges"). From L 4.5e-4 up it is right everywhere else.
-- scx (PF7179): builds every one at the truth's volume: `crates/scx-boolean/tests/near_axes.rs`.
-- Row: none for the pin (scx right). Seen: pin 6fc7c8262c.
 ### `wide-round-nicks-a-peg-on-the-step-side`
 
 **A round wider than a low step, rolled past its foot, leaves a peg on the step's side loose, and its cutting tool takes a nick out of the peg, which the round does not reach.**
@@ -7105,3 +7095,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0711cd35e3, source and the volume its test asserts): takes 2.364055644120479 and leaves two solids, the peg loose. That is 0.007677669529664 more than the strip less the column: the round's tool closes 0.1 past the side wall and cuts that much out of the peg.
 - scx (Prove and Sample): takes 2.299439336649, one solid, the peg joined, Full clean.
 - Evidence: crates/scx-blend/tests/pin_c28_low_step.rs. Row: none (scx right; PF7423). Seen: pin 0711cd35e3.
+### `mitre-box-gouges-the-line-before-the-bend`
+
+**solidcore's mitre at a sharp corner after a bend cuts into the straight pipe before the bend, and stops where its cutter's box happens to end.**
+- Input: a disc of diameter 80 swept from the origin to (100, 0, 0), round the arc through (135.355, 0, 14.645) to (150, 0, 50), to (150, 80, 50) and round the arc through (150, 95.355, 64.645) to (150, 130, 100) (SolidCraft's `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter`, #30355, case 2).
+- Truth: the corner's mitre plane `y + z = 50` cuts the straight pipe along its whole length, so the mitre does not say where it stops; every swept point is kept (PF3722's rule of 12-13): 1,654,498, integrated on a grid without a kernel, to about 2. (90, 26, 27) in the line's pipe and (110, 26, 27) in the bend's are both swept.
+- solidcore (pin 54472e42f5): 1,647,739.854, 14 faces, a flat gouge in the line's pipe that ends at x = 73.34, where the box's padding does; neither point is in the body. No warning. With exact arcs 1,687,057.371 of 1,693,818.6.
+- scx (PF6806): every swept point, the corner named (`CornerNotMitred`). Below `d` = 70.71, where the plane misses the line, both mitre and agree.
+- Evidence: scx-make `tests/mitre_reach.rs`, `tests/sc_b16_loft.rs`.
+- Row: PF6806 (scx's own ledge, fixed). Seen: pin 54472e42f5.

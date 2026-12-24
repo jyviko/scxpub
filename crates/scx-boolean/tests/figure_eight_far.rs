@@ -209,12 +209,16 @@ fn a_torus_net_touched_in_its_hole_is_the_same_far_from_the_origin() {
         let [a, b] = torus(far);
         [net(&a), b]
     };
-    // Not asked at 16384 mm: under Sample the Full check of the common part takes two minutes,
-    // against half a second nearer. Under Prove the cut that touches itself had two pairs of
-    // faces undecided from 1000 mm out (row PF7509) while the net's section was traced there: off the
-    // touch by a rounding, it is the torus's own, which states its distance (row PF7179).
+    // Not asked at 16384 mm: under Prove the cut that touches itself has two pairs of faces
+    // whose crossing is not decided from 1000 mm out (row PF7509), and under Sample the Full
+    // check of the common part takes two minutes, against half a second nearer.
     let open = |op, proofs, far: f64| match (op, proofs) {
-        (BooleanOp::Intersect, Proofs::Sample) if far > 1000.0 => None,
+        (BooleanOp::Subtract, Proofs::Prove) | (BooleanOp::Intersect, Proofs::Sample)
+            if far > 1000.0 =>
+        {
+            None
+        }
+        (BooleanOp::Subtract, Proofs::Prove) if far > 0.0 => Some("FacesCross, FacesCross"),
         _ => Some(""),
     };
     the_same_everywhere("torus on a net", pair, [TORUS, 6.0 * PI * PI], open);

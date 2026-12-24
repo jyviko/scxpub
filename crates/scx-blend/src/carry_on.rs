@@ -240,6 +240,20 @@ pub(crate) fn wedge(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Wedge>, InsertError> {
+    let outward = |f, _: &mut Budget| Ok(crate::runout::outward(body, f));
+    wedge_read(body, e, size, outward, budget, cx)
+}
+
+/// [`wedge`] with the outward normal of a face of the edge read by `outward`, `None` for a face
+/// it takes for no plane.
+pub(crate) fn wedge_read(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    mut outward: impl FnMut(FaceId, &mut Budget) -> Result<Option<Vec3>, InsertError>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Wedge>, InsertError> {
     let Some(edge) = body.edge(e) else {
         return Ok(None);
     };
@@ -270,10 +284,7 @@ pub(crate) fn wedge(
     let Some(concave) = concave_edge(body, e, size, budget, cx)? else {
         return Ok(None);
     };
-    let (Some(n0), Some(n1)) = (
-        crate::runout::outward(body, f0),
-        crate::runout::outward(body, f1),
-    ) else {
+    let (Some(n0), Some(n1)) = (outward(f0, budget)?, outward(f1, budget)?) else {
         return Ok(None);
     };
     if n0.dot(along).abs() > SQUARE || n1.dot(along).abs() > SQUARE {

@@ -605,6 +605,60 @@ fn the_toilet_rim_chamfer_past_the_break_out_cuts_the_bottom_edge_in_two() {
     }
 }
 
+/// Row `PF6853` (Brett's D109: the break-through is built): past the break-out the chamfer says
+/// that it took a stretch out of the block's bottom-left edge, which nobody picked, and where
+/// the edge stops on either side; short of it (10.4), and at the first contact itself
+/// (`10 pi / 3`), where nothing is missing, it says nothing. The round first or the hole first.
+#[test]
+fn the_toilet_rim_chamfer_past_the_break_out_names_the_edge_it_cuts() {
+    let contact = core::f64::consts::PI * 10.0 / 3.0;
+    for (holed_first, d, stops) in [
+        (true, 10.4, None),
+        (false, 10.4, None),
+        (true, contact, None),
+        (true, 10.5, Some([24.101_621_870, 25.898_378_130])),
+        (false, 10.5, Some([24.101_621_870, 25.898_378_130])),
+    ] {
+        let (b, rim) = if holed_first {
+            toilet_holed_first()
+        } else {
+            toilet()
+        };
+        let lower = edges(&b, |q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
+        assert_eq!(lower.len(), 1);
+        let (_, warnings) = blended(
+            &b,
+            &[BlendAsk {
+                edges: rim,
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            }],
+        );
+        let told: Vec<_> = warnings
+            .iter()
+            .filter_map(|w| match w.kind {
+                WarningKind::BlendCutEdge { edge, at } => Some((edge, at)),
+                _ => None,
+            })
+            .collect();
+        let Some(stops) = stops else {
+            assert!(told.is_empty(), "{holed_first} {d} {told:?}");
+            continue;
+        };
+        assert_eq!(told.len(), 1, "{holed_first} {d} {told:?}");
+        assert_eq!(told[0].0, lower[0]);
+        let mut at = told[0].1.map(|p| p.map(scx_brep::op::Mm::mm));
+        at.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        for (p, y) in at.iter().zip(stops) {
+            // the vertices stand within the resolution of the edge's true ends
+            assert!(
+                p[0].abs() < 1e-5 && (p[1] - y).abs() < 1e-5 && p[2].abs() < 1e-5,
+                "{holed_first} {d} {at:?}"
+            );
+        }
+    }
+}
+
 /// The nets of the held chamfers (`Size::Chords`) on `body`'s faces.
 pub(crate) fn held_nets(body: &Brep) -> Vec<scx_surface::blend::BlendNet> {
     body.faces()

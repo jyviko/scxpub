@@ -99,7 +99,7 @@
 219-pattern-of-filleted-pockets#3 built truth pin=built -
 21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076#2 refused truth pin=refused plan_into_the_part fits 0.0000000
 21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4#2 refused truth pin=refused plan_into_the_part fits 0.0000000
-21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled NotLine
+21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2#2 unsupported - pin=refused BL16: blend_unrolled WallFoot
 22151-fillet-wing-cusps-tangent-chain-r2#5 built truth pin=built -
 22186-free-caps-on-a-through-opening#0 built truth pin=built -
 22186-inside-edge-at-rounded-pocket-opening#0 built truth pin=built -
