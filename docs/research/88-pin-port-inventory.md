@@ -155523,10 +155523,17 @@ five turns, the one for an open round or one open chain of one radius (`seam_pie
 `chain_seams::seam_turns_for_open_round` and `seams_back`).
 
 - The round is blended with the seam where it was given. Where the round takes the seam's foot, the seam ends at its rail (`insert/seam_foot.rs`,
-  PF7121); where the band only crosses it, it is cut there after (`seams_across`, PF7087). Both were in main; nothing is added.
+  PF7121); where the band only crosses it, it is cut there after (`seams_across`, PF7087). Both were in main. Added is one case the turn hid: the seam on the ruling the rail only touches, where it turns
+  back (at r 2, 104.4775 and 255.5225 degrees). From the touch to the rim the seam has a loop on each side, which was refused
+  (`SeamUndecided`). That stretch now goes, as one between crossings does, and the seam ends at the touch (`seam/across.rs` `without`).
 - Gone: `off_open_round`, `open_round`, `one_chain`, `centred`, `seams_back` (`seam_pieces.rs`), `blend_turned_back`, `BlendBy` and the pass
   kind `Entry` (`insert.rs`), which only this turn read, and the unit tests of which chains are turned.
 - The first of two passes (`overflow_first`) now always runs `seams_across`, not only for an open round beside such a seam.
+- No blend test or fillet, replay or rig difftest has its lead pass cut there (418 passes read), so no body of theirs changes by it, and none
+  shows the cut either.
+- Left: with the seam up to 1e-4 degrees outside the touching ruling (1.7e-5 mm on the post) the rail passes by it and the seam stays whole. The
+  body has the right volume and no fault, but the Full check leaves one item undecided, the wall against the round (`SsiRefused`, `Procedural`).
+  With the turn most of these were clean; on the slotted post at r 1.45, seam 99.764, it was undecided before too.
 - What moves: the seam of a built body. On the post of `post_cross_cut_seam` at r 2 with the seam at 100 degrees it runs from 0 to 11.220257, the
   rail, where it stood on the far side at full height. Volume and counts of faces, edges and vertices do not change.
 - It supersedes the lines above that say an open round's seam is still turned (PF7121 as built, PF897, PF1972). `past_split`
