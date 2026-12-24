@@ -265,7 +265,8 @@ fn a_split_round_open_with_a_wrong_pick_is_refused() {
 
 /// The piece of a split round the cavity does not reach is named, whatever the round is held as: at a
 /// wall of 1 the side's strip runs from 9 up to 12, or to 11.18 where the round is twice as wide, over
-/// the lower piece, up to 11.
+/// the lower piece, up to 11. On a net that is no cylinder no cause is claimed, only that it was not
+/// opened.
 #[test]
 fn a_split_round_s_sealed_piece_is_named() {
     for (what, b, halves) in split_at_11() {
@@ -276,10 +277,17 @@ fn a_split_round_s_sealed_piece_is_named() {
         let low = halves.iter().copied().find(|&f| middle(f) < 11.0).unwrap();
         let done = with_cx(|cx| shell(&b, &halves, mm(-1.0), Join::Extend, cx)).unwrap();
         let said: Vec<_> = (done.report.warnings.iter())
-            .map(|w| (w.entity, w.kind))
+            .filter_map(|w| match w.kind {
+                WarningKind::PickNotHonoured { why } => Some((w.entity, why)),
+                _ => None,
+            })
             .collect();
-        let why = NotHonoured::ShellSealed;
-        let want = [(Entity::Face(low), WarningKind::PickNotHonoured { why })];
+        let why = if what == "wide" {
+            NotHonoured::ShellNotOpened
+        } else {
+            NotHonoured::ShellSealed
+        };
+        let want = [(Entity::Face(low), why)];
         assert_eq!(said, want, "{what}");
     }
 }
