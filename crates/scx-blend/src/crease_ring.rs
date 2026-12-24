@@ -582,7 +582,7 @@ pub(crate) fn ring(
         [rib0, rib1],
         &creases,
         &notched,
-        crate::insert::vertex_reach(tol, run.bound()),
+        run.one_point(tol),
         budget,
         cx.stop,
     )?;

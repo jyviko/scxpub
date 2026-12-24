@@ -38,6 +38,7 @@ mod draft_standing;
 mod ec1_probe;
 mod ec3_matrix;
 mod error_kinds;
+mod flat_through;
 mod folding_form_wall;
 mod form_box_shell;
 mod half_ball_poles;

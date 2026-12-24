@@ -535,11 +535,12 @@ pub(crate) fn merging(
 /// plan's runs): past it that way keeps the wall between two contacts, within it it does not.
 fn one_point(doc: scx_brep::Document, plan: &Plan) -> f64 {
     let runs = plan.chains().iter().filter_map(|c| c.trace());
+    let tol = doc.resolution().approx().mm();
     let bound = runs
         .flat_map(crate::trace::Trace::runs)
-        .map(crate::trace::Run::bound);
+        .map(|run| run.reaching(tol, run.bound()));
     let bound = bound.fold(0.0, f64::max);
-    crate::insert::vertex_reach(doc.resolution().approx().mm(), bound)
+    crate::insert::vertex_reach(tol, bound)
 }
 
 /// Whether every chain of `plan` is a groove's ([`crate::groove_rim::takes`]) and the round of

@@ -1644,7 +1644,7 @@ fn band_apart(face: Face<'_>, sc: [f64; 2], period: f64, zone: f64) -> bool {
 /// `Apart` once nothing meets; `Near` once two pieces of different loops that meet are both
 /// no wider than the zone; `NearItself` the same for two pieces of one loop apart along
 /// it; `Unchecked` for neighbours (or one edge's two uses a period apart) no run shows
-/// apart at that size, past [`MAX_BOX_PIECES`], or for a non-finite box.
+/// apart at that size, past [`MAX_BOX_PIECES`], or for a box still unbounded after subdivision.
 pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
     let pad = 0.5 * zone;
     let domain = face.surface().domain();
@@ -1774,16 +1774,37 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
         periods.get(d).copied().flatten().is_some()
             && (!seamed.get(d).copied().unwrap_or(false) || wraps(d))
     });
+    let unbounded = |p: &Piece<'_>| {
+        ![p.bx.x0, p.bx.x1, p.bx.y0, p.bx.y1]
+            .iter()
+            .all(|v| v.is_finite())
+    };
+    // A chart projection can lose its bound over a wide interval even when the whole trim is
+    // regular: the box of a torus trim's points holds the tube's centre until the piece is
+    // about as short as the tube is thick, so a slender ring takes more halvings than a stout
+    // one. Only those pieces are halved. One on a true singularity (a pole) stays unbounded
+    // at any length: after as many halvings as a double has bits it is as short as its own
+    // rounding, and there is no proof.
+    // perf: a trim through a pole is refused after 53 rounds, each making two boxes a pole.
+    let mut halvings = f64::MANTISSA_DIGITS;
     loop {
         let total: usize = rings.iter().map(|r| r.pieces.len()).sum();
-        if total > MAX_BOX_PIECES
-            || rings.iter().flat_map(|r| &r.pieces).any(|p| {
-                ![p.bx.x0, p.bx.x1, p.bx.y0, p.bx.y1]
-                    .iter()
-                    .all(|v| v.is_finite())
-            })
-        {
+        if total > MAX_BOX_PIECES {
             return BoxVerdict::Unchecked;
+        }
+        if rings.iter().flat_map(|r| &r.pieces).any(unbounded) {
+            if halvings == 0 {
+                return BoxVerdict::Unchecked;
+            }
+            halvings -= 1;
+            let marked = rings
+                .iter()
+                .map(|r| r.pieces.iter().map(unbounded).collect())
+                .collect();
+            if !bisect(&mut rings, marked, sc, pad) {
+                return BoxVerdict::Unchecked;
+            }
+            continue;
         }
         let small =
             |r: &Piece<'_>| r.bx.x1 - r.bx.x0 <= 2.0 * zone && r.bx.y1 - r.bx.y0 <= 2.0 * zone;
@@ -1904,29 +1925,37 @@ pub(crate) fn uv_boxes_apart(face: Face<'_>, zone: f64) -> BoxVerdict {
         if !suspect.iter().flatten().any(|&s| s) {
             return BoxVerdict::Apart;
         }
-        for (r, sv) in rings.iter_mut().zip(suspect) {
-            let old = core::mem::take(&mut r.pieces);
-            let old_joined = core::mem::take(&mut r.joined);
-            for ((p, s), j) in old.into_iter().zip(sv).zip(old_joined) {
-                if !s {
-                    r.pieces.push(p);
-                    r.joined.push(j);
-                    continue;
-                }
-                let m = 0.5 * (p.a + p.b);
-                if !(p.a < m && m < p.b) {
-                    return BoxVerdict::Unchecked;
-                }
-                let lo = boxed(p.edge, p.curve, p.a, m, p.rev, p.off);
-                let hi = boxed(p.edge, p.curve, m, p.b, p.rev, p.off);
-                let (first, second) = if p.rev { (hi, lo) } else { (lo, hi) };
-                r.pieces.push(first);
-                r.joined.push(true);
-                r.pieces.push(second);
-                r.joined.push(j);
-            }
+        if !bisect(&mut rings, suspect, sc, pad) {
+            return BoxVerdict::Unchecked;
         }
     }
+}
+
+/// Split marked pieces in use order, keeping the joint at the far end.
+fn bisect(rings: &mut [Ring<'_>], suspect: Vec<Vec<bool>>, sc: [f64; 2], pad: f64) -> bool {
+    for (r, sv) in rings.iter_mut().zip(suspect) {
+        let old = core::mem::take(&mut r.pieces);
+        let old_joined = core::mem::take(&mut r.joined);
+        for ((p, s), j) in old.into_iter().zip(sv).zip(old_joined) {
+            if !s {
+                r.pieces.push(p);
+                r.joined.push(j);
+                continue;
+            }
+            let m = 0.5 * (p.a + p.b);
+            if !(p.a < m && m < p.b) {
+                return false;
+            }
+            let lo = piece(p.edge, p.curve, [p.a, m], p.rev, p.off, sc, pad);
+            let hi = piece(p.edge, p.curve, [m, p.b], p.rev, p.off, sc, pad);
+            let (first, second) = if p.rev { (hi, lo) } else { (lo, hi) };
+            r.pieces.push(first);
+            r.joined.push(true);
+            r.pieces.push(second);
+            r.joined.push(j);
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -2035,6 +2064,57 @@ mod tests {
         assert_eq!(forward, 1 | (1 << 1) | (1 << 15));
         assert_eq!(back, forward.rotate_left(8));
         assert_eq!(advance_mask(Vec2::new(y, y)), 0);
+    }
+
+    /// Halves run in the loop's order whichever way the edge is used, keep the whole periods
+    /// their piece was lifted by, and join each other; the joint after a piece stays its own.
+    #[test]
+    fn a_halved_piece_keeps_its_order_its_lift_and_its_joint() {
+        let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let curve = Curve2::Line(line);
+        let ring = |b: f64| Ring {
+            pieces: [(false, 0.0), (true, 2.0 * PI), (false, -2.0 * PI)]
+                .into_iter()
+                .map(|(rev, by)| {
+                    let (e, off) = (EdgeId::from_raw(0), Vec2::new(by, 0.0));
+                    piece(e, &curve, [1.0, b], rev, off, [1.0; 2], 0.0)
+                })
+                .collect(),
+            joined: vec![false, true, false],
+            turn: [0; 2],
+        };
+        let mut rings = [ring(2.0)];
+        assert!(bisect(
+            &mut rings,
+            vec![vec![true, true, false]],
+            [1.0; 2],
+            0.0
+        ));
+        let got: Vec<_> = rings[0]
+            .pieces
+            .iter()
+            .map(|p| (p.a, p.b, p.rev, p.off.x))
+            .collect();
+        let want = [
+            (1.0, 1.5, false, 0.0),
+            (1.5, 2.0, false, 0.0),
+            (1.5, 2.0, true, 2.0 * PI),
+            (1.0, 1.5, true, 2.0 * PI),
+            (1.0, 2.0, false, -2.0 * PI),
+        ];
+        assert_eq!(got, want);
+        assert_eq!(rings[0].joined, [true, false, true, true, false]);
+        for p in &rings[0].pieces {
+            assert!(p.bx.x0 <= p.a + p.off.x && p.b + p.off.x <= p.bx.x1);
+        }
+        // No number lies between the ends: no halves, and so no proof.
+        let mut thin = [ring(1.0_f64.next_up())];
+        assert!(!bisect(
+            &mut thin,
+            vec![vec![true, false, false]],
+            [1.0; 2],
+            0.0
+        ));
     }
 
     #[test]

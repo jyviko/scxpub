@@ -611,7 +611,12 @@
 //! side: the net is proved within `d` of its sphere on the strip at the pole too, so every point it
 //! shares with a plane is within a bound of the closed form's circle (`ball_section`), the
 //! circle carries that bound, and it is judged against both faces' trims as any closed form's
-//! curve is. The net keeps what it owes: nothing here says which side of it is out.
+//! curve is. The circle is the whole ball's, though, and the net may be a patch of it: past the
+//! net's rim a point's foot stops and tells no side, so a piece proved farther from the net than
+//! its true points can lie from it is none of the face's, as a flat net's line is read past its
+//! rim (a housing's corner ball, an eighth of its sphere, against the plane faces
+//! the sphere runs on through). The net keeps what it owes: nothing here says which side of it
+//! is out.
 //!
 //! **Shells touching** (row `PF1120`, under [`Scope::Full`](crate::Scope) from
 //! [`check`](crate::check) only). Two shells of one body meet only on topology they share: a
@@ -2387,9 +2392,9 @@ fn pair<'n, 'b: 'n>(
     // perf: one plane or cylinder recognition per NURBS face in such a pair (kept for its
     // other pairs), and one closed form a pair, in place of the joint's trace where they are
     // one surface.
-    // A plane and a net proved a ball are asked as their closed form too, whole and only where
-    // they share an edge or a vertex of one shell ("A ball's net on a plane", row PF7719): decided
-    // from the two surfaces before anything is asked.
+    // A plane and a net proved a ball are asked as their closed form too, whole, unless their
+    // contact is asked ("A ball's net on a plane", row PF7719): decided from the two surfaces
+    // before anything is asked.
     let ball = if proved_one.is_none() && !check_contact {
         ball_section([(a, ea), (b, eb)], allowed, accs, res, stop, budget)
     } else {
@@ -3258,6 +3263,9 @@ fn pair<'n, 'b: 'n>(
                     }
                     (_, Surface::Cylinder(c)) => {
                         *slot = Some((Lean::Cylinder(*c), OnceCell::new()));
+                    }
+                    (Surface::Nurbs(_), Surface::Sphere(_)) => {
+                        *slot = Some((Lean::Ball, OnceCell::new()));
                     }
                     _ => {}
                 }
@@ -5415,6 +5423,9 @@ enum Lean {
     /// A face read as a cylinder (row PF2992): the radial direction at the shared corner,
     /// the surface's normals bounded against it cell by cell.
     Cylinder(scx_surface::Cylinder),
+    /// A NURBS face asked as its ball ([`ball_section`]): it leans from no one direction, and is
+    /// read only for where its net ends.
+    Ball,
 }
 
 /// What a piece's points are scored against.
@@ -6202,6 +6213,7 @@ impl Pair<'_> {
                 };
                 r.as_vec()
             }
+            Lean::Ball => return Ok(false),
         };
         let u = p - at;
         let Some(w) = (u - n * u.dot(n)).normalized() else {
@@ -6821,7 +6833,7 @@ impl Pair<'_> {
             }
         }
         // A piece of the line of two flat faces asked as their planes ([`crossing_planes`], row
-        // PF6386) runs on past a net's rim, where a point's foot stops and tells no side. Its
+        // PF6386), or of the circle of a net asked as its ball ([`ball_section`], row PF7719), runs on past a net's rim, where a point's foot stops and tells no side. Its
         // true points lie within `c` of it: farther from the net than that and its own reach they
         // are none of the face's, and no crossing; by the allowance besides, no touch. Only such
         // a net: a branch traced on the net itself and off it has a false bound and proves
@@ -6836,7 +6848,7 @@ impl Pair<'_> {
             let want = (far + claim / 3.0 + past) * (1.0 + 16.0 * f64::EPSILON);
             let off = 0.5 * slack > want
                 && self.faces.iter().zip(&self.flat).any(|(f, flat)| {
-                    matches!(flat, Some((Lean::Plane(_, Some(_)), _)))
+                    matches!(flat, Some((Lean::Plane(_, Some(_)) | Lean::Ball, _)))
                         && f.surface()
                             .distance_floor(p, f.uv_box().as_ref(), want)
                             .is_some_and(|d| d >= want)

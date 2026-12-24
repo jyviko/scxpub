@@ -818,6 +818,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             crate::extruded::build(&o, r.height, i, cx).map(|b| Made::new(b, i, &[]))
         }
         Some(Node::Loft(l)) => crate::loft::build(l, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Railed(l)) => crate::railed::build(l, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Swept(s)) => crate::swept::build(s, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Revolved(r)) => crate::revolved::build(r, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Turned(t)) => {

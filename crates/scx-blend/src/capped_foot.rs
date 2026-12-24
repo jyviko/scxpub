@@ -678,7 +678,7 @@ fn fill(
         .iter()
         .filter_map(|c| c.trace())
         .flat_map(crate::Trace::runs)
-        .map(crate::Run::bound)
+        .map(|run| run.reaching(tol, run.bound()))
         .fold(0.0, f64::max);
     let reach = crate::insert::vertex_reach(tol, bound);
     to_uprights(body, foot, &mut all, reach, res)?;

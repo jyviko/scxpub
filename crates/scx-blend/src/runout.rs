@@ -521,7 +521,7 @@ pub(crate) fn cut_on_trace(
     ) else {
         return Ok(false);
     };
-    let reach = 4.0 * tol + run.bound();
+    let reach = run.one_point(tol);
     let ts = [tv, reached, inner];
     // a proof owed here is recorded by the end's own reading of the same crossing
     match crossing(body, run, k, f, v, ts, reach, false, budget, stop).value {

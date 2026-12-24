@@ -19,6 +19,8 @@ use super::oblique::Oblique;
 use super::section::hyperboloid::Hyperboloid;
 use super::{Contact, IntersectionCurve, IntersectionPoint};
 
+pub(super) mod holds;
+
 /// A frame's origin and axes, z times the kind's sense (research 63 D14), as the kinds
 /// place themselves.
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +78,11 @@ impl Side {
             c: -w.dot(at.to_vec()),
         }
     }
+
+    /// The side square to `w` at the height `h` along it over `o`.
+    fn of(w: Vec3, o: Point3, h: f64) -> Self {
+        Self::through(w, o + w * h)
+    }
 }
 
 /// A section curve before clipping, in its construction parameter.
@@ -97,7 +104,7 @@ pub(super) enum Shape {
 }
 
 impl Shape {
-    fn at(&self, t: f64) -> Point3 {
+    pub(super) fn at(&self, t: f64) -> Point3 {
         match *self {
             Self::Line { o, d } => o + d * t,
             Self::Conic { c, a, b, .. } => {
@@ -110,6 +117,14 @@ impl Shape {
                 c + a * ch + b * sh
             }
         }
+    }
+
+    /// The curve's cuts by the side `w . p + c`.
+    #[cfg(test)]
+    pub(super) fn cuts(&self, (w, c): (Vec3, f64)) -> Vec<f64> {
+        let mut out = Vec::new();
+        self.crossings(&Side { w, c }, &mut out);
+        out
     }
 
     fn tangent(&self, t: f64) -> Vec3 {
@@ -599,23 +614,7 @@ impl Region {
             Self::Spindle(k) => around_sides(&k.axes, k.u, out),
             Self::Turn { axes, u } => around_sides(axes, *u, out),
             Self::Revolved { axes, kind, u, v } => {
-                around_sides(axes, *u, out);
-                let height = |h: f64| Side::through(axes.z, axes.o + axes.z * h);
-                match *kind {
-                    Revolved::Cylinder => out.extend(v.map(height)),
-                    Revolved::Cone { r, k } => {
-                        out.extend(v.map(height));
-                        out.push(height(-r / k));
-                    }
-                    Revolved::Sphere { r } => {
-                        for lat in *v {
-                            if lat.abs() < FRAC_PI_2 {
-                                out.push(height(r * fmath::sin(lat)));
-                            }
-                        }
-                    }
-                    Revolved::Torus { .. } => {}
-                }
+                limits_of(axes, *kind, *u, *v, |w, h| out.push(Side::of(w, axes.o, h)));
             }
         }
     }
@@ -635,12 +634,42 @@ impl Region {
 
 /// The sides of an angle range `u` about the axes' `z`: none for a whole turn, else the
 /// planes through the axis at its two ends.
-fn around_sides(axes: &Axes, [u0, u1]: [f64; 2], out: &mut Vec<Side>) {
-    if u1 - u0 < FULL_TURN {
-        for a in [u0, u1] {
-            let (s, c) = fmath::sin_cos(a);
-            out.push(Side::through(axes.y * c - axes.x * s, axes.o));
+fn around_sides(axes: &Axes, u: [f64; 2], out: &mut Vec<Side>) {
+    out.extend(seams(axes, u).map(|w| Side::through(w, axes.o)));
+}
+
+/// The normals of [`around_sides`].
+fn seams(axes: &Axes, u: [f64; 2]) -> impl Iterator<Item = Vec3> {
+    let (x, y) = (axes.x, axes.y);
+    let ends = (u[1] - u[0] < FULL_TURN).then_some(u);
+    ends.into_iter().flatten().map(move |a| {
+        let (s, c) = fmath::sin_cos(a);
+        y * c - x * s
+    })
+}
+
+/// Each side of a revolution kind's extent as its normal and its height along that over the axes'
+/// origin: the seams, then the heights, a cone's apex the last.
+fn limits_of(
+    axes: &Axes,
+    kind: Revolved,
+    u: [f64; 2],
+    v: [f64; 2],
+    mut each: impl FnMut(Vec3, f64),
+) {
+    seams(axes, u).for_each(|w| each(w, 0.0));
+    let mut height = |h: f64| each(axes.z, h);
+    match kind {
+        Revolved::Cylinder => v.into_iter().for_each(height),
+        Revolved::Cone { r, k } => v.into_iter().chain([-r / k]).for_each(height),
+        Revolved::Sphere { r } => {
+            for lat in v {
+                if lat.abs() < FRAC_PI_2 {
+                    height(r * fmath::sin(lat));
+                }
+            }
         }
+        Revolved::Torus { .. } => {}
     }
 }
 
@@ -774,6 +803,10 @@ impl<'a> Clip<'a> {
     /// A torus extent's tube angle, when it is not a whole turn (the section's one torus).
     pub(super) fn tube(&self) -> Option<[f64; 2]> {
         self.a.region.tube().or_else(|| self.b.region.tube())
+    }
+
+    pub(super) const fn tolerance(&self) -> f64 {
+        self.tol
     }
 
     pub(super) fn contains(&self, p: Point3) -> bool {
