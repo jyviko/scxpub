@@ -535,7 +535,21 @@ pub fn step_rounding(p: Point3, q: Point3) -> f64 {
 /// Whether the polyline `line` turns back (`closed`: also across its closing step, from its
 /// last step to its first). A step within the rounding of its two points carries no
 /// direction and is passed over; the last step that had one is compared with the next.
+///
+/// A closed line's last point, where it is within [`NET_TOL`] of its first, is that point: the
+/// tolerance the direction was found closed at. What parts the two is their rounding, no step.
 fn line_folds(line: &[Point3], closed: bool) -> bool {
+    let line = match line {
+        [open @ .., last]
+            if closed
+                && open
+                    .first()
+                    .is_some_and(|&first| (*last - first).length() <= NET_TOL) =>
+        {
+            open
+        }
+        _ => line,
+    };
     let n = line.len();
     if n < 2 {
         return false;
