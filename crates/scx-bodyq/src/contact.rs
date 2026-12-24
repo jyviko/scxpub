@@ -291,7 +291,10 @@ pub fn contact(
     let tops_a = tops(a, None)?;
     let tops_b = tops(b, None)?;
     let (rims_a, rims_b) = (|| rims(a, None), || rims(b, None));
-    let strays: [&dyn Fn() -> f64; 2] = [&|| trim::stray(a, None), &|| trim::stray(b, None)];
+    let strays = [a, b].map(|x| Strays {
+        body: Some(x),
+        faces: None,
+    });
     let closest = search(
         Some(a),
         b,
@@ -334,9 +337,10 @@ pub fn faces_contact(
     let tops_a = tops(a, Some(faces_a))?;
     let tops_b = tops(b, Some(faces_b))?;
     let (rims_a, rims_b) = (|| rims(a, Some(faces_a)), || rims(b, Some(faces_b)));
-    let strays: [&dyn Fn() -> f64; 2] = [&|| trim::stray(a, Some(faces_a)), &|| {
-        trim::stray(b, Some(faces_b))
-    }];
+    let strays = [(a, faces_a), (b, faces_b)].map(|(x, faces)| Strays {
+        body: Some(x),
+        faces: Some(faces),
+    });
     search(
         Some(a),
         b,
@@ -778,6 +782,14 @@ fn tops<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Result<Vec<Part<'a>>, Bo
 /// [`no_inner_least`]). `None` where one has no box: without it they do not cover
 /// the boundary, so no cell may be set aside for them.
 fn rims<'a>(body: &'a Brep, list: Option<&'a [FaceId]>) -> Option<Vec<Part<'a>>> {
+    edges_of(body, list)
+        .into_iter()
+        .map(|edge| trim::rim(edge, list))
+        .collect()
+}
+
+/// The edges of `body`, or of the listed faces, each once.
+fn edges_of<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Vec<Edge<'a>> {
     let mut edges: Vec<Edge<'a>> = match list {
         Some(list) => list
             .iter()
@@ -789,9 +801,31 @@ fn rims<'a>(body: &'a Brep, list: Option<&'a [FaceId]>) -> Option<Vec<Part<'a>>>
     edges.sort_by_key(|e| e.id());
     edges.dedup_by_key(|e| e.id());
     edges
-        .into_iter()
-        .map(|edge| trim::rim(edge, list))
-        .collect()
+}
+
+/// The faces one side of a [`search`] starts from (all of the body's for `None`), for what their edges add to them;
+/// no body where the side has none.
+#[derive(Clone, Copy)]
+struct Strays<'a> {
+    body: Option<&'a Brep>,
+    faces: Option<&'a [FaceId]>,
+}
+
+impl<'a> Strays<'a> {
+    /// How far an edge may stand off its faces ([`trim::stray`]).
+    fn off(self) -> f64 {
+        self.body.map_or(0.0, |b| trim::stray(b, self.faces))
+    }
+
+    /// The edges alone, without their trims: what the faces' cells do not hold, where none of those was set aside.
+    /// `None` where one has no box.
+    fn edges(self) -> Option<Vec<Part<'a>>> {
+        let of = self.body.map(|b| edges_of(b, self.faces));
+        of.unwrap_or_default()
+            .into_iter()
+            .map(|e| whole_edge(e).map(Part::Piece))
+            .collect()
+    }
 }
 
 /// The piece of the whole of `edge`; `None` as [`piece`].
@@ -2086,7 +2120,7 @@ fn search<'a>(
     tops_b: &[Part<'a>],
     rims_a: &dyn Fn() -> Option<Vec<Part<'a>>>,
     rims_b: &dyn Fn() -> Option<Vec<Part<'a>>>,
-    strays: [&dyn Fn() -> f64; 2],
+    strays: [Strays<'a>; 2],
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
@@ -2105,7 +2139,7 @@ fn search_within<'a>(
     tops_b: &[Part<'a>],
     rims_a: &dyn Fn() -> Option<Vec<Part<'a>>>,
     rims_b: &dyn Fn() -> Option<Vec<Part<'a>>>,
-    strays: [&dyn Fn() -> f64; 2],
+    strays: [Strays<'a>; 2],
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
@@ -2115,6 +2149,13 @@ fn search_within<'a>(
     let (kept_a, kept_b) = (OnceCell::new(), OnceCell::new());
     let rims_a = || kept_a.get_or_init(rims_a).as_deref();
     let rims_b = || kept_b.get_or_init(rims_b).as_deref();
+    // each side's edges for the search: with their trims, or alone where a trim has no box and so no cell is set
+    // aside for them
+    let alone = [OnceCell::new(), OnceCell::new()];
+    let [of_a, of_b] = strays;
+    let [alone_a, alone_b] = &alone;
+    let edges_a = || rims_a().or_else(|| alone_a.get_or_init(|| of_a.edges()).as_deref());
+    let edges_b = || rims_b().or_else(|| alone_b.get_or_init(|| of_b.edges()).as_deref());
     // the lower bound past which a pair is never cut: no pair is, where the aim is a width
     let enough = match aim {
         Aim::Width(_) => f64::INFINITY,
@@ -2227,9 +2268,9 @@ fn search_within<'a>(
                 rimmed[0]
             };
             let (mine, tops, theirs) = if first {
-                (rims_a(), tops_b, other_rimmed.then(rims_b))
+                (edges_a(), tops_b, other_rimmed.then(edges_b))
             } else {
-                (rims_b(), tops_a, other_rimmed.then(rims_a))
+                (edges_b(), tops_a, other_rimmed.then(edges_a))
             };
             // (a side is set aside only where its edges are all boxed, so both are there)
             let theirs = theirs.flatten().unwrap_or_default();
@@ -2271,7 +2312,9 @@ fn search_within<'a>(
     // how far an edge not in the search yet may stand off the faces that are, on each side
     let astray = || -> [f64; 2] {
         core::array::from_fn(|i| match (covered.get(i), kept.get(i), strays.get(i)) {
-            (Some(done), Some(kept), Some(of)) if done.get().is_none() => *kept.get_or_init(of),
+            (Some(done), Some(kept), Some(of)) if done.get().is_none() => {
+                *kept.get_or_init(|| of.off())
+            }
             _ => 0.0,
         })
     };
@@ -2313,11 +2356,8 @@ fn search_within<'a>(
             // do not settle the aim for them
             let mut more = false;
             for (i, off) in astray().into_iter().enumerate() {
-                let boxed = if i == 0 { rims_a() } else { rims_b() }.is_some();
-                if off > 0.0
-                    && boxed
-                    && let Some(f) = aside.get_mut(i)
-                {
+                let boxed = off > 0.0 && if i == 0 { edges_a() } else { edges_b() }.is_some();
+                if boxed && let Some(f) = aside.get_mut(i) {
                     *f = true;
                     more = true;
                 }
@@ -3134,7 +3174,7 @@ mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
     use super::{
-        ContactError, Of, Part, Piece, Sides, arc_box, band_gap, face_reach, faces_contact,
+        ContactError, Of, Part, Piece, Sides, Strays, arc_box, band_gap, face_reach, faces_contact,
         part_reach, rim_box, rims, search, search_within, split, tops, whole_edge,
     };
     use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
@@ -3215,7 +3255,10 @@ mod tests {
                 &tb,
                 &|| rims(&a, None).filter(|_| has_a),
                 &|| rims(&b, None).filter(|_| has_b),
-                [&|| 0.0, &|| 0.0],
+                [Strays {
+                    body: None,
+                    faces: None,
+                }; 2],
                 Aim::Width(1e-3),
                 &mut Budget::new(1_000_000),
                 &Stop::new(),
@@ -3279,7 +3322,10 @@ mod tests {
                 &tb,
                 &|| rims(&a, Some(&fa)),
                 &|| rims(&b, Some(&fb)),
-                [&|| 0.0, &|| 0.0],
+                [(&a, &fa), (&b, &fb)].map(|(x, faces)| Strays {
+                    body: Some(x),
+                    faces: Some(faces.as_slice()),
+                }),
                 Aim::Width(1e-9),
                 &mut budget,
                 &Stop::new(),

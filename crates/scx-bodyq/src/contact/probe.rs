@@ -163,13 +163,16 @@ pub fn curve_contact(
         &tops_b,
         &|| Some(Vec::new()),
         &rims_b,
-        [&|| 0.0, &|| {
-            if faces.is_empty() {
-                0.0
-            } else {
-                super::trim::stray(body, Some(faces))
-            }
-        }],
+        [
+            super::Strays {
+                body: None,
+                faces: None,
+            },
+            super::Strays {
+                body: (!faces.is_empty()).then_some(body),
+                faces: Some(faces),
+            },
+        ],
         aim,
         budget,
         stop,
