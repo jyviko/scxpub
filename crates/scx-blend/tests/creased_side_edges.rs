@@ -42,13 +42,13 @@ use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, TurnChoice, blend, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope, Undecided};
 use scx_make::Span;
 use scx_make::loft::{Loft, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath::{atan, atan2, cos, hypot, sin, tan};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -268,7 +268,8 @@ fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
 }
 
 /// The round `r` of the 60 degree prism's two bottom edges, in both proof modes: the volume it
-/// removes, no finding, and exactly one pair the Full check leaves open, the two `walls`. They
+/// removes, no finding, and exactly one pair the Full check leaves open, the two `walls`:
+/// undecided under Prove, both faces listed as owing the pair's proof under Sample. They
 /// run on into each other within 1e-5 rad over their whole width, and the check asks them whole
 /// there, where the fold passes through zero. The body is not proved clean: once the check
 /// decides the pair, this asks for a clean body.
@@ -303,14 +304,27 @@ fn round_with_its_walls_undecided(
         });
         assert_eq!(found.class, Class::Solid, "{proofs:?}");
         assert!(found.list.is_empty(), "{proofs:?}: {:?}", found.list);
-        let [Undecided::SsiRefused { a, b, .. }] = found.undecided.as_slice() else {
-            panic!("{proofs:?}: undecided {:?}", found.undecided);
+        assert!(!found.is_proved(), "{proofs:?}: proved");
+        let open: Vec<FaceId> = match proofs {
+            Proofs::Sample => {
+                assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+                let owing = found.unchecked.iter().filter_map(|u| match u {
+                    (Entity::Face(f), Owed::CrossPairs) => Some(*f),
+                    _ => None,
+                });
+                owing.collect()
+            }
+            _ => match found.undecided.as_slice() {
+                [Undecided::SsiRefused { a, b, .. }] => vec![*a, *b],
+                other => panic!("{proofs:?}: undecided {other:?}"),
+            },
         };
         let on = |b: &Brep, f: FaceId| b.face(f).unwrap().surface().clone();
+        let open: Vec<Surface> = open.into_iter().map(|f| on(&out, f)).collect();
         assert_eq!(
-            [on(&out, *a), on(&out, *b)],
+            open,
             walls.map(|w| on(part, w)),
-            "{proofs:?}: another pair than the two walls"
+            "{proofs:?}: open on other faces than the two walls"
         );
     }
 }

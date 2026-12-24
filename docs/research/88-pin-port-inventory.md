@@ -153417,7 +153417,8 @@ intersectors. At 0.1 degrees the older one says coincident, solidcore-ssi a cros
 (1.5e-5, -2.907, 1.208)), so it is NOT a clean body. The walls are a plane and a bilinear net that run on into each other within
 1e-5 rad over their whole width, and the fold passes through zero at that place. The check's ask is the same, and refused the
 same, with `leans` and without it. For the untouched prism and for the chamfer the check asks only a short piece beside the edge
-and is clean; for the round it asks both walls whole. The test holds the volume, no finding, and that one pair, in both proof modes.
+and is clean; for the round it asks both walls whole. The test holds the volume, no finding, and that one pair: undecided under
+Prove, both faces listed as owing `CrossPairs` under Sample.
 
 **Not told here.** Main answers one coincident region of a tiny window in up to nine pieces; that is as it was.
 
