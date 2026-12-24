@@ -113,20 +113,19 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Option<Owe
         neck => neck.is_some(),
     };
     let on = rails(skin, &us);
-    match swapped(skin, &us, &on, zone).or_else(|| reversed(skin, &us, &on, zone)) {
-        Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross {
+    let crossed = swapped(skin, &us, &on, zone).or_else(|| reversed(skin, &us, &on, zone));
+    if let Some(at) = crossed {
+        return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
             how: Crossed::Walls,
-        })),
-        None => {
-            let owed = match copies {
-                Some(Scale::Open) => false,
-                Some(_) => true,
-                None => neck,
-            };
-            Ok(owed.then_some(Owed::LoftNeck))
-        }
+        }));
     }
+    let owed = match copies {
+        Some(Scale::Open) => false,
+        Some(_) => true,
+        None => neck,
+    };
+    Ok(owed.then_some(Owed::LoftNeck))
 }
 
 /// What the scale of the slices of `skin` does between the sections of `plan`, where they are

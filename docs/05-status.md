@@ -493,7 +493,7 @@ place leaves that table in the change that does.
 
 - Proof owed: everything `BoundaryCurve` owes, and that no pair passed over holds a curve or a touch (a meeting the local solve did not reach from the middles), and that no curve a seed marched runs where the surfaces only come within the coincidence without meeting.
 - Pin method: `solidcore::intersect::surface_intersector::p4::SurfaceIntersector::find_interior_curves_from_node_pairs` (`solidcore-kernel/src/intersect/surface_intersector/p4.rs:860`)
-- Sites: 4: `scx-ssi/src/general/rim_curves.rs (answer_beside)`, `scx-ssi/src/general/mod.rs (moved)`, `scx-ssi/src/general/mod.rs (moved)`, `scx-ssi/src/general/mod.rs (sampled_seeds)`
+- Sites: 4: `scx-ssi/src/general/rim_curves.rs (answer_beside)`, `scx-ssi/src/general/mod.rs (sampled_seeds)`, `scx-ssi/src/general/mod.rs (searched)`, `scx-ssi/src/general/mod.rs (searched)`
 - Cases: none
 
 ### `FilletRibs`

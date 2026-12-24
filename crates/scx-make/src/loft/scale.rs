@@ -83,10 +83,10 @@ pub(super) fn scale(skin: &NurbsSurface<3>, stations: &[f64], zone: f64) -> Opti
             match c.sign {
                 None => open = Some(f64::midpoint(c.from, c.to)),
                 Some(sign) => {
-                    if sign != last {
-                        changes.push(open.unwrap_or(c.from));
-                    } else {
+                    if sign == last {
                         none = none.or(open);
+                    } else {
+                        changes.push(open.unwrap_or(c.from));
                     }
                     (last, open) = (sign, None);
                 }
