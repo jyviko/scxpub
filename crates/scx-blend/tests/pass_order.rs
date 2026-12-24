@@ -905,3 +905,65 @@ fn a_half_pipe_in_a_flat_top_is_rolled_round_its_floor() {
         }
     }
 }
+
+/// Row `PF7721`: a half pipe (radius and half length `a`) sunk in a cylinder's side of radius
+/// `big`, along its axis or across it, its six edges rounded `r`. The ball rolls on round the
+/// floor's round in contact with the cylinder, though the cylinder turns under it. Truth: what the
+/// rounds change, an integral over the ball's own sections made without the kernel; its last
+/// digits kept are those two orders of it agree on. Before, the corners were filled with patches
+/// that stood up to 0.05 mm off the ball at a radius of 20 and folded at 60.
+#[test]
+fn a_half_pipe_in_a_cylinder_is_rolled_round_its_floor() {
+    let pipe = |at: [f64; 3], along: Vec3, r: f64, l: f64| {
+        let side = if along == Vec3::X { Vec3::Z } else { Vec3::X };
+        let at = Frame::new(Point3::new(at[0], at[1], at[2]), along, side).unwrap();
+        with_cx(Proofs::Prove, |cx| {
+            cylinder(&at, mm(r), mm(l), cx).unwrap().body
+        })
+    };
+    // whether the pipe runs along the cylinder's axis, `big`, `a`, `r`, the change
+    for (along, big, a, r, truth) in [
+        (true, 20.0, 2.5, 0.5, -0.228_685_5),
+        (true, 20.0, 2.0, 0.25, -0.049_007_0),
+        (true, 30.0, 2.0, 0.25, -0.042_900_3),
+        (true, 60.0, 2.0, 0.25, -0.036_975_7),
+        (true, 60.0, 2.5, 0.5, -0.153_851),
+        (false, 20.0, 2.5, 0.5, -0.326_636_2),
+        (false, 20.0, 2.5, 1.0, -0.863_703_9),
+    ] {
+        let half = if along { 5.0 } else { 10.0 };
+        let bar = bx([-10.0, -half, -12.0], [10.0, half, 1.0]);
+        let round_side = if along {
+            pipe([-20.0, 0.0, -big], Vec3::X, big, 40.0)
+        } else {
+            pipe([0.0, -20.0, -big], Vec3::Y, big, 40.0)
+        };
+        let base = joined(&bar, &round_side, BooleanOp::Intersect);
+        let body = joined(
+            &base,
+            &pipe([-a, 0.0, 0.0], Vec3::X, a, 2.0 * a),
+            BooleanOp::Subtract,
+        );
+        let near = |p: &[f64; 3]| p[0].abs() < a + 0.1 && p[1].abs() < a + 0.1 && p[2] > -a - 0.1;
+        let edges: Vec<EdgeId> = (body.edges().map(scx_brep::Edge::id))
+            .filter(|&e| ends(&body, e).iter().all(near))
+            .collect();
+        assert_eq!(edges.len(), 6);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let at = format!("{along} {big} {a} {r} {proofs:?}");
+            with_cx(proofs, |cx| {
+                let asks = [round(edges.clone(), r)];
+                let out = blend_with(&body, &asks, &BlendOptions::default(), cx)
+                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+                let found = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{at}: {:?}", found.list);
+                assert!(!restarted(&out.done.body), "{at}");
+                let change = vol(&out.done.body) - vol(&body);
+                assert!(
+                    (change - truth).abs() < 5e-6,
+                    "{at}: {change} against {truth}"
+                );
+            });
+        }
+    }
+}

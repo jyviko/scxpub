@@ -13303,7 +13303,7 @@ fn ordered_passes(
         if !found.is_empty() {
             // row PT67f: a link the wrap's rib cannot take is found before the second pass is drawn
             let mut again: Vec<VertexId> = Vec::new();
-            for (vertex, asked) in off_section(&at, &part, &found, tolerance.mm(), budget, cx)? {
+            for (vertex, asked) in unread_wraps(&at, &found) {
                 // the pin blends every round in one pass, each such corner its concave
                 // N x N corner (row PT67g'a): so the group of that round, the others in
                 // their own order; a Mixed corner of another kind stays refused
@@ -13588,89 +13588,23 @@ fn wraps(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<Wrap> {
     out
 }
 
-/// Each wrapped arc of `found` ([`wraps`]) on `at`, the concave pass's body, that the wrap
-/// cannot take: on a shared face that turns under the ball, one with an end whose seam leaves
-/// the section plane there (row `PT67f`); the first such end and the asked edge the arc runs on
-/// from.
+/// Each wrapped arc of `found` ([`wraps`]) on `at`, the concave pass's body, whose faces are not
+/// told apart ([`arc_faces`]): its first end and the asked edge the arc runs on from. Neither the
+/// wrap nor [`off_round`] can be read there, so its group is filled (row `PT67f`).
 ///
-/// On a shared face that holds still under the ball ([`crate::wrap_cap::holds_still`]: its
-/// offset vector moves less than `tol` has left, whatever kind it is stored as) the wrap takes
-/// any seam (row `PF6826`). The arc is there the concave round's smooth section between
-/// the two walls it is tangent to, so the ball rolls on from wall to round to wall in contact
-/// with that face all along; where it passes from one to the other is its rail's own crossing
-/// with the seam, read on the seam ([`crate::leave`], row `PF6367`), above or below the link
-/// vertex as the walls lean or turn. A link whose shared face is not found ([`arc_faces`]) is not
-/// taken: neither this nor [`off_round`] could be read there. Main filled such a corner instead
-/// ([`CornerRoute::ConcaveNxN`]), 5.4e-3 mm3 off the ball's at `r` 0.5 between walls twisted 30
-/// degrees over 10 mm, though it rolled the ball at no twist.
-///
-/// The wrap cuts its rib at each link vertex in the plane through it normal to the asked
-/// chain's tangent there, between the two supports the convex rounds share and swap. The rails
-/// meet that rib only where the concave round's other boundary at the vertex (the seam, an
-/// edge neither asked nor the arc) lies in that plane, as the straight seam of a cylinder
-/// round does (row `BL32`'s L-block). A seam with a point farther than `tol` from the plane
-/// leaves it: the rib's ends then meet no rail's end, a defect after the whole pass is drawn.
-/// The points read are the seam's ends and middle, so a refusal is proven and a seam that
-/// leaves only between them is left to the pass as before. Topology, one tangent per link and
-/// three points per seam.
-fn off_section(
-    at: &Brep,
-    asks: &[BlendAsk],
-    found: &[Wrap],
-    tol: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Vec<(VertexId, EdgeId)>, InsertError> {
-    let mut off = Vec::new();
-    let asked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
-    for w in found {
-        let arc = w.arc;
-        let [from, _] = w.asked;
-        let Some(edge) = at.edge(arc) else {
-            continue;
-        };
-        let Some(faces) = arc_faces(at, w) else {
-            off.extend(edge.ends().first().map(|&v| (v, from)));
-            continue;
-        };
-        if let Some(a) = asks.get(w.ask)
-            && crate::wrap_cap::holds_still(at, faces, arc, a.size.scale().mm(), tol, budget, cx)?
-        {
-            continue;
-        }
-        for v in edge.ends() {
-            let Some(vertex) = at.vertex(v) else {
-                continue;
-            };
-            let o = vertex.point();
-            let others = || vertex.edges().filter(|x| x.id() != arc);
-            let Some(normal) = others().filter(|x| asked(x.id())).find_map(|x| {
-                let EdgeShape::Curve { curve, interval } = x.shape() else {
-                    return None;
-                };
-                if x.ends()[0] == v {
-                    curve.tangent_dir(interval.min(), Approach::Above)
-                } else {
-                    curve.tangent_dir(interval.max(), Approach::Below)
-                }
-            }) else {
-                continue;
-            };
-            let leaves = others().filter(|x| !asked(x.id())).any(|x| {
-                let EdgeShape::Curve { curve, interval } = x.shape() else {
-                    return false;
-                };
-                [interval.min(), interval.mid(), interval.max()]
-                    .into_iter()
-                    .any(|t| (curve.point(t) - o).dot(*normal).abs() > tol)
-            });
-            if leaves {
-                off.push((v, from));
-                break;
-            }
-        }
-    }
-    Ok(off)
+/// Every other arc is wrapped, whatever its shared face is and wherever its seams lie. The arc is
+/// the concave round's smooth section between the two walls it is tangent to, so the ball rolls
+/// on from wall to round to wall in contact with the shared face all along; where it passes from
+/// one to the other is its rail's own crossing with the seam, read on the seam
+/// ([`crate::leave`], row `PF6367`), above or below the link vertex. A shared face that turns
+/// under the ball changes nothing of that (row `PF7721`): a half pipe in a cylinder of radius 20
+/// was filled 0.050 mm3 off the ball's before, and in one of radius 60 with patches that fold.
+fn unread_wraps(at: &Brep, found: &[Wrap]) -> Vec<(VertexId, EdgeId)> {
+    found
+        .iter()
+        .filter(|w| arc_faces(at, w).is_none())
+        .filter_map(|w| Some((*at.edge(w.arc)?.ends().first()?, w.asked[0])))
+        .collect()
 }
 
 /// The faces of the arc of `w` by their use there: the one the asked edges at both its ends lie

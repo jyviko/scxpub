@@ -206,7 +206,6 @@ mod unroll;
 mod vertex_chamfer;
 mod wedge;
 mod whole_rim;
-mod wrap_cap;
 
 pub use band_cut::BAND_CUT_BASIS;
 pub use capped_foot::{CappedFootError, FootPart};
