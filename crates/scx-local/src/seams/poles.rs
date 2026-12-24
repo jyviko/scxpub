@@ -396,14 +396,17 @@ impl Cap {
                         gone.insert(u.edge);
                         poles.push(geom.ends[0]);
                     }
-                    // the old seam: both its fins on this face
-                    EdgeShape::Curve { .. } if edge.fins().all(|f| f.face == face.id()) => {
-                        gone.insert(u.edge);
-                    }
                     EdgeShape::Curve { .. } if removed.contains(&u.edge) => {
                         gone.insert(u.edge);
                     }
-                    EdgeShape::Curve { .. } => here.push(u.clone()),
+                    // the old seam goes, both its fins on this face; a sheet's free edge is a rim
+                    EdgeShape::Curve { .. } => {
+                        if super::ball::goes(geom, edge.fins(), |f| f == face.id())? {
+                            gone.insert(u.edge);
+                        } else {
+                            here.push(u.clone());
+                        }
+                    }
                 }
             }
             // the rim lies on one loop: the others hold only the seam and poles

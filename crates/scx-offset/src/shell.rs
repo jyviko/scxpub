@@ -862,7 +862,8 @@ fn fell_back(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Local`] where such a ball's pieces could not be joined after all.
+/// [`OffsetError::Local`] where such a ball's pieces were taken and the join, or the body with them
+/// joined, then failed: never `None`, which would shell the body with them apart.
 fn one_opening(
     body: &Brep,
     open: &[FaceId],
@@ -909,6 +910,8 @@ fn one_opening(
     // several has to be: a seam that runs aslant, or ends on the wall's new rim, would be in
     // the rim's way.
     let mut merged = false;
+    // whether a ball's pieces were taken whole: the body is then the joined one, or an error
+    let mut whole = false;
     let mut seen: BTreeSet<FaceId> = BTreeSet::new();
     for &f in open {
         let Some(sphere @ Surface::Sphere(_)) = ball(f) else {
@@ -929,7 +932,7 @@ fn one_opening(
             }
         }
         if pieces.len() > 1 {
-            merged |=
+            whole |=
                 scx_local::ball_in_one(&mut draft, &pieces, cx).map_err(OffsetError::Local)?;
         }
         seen.extend(pieces);
@@ -952,13 +955,24 @@ fn one_opening(
             merged |= draft.merge_faces_across(e.id(), &kept, cx.doc).is_ok();
         }
     }
-    let Ok(healed) = draft.heal(&kept, cx.doc) else {
-        return Ok(None);
+    let healed = match draft.heal(&kept, cx.doc) {
+        Ok(healed) => healed,
+        Err(absent) if whole => return Err(unjoined(LocalDefect::Absent(absent))),
+        Err(_) => return Ok(None),
     };
-    if !merged && healed.faces.is_empty() {
+    if !whole && !merged && healed.faces.is_empty() {
         return Ok(None);
     }
-    Ok(draft.finish(cx.doc).ok())
+    match draft.finish(cx.doc) {
+        Ok(made) => Ok(Some(made)),
+        Err(un) if whole => Err(unjoined(LocalDefect::Finish(un.cause))),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The error of a ball whose pieces were taken to be joined ([`one_opening`]) and could not be.
+const fn unjoined(cause: LocalDefect) -> OffsetError {
+    OffsetError::Local(LocalError::Defect(cause))
 }
 
 /// Whether `refusal` can come from where a seam of `body` ends: a seam's end passed on its

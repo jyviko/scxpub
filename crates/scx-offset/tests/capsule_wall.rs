@@ -12,7 +12,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{acos, cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -311,6 +311,42 @@ fn a_wall_moved_under_a_ball_runs_on_to_it_wherever_its_poles_are() {
                 found.push(format!(
                     "ball {ball:?}, wall {t}, cut {cut}: volume {v} for {want}, {n} faces, {report:?}"
                 ));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The wall alone moved in by 1 under a whole ball, its new rim a circle of radius 4 at z = 13, with
+/// the ball's pole on that rim and from 4e-6 to 1e-3 to either side of it, wherever the ball's seam
+/// is: across the rim, along it, and away from it. No shell, so nothing is tried a second time.
+#[test]
+fn a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it() {
+    let want = PI * (16.0 * 13.0 + 50.0 - (75.0 - 9.0));
+    let mut found = Vec::new();
+    // how far the pole is over the plane of the rim; it is 5/4 of that from the rim itself
+    for over in [0.0, 3.2e-6, 4.8e-6, 6.4e-6, 8e-6, 1.6e-5, 8e-5, 8e-4] {
+        for side in [1.0, -1.0] {
+            for seam in [0.0, 0.6131, FRAC_PI_2, PI, -FRAC_PI_2] {
+                let lean = acos((3.0 + side * over) / 5.0);
+                let b = capsule((lean, seam), 15.0);
+                let asks: Vec<(FaceId, Length)> = (b.faces())
+                    .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                    .map(|f| (f.id(), Length::from_mm(-1.0)))
+                    .collect();
+                let at = format!("{over} to {side}, seam {seam}");
+                let made = match with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)) {
+                    Ok(d) => d.body,
+                    Err(e) => {
+                        found.push(format!("{at}: {e:?}"));
+                        continue;
+                    }
+                };
+                let v = measured(&made);
+                let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+                if !report.is_clean() || (v - want).abs() > 1e-9 * want {
+                    found.push(format!("{at}: volume {v} for {want}, {report:?}"));
+                }
             }
         }
     }

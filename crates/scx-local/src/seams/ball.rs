@@ -13,7 +13,7 @@
 //! rims' vertices are then the walls' own), and laid again from where the rims now lie
 //! ([`write`]). The surface is not turned: the seam is the ball's own meridian, ended where it
 //! meets the rims. Every place is a closed form: the rims are circles on the ball, so which side of
-//! one a pole is on is the side of its plane, and the meridian meets it at the two angles
+//! one a pole is on is told by their angles from its axis, and the meridian meets it at the two angles
 //! `atan2(n.x, n.z) ± acos(h / (r |n|))` from the pole.
 //!
 //! The pin places the ball about the rim's axis first (`shell_seams::poles_clear_of_rims`).
@@ -21,7 +21,7 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, LoopRecord, UseGeom, VertexRecord};
+use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom, VertexRecord};
 use scx_brep::{Absent, Brep, Changes, Draft, EdgeId, Entity, Face, FaceId, SplitError, VertexId};
 use scx_curve::{Circle, Curve};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -37,7 +37,8 @@ use crate::error::{LocalDefect, LocalError};
 /// Why no seam can be laid on a ball, read from its rims before anything is changed ([`read`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unlaid {
-    /// A pole of the ball lies on a rim, which this edge is part of.
+    /// A pole of the ball lies on a rim, which this edge is part of, or so near it that its side
+    /// is not told.
     PoleOnRim(EdgeId),
     /// The face is no ball, or its rims are not circles apart from each other.
     Rims,
@@ -75,7 +76,7 @@ pub(crate) fn lifted<'s>(
     let mut sides = Vec::new();
     for u in face.record().loops.iter().flat_map(|l| &l.uses) {
         let edge = body.edge(u.edge)?;
-        if is_own(edge.geometry(), edge.fins().map(|f| f.face), face.id()) {
+        if goes(edge.geometry(), edge.fins(), |f| f == face.id())? {
             own.insert(u.edge);
         } else {
             real.push(u.clone());
@@ -131,9 +132,23 @@ fn one_support(a: &Surface, b: &Surface, zone: f64) -> bool {
     }
 }
 
-/// Whether an edge of face `f` is the face's own: a pole, or a seam with every fin on it.
-fn is_own(geom: &EdgeGeom, mut fins: impl Iterator<Item = FaceId>, f: FaceId) -> bool {
-    matches!(geom.shape, EdgeShape::Collapsed) || fins.all(|g| g == f)
+/// Whether an edge with a use in the faces `among` lies inside them, so that it goes where they are
+/// written as one: a seam or a split, used once in each sense and by nothing else, or a pole. An
+/// edge they use once is a rim, whether another face is past it or, on a sheet, nothing. `None` for
+/// any other: a pole edge that another face uses too, or an edge used twice that is no such pair.
+pub(super) fn goes(
+    geom: &EdgeGeom,
+    fins: impl ExactSizeIterator<Item = Fin>,
+    among: impl Fn(FaceId) -> bool,
+) -> Option<bool> {
+    let all = fins.len();
+    let inside: Vec<Sense> = fins.filter(|f| among(f.face)).map(|f| f.sense).collect();
+    match (&geom.shape, inside.as_slice()) {
+        (EdgeShape::Collapsed, uses) => (uses.len() == all).then_some(true),
+        (_, [_]) => Some(false),
+        (_, [a, b]) if all == 2 && a != b => Some(true),
+        _ => None,
+    }
 }
 
 /// A ball by its own parameters: its centre, its radius, the direction of its seam's middle and
@@ -260,6 +275,8 @@ struct Rim {
     uses: Vec<EdgeUse>,
     n: Vec3,
     h: f64,
+    /// Whether it leaves the ball's upper and lower pole on the face's side.
+    holds: [bool; 2],
     /// Where the seam's meridian meets it, from the upper pole.
     meets: Vec<f64>,
 }
@@ -359,11 +376,12 @@ fn pcurves(draft: &mut Draft, g: FaceId, fits: bool, cx: &Cx<'_>) -> Result<(), 
     .map_err(LocalDefect::Pcurves)
 }
 
-/// The faces `pieces` of `draft`, which lie on one stored sphere, made the first of them (row
-/// `PF7876`): the ball's part that their rims bound, with the ball's own seam laid on it, whatever
-/// the edges between the pieces were. The corners those leave on the rims stay. `false`, and nothing
-/// changed, where the pieces part different shells, an edge of theirs has more than two fins, or the
-/// rims are not what [`read`] takes.
+/// The faces `pieces` of `draft` made the first of them (row `PF7876`): the ball's part that their
+/// rims bound, with the ball's own seam laid on it, whatever the edges between the pieces were. The
+/// corners those leave on the rims stay, and so does a rim with nothing past it, a sheet's.
+/// `false`, and nothing changed, where the pieces are not one connected part of one stored sphere
+/// with the same shells on its sides, an edge of theirs has more than two fins, or the rims are not
+/// what [`read`] takes: circles apart from each other, no pole on one beside another end of the seam.
 ///
 /// # Errors
 ///
@@ -397,45 +415,60 @@ pub fn ball_in_one(
         })
 }
 
-/// The edges between the faces `pieces`, with their seams and poles; `None` where the pieces have not
-/// the same shells on their sides, or an edge of theirs has more than two fins.
+/// The edges between the faces `pieces`, with their seams and poles; `None` where the pieces are not
+/// one part of one stored sphere, joined through those edges, with the same shells on its sides, or
+/// an edge of theirs has more than two fins.
 fn between(draft: &Draft, pieces: &BTreeSet<FaceId>) -> Option<BTreeSet<EdgeId>> {
+    let first = draft.face(*pieces.first()?)?;
+    if !matches!(first.surface(), Surface::Sphere(_)) {
+        return None;
+    }
     let mut own = BTreeSet::new();
-    let mut sides = None;
     for &f in pieces {
-        let face = draft.face(f)?.record();
-        if *sides.get_or_insert(face.sides) != face.sides {
+        let face = draft.face(f)?;
+        if face.surface() != first.surface() || face.record().sides != first.record().sides {
             return None;
         }
-        for u in face.loops.iter().flat_map(|l| &l.uses) {
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
             let edge = draft.edge(u.edge)?;
-            let collapsed = matches!(edge.geometry().shape, EdgeShape::Collapsed);
-            if collapsed || edge.fins().all(|n| pieces.contains(&n.face)) {
-                own.insert(u.edge);
-            }
-            if edge.fins().count() > 2 {
+            if edge.fins().len() > 2 {
                 return None;
+            }
+            if goes(edge.geometry(), edge.fins(), |f| pieces.contains(&f))? {
+                own.insert(u.edge);
             }
         }
     }
-    Some(own)
+    let mut reached = BTreeSet::new();
+    let mut next = vec![first.id()];
+    while let Some(f) = next.pop() {
+        if reached.insert(f) {
+            let uses = draft.face(f)?.record().loops.iter().flat_map(|l| &l.uses);
+            for u in uses.filter(|u| own.contains(&u.edge)) {
+                next.extend(draft.edge(u.edge)?.fins().map(|n| n.face));
+            }
+        }
+    }
+    (reached == *pieces).then_some(own)
 }
 
-/// The seam and pole edges of `dome` with the edges of `flats`; `None` where one of those is not on
-/// `dome`.
+/// The seam and pole edges of `dome` with the edges of `flats`; `None` where one of those is not
+/// between `dome` and its flat alone.
 fn own_with(body: &Brep, dome: FaceId, flats: &BTreeSet<FaceId>) -> Option<BTreeSet<EdgeId>> {
     let mut own = BTreeSet::new();
     for &f in flats {
         for u in body.face(f)?.uses() {
-            if !u.edge().fins().any(|n| n.face == dome) {
+            let edge = u.edge();
+            let ours = goes(edge.geometry(), edge.fins(), |g| g == dome || g == f)?;
+            if !ours || !edge.fins().any(|n| n.face == dome) {
                 return None;
             }
-            own.insert(u.edge().id());
+            own.insert(edge.id());
         }
     }
     for u in body.face(dome)?.uses() {
         let edge = u.edge();
-        if is_own(edge.geometry(), edge.fins().map(|f| f.face), dome) {
+        if goes(edge.geometry(), edge.fins(), |g| g == dome)? {
             own.insert(edge.id());
         }
     }
@@ -487,6 +520,7 @@ pub(crate) fn read(
             h: (at - ball.centre).dot(n),
             uses,
             n,
+            holds: [false; 2],
             meets: Vec::new(),
         });
     }
@@ -495,26 +529,32 @@ pub(crate) fn read(
     let mut round = Vec::new();
     let mut on_rim = [false; 2];
     let mut through = None;
-    for (i, rim) in rims.iter().enumerate() {
-        let side = [ball.z, -ball.z].map(|z| z.dot(rim.n) * ball.r - rim.h);
-        if side.iter().any(|s| s.abs() <= zone) {
+    for (i, rim) in rims.iter_mut().enumerate() {
+        let edge = rim.uses.first().map(|u| u.edge).ok_or(Unlaid::Rims)?;
+        let mut here = [false; 2];
+        for (k, z) in [ball.z, -ball.z].into_iter().enumerate() {
+            match beside(draft, &rim.uses, &ball, z, zone).ok_or(Unlaid::PoleOnRim(edge))? {
+                Beside::On => here[k] = true,
+                Beside::Off { held } => rim.holds[k] = held,
+            }
+        }
+        if here != [false; 2] {
             // The rim runs through a pole: a pole edge there parts its arcs, and where the ball's
             // other pole is no inner point of the face, and no rim runs round the axis, the face
             // has no seam.
-            let edge = rim.uses.first().map(|u| u.edge).ok_or(Unlaid::Rims)?;
-            if through.is_some() || side.iter().any(|s| *s > zone) {
+            if through.is_some() || rim.holds != [false; 2] {
                 return Err(Unlaid::PoleOnRim(edge));
             }
             through = Some(edge);
-            on_rim = side.map(|s| s.abs() <= zone);
+            on_rim = here;
             inside = [false; 2];
             continue;
         }
-        for (held, s) in inside.iter_mut().zip(side) {
-            *held &= s > 0.0;
+        for (held, side) in inside.iter_mut().zip(rim.holds) {
+            *held &= side;
         }
-        if (side[0] > 0.0) != (side[1] > 0.0) {
-            round.push((i, side[0] > 0.0));
+        if rim.holds[0] != rim.holds[1] {
+            round.push((i, rim.holds[0]));
         }
     }
     if let Some(edge) = through.filter(|_| !round.is_empty()) {
@@ -567,7 +607,62 @@ pub(crate) fn read(
         ),
         Some(ends) => Seam::Stops(stops(&rims, ends).ok_or(Unlaid::Rims)?),
     };
+    // each stop on a rim is a place of it, as for the poles above: `write` finds them all
+    if let Seam::Stops(stops) = &seam {
+        for (a, b, rim) in stops {
+            let Some(rim) = rim.and_then(|i| rims.get(i)) else {
+                continue;
+            };
+            for a in [*a, *b] {
+                let place = place_at(draft, &rim.uses, ball.seam(a), zone);
+                place.ok().flatten().ok_or(Unlaid::Rims)?;
+            }
+        }
+    }
     Ok(Laying { ball, rims, seam })
+}
+
+/// Where a pole of a ball is to a rim of its face.
+enum Beside {
+    /// On it, at a place where [`vertex_at`] puts a vertex.
+    On,
+    /// Off it, in the part of the ball on the face's side of it or not.
+    Off { held: bool },
+}
+
+/// Where the pole of `ball` in the direction `z` is to the rim `uses`; `None` where that is not told.
+///
+/// On the rim is within the allowance of [`vertex_at`] of a vertex of it or of a point on one of its
+/// arcs, measured to the circle itself: the pole's height over the circle's plane is less by the
+/// sine of the rim's angle from its axis, much less for a small rim. Off it, the side is read on the ball,
+/// `r (phi - theta)`, with `phi` the rim's angle from its axis and `theta` the pole's. It is told where
+/// it is more than that allowance and the arc's recorded accuracy, and the same for every arc.
+fn beside(draft: &Draft, uses: &[EdgeUse], ball: &Ball, z: Vec3, zone: f64) -> Option<Beside> {
+    let pole = ball.centre + z * ball.r;
+    if place_at(draft, uses, pole, zone).ok()?.is_some() {
+        return Some(Beside::On);
+    }
+    let mut side = None;
+    for u in uses {
+        let geom = draft.edge(u.edge)?.geometry();
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = &geom.shape
+        else {
+            return None;
+        };
+        let n = c.frame().z().as_vec() * (c.sense().sign() * u.sense.sign() * ball.sign);
+        let phi = atan2(c.radius().mm(), (c.frame().origin() - ball.centre).dot(n));
+        let past = ball.r * (phi - atan2(z.cross(n).length(), z.dot(n)));
+        let accuracy = geom.accuracy.as_ref().and_then(|a| a.stated());
+        let told = accuracy.map_or(0.0, |a| a.mm()).max(ALLOWANCE * zone);
+        let held = past > 0.0;
+        if past.abs() <= told || *side.get_or_insert(held) != held {
+            return None;
+        }
+    }
+    side.map(|held| Beside::Off { held })
 }
 
 /// The stops down the seam from `ends[0]`, the upper, to `ends[1]`, past the rims it crosses
@@ -772,16 +867,32 @@ fn lay_between(
         .ok_or_else(|| absent(g.into()))
 }
 
-/// The vertex of face `g`'s rims at `p`: one that stands there, or a rim's arc cut at it.
-fn vertex_at(draft: &mut Draft, g: FaceId, p: Point3, zone: f64) -> Result<VertexId, LocalDefect> {
+/// How far from a rim's vertex or arc a place is still on it, in zones.
+const ALLOWANCE: f64 = 0.5;
+
+/// A place on a rim.
+enum Place {
+    /// A vertex of it.
+    Vertex(VertexId),
+    /// A point inside an edge of it, at this parameter.
+    Inside(EdgeId, f64),
+}
+
+/// The place at `p` of the rims `uses`: a vertex that stands there, else the point of the nearest
+/// arc, each within [`ALLOWANCE`]. `None` where they do not come so near.
+fn place_at<'u>(
+    draft: &Draft,
+    uses: impl IntoIterator<Item = &'u EdgeUse>,
+    p: Point3,
+    zone: f64,
+) -> Result<Option<Place>, LocalDefect> {
     let mut near: Option<(f64, EdgeId, f64)> = None;
-    let face = draft.face(g).ok_or_else(|| absent(g.into()))?;
-    for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+    for u in uses {
         let edge = draft.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
         for v in edge.geometry().ends {
             let vertex = draft.vertex(v).ok_or_else(|| absent(v.into()))?;
-            if (vertex.point() - p).length() <= 0.5 * zone {
-                return Ok(v);
+            if (vertex.point() - p).length() <= ALLOWANCE * zone {
+                return Ok(Some(Place::Vertex(v)));
             }
         }
         let EdgeShape::Curve {
@@ -801,10 +912,21 @@ fn vertex_at(draft: &mut Draft, g: FaceId, p: Point3, zone: f64) -> Result<Verte
             near = Some((off, u.edge, t));
         }
     }
+    Ok(near
+        .filter(|(off, ..)| *off <= ALLOWANCE * zone)
+        .map(|(_, e, t)| Place::Inside(e, t)))
+}
+
+/// The vertex of face `g`'s rims at `p`: one that stands there, or a rim's arc cut at it.
+fn vertex_at(draft: &mut Draft, g: FaceId, p: Point3, zone: f64) -> Result<VertexId, LocalDefect> {
+    let face = draft.face(g).ok_or_else(|| absent(g.into()))?;
+    let uses = face.record().loops.iter().flat_map(|l| &l.uses);
     // the rims were read to run through `p`
-    let (_, edge, t) = near
-        .filter(|(off, ..)| *off <= 0.5 * zone)
-        .ok_or(LocalDefect::Boundary)?;
+    let place = place_at(draft, uses, p, zone)?.ok_or(LocalDefect::Boundary)?;
+    let (edge, t) = match place {
+        Place::Vertex(v) => return Ok(v),
+        Place::Inside(edge, t) => (edge, t),
+    };
     match draft.split_edge(edge, t) {
         Ok((v, _)) => Ok(v),
         Err(SplitError::Full(t)) => Err(LocalDefect::Full(t)),
@@ -812,3 +934,6 @@ fn vertex_at(draft: &mut Draft, g: FaceId, p: Point3, zone: f64) -> Result<Verte
         Err(_) => Err(LocalDefect::Boundary),
     }
 }
+
+#[cfg(test)]
+mod tests;
