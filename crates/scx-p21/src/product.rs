@@ -36,6 +36,9 @@
 // Every other record that cannot be read is left out and named too (row PF7478, the pin's
 // kernel `index`, which skips it unsaid): `Faults` (new) and `ProductStructure::left_out`;
 // `index_of` became `Faults::needed`, and a definition's formation and product are optional.
+// The two items of an `ITEM_DEFINED_TRANSFORMATION` are looked for in every representation
+// plainly linked to either side, as the pin does since #31491 (`plain_link_groups`), written anew
+// in `product::sides`; a link that places a component joins no two.
 //! The product structure of a STEP file as plain data: the products and their definitions
 //! (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43),
 //! the relationships between representations with or without a transformation and the
@@ -74,6 +77,9 @@ use crate::exchange::{Exchange, Instance, Param};
 use crate::part42::geom::{P3, Placement};
 use crate::part42::read::{MAX_COORD, Reader};
 use crate::units::{self, Context, MissingUnits, Unit, Units, UnitsFault};
+
+mod sides;
+use sides::Sides;
 
 type Result<T> = core::result::Result<T, P21Error>;
 
@@ -286,7 +292,9 @@ pub enum Transformation {
     ///
     /// `item_1` is always the item of `rep_1` and `item_2` that of `rep_2`. A file that lists
     /// `transform_item_1` in `rep_2`'s items and `transform_item_2` in `rep_1`'s (a
-    /// non-conformant writing some exporters use) has its two items swapped on reading.
+    /// non-conformant writing some exporters use) has its two items swapped on reading. An item
+    /// listed in a representation that a relationship without a transformation links to `rep_1`
+    /// or `rep_2`, directly or through others, is listed on that side too.
     Items {
         /// The entity id.
         entity: u64,
@@ -918,10 +926,12 @@ fn context_id(ex: &Exchange, rep: u64) -> Option<u64> {
 }
 
 /// The transformation of relationship `#id` between `rep_1` and `rep_2` (indices into
-/// `out.representations`), whose operator is parameter `index` of record `p`.
+/// `out.representations`), whose operator is parameter `index` of record `p`; `sides` says
+/// which of the two lists an item.
 fn transformation(
     ex: &Exchange,
     out: &ProductStructure,
+    sides: &Sides,
     id: u64,
     (rep_1, rep_2): (usize, usize),
     operator: Option<(&[Param], usize)>,
@@ -946,17 +956,12 @@ fn transformation(
     let written_2 = reference(op, p, 3)?;
     // Some exporters write the items the other way round from the representations
     // (`transform_item_1` listed in `rep_2`); where the items live decides.
-    let holds = |r: usize, item: u64| {
-        out.representations
-            .get(r)
-            .is_some_and(|r| r.items.iter().any(|i| i.entity == item))
-    };
-    // Both items listed in the one representation (the assembly's, say) say nothing about the
-    // order: one item's evidence for swapping is met by the other's for the written order, so
-    // the items are read as ISO writes them, `transform_item_1` in `rep_1`.
-    let only_in = |r: usize, o: usize, item: u64| holds(r, item) && !holds(o, item);
-    let for_swap = only_in(rep_2, rep_1, written_1) || only_in(rep_1, rep_2, written_2);
-    let for_written = only_in(rep_1, rep_2, written_1) || only_in(rep_2, rep_1, written_2);
+    // Both items listed on the one side (the assembly's, say) say nothing about the order: one
+    // item's evidence for swapping is met by the other's for the written order, so the items
+    // are read as ISO writes them, `transform_item_1` in `rep_1`.
+    let for_swap = sides.only_in(rep_2, rep_1, written_1) || sides.only_in(rep_1, rep_2, written_2);
+    let for_written =
+        sides.only_in(rep_1, rep_2, written_1) || sides.only_in(rep_2, rep_1, written_2);
     let swapped = for_swap && !for_written;
     let (item_1, item_2) = if swapped {
         (written_2, written_1)
@@ -1227,6 +1232,22 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             d.shapes.push(r);
         }
     }
+    // What a relationship is for is kept apart from whether the occurrence was read: one left
+    // out must not turn its placement into a link that joins two products' shapes.
+    for &(_, rel, d) in &cdsrs {
+        let occurs = pds
+            .get(&d)
+            .and_then(|&of| ex.get(of))
+            .is_none_or(|e| occurrence_kind(e.name()).is_some());
+        if occurs {
+            placing.insert(rel);
+        }
+    }
+    let plain = link_ids.iter().filter_map(|(id, [r1, r2])| {
+        let joins = link_params(ex.get(*id)?)?.operator.is_none() && !placing.contains(id);
+        joins.then_some((*rep_index.get(r1)?, *rep_index.get(r2)?))
+    });
+    let sides = Sides::new(&out.representations, plain);
     // Relationships between representations.
     let mut links: BTreeMap<u64, usize> = BTreeMap::new();
     for (id, [r1, r2]) in link_ids {
@@ -1237,7 +1258,8 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         ) else {
             continue;
         };
-        let transformation = transformation(ex, &out, id, (rep_1, rep_2), l.operator, assume);
+        let transformation =
+            transformation(ex, &out, &sides, id, (rep_1, rep_2), l.operator, assume);
         let Some(transformation) = faults.keep(id, transformation) else {
             continue;
         };
@@ -1289,15 +1311,6 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         });
     }
     for &(id, rel, d) in &cdsrs {
-        // Kept apart from whether the occurrence was read: one left out must not turn its
-        // placement into a link that joins two products' shapes.
-        let occurs = pds
-            .get(&d)
-            .and_then(|&of| ex.get(of))
-            .is_none_or(|e| occurrence_kind(e.name()).is_some());
-        if occurs {
-            placing.insert(rel);
-        }
         let placed = || {
             let of = faults.needed(ex, &pds, d, PROPERTY)?;
             let link = faults.needed(ex, &links, rel, "a representation relationship")?;
