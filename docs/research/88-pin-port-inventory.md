@@ -159967,6 +159967,12 @@ The NURBS twin of the body above was refused as too large where its plain body b
 - `PF8194`: the union with the seam at 0 builds clean on this base without this change. With the seam 0.4 round both are still refused (`fit_pcurve_jumps`); the pin's subtraction is 3.88 mm3 off,
   its union right in volume with two `Sharp` trims. Beyond the pin.
 - Tests: `a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them` (`scx-boolean`), eight more cuts and the union at `1e-5`, closed-form volumes.
+- **The estimate, tightened (12-24, with `PF8299`).** It only asks the fit for a common tangent, where it permits one; it clears no corner finding. It is now
+  - not used where its rounding is not finite or past `1e-6` rad (near parallel partials, a tiny span), which would let any corner pass;
+  - read in the quadrants the edge runs through: an edge with `u` up and `v` down was read in the two it does not enter;
+  - read before the first and after the last of the edge's knots within `KINK_ROOM` of the joint, each over its whole span. A net's line crossed `1e-12` beside a knot took that distance as the
+    edge's leg, a rounding of up to 94 rad (18 of the 200,726 readings of the test below); beside a real corner it was read on one side of it alone.
+  - Tests (`scx-surface`): `a_corner_beside_a_close_knot_is_not_held_to_one_direction`, `a_reversed_crossing_is_read_in_the_quadrants_the_edge_runs_through`.
 - sampled: none new (`PastPole` as before). retries: none. pin-shape: none. slow-downs: a foot and two jets a joint of such an edge; not measured.
 ## PF8248, the lens at the zone as built (12-24): two nets that overlap by the zone cross twice
 
@@ -160669,3 +160675,43 @@ which takes off more than the ball does: 10.635 for 9.003 mm3 at 25 degrees, `R`
   foot was accepted for within the one reach (`on_both`): a period added rounds, and over a knot span of 2^-40 that is 1.2e-4 mm. Where it
   is not a place of that point the overlap is not read here and the pair is the general intersector's. No reader of the polygon changed.
 - sampled: none. retries: none. splits: none.
+
+
+### PF8299 as built (12-24, from outside PR #401): a cube's corner just beside a ball's pole
+
+A ball of radius 1 centred on a cube's edge, its poles at the edge's ends, the cube turned by `1e-5`: union, intersection and cut were refused
+(`pcurve_pole_needs_edge`). The cube's corner stands `2e-5` off the pole, so the cut circles pass just beside it, near enough to be written as meridians, which end at
+another angle round the pole.
+
+- **The form.** `turns_beside_pole` (`scx-brep` `pcurve.rs`): beside a pole, a near form is taken only where its end is within the joint's own measure of the curve's foot, or where the
+  end's vertex reaches the pole (its recorded accuracy, at least the zone), since the collapsed edge there makes the turn. Otherwise the circle is fitted.
+- **The bend.** On a surface with a pole, a fit seen within the aim whose image bends under four of the check's radius tolerances and under half the curve's own radius is halved on, at most 32
+  rounds a search (`Bend`). It says where the search halves and proves nothing: the certificate is of the gap alone, and once the rounds are used the search ends as before.
+- **The joint.** A pole stretch and the piece it joins are held to the meridian's direction where the curve runs along it to 1/24 of a radian (`UvSource::joint`). Every span of both
+  pieces is still certified against the edge, so a real corner cannot be hidden: a fit off it would miss the aim.
+- **Room past the stretch, ours.** A cube turned by `1e-2` about the first axis against a ball held as a net (read as the sphere it is), seam at 3.5 rad, Prove: all six operations built with the right
+  volume and one trim `Sharp`. The trim runs up the meridian to `t = 1.7e-5` and then turned onto the circle (`du/dt` from 0 to -7.63) by the traced edge's next knot, `3.8e-6` on. There the check
+  reads a radius of `1.729e-6` for `1.789e-6`, by the surface's scale at the trim's middle, where the image's own is `8.0e-4`. It clears such a reading on the surface, but not on a trim with a
+  corner, and the pieces fitted between the edge's knots met at corners. Where a stretch is held, the trim is now cut at the edge's corners alone (`Kink::corner`). The check is unchanged.
+  Holding both pieces at each knot to the edge's tangent was tried first and dropped: the short piece then bends tighter, and four operations that were clean read `Sharp`.
+- **The next use of the loop, the author's.** The meridian also stays where every use the end meets stands nearer to it, in uv, than to the circle's own foot: a ball and its copy turned by `1e-5`
+  about an axis through a pole.
+- **One test for "at the pole".** `PF7666` fits a ball's circle that ends within the zone of a pole to end at it. It and the meridian now ask the same question of the end's vertex (`held_to_pole`):
+  only where the vertex reaches the pole is there a collapsed edge to make the turn.
+- **Ours on top.** A round turned down for its bend stated, as the distance a span is known to reach, a number past the aim that it did not reach. It ranks through `priorities` now, as
+  `PastPole` does, and its spans keep what was seen.
+- **Limit: the ball's seam.** On the first axis, (-0.6, -0.8, 0), at `1e-5`, the seams from about 0.02 to 1.1 rad are still refused (`Defect(Build)`), 1.6 (`Defect(Seeds)`) and about 2.4 to 3.0
+  (`pcurve_pole_needs_edge`). At 1.05 to 1.15 the cube less the ball is refused as thinner than the resolution. Main refuses the seams compared there as well. The pin, asked at 0.7, gives the right volumes
+  in bodies that fail its own check.
+- Net balls: a net ball with a pole at a cube's corner is refused (`Nurbs EdgeSurface`), also where the cube is not turned. The PR does not change that.
+- No seam or pole is turned out of the way.
+- **Open, `PF8331`: main's own wrong bodies beside this case**, neither caused nor cured here. About (0.48, -0.36, 0.8) at turns of `1.7e-5` to `2.0e-5`, and about (0.6, -0.8, 0) at `1.1e-5` and
+  `1.2e-5`, the seam at +x: the intersection is empty and checks clean (truth 1.0472). At `2e-5` about the first the cube less the ball is the whole cube, the ball less the cube the whole ball, and the union
+  two solids of 12.18879 (truth 11.14157), which the Full check does find. The pin (d917cbe37f) refuses at `2e-5` and at `1.1e-5` (`Status(1001)`).
+- Tests: the PR's; `the_turned_cube_combines_with_the_balls_seam_outside_it_and_far_from_the_origin`, `a_cube_turned_by_a_hundredth_combines_with_a_ball_held_as_a_net` (`scx-boolean`); `a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds`
+  (`scx-surface`). One of the PR's tests stays ignored, with its cause (`Defect(Piece)`).
+  `a_ball_and_a_copy_turned_about_another_axis_share_a_ball_that_checks_clean`: a check finding on main, none here.
+- slow-downs: the operation alone, Sample, release, M instructions, this row against main: turn `1e-5`, 80 to 121 and 74 to 110 (two axes); `2e-5`, 141 to 171; `1e-4`, 128 to 140; `1e-6`,
+  unchanged at 9. The pin takes 2790 to 3220, 2780, 592 and 97. The volume of the
+  intersection, asked at 1e-3 to 1e-9, costs between 0.7 and 1.1 times main's; at 1e-11 up to 20 times (286 to 5857 at `1e-5` about y).
+- sampled: `Bend` reads 18 points a span; a bend it misses is left to the body's check, as before. retries: none. pin-shape: none.
