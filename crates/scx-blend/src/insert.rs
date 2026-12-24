@@ -84,7 +84,7 @@ use scx_brep::{
     FaceRecord, FinishCause, GeometryCause, LineageError, LoopRecord, Origin, Refusal, TableFull,
     UseGeom, VertexId, VertexRecord, between_samples, between_sections, undecided,
 };
-use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line, Line2};
+use scx_curve::{AngleAxis, Circle, Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -15393,9 +15393,11 @@ fn once_routed(
             // row PF4311: or one whose rail misses its side edge on its end face, that edge
             // nearest the rail at the vertex, capped there as at a smooth vertex
             (CornerRoute::Built(CornerEvent::End(EndKind::RunsOut)), [e]) => {
-                if let Some(cap) = corner::runout_cap(body, plan, *v, *e)
-                    .or_else(|| corner::missed_side_cap(body, plan, *v, *e))
-                {
+                let cap = match corner::runout_cap(body, plan, *v, *e) {
+                    Some(cap) => Some(cap),
+                    None => corner::missed_side_cap(body, plan, *v, *e, budget, cx.stop)?,
+                };
+                if let Some(cap) = cap {
                     budget.charge(1)?;
                     caps.push(cap);
                 }
@@ -15486,6 +15488,7 @@ fn once_routed(
         past: Vec::new(),
         grown: Vec::new(),
         grown_ribs: Vec::new(),
+        refitted: Vec::new(),
         on_grown: Vec::new(),
         gaps_gone: Vec::new(),
         feet_shared: Vec::new(),
@@ -16658,6 +16661,9 @@ struct Insert<'a> {
     grown_ribs: Vec<(EdgeId, FaceId, crate::geom::Grown)>,
     /// Each rib cut on an end face grown past its box, for [`Self::one_sheets`].
     on_grown: Vec<OnGrown>,
+    /// Row `PF7421`: the edges whose use on the end face was fitted on its grown surface
+    /// ([`Insert::past_last_arc`]).
+    refitted: Vec<(EdgeId, FaceId)>,
     /// Each side face whose bevel gap was thinner than the resolution and went
     /// ([`SideGap::Gone`], row `PF4342`), with a bound on the gap's area: recorded on the
     /// result and named by a warning.
@@ -24876,6 +24882,102 @@ impl Insert<'_> {
                     }
                 }
             });
+            if self.plan.turned(v, f, x) || self.refitted.contains(&(x, f)) {
+                self.past_last_arc(x, f, budget)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Edge `x`'s pcurve on end face `face`, a NURBS surface, where it is an angle on the surface's
+    /// quarter arcs and `x` now runs past the surface's own last arc: the angle's map goes on to a
+    /// further arc there, but the grown surface ([`Self::grow`]) is its last arc's own polynomial
+    /// carried on, the same circle at another parameter (row PF7421: a cylinder of 225 degrees
+    /// written as NURBS arcs, the edge run 1 degree past its third quarter, stood 6e-4 off). The
+    /// pcurve is then fitted on the grown surface over the whole interval, its bound recorded, as a
+    /// run-on edge's is. How small the step past the last arc is does not matter: 1e-4 of a radian
+    /// is 2e-8 off, a distance no record of the use holds.
+    ///
+    /// The angle runs one way along the edge, so its two ends say whether it leaves the domain.
+    /// A use fitted once is fitted again where the edge's other end moves, over the new interval.
+    ///
+    /// Only for the side edge and the end face of an end the plan read on a cylinder whose arc
+    /// turned back ([`Plan::turned`]): which end the blend has is decided there, and never by
+    /// whether a fit is found here. Elsewhere the end itself may be another: the case lab's nose
+    /// tilted by a draft ends on its tangent plane, not on its surface carried on (rows PF6136 and
+    /// PF6137), so there the use is left as it is and the end stays refused.
+    fn past_last_arc(
+        &mut self,
+        x: EdgeId,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let Some(EdgeShape::Curve { curve, .. }) =
+            self.draft.edge(x).and_then(|e| e.shape().cloned())
+        else {
+            return Ok(());
+        };
+        let rec = self
+            .draft
+            .face(face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .clone();
+        // the surface as it was before it was grown
+        let own = self.grown.iter().find(|g| g.0 == face).map(|g| &g.1);
+        let Surface::Nurbs(own) = own.unwrap_or(&rec.surface) else {
+            return Ok(());
+        };
+        let domain = own.domain();
+        let approx = self.res.approx().mm();
+        let again = self.refitted.contains(&(x, face));
+        for (i, l) in rec.loops.iter().enumerate() {
+            for (j, u) in l.uses.iter().enumerate() {
+                let UseGeom::Pcurve {
+                    curve: on,
+                    interval,
+                } = &u.geom
+                else {
+                    continue;
+                };
+                let leaves = match on {
+                    Curve2::AngleLine(a) => {
+                        let (along, at): (_, fn(Point2) -> f64) = match a.axis() {
+                            AngleAxis::U => (domain.x_interval(), |p| p.x),
+                            AngleAxis::V => (domain.y_interval(), |p| p.y),
+                        };
+                        [interval.min(), interval.max()]
+                            .iter()
+                            .any(|&t| !along.contains_value(at(a.point(t)), 0.0))
+                    }
+                    _ => again,
+                };
+                if u.edge != x || !leaves {
+                    continue;
+                }
+                let (geom, bound) = on_net(
+                    &rec.surface,
+                    &curve,
+                    *interval,
+                    self.res,
+                    approx,
+                    budget,
+                    self.stop,
+                )
+                .ok_or_else(|| bad.clone())??;
+                self.draft
+                    .edit_face(face, |rec| {
+                        if let Some(u) = rec.loops.get_mut(i).and_then(|l| l.uses.get_mut(j)) {
+                            u.geom = geom;
+                            u.bound = bound;
+                        }
+                    })
+                    .ok_or_else(|| bad.clone())?;
+                if !self.refitted.contains(&(x, face)) {
+                    self.refitted.push((x, face));
+                }
+            }
         }
         Ok(())
     }

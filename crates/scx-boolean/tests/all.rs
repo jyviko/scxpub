@@ -166,6 +166,7 @@ mod section;
 mod section_regions;
 mod sheet_operands;
 mod shifted_corner;
+mod slanted_cap_lens;
 mod sliver;
 mod slot_skew;
 mod slot_tangent_to_bores;

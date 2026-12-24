@@ -102,6 +102,9 @@ pub(crate) struct Classes {
     /// own, [`Classes::lying`]'s among them. Edges alone name none: two pieces of one operand
     /// may have the same (a flat wall and the dome over it, one circle: PF6526).
     pub(crate) hosts: BTreeMap<FaceId, FaceId>,
+    /// The other operand's face each piece of a coincident pair was read [`Class::On`] at its
+    /// inside point (one point, which names a candidate: [`crate::film`] proves the piece).
+    pub(crate) read_on: BTreeMap<FaceId, FaceId>,
     /// The indices in [`FaceFace::lying`] of the lying pieces that bound a strip
     /// ([`strips`]): the wall between such an edge and the face it lies in is one place with
     /// the face, dropped, not a wall of the result (`PF2751`).
@@ -226,7 +229,7 @@ fn classify_pieces(
         coincident.insert((c.faces[0], c.faces[1]));
     }
     let mut on: BTreeMap<FaceId, Class> = BTreeMap::new();
-    let mut hosts: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    let mut read_on: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     // A broad face can meet many coplanar caps. Its draft pieces stay fixed
     // through the walk. Scan each piece once, keeping the plane coordinates
     // of the very point used to ask the other operand.
@@ -285,10 +288,11 @@ fn classify_pieces(
                 let backs = [material_back(ops.of(side), mine)?, material_back(other, g)?];
                 let same = normals == (backs[0] == backs[1]);
                 on.insert(p, Class::On { same });
-                hosts.insert(p, g);
+                read_on.insert(p, g);
             }
         }
     }
+    let mut hosts = read_on.clone();
     let (strip_pairs, strip_edges, apart) = strips(ops, ff, m, &owner)?;
     let strip_faces = strip_pairs.iter().map(|&(pa, pb, _)| [pa, pb]).collect();
     for (pa, pb, same) in strip_pairs {
@@ -540,6 +544,7 @@ fn classify_pieces(
         class,
         lying,
         hosts,
+        read_on,
         strip_edges,
         strips: strip_faces,
         apart: apart_pairs,
