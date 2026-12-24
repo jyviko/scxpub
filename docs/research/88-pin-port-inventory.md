@@ -155475,3 +155475,16 @@ well, were still refused as a thin wall.
 - The pin asks its judgement of every such End too; it does not run a blend on past the foot here (`round-never-rolls-down-past-its-foot`, docs/12).
 - sampled: none. retries: none. slow-downs: none (a rail less to judge).
 - Test: `geom` `a_failure_of_a_round_that_runs_on_past_its_end_face_is_not_a_size`, planes and exact NURBS faces.
+## PF7806 dome join as built (12-24): outline pieces of unequal end weights
+
+- The pin's #35646. `dome::spline::join` put weighted points of one piece after another's as they are, so a piece that starts at
+  another weight than the last ended with got a bent span at the joint. Each later piece's weighted points are now scaled to the weight
+  before it, which leaves the piece as it is, to rounding, where the two ends agree.
+- The scale keeps its power of two apart (`Scale`): the quotient of two extreme weights can round among the subnormal numbers, or
+  overflow, where the scaled weights are ordinary doubles. A weight or weighted coordinate that no normal double holds is refused as
+  `DomeUnsupported::WeightRange` with its edge. The pin divides plainly.
+- Shown on the join alone (the unit test, the pin's own case). No body was found that came out wrong for it: SolidCraft's rounded
+  lens (#35633) domes to its closed form, `a (2 + 2 h / 3)`, on main too, and is kept as a test. So is #37363's half disc, extended by its
+  chord and by its arc, which main also gets right.
+
+sampled: none. retries: none. slow-downs: one division a piece, and four split products a point where the weights at a joint differ; not measured.
