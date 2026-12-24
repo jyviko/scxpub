@@ -57,7 +57,7 @@ fn rod(r: f64, gap: f64, climb: f64) -> (Surface, Extent2d) {
     )
     .unwrap();
     let k = Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap();
-    let over = Extent2d::from_bounds(0.0, 0.0, TAU, 1000.0 * axis.length()).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, TAU * r, 1000.0 * axis.length()).unwrap();
     (Surface::Cylinder(k), over)
 }
 
@@ -121,7 +121,8 @@ fn a_wall_clear_of_the_plane_or_near_it_at_a_spot_has_no_stretch() {
     }
     let (s, whole) = rod(2.0, 0.0, 3e-8);
     let low = one(&s, &whole, [0.0, 1000.0 / 3.0], "whole").across[1];
-    let far = low + if low > PI { -PI } else { PI };
+    let turn = 2.0 * PI;
+    let far = low + if low > turn { -turn } else { turn };
     let half = Extent2d::from_bounds(far - 1.0, 0.0, far + 1.0, 1000.0).unwrap();
     assert!(near_rulings(&s, &half, &floor(), TOL).is_empty());
     let end = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());

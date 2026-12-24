@@ -22,7 +22,7 @@ use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Definition, Generator, Plane, Surface};
 
-use super::super::clip::Axes;
+use super::super::clip::{Axes, step_bounds};
 use super::{Sweep, parallel, ruled_by};
 use crate::analytic::{NearRuling, TANGENT_SINE};
 
@@ -103,15 +103,15 @@ fn on_cylinder(k: &Cylinder, se: &Extent2d, (n, p0): (Vec3, Point3), tol: f64) -
     let r = k.radius().mm();
     let [nx, ny, nz] = axes.local_vec(n);
     let s = fmath::hypot(nx, ny);
-    let (u0, u1) = (se.min().x, se.max().x);
+    let ([u0, u1], heights) = step_bounds(|p| k.to_step(p), se);
+    let own = |angle: f64| k.arcs().parameter(angle);
     let mut out = Vec::new();
     if s == 0.0 {
         return out;
     }
     let axis = n.dot(axes.o - p0);
     for side in [1.0, -1.0] {
-        let Some((v, least)) = stretch(axis + side * r * s, nz, [se.min().y, se.max().y], tol)
-        else {
+        let Some((v, least)) = stretch(axis + side * r * s, nz, heights, tol) else {
             continue;
         };
         // `d` from the generator the height is `r s (1 - cos d)` nearer the axis's
@@ -127,8 +127,8 @@ fn on_cylinder(k: &Cylinder, se: &Extent2d, (n, p0): (Vec3, Point3), tol: f64) -
             let strip = [(u - half).max(u0), (u + half).min(u1)];
             let low = u.clamp(u0, u1);
             out.push(NearRuling {
-                across: [0.5 * (strip[0] + low), low, 0.5 * (low + strip[1])],
-                strip,
+                across: [0.5 * (strip[0] + low), low, 0.5 * (low + strip[1])].map(own),
+                strip: strip.map(own),
                 along: v,
                 swapped: false,
                 width,
