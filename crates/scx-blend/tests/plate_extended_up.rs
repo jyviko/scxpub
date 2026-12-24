@@ -347,6 +347,41 @@ fn a_prism_over_the_flat_top_beside_a_circular_round_still_builds() {
     }
 }
 
+/// The flat top's outline extruded down through the plate instead: the prism lies in the plate, its
+/// wall leaving the round along their shared rim. At radius 1, and beside a circular round, the join
+/// is the plate, the cut what lies past the wall, and the common part the prism.
+#[test]
+fn a_prism_under_the_flat_top_builds_beside_a_small_round() {
+    for (c, g2) in [(CASES[0], true), (CASES[1], false)] {
+        let b = rounded(c.side, c.r, g2);
+        let down = drawn(top(&b), 0.0, 10.0);
+        let what = format!("{c:?} curvature {g2} down");
+        let (v, w) = (vol(&b), vol(&down));
+        holds(&b, &down, BooleanOp::Union, v, Check::Clean, &what);
+        holds(&b, &down, BooleanOp::Subtract, v - w, Check::Clean, &what);
+        holds(&b, &down, BooleanOp::Intersect, w, Check::Clean, &what);
+    }
+}
+
+/// The same at radius 2 beside a curvature-continuous round is refused, and only after about a minute
+/// (PF7660): the plane's touch, which used to stop it after 0.1 s, is now proved, and the search of the
+/// prism's wall against the round runs on along their shared rim until it gives up. This holds the
+/// refusal for row PF7839, which owns its cost. Once it builds, the join is the plate: hold it with
+/// [`a_prism_under_the_flat_top_builds_beside_a_small_round`].
+#[test]
+#[ignore = "about 1 min (the refused search of the wall against the round): CI's slow tier"]
+fn a_prism_under_the_flat_top_beside_a_curvature_round_of_radius_2_is_refused() {
+    let c = CASES[1];
+    let b = rounded(c.side, c.r, true);
+    let down = drawn(top(&b), 0.0, 10.0);
+    let made = under(Proofs::Sample, |cx| {
+        boolean(&b, &down, BooleanOp::Union, cx).map(|m| vol(&m.body))
+    });
+    let e = made.expect_err("it builds now: hold its volume, the plate's");
+    let e = e.to_string();
+    assert!(e.contains("could not be certified"), "{e}");
+}
+
 /// The same with every face of both solids a net: neither the top nor the tool's bottom is a
 /// plane by kind.
 ///

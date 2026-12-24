@@ -153403,6 +153403,16 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   (`NetRead`, with its gap), and it tries contacts up to order 5, the least first. A curvature-continuous round has four control rows in the
   plane (contact of order 3), all others on one side: the sign is proved from the rows, before any search.
 - Against another net held flat, the other face's distance past the plane is bounded on both sides, so the band's height can prove it too.
+- The band is a height criterion. The proof has two bars, either enough: the two meet within a quarter of the reach of the rim, or the net
+  stays within a quarter of the reach of the plane wherever they can meet. For the higher orders it is mostly the second, and there the
+  distance from the rim that goes with it can be past the first bar.
+- The heights are read from what the surface is evaluated from (area-lab-round-touch-2). A rational net is evaluated from its stored
+  numerators, the products of weight and point, rounded. The rows' heights were read from the points alone. 2^40 from the origin three rows
+  whose points lie in the plane have numerators 2^-13 to the other side; the surface then crosses the plane well inside the face, and the pair
+  was passed over as clear. Each row's height is now an interval that holds the point's and the stored numerator's over its weight, in every
+  place a height is used (the rows in the plane, the least and most of the others and their sign, the row beside the rim). The numerator is
+  taken about the plane's origin with its product held whole, so near the origin the interval is as narrow as the rounding itself. Where it is
+  too wide the pair is searched, as any other.
 - pin-shape: other than the pin. The pin finds the line by a sampled tangent-curve pass (`tangent_curves.rs` `find_tangent_curves`) and merges
   the runs beside edges (`edge_along_face.rs` `merge_runs_beside_edges`). Here the existing proof is extended; nothing is traced.
 - Volumes, against an integral made outside the kernel, joined with a prism 10 high over the flat top: the arch side 21467.0581, 20957.7591,
@@ -153416,5 +153426,8 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   circular rounds leave too; on the arch also `RadialOrder`, `Tangent`, and at radius 1 `FacesCross`, `Precision`).
 - sampled: none. retries: none.
 - slow-downs: the arch cut downwards at radius 2 is refused after 62 s, where main refused it after 0.1 s: the touch no longer stops it, and
-  the search of the wall against the round does. Main spends 56 s so on the s plate's circular round.
-- Tests: `tangent_along` `a_smooth_rounds_net_stands_clear_of_a_flat_face_on_its_rail`; `scx-blend` `plate_extended_up`.
+  the search of the wall against the round does. Main spends 56 s so on the s plate's circular round. Held by the slow-tier test
+  `a_prism_under_the_flat_top_beside_a_curvature_round_of_radius_2_is_refused` for row PF7839, which owns the cost.
+- Tests: `tangent_along` `a_smooth_rounds_net_stands_clear_of_a_flat_face_on_its_rail`,
+  `rows_in_the_plane_whose_stored_numerators_leave_it_prove_nothing`, `rational_rows_in_the_plane_near_the_origin_are_proved_clear`;
+  `scx-blend` `plate_extended_up`.
