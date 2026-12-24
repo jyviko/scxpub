@@ -71,8 +71,10 @@ use crate::error::SsiError;
 
 /// What the sides leave where they give no answer: every point found on them where a curve
 /// of the intersection starts ([`Class::Start`]) and which is no part of a stretch's contact
-/// ([`in_contact`]), in the order found (row PF7324), then the middle of every stretch found.
-/// The patches meet at each, so no later search of the pair may answer without it.
+/// ([`in_contact`]), in the order found (row PF7324); for a pair proved one place beside a
+/// stretch, with no region bounded, also the middle of every stretch the surfaces coincide
+/// along ([`Pair::left_sharing`]). The patches meet at each, so no later search of the pair may
+/// answer without it.
 pub(super) type Left = Vec<Point3>;
 
 /// Whether the answer `t` has lost one of the starts or stretches `left`: it holds no curve
@@ -111,7 +113,7 @@ pub(super) fn trace(
     let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
     let (found, apart) = match found {
         Found::Apart(found) => (Some(found), true),
-        Found::Unsettled(found) => return pair.left(&found, budget, stop).map(Err),
+        Found::Unsettled(found) => return pair.left_sharing(&found, budget, stop).map(Err),
         Found::Read(found) => (found, false),
         Found::Unread => (pair.rims(budget, stop)?, false),
     };
@@ -126,7 +128,7 @@ pub(super) fn trace(
     } else {
         match pair.region(&found, budget, stop) {
             Ok(region) => region,
-            Err(Cut::Undecided) => return pair.left(&found, budget, stop).map(Err),
+            Err(Cut::Undecided) => return pair.left_sharing(&found, budget, stop).map(Err),
             Err(Cut::End(e)) => return Err(e),
         }
     };
@@ -525,7 +527,7 @@ impl Pair<'_> {
 
     /// What the sides `found` leave where they give no answer ([`Left`]). A point whose kind
     /// cannot be decided is none: nothing says a curve starts there. One whose contact cannot
-    /// be decided is left. So is the middle of every stretch: the patches meet along it.
+    /// be decided is left.
     // perf: each point of a pair the sides could not answer is classified again.
     fn left(&self, found: &Rims, budget: &mut Budget, stop: &Stop) -> Result<Left, SsiError> {
         let ends: Vec<StretchEnd> = found.stretches.iter().flat_map(|s| s.ends).collect();
@@ -544,7 +546,24 @@ impl Pair<'_> {
                 Err(Cut::End(e)) => return Err(e),
             }
         }
-        left.extend(found.stretches.iter().map(|s| s.curve.point(s.over.mid())));
+        Ok(left)
+    }
+
+    /// [`Self::left`] for a pair proved one place beside a stretch whose region is not shown to
+    /// end at the patches' sides ([`Region::of`]): also the middle of every stretch the surfaces
+    /// coincide along. They meet with width there, which no curve of the faces' own accounts for.
+    fn left_sharing(
+        &self,
+        found: &Rims,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Left, SsiError> {
+        let mut left = self.left(found, budget, stop)?;
+        let along = found
+            .stretches
+            .iter()
+            .filter(|s| s.kind == Kind::Coincident);
+        left.extend(along.map(|s| s.curve.point(s.over.mid())));
         Ok(left)
     }
 
