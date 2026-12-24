@@ -161107,3 +161107,19 @@ From PR #388 by jyviko, with the rule of before kept as an option (Brett's D137:
 - **Cost** (user instructions of the loft alone, release, one core; a bowed square to a circle, the same with its sides split, two circles):
   the new rule is four to eight times the old, and about 0.3, 1.5 and 0.35 times the pin. Its walls have a higher degree along the
   sections; products of Bernstein forms are the first entry of a flat profile. Not traced further.
+## PF8526 as built (2026-12-24): a unit of no stated size is not 1 (PR #437, #292)
+
+A length or plane angle unit whose size no record states was read as 1 mm or 1 rad with an empty
+report: a 20 x 30 x 10 block in a length unit with neither an `SI_UNIT` nor a conversion came in at
+6000 mm³. (An `SI_UNIT` with an unknown base had no factor already.)
+- `scx_p21::units::unit_factor` gives `None` for it (maxwxyz), so `scx_step::read` refuses with
+  `NoUnits`, as for a context with no unit, or reads in the units the caller assumes.
+- `ImportWarning::UnreadableUnit` where an assumed unit stands in for one the file names (ours): the
+  pin's `units::length_unit_note`, for angles too. `ImportWarning::IgnoredUnit` where another of the
+  kind reads and is used.
+- An uncertainty in a unit of its own that does not read is left out and named
+  (`ImportWarning::IgnoredUncertainty`), not read in the context's length unit, where it could widen the
+  gap a body is allowed. The pin reads it at factor 1.
+- The pin reads factor 1 and warns. Research 74 §23.7 has the rule and what is not covered.
+- Tests: `scx-step` `unreadable_units` and `analytic`
+  `an_uncertainty_in_a_unit_of_no_stated_size_allows_no_gap`; `scx-p21` `units`.

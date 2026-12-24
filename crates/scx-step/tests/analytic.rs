@@ -36,9 +36,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::ParamAxis;
 use scx_p21::{Exchange, parse};
+use scx_step::assemble::allowance;
 use scx_step::{
-    BuildError, Built, GapKind, GeomCause, Note, ReadOptions, SolidOrSheet, Waits, build,
-    build_closing_gaps, import, read,
+    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, ReadOptions, SolidOrSheet,
+    Uncertainty, Waits, build, build_closing_gaps, import, read,
 };
 use scx_surface::{Cylinder, Sphere, Surface, same_revolution};
 
@@ -776,6 +777,79 @@ fn a_vertex_off_its_edges_is_raised_to_its_gap() {
         "{:?}",
         s.findings
     );
+}
+
+/// PF8526: an uncertainty in a unit of its own whose size cannot be read allows no gap. The cube
+/// has a corner 1e-3 mm off its lines. Stating 0.001 in metres, 1 mm, the file allows the gap and
+/// nothing is raised. Stating 1 in a unit of no stated size it allows nothing, so the gap is held to
+/// the document's zone and raised, and the import says which uncertainty it left out.
+#[test]
+fn an_uncertainty_in_a_unit_of_no_stated_size_allows_no_gap() {
+    let text = scx_p21::write(&cube(BoxStyle {
+        off_vertex: Some(1e-3),
+        ..Default::default()
+    }))
+    .unwrap();
+    let start = text.find("=UNCERTAINTY_MEASURE_WITH_UNIT(").unwrap();
+    let end = start + text[start..].find(';').unwrap() + 1;
+    let measure: u64 = text[..start].rsplit_once('#').unwrap().1.parse().unwrap();
+    let stating = |value: &str, unit: &str| {
+        let with = format!(
+            "=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({value}),#9001,'distance_accuracy_value','');\n\
+             #9001={unit};"
+        );
+        parse(&format!("{}{with}{}", &text[..start], &text[end..]))
+            .unwrap()
+            .exchange
+    };
+    let zone = Document::default().resolution().zone().mm();
+    for (value, unit, allowed) in [
+        (
+            "0.001",
+            "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.))",
+            Some(1.0),
+        ),
+        // In the context's millimetres the 1. would be 1 mm as well.
+        (
+            "1.",
+            "(CONTEXT_DEPENDENT_UNIT('u')LENGTH_UNIT()NAMED_UNIT(*))",
+            None,
+        ),
+        ("1.", "(LENGTH_UNIT()NAMED_UNIT(*))", None),
+    ] {
+        let ex = stating(value, unit);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        let stated = r.bodies[0].context.uncertainty;
+        assert_eq!(
+            allowance(Document::default(), stated),
+            allowed.unwrap_or(zone),
+            "{unit}"
+        );
+        let ignored = ImportWarning::IgnoredUncertainty {
+            representation: r.bodies[0].representation,
+            measure,
+        };
+        let raised: Vec<_> = try_built(&ex).unwrap().raised;
+        if let Some(mm) = allowed {
+            assert_eq!(stated, Uncertainty::Stated(mm));
+            assert_eq!(r.report.warnings, [], "{unit}");
+            assert!(raised.is_empty(), "{raised:?}");
+        } else {
+            assert_eq!(stated, Uncertainty::Absent, "{unit}");
+            assert!(
+                ignored.to_string().ends_with(&format!(
+                    "uncertainty #{measure} is in a unit whose size cannot be read, so it is not used"
+                )),
+                "{ignored}"
+            );
+            assert_eq!(r.report.warnings, [ignored], "{unit}");
+            let [one] = raised.as_slice() else {
+                panic!("{raised:?}");
+            };
+            assert_eq!((one.gap, one.before), (GapKind::VertexToEdge, zone));
+            assert!(one.after >= 1e-3 && one.after <= 1e-3 + zone, "{one:?}");
+        }
+    }
 }
 
 /// A gap past `MAX_ACCURACY_RATIO` zones is still raised (R3), with a note.
