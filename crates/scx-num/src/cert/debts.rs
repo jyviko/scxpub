@@ -64,10 +64,11 @@ impl Debts {
         let mut out = self;
         for &owed in kinds {
             let (word, bit) = (owed as usize / 64, 1u64 << (owed as usize % 64));
-            for w in [out.lo.get_mut(word), out.hi.get_mut(word)] {
-                if let Some(w) = w {
-                    *w &= !bit;
-                }
+            for w in [out.lo.get_mut(word), out.hi.get_mut(word)]
+                .into_iter()
+                .flatten()
+            {
+                *w &= !bit;
             }
         }
         out
