@@ -771,7 +771,15 @@ fn planned_ball(
         })
         .collect();
     let (tolerance, proofs) = (cx.doc.resolution().approx(), cx.settings.proofs);
-    let plan = match crate::plan::plan_under(body, &small, tolerance, budget, cx.stop, proofs) {
+    let plan = match crate::plan::plan_as(
+        body,
+        &small,
+        tolerance,
+        budget,
+        cx.stop,
+        proofs,
+        cx.promotes(),
+    ) {
         Ok(p) => p,
         Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => return Err(InsertError::Stopped),
@@ -932,7 +940,7 @@ fn one_rim(body: &Brep, parted: &[VertexId], allowed: f64, cx: &Cx<'_>) -> Optio
     let none = BTreeSet::new();
     for &v in parted {
         let pair: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
-        if pair.len() != 2 || draft.join_edges_at(v, &none).is_ok() {
+        if pair.len() != 2 || draft.join_edges_at(v, &none, cx.doc).is_ok() {
             continue;
         }
         if let Some(joined) = conics_joined(&draft, v, allowed, cx) {

@@ -27,9 +27,10 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::blend::{
-    Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionLimit, FeetNear, JointEnd, Law,
-    Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize,
-    Spine, Station, StationError, Support, TangentClose, ValleyLune, rail_curve_closed,
+    Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionLimit, FeetNear, Folding,
+    JointEnd, Law, Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side,
+    Size as DefSize, Spine, Station, StationError, Support, TangentClose, ValleyLune,
+    rail_curve_closed,
 };
 use scx_surface::{Cone, Surface};
 
@@ -55,6 +56,7 @@ mod rest;
 mod roll_on;
 mod seam_ball;
 mod sections;
+mod sheet_foot;
 pub(crate) use ball_regular::section_at as ball_section_at;
 pub(crate) use joined_run::{JoinedRun, joined_run};
 pub(crate) use past_end::past_end;
@@ -215,6 +217,9 @@ pub struct Run {
     /// Where its march read a span past the edge's end as holding no exit without the span's
     /// end station proved ([`Run::exit_past_end`]).
     exit_past_end: Option<Owed>,
+    /// What the last piece before a tangent end owes, its balls not proved apart
+    /// ([`Run::fold`]).
+    fold: Option<Owed>,
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
@@ -540,6 +545,15 @@ impl Run {
     #[must_use]
     pub const fn exit_past_end(&self) -> Option<Owed> {
         self.exit_past_end
+    }
+
+    /// What the last piece before an end where the faces are tangent owes
+    /// ([`Owed::BallsFold`], row PF7169): its radius changes, and that its balls
+    /// do not fold there is proved only of a box the run is not proved to stay in. Beside [`Run::sampled`], which names the
+    /// trace. `None` where every piece was proved, or the radius does not change.
+    #[must_use]
+    pub const fn fold(&self) -> Option<Owed> {
+        self.fold
     }
 
     /// This run with the decision sites read off it ([`crate::leaves`]'s `LeaveCross`)
@@ -1713,7 +1727,7 @@ fn trace_links(
             .iter()
             .map(|l| size_of(l.sole()).scale().mm())
             .collect(),
-        past: !past.is_empty() || past_link.is_some(),
+        past: !(past.is_empty() || rims.is_whole_round()) || past_link.is_some(),
         stop,
         answer: std::cell::OnceCell::new(),
     };
@@ -2978,7 +2992,8 @@ struct ChainSamples<'a> {
     /// The chain's tolerance, and per link its size's scale, in mm.
     tol: f64,
     scales: Vec<f64>,
-    /// Whether the chain runs on past an open end ([`trace_past`]).
+    /// Whether the chain runs on past an open end ([`trace_past`]); not a closed edge's round
+    /// traced whole past its faces ([`closed::Rims::whole_round`]), which has none.
     past: bool,
     stop: &'a Stop,
     answer: std::cell::OnceCell<bool>,
@@ -4405,6 +4420,9 @@ struct Tracer<'a> {
     /// other blend's at the pin's concave corner there ([`concave_crossing`]), `0` where there
     /// is none, or for a chamfer ([`Tracer::before_crossing`]).
     to_crossing: [f64; 2],
+    /// What the last piece before a tangent end owes, its balls not proved apart, carried to
+    /// the run ([`Run::fold`]).
+    fold: Option<Owed>,
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
@@ -5673,6 +5691,12 @@ fn run<R: Reach>(
             Some(a) if own => {
                 Support::standing_for(Arc::new(surface), side, placeholder(seed)?, a.clone())
             }
+            // a wall revolved from an arc that passes its axis is a spindle torus, which no
+            // [`Surface::Torus`] holds: the class reads it from the wall's definition (row
+            // PF7124; the pin's `SurfOfRevolution` arm of `BlendQuadric::from_surface`)
+            None if own && rims.promotes() => {
+                Support::new(Arc::new(surface), side, placeholder(seed)?).on_spindle()
+            }
             _ => Support::new(Arc::new(surface), side, placeholder(seed)?),
         };
         supports.push(support);
@@ -5694,12 +5718,33 @@ fn run<R: Reach>(
     .map_err(|cause| TraceError::Blend { cause })?;
     // a rolling ball of varying radius's balls must not fold over the edge (row PF1092, the
     // pin's `BallsFold`), decided from the law and the supports before any trace
-    if let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb))
-        && let Some(radius) = seed_blend.balls_fold(over, tol, stop)?
+    let mut fold_owed = false;
+    if let DefSize::Law(_) = size
+        && let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb))
     {
-        return Err(TraceError::Blend {
-            cause: BlendError::BallsFold { radius },
-        });
+        // the ends the round closes on, its faces tangent there (row PF7169)
+        let mut tangent = [false; 2];
+        let within = tol / asked.scale().mm();
+        for (slot, t) in tangent.iter_mut().zip([ta.min(tb), ta.max(tb)]) {
+            *slot = tangent_end(body, e, t, within, budget, stop)?;
+        }
+        let cause = match seed_blend.balls_fold(over, tol, tangent, stop)? {
+            Folding::Clear => None,
+            // the last piece at a tangent end is not proved: refused as undecided under Prove,
+            // the caller's `Proofs::Sample` takes the pin's reading and the run owes it
+            Folding::ClearToClose { radius } if rims.proofs() == Proofs::Prove => {
+                Some(BlendError::FoldUndecided { radius })
+            }
+            Folding::ClearToClose { .. } => {
+                fold_owed = true;
+                None
+            }
+            Folding::Folds { radius } => Some(BlendError::BallsFold { radius }),
+            Folding::Undecided { radius } => Some(BlendError::FoldUndecided { radius }),
+        };
+        if let Some(cause) = cause {
+            return Err(TraceError::Blend { cause });
+        }
     }
     // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"); its setbacks are held at
     // every station only in the pin's stationwise cases: the chain's planar wedges conflict, or
@@ -5788,6 +5833,19 @@ fn run<R: Reach>(
             }
         }
     }
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, the nearest
+    // point to a setback off the edge can lie on the part's other side: the ball is grown from
+    // the edge instead. Its feet start the first station only, which is solved as ever
+    // perf: eight stations read without their proof, once an edge beside a swept wall
+    let grown = if rolled == [false; 2] && join_near.is_none() {
+        sheet_foot::first_feet(&seed_blend, tm, [reading.uv, seeds], tol)
+    } else {
+        None
+    };
+    if let Some(feet) = grown {
+        seeds = feet;
+    }
+    let grown = grown.is_some();
     let mut tracer = Tracer {
         sides: Sides::default(),
         inward: [Vec2::default(); 2],
@@ -5825,6 +5883,7 @@ fn run<R: Reach>(
         exits: None,
         exit_past_end: None,
         to_crossing: [0.0; 2],
+        fold: None,
         proofs: rims.proofs(),
         creased: None,
     };
@@ -6099,6 +6158,7 @@ fn run<R: Reach>(
                 sampled: m.sampled,
                 exits: None,
                 exit_past_end: None,
+                fold: tracer.fold,
                 proofs: tracer.proofs,
                 lims: m.lims,
                 tol,
@@ -6205,9 +6265,11 @@ fn run<R: Reach>(
             // tangent end (`c3_trace_start`), as only this one does
             // ([`Tracer::start_at_tangent_end`]); marched toward that end it ran out short of
             // it, and the corner there read as a turn
+            // a closed edge's round traced whole past its faces has no open end to run past
+            let at_home = t.past == [false; 2] || rims.is_whole_round();
             let eligible = t.sampled.is_none()
                 || (t.sampled == Some(Owed::TraceAtSeam) && t.vanish != [None, None]);
-            let Some(whole) = whole.filter(|_| eligible && t.past == [false; 2]) else {
+            let Some(whole) = whole.filter(|_| eligible && at_home) else {
                 return Ok(false);
             };
             let asked = whole.allows(budget).and_then(|all| {
@@ -6237,6 +6299,10 @@ fn run<R: Reach>(
     if let Some(x) = halted {
         return Err(x);
     }
+    let tracer = Tracer {
+        fold: fold_owed.then_some(Owed::BallsFold),
+        ..tracer
+    };
     // The decision site ExitSamples's one fork (row PF4301): under the caller's
     // `Proofs::Sample` the march reads where each rail leaves its face by samples of its feet
     // ([`Tracer::sampled_exit`]) in place of the certified search's proved sub-cells
@@ -6486,6 +6552,11 @@ fn run<R: Reach>(
             .zip(&mut spine_seeds)
             .enumerate()
         {
+            // row PF7381: the feet of a ball grown from the edge stand; the nearest points can
+            // lie on the other side of a thin part's tip
+            if grown {
+                break;
+            }
             if let Err(err) = budget.charge(1) {
                 return Some(Err(err.into()));
             }
@@ -8437,6 +8508,7 @@ fn march_run<R: Reach>(
         exit_past_end: tracer
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
+        fold: tracer.fold,
         proofs: tracer.proofs,
         lims,
         tol: tracer.tol,
@@ -8809,9 +8881,9 @@ const ROUNDING_FEET: f64 = 16.0 * f64::EPSILON;
 /// root of the unit roundoff, which balances its truncation and rounding errors.
 const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 
-/// Whether the faces of `e` meet tangentially at its parameter `t`: each face's direction
-/// into it lies in the other's tangent plane, and the two run on into each other (the
-/// first-order test of [`decide_sides`] reading [`TraceError::Smooth`], taken at the end).
+/// Whether the faces of `e` meet tangentially at its end `t` ([`crate::end_read::end`]): each
+/// face's direction into it lies in the other's tangent plane, and the two run on into each other
+/// (the first-order test of [`decide_sides`] reading [`TraceError::Smooth`], taken at the end).
 /// `within` bounds the sine of the angle between them: the blend's tolerance over its size, so
 /// the round's rails, the size times that angle apart, meet at the end within the tolerance
 /// (the pin's point section where the rails end closer than `approx_tol_3d`,
@@ -8819,6 +8891,9 @@ const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 /// that edge's accuracy, 2e-8 on the winged plate's (row PF901). What is marked here is only
 /// tried: the closing piece is certified to the tolerance itself ([`Tracer::close`]). A
 /// reading that fails there (no foot) is not taken as tangent: the march decides as before.
+///
+/// perf: PF7170: at each end whose face is a net, its side there is asked whether it is one point,
+/// and its partials to the fourth order are enclosed once.
 pub(crate) fn tangent_end(
     body: &Brep,
     e: EdgeId,
@@ -8827,14 +8902,8 @@ pub(crate) fn tangent_end(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let r = match read(body, e, t, budget, stop) {
-        Ok(r) => r,
-        Err(x @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(x),
-        Err(_) => return Ok(false),
-    };
-    let [n0, n1] = r.n;
-    let [b0, b1] = r.into;
-    Ok(b1.dot(n0).abs() <= within && b0.dot(n1).abs() <= within && b0.dot(b1) <= 0.0)
+    let tol = body.resolution().approx().mm();
+    Ok(crate::end_read::end(body, e, t, (tol, within), budget, stop)?.tangent)
 }
 
 /// The solved stations a step's end is aimed at a formula's line by ([`Tracer::up_to_a_break`]).
@@ -8895,6 +8964,12 @@ fn centre_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<(Point3, Vec3)> {
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, both feet and
+    // the centre are solved together from the last feet, up front for one ball's offsets
+    if let Some(radius) = sheet_foot::one_ball(supports, o) {
+        budget.charge(1).ok()?;
+        return sheet_foot::centre(supports, uv, radius, (a, n), aim);
+    }
     // a support's foot near `x` from the last one (row `PF1162`: the global search on a
     // spline support, at every step of the march, took most of the cone and plane chamfer
     // round's cost), its point and its normal toward the ball
@@ -9488,6 +9563,10 @@ fn open_centre_spine(
     } else {
         ends_at
     };
+    // row PF7381: beside a swept wall, which can turn round a thin part's tip, an end's ball is
+    // grown from the edge's point there, not looked for at its size from the feet of another
+    // perf: eight centres for one, at each end of an edge beside a swept wall
+    let swept = sheet_foot::swept(supports);
     // row `PF1138`: the `to` end's centre, from the feet of its point, so the march ends
     // where it crosses that end's plane at that centre. A link that turns back on itself (a
     // loop's long link) has its end plane facing its start, so the start already lies past
@@ -9498,6 +9577,23 @@ fn open_centre_spine(
     // that far off the end stood off tangent by a gap that grew with the part.
     let to_centre = match (to_feet, to_touch) {
         (Some(_), Some(c)) => Some(c),
+        (Some(mut feet), None) if swept => {
+            sheet_foot::grown_centre(&mut feet, to_pt, |uv, k, x| {
+                centre_on(
+                    supports,
+                    uv,
+                    offsets.map(|o| o * k),
+                    x,
+                    to_pt,
+                    to_dir,
+                    scale,
+                    aim,
+                    budget,
+                    stop,
+                )
+            })
+            .map(|(c, _)| c)
+        }
         (Some(mut feet), None) => centre_on(
             supports, &mut feet, offsets, to_pt, to_pt, to_dir, scale, aim, budget, stop,
         )
@@ -9514,6 +9610,23 @@ fn open_centre_spine(
         uv = feet;
         let chord = to_centre.map(|o| o - c).filter(|d| d.length() > aim);
         (c, chord.map_or_else(|| unit(from_dir), unit))
+    } else if let (true, Some(feet)) = (swept, from_feet) {
+        uv = feet;
+        let (x, t) = sheet_foot::grown_centre(&mut uv, from_pt, |uv, k, x| {
+            centre_on(
+                supports,
+                uv,
+                offsets.map(|o| o * k),
+                x,
+                from_pt,
+                from_dir,
+                scale,
+                aim,
+                budget,
+                stop,
+            )
+        })?;
+        (x, if t.dot(from_dir) < 0.0 { -t } else { t })
     } else {
         let (x, t) = centre_on(
             supports, &mut uv, offsets, from_pt, from_pt, from_dir, scale, aim, budget, stop,
@@ -14570,6 +14683,7 @@ mod tests {
                 exits: None,
                 exit_past_end: None,
                 to_crossing: [0.0; 2],
+                fold: None,
                 proofs: Proofs::Sample,
                 creased: None,
             }
@@ -15945,6 +16059,7 @@ mod tests {
             exits: None,
             exit_past_end: None,
             to_crossing: [0.0; 2],
+            fold: None,
             proofs: Proofs::Prove,
             creased: None,
         }
@@ -17419,6 +17534,7 @@ mod tests {
             exits: None,
             exit_past_end: None,
             to_crossing: [0.0; 2],
+            fold: None,
             proofs: Proofs::Prove,
             creased: None,
         };

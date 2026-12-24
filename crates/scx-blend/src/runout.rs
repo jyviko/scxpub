@@ -47,6 +47,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::Support;
@@ -694,13 +695,20 @@ fn crossing_owing(
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         _ => {}
     }
+    // the same edge where a seam runs on as its circle, whose side is read on that
+    let line = match &arc {
+        Some(_) => None,
+        None => line_of(body, run, k, support, ek.id()),
+    };
     // where the rail stands (row PF7932): at the ball's own contact where available and within
-    // reach, else at the traced foot, for the scan, the least and the roots alike. The trace only has to agree with it, to its bound and the tolerance: its
-    // foot's error `e` would part a touch into two roots `sqrt(R e)` along the edge, or close two
-    // roots into a touch
+    // reach, else at the traced foot, for the scan, the least and the roots alike, on a line of
+    // the support's parameters too. The trace only has to agree with it, to its bound and the
+    // tolerance: its foot's error `e` would part a touch into two roots `sqrt(R e)` along the
+    // edge, or close two roots into a touch
     let within = run.bound() + body.resolution().approx().mm();
     let stands = |t: f64| crate::geom::foot(run, s, t, within);
-    let side = |t: f64, budget: &mut Budget| side_of(s, curve, (t, stands(t)), budget, stop);
+    let side =
+        |t: f64, budget: &mut Budget| side_of(s, (curve, line), (t, stands(t)), budget, stop);
     let at = |i: usize| start + (reached - start) * (i as f64 / SCAN as f64);
     let first = (start, side(start, budget)?.ok_or(Missed::NoCrossing)?);
     let mut lo = first;
@@ -1042,7 +1050,7 @@ pub(crate) fn across(
     budget.charge(1).map_err(Missed::Exhausted)?;
     // a side not read is undecided, never no crossing
     let side = |t: f64, budget: &mut Budget| {
-        side(s, curve, t, budget, stop)?
+        side(s, (curve, None), t, budget, stop)?
             .ok_or(Missed::Unread)
             .map(Some)
     };
@@ -1787,29 +1795,85 @@ fn side_of_surface(
     Ok(Some((p - foot.point).dot(Vec3::from(n))))
 }
 
+/// The line `(axis, value)` of support `k`'s own parameters that edge `e` of its face runs
+/// along ([`crate::leave::iso::edge_iso_on`]), which [`side`] reads the edge's side by; `None`
+/// where the edge is no such line, or the support repeats along `axis`.
+fn line_of(body: &Brep, run: &Run, k: usize, face: FaceId, e: EdgeId) -> Option<(usize, f64)> {
+    let s = run.blend().supports().get(k)?.surface();
+    let continued = run.continued().get(k).copied().unwrap_or(false);
+    let (axis, at) = crate::leave::iso::edge_iso_on(body, face, (s, continued), e)?;
+    let d = s.domain();
+    let along = if axis == 0 { d.u } else { d.v };
+    along.period().is_none().then_some((axis, at))
+}
+
 /// The signed side `g(t)` of support `s`'s rail point at `t` from the edge `curve` on the
 /// support (the module docs' root function); `None` where the normal, the foot or its
 /// tangent is not read.
+///
+/// An edge that is a line of the support's own parameters ([`line_of`]) is read in them:
+/// `g` is the foot's parameter less the line's value, of the same sign up to one sign for the
+/// whole edge, and no foot on the edge is sought. The nearest point of the edge in space can
+/// lie on the other side of a thin part, where the support turns round its tip and holds
+/// both sides (one closed wall, row `PF7381`): the sign there was of the wrong side, and a
+/// rail still inside its face was read as crossing its end. The callers use `g`'s sign, its
+/// order and its ratios only.
 fn side(
     s: &Support,
-    curve: &Curve,
+    (curve, line): (&Curve, Option<(usize, f64)>),
     t: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, Missed> {
-    let p = s.surface().point(s.rail().point(t));
-    side_of(s, curve, (t, p), budget, stop)
+    let uv = s.rail().point(t);
+    if let Some(line) = line {
+        return Ok(Some(off_line(uv, line)));
+    }
+    side_of(s, (curve, None), (t, s.surface().point(uv)), budget, stop)
 }
 
-/// [`side`], of the point `p` of the support at the rail's `t`.
+/// The parameters `uv` less the value of the line `(axis, value)` ([`line_of`]).
+const fn off_line(uv: Point2, (axis, at): (usize, f64)) -> f64 {
+    let x = if axis == 0 { uv.x } else { uv.y };
+    x - at
+}
+
+/// The parameters of the support's point `p` beside its point at `uv`, by one step along the
+/// tangent plane there: `uv` itself where `p` is that point, or the partials do not span the
+/// plane. `p` is within the trace's bound of it, so what the step leaves is of that bound's
+/// square. No nearest point is sought, which could lie across a thin part's tip (row `PF7381`).
+fn params_at(s: &Surface, uv: Point2, p: Point3) -> Point2 {
+    let d = p - s.point(uv);
+    if d.length() == 0.0 {
+        return uv;
+    }
+    let j = s.jet::<1>(uv, [Approach::Above; 2]);
+    let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+        return uv;
+    };
+    let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let det = a * c - b * b;
+    let (x, y) = (su.dot(d), sv.dot(d));
+    if det > 1e-12 * a * c {
+        Point2::new(uv.x + (c * x - b * y) / det, uv.y + (a * y - b * x) / det)
+    } else {
+        uv
+    }
+}
+
+/// [`side`], of the point `p` of the support at the rail's `t`: its parameters are read there too
+/// ([`params_at`]) where the edge is a line of them.
 fn side_of(
     s: &Support,
-    curve: &Curve,
+    (curve, line): (&Curve, Option<(usize, f64)>),
     (t, p): (f64, Point3),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, Missed> {
     let uv = s.rail().point(t);
+    if let Some(line) = line {
+        return Ok(Some(off_line(params_at(s.surface(), uv, p), line)));
+    }
     let Some(n) = s.surface().normal(uv, [Approach::Above; 2]) else {
         return Ok(None);
     };
@@ -1913,6 +1977,7 @@ pub(crate) fn run_on(
                 continue;
             };
             budget.charge(1).map_err(Missed::Exhausted)?;
+            let curve = (curve, line_of(body, run, j, support, next));
             let reach = edge_reach.max(support_reach(body, run, support, end, t_v));
             let (Some(gv), Some(gr)) = (
                 side(s, curve, t_v, budget, stop)?,
@@ -2656,6 +2721,30 @@ mod tests {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
+    /// The side by a line of the parameters is read where the rail stands: a contact 1e-6 off the
+    /// traced foot, along and off the line, has its own parameters to the step's square, and the
+    /// foot itself keeps its own to the bit.
+    #[test]
+    fn the_contact_beside_a_foot_has_its_own_parameters() {
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(
+                Frame::WORLD,
+                Length::from_mm(10.0),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let uv = Point2::new(0.3, 2.0);
+        assert_eq!(params_at(&s, uv, s.point(uv)), uv);
+        for to in [[1e-7, 1e-6], [-1e-7, 0.0], [0.0, -1e-6]] {
+            let want = Point2::new(uv.x + to[0], uv.y + to[1]);
+            let got = params_at(&s, uv, s.point(want));
+            assert!((got.x - want.x).abs() < 1e-13, "{to:?}: {got:?}");
+            assert!((got.y - want.y).abs() < 1e-13, "{to:?}: {got:?}");
+            assert_eq!(off_line(got, (1, 2.0)) > 0.0, got.y > 2.0);
+        }
+    }
+
     /// A block of 10 whose front (y = 0) is a net of degree 2 across x and 1 up z, its middle
     /// row `bulge` off the plane (the net is `bulge` x 2t(1 - t) off it at t across), and the
     /// front.
@@ -2736,7 +2825,7 @@ mod tests {
         let Surface::Plane(p) = read(&body, front) else {
             panic!("a flat net is read as its plane");
         };
-        let n = Vec3::from(p.normal(scx_num::vector2d::Point2::new(0.0, 0.0)));
+        let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
         assert!(n.cross(Vec3::new(0.0, 1.0, 0.0)).length() < 1e-12, "{n:?}");
     }
 

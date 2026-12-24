@@ -34,6 +34,7 @@ mod invert;
 mod iso_curve;
 mod lift_gap_curved;
 mod line_nurbs_truth;
+mod match_side;
 mod meridian_rail;
 mod nurbs_curve_hits;
 mod nurbs_feet;

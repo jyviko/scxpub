@@ -26,6 +26,9 @@
 //!   edges, radius)`, a curvature-continuous one (PF7661), with `round`'s options but a law;
 //! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
 //!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
+//! - `push(shape, faces, d)` and `offset_faces(shape, faces, d)`, the faces `face(primitive, name)`
+//!   names, or an array of them, moved `d` along their outward normals (into the material where
+//!   negative) by the direct move or the face offset ([`crate::push`], PF7643);
 //! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
 //!   the frame's `+y` into an open sheet; `trim(sheet, tool, [[x, y, z], ...])`, the regions of
 //!   `sheet` nearest the points, cut where the sheet `tool` crosses it; `split(body, tool,
@@ -50,6 +53,10 @@
 //!   junction circles). Each edge is read at its ends and seven parameters between, and all
 //!   nine readings must pass; a crossing between two readings is not seen, so the case must
 //!   keep its edges separated by the plane;
+//! - `edges_at([[x, y, z], ...])`: the edges of the blended body at the points, and
+//!   `shell(body, [[x, y, z], ...], wall)`, `body` hollowed with the faces at the points open,
+//!   and `draft(body, [[x, y, z], ...], frame, deg)`, the faces at the points drafted about the
+//!   frame's `x, y` plane ([`crate::hollow`], PF7686);
 //! - `loft(frame_a, profile_a, frame_b, profile_b[, #{ leave: [a0, a1], strength: [s0, s1],
 //!   limit_swell: true }])`,
 //!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
@@ -436,7 +443,7 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
 }
 
 /// A point given as `[x, y, z]`.
-fn point3(d: &Dynamic, what: &str) -> Fallible<[f64; 3]> {
+pub(crate) fn point3(d: &Dynamic, what: &str) -> Fallible<[f64; 3]> {
     let Some(a) = d.read_lock::<Array>() else {
         return fail(format!("{what}: not a point"));
     };
@@ -1057,6 +1064,38 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(node))
         },
     );
+    for way in [crate::push::Way::Push, crate::push::Way::Offset] {
+        let s = Rc::clone(state);
+        e.register_fn(
+            way.name(),
+            move |body: Shape, faces: Dynamic, by: Dynamic| -> Fallible<Shape> {
+                let what = way.name();
+                let list = match faces.clone().try_cast::<Array>() {
+                    Some(list) => list,
+                    None => vec![faces],
+                };
+                let faces = list
+                    .into_iter()
+                    .map(|f| match f.try_cast::<Pick>() {
+                        Some(f @ Pick::Face(..)) => Ok(f),
+                        _ => fail(format!("{what}: the faces are face(primitive, name)")),
+                    })
+                    .collect::<Fallible<Vec<Pick>>>()?;
+                if faces.is_empty() {
+                    return fail(format!("{what}: no face given"));
+                }
+                let by = finite(num(&by, what)?, what)?;
+                let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+                let body = st.known(body)?;
+                Ok(st.push(Node::Pushed(crate::push::Pushed {
+                    body,
+                    faces,
+                    by,
+                    way,
+                })))
+            },
+        );
+    }
     let s = Rc::clone(state);
     e.register_fn(
         "sheet",
@@ -1298,6 +1337,46 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         }
         Ok(Joint(j))
     });
+    e.register_fn("edges_at", |points: Array| -> Fallible<Joint> {
+        let points = crate::hollow::points_of(&points, "edges_at point")?;
+        if points.is_empty() {
+            return fail("edges_at: no point".to_string());
+        }
+        Ok(Joint(Edges::At { points }))
+    });
+    let s = Rc::clone(state);
+    e.register_fn(
+        "shell",
+        move |body: Shape, open: Array, wall: Dynamic| -> Fallible<Shape> {
+            let wall = finite(num(&wall, "shell wall")?, "shell wall")?;
+            if wall <= 0.0 {
+                return fail(format!("shell: a wall of {wall} is not above 0"));
+            }
+            let open = crate::hollow::points_of(&open, "shell open face")?;
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let body = st.known(body)?;
+            Ok(st.push(Node::Shell(crate::hollow::Shell { body, open, wall })))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "draft",
+        move |body: Shape, faces: Array, at: Place, angle: Dynamic| -> Fallible<Shape> {
+            let angle = finite(num(&angle, "draft angle")?, "draft angle")?;
+            let faces = crate::hollow::points_of(&faces, "draft face")?;
+            if faces.is_empty() || angle.abs() >= 90.0 {
+                return fail("draft: a face's point and an angle within 90 degrees".to_string());
+            }
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let body = st.known(body)?;
+            Ok(st.push(Node::Draft(crate::hollow::Draft {
+                body,
+                faces,
+                at,
+                angle,
+            })))
+        },
+    );
     e.register_fn("loft_seams", |of: Shape| {
         Joint(Edges::LoftSeams { of: of.0 })
     });

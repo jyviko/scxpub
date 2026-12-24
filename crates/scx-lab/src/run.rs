@@ -45,7 +45,7 @@ use scx_blend::{
 };
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Warning, WarningKind};
-use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, VertexId, carry};
+use scx_brep::{Brep, Carry, Changes, EdgeId, Entity, FaceId, VertexId, carry};
 pub use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -53,8 +53,9 @@ use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_offset::Join;
 use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
+use scx_surface::{Plane, Surface};
 
 use crate::case::{
     Bend, BlendKind, Case, Edges, FaceName, Foot, Node, Op, Origin, Overflow, Pick, Place, Value,
@@ -397,6 +398,19 @@ impl Made {
         .live()
     }
 
+    /// What an operation on `of` alone (a shell, a draft) made: `body`, by its `changes`.
+    fn edited(body: Brep, changes: &Changes, said: &[Warning], of: &Self) -> Self {
+        let (owed, warnings) = debt_of(said);
+        Self {
+            tags: carry(&changes.faces, &of.tags, &[], &Origins),
+            body,
+            owed,
+            warnings,
+            rounds: BTreeSet::new(),
+        }
+        .live()
+    }
+
     fn live(mut self) -> Self {
         let body = &self.body;
         self.tags.retain(|id, _| body.face(*id).is_some());
@@ -503,6 +517,21 @@ fn picked_face(made: &Made, f: FaceId, set: &Picked) -> bool {
     made.tags
         .get(&f)
         .is_some_and(|t| t.iter().any(|&o| Case::picks(set, o)))
+}
+
+/// The faces of `made` that `picks` take, in id order; `None` where one takes none.
+fn pushed_faces(case: &Case, made: &Made, picks: &[Pick]) -> Option<Vec<FaceId>> {
+    let mut all = BTreeSet::new();
+    for &p in picks {
+        let set = case.picked(p);
+        let ids = made.body.faces().map(scx_brep::Face::id);
+        let taken: Vec<FaceId> = ids.filter(|&f| picked_face(made, f, &set)).collect();
+        if taken.is_empty() {
+            return None;
+        }
+        all.extend(taken);
+    }
+    Some(all.into_iter().collect())
 }
 
 /// The edges of `made` between a face `a` picks and another face `b` picks, in id order.
@@ -659,6 +688,9 @@ fn selected(case: &Case, i: usize, m: &Made, sel: &Edges) -> Result<Vec<EdgeId>,
         }
         Edges::Bent { of, bend } => bent(m, &case.picked(Pick::Shape(of)), bend)
             .map_err(|_| lab_refusal(i, "lab_bend_undecided"))?,
+        Edges::At { ref points } => {
+            crate::hollow::edges_at(&m.body, points).map_err(|name| lab_refusal(i, name))?
+        }
         Edges::LoftSeams { of } => loft_seams(case, m, of),
         Edges::Swept { of, part, at } => {
             swept_edges(case, m, of, part, at).map_err(|name| lab_refusal(i, name))?
@@ -829,6 +861,23 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 ..from.clone()
             })
         }
+        Some(Node::Pushed(p)) => {
+            let m = get(p.body)?;
+            let faces =
+                pushed_faces(case, m, &p.faces).ok_or_else(|| lab_refusal(i, "lab_no_faces"))?;
+            let done = crate::push::build(p, &m.body, &faces, cx)
+                .map_err(|e| not_made!(i, e, no_entities))?;
+            let tags = carry(&done.changes.faces, &m.tags, &[], &Origins);
+            let (owed, warnings) = debt_of(&done.report.warnings);
+            Ok(Made {
+                owed,
+                warnings,
+                body: done.body,
+                tags,
+                rounds: BTreeSet::new(),
+            }
+            .live())
+        }
         Some(Node::Sheet(s)) => crate::sheet::build(s, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
@@ -951,6 +1000,35 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 section,
             };
             blended(i, *body, m, &edges, &[ask], &options, cx)
+        }
+        Some(Node::Shell(s)) => {
+            let m = get(s.body)?;
+            let open =
+                crate::hollow::faces_at(&m.body, &s.open).map_err(|name| lab_refusal(i, name))?;
+            // the wall inward: scx's negative thickness
+            let done = scx_offset::shell(&m.body, &open, mm(-s.wall), Join::Extend, cx)
+                .map_err(|e| not_made!(i, e, no_entities))?;
+            Ok(Made::edited(
+                done.body,
+                &done.changes,
+                &done.report.warnings,
+                m,
+            ))
+        }
+        Some(Node::Draft(d)) => {
+            let m = get(d.body)?;
+            let faces =
+                crate::hollow::faces_at(&m.body, &d.faces).map_err(|name| lab_refusal(i, name))?;
+            let f = frame(&d.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
+            let angle = d.angle.to_radians();
+            let done = scx_offset::draft_faces(&m.body, &faces, &Plane::new(f), f.z(), angle, cx)
+                .map_err(|e| not_made!(i, e, no_entities))?;
+            Ok(Made::edited(
+                done.body,
+                &done.changes,
+                &done.report.warnings,
+                m,
+            ))
         }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
@@ -1391,6 +1469,9 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
             Some(Node::Raised(r)) => todo.push(r.body),
+            Some(Node::Shell(s)) => todo.push(s.body),
+            Some(Node::Draft(d)) => todo.push(d.body),
+            Some(Node::Pushed(p)) => todo.push(p.body),
             _ => {}
         }
     }

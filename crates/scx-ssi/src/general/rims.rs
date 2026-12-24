@@ -27,6 +27,9 @@
 //! ends included, within the tolerance: it lies on the patch however uneven its ends are, so
 //! the ratio is not read (docs/12 `solidcore-ratio-drops-proven-stretch`, row PF3006).
 //!
+//! A range the side goes through the other patch in, leaving the tolerance on opposite sides of
+//! it, is no stretch but the point where it does ([`Work::passed_through`]).
+//!
 //! An end that is no corner of its side is where the side crosses the other patch's side
 //! ([`Curve::meetings`]), not where it has gone past that by the tolerance.
 //!
@@ -63,10 +66,11 @@ use scx_surface::{
 
 use super::loops::Side;
 use super::net::up;
+use super::rim_point::runs_across;
 use crate::error::SsiError;
 
 mod rise;
-pub(super) use rise::in_contact;
+pub(super) use rise::{in_contact, in_one_contact};
 
 /// The sides in the pin's order.
 const SIDES: [Side; 4] = [Side::ULow, Side::VLow, Side::UHigh, Side::VHigh];
@@ -985,7 +989,7 @@ impl Work<'_> {
 
     /// Every stretch and point of `rim` over `over`, added to the answer; false where one of
     /// them could not be decided. A range long enough for a stretch is undecided where
-    /// `stretches` is false.
+    /// `stretches` is false, unless the side goes through the patch in it ([`Self::passed_through`]).
     fn search(&mut self, rim: &Rim, over: Extent1d, stretches: bool) -> Result<bool, Cut> {
         let ivl = rim.ivl;
         let other = rim.other;
@@ -1038,10 +1042,14 @@ impl Work<'_> {
                     Ok(())
                 }),
                 CurveSurfaceHit::Overlap { t } if is_long(&t, &ivl) => {
-                    if stretches {
-                        self.stretch(rim, t)
-                    } else {
-                        Err(Cut::Undecided)
+                    match self.passed_through(rim, t) {
+                        Ok(Some((t, uv))) => {
+                            self.point(rim, t, uv, Contact::Crossing);
+                            Ok(())
+                        }
+                        Ok(None) if stretches => self.stretch(rim, t),
+                        Ok(None) => Err(Cut::Undecided),
+                        Err(e) => Err(e),
                     }
                 }
                 CurveSurfaceHit::Overlap { t } => self.short(rim, t),
@@ -1193,24 +1201,44 @@ impl Work<'_> {
                 step *= 2.0;
             }
         }
-        let [(mut lo, below), (mut hi, above)] = ends;
+        let [(lo, below), (hi, above)] = ends;
         if (below < 0.0) == (above < 0.0) {
             return kept;
         }
-        let mut best = (t, here);
+        let Some(best) = self.halved(rim, [lo, hi], below, (t, here))? else {
+            return kept;
+        };
+        let (to, at) = best;
+        if rise::meets(rim, to, at.foot) && self.stays_within(rim, t, to)? {
+            Ok((to, at.foot))
+        } else {
+            kept
+        }
+    }
+
+    /// The place nearest the other patch, of `best` and those met halving `[lo, hi]` to where the
+    /// side's height changes sign; `below` is its height at `lo`. `None` where the patch has no
+    /// normal at one of them.
+    fn halved(
+        &mut self,
+        rim: &Rim,
+        [mut lo, mut hi]: [f64; 2],
+        below: f64,
+        mut best: (f64, Height),
+    ) -> Result<Option<(f64, Height)>, Cut> {
         loop {
             let mid = lo.midpoint(hi);
             if mid <= lo || mid >= hi {
-                break;
+                return Ok(Some(best));
             }
             let Some(h) = self.height(rim, mid)? else {
-                return kept;
+                return Ok(None);
             };
             if h.gap < best.1.gap {
                 best = (mid, h);
             }
             if h.over == 0.0 {
-                break;
+                return Ok(Some(best));
             }
             if (h.over < 0.0) == (below < 0.0) {
                 lo = mid;
@@ -1218,12 +1246,46 @@ impl Work<'_> {
                 hi = mid;
             }
         }
-        let (to, at) = best;
-        if rise::meets(rim, to, at.foot) && self.stays_within(rim, t, to)? {
-            Ok((to, at.foot))
-        } else {
-            kept
+    }
+
+    /// Where the side goes through the other patch, for a range `over` of it that is within the
+    /// tolerance only because the two cross at a slight angle, and so no stretch: at both ends the
+    /// side leaves the tolerance, not at a corner of its own nor past the patch's end, and on
+    /// opposite sides of the patch; between them it meets the patch to rounding; and the surfaces
+    /// cross there in a direction off the side's ([`runs_across`]). A curve of the intersection
+    /// starts there. Kept as a stretch, the range took the start with it: a point on a stretch is
+    /// part of it ([`rims_on`]; rows PF2812, PF7324).
+    ///
+    /// The surfaces' angle is not held to the limit [`kind`] reads parallel normals at: a crossing
+    /// under it is a crossing. Of three meetings in one range one is given.
+    // perf: up to two feet for a long range, and a bisection (about 50 feet) where its ends stand on
+    // opposite sides; such a range then needs no pcurves.
+    fn passed_through(&mut self, rim: &Rim, over: Extent1d) -> Result<Option<(f64, Point2)>, Cut> {
+        let ends = [over.min(), over.max()];
+        if ends[0] <= rim.ivl.min() || ends[1] >= rim.ivl.max() {
+            return Ok(None);
         }
+        let (Some(low), Some(high)) = (self.height(rim, ends[0])?, self.height(rim, ends[1])?)
+        else {
+            return Ok(None);
+        };
+        let leaves = |h: Height| h.over.abs() > h.beside();
+        if !leaves(low) || !leaves(high) || (low.over < 0.0) == (high.over < 0.0) {
+            return Ok(None);
+        }
+        let Some((t, at)) = self.halved(rim, ends, low.over, (ends[0], low))? else {
+            return Ok(None);
+        };
+        let along = rim.curve.jet::<1>(t, Approach::Above).d[0];
+        let here = [
+            normal(rim.this.s, rim.this_uv(t)),
+            normal(rim.other.s, at.foot),
+        ];
+        let [Some(m), Some(n)] = here else {
+            return Ok(None);
+        };
+        let through = runs_across(along, m.cross(n)) && rise::meets(rim, t, at.foot);
+        Ok(through.then_some((t, at.foot)))
     }
 
     /// Whether the side is shown to stay within the tolerance of the other patch, as trimmed, from

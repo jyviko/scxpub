@@ -298,6 +298,7 @@ fn profile_about(p: &Profile) -> String {
             corners.len(),
             through.iter().filter(|t| !t.is_empty()).count()
         ),
+        Profile::ClosedSpline { through } => format!("closed spline of {} points", through.len()),
         Profile::Arcs {
             corners,
             split,
@@ -417,6 +418,7 @@ pub fn node_label(case: &Case, i: usize) -> String {
         ),
         Some(Node::Revolved(r)) => format!("revolved {}", profile_about(&r.profile)),
         Some(Node::Turned(t)) => format!("node {} turned {} deg", t.body, num(t.angle)),
+        Some(Node::Pushed(p)) => format!("{} {}", p.way.name(), num(p.by)),
         Some(Node::Sheet(s)) => {
             use scx_lab::swept::Path;
             let path = match &s.path {
@@ -431,6 +433,8 @@ pub fn node_label(case: &Case, i: usize) -> String {
         }
         Some(Node::Trim { .. }) => "trim".to_string(),
         Some(Node::Split { .. }) => "split".to_string(),
+        Some(Node::Shell(s)) => format!("shell {}, {} open", num(s.wall), s.open.len()),
+        Some(Node::Draft(d)) => format!("draft {} deg", num(d.angle)),
         Some(Node::Swept(s)) => {
             use scx_lab::swept::Path;
             let path = match &s.path {

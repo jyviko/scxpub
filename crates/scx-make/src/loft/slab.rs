@@ -78,6 +78,7 @@ use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
+use super::scale::{Scale, scale};
 use super::slices::{Fault, apart, faulty, sinks};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
@@ -159,8 +160,13 @@ pub(super) fn skinned(
     if to_point && sinks(&chords.surface, (slab.origin, slab.n), zone) {
         let owed = if apart(&level.surface, slab.n) {
             None
+        } else if let Some(Scale::Points { .. }) = scale(&level.surface, &slab.heights, true, zone)
+        {
+            // Copies of one section, each at a height of its own, and one or more of them a point:
+            // the lobes between are embedded, and `super::crossing` puts a vertex there (PF7206).
+            None
         } else if let Some(fault) = faulty(&level.surface, Some(slab.n), zone) {
-            // A neck of one point is refused too: the writer has no vertex to put there yet.
+            // A neck of one point is refused where it is not proved to be one alone.
             return Err(LoftError::Refused(match fault {
                 Fault::Pinched(pinch) => LoftRefusal::Pinched { at: pinch.at },
                 Fault::TurnsOver(at) => LoftRefusal::TurnsOver { at },

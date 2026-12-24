@@ -27,14 +27,15 @@
 //! their boxes' centres ([`Surface::range_along`] for a cell, a mean-value form for a
 //! piece), which closes in second order as the parts shrink; for a cell of a sphere or
 //! cylinder, the other part's least reach along the normal less the radius; and for two
-//! round parts (a cylinder or sphere cell, a circle piece) the gap between their axes or
-//! centres less their radii; for a spline edge beside a cylinder, the certified range of its
+//! round parts (a cylinder or sphere cell, a circle piece, a cell of a face inside a circle) the
+//! gap between their axes or centres less their radii; for a spline edge beside a cylinder, the certified range of its
 //! distance from the axis (`contact/cylinder.rs`), exact along the rims of a coped tube, where
 //! the others close only as the parts shrink all along it (PF6170); and the gap between the
 //! certified ranges along the line of the
 //! nearest pair of points found so far, asked when a pair is made and again when it comes up
 //! (the pin's `pair_lower` along the witness's `axis`). The bracket's lower end is the least
-//! lower bound still on the heap.
+//! lower bound still on the heap. A bracket near its rounding that no longer narrows ends the
+//! search ([`Held`]), and so does a full heap ([`MOST_WAITING`]).
 //!
 //! **Upper bounds** are witnessed: from a cell's centre inside its face (or a piece's
 //! middle), the point is projected onto the other part and back, three times each way (on
@@ -269,8 +270,9 @@ impl<R: Reached + core::fmt::Debug> core::error::Error for ContactError<R> {}
 ///
 /// # Errors
 ///
-/// [`ContactError::Short`] with the bracket reached when the budget runs out, `stop` is
-/// set, or the bracket cannot be cut finer before `aim` holds (an interiors test cut short
+/// [`ContactError::Short`] with the bracket reached when the budget runs out (or the memory a
+/// search may hold), `stop` is set, or the bracket cannot be cut finer, or no longer narrows near
+/// its rounding, before `aim` holds (an interiors test cut short
 /// gives the bracket it had met); [`ContactError::Query`] with
 /// [`BodyqRefusal::Tolerance`] for an aim that is not finite and positive where it must
 /// be, [`BodyqRefusal::EmptyBody`] for a body with no face, and the classification's and
@@ -1441,15 +1443,7 @@ fn axis_reach(b: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
 /// How [`search`] pushes a pair: onto the heap, or set aside (marked on its side); with a lower
 /// bound known for it (its parent's), the nearest pair so far and its axis. The bound it was
 /// queued at, `None` where it was dropped or set aside.
-type PushFn<'a, 'f> = dyn FnMut(
-        &mut BinaryHeap<Pair<'a>>,
-        &mut [bool; 2],
-        Part<'a>,
-        Part<'a>,
-        f64,
-        &Best,
-        &mut Axis,
-    ) -> Option<f64>
+type PushFn<'a, 'f> = dyn FnMut(&mut Queue<'a>, &mut [bool; 2], Part<'a>, Part<'a>, f64, &Best, &mut Axis) -> Option<f64>
     + 'f;
 
 /// Whether no point of cell `c` inside its face can be nearest to a point in `other`: the
@@ -1973,7 +1967,8 @@ fn keep_pair(from_a: bool, s: Spot, t: Spot, best: &mut Best) -> f64 {
     up
 }
 
-/// The best-first search from `tops_a` and `tops_b` until `aim` holds.
+/// The best-first search from `tops_a` and `tops_b` until `aim` holds, with at most [`MOST_WAITING`]
+/// pairs held.
 fn search<'a>(
     a: Option<&'a Brep>,
     b: &'a Brep,
@@ -1984,6 +1979,25 @@ fn search<'a>(
     aim: Aim,
     budget: &mut Budget,
     stop: &Stop,
+) -> Result<Found, ContactError<Found>> {
+    let most = MOST_WAITING;
+    search_within(
+        a, b, tops_a, tops_b, rims_a, rims_b, aim, budget, stop, most,
+    )
+}
+
+/// [`search`] with at most `most` pairs held at once.
+fn search_within<'a>(
+    a: Option<&'a Brep>,
+    b: &'a Brep,
+    tops_a: &[Part<'a>],
+    tops_b: &[Part<'a>],
+    rims_a: &dyn Fn() -> Option<Vec<Part<'a>>>,
+    rims_b: &dyn Fn() -> Option<Vec<Part<'a>>>,
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+    most: usize,
 ) -> Result<Found, ContactError<Found>> {
     // perf: a body's edges are boxed only once a pair is to be set aside on its side
     let (kept_a, kept_b) = (OnceCell::new(), OnceCell::new());
@@ -2005,13 +2019,13 @@ fn search<'a>(
         Aim::Against(allowance) => allowance,
         Aim::Decide { allowance, width } | Aim::Bound { allowance, width } => allowance - width,
     };
-    let mut heap: BinaryHeap<Pair<'a>> = BinaryHeap::new();
+    let mut heap = Queue::new(most);
     let mut seq = 0_u64;
     // whether a pair was set aside for each body's boundary (see `no_inner_least`)
     let mut aside = [false, false];
     // the pairs the search starts from
     let started = (tops_a.len() * tops_b.len()) as u64;
-    let mut push = |heap: &mut BinaryHeap<Pair<'a>>,
+    let mut push = |heap: &mut Queue<'a>,
                     aside: &mut [bool; 2],
                     pa: Part<'a>,
                     pb: Part<'a>,
@@ -2078,7 +2092,7 @@ fn search<'a>(
     // boundaries: each against the other body's tops and, once both sides are, the other
     // body's edges (each pair pushed once)
     let mut rimmed = [false, false];
-    let mut add_rims = |heap: &mut BinaryHeap<Pair<'a>>,
+    let mut add_rims = |heap: &mut Queue<'a>,
                         aside: &mut [bool; 2],
                         push: &mut PushFn<'a, '_>,
                         best: &Best,
@@ -2127,12 +2141,10 @@ fn search<'a>(
     let mut ends = [Ends::default(), Ends::default()];
     // how the witnesses between each two faces or edges have fared
     let mut turns: BTreeMap<[Option<Entity>; 2], Turns> = BTreeMap::new();
-    let reached = |heap: &BinaryHeap<Pair<'a>>, best: &Best, stuck: f64| {
-        let floor = heap
-            .peek()
-            .map_or(f64::INFINITY, |p| p.lower)
-            .min(stuck)
-            .min(best.upper);
+    let began = budget.used();
+    let mut held: Option<Held> = None;
+    let reached = |heap: &Queue<'a>, best: &Best, stuck: f64| {
+        let floor = heap.least().min(stuck).min(best.upper);
         Bracket::new(floor, best.upper).map(|gap| Found {
             gap,
             witness: best.witness,
@@ -2165,7 +2177,30 @@ fn search<'a>(
                 why: Short::Precision,
             });
         }
-        let Some(mut top) = heap.pop() else {
+        // nor does it narrow where a bound's own rounding holds it wider than that
+        if now.gap.width() <= NEAR_ROUNDING * ROUND * (reach + now.gap.upper()) {
+            let used = budget.used().saturating_sub(began);
+            let next = used.saturating_mul(4).max(used.saturating_add(HELD_FIRST));
+            let width = now.gap.width();
+            let compared = held.get_or_insert(Held { next, width });
+            if used >= compared.next {
+                if width > 0.75 * compared.width {
+                    return Err(ContactError::Short {
+                        reached: now,
+                        why: Short::Precision,
+                    });
+                }
+                *compared = Held { next, width };
+            }
+        }
+        if heap.spilled.is_finite() {
+            let limit = u64::try_from(most).unwrap_or(u64::MAX);
+            return Err(ContactError::Short {
+                reached: now,
+                why: Short::Exhausted(Exhausted { limit }),
+            });
+        }
+        let Some(mut top) = heap.pairs.pop() else {
             return Err(ContactError::Short {
                 reached: now,
                 why: Short::Precision,
@@ -2253,6 +2288,69 @@ fn search<'a>(
             return Err(cut(e, now));
         }
     }
+}
+
+/// The pairs a search holds, the least bound first, at most `most` of them.
+struct Queue<'a> {
+    pairs: BinaryHeap<Pair<'a>>,
+    most: usize,
+    /// The least lower bound of a pair there was no room for, infinite where there is none.
+    spilled: f64,
+}
+
+impl<'a> Queue<'a> {
+    fn new(most: usize) -> Self {
+        Self {
+            pairs: BinaryHeap::new(),
+            most,
+            spilled: f64::INFINITY,
+        }
+    }
+
+    /// Queues `p`, or keeps its bound alone where the queue is full: asked before the heap grows, so it
+    /// never holds more, nor room for more.
+    fn push(&mut self, p: Pair<'a>) {
+        if self.pairs.len() < self.most {
+            self.pairs.push(p);
+        } else {
+            self.spilled = self.spilled.min(p.lower);
+        }
+    }
+
+    /// The least lower bound of all the pairs given it and not taken off.
+    fn least(&self) -> f64 {
+        let first = self.pairs.peek().map_or(f64::INFINITY, |p| p.lower);
+        first.min(self.spilled)
+    }
+}
+
+/// The most pairs a search holds at once, whatever its budget: 1.2 GB of them, where `2^28` units
+/// would take over 40. A pair past them is not queued: its bound counts in the bracket's lower end, and
+/// the search ends with that bracket as one whose budget ran out. The pin's `MAX_CONTACT_PAIRS`
+/// is `2^18`.
+const MOST_WAITING: usize = 1 << 22;
+
+/// The width, in [`ROUND`]s of the coordinates, under which a bracket is watched ([`Held`]).
+const NEAR_ROUNDING: f64 = 1024.0;
+
+/// The least work between two looks at a watched bracket ([`Held`]).
+const HELD_FIRST: u64 = 4096;
+
+/// A watched bracket (row PF8118): one near its rounding, [`NEAR_ROUNDING`], when last looked at.
+/// The bounds are padded for the rounding of what they are worked out from. Where that pad is wider
+/// than the bracket [`search`] ends at and the nearest points form a line, the pairs along the line
+/// are all bounded by it, and cutting them only adds pairs: two posts side by side ran past
+/// 300 s and 7 GB. So each time the work since the search began is four times what it was, the
+/// bracket must be a quarter narrower, else the search ends [`Short::Precision`] with it. While a
+/// bracket is not held so, cutting every pair in quarters is four times the work and at least
+/// halves it: the bounds close in first order in a part's size or better. A resource policy, not a
+/// proof that no cut would narrow it. A wider bracket is not watched: its least bound may wait for
+/// large parts to be cut, and an aim that wide is met in time.
+struct Held {
+    /// The work since the search began at which the bracket is next compared.
+    next: u64,
+    /// Its width when last compared.
+    width: f64,
 }
 
 /// When the next witness between two faces or edges is due ([`search`]). A witness that gains
@@ -2849,19 +2947,19 @@ mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
     use super::{
-        Of, Part, Piece, Sides, arc_box, band_gap, face_reach, part_reach, rim_box, rims, search,
-        split, tops, whole_edge,
+        ContactError, Of, Part, Piece, Sides, arc_box, band_gap, face_reach, part_reach, rim_box,
+        rims, search, search_within, split, tops, whole_edge,
     };
     use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
     use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
-    use scx_num::budget::{Budget, Stop};
+    use scx_num::budget::{Budget, Exhausted, Stop};
     use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
     use scx_num::extent1d::Extent1d;
     use scx_num::extent3d::Extent3d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::{Aim, Surface};
+    use scx_surface::{Aim, Short, Surface};
     use scx_testkit::bodies::made::{block, cylinder};
     use std::sync::Arc;
 
@@ -2956,6 +3054,53 @@ mod tests {
             });
             let kids = split(&whole, None, &mut Budget::new(10), &mut Sides::default()).unwrap();
             assert_eq!(kids.map(|k| k.len()), parts, "{end}");
+        }
+    }
+
+    /// A search with room for a few pairs ends as out of work with a bracket that holds the gap: the
+    /// pairs it had no room for count in it, those it starts from too.
+    #[test]
+    fn a_full_heap_ends_the_search_with_a_true_bracket() {
+        let at = |x: f64, y: f64| Frame::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let rod = |x: f64, y: f64| {
+            let (r, h) = (Length::from_mm(5.0), Length::from_mm(10.0));
+            let body = cylinder(&at(x, y), r, h, &Document::default())
+                .unwrap()
+                .body;
+            crate::nurbs_twin(&body, &[]).unwrap().body
+        };
+        let (a, b) = (rod(100.0, 0.0), rod(109.0, 9.0));
+        let all = |b: &Brep| b.faces().map(Face::id).collect::<Vec<_>>();
+        let (fa, fb) = (all(&a), all(&b));
+        let (ta, tb) = (tops(&a, Some(&fa)).unwrap(), tops(&b, Some(&fb)).unwrap());
+        let want = 162.0_f64.sqrt() - 10.0;
+        for most in [1, 4, 64, 1000] {
+            let mut budget = Budget::new(1_000_000);
+            let ended = search_within(
+                Some(&a),
+                &b,
+                &ta,
+                &tb,
+                &|| rims(&a, Some(&fa)),
+                &|| rims(&b, Some(&fb)),
+                Aim::Width(1e-9),
+                &mut budget,
+                &Stop::new(),
+                most,
+            );
+            let Err(ContactError::Short {
+                reached,
+                why: Short::Exhausted(Exhausted { limit }),
+            }) = ended
+            else {
+                panic!("{most} pairs are not enough");
+            };
+            assert_eq!(limit, u64::try_from(most).unwrap());
+            let gap = reached.gap;
+            assert!(
+                gap.lower() <= want && want <= gap.upper() + 1e-12,
+                "{most}: {gap:?}"
+            );
         }
     }
 

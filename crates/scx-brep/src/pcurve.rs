@@ -53,7 +53,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_curve::{AngleAxis, AngleLine2, AngleWave2, BoostLine2, Curve, Curve2, Line2};
+use scx_curve::{AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
@@ -61,7 +61,8 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Sense;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -1117,15 +1118,35 @@ impl Draft {
             EdgeShape::Curve { curve, interval } => {
                 let interval = *interval;
                 // The pin's glue keeps a NURBS curve's recorded trim curve on a NURBS face
-                // (`glue_edges_general`); it drops the curve onto the surface (`pcurve_of`'s
-                // iso line) only where it builds one anew.
+                // (`glue_edges_general`), and its offset of a face the source's uv curve on the
+                // offset surface (`offset_surface_rail`); it drops the curve onto the surface
+                // (`pcurve_of`'s iso line) only where it builds one anew. A drop finds one of a
+                // closed surface's two ends for both uses of its seam, and an offset records no
+                // closure to move the second by (row PF7493); a blend's exact net records it, and
+                // its edges are dropped. On an offset a record is kept only where it is
+                // certified, else the gap is searched (row PF2495).
                 let kept = match (&given, curve, surface) {
-                    (Some(g), Curve::Nurbs(_), Surface::Nurbs(_)) => Some(g),
+                    (Some(g), Curve::Nurbs(_), Surface::Nurbs(_)) => Some(g.clone()),
+                    (Some(g), Curve::Nurbs(_), Surface::Procedural(p))
+                        if matches!(p.definition(), Definition::Offset(_)) =>
+                    {
+                        Some(Given {
+                            bound: g
+                                .bound
+                                .clone()
+                                .filter(|r| matches!(r.basis, Basis::Certified(_))),
+                            ..g.clone()
+                        })
+                    }
                     _ => None,
                 };
                 let (pc, projected, bound, proof) = if let Some(g) = kept {
-                    let bound = given_bound(g, surface, curve, interval, (zone, face), re, proofs)?;
-                    (g.pcurve.clone(), false, bound, None)
+                    // a record not certified is not taken for the gap, but may cover it (PF7470)
+                    let bound = within_given(
+                        given_bound(&g, surface, curve, interval, (zone, face), re, proofs),
+                        given.as_ref(),
+                    )?;
+                    (g.pcurve, false, bound, None)
                 } else {
                     let mut exact = pcurve_standing(curve, surface, interval, res);
                     // An exact chart form ending at a pole whose angle turns there (a weld's
@@ -1138,7 +1159,7 @@ impl Draft {
                     // is at a pole, the check's 9 samples and 10 probes per pole.
                     if let (Ok((pc, _)), Mode::Exact(..) | Mode::Fit(_)) = (&exact, &*mode)
                         && ends_at_pole(surface, curve, interval, zone + re)
-                        && dog_legs(surface, pc, interval, zone + re)
+                        && dog_legs(surface, pc, interval, (zone + re, zone))
                     {
                         exact = Err(PcurveError::NoClosedForm {
                             curve: CurveKind::of(curve),
@@ -1296,7 +1317,12 @@ impl Draft {
                                     PcurveError::NoClosedForm { .. }
                                         if matches!(curve, Curve::Circle(_)) =>
                                     {
-                                        fitter.near(edge, curve, surface, interval, target)
+                                        fitter.near(edge, curve, surface, interval, target).or_else(
+                                            || {
+                                                let c = (curve, surface, interval);
+                                                fitter.ended_at_pole(edge, c, res, target)
+                                            },
+                                        )
                                     }
                                     _ => None,
                                 };
@@ -1387,7 +1413,8 @@ fn off_surfaces(r: Option<&Recorded>) -> Option<&Recorded> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. } => true,
+        | Basis::Decided { .. }
+        | Basis::Several(_) => true,
     })
 }
 
@@ -1884,7 +1911,8 @@ fn seam_moved_bound(
                 | Basis::Stated
                 | Basis::Sampled { .. }
                 | Basis::Deferred { .. }
-                | Basis::Decided { .. } => true,
+                | Basis::Decided { .. }
+                | Basis::Several(_) => true,
             }
     };
     Ok(match u.bound.as_deref() {
@@ -2285,7 +2313,8 @@ fn widened(bound: Option<&Recorded>, by: f64) -> Option<Arc<Recorded>> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     Some(Arc::new(Recorded {
         acc: Accuracy::new(grow(r.acc.length()))?,
@@ -3007,8 +3036,8 @@ fn certified(gap: Length) -> Option<Arc<Recorded>> {
     })
 }
 
-/// The record `found` for an exact form's use, or, where its gap is not proved within the
-/// edge's reach, the record its caller gave the use, where that covers the proved upper end of
+/// The record `found` for an exact form's use, or a kept trim's on an offset face, or, where
+/// its gap is not proved within the edge's reach, the record its caller gave the use, where that covers the proved upper end of
 /// the gap (whatever its basis: the search is what holds it). A caller that raised a use to the
 /// gap a [`PcurveWriteError::PastReach`] named gives it back so, and the use is written with the
 /// wider bound it states (PF7470: a saved trim along a side of an offset face, whose gap is
@@ -3121,7 +3150,7 @@ fn given_bound(
 pub fn chart_gap(surface: &Surface, off: Length) -> Option<Length> {
     let factor = match surface {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => 1.0,
-        Surface::Cone(c) => scx_num::fmath::hypot(1.0, c.slope()),
+        Surface::Cone(c) => fmath::hypot(1.0, c.slope()),
         _ => return None,
     };
     Some(Length::from_mm(off.mm() * factor))
@@ -3146,7 +3175,8 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     Some(Arc::new(Recorded {
         acc: Accuracy::new(bound)?,
@@ -3285,7 +3315,8 @@ fn covering(
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. } => record.acc.length().mm(),
+        | Basis::Decided { .. }
+        | Basis::Several(_) => record.acc.length().mm(),
     };
     // A sixteenth of it, so that a form well inside is seen to be.
     // perf: no finer than a millionth of the zone: searched to the samples' rounding, a circle's
@@ -3313,6 +3344,10 @@ pub struct Projected {
     pub gap: Bracket,
 }
 
+/// The share of the zone within which two distances of a circle from a pole are one: above the
+/// rounding of a place at a part's size.
+const POLE_ROUNDING: f64 = 1e-5;
+
 /// Whether an end of `curve` over `interval` lies within `reach` of a pole of `surface`
 /// ([`poles`]).
 fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64) -> bool {
@@ -3321,6 +3356,40 @@ fn ends_at_pole(surface: &Surface, curve: &Curve, interval: Extent1d, reach: f64
         .into_iter()
         .flatten()
         .any(|p| ends.iter().any(|e| e.distance(p.point) <= reach))
+}
+
+/// The circle on the ball `surface` in a plane as that of its circle `curve`, moved so that it is
+/// at a pole where an end of `curve` over `interval` is within `zone` of it; `None` where no end
+/// is, or one is there already, or `curve` or `surface` is of another kind.
+fn circle_to_pole(
+    curve: &Curve,
+    surface: &Surface,
+    interval: Extent1d,
+    zone: f64,
+) -> Option<Circle> {
+    let (Curve::Circle(c), Surface::Sphere(ball)) = (curve, surface) else {
+        return None;
+    };
+    let ends = [interval.min(), interval.max()].map(|t| c.point(t));
+    let near = |p: Point3| {
+        let off = ends.iter().map(move |&e| (e.distance(p), e, p));
+        off.min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let (off, end, pole) = (ball.poles().into_iter())
+        .filter_map(|p| near(p.point))
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    // through the pole to rounding the circle's own fit ends there; one zone off it to rounding, the
+    // check takes the circle through it
+    if off <= zone * POLE_ROUNDING || off > zone * (1.0 + POLE_ROUNDING) {
+        return None;
+    }
+    let (z, centre) = (c.frame().z().as_vec(), ball.frame().origin());
+    let o = centre + z * (pole - centre).dot(z);
+    let (from, to) = (end - c.frame().origin(), pole - o);
+    let turn = fmath::atan2(from.cross(to).dot(z), from.dot(to));
+    let (x, y) = (c.frame().x().as_vec(), c.frame().y().as_vec());
+    let frame = Frame::new(o, z, x * fmath::cos(turn) + y * fmath::sin(turn))?;
+    Circle::new(frame, Length::from_mm(to.length()), c.sense()).ok()
 }
 
 /// The surface's poles: a sphere's two, a cone's apex, a horn torus's touch on its axis.
@@ -3359,7 +3428,7 @@ fn inner_circle_reach(surface: &Surface, p: Point3) -> Option<f64> {
     let h = w.dot(frame.z().as_vec());
     let d = (w - frame.z().as_vec() * h).length();
     let a = t.major().mm() - t.minor().mm();
-    Some(scx_num::fmath::hypot(h, d + a))
+    Some(fmath::hypot(h, d + a))
 }
 
 /// How far `p` is, at most, from the nearest pole of `surface` ([`poles`]): the farthest it
@@ -4571,6 +4640,30 @@ impl Fitter<'_> {
         self.certified(edge, curve, surface, interval, pc, t)
     }
 
+    /// The pcurve of a ball's circle that ends beside a pole, up to a zone off it: the fit of the
+    /// ball's circle beside it, in a plane as its own, that ends at the pole itself, its gap
+    /// certified within D10's sum. The circle followed to the letter goes round the pole there in
+    /// no length at all, and a pcurve so fitted turns sharply next to its end (the check's
+    /// `TrimShape` `Sharp`, row PF7666). `None` for any other curve, and where the gap is not so
+    /// certified; the caller fits the curve.
+    // perf: a circle on a ball that ends within a zone of a pole: one gap search past the fit's.
+    fn ended_at_pole(
+        &mut self,
+        edge: EdgeId,
+        (curve, surface, interval): (&Curve, &Surface, Extent1d),
+        res: Resolution,
+        t: Target,
+    ) -> Option<Fit> {
+        if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
+            return Some(done.clone());
+        }
+        let beside = Curve::Circle(circle_to_pole(curve, surface, interval, t.zone)?);
+        let aim = PcurveAim::within(t.zone / 4.0).with_proofs(self.proofs);
+        let fit =
+            spline_pcurve(&beside, surface, interval, aim, res, self.budget, self.stop).ok()?;
+        self.certified(edge, curve, surface, interval, fit.curve(), t)
+    }
+
     /// `pc` as `curve`'s pcurve on `surface` where its certified gap is within D10's sum
     /// (the edge's reach and the zone), recorded at that gap with no edge's accuracy
     /// raised; `None` past the sum or where the gap is not certified.
@@ -4587,7 +4680,9 @@ impl Fitter<'_> {
         // Not a form the check reads as a dog-leg at a pole the curve ends at (PF3997: a
         // weld's circle, off the ball by its gap, cut beside the pole): the fit holds `u`
         // there. Asked before the gap's search, and before the form is kept for the edge.
-        if ends_at_pole(surface, curve, interval, sum) && dog_legs(surface, &pc, interval, sum) {
+        if ends_at_pole(surface, curve, interval, sum)
+            && dog_legs(surface, &pc, interval, (sum, t.zone))
+        {
             return None;
         }
         let gap = certified_gap(

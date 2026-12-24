@@ -929,6 +929,7 @@ impl March<'_, '_> {
                 definitions,
                 walls,
                 read,
+                displaced: false,
             },
         ))
     }
@@ -2577,7 +2578,7 @@ impl Contraction {
 /// The mid Jacobian of the Krawczyk test's four equations (module docs) in the offsets of
 /// the pcurves' points, from the columns `cols` (the first partials of `S_A`, then those of
 /// `S_B` negated) and the normal `nrm` of the plane across the curve.
-fn jacobian(cols: [Vec3; 4], nrm: Vec3) -> [[f64; 4]; 4] {
+pub(in crate::general) fn jacobian(cols: [Vec3; 4], nrm: Vec3) -> [[f64; 4]; 4] {
     let row = |r: usize| {
         cols.map(|v| match r {
             0 => v.x,
@@ -2598,7 +2599,7 @@ fn spread(m: &[[f64; 4]; 4], f: [f64; 4]) -> [f64; 4] {
 /// The Krawczyk test's radius in the offsets (module docs): twice `z`, the box form of the
 /// residual's image, plus the rounding of the uv boxes `uv` (`A`'s, then `B`'s) at their size.
 /// A test that closes proves each offset under it.
-fn radius(z: [f64; 4], uv: [[Ivl; 2]; 2]) -> [f64; 4] {
+pub(in crate::general) fn radius(z: [f64; 4], uv: [[Ivl; 2]; 2]) -> [f64; 4] {
     let scale = |b: &[Ivl; 2]| b.iter().fold(0.0_f64, |s, x| s.max(x.mag())) + 1.0;
     let [xa, xb] = uv;
     let (sa, sb) = (scale(&xa), scale(&xb));
@@ -2609,7 +2610,7 @@ fn radius(z: [f64; 4], uv: [[Ivl; 2]; 2]) -> [f64; 4] {
 }
 
 /// An upper bound of the length of `x S_u + y S_v`, the partials enclosed as `u` and `v`.
-fn reach(u: Vec3<Ivl>, v: Vec3<Ivl>, x: f64, y: f64) -> f64 {
+pub(in crate::general) fn reach(u: Vec3<Ivl>, v: Vec3<Ivl>, x: f64, y: f64) -> f64 {
     let c = |a: Ivl, b: Ivl| up(a.mag() * x + b.mag() * y);
     let (cx, cy, cz) = (c(u.x, v.x), c(u.y, v.y), c(u.z, v.z));
     up((cx * cx + cy * cy + cz * cz).sqrt())
@@ -2764,7 +2765,7 @@ fn fourth_weights(b: &[Vec2<Ivl>; 4], dl: Ivl) -> Option<FourthWeights> {
 }
 
 /// The inverse of the 4 x 4 matrix `m`, column by column ([`solve4`]).
-fn inv4(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
+pub(in crate::general) fn inv4(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
     let mut out = [[0.0; 4]; 4];
     for c in 0..4 {
         let aug: [[f64; 5]; 4] = core::array::from_fn(|r| {

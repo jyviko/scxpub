@@ -118,6 +118,25 @@ fn grows_from_a_knot(kv: &KnotVector, a: f64, b: f64) -> bool {
     behind.is_some_and(|k| (b - k).abs() >= LEAVES * (a - k).abs())
 }
 
+/// The part of the box `u x v` on the piece of `s` holding `from` ([`leaves_piece`]'s): the
+/// box itself for a kind with one parametrisation. `None` where none of it is there.
+pub(super) fn on_piece(s: &Surface, from: Point2, u: Ivl, v: Ivl) -> Option<[Ivl; 2]> {
+    let Surface::Nurbs(n) = s else {
+        return Some([u, v]);
+    };
+    let cut = |axis: ParamAxis, a: f64, x: Ivl| {
+        let kv = n.knot_vector(axis);
+        let lo = knots(kv, f64::NEG_INFINITY, a.next_up()).next_back();
+        let hi = knots(kv, a, f64::INFINITY).next();
+        let (lo, hi) = (
+            x.lo.max(lo.unwrap_or(f64::NEG_INFINITY)),
+            x.hi.min(hi.unwrap_or(f64::INFINITY)),
+        );
+        (lo <= hi).then(|| Ivl::new(lo, hi))
+    };
+    Some([cut(ParamAxis::U, from.x, u)?, cut(ParamAxis::V, from.y, v)?])
+}
+
 /// Per unknown (`u1, v1, u2, v2`), with its support, the interior knots of a NURBS support
 /// where its second partials may differ on the line's two sides: where it is at most `C1`,
 /// its multiplicity plus two above its degree. The round's centre is `S + r n`, and the
@@ -193,6 +212,70 @@ pub(super) fn knots_near(blend: &Blend, x: [f64; 4]) -> [Option<(f64, bool)>; 4]
 /// Whether the knot `k` of unknown `i`'s support is one of its creases ([`creases`]).
 pub(super) fn is_crease(blend: &Blend, i: usize, k: f64) -> bool {
     creases(blend).get(i).is_some_and(|(_, ks)| ks.contains(&k))
+}
+
+/// The knots of `kv` strictly between `lo` and `hi` and inside its domain across which the
+/// surface is at most `C1` ([`creases`]), increasing, each once.
+// perf: found by halving, so a traced wall's many knots are not read for one span
+fn creases_between(kv: &KnotVector, lo: f64, hi: f64) -> Vec<f64> {
+    let (d, p, ks) = (kv.domain(), kv.degree(), kv.knots());
+    let (lo, hi) = (lo.max(d.min()), hi.min(d.max()));
+    ks.get(ks.partition_point(|&k| k <= lo)..ks.partition_point(|&k| k < hi))
+        .unwrap_or_default()
+        .chunk_by(|a, b| a == b)
+        .filter(|run| run.len() + 2 > p)
+        .filter_map(|run| run.first().copied())
+        .collect()
+}
+
+/// The first unknown (`u1, v1, u2, v2`) that passes a crease of its NURBS support between the
+/// feet `a` and `b`, clear of it at both by the pin's margin ([`super::station::on_knot`]), with
+/// the crease's knot: the nearest to `a`, of those not in `known`.
+pub(super) fn crease_passed(
+    blend: &Blend,
+    a: [f64; 4],
+    b: [f64; 4],
+    known: &[(usize, f64)],
+) -> Option<(usize, f64)> {
+    let clear = |x: f64, k: f64| (x - k).abs() > station::on_knot(k);
+    (0..4).find_map(|i| {
+        let Surface::Nurbs(n) = blend.supports().get(i / 2)?.surface() else {
+            return None;
+        };
+        let axis = if i % 2 == 0 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        let (xa, xb) = (at(a, i), at(b, i));
+        creases_between(n.knot_vector(axis), xa.min(xb), xa.max(xb))
+            .into_iter()
+            .filter(|&k| clear(xa, k) && clear(xb, k) && !known.contains(&(i, k)))
+            .min_by(|p, q| (xa - p).abs().total_cmp(&(xa - q).abs()))
+            .map(|k| (i, k))
+    })
+}
+
+/// Whether a foot of `x` stands on a crease of its NURBS support, within the pin's margin
+/// ([`super::station::on_knot`]).
+pub(super) fn on_a_crease(blend: &Blend, x: [f64; 4]) -> bool {
+    (0..4).any(|i| {
+        let Some(Surface::Nurbs(n)) = blend.supports().get(i / 2).map(super::Support::surface)
+        else {
+            return false;
+        };
+        let axis = if i % 2 == 0 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        let x = at(x, i);
+        // twice the margin at `x` holds every knot whose own margin holds `x`
+        let near = 2.0 * station::on_knot(x);
+        creases_between(n.knot_vector(axis), x - near, x + near)
+            .iter()
+            .any(|&k| (x - k).abs() <= station::on_knot(k))
+    })
 }
 
 /// `x`'s `i`th value (`NaN` past its end).

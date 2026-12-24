@@ -11,7 +11,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::super::{Contact, Intersection};
-use super::pair;
+use super::{Swept, View, Wall, pair};
 
 const TOL: f64 = 1e-5;
 
@@ -201,6 +201,71 @@ fn a_touch_is_what_parts_within_the_tolerance() {
     assert!(met(&up, &cup(1.0, 0.0, [-0.5, 1.0])).is_none());
 }
 
+/// A wall that leaves its rim on a flat wall upwards, 3.0e-6 at most, and goes down through it
+/// 6.0e-3 on (PF7411: `y(v) = 0.006 v - 3.012 v^2 + 1.006 v^3` at `x = 4 - 3 v`) meets it at both,
+/// which one ruling for the touch is not: the pair is left to the general method, whichever end of
+/// the wall the rim is and in either order. So it is with a joint of the wall between the rim and
+/// the highest place (`v` about 1e-3), between that and the crossing, or at either.
+#[test]
+fn a_wall_that_bows_off_its_rim_and_goes_through_is_no_touch() {
+    let flat = wall(&[[-10.0, 0.0], [10.0, 0.0]], None, [-10.0, 10.0]);
+    let p = [[4.0, 0.0], [3.0, 0.002], [2.0, -1.0], [1.0, -2.0]];
+    let mut q = p;
+    q.reverse();
+    let crossing = (3.012 - f64::sqrt(3.012 * 3.012 - 4.0 * 1.006 * 0.006)) / 2.012;
+    let highest = (6.024 - f64::sqrt(6.024 * 6.024 - 4.0 * 3.018 * 0.006)) / 6.036;
+    for (points, turned) in [(p, false), (q, true)] {
+        let whole = wall(&points, None, [-12.0, 12.0]);
+        let mut walls = vec![whole.clone()];
+        for v in [5e-4, highest, 1.5e-3, crossing, 0.3] {
+            let at = if turned { 1.0 - v } else { v };
+            walls.push(whole.insert_knot(ParamAxis::U, at, 1).unwrap());
+        }
+        for flare in &walls {
+            for (a, b) in [(&flat, flare), (flare, &flat)] {
+                let got = contacts(a, b);
+                assert!(got.is_none(), "{got:?}");
+            }
+        }
+    }
+}
+
+/// A wall 1 long whose two ends lie on a flat wall and that stands 3e-6 off it at a joint halfway,
+/// where its slope turns with no level place beside it: the ends are two rulings, 1 apart, or the
+/// pair is left to the general method. One end never stands for both, whichever way the wall's
+/// profile runs and in either order.
+#[test]
+fn two_ends_on_the_other_wall_are_not_one() {
+    let up = [0.0, 0.0, 1.0];
+    let flat = swept(
+        1,
+        &[0.0, 0.0, 1.0, 1.0],
+        &[[-1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        up,
+    );
+    let mut p = [
+        [0.0, 0.0, 0.0],
+        [0.25, 2.25e-6, 0.0],
+        [0.5, 3e-6, 0.0],
+        [0.75, 2.25e-6, 0.0],
+        [1.0, 0.0, 0.0],
+    ];
+    for _ in 0..2 {
+        let arch = swept(2, &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0], &p, up);
+        for (a, b) in [(&flat, &arch), (&arch, &flat)] {
+            let Some(mut got) = met(a, b) else {
+                continue;
+            };
+            got.sort_by(|x, y| x[0][0].total_cmp(&y[0][0]));
+            assert_eq!(got.len(), 2, "{got:?}");
+            for (line, x) in got.iter().zip([0.0, 1.0]) {
+                assert!((line[0][0] - x).abs() < 1e-9, "{line:?}");
+            }
+        }
+        p.reverse();
+    }
+}
+
 /// Profiles apart, heights apart, sweeps apart; and a corner that touches a line from one side,
 /// which is no crossing.
 #[test]
@@ -367,6 +432,187 @@ fn two_rulings_near_one_another_are_not_one() {
                 }
             }
         }
+    }
+}
+
+/// The half tube of radius 10 about the origin, `y >= 0`, as a net with a knot at its top.
+fn half_tube(z: [f64; 2]) -> (NurbsSurface<3>, Extent2d) {
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    let c =
+        scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let e = Extent2d::from_bounds(0.0, z[0], 10.0 * PI, z[1]).unwrap();
+    (c.to_nurbs(&e).unwrap(), e)
+}
+
+/// A flat dips into a round of radius 10 by a little more than the tolerance: the two rulings at
+/// `x = +-sqrt(2 r d - d^2)`, 0.028 apart and more, each crossed at a tenth of a degree or so, are
+/// two. By no more than the tolerance it touches, once.
+#[test]
+fn a_shallow_dip_has_two_crossings() {
+    let z = [0.0, 8.0];
+    let mut rounds = vec![half_tube(z)];
+    // in one span, the top on its middle or beside it
+    for [t0, t1] in [[0.25, 0.75], [0.2, 0.7], [0.3, 0.8], [0.31, 0.62]] {
+        rounds.push((arc(0.0, [10.0, 10.0], [t0 * PI, t1 * PI], z), whole()));
+    }
+    for (i, (tube, te)) in rounds.iter().enumerate() {
+        for half in [12.0, 5.0, 0.7] {
+            for d in [
+                0.0, 2e-6, 9e-6, 1.01e-5, 1.1e-5, 1.3e-5, 1.6e-5, 2e-5, 2.5e-5, 3e-5, 1e-3,
+            ] {
+                let line = [[-half, 10.0 - d, 0.0], [half, 10.0 - d, 0.0]];
+                let flat = polyline(&line, [0.0, 0.0, 8.0]);
+                for swap in [false, true] {
+                    let got = if swap {
+                        pair(&flat, &over(&flat), tube, te, TOL, TOL)
+                    } else {
+                        pair(tube, te, &flat, &over(&flat), TOL, TOL)
+                    };
+                    let name = format!("round {i}, half {half}, dip {d:e}, swapped {swap}");
+                    let Some(Intersection::Pieces { curves, points }) = got else {
+                        panic!("{name}: {got:?}");
+                    };
+                    assert!(points.is_empty(), "{name}");
+                    let mut xs: Vec<f64> = curves
+                        .iter()
+                        .map(|c| c.curve.point(c.span.min()).x)
+                        .collect();
+                    xs.sort_by(f64::total_cmp);
+                    let at = (20.0 * d - d * d).sqrt();
+                    let want = if d <= TOL { vec![0.0] } else { vec![-at, at] };
+                    assert_eq!(xs.len(), want.len(), "{name}: {xs:?} for {want:?}");
+                    for (x, w) in xs.iter().zip(want) {
+                        assert!((x - w).abs() < 1e-6, "{name}: {xs:?} for {w}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Three quadratic spans joined C1 over a flat: `5e-6` off it at `x = 0`, level there but for
+/// `1e-8`, `3.5e-5` off it at 0.015, and through it at 0.0262 at a slope of 0.004. The touch at the
+/// first is no part of the crossing, and the crossing no part of the touch, though every hull is
+/// near: two rulings. So where the first span starts before 0 and holds its least height.
+#[test]
+fn a_touch_does_not_take_a_crossing_past_a_gap() {
+    let flat = polyline(&[[-0.01, 0.0, 0.0], [0.04, 0.0, 0.0]], [0.0, 0.0, 8.0]);
+    let spans = [
+        [5e-6, 0.0, 0.2],
+        [25e-6, 0.004, -0.4],
+        [25e-6, -0.004, -0.005],
+    ];
+    let root = {
+        // 25e-6 + 2e-10 - (0.004 - 1e-8) u - 0.005 u^2 = 0
+        let (c, b): (f64, f64) = (25e-6 + 2e-10, 0.004 - 1e-8);
+        0.02 + 2.0 * c / (b + (b * b + 0.02 * c).sqrt())
+    };
+    for start in [0.0, -0.001] {
+        let mut p: Vec<[f64; 3]> = Vec::new();
+        for (i, [c0, c1, c2]) in spans.into_iter().enumerate() {
+            let from = 0.01 * i as f64;
+            let (u0, u1) = (if i == 0 { start } else { 0.0 }, 0.01);
+            // the blossom of the span's quadratic
+            let at = |u: f64, v: f64| {
+                let (m, x) = (0.5 * (u + v), from + 0.5 * (u + v));
+                [x, c0 + c1 * m + c2 * u * v + 1e-8 * x, 0.0]
+            };
+            if i == 0 {
+                p.push(at(u0, u0));
+            }
+            p.extend([at(u0, u1), at(u1, u1)]);
+        }
+        let knots = [
+            start, start, start, 0.01, 0.01, 0.02, 0.02, 0.03, 0.03, 0.03,
+        ];
+        let wave = swept(2, &knots, &p, [0.0, 0.0, 8.0]);
+        for (a, b) in [(&flat, &wave), (&wave, &flat)] {
+            let (view, x, y) = seen(a, b);
+            let mut met = view.meets(&x, &y).unwrap();
+            met.reverse();
+            let mut xs: Vec<f64> = view
+                .once(&x, &y, met)
+                .unwrap()
+                .iter()
+                .map(|(m, _)| m.points[0].x)
+                .collect();
+            xs.sort_by(f64::total_cmp);
+            let mut ys: Vec<f64> = met_at(a, b);
+            ys.sort_by(f64::total_cmp);
+            for got in [xs, ys] {
+                assert_eq!(got.len(), 2, "{start}: {got:?}");
+                assert!(got[0].abs() < 1e-5, "{start}: {got:?}");
+                assert!((got[1] - root).abs() < 1e-7, "{start}: {got:?} for {root}");
+            }
+        }
+    }
+}
+
+/// The walls of the pair as [`pair`] reads them, swept along `z`.
+fn seen(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> (View, Wall, Wall) {
+    let e = scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0);
+    let wall = |n: &NurbsSurface<3>| {
+        let swept = Swept::along(n, ParamAxis::V, TOL).unwrap();
+        Wall::of((swept, None), &over(n), e).unwrap()
+    };
+    let view = View {
+        e,
+        w: 1e-11,
+        tol: TOL,
+    };
+    (view, wall(a), wall(b))
+}
+
+/// A profile that touches a flat at its start, goes off it and turns back, to cross it 1.8e-5
+/// from where it started: the two are near one another and the way between them is not near the
+/// flat. Both rulings or neither, never one.
+#[test]
+fn a_crossing_beside_a_touch_the_long_way_round_is_another() {
+    let flat = polyline(&[[-0.02, 0.0, 0.0], [0.02, 0.0, 0.0]], [0.0, 0.0, 8.0]);
+    // the last span: y = -0.004 u + 0.005 u^2 at x = u - 1.8e-5
+    let last = |u: f64, v: f64| {
+        let m = 0.5 * (u + v);
+        [m - 1.8e-5, 0.005 * u * v - 0.004 * m, 0.0]
+    };
+    let p = [
+        [0.0, 0.0, 0.0],
+        [0.005, 0.0, 0.0],
+        [0.01, 2e-5, 0.0],
+        [0.0, 0.01, 0.0],
+        last(-0.01, -0.01),
+        last(-0.01, 2e-6),
+        last(2e-6, 2e-6),
+    ];
+    let knots = [0.0, 0.0, 0.0, 0.01, 0.01, 0.02, 0.02, 0.03, 0.03, 0.03];
+    let back = swept(2, &knots, &p, [0.0, 0.0, 8.0]);
+    for (a, b) in [(&flat, &back), (&back, &flat)] {
+        let (view, x, y) = seen(a, b);
+        let met = view.meets(&x, &y).unwrap();
+        for at in [0.0, -1.8e-5] {
+            let there = |m: &super::Found| (m.points[0].x - at).abs() < 1e-7;
+            assert!(met.iter().any(there), "nothing met at {at}");
+        }
+        if let Some(kept) = view.once(&x, &y, met) {
+            assert_eq!(kept.len(), 2);
+        }
+        match pair(a, &over(a), b, &over(b), TOL, TOL) {
+            None => {}
+            Some(Intersection::Pieces { curves, points }) => {
+                assert_eq!((curves.len(), points.len()), (2, 0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn met_at(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Vec<f64> {
+    match pair(a, &over(a), b, &over(b), TOL, TOL) {
+        Some(Intersection::Pieces { curves, points }) if points.is_empty() => curves
+            .iter()
+            .map(|c| c.curve.point(c.span.min()).x)
+            .collect(),
+        other => panic!("{other:?}"),
     }
 }
 

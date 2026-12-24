@@ -2168,6 +2168,37 @@ fn an_allowance_is_decided_or_undecided() {
     ));
 }
 
+/// Row PF7383: an allowance under what a point's distance rounds to, with no budget limit. A
+/// circle on a ball to rounding ends undecided after little work; one standing off the ball by
+/// more than rounding at one side alone is still found past it.
+#[test]
+fn an_allowance_under_rounding_ends_undecided_and_a_real_gap_is_found_past_it() {
+    let f = tilted();
+    let s = sphere(f, 20.0);
+    let run = |off: f64| {
+        let mut budget = Budget::unlimited();
+        let b = curve_surface_gap(
+            &circle(&f, (off, 0.0, 0.0), 20.0),
+            &over(0.0, TAU),
+            &s,
+            Aim::Against(1e-17),
+            &mut budget,
+            &Stop::new(),
+        );
+        assert!(budget.used() < 1 << 14, "{off}: {} units", budget.used());
+        b
+    };
+    assert!(
+        matches!(
+            run(0.0),
+            Err(GapError::Undecided { reached, why: Short::Precision }) if reached.upper() < 1e-11
+        ),
+        "{:?}",
+        run(0.0)
+    );
+    assert_eq!(run(1e-10).unwrap().exceeds(1e-17), Some(true));
+}
+
 /// A gap equal to its allowance, with no budget limit: `Decide` ends once the bracket is
 /// within its width, still straddling, so the caller reads it as undecided; off the
 /// allowance it decides as `Against` does.
@@ -4051,7 +4082,11 @@ fn both_ways(p: Point3, c: &Curve, o: (f64, f64), w: f64) -> [(Bracket, u64); 2]
     let q = [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)];
     let stop = Stop::new();
     let (mut all, mut few) = (Budget::unlimited(), Budget::unlimited());
-    let field = Nearest { p: q, curve: c };
+    let field = Nearest {
+        p: q,
+        curve: c,
+        fine_point: false,
+    };
     let cuts = cuts_of(o.0, o.1, &knots3(c));
     let a = nearest_from(
         &field,
@@ -4533,6 +4568,7 @@ fn a_pieces_bound_from_its_points_marks_is_its_bound_from_fresh_values() {
         }
         let p = at(&f, 0.5, -0.2, 1.0);
         let field = Nearest {
+            fine_point: false,
             p: [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)],
             curve: c,
         };

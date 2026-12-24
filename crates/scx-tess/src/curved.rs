@@ -124,7 +124,7 @@ pub(crate) struct Rules {
     /// The resolution's zone: points closer are one.
     pub(crate) zone: f64,
     angle: Option<f64>,
-    /// The sag below which `angle` does not bind ([`TessSpec::angle_floor`]); `0.0` for none.
+    /// The sag that widens `angle` at a small radius ([`TessSpec::angle_floor`]); `0.0` for none.
     floor: f64,
     edge: Option<f64>,
     /// The spec's size field ([`TessSpec::size_field`]).
@@ -341,7 +341,7 @@ impl Rules {
         self.angle_at(rho).map_or(step, |a| step.min(a))
     }
 
-    /// The turning bound at radius `rho`: none where a turn sags no more than the floor.
+    /// The turning bound at radius `rho`, no narrower than the turn that sags the floor.
     fn angle_at(&self, rho: f64) -> Option<f64> {
         crate::spec::turn_at(self.angle, self.floor, rho)
     }
@@ -1262,7 +1262,10 @@ fn net_limit(
     off: Point2,
     reach: f64,
 ) -> Result<(Vec3, Point2, usize), NurbsSurfaceError> {
-    let collapse = net.collapse(on_net(net, uv, [off.x - uv.x, off.y - uv.y]), reach)?;
+    let collapse = net.collapse(
+        net.on_range(uv.to_array(), [off.x - uv.x, off.y - uv.y]),
+        reach,
+    )?;
     let foot = if collapse.along(ParamAxis::U) {
         Point2::new(off.x, uv.y)
     } else if collapse.along(ParamAxis::V) {
@@ -1271,38 +1274,9 @@ fn net_limit(
         uv
     };
     let dir = [off.x - foot.x, off.y - foot.y];
-    let n = net.pole_normal(on_net(net, foot, dir), dir, reach)?;
+    let n = net.pole_normal(net.on_range(foot.to_array(), dir), dir, reach)?;
     let [x, y, z] = n.normal;
     Ok((Vec3::new(x, y, z), foot, n.order))
-}
-
-/// `p`, a point of a face's own chart, as the net's parameters: a parameter along a direction
-/// the net repeats in ([`NurbsSurface::period`]) that lies past the knots' range (a face across
-/// a closed net's end runs on past it) is moved by whole periods onto the range, to the end the
-/// way in `dir` leaves from where it lands on one. A parameter on the range is kept as it is.
-/// The pin's `limit_normal` asks its evaluator at the same point of the net.
-fn on_net(net: &NurbsSurface<3>, p: Point2, dir: [f64; 2]) -> [f64; 2] {
-    let (lo, hi) = (net.domain().min(), net.domain().max());
-    let wrap = |x: f64, d: f64, (a, b): (f64, f64), axis: ParamAxis| {
-        let Some(period) = net.period(axis) else {
-            return x;
-        };
-        if (a..=b).contains(&x) || !(period > 0.0 && x.is_finite()) {
-            return x;
-        }
-        let y = (x - ((x - a) / period).floor() * period).clamp(a, b);
-        if y == a && d < 0.0 {
-            b
-        } else if y == b && d > 0.0 {
-            a
-        } else {
-            y
-        }
-    };
-    [
-        wrap(p.x, dir[0], (lo.x, hi.x), ParamAxis::U),
-        wrap(p.y, dir[1], (lo.y, hi.y), ParamAxis::V),
-    ]
 }
 
 /// Gives each corner of `averaged` (a triangle's index in `mesh`, the mesh index of its pole
@@ -2896,7 +2870,7 @@ pub(crate) fn gather(
             }
         }
         let to = s.uv.len();
-        strips(s, from, to, &chains, face.surface());
+        strips(s, from, to, &chains, face.surface(), zone);
         let uses: Vec<_> = lp.uses().collect();
         for &(u, k) in &starts {
             let Some(prev) = uses
@@ -3058,11 +3032,31 @@ impl Live {
     }
 }
 
-/// A single unconstrained cylinder ring, still in boundary order.
-fn cylinder_ring(s: &Points, surface: &Surface) -> Option<usize> {
+/// The parameter the straight lines of `surface` run along, all of one direction: a cylinder's
+/// `v`, and that of a spline swept along a line, to within `most`. `None` for any other.
+fn ruled_along(surface: &Surface, most: f64) -> Option<ParamAxis> {
+    match surface {
+        Surface::Cylinder(_) => Some(ParamAxis::V),
+        Surface::Nurbs(net) => {
+            net.extrusion_within(most)?;
+            // As [`NurbsSurface::ruling_pairs`] reads the net: two rows first.
+            Some(
+                if net.degree(ParamAxis::U) == 1 && net.points().nrows() == 2 {
+                    ParamAxis::U
+                } else {
+                    ParamAxis::V
+                },
+            )
+        }
+        _ => None,
+    }
+}
+
+/// A single unconstrained ring round a wall of parallel straight lines ([`ruled_along`]), still
+/// in boundary order, and the parameter those run along.
+fn wall_ring(s: &Points, surface: &Surface) -> Option<(usize, ParamAxis)> {
     let n = s.uv.len();
-    if !matches!(surface, Surface::Cylinder(_))
-        || n < 4
+    if n < 4
         || s.pole.contains(&true)
         || s.rings.as_slice() != [(0, n)]
         || s.order.len() != n
@@ -3082,15 +3076,39 @@ fn cylinder_ring(s: &Points, surface: &Surface) -> Option<usize> {
     {
         return None;
     }
-    Some(n)
+    // Asked last: it reads a spline's whole net.
+    Some((n, ruled_along(surface, s.tol)?))
+}
+
+/// Whether the NURBS face gathered in `s` is a wall of parallel straight lines whose two rims
+/// alone make it, joined by a strip ([`ruled_strip`], the pin's `mesher::grid::strip`), every
+/// triangle of it within `bound`: then it takes no lattice. Else (a side longer than asked, rims
+/// sampled too unlike) it is meshed as any other.
+pub(crate) fn is_strip(
+    s: &mut Points,
+    surface: &Surface,
+    chart: &Chart,
+    bound: &dyn Fn(&Corners) -> Option<Held>,
+) -> bool {
+    if wall_ring(s, surface).is_none() {
+        return false;
+    }
+    s.xy.clear();
+    s.xy.extend(s.uv.iter().map(|p| chart.xy(*p)));
+    paired_rims(s, surface)
+        .or_else(|| ruled_strip(s, surface))
+        .is_some_and(|strip| {
+            let holds = |t: &[u32; 3]| corners(s, *t).is_some_and(|c| bound(&c).is_some());
+            strip.iter().all(holds)
+        })
 }
 
 /// A closed band has one point on each rim per station. The seam
 /// closes the last panel onto the first. Only these two stations
 /// coincide in space, one full period apart on the chart.
 fn paired_rims(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
-    let n = cylinder_ring(s, surface)?;
-    if n < 10 || !n.is_multiple_of(2) {
+    let (n, along) = wall_ring(s, surface)?;
+    if n < 10 || !n.is_multiple_of(2) || along != ParamAxis::V {
         return None;
     }
     let count = n / 2 - 1;
@@ -3154,23 +3172,59 @@ fn paired_rims(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
     Some(tris)
 }
 
-/// Join the two runs of a cylindrical wall in increasing u. Delaunay
+/// The end of a wall's ring of `n` points on its least `x` (its greatest where `greatest`) that
+/// takes several segments: the ring's points within 1e-9 of its width of that `x` (the pin's
+/// `grid::tie`), if they follow one another, down the left end or up the right one. The first
+/// and how many segments.
+fn end_run(
+    n: usize,
+    at: &dyn Fn(usize) -> Option<Point2>,
+    greatest: bool,
+) -> Option<(usize, usize)> {
+    let sign = if greatest { -1.0 } else { 1.0 };
+    let x = |i: usize| at(i).map(|p| sign * p.x);
+    let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in 0..n {
+        let x = x(i)?;
+        (least, most) = (least.min(x), most.max(x));
+    }
+    let tie = least + (most - least) * 1e-9;
+    let on = |i: usize| x(i % n).is_some_and(|x| x <= tie);
+    let mut starts = (0..n).filter(|&i| on(i) && !on(i + n - 1));
+    let (start, None) = (starts.next()?, starts.next()) else {
+        return None;
+    };
+    let count = (1..n).take_while(|&k| on(start + k)).count();
+    let falls = |k: usize| Some(sign * (at(start + k)?.y - at(start + k + 1)?.y) > 0.0);
+    (count > 0 && (0..count).all(|k| falls(k) == Some(true))).then_some((start, count))
+}
+
+/// Join the two runs of a wall of parallel straight lines in increasing u (or v, where the lines
+/// run along u). Delaunay
 /// can put all three corners on one sloping rim and span many chord
 /// steps. Between the two runs a triangle need only span one step.
-/// Each end joins the two extreme u values by one segment. No chord
+/// Each end joins the two extreme u values by one segment, or by several on one line
+/// ([`end_run`]), whose points are fanned to the first corner past it. No chord
 /// reading enters the choice of triangulation.
 fn ruled_strip(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
-    let n = cylinder_ring(s, surface)?;
-    let at = |i: usize| s.xy.get(i % n).copied();
+    let (n, along) = wall_ring(s, surface)?;
+    let turned = along == ParamAxis::U;
+    // Lines along u: the ring is walked backwards on swapped axes, where it runs counter-clockwise
+    // as it does forwards on its own.
+    let place = |i: usize| if turned { (n - i % n) % n } else { i % n };
+    let at = |i: usize| {
+        let p = s.xy.get(place(i)).copied()?;
+        Some(if turned { Point2::new(p.y, p.x) } else { p })
+    };
     // Two copies of a seam may differ in u but share a mesh point.
     let mut ids = s.mesh.iter().copied().collect::<Option<Vec<_>>>()?;
     ids.sort_unstable();
     if ids.windows(2).any(|w| matches!(w, [p, q] if p == q)) {
         return None;
     }
-    // Each end must be a single side, its two corners farther out
-    // than both neighbours. Separate edge samples need not give
-    // exactly the same u on a ruling. The walks check the whole runs.
+    // An end is a single side, its two corners farther out than both
+    // neighbours (separate edge samples need not give exactly the same
+    // u on a ruling), or a run of them. The walks check the whole runs.
     let mut left = None;
     let mut right = None;
     for i in 0..n {
@@ -3179,41 +3233,58 @@ fn ruled_strip(s: &Points, surface: &Surface) -> Option<Vec<[u32; 3]>> {
         let before = at(i + n - 1)?.x;
         let after = at(i + 2)?.x;
         if p.y > q.y && p.x.max(q.x) < before.min(after) {
-            left = Some(i);
+            left = Some((i, 1));
         }
         if p.y < q.y && p.x.min(q.x) > before.max(after) {
-            right = Some(i);
+            right = Some((i, 1));
         }
     }
-    let start = left?;
-    let end = start + (right? + n - start) % n;
-    let mut a = start + 1;
+    let (start, over) = end_run(n, &at, false).or(left)?;
+    let (right, beyond) = end_run(n, &at, true).or(right)?;
+    let end = start + (right + n - start) % n;
+    // The lower run is `first..=end`, the upper `last..=start + n`, walked down.
+    let (first, last) = (start + over, end + beyond);
+    let mut a = first;
     let mut b = start + n;
-    if a >= end || b <= end + 1 {
+    if a >= end || b <= last {
         return None;
     }
     let mut result = Vec::with_capacity(n - 2);
-    while a + 1 < b {
-        let lower = at(a)?;
-        let upper = at(b)?;
-        let (i, j) = (a % n, b % n);
-        let k = if b == end + 1 || (a < end && at(a + 1)?.x <= at(b - 1)?.x) {
-            a += 1;
-            if at(a)?.x <= lower.x {
-                return None;
-            }
-            a % n
-        } else {
-            b -= 1;
-            if at(b)?.x <= upper.x {
-                return None;
-            }
-            b % n
-        };
-        if !scx_num::predicates::orient2d(lower, at(k)?, upper).is_gt() {
+    let mut push = |i: usize, k: usize, j: usize| -> Option<()> {
+        if !scx_num::predicates::orient2d(at(i)?, at(k)?, at(j)?).is_gt() {
             return None;
         }
-        result.push([i as u32, k as u32, j as u32]);
+        let (i, k, j) = (place(i), place(k), place(j));
+        let t = if turned { [i, j, k] } else { [i, k, j] };
+        result.push(t.map(|x| x as u32));
+        Some(())
+    };
+    while a < end || b > last {
+        let (i, j) = (a, b);
+        let k = if b == last || (a < end && at(a + 1)?.x <= at(b - 1)?.x) {
+            a += 1;
+            a
+        } else {
+            b -= 1;
+            b
+        };
+        let from = if k == a { i } else { j };
+        if at(k)?.x <= at(from)?.x {
+            return None;
+        }
+        if (i, j) == (first, start + n) {
+            // The left end's segments, all seen from the first corner past it.
+            for x in start..first {
+                push(x + 1, k, x)?;
+            }
+        } else if (a, b) == (end, last) {
+            // The right end's, from the last corner before it.
+            for x in end..last {
+                push(from, x, x + 1)?;
+            }
+        } else {
+            push(i, k, j)?;
+        }
     }
     Some(result)
 }
@@ -3380,7 +3451,7 @@ pub(crate) fn refine(
                     needed: s.xy.len() as f64,
                 }));
             }
-            // perf: join a cylinder's two monotone rims before triangulating.
+            // perf: join a straight wall's two monotone rims before triangulating.
             // A sloping rim can give Delaunay a long chord on the rim alone.
             // Keep the strip even where a rung needs splitting.
             let l = live.get_or_insert_default();
@@ -3499,6 +3570,23 @@ pub(crate) fn refine(
                         // edge's sampling holds them) or from a bend no point mends.
                         if cap.is_some() && inner_sides_short(&c, chord.mm()) {
                             continue;
+                        }
+                        // An interior point cannot shorten a fixed chord.
+                        // When a failing triangle already has an interior
+                        // corner closer than the boundary side's sag,
+                        // bisect that side on both incident faces.
+                        if round > 0 && cap.is_none() && s.cut_folds && s.unresolved.is_empty() {
+                            let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
+                            for (p, q, r) in [(t0, t1, t2), (t1, t2, t0), (t2, t0, t1)] {
+                                if s.mesh.get(r as usize).is_some_and(Option::is_none)
+                                    && let Some(ends) = crate::shape::cuttable(s, p, q, zone)
+                                    && on.binary_search(&[p.min(q), p.max(q)]).is_ok()
+                                    && sags_past(s, surface, [p, q], s.at.get(r as usize).copied())
+                                        .ok_or_else(lost)?
+                                {
+                                    cuts.push(ends);
+                                }
+                            }
                         }
                         // A fold against a crease needs the chord split (PF2880). The same
                         // obstruction can persist on a forward-facing patch after a centroid
@@ -4371,6 +4459,7 @@ fn strips(
     to: usize,
     chains: &[(Along<'_>, usize, Vec<f64>)],
     surface: &Surface,
+    zone: f64,
 ) {
     let n = chains.len();
     for (k, (curve_b, start_b, ts_b)) in chains.iter().enumerate() {
@@ -4408,7 +4497,7 @@ fn strips(
                 )
             })
             .collect();
-        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface) {
+        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface, zone) {
             s.strips.push(strip);
         }
     }
@@ -4422,6 +4511,7 @@ fn strip(
     a: (Along<'_>, &[(f64, usize)]),
     b: (Along<'_>, &[(f64, usize)]),
     surface: &Surface,
+    zone: f64,
 ) -> Option<Strip> {
     // Only a tangency pinches: chains leaving the vertex at an angle part at once.
     let out = |(c, ch): (Along<'_>, &[(f64, usize)])| {
@@ -4511,6 +4601,27 @@ fn strip(
                 ends: [m0.min(m1), m0.max(m1)],
                 at: (t - t0) / (t1 - t0),
             };
+            // The first point on one chain where the strip is resolved can
+            // face the interior of the other's chord there. Keeping both
+            // chords whole until their far ends can leave the first
+            // triangle facing backwards. Until the other chain has a
+            // resolved point of its own, walk the proposed station too, but
+            // only if the actual rung across the surface resolves the strip
+            // there and both pieces can be taken by stations. The part up to
+            // it stays protected.
+            let shortest = crate::shape::SHORTEST * zone;
+            let resolved = |w: &(bool, Point3, f64)| w.0 != second && w.2 >= zone;
+            if !strip.walked.iter().any(resolved)
+                && (q - p0).length() > shortest
+                && (p1 - q).length() > shortest
+                && let Some(d) = (p1 - p0).normalized()
+                && let Some(across) = normal.cross(d.as_vec()).normalized()
+            {
+                let width = (px - q).dot(across.as_vec()).abs();
+                if width >= zone {
+                    strip.walked.push((!second, q, width));
+                }
+            }
             strip.cuts.push((
                 cut,
                 [(q - p0).length(), (p1 - q).length()],
@@ -6911,8 +7022,24 @@ mod tests {
         let mut s = points(&rim);
         s.order.swap(0, 1);
         assert!(ruled_strip(&s, &surface).is_none());
+        // Points on a straight end are fanned to the first corner past it.
         rim.insert(3, [0.4, 0.5]);
-        assert!(ruled_strip(&points(&rim), &surface).is_none());
+        for left in [None, Some([[0., 0.7], [0., 0.2]])] {
+            let mut rim = rim.clone();
+            rim.extend(left.into_iter().flatten());
+            for _ in 0..rim.len() {
+                rim.rotate_left(1);
+                let s = points(&rim);
+                let strip = ruled_strip(&s, &surface).unwrap();
+                assert_eq!(strip.len(), rim.len() - 2);
+                let area = |t: &[u32; 3]| {
+                    let [a, b, c] = t.map(|i| s.xy[i as usize]);
+                    ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2.
+                };
+                assert!(strip.iter().all(|t| area(t) > 0.));
+                assert!((strip.iter().map(area).sum::<f64>() - 0.4).abs() < 1e-12);
+            }
+        }
         rim[3] = [0.5, 0.5];
         assert!(ruled_strip(&points(&rim), &surface).is_none());
         rim.remove(3);

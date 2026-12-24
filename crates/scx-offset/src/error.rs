@@ -270,6 +270,14 @@ pub enum TopologyCause {
         /// The face.
         face: FaceId,
     },
+    /// Possible interference: a moved face may pass another whole on its way, which the edit
+    /// would leave where it was. Read by heights, so the other may as well stand clear.
+    MayPass {
+        /// The moved face.
+        face: FaceId,
+        /// The one it may pass.
+        passed: FaceId,
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
@@ -975,6 +983,18 @@ impl OffsetError {
             Self::Round(e) | Self::Reblend(e) => e.row(),
             Self::TangentEndOutside { .. } => Some("PF2941"),
             _ => None,
+        }
+    }
+}
+
+impl OffsetError {
+    /// A move's error as the offset's: a move that leaves nothing is [`Self::NoSolid`].
+    pub(crate) fn of_move(e: LocalError) -> Self {
+        match e {
+            LocalError::Refused(scx_local::LocalRefusal::Move(
+                scx_local::MoveRefusal::NoSolid { .. },
+            )) => Self::NoSolid,
+            e => Self::Local(e),
         }
     }
 }

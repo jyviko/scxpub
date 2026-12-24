@@ -339,7 +339,7 @@ pub enum LoftRefusal {
         /// Which section.
         section: usize,
     },
-    /// The nearest point of a section in space has no fraction of its curve that reads back as it:
+    /// The nearest point of a section has no fraction of its curve that reads back as it, in space:
     /// the curve runs farther between one double and the next than the search answers to, as on a
     /// knot span far shorter than its curve's interval.
     PointNotHeld {
@@ -475,7 +475,9 @@ pub enum LoftRefusal {
     BackThroughEnd,
     /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
     /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
-    /// sections' heights can place, within the zone of a point (PF6872).
+    /// sections' heights can place, within the zone of a point (PF6872); or its wall goes through
+    /// one point, which is built as two lobes that share a vertex (PF7206), but not with a wall
+    /// left out, nor where the sections share a corner.
     Pinched {
         /// Where across the sections, in the skin's parameter.
         at: f64,
@@ -530,6 +532,9 @@ pub enum LoftRefusal {
     },
     /// A two-rail sweep's profile ends where it starts.
     ProfileClosed,
+    /// A curve's spans are so short beside its whole parameter range that two of its knots are
+    /// one number on `[0, 1]`, the range a loft's sections share.
+    SpansTooShort,
     /// A section of a loft through curves ends where it starts: it takes open curves.
     SectionClosed {
         /// Which section.
@@ -669,6 +674,17 @@ pub enum LoftRefusal {
     CenterlineCorner {
         /// The fraction of the centerline's length at the corner.
         fraction: f64,
+    },
+    /// A spline of a loft's centerline with a point where it stops, so has no tangent, or no
+    /// length.
+    CenterlineStops {
+        /// The piece, as given.
+        piece: usize,
+    },
+    /// A spline of a loft's centerline whose length or frame was not found to the accuracy asked.
+    CenterlineFrame {
+        /// The piece, as given.
+        piece: usize,
     },
     /// A loft along a centerline that does not reach section `section`'s plane.
     CenterlineMissesPlane {
@@ -874,6 +890,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
             Self::Refused(LoftRefusal::SpiralFit { .. }) => "loft_spiral_fit",
             Self::Refused(LoftRefusal::ProfileClosed) => "birail_profile_closed",
+            Self::Refused(LoftRefusal::SpansTooShort) => "loft_spans_too_short",
             Self::Refused(LoftRefusal::SectionClosed { .. }) => "loft_section_closed",
             Self::Refused(LoftRefusal::SectionsTogether { .. }) => "loft_sections_together",
             Self::Refused(LoftRefusal::Degree { .. }) => "loft_sheet_degree",
@@ -897,6 +914,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::ChordShrinks { .. }) => "birail_chord_shrinks",
             Self::Refused(LoftRefusal::NoTravel { .. }) => "birail_no_travel",
             Self::Refused(LoftRefusal::CenterlineCorner { .. }) => "loft_centerline_corner",
+            Self::Refused(LoftRefusal::CenterlineStops { .. }) => "loft_centerline_stops",
+            Self::Refused(LoftRefusal::CenterlineFrame { .. }) => "loft_centerline_frame",
             Self::Refused(LoftRefusal::CenterlineMissesPlane { .. }) => {
                 "loft_centerline_misses_plane"
             }
@@ -1322,6 +1341,11 @@ impl fmt::Display for LoftError {
                 f,
                 "section {section} cannot be capped: the sections are open, or it names no plane"
             ),
+            Self::Refused(LoftRefusal::SpansTooShort) => write!(
+                f,
+                "a curve has spans too short beside its whole parameter range to be told apart \
+                 on [0, 1]"
+            ),
             Self::Refused(LoftRefusal::ProfileClosed) => {
                 write!(
                     f,
@@ -1345,7 +1369,15 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::CenterlineCorner { fraction }) => write!(
                 f,
-                "a centerline with a corner at {fraction} of its length: its lines and arcs have to meet tangent"
+                "a centerline with a corner at {fraction} of its length: its pieces have to meet tangent"
+            ),
+            Self::Refused(LoftRefusal::CenterlineStops { piece }) => write!(
+                f,
+                "piece {piece} of the centerline stops at a point, where it has no direction to follow"
+            ),
+            Self::Refused(LoftRefusal::CenterlineFrame { piece }) => write!(
+                f,
+                "the length of piece {piece} of the centerline, or the turn of the section along it, could not be found accurately enough"
             ),
             Self::Refused(LoftRefusal::CenterlineMissesPlane { section }) => write!(
                 f,

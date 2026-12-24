@@ -687,7 +687,8 @@ fn rails_size_the_profile_along_a_straight_path() {
 /// start to its image at the end, wherever on the circle it starts, and one edge round each end.
 /// Stretched from 1 to `k` across: `pi r^2 h (1 + k) / 2`; by a parallel rail round the corner,
 /// `pi r^2` times the path's length. Leaning `g`, the scale sizes the part
-/// square to the path alone: `pi r^2 cos g h (1 + e + e^2) / 3`.
+/// square to the path alone: `pi r^2 cos g h (1 + e + e^2) / 3`, and a rail that sizes the
+/// profile both ways the same (PF7131).
 #[test]
 fn a_circle_swept_into_ellipses_keeps_one_wall() {
     let disc = |deg: f64| {
@@ -725,6 +726,19 @@ fn a_circle_swept_into_ellipses_keeps_one_wall() {
         end_scale: 2.0,
         ..Shape::PLAIN
     });
+    let sizing = |end: f64| PathFrame::Railed {
+        rails: Rails::One(Rail::Line {
+            from: p3(3.0, 0.0, 0.0),
+            to: p3(3.0 * end, 0.0, 10.0),
+        }),
+        fit: RailFit::Scale,
+    };
+    let (by_rail, kept_size) = (sizing(2.0), sizing(1.0));
+    let half = |a: f64| {
+        let (from, to) = (Point2::new(a, 0.0), Point2::new(-a, 0.0));
+        Segment::arc(Point2::new(0.0, 0.0), from, to, Sense::Forward)
+    };
+    let arcs = Region::new(vec![half(1.0), half(-1.0)], Vec::new(), doc().resolution()).unwrap();
     let stretched = Some(15.0 * PI);
     let sized = Some(PI * cos * 10.0 * 7.0 / 3.0);
     let cases = [
@@ -800,6 +814,67 @@ fn a_circle_swept_into_ellipses_keeps_one_wall() {
             1,
             1,
         ),
+        // sized by a rail (PF7131), a plain disc's sections being circles
+        (
+            "leaning, by a rail",
+            disc(0.0),
+            leaning,
+            &span(0.0),
+            &by_rail,
+            sized,
+            1,
+            1,
+        ),
+        (
+            "leaning, by a rail, seam at 50",
+            disc(50.0),
+            leaning,
+            &span(0.0),
+            &by_rail,
+            sized,
+            1,
+            1,
+        ),
+        (
+            "leaning, by a rail, two arcs",
+            arcs,
+            leaning,
+            &span(0.0),
+            &by_rail,
+            sized,
+            1,
+            1,
+        ),
+        (
+            "leaning pipe, by a rail",
+            pipe,
+            leaning,
+            &span(0.0),
+            &by_rail,
+            sized.map(|v| 0.75 * v),
+            2,
+            1,
+        ),
+        (
+            "leaning, by a rail that keeps the size",
+            disc(0.0),
+            leaning,
+            &span(0.0),
+            &kept_size,
+            Some(PI * cos * 10.0),
+            1,
+            1,
+        ),
+        (
+            "square, by a rail",
+            disc(0.0),
+            flat,
+            &line,
+            &by_rail,
+            Some(PI * 10.0 * 7.0 / 3.0),
+            1,
+            1,
+        ),
     ];
     for (what, region, at, path, frame, want, loops, runs) in cases {
         let body = run(|cx| {
@@ -822,6 +897,7 @@ fn a_circle_swept_into_ellipses_keeps_one_wall() {
         ("sheet", flat, &line, &across),
         ("sheet, span", flat, &span(0.0), &across),
         ("sheet, leaning", leaning, &span(0.0), &grown),
+        ("sheet, leaning, by a rail", leaning, &span(0.0), &by_rail),
     ] {
         let (body, ..) = sheet_by(&loose, &at, path, frame);
         let counts = (body.faces().count(), body.edges().count());
@@ -2830,7 +2906,7 @@ fn an_oblique_profile_is_cut_where_the_path_s_curvature_jumps() {
 /// of at most `b sin(theta) (1 + b / (1 - b)) / (cos(theta) - b)`, `b = k r` (0.5 degrees at
 /// theta 0.8096). Just under it one wall, just over it two; either way the volume is `pi r^2 L
 /// cos(theta)`, Full clean, proved and sampled. Clear of the limit on both sides, a free-form
-/// oval too (four cubics), a wall for each of its four pieces.
+/// oval too (four cubics, mirror images whose tangents and curvatures meet: one wall, PF7381).
 #[test]
 fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
     let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
@@ -2869,10 +2945,10 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
         })
         .to_vec();
     let oval = Region::new(quarters, Vec::new(), doc().resolution()).unwrap();
-    // the profile, its area, its pieces, the lean, the walls along the path
-    let disc = (circle(r), PI * r * r, 1);
-    let oval = (oval, 4.0 * r * k * (0.5 + 0.6 * e - 0.15 * e * e), 4);
-    for ((region, area, pieces), theta, walls) in [
+    // the profile, its area, the lean, the walls along the path
+    let disc = (circle(r), PI * r * r);
+    let oval = (oval, 4.0 * r * k * (0.5 + 0.6 * e - 0.15 * e * e));
+    for ((region, area), theta, walls) in [
         (&disc, 0.3_f64, 1),
         (&disc, 0.80, 1),
         (&disc, 0.82, 2),
@@ -2901,11 +2977,7 @@ fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
             .body;
             // the pin's stations (Sample) also start a new skin where a straight span ends
             let walls = if proofs == Proofs::Sample { 2 } else { walls };
-            assert_eq!(
-                body.faces().count(),
-                pieces * walls + 2,
-                "{theta} {proofs:?}"
-            );
+            assert_eq!(body.faces().count(), walls + 2, "{theta} {proofs:?}");
             let mut plain = scx_brep::op::PlainCx::new();
             let report =
                 scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();

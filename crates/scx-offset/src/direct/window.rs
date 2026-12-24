@@ -6,8 +6,11 @@ use scx_num::error::ErrorKind;
 use scx_num::{
     budget::Budget,
     cert::{Basis, Cert, Claim, Method, Reads, Recorded},
+    extent3d::Extent3d,
     frame::Sense,
+    predicates::dot_sign,
     units::Accuracy,
+    vector3d::{Point3, Vec3},
 };
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::Closed;
@@ -434,7 +437,7 @@ fn ring(
 // inspecting each leaf entry, without materializing all hits.
 fn visit(
     node: scx_brep::FaceNode<'_>,
-    bx: scx_num::extent3d::Extent3d,
+    bx: Extent3d,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     hit: &mut impl FnMut(FaceId),
@@ -538,11 +541,344 @@ fn opened(
     Ok(())
 }
 
+/// A picked plane face on its way: the plane it leaves and the one it goes to, each a point and
+/// the outward normal. `room` is a box that holds all that the face passes, where one is known.
+struct Way {
+    id: FaceId,
+    from: (Point3, Vec3),
+    to: (Point3, Vec3),
+    room: Option<Extent3d>,
+}
+
+/// The ways of the plane faces of `ids` over `base`, `body` with its closing windows taken off;
+/// other faces have none.
+///
+/// A face goes straight along its normal only where every face beside it stays and holds that
+/// normal ([`holds_way`]): its room is then its own box and that box's shadow on the plane it goes
+/// to. A leaning wall runs on, and the face with it, past any such box: no room is known.
+fn ways(
+    [body, base]: [&Brep; 2],
+    ids: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Vec<Way>, OffsetError> {
+    let mut out = Vec::new();
+    for &id in ids {
+        tick(cx, budget)?;
+        let Some(face) = body.face(id) else { continue };
+        let (Some((p, n)), Some(room)) = (crate::thin::outward_plane(face), face.bounding_box())
+        else {
+            continue;
+        };
+        let (q, m) = match request {
+            Request::Motion(Motion::Offset(d)) => (p + n * d.mm(), n),
+            Request::Motion(by) => match super::rigid(by) {
+                Some(map) => map.apply_line(p, n),
+                None => continue,
+            },
+            Request::Supports(with) => {
+                let Some((_, Surface::Plane(to))) = with.iter().find(|w| w.0 == id) else {
+                    continue;
+                };
+                let m = to.frame().z().as_vec();
+                (to.frame().origin(), if m.dot(n) < 0. { -m } else { m })
+            }
+        };
+        let up = n.dot(m);
+        if up <= f64::EPSILON.sqrt() {
+            continue;
+        }
+        let mut straight = base.face(id).is_some();
+        for u in base.face(id).into_iter().flat_map(scx_brep::Face::uses) {
+            for x in u.edge().fins().filter(|x| x.face != id) {
+                tick(cx, budget)?;
+                straight &= !ids.contains(&x.face)
+                    && base.face(x.face).is_some_and(|g| holds_way(g.surface(), n));
+            }
+        }
+        // Each corner of the box goes along the normal as far as the face does over it.
+        let room = straight.then(|| {
+            room.corners()
+                .iter()
+                .filter_map(|&c| {
+                    let at = c - n * (c - p).dot(n);
+                    let to = at + n * ((q - at).dot(m) / up);
+                    Extent3d::from_corners(to, to)
+                })
+                .fold(room, Extent3d::union)
+        });
+        out.push(Way {
+            id,
+            from: (p, n),
+            to: (q, m),
+            room,
+        });
+    }
+    Ok(out)
+}
+
+/// Whether a wall runs on along `n` as it stands: a plane or a cylinder that holds it exactly, by
+/// the sign of the numbers as stored. One a rounding off it drifts, over a long enough way past
+/// any length.
+fn holds_way(wall: &Surface, n: Vec3) -> bool {
+    let square = |a: Vec3, b: Vec3| {
+        dot_sign(Point3::ORIGIN + a, Point3::ORIGIN, b) == core::cmp::Ordering::Equal
+    };
+    match wall {
+        Surface::Plane(w) => square(w.frame().z().as_vec(), n),
+        Surface::Cylinder(w) => {
+            // Each component of the cross product.
+            let z = w.frame().z().as_vec();
+            square(Vec3::new(z.y, -z.z, 0.), Vec3::new(n.z, n.y, 0.))
+                && square(Vec3::new(z.z, -z.x, 0.), Vec3::new(n.x, n.z, 0.))
+                && square(Vec3::new(z.x, -z.y, 0.), Vec3::new(n.y, n.x, 0.))
+        }
+        _ => false,
+    }
+}
+
+/// The hollow balls that stand still and that a face on its way opens, clear of them so far:
+/// those [`ring`] finds an isolated window on, by its own tests, read before the edit. The
+/// ball's top on the way lies over the face, on the ball's own face, and no edge of that is
+/// past the plane.
+fn windows_ahead(
+    body: &Brep,
+    ids: &[FaceId],
+    ways: &[Way],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    let mut out = BTreeSet::new();
+    for w in ways {
+        let ((p, n), (q, m)) = (w.from, w.to);
+        let Some(face) = body.face(w.id) else {
+            continue;
+        };
+        let Surface::Plane(flat) = face.surface() else {
+            continue;
+        };
+        'balls: for g in body.faces() {
+            tick(cx, budget)?;
+            let Surface::Sphere(s) = g.surface() else {
+                continue;
+            };
+            let (c, r) = (s.frame().origin(), s.radius().mm());
+            let hollow = g.shell(FaceSide::Front).region().is_solid() == (s.sense().sign() > 0.);
+            let h = (q - c).dot(m);
+            let top = c + m * r;
+            if !hollow
+                || ids.contains(&g.id())
+                || (p - c).dot(n) < r + zone
+                || h >= r + zone
+                || h <= zone
+                || face.contains_uv(flat.invert(top, None).foot().at)
+                    != Some(scx_brep::UvSide::Inside)
+                || super::end::holds(g, s, top, zone) != Some(true)
+            {
+                continue;
+            }
+            for u in g.uses() {
+                tick(cx, budget)?;
+                if super::end::edge_top(u.edge(), q, m).is_none_or(|top| top > -zone) {
+                    continue 'balls;
+                }
+            }
+            out.insert(g.id());
+        }
+    }
+    Ok(out)
+}
+
+/// What holds all that a picked sphere face passes: two balls, each a centre and a radius, or the
+/// box about the two.
+#[derive(Clone, Copy)]
+enum Reach {
+    Balls([(Point3, f64); 2]),
+    Box(Extent3d),
+}
+
+impl Reach {
+    /// Whether it comes within `zone` of the box `b`.
+    fn near(&self, b: &Extent3d, zone: f64) -> bool {
+        match self {
+            Self::Balls(balls) => balls.iter().any(|&(c, r)| {
+                Extent3d::from_corners(c, c).is_none_or(|at| !b.are_disjoint(&at, r + zone))
+            }),
+            Self::Box(room) => !b.are_disjoint(room, zone),
+        }
+    }
+
+    /// Whether `at` lies more than `zone` outside it.
+    fn leaves(&self, at: Point3, zone: f64) -> bool {
+        match self {
+            Self::Balls(balls) => balls.iter().all(|&(c, r)| (at - c).length() > r + zone),
+            Self::Box(room) => {
+                Extent3d::from_corners(at, at).is_some_and(|at| at.are_disjoint(room, zone))
+            }
+        }
+    }
+}
+
+/// The [`Reach`] of a picked sphere face; `None` where that is not known. The face stays on its two
+/// balls, and what an offset changes lies in the larger. One moved to another centre changes
+/// nothing outside the two where it is a whole ball in `base`. Where every face beside it is an
+/// unpicked plane, those planes and the straight edges between them run on from the one ball to
+/// the other, inside any box about both. Any other wall may run on farther.
+fn reach(base: &Brep, ids: &[FaceId], id: FaceId, request: Request<'_>) -> Option<Reach> {
+    let face = base.face(id)?;
+    let Surface::Sphere(s) = face.surface() else {
+        return None;
+    };
+    let (c, r) = (s.frame().origin(), s.radius().mm());
+    let to = match request {
+        Request::Motion(Motion::Offset(d)) => {
+            return Some(Reach::Balls([(c, r + d.mm().abs()); 2]));
+        }
+        Request::Motion(by) => (super::rigid(by)?.apply(c), r),
+        Request::Supports(with) => match &with.iter().find(|w| w.0 == id)?.1 {
+            Surface::Sphere(t) => (t.frame().origin(), t.radius().mm()),
+            _ => return None,
+        },
+    };
+    let balls = [(c, r), to];
+    let mut beside = face
+        .uses()
+        .flat_map(|u| u.edge().fins())
+        .map(|x| x.face)
+        .filter(|&f| f != id)
+        .peekable();
+    if beside.peek().is_none() {
+        return Some(Reach::Balls(balls));
+    }
+    let flat = beside.all(|f| {
+        !ids.contains(&f)
+            && base
+                .face(f)
+                .is_some_and(|g| matches!(g.surface(), Surface::Plane(_)))
+    });
+    if !flat {
+        return None;
+    }
+    let mut room: Option<Extent3d> = None;
+    for (c, r) in balls {
+        let d = Vec3::new(r, r, r);
+        let about = Extent3d::from_corners(c - d, c + d)?;
+        room = Some(room.map_or(about, |a| a.union(about)));
+    }
+    room.map(Reach::Box)
+}
+
+/// A face that a moved face may pass whole, with the moved one: neither beside it nor moved
+/// itself, between the two planes and in the way's room where one is known, and with no corner shown
+/// past the plane it goes to. One with a corner there crosses that plane and is met in the result; one passed whole
+/// leaves nothing to be met: a void under a floor, once the floor is below it, hangs in the air.
+/// `windows` are the balls the move opens or closes, met by their windows. What a moved face
+/// without a [`Way`] passes is what may lie in its [`Reach`]; where it has none that is not known,
+/// and any other face will do.
+fn passed_whole(
+    [body, base]: [&Brep; 2],
+    ids: &[FaceId],
+    request: Request<'_>,
+    ways: &[Way],
+    windows: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Pair>, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    for &id in ids {
+        let Some(face) = body.face(id) else {
+            continue;
+        };
+        let way = ways.iter().find(|w| w.id == id);
+        let reach = reach(base, ids, id, request);
+        // A plane that stays where it is passes nothing.
+        if way
+            .is_some_and(|w| w.from.1 == w.to.1 && (w.to.0 - w.from.0).dot(w.from.1).abs() <= zone)
+        {
+            continue;
+        }
+        let mut beside = BTreeSet::new();
+        for u in face.uses() {
+            for x in u.edge().fins() {
+                tick(cx, budget)?;
+                beside.insert(x.face);
+            }
+        }
+        for g in body.faces() {
+            tick(cx, budget)?;
+            if beside.contains(&g.id()) || ids.contains(&g.id()) || windows.contains(&g.id()) {
+                continue;
+            }
+            if let (Some(reach), Some(b)) = (reach, g.bounding_box()) {
+                // Clear of it, or with a corner outside it: not taken whole.
+                let mut outside = !reach.near(&b, zone);
+                for u in g.uses() {
+                    tick(cx, budget)?;
+                    outside |= reach.leaves(u.start().point(), zone);
+                }
+                if !outside {
+                    return Ok(Some((id, g.id())));
+                }
+                continue;
+            }
+            let (Some(w), Some(b)) = (way, g.bounding_box()) else {
+                return Ok(Some((id, g.id())));
+            };
+            if w.room.is_some_and(|room| b.are_disjoint(&room, zone)) {
+                continue;
+            }
+            let ((p, n), (q, m)) = (w.from, w.to);
+            let ([a0, a1], [b0, b1]) = (b.span_along(p, n), b.span_along(q, m));
+            // Wholly on one side of both planes: not on the way.
+            if (a0 >= -zone && b0 >= -zone) || (a1 <= zone && b1 <= zone) {
+                continue;
+            }
+            let (mut inward, mut outward) = (false, false);
+            for u in g.uses() {
+                tick(cx, budget)?;
+                let at = u.start().point();
+                inward |= (at - p).dot(n) < -zone && (at - q).dot(m) < -zone;
+                outward |= (at - p).dot(n) > zone && (at - q).dot(m) > zone;
+            }
+            let goes_in = a0 < -zone && b1 > zone;
+            let goes_out = a1 > zone && b0 < -zone;
+            if (goes_in && !inward) || (goes_out && !outward) {
+                return Ok(Some((id, g.id())));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The refusal of a window's edit where the first face may pass the second whole.
+fn may_pass((face, passed): Pair) -> OffsetError {
+    let mut faces = vec![face, passed];
+    faces.sort_unstable();
+    OffsetError::Unsupported(crate::OffsetUnsupported::TopologyChanges {
+        faces,
+        cause: Some(crate::TopologyCause::MayPass { face, passed }),
+    })
+}
+
+/// What becomes of the space a flat face sweeps through other faces.
+#[derive(Clone, Copy)]
+enum Sweep {
+    /// Taken where it is made.
+    Taken,
+    /// Not read, nor a hollow put right: nothing is passed whole, and the windows are cut here.
+    Alone,
+    /// Taken, or shown to pass nothing; else refused naming the two faces, before the edit.
+    Known(Pair),
+}
+
 /// The local edit of the supports alone.
 fn supports(
     body: &Brep,
     ids: &[FaceId],
     request: Request<'_>,
+    sweep: Sweep,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
@@ -551,19 +887,46 @@ fn supports(
         budget,
         |cx| {
             match request {
-                Request::Motion(by) => scx_local::move_faces(body, ids, by, cx),
-                Request::Supports(with) => scx_local::replace_faces(body, with, cx).map(Done::kind),
+                Request::Motion(by) => match sweep {
+                    Sweep::Taken => scx_local::move_faces_unread(body, ids, by, cx),
+                    Sweep::Alone => scx_local::move_faces_alone(body, ids, by, cx),
+                    Sweep::Known((f, g)) => {
+                        return scx_local::move_faces_through(body, ids, by, cx)
+                            .map_err(OffsetError::of_move)?
+                            .ok_or_else(|| may_pass((f, g)));
+                    }
+                },
+                Request::Supports(with) => scx_local::replace_faces(body, with, cx)
+                    .and_then(|d| match sweep {
+                        // The ball is cut here: put right as a hollow too it would open twice.
+                        Sweep::Alone => Ok(d),
+                        Sweep::Taken | Sweep::Known(_) => scx_local::without_engulfed(body, d, cx),
+                    })
+                    .map(Done::kind),
             }
-            .map_err(OffsetError::Local)
+            .map_err(OffsetError::of_move)
         },
         |out| Some(&out.report),
     )
 }
 
+/// The local edit, the windows it closes and opens cut anew. A window is cut here from the moved
+/// surfaces, so where the move opens one the space the face sweeps is not taken as well, which
+/// would open the ball twice; and a body whose windows are taken off is no solid to take it from.
+/// `windows` where the caller has read that the move opens windows alone at the plane it goes to.
+///
+/// A face moved alone names nothing that it passes whole. Where it may pass something
+/// ([`passed_whole`]) a move that only opens windows takes the space after all, the balls' part of
+/// it with the rest. Where that space is not made, and for any other window edit, it is refused,
+/// naming the two faces.
+///
+/// perf: each picked plane is read against the balls once, and against every face where there is
+/// a window.
 pub(super) fn local(
     body: &Brep,
     ids: &[FaceId],
     request: Request<'_>,
+    windows: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
@@ -578,7 +941,7 @@ pub(super) fn local(
         }
     }
     if !ball {
-        return supports(body, ids, request, cx, budget);
+        return supports(body, ids, request, Sweep::Taken, cx, budget);
     }
     let invalid = || super::topology(ids);
     let mut old = BTreeMap::new();
@@ -659,7 +1022,22 @@ pub(super) fn local(
         None
     };
     let base = pre.as_ref().map_or(body, |a| &a.body);
-    let moved = supports(base, ids, request, cx, budget)?;
+    let ways = ways([body, base], ids, request, cx, budget)?;
+    let ahead = windows_ahead(body, ids, &ways, cx, budget)?;
+    let sweep = if pre.is_none() && !windows && ahead.is_empty() {
+        Sweep::Taken
+    } else {
+        let mut met = ahead;
+        met.extend(old.keys().map(|w| w.1));
+        match passed_whole([body, base], ids, request, &ways, &met, cx, budget)? {
+            None => Sweep::Alone,
+            Some(pair) if pre.is_none() && matches!(request, Request::Motion(_)) => {
+                Sweep::Known(pair)
+            }
+            Some(pair) => return Err(may_pass(pair)),
+        }
+    };
+    let moved = supports(base, ids, request, sweep, cx, budget)?;
     let mut made = if let Some(pre) = pre {
         pre.then(moved)
     } else {
@@ -776,13 +1154,13 @@ fn discovery_obeys_the_callers_stop_and_allowance_even_without_a_window() {
     ));
     assert!(check.is_empty());
     assert!(matches!(
-        local(&block, &ids, request, cx, &mut Budget::new(0)),
+        local(&block, &ids, request, false, cx, &mut Budget::new(0)),
         Err(OffsetError::Exhausted)
     ));
     cx.stop.set();
     let mut work = Budget::unlimited();
     assert!(matches!(
-        local(&block, &ids, request, cx, &mut work),
+        local(&block, &ids, request, false, cx, &mut work),
         Err(OffsetError::Stopped)
     ));
     assert!(matches!(
@@ -864,4 +1242,33 @@ fn restoring_a_split_window_can_stop_before_the_last_write() {
     let mut none = Budget::unlimited();
     assert!(matches!(restore(&mut none, cx), Err(OffsetError::Stopped)));
     assert_eq!(none.used(), 0);
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_wall_holds_the_way_only_exactly() {
+    use scx_num::{frame::Frame, units::Length};
+    use scx_surface::{Cylinder, Plane};
+
+    let plane = |z: Vec3| {
+        let frame = Frame::new(Point3::new(10., 0., 0.), z, Vec3::Y).unwrap();
+        Surface::Plane(Plane::new(frame))
+    };
+    let rod = |z: Vec3| {
+        let frame = Frame::new(Point3::new(10., 0., 0.), z, Vec3::Y).unwrap();
+        Surface::Cylinder(Cylinder::new(frame, Length::from_mm(1.), Sense::Forward).unwrap())
+    };
+    for way in [Vec3::Z, -Vec3::Z] {
+        assert!(holds_way(&plane(Vec3::X), way));
+        assert!(holds_way(&rod(Vec3::Z), way));
+        // x = 10 - 9e-13 z: 1.8e-9 off over 2000.
+        assert!(!holds_way(&plane(Vec3::new(1., 0., 9e-13)), way));
+        assert!(!holds_way(&rod(Vec3::new(-9e-13, 0., 1.)), way));
+        assert!(!holds_way(&rod(Vec3::new(0., 9e-13, 1.)), way));
+    }
+    // A turned pair, square by its numbers.
+    assert!(holds_way(
+        &plane(Vec3::new(1., 0., -1.)),
+        Vec3::new(1., 0., 1.)
+    ));
 }

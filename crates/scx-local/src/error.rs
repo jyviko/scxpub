@@ -11,7 +11,8 @@ use core::fmt;
 
 use scx_bodyq::BodyqError;
 use scx_brep::{
-    Absent, EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull,
+    Absent, EdgeId, Entity, FaceId, FinishCause, OpenError, PcurveWriteError, ReverseError,
+    TableFull,
 };
 use scx_curve::CurveError;
 use scx_make::{EditableError, MakeError};
@@ -178,7 +179,7 @@ pub enum LocalDefect {
     /// A face's pcurves could not be written.
     Pcurves(PcurveWriteError),
     /// A sphere face taken to be run on over the flats that cut it off, whose cap could not be
-    /// written ([`crate::cap_run_on`]).
+    /// written ([`crate::ball_run_on`]).
     Cap {
         /// The sphere face.
         face: FaceId,
@@ -398,6 +399,15 @@ impl From<scx_surface::one_to_one::Halted> for LocalError {
 impl From<TableFull> for LocalError {
     fn from(e: TableFull) -> Self {
         Self::Defect(LocalDefect::Full(e))
+    }
+}
+
+impl From<OpenError> for LocalError {
+    fn from(e: OpenError) -> Self {
+        match e {
+            OpenError::Full(e) => e.into(),
+            OpenError::Absent(e) => e.into(),
+        }
     }
 }
 
@@ -658,11 +668,15 @@ impl fmt::Display for MoveRefusal {
             Self::Separates { .. } => {
                 f.write_str("the move would cut the body into separate pieces")
             }
+            Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
             Self::PassesAsNet { .. } => f.write_str(
                 "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and reading \
                  such a face as the analytic surface it is is turned off",
             ),
+            Self::PassesThrough { .. } => {
+                f.write_str("the move would take a face through another face of the body")
+            }
             Self::SweepsOverlap { .. } => f.write_str(
                 "one moved face adds material where another cuts it away, past other faces of \
                  the body; move them one at a time",

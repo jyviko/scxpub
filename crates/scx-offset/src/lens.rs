@@ -74,6 +74,17 @@
 //! ([`meet_oval`]), read the same way by a lower bound exact at its nearest point
 //! ([`Oval::below`], ledger-offset-42).
 //!
+//! **A notch's ceiling** (row PF7686): a plane lens between a bore and the round skin it breaks
+//! out of (a torus or a sphere, both about axes square to the plane within the angle
+//! tolerance, their lean enclosed), concave along the bore
+//! and convex along the skin. Moved in, the ceiling rises, the bore grows and the skin sinks,
+//! and the ceiling is gone once the skin over the whole grown bore lies below it
+//! ([`ceiling_lens`], closed form): for the tube of radius 8 about a circle of radius 30 less
+//! the bore of radius 0.7 along the axis at 38 from it, its ceiling 3 over the tube's centre
+//! plane, between 0.1 and 0.3. The body is the one without the ceiling, its bore run on through
+//! the skin, joined with the material over the ceiling; that material's offset is empty, so
+//! the offset is the other body's.
+//!
 //! A face the asked planes close as they pass it, by the pin's offset of faces' reading
 //! ([`crate::passes::closes`]: a chamfer beside a block's top lowered past it), is no lens
 //! here: the passes squeeze it out with every face closing beside it, where deleting it alone
@@ -106,17 +117,19 @@
 //! past their event too: ledger-offset-28 slice 2, ledger-offset-42 slice 1); a lens on a
 //! NURBS face whose neighbours meet in neither a circle nor a plane's ellipse; a round lens
 //! whose meet is neither a circle nor a plane's ellipse on a cylinder or cone; a strip on a
-//! curved face; a concave lens (a notch's ceiling: the shell builds the pin's slotted frustum
-//! by its own route); other neighbour pairs; and a collapsed face of other shapes.
+//! curved face; a notch's ceiling under another skin, a NURBS one among them (the shell
+//! builds the pin's slotted frustum by its own route); other neighbour pairs; and a collapsed
+//! face of other shapes.
 
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point_under, convex_along};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -511,20 +524,90 @@ pub(crate) fn empty(
             found = Some((f.id(), side));
             break;
         }
+        if let Some((o, n)) = outward_plane(f)
+            && let Some(bore) = ceiling_lens(body, f, asks, (o, n), tol)
+            && !closes()
+            && under_skin(body, f, bore, cx)?
+        {
+            found = Some((f.id(), Side::Ceiling));
+            break;
+        }
     }
     let Some((lens, side)) = found else {
         return Ok(None);
     };
-    let cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
+    let mut cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
         LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
         LocalError::Stopped => OffsetError::Stopped,
         e => OffsetError::Local(e),
     })?;
+    cut.report.closed = body
+        .face(lens)
+        .and_then(|f| shut(body, f, asks))
+        .into_iter()
+        .collect();
     Ok(Some(Lens {
         cut,
         face: lens,
         side,
     }))
+}
+
+/// The greatest height of two faces' meet along a normal, once moved.
+type Top = fn(&Brep, [FaceId; 2], &[(FaceId, Length)], Vec3) -> Option<f64>;
+
+/// The closing of the empty lens or strip `f`, as the report states it (row `PF7500`). Among
+/// planes it is read as the winding route's are ([`crate::used_up::closing`]): past a point
+/// more than two faces meet. Otherwise its two neighbours meet over it, and on a plane face the
+/// first moment that meet and the face's plane are one height is a ratio, where both heights go
+/// evenly with the distances. They do beside planes, a cylinder and a cone (whose section only
+/// scales about its apex), not beside a ball that moves or whose cutting plane does: its circle's
+/// radius is `√(R² - e²)`. There, and on a curved face, how far the move had gone is not told.
+fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Option<Closure> {
+    let far = crate::used_up::farthest(asks);
+    let one = crate::used_up::one_distance(asks, far);
+    let convex = crate::polygons::convex(body);
+    if let Some((used, after)) = crate::used_up::closing(body, f, asks, far, convex) {
+        return Some(Closure {
+            faces: vec![used],
+            after: one.then(|| Mm::new(after)),
+        });
+    }
+    let of_plane = |pair: [FaceId; 2], top: Top| {
+        let (o, n) = outward_plane(f)?;
+        let level = n.dot(o.to_vec());
+        let before = top(body, pair, &[], n)? - level;
+        let over = top(body, pair, asks, n)? - level - asked(asks, f.id());
+        (before > 0.0 && before > over).then(|| (before / (before - over)).min(1.0))
+    };
+    let evenly = |pair: [FaceId; 2]| {
+        let ball = moved(body, pair, &[]).is_none_or(|m| matches!(m.round, Round::Ball { .. }));
+        !ball || pair.iter().all(|&g| asked(asks, g) == 0.0)
+    };
+    let (pair, part) = if let Some(pair) = lens_of(f) {
+        (pair, of_plane(pair, meet_top).filter(|_| evenly(pair)))
+    } else {
+        strip_of(f)?
+            .into_iter()
+            .filter_map(|pair| Some((pair, Some(of_plane(pair, line_top)?))))
+            .reduce(|a, b| if b.1 < a.1 { b } else { a })?
+    };
+    let (mut at, mut corners) = (Vec3::ZERO, 0.0);
+    for u in f.uses() {
+        at += u.start().point().to_vec();
+        corners += 1.0;
+    }
+    let at = at / corners;
+    let own = asked(asks, f.id());
+    Some(Closure {
+        faces: vec![UsedUp {
+            face: f.id(),
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met: pair.to_vec(),
+            asked: (own != 0.0).then(|| Mm::new(own)),
+        }],
+        after: part.filter(|_| one).map(|t| Mm::new(t * far)),
+    })
 }
 
 /// The side of the plane face `f` (point `o`, outward normal `n`) moved by `asks`, where `f`
@@ -553,6 +636,188 @@ fn plane_lens(
         false
     };
     empty.then_some(Side::Plane { n, height })
+}
+
+/// The bore of the lens `f` (point `o`, outward normal `n`), the ceiling of a bore that breaks
+/// out of a round skin beside it, where `asks` leaves its offset empty (module docs, **A
+/// notch's ceiling**): a cylinder with its material outside and a torus or sphere with its
+/// material inside, each about an axis along `n` within the angle tolerance. `None` for other
+/// faces, and where the ceiling stays or is not shown to go.
+///
+/// Heights are taken into the material, against `n`, from the skin's centre. The most the sunk
+/// skin stands over the grown bore anywhere above the moved ceiling is bounded from above
+/// ([`Notch::over`]), every rounding, the bore's lean and the skin's outward. The ceiling goes
+/// where that bound is no higher than the moved ceiling: nothing of its offset is left; or
+/// higher by no more than `tol`, the section tolerance (two zones): what is left is thinner
+/// than an intersection is placed to, and is dropped as an allowance, not shown empty.
+fn ceiling_lens(
+    body: &Brep,
+    f: Face<'_>,
+    asks: &[(FaceId, Length)],
+    (o, n): (Point3, Vec3),
+    tol: f64,
+) -> Option<FaceId> {
+    let up = -n;
+    let [x, y] = lens_of(f)?.map(|g| body.face(g));
+    let (x, y) = (x?, y?);
+    let (hole, bore, skin) = match (x.surface(), y.surface()) {
+        (Surface::Cylinder(c), _) => (x, c, y),
+        (_, Surface::Cylinder(c)) => (y, c, x),
+        _ => return None,
+    };
+    // A sphere's axis is any: the plane's own.
+    let (at, own, major, tube, out) = match skin.surface() {
+        Surface::Torus(t) => (
+            t.frame().origin(),
+            t.frame().z().as_vec(),
+            t.major().mm(),
+            t.minor().mm(),
+            t.sense().sign() * out_sign(skin),
+        ),
+        Surface::Sphere(s) => (
+            s.frame().origin(),
+            up,
+            0.0,
+            s.radius().mm(),
+            s.sense().sign() * out_sign(skin),
+        ),
+        _ => return None,
+    };
+    let axis = bore.frame().z().as_vec();
+    let hollow = bore.sense().sign() * out_sign(hole) < 0.0;
+    let along = |a: Vec3| a.is_parallel_to(n, EFF_ZERO_RAD);
+    if out <= 0.0 || !hollow || !along(axis) || !along(own) {
+        return None;
+    }
+    let up = enclosed(up);
+    let (own, axis) = (enclosed(own), enclosed(axis));
+    let own = if dot(own, up).hi < 0.0 {
+        own.map(|c| Ivl::from(0.0) - c)
+    } else {
+        own
+    };
+    let from = apart(bore.frame().origin(), at);
+    let notch = Notch {
+        up,
+        axis,
+        from,
+        tilt: length([0, 1, 2].map(|i| part(own, i) - part(up, i))).hi,
+        major,
+    };
+    // Outward moves grow the skin and close the bore; the face's own is against the height.
+    let level = dot(apart(o, at), up);
+    let moved = level - Ivl::from(asked(asks, f.id()));
+    let (tube, radius) = (Ivl::from(tube), Ivl::from(bore.radius().mm()));
+    let sunk = tube + Ivl::from(asked(asks, skin.id()));
+    let grown = radius - Ivl::from(asked(asks, hole.id()));
+    if !(sunk.lo > tol && grown.lo > tol) {
+        return None;
+    }
+    let before = notch.over(tube, radius, level.lo)?;
+    let after = notch.over(sunk, grown, moved.lo)?;
+    ((before - level).lo > tol && (after - moved).hi <= tol).then(|| hole.id())
+}
+
+/// A bore beside a round skin, both within the angle tolerance of square to a plane, read from
+/// the skin's centre ([`ceiling_lens`]).
+struct Notch {
+    /// The plane's normal into the material.
+    up: [Ivl; 3],
+    /// The bore's axis, and a point on it from the skin's centre.
+    axis: [Ivl; 3],
+    from: [Ivl; 3],
+    /// How far apart the skin's own unit axis and `up` are.
+    tilt: f64,
+    /// The skin's major radius, zero for a sphere.
+    major: f64,
+}
+
+impl Notch {
+    /// The greatest height, over the skin's centre, of a point at `floor` or higher in both the
+    /// skin's solid of tube `r` and the bore's of radius `b`, enclosed; `None` where the two
+    /// are not shown to meet.
+    ///
+    /// The bore's axis runs by the height `z` through `L + z up`, square to `up`, with
+    /// `L = w - h up + (a / c - up) (z - h)` for its point `w`, `h = w . up` and `c = a . up`:
+    /// the same line whichever of its points `w` is. Only the heights from `floor` to the
+    /// skin's top count. The bore's section there is an ellipse about `L`, its half axes `b`
+    /// and `b / |c|`. The skin turned upright about its centre moves none of its points by more
+    /// than the farthest one's distance times `tilt`: by so much the distances from its axis
+    /// and the heights may differ.
+    fn over(&self, r: Ivl, b: Ivl, floor: f64) -> Option<Ivl> {
+        let far = (Ivl::from(self.major) + r).hi;
+        // The second part covers `up` not being of length one to the last digit.
+        let slip = (Ivl::from(far) * (Ivl::from(self.tilt) + Ivl::from(1e-15))).hi;
+        let top = round_up(r.hi + slip);
+        let z = Ivl::new(floor.min(top), top);
+        let c = dot(self.axis, self.up);
+        let h = dot(self.from, self.up);
+        let rise = z - h;
+        let off = length([0, 1, 2].map(|i| {
+            let (w, u, a) = (part(self.from, i), part(self.up, i), part(self.axis, i));
+            (w - h * u) + (a / c - u) * rise
+        }));
+        let wide = b / Ivl::new(c.mig(), c.mag());
+        // The distances from the skin's axis the section covers run at most from `off - wide`
+        // to `off + wide`, and at least from `off - b` to `off + b`. Their nearest to the
+        // skin's circle is then no nearer than `least` and no farther than `most`.
+        let (major, slack) = (Ivl::from(self.major), Ivl::from(slip));
+        let least = (off - wide - major).lo.max((major - off - wide).lo);
+        let most = (off - b - major).hi.max((major - off - b).hi);
+        let least = (Ivl::from(least.max(0.0)) - slack).lo.max(0.0);
+        let most = (Ivl::from(most.max(0.0)) + slack).hi;
+        let (hi, lo) = (
+            r.square() - Ivl::from(least).square(),
+            r.square() - Ivl::from(most).square(),
+        );
+        (lo.lo > 0.0).then(|| Ivl::new((lo.sqrt() - slack).lo, (hi.sqrt() + slack).hi))
+    }
+}
+
+/// `v` as it is, each part an interval of no width.
+fn enclosed(v: Vec3) -> [Ivl; 3] {
+    [v.x, v.y, v.z].map(Ivl::from)
+}
+
+/// `p - q`, enclosed.
+fn apart(p: Point3, q: Point3) -> [Ivl; 3] {
+    [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(p, q)| Ivl::from(p) - Ivl::from(q))
+}
+
+fn part(v: [Ivl; 3], i: usize) -> Ivl {
+    v.get(i).copied().unwrap_or(Ivl::whole())
+}
+
+fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    let [x, y, z] = [0, 1, 2].map(|i| part(a, i) * part(b, i));
+    x + y + z
+}
+
+fn length(v: [Ivl; 3]) -> Ivl {
+    let [x, y, z] = v.map(Ivl::square);
+    (x + y + z).sqrt()
+}
+
+/// Whether the lens `f` meets its bore `hole` concave and its other neighbour convex, each
+/// edge along its whole length.
+///
+/// # Errors
+///
+/// Those of [`convex`].
+fn under_skin(body: &Brep, f: Face<'_>, hole: FaceId, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+    let mut budget = cx.budget();
+    for u in f.loops().flat_map(scx_brep::Loop::uses) {
+        let e = u.edge();
+        let inner = e.fins().any(|x| x.face == hole);
+        match convex_along(body, e.id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
+            Ok(ConvexAlong::Concave) if inner => {}
+            Ok(ConvexAlong::Convex) if !inner => {}
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The side of the lens `f` on a sphere, a cylinder or a cone with its material inside, moved
@@ -1630,6 +1895,10 @@ enum Side {
         uv: Extent2d,
         keep: f64,
     },
+    /// A notch's ceiling ([`ceiling_lens`]): the grown bore meets the moved skin below the
+    /// moved ceiling all over, in closed form, so there is no material for the ceiling to
+    /// bound and nothing of the result is left to read.
+    Ceiling,
 }
 
 /// An empty lens deleted ([`empty`]).
@@ -1658,6 +1927,7 @@ impl Lens {
     ) -> Result<(), OffsetError> {
         let tol = done.resolution().xsect().mm();
         let shown = match &self.side {
+            Side::Ceiling => true,
             &Side::Plane { n, height } => done
                 .faces()
                 .all(|f| extent(f, n).is_some_and(|(_, hi)| hi <= height + tol)),
@@ -2012,5 +2282,47 @@ mod tests {
             convex(&b, face, &spent.cx(&doc)),
             Err(OffsetError::Exhausted)
         );
+    }
+
+    /// A ball of radius 10 kept under `z = -6` and inside `x = 7`: the small flat at `x = 7` has
+    /// a chord and an arc, and over it the ball and the level plane meet at `x = 8`. The ball
+    /// taken in 3.5 closes the flat at `10 - √85 = 0.78046`, no even way to `x = 2.5`: a ratio
+    /// says `3.5 / 5.5`. So the flat is named and no distance is told (row `PF7500`). The flat
+    /// itself moved out goes evenly: closed after 1 of 2.
+    #[test]
+    fn a_ball_taken_in_closes_a_flat_at_no_told_distance() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let ball = scx_make::sphere(&Frame::WORLD, Length::from_mm(10.0), cx)
+            .unwrap()
+            .body;
+        let corner = Frame::new(Point3::new(-20.0, -20.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let keep = scx_make::block(&corner, [27.0, 40.0, 14.0].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&ball, &keep, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let flat = b
+            .faces()
+            .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.x > 0.5))
+            .unwrap();
+        let round = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let told = |face: FaceId, by: f64| {
+            let closed = shut(&b, flat, &[(face, Length::from_mm(by))]).unwrap();
+            let [used] = &closed.faces[..] else {
+                panic!("{closed:?}")
+            };
+            assert_eq!(used.face, flat.id());
+            assert!(used.met.contains(&round));
+            closed.after.map(Mm::mm)
+        };
+        assert_eq!(told(round, -3.5), None);
+        assert!((told(flat.id(), 2.0).unwrap() - 1.0).abs() < 1e-9);
     }
 }

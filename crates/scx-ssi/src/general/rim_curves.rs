@@ -58,7 +58,7 @@ use super::region::{Region, may_share};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, in_contact,
-    is_within, normal, on_stretch, ordered, rims, rims_on, sides_touch,
+    in_one_contact, is_within, normal, on_stretch, ordered, rims, rims_on, sides_touch,
 };
 use super::shared::{line_on, slope};
 use super::touch_end::height_hessian;
@@ -69,20 +69,133 @@ use super::traced::{
 use super::{Known, key, settled};
 use crate::error::SsiError;
 
-/// What the sides leave where they give no answer: every point found on them where a curve
-/// of the intersection starts ([`Class::Start`]) and which is no part of a stretch's contact
-/// ([`in_contact`]), in the order found (row PF7324). The patches meet at each, so no later
-/// search of the pair may answer without it.
-pub(super) type Left = Vec<Point3>;
+/// A point the sides' search found where a curve of the intersection starts ([`Class::Start`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Start {
+    pub(super) point: Point3,
+    /// Whether the patches are compatible with a meeting there to rounding, a numerical check
+    /// ([`RimPoint::meets`]). Otherwise the search
+    /// stopped within the tolerance of the patch, where two nearly tangent patches are for a long
+    /// way beside a curve's end, and nothing says that a curve of its own is there.
+    pub(super) shown: bool,
+    /// Its parameters on the two patches, in the pair's own order.
+    pub(super) uv: [Point2; 2],
+}
 
-/// Whether the answer `t` has lost one of the starts `left`: it holds no curve and no region,
-/// and no touch within `tol` of that start. A touch answers for the start it is at alone.
-pub(super) fn loses(t: &Traced, left: &[Point3], tol: f64) -> bool {
-    t.branches.is_empty()
-        && t.coincident.is_empty()
-        && left
+/// What the sides leave where they give no answer: every start found on them which is no part of
+/// a stretch's contact ([`in_contact`]), in the order found (row PF7324).
+pub(super) type Left = Vec<Start>;
+
+/// The answer `t` held to the starts `left`: `None` where it has lost one (rows PF7324, PF7637).
+/// A touch within `tol` of a start answers for it, and so does a curve through it ([`on_branch`]);
+/// each answers for the starts it is at alone. A curve's end is no nearer a start for being within
+/// the march's reach for a seed: a second crossing may start three tolerances on.
+///
+/// - An answer with no curve has lost every start none of its touches is at.
+/// - An answer with a curve has lost a start the patches meet at ([`Start::shown`]) that is
+///   decided to be on none of its curves, unless `joined` says that the start is in one contact
+///   with the end of one ([`joined`]). Any other start it does not account for is neither shown to
+///   be a meeting it lacks nor shown to be none: the answer stands and owes that
+///   ([`Traced::start_unheld`]), beside whatever it owes already.
+/// - A start in one contact with a curve's end owes the same. Tangent sides stay within the
+///   tolerance for a way past a cusp and may go through the patch there more than once (the pin
+///   reads one touch); that no second curve leaves the contact into the patches is not shown.
+/// - An answer with a region is not asked: a start at the region's edge has no curve.
+pub(super) fn held(
+    mut t: Traced,
+    left: &[Start],
+    tol: f64,
+    joined: impl Fn(&Start, &[Branch], &mut Budget) -> Result<bool, Cut>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    if !t.coincident.is_empty() {
+        return Ok(Some(t));
+    }
+    for at in left {
+        if t.touches
             .iter()
-            .any(|&at| !t.touches.iter().any(|x| (x.point - at).length() <= tol))
+            .any(|x| (x.point - at.point).length() <= tol)
+        {
+            continue;
+        }
+        if t.branches.is_empty() {
+            return Ok(None);
+        }
+        match on_branch(at.point, &t.branches, tol, budget, stop) {
+            Ok(true) => {}
+            Ok(false) if at.shown => match joined(at, &t.branches, budget) {
+                Ok(true) => t.start_unheld = true,
+                Ok(false) | Err(Cut::Undecided) => return Ok(None),
+                Err(Cut::End(e)) => return Err(e),
+            },
+            Ok(false) | Err(Cut::Undecided) => t.start_unheld = true,
+            Err(Cut::End(e)) => return Err(e),
+        }
+    }
+    Ok(Some(t))
+}
+
+/// Whether `start` is in one contact with an end of one of `branches`, an answer of the pair: a
+/// side that passes both is within `tol` of the other patch all the way between the two
+/// ([`in_one_contact`]).
+// perf: the closed forms' images again, and a pcurve for each end within `tol` of the side, for a
+// start the patches meet at that is on no curve of an answer.
+pub(super) fn joined(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    (res, tol): (Resolution, f64),
+    start: &Start,
+    branches: &[Branch],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Cut> {
+    let Sides { images, .. } = Sides::imaged([a, b], [ae, be]);
+    let acc = [Accuracy::ZERO; 2];
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
+    let ends: Vec<(Point3, [Point2; 2])> = branches
+        .iter()
+        .flat_map(|b| {
+            let (lo, hi) = b.curve.knot_vector().ends();
+            let c = Curve::Nurbs(Arc::clone(&b.curve));
+            let [pa, pb] = &b.pcurves;
+            [lo, hi].map(|t| (c.point(t), pair.turned([pa.point(t), pb.point(t)])))
+        })
+        .collect();
+    let tol = Length::from_mm(tol);
+    in_one_contact(
+        (pair.s, pair.e),
+        (start.point, start.uv),
+        &ends,
+        res,
+        tol,
+        budget,
+        stop,
+    )
+}
+
+/// What the sides of the pair leave ([`Left`]) for an answer had without them, `kept` as in
+/// [`trace`].
+// perf: the sides' search and a classification of each point found, for an answer of a fitted
+// form that holds a curve.
+pub(super) fn starts(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    res: Resolution,
+    kept: Option<Sides>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Left, SsiError> {
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
+    let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
+    let found = match found {
+        Found::Apart(f) | Found::Unsettled(f) => Some(f),
+        Found::Read(f) => f,
+        Found::Unread => pair.rims(budget, stop)?,
+    };
+    found.map_or_else(|| Ok(Left::new()), |f| pair.left(&f, budget, stop))
 }
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
@@ -536,7 +649,11 @@ impl Pair<'_> {
                     let (at, tol) = ((self.s, self.e), Length::from_mm(self.tol));
                     match in_contact(at, p, &ends, self.res, tol, budget, stop) {
                         Ok(true) => {}
-                        Ok(false) | Err(Cut::Undecided) => left.push(p.point),
+                        Ok(false) | Err(Cut::Undecided) => left.push(Start {
+                            point: p.point,
+                            shown: p.meets,
+                            uv: p.uv,
+                        }),
                         Err(Cut::End(e)) => return Err(e),
                     }
                 }
@@ -1066,6 +1183,7 @@ impl Pair<'_> {
                 definitions: None,
                 walls: None,
                 read: None,
+                displaced: false,
             },
         })
     }

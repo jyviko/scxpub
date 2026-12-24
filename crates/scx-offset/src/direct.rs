@@ -21,11 +21,16 @@
 //! the notch between them.
 //!
 //! The rule for a planar end moved past a parallel shoulder holds for
-//! these direct moves of a solid. An end that grows the solid moves
-//! alone: it adds its own footprint swept the whole way, and the
-//! shoulder it passes stays (row PF7508). They are one face only where
-//! the two are level. An end pulled back into the stock still takes the
-//! shoulder with it once the step between them has closed.
+//! these direct moves of a solid, in both directions. The end keeps its
+//! own footprint, swept the whole way: growing the solid it adds that
+//! sweep (row PF7508), pulled back into the stock it cuts it (row PF7643,
+//! ruling D129). The shoulder it passes, which nobody picked, stays. They
+//! are one face only where the two are level. Pulled back it cuts its own
+//! lump alone, and plane walls that lean run on, so the section changes.
+//! A pull that would part its lump and meets only the far side of it is
+//! refused here, `Separates`, as the local move refuses it. The face
+//! offset returns the pieces, and so do both where the end passes a
+//! shoulder on the way.
 //!
 //! A single bore may cross straight or circular risers and open corners
 //! in stock with a common interior section (up to two supports at
@@ -36,6 +41,8 @@
 //! On a round bar with square ends, a shallow side flat can lose
 //! or recover a chord at either end, or disappear at the last one.
 //! Other flats must stay clear of its sweep.
+//! A cap that passes a whole conical band (a chamfer or a countersink)
+//! goes on along the cylinder behind it, short of its far rim (`rim`).
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -49,7 +56,7 @@ use scx_brep::{
     Brep, Entity, FaceId, Origin, Origins,
     op::{Cx, Done},
 };
-use scx_local::{LocalRefusal, Motion, Moved, ReplaceRefusal};
+use scx_local::{LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
 use scx_num::{math::Affine, units::Length, vector3d::Vec3};
 use scx_surface::Surface;
 
@@ -58,7 +65,10 @@ use crate::breakthrough::Read;
 
 mod end;
 mod feature;
+mod lip;
+pub(crate) mod pull;
 mod return_bevel;
+mod rim;
 mod separated;
 mod shoulder;
 mod slide;
@@ -641,6 +651,17 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    if !closes && let Some(mut healed) = rim::heal(body, faces, request, cx, &mut budget)? {
+        // Account for both searches and closing the old land once.
+        healed.report = scx_brep::op::Report {
+            work: budget.used(),
+            ..healed.report
+        };
+        let moved = cx.metered(&mut budget, |cx| {
+            construct(&healed.body, faces, request, false, cx)
+        })?;
+        return Ok(healed.then(moved));
+    }
     let scan = budget.used();
     let mut made = cx.metered(&mut budget, |cx| {
         construct(body, faces, request, closes, cx)
@@ -691,6 +712,34 @@ fn construct(
         Request::Motion(Motion::Translate(v)) => Some(v),
         Request::Motion(_) => None,
     };
+    // A planar end pulled back past a face it becomes flush with. No
+    // bevel ends here: its walls are square to it.
+    if let Some(asks) = levels(body, faces, request)
+        && let Some(made) = cx.metered(&mut remaining, |cx| pull::past_flush(body, &asks, cx))?
+    {
+        let parted = pull::parted(body, &asks, &made);
+        if !parted.is_empty() {
+            return Err(OffsetError::Local(
+                LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+            ));
+        }
+        return Ok(own(made));
+    }
+    // One whose walls lean runs them on into the stock, as the face
+    // offset does.
+    if let Some(asks) = levels(body, faces, request)
+        && pull::leans(body, &asks)
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            &mut remaining,
+            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
     if let [id] = faces
         && let Some(s) = body.face(*id).map(scx_brep::Face::surface)
     {
@@ -701,10 +750,11 @@ fn construct(
             }
             _ => None,
         };
+        let prior = remaining.used();
         if let Some(made) = cx.metered(&mut remaining, |cx| {
             step_bevel::travel(body, *id, request, target.as_ref(), cx)
         })? {
-            return Ok(own(made));
+            return Ok(include(own(made), prior));
         }
         let prior = remaining.used();
         if matches!(s, Surface::Plane(_))
@@ -730,6 +780,15 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
+    // A pair with a face moved out; the next takes only pairs moved in.
+    if let [a, b] = faces {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::paired(body, [*a, *b], request, cx)
+        })? {
+            return Ok(include(own(made), prior));
+        }
+    }
     if faces.len() == 2 {
         // perf: read for every pair of planes moved in. On a plain block
         // 0.6% of the edit, where a recess stays clear 0.2%.
@@ -751,6 +810,12 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
+    if let ([a, z], Request::Motion(Motion::Translate(v))) = (faces, request) {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| lip::carry(body, [*a, *z], v, cx))? {
+            return Ok(include(made, prior));
+        }
+    }
     let prior = remaining.used();
     if let Some(v) = shift
         && v.is_finite()
@@ -761,7 +826,7 @@ fn construct(
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    let mut made = window::local(body, faces, request, cx, &mut remaining)?;
+    let mut made = window::local(body, faces, request, false, cx, &mut remaining)?;
     made.report = scx_brep::op::Report {
         work: remaining.used() - prior,
         ..made.report
@@ -869,7 +934,23 @@ fn support_chart(
                 }
             })
             .ok_or_else(invalid)?;
-        draft.write_pcurves(piece, cx.doc).map_err(|_| invalid())?;
+        // Beside a rim a section can keep an edge that lies on the plane
+        // within the resolution only. Its pcurve is a proved fit.
+        let before = budget.used();
+        let fit = draft
+            .write_pcurves_fitting(piece, cx.doc, scx_brep::op::Proofs::Prove, budget, cx.stop)
+            .map_err(|e| match e {
+                scx_brep::PcurveWriteError::Fit { cause, .. } => match cause {
+                    scx_brep::FitCause::Stopped => OffsetError::Stopped,
+                    scx_brep::FitCause::Exhausted(_) => OffsetError::Exhausted,
+                    _ => invalid(),
+                },
+                _ => invalid(),
+            });
+        cx.scratch.note_charged(budget.used() - before);
+        if !fit?.iter().all(|u| u.proved && u.raise.is_none()) {
+            return Err(invalid());
+        }
     }
     tick(cx, budget)?;
     let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;
@@ -930,13 +1011,17 @@ fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceI
         Request::Supports(with) => with
             .iter()
             .map(|(f, new)| {
-                let (at, n) = plane(*f)?;
+                let (_, n) = plane(*f)?;
                 let Surface::Plane(to) = new else {
                     return None;
                 };
-                let d = n.dot(to.frame().origin() - at);
-                parallel_target(b, b.face(*f)?.surface(), new, n * d)
-                    .then_some((*f, Length::from_mm(d)))
+                // Read at the face. The new plane's origin may lie far off, where a turn
+                // too small to matter here has moved it by many zones.
+                let face = b.face(*f)?;
+                let at = face.uses().next()?.start().point();
+                let m = to.frame().z().as_vec();
+                let d = m.dot(to.frame().origin() - at) / m.dot(n);
+                parallel_target(b, face.surface(), new, n * d).then_some((*f, Length::from_mm(d)))
             })
             .collect(),
     }

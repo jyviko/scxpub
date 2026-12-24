@@ -29,7 +29,7 @@
 //             edges) / cap1 (the 16 end-cap edges) / root_vertex / hole_vertex (the 3 at one
 //             end-cap corner) / all (the design: 48); r the round's radius
 // It opens untwisted, all 48 edges rounded: both kernels build that, and it checks clean when
-// proved. The design is the same at twist = 90 (point `design`): scx refuses it (PF6367).
+// proved. The design is the same at twist = 90 (point `design`), 1196.454102 by level slices.
 //
 // Truth (re-derived for PF6366, not taken from the drop):
 //   A = pi rc^2 + 4 spike - middle = 120.677966735 (t 10 w 2 rc 6): spike = the lens' tip beyond
@@ -130,7 +130,10 @@ let pth = if path == "line" {
     spline_path([[0.0, 0.0, 0.0], [bend, 0.0, len / 2.0], [0.0, 0.0, len]])
 };
 let body = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), section, pth, #{ twist: twist, scale: scale });
-let sides = if shape == "lens" { 4 } else if hole == "on" { 16 } else { 12 };
+// the lens' two arcs are each drawn in two pieces: one wall an arc where a law or a free-form path
+// carries the section (PF7381, as the pin), else a wall a piece
+let joined = path == "spline" || path == "helix_fit" || twist != 0.0 || scale != 1.0;
+let sides = if shape == "lens" { if joined { 2 } else { 4 } } else if hole == "on" { 16 } else { 12 };
 if path == "arc" && rp <= t {
     // the section reaches the bend's axis: what passes it sweeps out a piece of its own
     expect(body, #{ check: "clean" });

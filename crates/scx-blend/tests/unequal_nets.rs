@@ -19,7 +19,7 @@ use scx_blend::{
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -504,6 +504,79 @@ fn a_corner_under_a_bowed_top_is_rolled_round() {
     }
 }
 
+/// Row `PF7949`: the pair alone under a bowed top. Under a flat one two rounds of 2 mitred at the
+/// corner take `36 s + 8/3`, `s = 4 - pi` a round's section: 20 mm of each, less what both take
+/// near the corner. To first order in the bow each ball rises with the top where it touches it,
+/// 2 from its edge: with `B(t) = t (20 - t) / 100` that takes `2 B(x) (B(y) - B(2))` more over
+/// `0 < y < 2`, `y < x < 20`, whose integral is -9.2014222.
+#[test]
+fn a_pair_under_a_bowed_top_is_mitred() {
+    let c = plate(20.0);
+    for bow in [1e-6, -1.5e-5, 1e-3, -1e-3, 1e-2, -1e-2] {
+        let net = bowed(twin(&c.body), [10.0, 10.0, 20.0], [0.0, 0.0, 1.0], bow);
+        for (mode, s) in settings() {
+            let name = format!("bow {bow:e} {mode}");
+            let pair = BlendAsk {
+                edges: vec![edge_at(&net, c.at[0]), edge_at(&net, c.at[1])],
+                size: Size::Radius(mm(2.0)),
+                section: Section::Circle,
+            };
+            let o = with_cx(&s, |cx| blend(&net, &[pair], cx));
+            let o = o.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(o.done.body.faces().count(), 8, "{name}");
+            let want = 36.0 * (4.0 - PI) + 8.0 / 3.0 - 9.201_422_2 * bow;
+            let off = vol(&net) - vol(&o.done.body) - want;
+            assert!(
+                off.abs() <= slack(&net) + 10.0 * bow * bow,
+                "{name}: {off:e}"
+            );
+            let found = with_cx(&s, |cx| scx_check::check(&o.done.body, cx, Scope::Full)).unwrap();
+            assert_eq!(found.class, Class::Solid, "{name}");
+            assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+            assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
+        }
+    }
+}
+
+/// The edge between the pair's two pieces, from `(2, 3, 20)` to `(0, 3, 18)`: each use's record
+/// covers what its face stands off the edge, read at 257 points. Beside a side bowed in one of
+/// them stands off by a quarter of the bow at least; beside one bowed out the pieces meet.
+fn joint_is_recorded(body: &Brep, bow: f64, name: &str) {
+    let near = |p: Point3, q: [f64; 3]| (p - Point3::new(q[0], q[1], q[2])).length() < 1e-3;
+    let ends = |e: &scx_brep::Edge<'_>| [e.start().point(), e.end().point()];
+    let joint = |e: &scx_brep::Edge<'_>| {
+        let [a, b] = ends(e);
+        let (top, low) = ([2.0, 3.0, 20.0], [0.0, 3.0, 18.0]);
+        near(a, top) && near(b, low) || near(b, top) && near(a, low)
+    };
+    let edge = body.edges().find(joint).unwrap();
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        panic!("{name}: no curve");
+    };
+    let mut widest = 0.0_f64;
+    for u in edge.uses() {
+        let UseGeom::Pcurve {
+            curve: pc,
+            interval,
+        } = u.geom()
+        else {
+            panic!("{name}: no pcurve");
+        };
+        let off = (0..=256)
+            .map(|i| interval.evaluate(f64::from(i) / 256.0))
+            .map(|t| (u.face().surface().point(pc.point(t)) - curve.point(t)).length())
+            .fold(0.0, f64::max);
+        let held = u.bound().map_or(1e-12, |r| r.acc.length().mm());
+        assert!(off <= held, "{name}: {off:e} past {held:e}");
+        widest = widest.max(off);
+    }
+    if bow < 0.0 {
+        assert!(widest > -bow / 4.0, "{name}: {widest:e}");
+    } else {
+        assert!(widest < 1e-12, "{name}: {widest:e}");
+    }
+}
+
 /// What the larger odd round takes more, to first order, per mm its side wall is bowed out: the
 /// bow over the wall it takes away, less the bow's push on the rounds (each ball's centre moves
 /// with the wall where it touches it), integrated without the kernel. The same sum for a bowed
@@ -512,13 +585,13 @@ const SIDE: f64 = -14.314_219;
 
 /// Row `PF7761`: a side wall bowed out, by less and by more than the tolerance (5e-6). Under
 /// `Sample` the round along it is fitted, and meets the pair's piece at the fit's angle: the
-/// second pass rolls on over it, as over any joint within the pin's tangency tolerance. (Some
-/// other bows, 1.5e-5 inward among them, are refused by the passes, `Rib` or a rail not
-/// decided, as main's fill refused them all.)
+/// second pass rolls on over it, as over any joint within the pin's tangency tolerance. Bowed in by
+/// 1.5e-5 to 2e-5 (row `PF7872`) the pair's two pieces stand 5.1e-6 to 7.3e-6 apart at the joint,
+/// past a fit's tolerance and within a join's.
 #[test]
 fn a_corner_beside_a_bowed_side_is_rolled_round() {
     let c = plate(20.0);
-    for size in [1e-7, 1e-6, 4e-6, 3e-5] {
+    for size in [1e-7, 1e-6, 4e-6, 1.5e-5, 2e-5, 3e-5] {
         for bow in [size, -size] {
             let net = bowed(twin(&c.body), [10.0, 0.0, 10.0], [0.0, -1.0, 0.0], bow);
             for (mode, s) in settings().into_iter().skip(1).step_by(2) {
@@ -531,6 +604,14 @@ fn a_corner_beside_a_bowed_side_is_rolled_round() {
                     off.abs() <= slack(&net) + 10.0 * size * size,
                     "{name}: {off:e}"
                 );
+                if (1.2e-5..2.5e-5).contains(&size) {
+                    joint_is_recorded(&o.done.body, bow, &name);
+                    let found =
+                        with_cx(&s, |cx| scx_check::check(&o.done.body, cx, Scope::Full)).unwrap();
+                    assert_eq!(found.class, Class::Solid, "{name}");
+                    assert!(found.list.is_empty(), "{name}: {:?}", found.list);
+                    assert!(found.undecided.is_empty(), "{name}: {:?}", found.undecided);
+                }
             }
         }
     }
