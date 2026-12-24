@@ -53,6 +53,8 @@ enum Read {
     Sign(i32),
     /// The sign of its derivative along the side, and where the piece is on the plane.
     Way(i32, [Ivl; 2]),
+    /// None of these: the piece is too long to tell.
+    Long,
 }
 
 fn iv(v: Vec3) -> Vec3<Ivl> {
@@ -263,16 +265,16 @@ fn crossings(
     while let Some((lo, hi, more)) = left.pop() {
         let read = piece(disc, s, side, (lo, hi), t, own)?;
         match (read, run) {
-            (Some(Read::Off), None) => last = None,
-            (Some(Read::Sign(now)), None) => last = Some(now),
-            (Some(Read::Sign(now)), Some((_, x))) => {
+            (Read::Off, None) => last = None,
+            (Read::Sign(now), None) => last = Some(now),
+            (Read::Sign(now), Some((_, x))) => {
                 if last? != now {
                     found.push(x);
                 }
                 (last, run) = (Some(now), None);
             }
-            (Some(Read::Way(way, x)), None) if last.is_some() => run = Some((way, x)),
-            (Some(Read::Way(way, [p, q])), Some((before, [x, y]))) if way == before => {
+            (Read::Way(way, x), None) if last.is_some() => run = Some((way, x)),
+            (Read::Way(way, [p, q]), Some((before, [x, y]))) if way == before => {
                 run = Some((way, [x.hull(p), y.hull(q)]));
             }
             // a crossing that may be on the disc's rim, at a side's end or where the side turns
@@ -289,8 +291,7 @@ fn crossings(
     run.is_none().then_some(found)
 }
 
-/// What `side` is over `lo..hi`; `Some(None)` where the piece is too long to tell, `None` where the
-/// surface has no enclosure there.
+/// What `side` is over `lo..hi`; `None` where the surface has no enclosure there.
 fn piece(
     disc: &Disc,
     s: &Surface,
@@ -298,24 +299,28 @@ fn piece(
     (lo, hi): (f64, f64),
     t: &TouchEnd,
     own: f64,
-) -> Option<Option<Read>> {
+) -> Option<Read> {
     let j = s.jet1_over(side.part(lo, hi)?)?;
     let far = {
         let d = j.p - iv(Vec3::new(t.point.x, t.point.y, t.point.z));
         (d.x.square() + d.y.square() + d.z.square()).sqrt()
     };
     if far.lo > t.held || (own > 0.0 && far.hi <= own) {
-        return Some(Some(Read::Off));
+        return Some(Read::Off);
     }
     let (x, _) = disc.place(&j);
     let (f, slope) = disc.over(x);
     if sign(f) != 0 {
-        return Some(Some(Read::Sign(sign(f))));
+        return Some(Read::Sign(sign(f)));
     }
     let along = if side.axis == 0 { j.sv } else { j.su };
     let [e1, e2, _] = disc.frame;
     let way = sign(dot(slope, [along.dot(e1), along.dot(e2)]));
-    Some((way != 0 && far.hi <= t.held).then_some(Read::Way(way, x)))
+    Some(if way != 0 && far.hi <= t.held {
+        Read::Way(way, x)
+    } else {
+        Read::Long
+    })
 }
 
 /// Whether the point of `s` over the places `x` is in its extent `e`: from the foot `uv` no
