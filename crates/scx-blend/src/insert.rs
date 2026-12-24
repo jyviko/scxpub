@@ -34709,7 +34709,10 @@ mod tests {
         let sampled = Basis::Sampled {
             owed: Owed::RailEnd,
         };
-        assert_eq!(after(Some(sampled)), (false, acc(1e-6), sampled));
+        // two proofs, both kept (row PF7569)
+        let both = sampled.join(deferred);
+        assert_eq!(both.debts().iter().collect::<Vec<_>>(), [sampled, deferred]);
+        assert_eq!(after(Some(sampled)), (false, acc(1e-6), both));
     }
 
     /// Row PF2279 (the pin's blend edge accuracy, `fillet_executive/p2.rs:821-830`): an edge

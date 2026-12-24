@@ -267,21 +267,25 @@ fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
         assert!((t.minor().mm() - r).abs() < 1e-12, "{t:?}");
         // the pin's 11 less its wall split at the cylinder's seam
         assert_eq!(out.faces().count(), 10, "h {h} r {r}");
-        // no retry owed on an edge of the result; the split of the roll's region tool owes its own retry, cut away with
-        // the tool's edges, which the result states at body level (row PF3476)
-        let retried = WarningKind::Sampled {
-            owed: Owed::ScxRetry,
-        };
-        assert!(
-            !got.done
+        // the split of the roll's region tool owes its own retry, cut away with the tool's edges,
+        // which the result states at body level (row PF3476). An edge of the result states a retry
+        // only beside its own foot's proof, which hid it before row PF7569
+        let owes = |entity: Entity, kind: Owed| {
+            got.done
                 .report
                 .warnings
                 .iter()
-                .any(|w| w.kind == retried
-                    && matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_))),
-            "h {h} r {r}: {:?}",
-            got.done.report.warnings
-        );
+                .any(|w| w.entity == entity && w.kind == WarningKind::Sampled { owed: kind })
+        };
+        for w in &got.done.report.warnings {
+            assert!(
+                !(matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_))
+                    && owes(w.entity, Owed::ScxRetry))
+                    || owes(w.entity, Owed::NurbsEdgeFoot),
+                "h {h} r {r}: {:?}",
+                got.done.report.warnings
+            );
+        }
     }
 }
 
