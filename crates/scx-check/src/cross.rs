@@ -693,9 +693,7 @@
 //! (row PF2470) and the remaining intersection is scored against the vertex reach, except
 //! that two flat faces (planes, or nets proved flat) at an angle are asked whole, as their
 //! planes ([`crossing_planes`], row `PF6386`): the strips would take a contact along a rim
-//! from that vertex with them. A point that scores a touch there is the vertex's own where the
-//! rims, asked then, are clear (row `PF7363`: a corner whose edge leaves a plane at a small
-//! angle is within the allowance of it for longer than the vertex reaches). On any other traced pair the rims are asked first, by their
+//! from that vertex with them. On any other traced pair the rims are asked first, by their
 //! distance from the other face (module `rims`, row `PF6988`): where they are clear a branch
 //! beside one is on its way out from the vertex, and no contact (row `PF7315`).
 //!
@@ -4016,15 +4014,6 @@ fn pair<'n, 'b: 'n>(
         asked
     };
     let reach = Length::from_mm(allowed);
-    // perf: the rims of two flat faces are asked only where a point of theirs scores a touch.
-    if closed.is_some() && matches!(touched, Outcome::Over { .. }) {
-        let (rims, at) = (edges.each_ref().map(|b| &***b), [allowed, size]);
-        match rims::ask(body, [a, b], rims, corners_of(), at, budget, stop) {
-            Ok(rims::Rims::Clear) => return Ok(()),
-            Ok(_) => {}
-            Err(h) => return halt(h, touch_open, out),
-        }
-    }
     match touched {
         Outcome::Clean => return left_open(&asked, out),
         Outcome::Over { witness, .. }
