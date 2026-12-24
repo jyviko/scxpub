@@ -6542,7 +6542,7 @@ fn edge_dips(
                     .filter(|&j| j != i)
                     .filter_map(|j| points.get(j))
                     .all(|x| x.at.distance(q.at) > held);
-                if clear && depth == Dip::Under {
+                if clear && depth.recorded() {
                     dips.push(DipLens {
                         point: i,
                         faces: t.faces,
@@ -10095,7 +10095,7 @@ fn sections(
                             proved: true,
                             rim,
                             depth,
-                        }) => match (ends, (depth == Some(Dip::Under)).then_some(faces)) {
+                        }) => match (ends, depth.is_some_and(Dip::recorded).then_some(faces)) {
                             ([Some(i), None], gone) if i != point => {
                                 spreads.push((point, by, gone, Some(end)));
                                 Some([i, point])
@@ -10120,7 +10120,7 @@ fn sections(
                             // the dip is a crossing, refused here as before.
                             ([Some(i), None] | [None, Some(i)], gone)
                                 if i == point
-                                    && (rim || matches!(depth, Some(Dip::Exact | Dip::Under))) =>
+                                    && (rim || depth.is_some_and(|d| d < Dip::AtZone)) =>
                             {
                                 spreads.push((point, by, gone, Some(end)));
                                 continue;
@@ -11013,18 +11013,31 @@ struct Spread {
 /// (PF3435, the coordinator's 12-12 "point touch vs crossing" and "inside the coincidence"
 /// rulings: the lens is classed by its thickness, the depth `d` the edge dips past the face,
 /// not by its chord or its lean).
-/// Ordered by depth: `Exact < Under < AtZone`.
+/// Ordered by depth: `Exact < Unread < Under < AtZone`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Dip {
     /// Within what the operands cannot tell apart ([`crate::points::own_accuracies`]): an
     /// exact touch; the point stands for it and nothing is removed.
     Exact,
-    /// Past that but under the resolution: a lens thinner than the resolution, gone. The
+    /// Proved under the resolution, but neither within what the operands cannot tell apart
+    /// nor past it: the two are too near for a distance's rounding to say (row PF7383). Named
+    /// and recorded as [`Dip::Under`] is, as the lens is at most what the record says either
+    /// way; never called an exact touch.
+    Unread,
+    /// Proved past that but under the resolution: a lens thinner than the resolution, gone. The
     /// point stands for it, and the result names the pieces beside it and records it
     /// ([`FaceFace::dips`]).
     Under,
     /// Not proved under the resolution: a true crossing, built as one, not as the point.
     AtZone,
+}
+
+impl Dip {
+    /// Whether the point stands for a lens the result has to name and record: one there is, or
+    /// one not proved to be none.
+    const fn recorded(self) -> bool {
+        matches!(self, Self::Unread | Self::Under)
+    }
 }
 
 /// The depth class ([`Dip`]) of the dip a tangent merged point `q` stands for between the
@@ -11144,6 +11157,10 @@ fn crossings_depth(
 /// point to a crossing, so its largest distance from the face is the dip's depth `d`. The
 /// one depth reading stage 4 makes of a proved dip: every route that collapses a dip to its
 /// tangent point ([`spread_end`]) classes it here.
+///
+/// Each class is what a search proved of the whole stretch: its upper end for `Exact` and for
+/// under the resolution, a point's lower end past `own` for `Under`. `own` may be as small as
+/// a distance's rounding, where the search ends undecided ([`Dip::Unread`]).
 // perf: at most two more curve-surface gap searches per proved dip, each to a smaller aim
 // than the one that proved it; nothing where the proof already decides the class.
 #[expect(clippy::too_many_arguments, reason = "the dip's read-only context")]
@@ -11161,20 +11178,36 @@ fn dip_depth(
 ) -> Result<Dip, BooleanError> {
     let own = crate::points::own_accuracies(ops, side, ed, None, face, at, length);
     let zone = ops.a.resolution().zone().mm();
-    let under = |aim: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
-        match curve_surface_gap(e, over, face.surface(), Aim::Against(aim), budget, stop) {
-            Ok(gap) => Ok(gap.upper() < aim),
-            Err(GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            }) => Err(BooleanError::Cancelled),
-            Err(_) => Ok(false),
-        }
+    // The stretch's bracket once it decides `aim`, `None` where the search could not.
+    let against =
+        |aim: f64, budget: &mut Budget| -> Result<Option<scx_surface::Bracket>, BooleanError> {
+            match curve_surface_gap(e, over, face.surface(), Aim::Against(aim), budget, stop) {
+                Ok(gap) => Ok(Some(gap)),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => Err(BooleanError::Cancelled),
+                Err(_) => Ok(None),
+            }
+        };
+    if proved.upper() <= own {
+        return Ok(Dip::Exact);
+    }
+    let past = if proved.lower() > own {
+        Some(true)
+    } else if own < zone {
+        against(own, budget)?.and_then(|gap| gap.exceeds(own))
+    } else {
+        None
     };
-    if proved.upper() <= own || (own < zone && under(own, budget)?) {
+    if past == Some(false) {
         Ok(Dip::Exact)
-    } else if proved.upper() < zone || under(zone, budget)? {
-        Ok(Dip::Under)
+    } else if proved.upper() < zone || against(zone, budget)?.is_some_and(|g| g.upper() < zone) {
+        Ok(if past == Some(true) {
+            Dip::Under
+        } else {
+            Dip::Unread
+        })
     } else {
         Ok(Dip::AtZone)
     }
@@ -15815,6 +15848,102 @@ mod place_tests {
         assert_eq!(on_face(of, p, None, &mut budget, &stop).unwrap(), p);
         // the foot is within the reach of the edge on y = 1, the sample in space is not
         assert!(1.0 - span.y < 1e-5 && p.distance(Point3::new(0.5, 1.0, 1.0)) > 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod dip_depth_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    use scx_brep::Document;
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Aim;
+    use scx_testkit::bodies::made::block;
+
+    use super::{Dip, curve_surface_gap, dip_depth, dip_stretch};
+    use crate::geom::{Operands, Side};
+
+    /// The class of the dip about `u = 0` of the edge `z = -(1 - u^2) (at0 + more u^2)` into the
+    /// top, `z = 0`, of a block 20 wide, crossing it at `u = 1` and `-1` alone.
+    fn class(at0: f64, more: f64) -> Dip {
+        let doc = Document::default();
+        let corner = Frame::new(Point3::new(0.0, 0.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&corner, [Length::from_mm(20.0); 3], &doc).unwrap();
+        let (body, top) = (made.body, made.faces.top);
+        let ops = Operands { a: &body, b: &body };
+        let a = 0.5 * ops.capture();
+        // The quartic's Bezier heights over `u` from -1.5 to 1.5: the mean of `x^2` and of
+        // `x^4` over the ways to pick 1.5 and -1.5 (the blossom).
+        let points = (0..5_i32)
+            .map(|i| {
+                let ends: Vec<f64> = (0..4).map(|k| if k < i { 1.5 } else { -1.5 }).collect();
+                let pairs: f64 = (0..4)
+                    .flat_map(|k| (k + 1..4).map(move |l| (k, l)))
+                    .map(|(k, l)| ends[k] * ends[l])
+                    .sum::<f64>()
+                    / 6.0;
+                let all: f64 = ends.iter().product();
+                let z = -at0 + (at0 - more) * pairs + more * all;
+                [10.0 + a * 0.25 * ends.iter().sum::<f64>(), 10.0, z]
+            })
+            .collect();
+        let knots = KnotVector::new(4, [[0.0; 5], [1.0; 5]].concat()).unwrap();
+        let e = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let face = body.face(top).unwrap();
+        let edge = body.edges().next().unwrap();
+        let on = dip_stretch(
+            face,
+            Side::A,
+            &e,
+            &over,
+            0.5,
+            ops.capture(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .unwrap_or_else(|| panic!("{at0} {more}: no stretch"));
+        assert!(
+            on.min() < 1.0 / 6.0 + 1e-3 && on.max() > 5.0 / 6.0 - 1e-3,
+            "{on:?}"
+        );
+        let zone = Aim::Against(1e-5);
+        let proved = curve_surface_gap(&e, &on, face.surface(), zone, &mut budget, &stop).unwrap();
+        let near = (e.point(0.5), a);
+        let got = dip_depth(
+            ops,
+            Side::B,
+            edge,
+            &e,
+            &on,
+            face,
+            near,
+            proved,
+            &mut budget,
+            &stop,
+        );
+        assert!(budget.used() < 1 << 18, "{} units", budget.used());
+        got.unwrap()
+    }
+
+    /// Row PF7383: a dip shallowest at its middle, 1e-15, and 1e-9 deep beside it, is no exact
+    /// touch; one nowhere deeper than rounding ends the search, never as a lens proved there.
+    #[test]
+    fn a_dip_is_classed_by_its_whole_stretch_and_one_at_rounding_ends() {
+        assert_eq!(class(1e-15, 4e-9), Dip::Under);
+        // Deepest at the middle. Not a parabola: the walk's first step ends at its crossing to the
+        // last bit, and the next one runs off this edge.
+        assert_eq!(class(2e-12, 1e-12), Dip::Under);
+        let least = class(2e-15, 1e-15);
+        assert!(matches!(least, Dip::Exact | Dip::Unread), "{least:?}");
     }
 }
 
