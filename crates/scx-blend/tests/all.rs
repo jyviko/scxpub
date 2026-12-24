@@ -517,6 +517,7 @@ mod swallowed_shells;
 mod swept_rounded_block;
 mod swept_turn;
 mod tab_ring_mitre;
+mod taken_at_limit;
 mod taken_whole;
 mod tangent_chain_closed_edge;
 mod tangent_chain_wide_faces;

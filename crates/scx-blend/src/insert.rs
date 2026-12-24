@@ -129,6 +129,7 @@ use crate::rollover::normal_at;
 use crate::setback::flat_on::normal_inside;
 use crate::strip::{StripRail, Stripped, carried_on, rail_of};
 use crate::strip_end::leaving;
+use crate::taken_whole::Taken;
 use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
 use crate::{
@@ -4341,9 +4342,12 @@ fn blend_asked(
         return Err(refused);
     }
     // a convex polygon face its blends take whole, refused naming the depth that leaves some
-    // of it (pin #2401, `refuse_polygons_taken_whole`)
-    if let Some(refused) = crate::taken_whole::taken_whole(body, asks, cx)? {
-        return Err(refused);
+    // of it (pin #2401, `refuse_polygons_taken_whole`); at that depth itself mitred blends
+    // build the face's ridge or apex (row `PF7618`)
+    match crate::taken_whole::taken_whole(body, asks, mitres_free(opts), cx)? {
+        Taken::No => {}
+        Taken::AtLimit(sizes) => return blend_at_limit(body, asks, &sizes, opts, cx),
+        Taken::Refused(refused) => return Err(refused),
     }
     // picks whose bands take a strip or a short edge between them whole: their prisms cut
     // together (row `PF7422`, the pin's `plan_past_swallowed_edges`), decided from the lines
@@ -8781,6 +8785,87 @@ fn could_tie(body: &Brep, asks: &[BlendAsk], tol: f64) -> bool {
                 })
         })
     })
+}
+
+/// Whether `opts` leaves two blends that meet at a vertex their mitre: no swept turn, setback
+/// or corner style asked (the pin builds a face at its limit under `Corners::Filled` with no
+/// swept turn and no turn of an edge's own).
+fn mitres_free(opts: &BlendOptions) -> bool {
+    opts.setbacks.is_empty()
+        && opts.edge_turns.is_empty()
+        && opts.turn != TurnChoice::Swept
+        && opts.corner == crate::CornerChoice::Auto
+        && opts.corner_at.is_empty()
+}
+
+/// Row `PF7618`: the blends of `asks` where they take a polygon face whole at its limit
+/// ([`Taken::AtLimit`]), each ask at the size `sizes` gives it: each edge's blend alone, the bodies
+/// intersected ([`carry_swallowed`], `A ∩ B`), which leaves the face's ridge or apex.
+///
+/// # Errors
+///
+/// A blend's own refusal, or the intersection's ([`InsertError::Swallowed`]).
+// perf: one blend an edge and one Boolean an edge but the first, as the pin's own route
+fn blend_at_limit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    sizes: &[Option<Length>],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .zip(sizes)
+        .map(|(a, size)| BlendAsk {
+            edges: a.edges.clone(),
+            size: match (&a.size, *size) {
+                (own, None) => own.clone(),
+                (crate::Size::Radius(_), Some(size)) => crate::Size::Radius(size),
+                (_, Some(size)) => crate::Size::Chamfer(crate::Chamfer::Equal(size)),
+            },
+            section: a.section,
+        })
+        .collect();
+    // blends asked together roll past a face lower than their size; one asked alone keeps that
+    // face's far edge, another shape
+    let opts = BlendOptions {
+        edge_overflow: crate::EdgeOverflow::RollPast,
+        ..opts.clone()
+    };
+    let mut budget = cx.budget();
+    let plan = crate::plan::plan_after(
+        body,
+        &asks,
+        Earlier::default(),
+        cx.doc.resolution().approx(),
+        &mut budget,
+        cx.stop,
+        cx.settings.proofs,
+    )
+    .map_err(InsertError::Plan)?;
+    let mut each = asks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| a.edges.iter().map(move |&e| (i, e)));
+    let Some((ask, edge)) = each.next() else {
+        return Err(InsertError::Plan(PlanError::NoEdges { ask: 0 }));
+    };
+    let Some(first) = asks.get(ask) else {
+        return Err(InsertError::Plan(PlanError::NoEdges { ask: 0 }));
+    };
+    let one = [BlendAsk {
+        edges: vec![edge],
+        size: first.size.clone(),
+        section: first.section,
+    }];
+    let mut built = blend_once(body, &one, &opts, cx)?;
+    let chain = plan.chains().iter().position(|c| c.ask() == ask);
+    for m in &mut built.made {
+        m.ask = ask;
+        m.chain = chain.unwrap_or(m.chain);
+    }
+    let rest: Vec<(usize, EdgeId)> = each.collect();
+    carry_swallowed(body, &plan, &asks, &opts, &rest, built, cx).map(|(out, _)| out)
 }
 
 /// Row `PF3953`: the blend of `asks` on `body` with the equal chamfers `tie` carries tied:
