@@ -51,7 +51,8 @@ pub enum EndPlateError {
         /// The hole.
         hole: usize,
     },
-    /// A hole's length is not the distance between its ends, to their coordinates' rounding.
+    /// A hole's length is below 0, or not the distance between its ends, to their coordinates'
+    /// rounding.
     Length {
         /// The hole.
         hole: usize,
@@ -110,19 +111,21 @@ pub struct PlateHole {
     /// The centres of its round ends.
     pub ends: [Point2; 2],
     /// How far apart they are as the slot was asked for, 0 for a round hole. The distance between
-    /// `ends` as stored is not it to the last digit, and changes with where the slot lies.
+    /// `ends` as stored is not it to the last digit, and changes with where the slot lies. A slot
+    /// so short that its ends are stored as one point has no direction: it is asked about as a
+    /// round hole.
     pub length: f64,
 }
 
 impl PlateHole {
-    /// Whether `length` is what its ends are apart, by all the two ends, their distance and the
-    /// length's own halves can have rounded.
+    /// Whether `length` is 0 or more, and what its ends are apart, by all the two ends, their
+    /// distance and the length's own halves can have rounded.
     fn length_holds(&self) -> bool {
         let [a, b] = self.ends;
         let far = [a.x, a.y, b.x, b.y]
             .into_iter()
             .fold(0.0, |far: f64, v| far.max(v.abs()));
-        (a.distance(b) - self.length).abs() <= 16.0 * f64::EPSILON * far
+        self.length >= 0.0 && (a.distance(b) - self.length).abs() <= 16.0 * f64::EPSILON * far
     }
 }
 

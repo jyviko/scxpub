@@ -217,6 +217,30 @@ fn a_slot_keeps_its_spans_wherever_it_lies() {
     assert!(longer > 20 && shorter > 20, "{longer} {shorter}");
 }
 
+/// A length below 0 is refused however near 0 it is, and one too short for its ends to be stored
+/// apart is asked about as a round hole.
+#[test]
+fn a_slots_length_is_0_or_more() {
+    let board = plate(500.0, 500.0, 0.0);
+    let one_point = |length: f64| {
+        let hole = PlateHole {
+            ends: [p(50.0, 0.0); 2],
+            length,
+        };
+        board.samples(&[hole], 5.0, 4096)
+    };
+    let round = one_point(0.0).unwrap();
+    assert_eq!(round.holes[0].len(), 17);
+    assert_eq!(one_point(1e-14).unwrap().points, round.points);
+    for length in [-1e-14, -f64::MIN_POSITIVE, f64::NAN] {
+        let refused = one_point(length).unwrap_err();
+        assert!(
+            matches!(refused, EndPlateError::Length { hole: 0 }),
+            "{length}"
+        );
+    }
+}
+
 #[test]
 fn the_cap_bounds_the_slots_sides() {
     let long = PlateHole {
