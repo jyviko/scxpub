@@ -154005,4 +154005,4 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 - Rounds are not planned by this and give the bodies they gave. NURBS twins do not reach the planner, as before.
 - **Cost**, op only, instructions, Prove / Sample: 30 sides by 0.782, main 194.6M / 139.4M, here 194.4M / 139.2M, solidcore 679M; the row's case 436M / 298M
   (main refuses at 357M / 223M).
-- Tests: `tests/crossing_passes.rs`, five: the 50-sided prism, two picks beside one side, a covered edge, 18 of the 19 rims (the other is refused in reverse), and 5 of the 23 refused.
+- Tests: `tests/crossing_passes.rs`: four that build, in both orders and modes (the 50-sided prism, two picks beside one side, a covered edge, 18 of the 19 rims; the other is refused in reverse), and one that holds 5 of the 23 refusals by name, in one order under the default settings.
