@@ -461,8 +461,10 @@ pub(crate) fn corner(
     };
     let hits: [(Point3, f64, bool); 2] = if let Some((d, length)) = un.line() {
         {
-            let hit = |r: &Round| -> Result<(Point3, f64, bool), CornerError> {
-                let hits = on_line(&r.rails[0].0, vp, d, tol);
+            let mut hit = |r: &Round, other: FaceId| -> Result<(Point3, f64, bool), CornerError> {
+                let hits = on_side_line(
+                    body, plan, asks, r, other, vp, d, tol, res, owed, budget, stop,
+                )?;
                 let best = hits
                     .into_iter()
                     .map(|p| (p, (p - vp).dot(d)))
@@ -470,7 +472,7 @@ pub(crate) fn corner(
                 best.map(|(p, s)| (p, s, s > tol && s < length - tol))
                     .ok_or_else(missed)
             };
-            [hit(&rounds[0])?, hit(&rounds[1])?]
+            [hit(&rounds[0], s1)?, hit(&rounds[1], s0)?]
         }
     } else {
         {
@@ -1247,6 +1249,58 @@ fn across_side(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, CornerError> {
+    let hits = side_hits(body, r, other, s, res, budget, stop)?;
+    Ok(hits
+        .into_iter()
+        .min_by(|a, b| (*a - vp).length().total_cmp(&(*b - vp).length())))
+}
+
+/// Where round `r`'s side rail meets the line of a straight `Eu` (through `o` along unit
+/// `d`): a line or circle rail in closed form ([`on_line`]); any other (the fitted rail of a
+/// round about a post that leans, row `PF8440`) where it crosses face `other`'s surface, as on
+/// a curved `Eu` and as the pin does for every rail (`calc_rail_int_edgeuse`,
+/// `calc_rail_int_extended_edgeuse`). `Eu`'s line is where the two side faces meet, so of those
+/// crossings the ones within `tol` of it are kept, each by its foot on the line. The rail's
+/// kind decides, before either is tried.
+#[allow(clippy::too_many_arguments)]
+fn on_side_line(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[crate::BlendAsk],
+    r: &Round,
+    other: FaceId,
+    o: Point3,
+    d: Vec3,
+    tol: f64,
+    res: Resolution,
+    owed: &mut Vec<Owed>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, CornerError> {
+    let rail = &r.rails[0].0;
+    if matches!(rail, Curve::Line(_) | Curve::Circle(_)) {
+        return Ok(on_line(rail, o, d, tol));
+    }
+    let s = side_extended(body, plan, asks, other, r, owed)?;
+    let hits = side_hits(body, r, other, &s, res, budget, stop)?;
+    Ok(hits
+        .into_iter()
+        .map(|p| (p, o + d * (p - o).dot(d)))
+        .filter(|(p, foot)| (*p - *foot).length() <= tol)
+        .map(|(_, foot)| foot)
+        .collect())
+}
+
+/// Every crossing of round `r`'s side rail with face `other`'s surface `s` ([`across_side`]).
+fn side_hits(
+    body: &Brep,
+    r: &Round,
+    other: FaceId,
+    s: &Surface,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, CornerError> {
     let (c, over) = (&r.rails[0].0, r.rails[0].1);
     let surf = |e: SurfaceError| match e {
         SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
@@ -1280,7 +1334,7 @@ fn across_side(
             CurveSurfaceHit::Point { point, .. } => Some(point),
             CurveSurfaceHit::Overlap { .. } => None,
         })
-        .min_by(|a, b| (*a - vp).length().total_cmp(&(*b - vp).length())))
+        .collect())
 }
 
 /// `c` over `over` on the round surface `s`: the marched section's pcurve `on` where there is
@@ -2404,11 +2458,13 @@ pub(crate) fn after(
         })
     };
     let fv2 = if let Some((d, _)) = un.line() {
-        on_line(&re.rails[0].0, fv0, d, tol)
-            .into_iter()
-            .filter(|p| (*p - fv0).dot(d) < -tol)
-            .min_by(|a, b| (*a - fv0).length().total_cmp(&(*b - fv0).length()))
-            .ok_or_else(no_fv2)?
+        on_side_line(
+            body, plan, asks, &re, floor, fv0, d, tol, res, owed, budget, stop,
+        )?
+        .into_iter()
+        .filter(|p| (*p - fv0).dot(d) < -tol)
+        .min_by(|a, b| (*a - fv0).length().total_cmp(&(*b - fv0).length()))
+        .ok_or_else(no_fv2)?
     } else {
         let grown = side_extended(body, plan, asks, floor, &re, owed)?;
         let p =
