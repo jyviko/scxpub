@@ -55,6 +55,9 @@
 //!   the solid loft between two profiles leaving each end at an angle (degrees, `()` for none),
 //!   and `loft_seams(shape)`, the edges a loft of `shape`'s made at its first section's corners
 //!   ([`crate::loft`], PF6126);
+//! - `rail_loft([frames], [profiles], [rails][, #{ fit: "scale", wires: "pieces" }])`, the solid
+//!   loft through the profiles held to guide rails, each the points of a polyline
+//!   ([`crate::railed`], PF7396);
 //! - `swept(frame, profile, path[, #{ twist: deg, scale: s }])`, a profile (or `holed(outer,
 //!   [inner, ...])`) swept along `line(length)`, `arc_path(radius, deg)`, `helix_path(radius,
 //!   pitch, turns)` or `spline_path([[x, y, z], ...])` in the frame's coordinates, twisted and
@@ -235,6 +238,68 @@ fn loft_of(
         leave: pair("leave", 0.0)?,
         strength: pair("strength", 1.0)?,
         limited,
+    })
+}
+
+/// A railed loft from its script arguments ([`crate::railed`]): as many frames as profiles, each
+/// rail an array of points; `fit` (`"scale"` or `"stretch"`) and `wires` (`"pieces"` or
+/// `"nurbs"`), any other key refused.
+fn railed_of(
+    frames: &Array,
+    profiles: &Array,
+    rails: &Array,
+    how: &Map,
+) -> Fallible<crate::railed::Railed> {
+    if let Some(k) = how.keys().find(|k| !["fit", "wires"].contains(&k.as_str())) {
+        return fail(format!("rail_loft: unknown option {k}"));
+    }
+    let either = |key: &str, [no, yes]: [&str; 2]| match how.get(key) {
+        None => Ok(false),
+        Some(d) => match d.clone().into_string() {
+            Ok(s) if s == no => Ok(false),
+            Ok(s) if s == yes => Ok(true),
+            _ => fail(format!("rail_loft {key}: not {no} or {yes}")),
+        },
+    };
+    if frames.len() != profiles.len() {
+        return fail("rail_loft: not one frame per profile".to_string());
+    }
+    let sections = frames
+        .iter()
+        .zip(profiles)
+        .map(|(f, p)| {
+            match (
+                f.clone().try_cast::<Place>(),
+                p.clone().try_cast::<crate::taper::Profile>(),
+            ) {
+                (Some(f), Some(p)) => Ok((f, p)),
+                _ => fail("rail_loft: a section is a frame and a profile".to_string()),
+            }
+        })
+        .collect::<Fallible<Vec<_>>>()?;
+    let rails = rails
+        .iter()
+        .map(|r| {
+            let r = r
+                .read_lock::<Array>()
+                .ok_or_else(|| -> Box<EvalAltResult> { "rail_loft: a rail is points".into() })?;
+            r.iter()
+                .map(|p| {
+                    let p = p
+                        .read_lock::<Array>()
+                        .ok_or_else(|| -> Box<EvalAltResult> {
+                            "rail_loft: a rail's point is [x, y, z]".into()
+                        })?;
+                    vec3(&p, "rail_loft: a rail's point")
+                })
+                .collect::<Fallible<Vec<_>>>()
+        })
+        .collect::<Fallible<Vec<_>>>()?;
+    Ok(crate::railed::Railed {
+        sections,
+        rails,
+        stretch: either("fit", ["scale", "stretch"])?,
+        nurbs: either("wires", ["pieces", "nurbs"])?,
     })
 }
 
@@ -915,6 +980,19 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             );
         }
     }
+    let s = Rc::clone(state);
+    let make = move |f: &Array, p: &Array, r: &Array, how: &Map| -> Fallible<Shape> {
+        let node = Node::Railed(railed_of(f, p, r, how)?);
+        Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+    };
+    let plain = make.clone();
+    e.register_fn("rail_loft", move |f: Array, p: Array, r: Array| {
+        plain(&f, &p, &r, &Map::new())
+    });
+    e.register_fn(
+        "rail_loft",
+        move |f: Array, p: Array, r: Array, how: Map| make(&f, &p, &r, &how),
+    );
     for (name, op) in [
         ("union", Op::Union),
         ("subtract", Op::Subtract),

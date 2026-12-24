@@ -353,7 +353,9 @@ impl crate::Record for LoftFaces {
 pub struct LoftCertificate {
     /// A certified bound (mm) of the distance from each wire (section or station) to the
     /// skin's row at its parameter, over every point of the wire (CN4's
-    /// [`Skinned::through`]).
+    /// [`Skinned::through`]), and for a loft through curves in space also of how far taking
+    /// knots out moved its sections from the curves drawn, when they were brought to one knot
+    /// vector.
     pub through: f64,
     /// The wires skinned: the sections and the stations added between them.
     pub wires: usize,
@@ -1191,35 +1193,47 @@ impl Plan {
     /// `[j, j + 1]`, and inside it the skin is cut at each knot of full multiplicity where it
     /// creases (the module doc, "Faces at the skin's creases").
     pub(super) fn cuts(&self, skin: &NurbsSurface<3>) -> Cuts {
-        let p = skin.degree(ParamAxis::U);
-        let inner: Vec<f64> = skin
-            .knot_vector(ParamAxis::U)
-            .breakpoints()
-            .filter(|&(t, m)| m >= p && t > 0.0 && t < self.walls() as f64 && t != t.floor())
-            .map(|(t, _)| t)
-            .collect();
-        let mut owed = None;
+        let (creases, owed) = creases(skin, (0.0, self.walls() as f64));
         let mut us = vec![0.0];
         let mut of = Vec::new();
         for j in 0..self.walls() {
             let (lo, hi) = (j as f64, (j + 1) as f64);
-            for &t in inner.iter().filter(|&&t| lo < t && t < hi) {
-                // perf: test 4 at each full knot inside a wall: +4.9% on a loft of three circles
-                // (5.16M -> 5.42M instructions, their quarter knots read and left whole).
-                if creased_at(skin, ParamAxis::U, t) {
-                    us.push(t);
-                    of.push(j);
-                } else {
-                    // Owed::SurfaceHealth: read smooth by test 4's samples, as the pin's
-                    // CalculateContinuities reads it, and left in one face.
-                    owed = Some(Owed::SurfaceHealth);
-                }
+            for &t in creases.iter().filter(|&&t| lo < t && t < hi) {
+                us.push(t);
+                of.push(j);
             }
             us.push(hi);
             of.push(j);
         }
         Cuts { us, of, owed }
     }
+}
+
+/// Where `skin` creases strictly between `lo` and `hi` along its sections, at whole numbers (the
+/// walls' joints of a [`Plan`]'s skin, cut whatever the skin does there) apart: each knot of full
+/// multiplicity [`creased_at`] reads creased, increasing. [`Owed::SurfaceHealth`] where one was
+/// read smooth by its samples and left out ([`Cuts::owed`]).
+pub(super) fn creases(skin: &NurbsSurface<3>, (lo, hi): (f64, f64)) -> (Vec<f64>, Option<Owed>) {
+    let p = skin.degree(ParamAxis::U);
+    let mut owed = None;
+    // perf: test 4 at each full knot inside a wall: +4.9% on a loft of three circles
+    // (5.16M -> 5.42M instructions, their quarter knots read and left whole).
+    let at = skin
+        .knot_vector(ParamAxis::U)
+        .breakpoints()
+        .filter(|&(t, m)| m >= p && t > lo && t < hi && t != t.floor())
+        .map(|(t, _)| t)
+        .filter(|&t| {
+            let creased = creased_at(skin, ParamAxis::U, t);
+            if !creased {
+                // Owed::SurfaceHealth: read smooth by test 4's samples, as the pin's
+                // CalculateContinuities reads it, and left in one face.
+                owed = Some(Owed::SurfaceHealth);
+            }
+            creased
+        })
+        .collect();
+    (at, owed)
 }
 
 /// How many times [`refined_across`] halves every span across the sections at most: the pin's
