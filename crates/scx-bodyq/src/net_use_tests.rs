@@ -232,6 +232,11 @@ fn normal_x_over(using: &NetUse<'_>, lo: f64, hi: f64) -> Option<Ivl> {
     Some(using.normal(&r)?.x.range())
 }
 
+/// The use of a face on `s` along `p` over `over`, run in `sense`.
+fn use_of<'a>(s: &'a Surface, p: &'a Curve2, over: Extent1d, sense: Sense) -> NetUse<'a> {
+    NetUse::new(Form::of(s).unwrap(), p, over, sense, 1.0)
+}
+
 /// The `x` of the creased net's unit normal above its line; below it is 0.
 const RISEN: f64 = -core::f64::consts::FRAC_1_SQRT_2;
 
@@ -241,7 +246,6 @@ const RISEN: f64 = -core::f64::consts::FRAC_1_SQRT_2;
 #[test]
 fn a_run_along_a_crease_is_read_on_the_faces_side_of_it() {
     let s = creased();
-    let use_of = |p, over, sense| NetUse::new(Form::of(&s).unwrap(), p, over, sense, 1.0);
     let reads = |u: &NetUse<'_>, lo: f64, hi: f64, x: f64| {
         for t in [lo, 0.5 * (lo + hi), hi] {
             let r = normal_x_at(u, t).unwrap();
@@ -260,12 +264,17 @@ fn a_run_along_a_crease_is_read_on_the_faces_side_of_it() {
     let below = bent(vec![[0.0, 2.0], [1.0, 1.0], [1.0, 0.0]], None);
     let above = bent(vec![[2.0, 2.0], [1.0, 1.0], [1.0, 0.0]], None);
     for (sense, x) in [(Sense::Forward, RISEN), (Sense::Reversed, 0.0)] {
-        reads(&use_of(&straight, ext(1.25, 1.75), sense), 1.25, 1.75, x);
+        reads(
+            &use_of(&s, &straight, ext(1.25, 1.75), sense),
+            1.25,
+            1.75,
+            x,
+        );
         for (p, side) in [(&below, 0.0), (&above, RISEN)] {
             for over in [ext(1.25, 1.75), ext(1.0, 2.0)] {
-                reads(&use_of(p, over, sense), over.min(), over.max(), x);
+                reads(&use_of(&s, p, over, sense), over.min(), over.max(), x);
             }
-            let whole = use_of(p, ext(0.25, 2.0), sense);
+            let whole = use_of(&s, p, ext(0.25, 2.0), sense);
             reads(&whole, 1.0, 2.0, x);
             reads(&whole, 0.25, 0.75, side);
             let r = normal_x_over(&whole, 0.75, 1.0).unwrap();
@@ -275,7 +284,7 @@ fn a_run_along_a_crease_is_read_on_the_faces_side_of_it() {
         }
         // down the line, then off it: the last piece is above the line at its first parameter
         let off = bent(vec![[1.0, 2.0], [1.0, 1.0], [2.0, 0.0]], None);
-        let whole = use_of(&off, ext(0.0, 1.5), sense);
+        let whole = use_of(&s, &off, ext(0.0, 1.5), sense);
         let r = normal_x_over(&whole, 0.0, 1.0).unwrap();
         assert!(holds(r, x) && r.hi - r.lo < 1e-9, "{r:?}");
         reads(&whole, 1.0, 1.5, RISEN);
