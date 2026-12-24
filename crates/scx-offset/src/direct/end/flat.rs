@@ -22,8 +22,8 @@ pub(super) enum Event {
     /// is then cut again where it was.
     Lift(FaceId),
     /// As `Lift`, and nothing of the picked end is left, as in `Gone`.
-    /// The travel that takes it just clear of the other end.
-    Clear(FaceId, f64, Option<Removed>),
+    /// A stored plane for it that is known to stand clear of the other end.
+    Clear(FaceId, Surface, Option<Removed>),
 }
 
 const EPS: f64 = 64. * f64::EPSILON;
@@ -419,7 +419,7 @@ fn lift(
 ) -> Option<Event> {
     let face = b.face(id)?;
     let (_, axis) = outward_plane(b.face(up)?)?;
-    let (_, n) = outward_plane(face)?;
+    let (p, n) = outward_plane(face)?;
     let zone = b.resolution().zone().mm();
     if d <= 0. || n.dot(axis) <= n.cross(axis).length() {
         return None;
@@ -485,10 +485,7 @@ fn lift(
     // What the plane asked for leaves of the partner's section of the
     // wall, enclosed: it goes only where all of that is within the
     // resolution.
-    let [full, _] = wall.height((q, m), to);
-    if !full.is_finite() {
-        return None;
-    }
+    let [left, full] = reach(b, (wall, axis), (q, m), to, 0., tick)?;
     // An end that holds none of the chord can go, and leaves the other
     // its whole loop. Where both hold a part, the square end takes the
     // chord whole again when the oblique cut goes.
@@ -500,28 +497,12 @@ fn lift(
     } else {
         id
     };
-    // A side flat can exclude the disk's support point. On the clipped
-    // disk the maximum is then at a chord tip. Each flat alone gives an
-    // upper bound, also when other cuts shorten its chord.
-    let mut left = full;
-    for side in b.faces() {
-        if left.hi <= 0. {
-            break;
-        }
-        tick()?;
-        let Some(side) = outward_plane(side) else {
-            continue;
-        };
-        if side.1.dot(axis).abs() <= EPS
-            && let Some(h) = wall.clipped((q, m), to, side)
-        {
-            left = Ivl::new(left.lo.min(h.lo), left.hi.min(h.hi));
-        }
-    }
     if left.hi > zone {
         return Some(Event::Lift(end));
     }
-    let clear = d + left.hi + 2. * zone;
+    let clear = clear_of(face.surface(), (p, n), d + left.hi, zone, |to| {
+        reach(b, (wall, axis), (q, m), to, -2. * zone, tick).map(|[left, _]| left)
+    });
     // Silent only where the plane is known to touch the section or miss it.
     let left = (left.hi > 0.).then(|| {
         let [area, bound] = wall.wedge([left, full], (q, m), to.1);
@@ -534,6 +515,98 @@ fn lift(
     Some(if end == id {
         Event::Gone(left)
     } else {
-        Event::Clear(end, clear, left)
+        Event::Clear(end, clear?, left)
     })
+}
+
+/// How far the end `cap` reaches past the plane `to` between the side
+/// flats, and how far its whole disk does. Flats are read until the
+/// reach is at most `low`.
+fn reach(
+    b: &Brep,
+    (wall, axis): (&Wall, Vec3),
+    cap: Side,
+    to: Side,
+    low: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<[Ivl; 2]> {
+    let [full, _] = wall.height(cap, to);
+    if !full.is_finite() {
+        return None;
+    }
+    // A side flat can exclude the disk's support point. On the clipped
+    // disk the maximum is then at a chord tip. Each flat alone gives an
+    // upper bound, also when other cuts shorten its chord.
+    let mut left = full;
+    for side in b.faces() {
+        if left.hi <= low {
+            break;
+        }
+        tick()?;
+        let Some(side) = outward_plane(side) else {
+            continue;
+        };
+        if side.1.dot(axis).abs() <= EPS
+            && let Some(h) = wall.clipped(cap, to, side)
+        {
+            left = Ivl::new(left.lo.min(h.lo), left.hi.min(h.hi));
+        }
+    }
+    Some([left, full])
+}
+
+/// The plane `surface` moved along its normal by `by`, just past what `reach` measures over a
+/// plane, by more than `zone` once it is stored. A stored plane is off by the roundoff of its
+/// coordinates, so that is added to the travel, and the plane is read back as it is stored.
+fn clear_of(
+    surface: &Surface,
+    (p, n): Side,
+    by: f64,
+    zone: f64,
+    reach: impl FnOnce(Side) -> Option<Ivl>,
+) -> Option<Surface> {
+    let by = by + 2. * zone + EPS * (p.to_vec().length() + by.abs());
+    let moved = surface
+        .transformed(&scx_num::math::Affine::translation(n * by))
+        .ok()?
+        .0;
+    let Surface::Plane(plane) = &moved else {
+        return None;
+    };
+    let z = plane.frame().z().as_vec();
+    let m = if z.dot(n) > 0. { z } else { -z };
+    (reach((plane.frame().origin(), m))?.hi < -zone).then_some(moved)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_num::frame::Frame;
+
+    /// At a height of 2^39 stored heights stand 2^-13 apart. The other end's highest point is
+    /// 0.75 and a quarter of that up: a plane asked for 2e-5 over it is stored under it.
+    #[test]
+    fn a_plane_is_clear_of_the_other_end_as_it_is_stored() {
+        let (high, zone) = (2_f64.powi(39), 1e-5);
+        let top = 0.75 + 2_f64.powi(-15);
+        for up in [high, -1.5 * high] {
+            let o = Point3::new(0., 0., up);
+            let wall = Wall::new(&Frame::new(o, Vec3::Z, Vec3::X).unwrap(), 11.);
+            let tilted = (o, Vec3::new(-top / 11., 0., 1.));
+            let plane = Surface::Plane(scx_surface::Plane::new(
+                Frame::new(o, Vec3::Z, Vec3::X).unwrap(),
+            ));
+            let reach = |to| wall.height(tilted, to)[0];
+            let asked = o + Vec3::Z * (top + 2. * zone);
+            assert!(reach((asked, Vec3::Z)).lo > 3e-5);
+            let by = reach((o, Vec3::Z)).hi;
+            let Some(Surface::Plane(clear)) =
+                clear_of(&plane, (o, Vec3::Z), by, zone, |to| Some(reach(to)))
+            else {
+                panic!()
+            };
+            assert!(reach((clear.frame().origin(), Vec3::Z)).hi < -zone);
+        }
+    }
 }
