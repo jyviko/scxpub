@@ -339,7 +339,7 @@ pub enum LoftRefusal {
         /// Which section.
         section: usize,
     },
-    /// The nearest point of a section in space has no fraction of its curve that reads back as it:
+    /// The nearest point of a section has no fraction of its curve that reads back as it, in space:
     /// the curve runs farther between one double and the next than the search answers to, as on a
     /// knot span far shorter than its curve's interval.
     PointNotHeld {
@@ -675,6 +675,17 @@ pub enum LoftRefusal {
         /// The fraction of the centerline's length at the corner.
         fraction: f64,
     },
+    /// A spline of a loft's centerline with a point where it stops, so has no tangent, or no
+    /// length.
+    CenterlineStops {
+        /// The piece, as given.
+        piece: usize,
+    },
+    /// A spline of a loft's centerline whose length or frame was not found to the accuracy asked.
+    CenterlineFrame {
+        /// The piece, as given.
+        piece: usize,
+    },
     /// A loft along a centerline that does not reach section `section`'s plane.
     CenterlineMissesPlane {
         /// The section.
@@ -903,6 +914,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::ChordShrinks { .. }) => "birail_chord_shrinks",
             Self::Refused(LoftRefusal::NoTravel { .. }) => "birail_no_travel",
             Self::Refused(LoftRefusal::CenterlineCorner { .. }) => "loft_centerline_corner",
+            Self::Refused(LoftRefusal::CenterlineStops { .. }) => "loft_centerline_stops",
+            Self::Refused(LoftRefusal::CenterlineFrame { .. }) => "loft_centerline_frame",
             Self::Refused(LoftRefusal::CenterlineMissesPlane { .. }) => {
                 "loft_centerline_misses_plane"
             }
@@ -1356,7 +1369,15 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::CenterlineCorner { fraction }) => write!(
                 f,
-                "a centerline with a corner at {fraction} of its length: its lines and arcs have to meet tangent"
+                "a centerline with a corner at {fraction} of its length: its pieces have to meet tangent"
+            ),
+            Self::Refused(LoftRefusal::CenterlineStops { piece }) => write!(
+                f,
+                "piece {piece} of the centerline stops at a point, where it has no direction to follow"
+            ),
+            Self::Refused(LoftRefusal::CenterlineFrame { piece }) => write!(
+                f,
+                "the length of piece {piece} of the centerline, or the turn of the section along it, could not be found accurately enough"
             ),
             Self::Refused(LoftRefusal::CenterlineMissesPlane { section }) => write!(
                 f,

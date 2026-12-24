@@ -17,20 +17,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, RegionId,
-    ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
+    LoopRecord, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_check::{Finding, Findings, Scope, Undecided, faces_touch_pairs};
-use scx_curve::{Curve, Line, ParamShift};
+use scx_curve::{Circle, Curve, Line, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Plane, Surface, UvMap};
+use scx_surface::{Cylinder, Plane, Surface, UvMap};
 use scx_testkit::bodies::{Kind, generate};
 
 fn found(b: &Brep, scope: Scope) -> Findings {
@@ -898,5 +900,143 @@ fn a_ramp_over_a_step_meets_its_wall_only_at_the_corners() {
                 "h {h}, nets {nets}: {found:?} {open:?}"
             );
         }
+    }
+}
+
+/// The box `[0, 3]^3` and in it a cylindrical void of radius 1/2 and length 2 along `y`, its top
+/// line `x = 1.5` in the box's top face, from the vertex at `y = 0.5` the two
+/// share (a point loop in the top): the body, the box's top face and the cylinder's side.
+fn cylinder_void_sharing_a_vertex() -> (Brep, FaceId, FaceId) {
+    use core::f64::consts::{PI, TAU};
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let solid = d.add_region(true).unwrap();
+    let hollow = d.add_region(false).unwrap();
+    let wall = d.add_shell(ShellRecord::new(solid)).unwrap();
+    let lining = d.add_shell(ShellRecord::new(solid)).unwrap();
+    let void = d.add_shell(ShellRecord::new(hollow)).unwrap();
+    let pts: Vec<Point3> = (0..8)
+        .map(|i| {
+            let at = |bit: i32| 3.0 * f64::from(i >> bit & 1);
+            Point3::new(at(0), at(1), at(2))
+        })
+        .collect();
+    let v: Vec<VertexId> = pts
+        .iter()
+        .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+        .collect();
+    // The void's axis runs under the top line; its circles start at their lowest points.
+    let r = Length::from_mm(0.5);
+    let (y, up) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let axis = |at: f64| Point3::new(1.5, at, 2.5);
+    let [top, low, far] = [
+        axis(0.5) + up * 0.5,
+        axis(0.5) - up * 0.5,
+        axis(2.5) - up * 0.5,
+    ]
+    .map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    let mut curved = |curve: Curve, lo: f64, hi: f64, ends: [VertexId; 2]| {
+        let interval = Extent1d::new(lo, hi).unwrap();
+        d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+            .unwrap()
+    };
+    let circle = |at: f64| {
+        let frame = Frame::new(axis(at), y, -up).unwrap();
+        Curve::Circle(Circle::new(frame, r, Sense::Forward).unwrap())
+    };
+    let rise = curved(circle(0.5), 0.0, PI, [low, top]);
+    let fall = curved(circle(0.5), PI, TAU, [top, low]);
+    let end = curved(circle(2.5), 0.0, TAU, [far, far]);
+    let seam = Line::new(axis(0.5) - up * 0.5, y * 2.0).unwrap();
+    let seam = curved(Curve::Line(seam), 0.0, 1.0, [low, far]);
+    let mut edges: BTreeMap<(usize, usize), EdgeId> = BTreeMap::new();
+    let skin = [
+        [4, 5, 7, 6],
+        [0, 2, 3, 1],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ]
+    .map(|ring: [usize; 4]| {
+        let mut uses = Vec::new();
+        for (i, &a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % 4];
+            let (lo, hi) = (a.min(b), a.max(b));
+            let e = *edges.entry((lo, hi)).or_insert_with(|| {
+                let line = Line::new(pts[lo], pts[hi] - pts[lo]).unwrap();
+                curved(Curve::Line(line), 0.0, 1.0, [v[lo], v[hi]])
+            });
+            uses.push((
+                e,
+                if a < b {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
+            ));
+        }
+        let (p, q, w) = (pts[ring[0]], pts[ring[1]], pts[ring[2]]);
+        let plane = Frame::new(p, (q - p).cross(w - p), q - p).unwrap();
+        (Surface::Plane(Plane::new(plane)), uses)
+    });
+    let mut ids = Vec::new();
+    for (surface, uses) in skin {
+        let loops = d.exact_loops(&surface, &[uses], &doc).unwrap();
+        let record = FaceRecord::new(surface, [outside, wall], loops);
+        ids.push(d.add_face(record).unwrap());
+    }
+    let point = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [top, top]))
+        .unwrap();
+    // The top face's frame is the box's own `x` and `y` at the corner `(0, 0, 3)`.
+    let at = UseGeom::Point(Point2::new(1.5, 0.5));
+    let lone = LoopRecord::new(vec![EdgeUse::new(point, Sense::Forward, at)]);
+    d.edit_face(ids[0], |f| f.loops.push(lone)).unwrap();
+    let side = Cylinder::new(Frame::new(axis(0.5), y, -up).unwrap(), r, Sense::Forward).unwrap();
+    let cap =
+        |at: f64, out: Vec3| Surface::Plane(Plane::new(Frame::new(axis(at), out, -up).unwrap()));
+    let (ahead, back) = (Sense::Forward, Sense::Reversed);
+    for (surface, uses) in [
+        (
+            Surface::Cylinder(side),
+            vec![
+                (rise, ahead),
+                (fall, ahead),
+                (seam, ahead),
+                (end, back),
+                (seam, back),
+            ],
+        ),
+        (cap(0.5, -y), vec![(fall, back), (rise, back)]),
+        (cap(2.5, y), vec![(end, ahead)]),
+    ] {
+        let loops = d.exact_loops(&surface, &[uses], &doc).unwrap();
+        let record = FaceRecord::new(surface, [lining, void], loops);
+        ids.push(d.add_face(record).unwrap());
+    }
+    let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    (body, ids[0], ids[6])
+}
+
+/// Row PF7363: a cylindrical void touching the skin along a line inside both faces, from a vertex
+/// the two share. No rim but at that vertex is near the other face, yet the line past the vertex
+/// is no contact of the vertex's: the shells touch along it.
+#[test]
+fn a_void_touching_the_skin_along_a_line_from_a_shared_vertex_touches_it() {
+    let (b, top, side) = cylinder_void_sharing_a_vertex();
+    let f = found(&b, Scope::Full);
+    let got = touches(&f);
+    assert!(
+        got.iter()
+            .any(|&(x, y, _)| (x, y) == (top.min(side), top.max(side))),
+        "{f:?}"
+    );
+    for (_, _, w) in got {
+        assert!(
+            (w.x - 1.5).abs() < 1e-2 && (w.z - 3.0).abs() < 2e-5,
+            "{w:?}"
+        );
     }
 }

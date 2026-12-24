@@ -771,7 +771,15 @@ fn planned_ball(
         })
         .collect();
     let (tolerance, proofs) = (cx.doc.resolution().approx(), cx.settings.proofs);
-    let plan = match crate::plan::plan_under(body, &small, tolerance, budget, cx.stop, proofs) {
+    let plan = match crate::plan::plan_as(
+        body,
+        &small,
+        tolerance,
+        budget,
+        cx.stop,
+        proofs,
+        cx.promotes(),
+    ) {
         Ok(p) => p,
         Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => return Err(InsertError::Stopped),

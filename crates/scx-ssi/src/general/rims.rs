@@ -70,7 +70,7 @@ use super::rim_point::runs_across;
 use crate::error::SsiError;
 
 mod rise;
-pub(super) use rise::in_contact;
+pub(super) use rise::{in_contact, in_one_contact};
 
 /// The sides in the pin's order.
 const SIDES: [Side; 4] = [Side::ULow, Side::VLow, Side::UHigh, Side::VHigh];

@@ -1436,6 +1436,11 @@ fn place_in((lo, hi): (f64, f64), wraps: bool, t: f64) -> Option<f64> {
 /// and long, all but the part next to the curve clear at once.
 const STRIP_BOXES: usize = 64;
 
+/// The least sine at which a curve crosses a side of the surface rather than runs along it
+/// ([`Search::crosses_side`]): the pin's `COINCIDENT_TANGENT_SINE`, below which an edge runs in
+/// the face, not across, as the join has it.
+const LEAST_LEAVING: f64 = 0.017;
+
 /// The most halvings [`Search::leaves_from_end`] cuts a stretch by.
 const LEAVE_HALVINGS: u32 = 8;
 
@@ -4647,6 +4652,13 @@ impl<'a> Search<'a> {
     /// [`LEAVE_HALVINGS`]; a stretch with no foot box (its feet proved inside) or a piece
     /// still open after that proves nothing, and the run stays as it was read. Certified
     /// throughout: enclosures and Krawczyk boxes, no sample (PF2712).
+    ///
+    /// A curve that crosses the side at an angle is within `tol` of it for longer than `tol`: at
+    /// 41 degrees over 1.5 of them, and from one to 1.5 it is out of the end's coincidence with
+    /// its feet not yet the side's coincidence past it. A run that crosses the side
+    /// ([`Self::crosses_side`]) needs its feet past the side itself (row PF8250: a cutter's edge
+    /// leaving the contact line of a round over the flat top the round is tangent to was
+    /// an overlap 1.5 tolerances long, a piece of the union with no point at its other end).
     // perf: only for a run reaching the curve's end with feet past the extent at its
     // other end: one curve enclosure and at most one foot proof per piece, up to
     // `2^LEAVE_HALVINGS` pieces a stretch.
@@ -4658,6 +4670,7 @@ impl<'a> Search<'a> {
     ) -> Result<bool, Halt> {
         let p = self.c.point_over(Ivl::from(end));
         let p = [p.x, p.y, p.z];
+        let crosses = self.crosses_side(run, end);
         for s in run {
             let Some((j, y)) = s.foot else {
                 return Ok(false);
@@ -4665,7 +4678,17 @@ impl<'a> Search<'a> {
             let Some(job) = self.patches.jobs.get(j) else {
                 return Ok(false);
             };
-            let band = self.on_clip(job, self.clip);
+            // `y` holds the one foot of every `t` of the stretch: past the side itself, so are they.
+            // A piece's own proof needs its foot strictly inside the box, and at the stretch's
+            // ends it lies on `y`'s side, however short the piece (row PF8250): `y` with room.
+            let (band, y) = if crosses {
+                if self.past_wholly(&y, &self.clip) {
+                    continue;
+                }
+                (self.clip, grow(&y))
+            } else {
+                (self.on_clip(job, self.clip), y)
+            };
             let mut stack = vec![(Ivl::new(s.lo, s.hi), 0_u32)];
             while let Some((t, depth)) = stack.pop() {
                 self.tick(budget)?;
@@ -4689,6 +4712,40 @@ impl<'a> Search<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether a run from the curve's end at `end` crosses a side of the extent its far feet lie
+    /// past: its chord makes [`LEAST_LEAVING`] or more with the side's line, read in the surface's
+    /// tangent plane there. One that goes off the surface beside the side, along it, does not. In
+    /// floating point: it picks how far past the side the feet are to be proved, no more.
+    fn crosses_side(&self, run: &[Stretch], end: f64) -> bool {
+        let far = |s: &Stretch| (s.lo - end).abs().max((s.hi - end).abs());
+        let Some(s) = run.iter().max_by(|a, b| far(a).total_cmp(&far(b))) else {
+            return false;
+        };
+        let t = if (s.hi - end).abs() >= (s.lo - end).abs() {
+            s.hi
+        } else {
+            s.lo
+        };
+        let (Some((_, [yu, yv])), Ok(j)) = (
+            s.foot,
+            self.n.jet::<1>([s.uv.x, s.uv.y], [Approach::Above; 2]),
+        ) else {
+            return false;
+        };
+        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+        let (Some(su), Some(sv)) = (p(1, 0), p(0, 1)) else {
+            return false;
+        };
+        let (n, d) = (su.cross(sv), self.c.point(t) - self.c.point(end));
+        let across = |side: Vec3| {
+            let b = n.cross(side);
+            d.dot(b).abs() >= LEAST_LEAVING * d.length() * b.length() && b.length() > 0.0
+        };
+        let [cu, cv] = self.clip;
+        (self.past_wholly(&[yu, cv], &self.clip) && across(sv))
+            || (self.past_wholly(&[cu, yv], &self.clip) && across(su))
     }
 
     /// The uv of the curve's end `t`'s foot on the extent, for a run [`Self::leaves_from_end`]

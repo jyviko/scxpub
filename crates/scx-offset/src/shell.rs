@@ -743,7 +743,7 @@ fn hollowed_once_or_twice(
 ) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     // A dome or round in several faces opens as one (`one_opening`).
-    if let Some((whole, joined)) = one_opening(body, open, cx) {
+    if let Some((whole, joined)) = one_opening(body, open, cx)? {
         let left: Vec<FaceId> = open
             .iter()
             .copied()
@@ -815,8 +815,8 @@ fn hollowed_once_or_twice(
     // another axis placed about it (`shell_with_rim_clearance`, `Clearance::SpherePoles`,
     // solidcraft#31454; RD102, PF4928): what it builds owes `Owed::PinRetry`. The pin keeps
     // that shell only where its full check passes, for a ball on a block's corner whose rim
-    // runs round no one axis; here such a rim is not placed at all (`poles_off_rims` takes a
-    // rim on one circle), so the first refusal stands for it, as in the pin.
+    // runs round no one axis; here such a rim is not placed at all (`poles_off_rims` takes
+    // circular rims about one direction), so the first refusal stands for it, as in the pin.
     let Some(placed) = crate::seams::poles_placed(body, cx) else {
         return Err(refusal);
     };
@@ -857,8 +857,19 @@ fn fell_back(
 /// the wall's offset meets its surface, wherever on it that is, so a split of the face must not
 /// decide it: with the faces apart, the face the wall ends at would be the only one it is
 /// carried onto (the pin's `open_splits::join`, solidcraft#33991, which keeps the split in what
-/// is left of the face; cylinders since row `PF7356`).
-fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+/// is left of the face; cylinders since row `PF7356`). A ball's pieces between rims that are circles
+/// are joined whole with its own seam laid again ([`scx_local::ball_in_one`], row `PF7876`): merged
+/// one by one, a dome in halves and then across kept a zigzag of their edges for its seam.
+///
+/// # Errors
+///
+/// [`OffsetError::Local`] where such a ball's pieces were taken and the join, or the body with them
+/// joined, then failed: never `None`, which would shell the body with them apart.
+fn one_opening(
+    body: &Brep,
+    open: &[FaceId],
+    cx: &Cx<'_>,
+) -> Result<Option<(Brep, Changes)>, OffsetError> {
     let ball = |f: FaceId| {
         open.contains(&f)
             .then(|| body.face(f))
@@ -878,7 +889,7 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
         })
     });
     if !splits {
-        return None;
+        return Ok(None);
     }
     // The vertices the split leaves on the dome's rim go with it: left there, the wall's new
     // rim would have to pass them one by one.
@@ -900,6 +911,32 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
     // several has to be: a seam that runs aslant, or ends on the wall's new rim, would be in
     // the rim's way.
     let mut merged = false;
+    // whether a ball's pieces were taken whole: the body is then the joined one, or an error
+    let mut whole = false;
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+    for &f in open {
+        let Some(sphere @ Surface::Sphere(_)) = ball(f) else {
+            continue;
+        };
+        if seen.contains(&f) {
+            continue;
+        }
+        let mut pieces = BTreeSet::new();
+        let mut next = vec![f];
+        while let Some(face) = next.pop() {
+            if pieces.insert(face) {
+                let uses = body.face(face).into_iter().flat_map(scx_brep::Face::uses);
+                next.extend(
+                    uses.flat_map(|u| u.edge().fins().map(|fin| fin.face))
+                        .filter(|&n| ball(n) == Some(sphere)),
+                );
+            }
+        }
+        if pieces.len() > 1 {
+            whole |= scx_local::ball_in_one(&mut draft, &pieces, cx).map_err(OffsetError::Local)?;
+        }
+        seen.extend(pieces);
+    }
     for e in body.edges().filter(|e| !kept.contains(&e.id())) {
         let across: Vec<Point2> = e
             .fins()
@@ -918,11 +955,24 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
             merged |= draft.merge_faces_across(e.id(), &kept, cx.doc).is_ok();
         }
     }
-    let healed = draft.heal(&kept, cx.doc).ok()?;
-    if !merged && healed.faces.is_empty() {
-        return None;
+    let healed = match draft.heal(&kept, cx.doc) {
+        Ok(healed) => healed,
+        Err(absent) if whole => return Err(unjoined(LocalDefect::Absent(absent))),
+        Err(_) => return Ok(None),
+    };
+    if !whole && !merged && healed.faces.is_empty() {
+        return Ok(None);
     }
-    draft.finish(cx.doc).ok()
+    match draft.finish(cx.doc) {
+        Ok(made) => Ok(Some(made)),
+        Err(un) if whole => Err(unjoined(LocalDefect::Finish(un.cause))),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The error of a ball whose pieces were taken to be joined ([`one_opening`]) and could not be.
+const fn unjoined(cause: LocalDefect) -> OffsetError {
+    OffsetError::Local(LocalError::Defect(cause))
 }
 
 /// Whether `refusal` can come from where a seam of `body` ends: a seam's end passed on its
@@ -1035,6 +1085,17 @@ pub(crate) fn hollow_choosing(
         {
             return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
         }
+    }
+    // Bores whose grown interiors are proved to overlap: the feature split is the shell's
+    // route, and handles their common material (row `PF7690`, `crate::features`). A body with
+    // a pin has a concave foot and is not read here: the pin comes off first, below.
+    if t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, &opened, t, cx)? {
+        return crate::features::shell_by_features(body, &opened, thickness, join, cx)?.ok_or(
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                faces: Vec::new(),
+                cause: None,
+            }),
+        );
     }
     // An open face's step along a round run on past an edge whose offsets part: the cavity's
     // source is the body rewired as the offset's topology stands (the pin's open lens,

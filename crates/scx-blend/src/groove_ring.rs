@@ -3922,6 +3922,7 @@ mod tests {
             &mut budget,
             &stop,
             cx.settings.proofs,
+            cx.promotes(),
         );
         let plan = plan.unwrap();
         let with = merging(&body, &plan, &asks, &mut budget, &cx)

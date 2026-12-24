@@ -101,7 +101,8 @@
 //!
 //! - [`Finding::FaceFolds`]: a face covers one disc wider than the zone
 //!   twice, by two sheets turned opposite ways, inside its trims. Proved;
-//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence. A curved face
+//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence, or for a
+//!   blend's face [`Owed::BlendFaceFold`] in [`Findings::unchecked`]. A curved face
 //!   with neither is one whose search ended with none found, no proof that it does not fold.
 //!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
@@ -531,8 +532,10 @@ pub enum Finding {
     /// Two consecutive faces round the edge pass through each other along it (74 §3.3,
     /// `CF2c`): the angle between the directions they leave the edge in crosses zero inside
     /// `at`, a bracket on the edge's parameter, while it is clear of zero at the middle.
-    /// `fins` is `None` when the order is already wrong at the middle (`at` is then that
-    /// point).
+    /// `fins` is `None` when the order was found wrong without such a change: `at` is then one
+    /// place where it is wrong. That is the middle where the order is one all along the
+    /// edge or was read there, not always where the faces were seen apart; and it may be off
+    /// the middle where faces tangent along the edge change their order along it.
     RadialOrder {
         /// The edge.
         edge: EdgeId,
@@ -930,7 +933,8 @@ pub enum Undecided {
     /// As [`Finding::FaceFolds`], undecided: the search proved neither that two sheets of the
     /// face lie over each other nor that one of its orientations is nowhere wider than the
     /// zone. A face drawn to a point between two wide halves turned opposite ways ends here, and a curved
-    /// face whose search is not over at its work limit.
+    /// face whose search is not over at its work limit. A blend's face is not listed here: it
+    /// owes [`Owed::BlendFaceFold`] in [`Findings::unchecked`].
     FaceFolds {
         /// The face.
         face: FaceId,
@@ -1023,6 +1027,8 @@ pub struct Findings {
     /// Each edge whose curve's or trims' radius reading was passed as a true knee
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
+    /// In every mode, each blend's face whose search for folds was left open owes
+    /// [`Owed::BlendFaceFold`] (row PF7199).
     pub unchecked: Vec<(Entity, Owed)>,
     /// Whether a question ran out of its share of the budget that `undecided` does not say it
     /// of ([`Findings::ran_short`]).
@@ -2345,6 +2351,7 @@ fn checked(
             let folds = fold::run(body, budget, cx.stop)?;
             list.extend(folds.list);
             undecided.extend(folds.undecided);
+            unchecked.extend(folds.unchecked);
             list.extend(slits::run(body, budget, cx.stop)?);
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);

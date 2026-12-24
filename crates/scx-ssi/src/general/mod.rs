@@ -45,6 +45,7 @@ pub mod axial;
 mod closed_walk;
 mod coincide;
 mod compact;
+mod cover;
 mod field;
 mod flat;
 mod form_runs;
@@ -111,6 +112,7 @@ use scx_surface::{Surface, SurfaceError};
 
 use crate::analytic::{self, Contact};
 use crate::error::{Refusal, SingularKind, SsiError};
+pub use cover::{ball_cover, image_slack};
 use march::Rule;
 pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};
@@ -952,9 +954,24 @@ fn moved_in(
                     Some(algebraic::Formed::Refuted(r)) => (None, Some(r)),
                     None => (None, None),
                 };
+                let tol = coincident(res, acc[0], acc[1]).mm();
+                let joined = |start: &rim_curves::Start,
+                              branches: &[Branch],
+                              budget: &mut Budget| {
+                    rim_curves::joined([a, b], [ae, be], (res, tol), start, branches, budget, stop)
+                };
                 let fitted = match fitted {
-                    Some(t) if !(t.branches.is_empty() && t.coincident.is_empty()) => {
+                    Some(t) if !t.coincident.is_empty() => {
                         return Ok((t, Some(Owed::FittedForm)));
+                    }
+                    // An answer with a curve is held to the sides' starts: a form fitted to a
+                    // patch may give one of two curves (row PF7637).
+                    Some(t) if !t.branches.is_empty() => {
+                        let left =
+                            rim_curves::starts([a, b], [ae, be], acc, res, kept, budget, stop)?;
+                        return rim_curves::held(t, &left, tol, joined, budget, stop)?
+                            .map(|t| (t, Some(Owed::FittedForm)))
+                            .ok_or(e);
                     }
                     pointed => pointed,
                 };
@@ -986,24 +1003,22 @@ fn moved_in(
                 if let Some(r) = refuted {
                     return Err(r.error());
                 }
-                // A start the sides found is a meeting of the surfaces: an answer below with
-                // no curve or region, and no touch at each of them, has lost one, and the pair
-                // keeps its refusal (row PF7324: a crossing a quarter of the resolution off a
-                // flat patch's side, whose march from the start stalled, was answered as no
+                // An answer below that has lost a start the sides found is none, and the pair
+                // keeps its refusal (rows PF7324, PF7637: a crossing a quarter of the resolution
+                // off a flat patch's side, whose march from the start stalled, was answered as no
                 // intersection).
-                let tol = coincident(res, acc[0], acc[1]).mm();
-                let loses = |t: &Traced| rim_curves::loses(t, &left, tol);
+                let held = |t: Traced, budget: &mut Budget| {
+                    rim_curves::held(t, &left, tol, joined, budget, stop)
+                };
                 if let Some(t) = fitted {
-                    return if loses(&t) {
-                        Err(e)
-                    } else {
-                        Ok((t, Some(Owed::FittedForm)))
-                    };
+                    return held(t, budget)?
+                        .map(|t| (t, Some(Owed::FittedForm)))
+                        .ok_or(e);
                 }
                 if tangent
                     && let Some((t, owed)) =
                         tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
-                    && !loses(&t)
+                    && let Some(t) = held(t, budget)?
                 {
                     return Ok((t, Some(owed)));
                 }
@@ -1013,7 +1028,7 @@ fn moved_in(
                 if matches!(e, SsiError::Unresolved { .. })
                     && let Some((t, owed)) =
                         searched([a, b], [ae, be], acc, res, within, rule, budget, stop)?
-                    && !loses(&t)
+                    && let Some(t) = held(t, budget)?
                 {
                     return Ok((t, Some(owed)));
                 }
@@ -1446,6 +1461,7 @@ fn leaves_marched(
         coincident: Vec::new(),
         owed: sampled_seeds(m.owed, rule, false, found),
         beside: false,
+        start_unheld: false,
         strips: Vec::new(),
     })
 }
@@ -2138,6 +2154,7 @@ fn settled(
                 .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
                 .min(),
             beside: false,
+            start_unheld: false,
             strips: Vec::new(),
         },
         searched,

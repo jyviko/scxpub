@@ -124,7 +124,7 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point_under, convex_along};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Closure, Cx, Done, Mm, UsedUp};
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
@@ -536,16 +536,78 @@ pub(crate) fn empty(
     let Some((lens, side)) = found else {
         return Ok(None);
     };
-    let cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
+    let mut cut = scx_local::delete_faces(body, &[lens], cx).map_err(|e| match e {
         LocalError::Refused(_) | LocalError::Unsupported(_) => refused(lens),
         LocalError::Stopped => OffsetError::Stopped,
         e => OffsetError::Local(e),
     })?;
+    cut.report.closed = body
+        .face(lens)
+        .and_then(|f| shut(body, f, asks))
+        .into_iter()
+        .collect();
     Ok(Some(Lens {
         cut,
         face: lens,
         side,
     }))
+}
+
+/// The greatest height of two faces' meet along a normal, once moved.
+type Top = fn(&Brep, [FaceId; 2], &[(FaceId, Length)], Vec3) -> Option<f64>;
+
+/// The closing of the empty lens or strip `f`, as the report states it (row `PF7500`). Among
+/// planes it is read as the winding route's are ([`crate::used_up::closing`]): past a point
+/// more than two faces meet. Otherwise its two neighbours meet over it, and on a plane face the
+/// first moment that meet and the face's plane are one height is a ratio, where both heights go
+/// evenly with the distances. They do beside planes, a cylinder and a cone (whose section only
+/// scales about its apex), not beside a ball that moves or whose cutting plane does: its circle's
+/// radius is `√(R² - e²)`. There, and on a curved face, how far the move had gone is not told.
+fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Option<Closure> {
+    let far = crate::used_up::farthest(asks);
+    let one = crate::used_up::one_distance(asks, far);
+    let convex = crate::polygons::convex(body);
+    if let Some((used, after)) = crate::used_up::closing(body, f, asks, far, convex) {
+        return Some(Closure {
+            faces: vec![used],
+            after: one.then(|| Mm::new(after)),
+        });
+    }
+    let of_plane = |pair: [FaceId; 2], top: Top| {
+        let (o, n) = outward_plane(f)?;
+        let level = n.dot(o.to_vec());
+        let before = top(body, pair, &[], n)? - level;
+        let over = top(body, pair, asks, n)? - level - asked(asks, f.id());
+        (before > 0.0 && before > over).then(|| (before / (before - over)).min(1.0))
+    };
+    let evenly = |pair: [FaceId; 2]| {
+        let ball = moved(body, pair, &[]).is_none_or(|m| matches!(m.round, Round::Ball { .. }));
+        !ball || pair.iter().all(|&g| asked(asks, g) == 0.0)
+    };
+    let (pair, part) = if let Some(pair) = lens_of(f) {
+        (pair, of_plane(pair, meet_top).filter(|_| evenly(pair)))
+    } else {
+        strip_of(f)?
+            .into_iter()
+            .filter_map(|pair| Some((pair, Some(of_plane(pair, line_top)?))))
+            .reduce(|a, b| if b.1 < a.1 { b } else { a })?
+    };
+    let (mut at, mut corners) = (Vec3::ZERO, 0.0);
+    for u in f.uses() {
+        at += u.start().point().to_vec();
+        corners += 1.0;
+    }
+    let at = at / corners;
+    let own = asked(asks, f.id());
+    Some(Closure {
+        faces: vec![UsedUp {
+            face: f.id(),
+            at: [at.x, at.y, at.z].map(Mm::new),
+            met: pair.to_vec(),
+            asked: (own != 0.0).then(|| Mm::new(own)),
+        }],
+        after: part.filter(|_| one).map(|t| Mm::new(t * far)),
+    })
 }
 
 /// The side of the plane face `f` (point `o`, outward normal `n`) moved by `asks`, where `f`
@@ -2220,5 +2282,47 @@ mod tests {
             convex(&b, face, &spent.cx(&doc)),
             Err(OffsetError::Exhausted)
         );
+    }
+
+    /// A ball of radius 10 kept under `z = -6` and inside `x = 7`: the small flat at `x = 7` has
+    /// a chord and an arc, and over it the ball and the level plane meet at `x = 8`. The ball
+    /// taken in 3.5 closes the flat at `10 - √85 = 0.78046`, no even way to `x = 2.5`: a ratio
+    /// says `3.5 / 5.5`. So the flat is named and no distance is told (row `PF7500`). The flat
+    /// itself moved out goes evenly: closed after 1 of 2.
+    #[test]
+    fn a_ball_taken_in_closes_a_flat_at_no_told_distance() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let ball = scx_make::sphere(&Frame::WORLD, Length::from_mm(10.0), cx)
+            .unwrap()
+            .body;
+        let corner = Frame::new(Point3::new(-20.0, -20.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let keep = scx_make::block(&corner, [27.0, 40.0, 14.0].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&ball, &keep, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let flat = b
+            .faces()
+            .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.x > 0.5))
+            .unwrap();
+        let round = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        let told = |face: FaceId, by: f64| {
+            let closed = shut(&b, flat, &[(face, Length::from_mm(by))]).unwrap();
+            let [used] = &closed.faces[..] else {
+                panic!("{closed:?}")
+            };
+            assert_eq!(used.face, flat.id());
+            assert!(used.met.contains(&round));
+            closed.after.map(Mm::mm)
+        };
+        assert_eq!(told(round, -3.5), None);
+        assert!((told(flat.id(), 2.0).unwrap() - 1.0).abs() < 1e-9);
     }
 }

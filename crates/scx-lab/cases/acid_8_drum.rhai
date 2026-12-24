@@ -17,18 +17,17 @@
 //   2 holes                       104795.600
 //   3 holes                       105747.196
 //   every second (12)             114853.088
-//   ring (24)                     125681.495   (both kernels; slow: tens of seconds on scx)
+//   ring (24)                     125681.495
 //   ring, wall 1.9                119488.410
 //   ring, wall 1.5                 94492.867
 //   bosses only                   103107.071
 //   five rings + bosses           217298.662   (the acid test's own stage 5)
 //
-// Today (PF7690): scx builds the ring to the derived volume, but its shell goes hole by hole and takes
-// about twice the pin's time, long enough to be cut off as no answer in a loaded app. The five rings
-// with the bosses are refused after minutes on a loaded machine as if no wall of 2 fitted (the most said to
-// fit, 1.99998, is about a boss's own radius); the void exists and its volume is above.
+// PF7690, repaired: where two bores grown by the wall are proved to overlap, scx splits all the bores
+// off the void at once. Before, the ring went hole by hole and took about twice the pin's time, and
+// the five rings with the bosses were refused as if no wall of 2 fitted.
 
-describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and seven bosses, shelled closed. Fails today: five_rings with bosses (PF7690), ring is slow (PF7690); nurbs on with two bores or more, or with bosses (PF7739, PF7742, PF7835, PF7836)");
+describe("acid_8_drum", "Acid test 8: a drum with rings of 24 blind bores and seven bosses, shelled closed. Fails today: nurbs on with two bores or more, or with bosses (PF7739, PF7742, PF7835, PF7836)");
 
 let holes  = choice("holes", "one", ["none", "one", "two", "three", "every_second", "ring", "five_rings"]);
 let bosses = choice("bosses", "no", ["no", "yes"]);
@@ -58,7 +57,6 @@ expect(out, #{ check: "clean" });
 show(out);
 
 if wall > 0.0 {
-    // PF7690: the ring builds slowly; the five rings with the bosses are refused (offset_wall_too_thin).
     // PF7739: with nurbs on, two or more neighbouring bores are refused; PF7742: the bosses alone are.
     // PF7836: the five rings with nurbs on, refused. PF7835: the time the ring with nurbs on takes to refuse.
     out = shell(out, [], wall);

@@ -101,7 +101,6 @@ doubt torus_groove_rim lower_rim_chamfer
 doubt torus_groove_rim lower_rim_chamfer_nurbs
 doubt torus_groove_rim rims_chamfer
 doubt torus_groove_rim rims_chamfer_nurbs
-doubt twisted_star_sweeps arc9_hole_vertex
 doubt twisted_star_sweeps arc9_hole_vertex_nurbs
 doubt two_cylinders seam_beside_corner_15_nurbs
 doubt two_cylinders seam_beside_corner_16_nurbs
@@ -110,12 +109,9 @@ doubt wedge_dimple_notch curves_chamfer_nurbs
 doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_1_half_torus bare_nurbs
-pin acid_1_half_torus boss_45_notch_rounds
 pin acid_1_half_torus boss_notch_nurbs
-pin acid_1_half_torus boss_notch_rounds
 pin acid_1_half_torus boss_only_nurbs
 pin acid_1_half_torus boss_rounds_nurbs
-pin acid_1_half_torus notch_rounds
 pin acid_1_half_torus rounds_nurbs
 pin acid_2_spline_tray round_bosses_draft_nurbs
 pin acid_2_spline_tray round_draft_nurbs
@@ -124,7 +120,6 @@ pin acid_7_holed_cone holes_draft_pocket_nurbs
 pin acid_7_holed_cone holes_nurbs
 pin acid_7_holed_cone rounds_nurbs
 pin acid_7_holed_cone rounds_pocket_nurbs
-pin acid_8_drum five_rings_bosses
 pin acid_8_drum ring_nurbs
 pin acid_8_drum three_nurbs
 pin acid_8_drum two_nurbs
@@ -132,6 +127,7 @@ pin acid_9_twisted_loft ball_rounds
 pin acid_9_twisted_loft bore_ball
 pin acid_9_twisted_loft bore_ball_nurbs
 pin acid_9_twisted_loft bore_ball_rounds
+pin acid_9_twisted_loft bot_shell
 pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5
 pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5_nurbs
 pin angled_corner_block side_round_1_65_cut_15_rim_round_1_4
@@ -150,14 +146,12 @@ pin post_cross_cut_seam ring_seam_85
 pin post_cross_cut_seam ring_seam_86
 pin post_cross_cut_seam ring_seam_87
 pin post_cross_cut_seam ring_seam_88
+pin post_pushed_back under_7_push_nurbs
 pin spindles star_made_45
 pin spindles star_made_45_nurbs
 pin torus_box_corner one_curve_half_nurbs
-pin torus_box_corner one_curve_quarter
 pin torus_box_corner one_curve_quarter_nurbs
-pin twisted_star_sweeps arc30_all
 pin twisted_star_sweeps arc30_all_nurbs
-pin twisted_star_sweeps arc30_hole_vertex
 pin twisted_star_sweeps arc30_hole_vertex_nurbs
 pin twisted_star_sweeps arc30_root_vertex_nurbs
 pin two_cylinders seam_beside_corner_15
@@ -247,6 +241,8 @@ scx disc_rim_overflow rim_bite_passes_over
 scx disc_rim_overflow rim_bite_passes_over_small
 scx disc_rim_overflow two_bites_chamfer
 scx disc_rim_overflow two_bites_round
+scx dish_loft_rails top_knife
+scx dish_loft_rails top_knife_nurbs
 scx flat_disc_corner acute
 scx flat_disc_corner drawn_100_below
 scx groove_tip_in_sphere chamfer_runs_round
@@ -309,6 +305,17 @@ scx post_cross_cut_seam seam_100
 scx post_cross_cut_seam seam_260
 scx post_cross_cut_seam seam_280
 scx post_cross_cut_seam seam_90_nurbs
+scx post_pushed_back beside_13_offset
+scx post_pushed_back beside_13_push
+scx post_pushed_back beside_21_push
+scx post_pushed_back beside_27_push
+scx post_pushed_back beside_7_offset
+scx post_pushed_back beside_7_push
+scx post_pushed_back under_13_hole
+scx post_pushed_back under_13_offset
+scx post_pushed_back under_13_push
+scx post_pushed_back under_13_two_offset
+scx post_pushed_back under_27_offset
 scx six_edge_vertex concave
 scx six_edge_vertex concave_nurbs
 scx six_edge_vertex convex
@@ -412,6 +419,7 @@ scx torus_groove_rim with_rim_round_0_669
 scx torus_groove_rim with_rim_round_1
 scx twisted_star_sweeps arc9_along
 scx twisted_star_sweeps arc9_along_nurbs
+scx twisted_star_sweeps arc9_hole_vertex
 scx twisted_star_sweeps arc9_holes
 scx twisted_star_sweeps arc9_holes_nurbs
 scx twisted_star_sweeps arc9_roots
@@ -449,6 +457,8 @@ scx two_rotated_boxes round_both
 scx two_rotated_boxes round_both_nurbs
 scx two_rotated_boxes round_both_reported
 scx two_rotated_boxes round_both_reported_nurbs
+scx two_rotated_boxes round_convex
+scx two_rotated_boxes round_convex_nurbs
 scx variable_fillets angle_concave_120_nurbs
 scx variable_fillets angle_concave_60_nurbs
 scx variable_fillets angle_concave_90_nurbs
@@ -490,6 +500,9 @@ scx variable_fillets edge_four_t50_linear_nurbs
 scx variable_fillets edge_four_t50_smooth_nurbs
 scx variable_fillets edge_four_t70_linear_nurbs
 scx variable_fillets edge_four_t70_smooth_nurbs
+scx variable_fillets edge_past_side_90_r14_nurbs
+scx variable_fillets edge_past_side_96_r12_nurbs
+scx variable_fillets edge_past_side_96_r14_nurbs
 scx variable_fillets edge_t25_linear_nurbs
 scx variable_fillets edge_t25_smooth_nurbs
 scx variable_fillets edge_t50_linear_nurbs
@@ -524,6 +537,7 @@ scx variable_fillets ratio_arc_5
 scx variable_fillets ratio_arc_5_nurbs
 scx variable_fillets ratio_arc_closed
 scx variable_fillets ratio_arc_closed_nurbs
+scx variable_fillets ratio_edge_20_nurbs
 scx variable_fillets ratio_edge_5_nurbs
 scx variable_fillets ratio_edge_closed_nurbs
 scx variable_fillets ratio_step_2_nurbs
@@ -540,6 +554,8 @@ undecided concave_square_loft design_base_nurbs
 undecided concave_square_loft design_nurbs
 undecided concave_square_loft loft
 undecided concave_square_loft loft_nurbs
+undecided dish_loft_rails design
+undecided dish_loft_rails design_nurbs
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
 undecided groove_tip_in_sphere torus_tilt_between

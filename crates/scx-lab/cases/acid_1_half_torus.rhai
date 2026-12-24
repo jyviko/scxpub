@@ -19,13 +19,13 @@
 //   + boss + notch                4412.237
 //   + rounds                      4350.694
 //   + rounds + boss               4355.119
-//   + notch + rounds              4350.647 +- 0.3   (the smallest body refused)
+//   + notch + rounds              4350.647 +- 0.3   (the smallest body refused before PF7686)
 //   + boss + notch + rounds       4355.072 +- 0.3   (the acid test's own stage 5)
-// The boss's place plays no part: at 45 degrees it is refused the same way.
+// The boss's place plays no part: at 45 degrees the volume is the same.
 
-describe("acid_1_half_torus", "Acid test 1: a half torus with a notch in its rim, the rims rounded, a boss under it, shelled. Fails today: notch with rounds (PF7686); nurbs on (PF7833, PF7835)");
+describe("acid_1_half_torus", "Acid test 1: a half torus with a notch in its rim, the rims rounded, a boss under it, shelled. Fails today: nurbs on (PF7833, PF7835)");
 
-let notch  = choice("notch", "no", ["yes", "no"]);       // `yes` with the rounds fails today, PF7686
+let notch  = choice("notch", "no", ["yes", "no"]);
 let rounds = choice("rounds", "yes", ["yes", "no"]);
 let boss   = choice("boss", "none", ["none", "seam", "45_deg"]);
 let wall   = param("wall", 0.6, #{ min: 0.0, max: 2.0, unit: "mm" });   // 0: no shell
@@ -72,7 +72,7 @@ if rounds == "yes" {
 }
 
 if wall > 0.0 {
-    // PF7686: scx refuses here (offset_unsupported_topology_change) with the notch and the rounds.
+    // The notch and the rounds together build since PF7686.
     // PF7833: with nurbs on it refuses every body here that it answers, even the bare half torus.
     // PF7835: with nurbs on, notch and rounds, it has no answer in 15 minutes, so those twins are not points.
     out = shell(out, open, wall);

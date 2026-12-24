@@ -35,9 +35,9 @@
 //!   height under the trims is integrated once along `u`, not at every sample above it.
 
 use scx_brep::{EdgeShape, Entity, Face, FaceId, UseGeom};
-use scx_curve::{Curve, Curve2, OnChart};
+use scx_curve::{Chart, Curve, Curve2, OnChart};
 use scx_num::cert::Owed;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::jet::CurveJet;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -275,8 +275,14 @@ pub(crate) fn pole_turn(face: Face<'_>, lp: scx_brep::Loop<'_>) -> Option<(Point
     }
 }
 
-/// The face's loops as pieces, joined; refuses the windings the integral cannot close.
-pub(crate) fn pieces(face: Face<'_>, periods: Periods) -> Result<Boundary<'_>, MassError> {
+/// The face's loops as pieces, joined; refuses the windings the integral cannot close. The
+/// trims are the face's own, or `trims`' where one is moved ([`local_trims`]).
+fn pieces_over<'a>(
+    face: Face<'a>,
+    periods: Periods,
+    trims: &'a [Option<Curve2>],
+) -> Result<Boundary<'a>, MassError> {
+    let mut trims = trims.iter();
     let id = face.id();
     let mut out = Vec::new();
     let mut corners = Vec::new();
@@ -298,7 +304,10 @@ pub(crate) fn pieces(face: Face<'_>, periods: Periods) -> Result<Boundary<'_>, M
             .filter_map(|u| match u.geom() {
                 UseGeom::Pcurve { curve, interval } => Some(Piece {
                     path: Path::Curve {
-                        curve,
+                        curve: match trims.next() {
+                            Some(Some(moved)) => moved,
+                            _ => curve,
+                        },
                         sign: match u.sense() {
                             Sense::Forward => 1.0,
                             Sense::Reversed => -1.0,
@@ -349,6 +358,11 @@ pub(crate) fn pieces(face: Face<'_>, periods: Periods) -> Result<Boundary<'_>, M
         corners,
         unread,
     })
+}
+
+/// The face's loops as pieces, its trims read in the world ([`pieces_over`]).
+pub(crate) fn pieces(face: Face<'_>, periods: Periods) -> Result<Boundary<'_>, MassError> {
+    pieces_over(face, periods, &[])
 }
 
 /// The distance within which `u` is closed onto its edge: the largest of the bounds recorded
@@ -588,6 +602,81 @@ impl Local {
     }
 }
 
+/// A charted spline trim read in its chart's own frame, where its move there is exact.
+///
+/// An [`OnChart`] trim's uv is its chart's inverse of the 3-D curve's point less the frame's
+/// origin. A spline's point is summed in the world, so it rounds at its distance from the
+/// world's origin before that origin is taken off: along a cylinder's seam its angle then
+/// falls on either side of the seam from one sample to the next, by more than halving can
+/// resolve. A line, a circle and an ellipse are already read about the chart's origin
+/// ([`OnChart::jet_over`]); this is the spline's turn. Its stored numerators are moved once,
+/// so its samples round at their distance from the axis.
+///
+/// Each axis of the frame's origin is taken off alone, where no control point's move along it
+/// rounds ([`NurbsCurve::less`]) and the largest of their coordinates does not grow. It stays
+/// in the chart otherwise, to be taken off each sample as before. So the trim is the same
+/// curve, with no displacement error to state: a displacement, however small, has no bound here, as the chart stretches it
+/// by the surface's radius over the trim's own distance from the axis.
+///
+/// `None` for any other trim, and where no axis moves.
+fn local_trim(curve: &Curve2) -> Option<Curve2> {
+    let Curve2::OnChart(on) = curve else {
+        return None;
+    };
+    let Curve::Nurbs(spline) = on.curve() else {
+        return None;
+    };
+    let chart = on.chart();
+    let frame = chart.frame();
+    let mut origin = frame.origin().to_array();
+    let mut local: Option<NurbsCurve<3>> = None;
+    for axis in 0..3 {
+        let mut by = [0.0; 3];
+        let (Some(by_axis), Some(left)) = (by.get_mut(axis), origin.get_mut(axis)) else {
+            continue;
+        };
+        if *left == 0.0 {
+            continue;
+        }
+        *by_axis = *left;
+        let from = local.as_ref().unwrap_or(&**spline);
+        let Ok((moved, off)) = from.less(by) else {
+            continue;
+        };
+        let size = |c: &NurbsCurve<3>| {
+            let along = c.points().iter().filter_map(|p| p.get(axis));
+            along.fold(0.0_f64, |m, x| larger(x.abs(), m))
+        };
+        if off == 0.0 && size(&moved) <= size(from) {
+            // the axis is taken off whole, so the origin moves exactly too
+            *left = 0.0;
+            local = Some(moved);
+        }
+    }
+    let moved = Curve::Nurbs(Arc::new(local?));
+    let (x, z) = (frame.x().as_vec(), frame.z().as_vec());
+    let frame = Frame::from_axes(Point3::from_array(origin), x, z).ok()?;
+    let chart = Chart::new(frame, chart.sense(), chart.kind()).ok()?;
+    let carried = on.carried(moved, chart, |uv| uv).ok()?;
+    Some(Curve2::OnChart(Arc::new(carried)))
+}
+
+/// The face's trims in the order [`pieces`] reads them, each where it moves ([`local_trim`]);
+/// empty where none does.
+fn local_trims(face: Face<'_>) -> Vec<Option<Curve2>> {
+    let trims: Vec<Option<Curve2>> = face
+        .uses()
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some(local_trim(curve)),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    if trims.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    trims
+}
+
 /// How a face is read about its reference, decided from where it lies before it is integrated:
 /// one reading for every attempt.
 struct Near {
@@ -597,6 +686,8 @@ struct Near {
     surface: Option<(Surface, Vec3)>,
     /// Whether the closure moves its edges' curves.
     edges: bool,
+    /// The face's charted spline trims in their charts' frames ([`local_trims`]).
+    trims: Vec<Option<Curve2>>,
 }
 
 impl Near {
@@ -605,11 +696,13 @@ impl Near {
         net: None,
         surface: None,
         edges: false,
+        trims: Vec::new(),
     };
 
-    /// The reading of a face of longest side `size` on `surface`: its closure is read about
-    /// `reference` where that lies more than [`LOCAL_REACH`] sizes out.
-    fn of(surface: &Surface, set: Set, reference: Point3, size: f64) -> Self {
+    /// The reading of `face`, of longest side `size`: its closure is read about `reference`
+    /// where that lies more than [`LOCAL_REACH`] sizes out.
+    fn of(face: Face<'_>, set: Set, reference: Point3, size: f64) -> Self {
+        let surface = face.surface();
         let shift = reference - Point3::new(0.0, 0.0, 0.0);
         let far = set != Set::Area && max_abs(shift) > LOCAL_REACH * size;
         Self {
@@ -618,6 +711,7 @@ impl Near {
                 .then(|| closure::surface_about(surface, shift))
                 .flatten(),
             edges: far,
+            trims: local_trims(face),
         }
     }
 
@@ -2011,7 +2105,7 @@ pub(crate) fn integrate(
     let far = pcurve_far(face);
     // A net face far out is evaluated about its own origin, where its terms round at its
     // size; then only what that frame still cannot give is the coordinates'.
-    let near = &Near::of(face.surface(), set, reference(b.mid(), size), size);
+    let near = &Near::of(face, set, reference(b.mid(), size), size);
     let noise = match &near.net {
         Some(l) => l.reachable(far, min, max, size),
         None => reachable_on(face.surface(), far, min, max, size),
@@ -2151,7 +2245,7 @@ fn attempt(
     let periods = (domain.u.period(), domain.v.period());
     let Boundary {
         pieces, corners, ..
-    } = pieces(face, periods)?;
+    } = pieces_over(face, periods, &near.trims)?;
 
     // Each piece's samples: the extents, the base, the lengths and the crossings.
     let mut sampled = Vec::with_capacity(pieces.len());
@@ -2664,8 +2758,120 @@ mod closure_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::fmath;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+
+    /// `points` as a spline of one span with `weights`, a trim of the cylinder of radius `r`
+    /// about the z axis through `centre`, its uv from `ends`' first to its last.
+    fn charted(
+        (centre, r): ([f64; 3], f64),
+        points: Vec<[f64; 3]>,
+        weights: Option<Vec<f64>>,
+        ends: [Point2; 2],
+    ) -> Curve2 {
+        use scx_curve::ChartKind;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Length;
+
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let axis = Frame::from_axes(Point3::from_array(centre), x, z).unwrap();
+        let radius = Length::from_mm(r);
+        let chart = Chart::new(axis, Sense::Forward, ChartKind::Cylinder { radius }).unwrap();
+        let degree = points.len() - 1;
+        let knots = [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+        let knots = KnotVector::new(degree, knots).unwrap();
+        let spline = NurbsCurve::new(knots, points, weights).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let trim = OnChart::new(Curve::Nurbs(Arc::new(spline)), chart, over, ends).unwrap();
+        Curve2::OnChart(Arc::new(trim))
+    }
+
+    /// The rational quarter circle of radius 1 from angle 0 on the cylinder about the z axis
+    /// through `centre`, its points lifted by `rise`.
+    fn charted_quarter(centre: [f64; 3], rise: f64) -> Curve2 {
+        let [x, y, z] = centre;
+        let points = vec![
+            [x + 1.0, y, z + rise],
+            [x + 1.0, y + 1.0, z + rise],
+            [x, y + 1.0, z + rise],
+        ];
+        let weights = vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let ends = [0.0, core::f64::consts::FRAC_PI_2].map(|u| Point2::new(u, rise));
+        charted((centre, 1.0), points, Some(weights), ends)
+    }
+
+    fn chart_origin(curve: &Curve2) -> Point3 {
+        let Curve2::OnChart(on) = curve else {
+            panic!("a charted trim");
+        };
+        on.chart().frame().origin()
+    }
+
+    /// A rational quarter circle starts at the seam of a translated cylinder.
+    /// A small positive angle gets lost if the world point rounds onto the seam
+    /// before subtracting the chart origin.
+    #[test]
+    fn a_charted_spline_keeps_the_side_of_a_far_cylinder_seam() {
+        let curve = charted_quarter([0.0, -262_144.0, 0.0], 0.0);
+        let Curve2::OnChart(trim) = &curve else {
+            panic!("a charted trim");
+        };
+        let lifted = Curve2::OnChart(Arc::new(trim.shifted([1.0, 0.0]).unwrap()));
+        let local = local_trim(&curve).unwrap();
+        let t = 1e-12;
+        let expected = core::f64::consts::FRAC_PI_2;
+        // read in the world the angle is lost: a unit in the last place there is 5.8e-11
+        assert!((curve.point(t).x - expected * t).abs() > 0.5 * expected * t);
+        let jet = local.jet::<1>(t, Approach::Above);
+        assert!((jet.point.x - expected * t).abs() < f64::EPSILON, "{jet:?}");
+        assert!((jet.d[0].x - expected).abs() < 1e-10);
+        assert_eq!(jet.point.y, 0.0);
+        let shifted = local_trim(&lifted).unwrap();
+        let turn = shifted.point(0.5).x - local.point(0.5).x;
+        assert!((turn - core::f64::consts::TAU).abs() < 1e-14);
+    }
+
+    /// Only an axis whose move is exact is taken off. Along y a radius a little above 1e-5
+    /// away, `h - (h / 4 - d)` rounds by `d`, and the trim stands at 1.25 h from the axis of a
+    /// cylinder of 3.5 h: its image would move by 2.24 d, more than the point itself. The trim is
+    /// read as it was; with the axis at `h / 4` the same trim moves, and with it off along x as
+    /// well x moves alone.
+    #[test]
+    fn a_charted_spline_moves_only_where_the_move_is_exact() {
+        let h = fmath::powi(2.0, -18);
+        let d = h * fmath::powi(2.0, -55);
+        let on = |centre: [f64; 3]| {
+            let [x, y, _] = centre;
+            let u = 3.5 * h * fmath::atan2(h - y, h - x);
+            let points = vec![[h, h, 0.0], [h, h, 1.0]];
+            let ends = [Point2::new(u, 0.0), Point2::new(u, 1.0)];
+            charted((centre, 3.5 * h), points, None, ends)
+        };
+        let y = h / 4.0 - d;
+        assert_ne!(two_sum_error(h, -y, h - y), 0.0);
+        assert!(local_trim(&on([0.0, y, 0.0])).is_none());
+        let exact = local_trim(&on([0.0, h / 4.0, 0.0])).unwrap();
+        assert_eq!(chart_origin(&exact), Point3::ORIGIN);
+        let one = local_trim(&on([h / 2.0, y, 0.0])).unwrap();
+        assert_eq!(chart_origin(&one), Point3::new(0.0, y, 0.0));
+    }
+
+    /// An axis whose coordinates the move would enlarge stays in the chart: a trim near the
+    /// world's origin on a cylinder whose frame sits far down its axis. The uv is the same.
+    #[test]
+    fn a_charted_spline_keeps_an_axis_its_chart_is_far_along() {
+        let down = -262_144.0;
+        let far = charted_quarter([0.0, -4096.0, down], -down);
+        let local = local_trim(&far).unwrap();
+        assert_eq!(chart_origin(&local), Point3::new(0.0, 0.0, down));
+        for i in 0..=8 {
+            let t = f64::from(i) / 8.0;
+            assert!((local.point(t) - far.point(t)).length() < 1e-11);
+        }
+        // and nothing moves where every axis stays
+        assert!(local_trim(&charted_quarter([0.0, 0.0, down], -down)).is_none());
+    }
 
     /// PF2015: a face whose trim reaches a crease knot at its extent's end (the thickened hood
     /// corner's offset face, along its net's last knot `u = 1`) bounds its windows' cell with

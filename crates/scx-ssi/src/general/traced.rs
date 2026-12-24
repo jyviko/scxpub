@@ -17,7 +17,9 @@ use crate::analytic::{Contact, Overlap};
 /// Where two surfaces meet within their extents, traced by the general method: curves,
 /// the points where their ends meet, and isolated points, each in a fixed order (module
 /// docs). All four empty is a proof that the surfaces do not meet within the extents
-/// (pairs are dropped only by proof), final as the closed forms' `Empty` is.
+/// (pairs are dropped only by proof), final as the closed forms' `Empty` is, but for a
+/// meeting that stays within a few tolerances of an extent's side, its curves within half the
+/// tolerance of each other: the field path drops one there (`zeros`' node groups on the rim).
 ///
 /// Non-exhaustive: later rows may add fields.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -53,6 +55,13 @@ pub struct Traced {
     /// Whether the branches are tangent curves alone and the wall may meet the plane beside them
     /// ([`Owed::BesideTangent`], row PF7402), whatever else the tracing owes.
     pub beside: bool,
+    /// Whether the answer owes [`Owed::StartUnheld`] too, beside [`Self::owed`] (row PF7637): a
+    /// start the sides' search found is not shown to be on a branch, and is no meeting shown to be
+    /// lost. Either the patches are not shown to meet there, or its distance from the branches
+    /// decides nothing, or they meet there and a side stays within the tolerance of the other patch
+    /// all the way from a branch's end to it: one contact, which may hold a second curve's start.
+    /// Only a sampled answer has it. [`Self::debts`] lists both.
+    pub start_unheld: bool,
     /// The strips thinner than the resolution that a branch along a patch's side stands in
     /// for (row PF3006): where a side lies along the other patch within the coincidence and
     /// the surfaces cross beside it, not on it, the side is the curve and the sliver between
@@ -104,12 +113,15 @@ impl SharedRegion {
 }
 
 impl Traced {
-    /// Every proof the answer owes, each once: the tracing's own ([`Traced::owed`]), and that the
-    /// surfaces meet nowhere beside its tangent curves ([`Traced::beside`]). Neither hides the other.
+    /// Every proof a result built from this answer owes for the tracing, each once: the tracing's own
+    /// ([`Traced::owed`]), that a start the sides' search found is on a branch
+    /// ([`Traced::start_unheld`]), and that the surfaces meet nowhere beside its tangent curves
+    /// ([`Traced::beside`]). None hides another.
     pub fn debts(&self) -> impl Iterator<Item = Owed> + use<> {
+        let start = self.start_unheld.then_some(Owed::StartUnheld);
         let beside = self.beside.then_some(Owed::BesideTangent);
         let own = self.owed.filter(|&o| Some(o) != beside);
-        own.into_iter().chain(beside)
+        own.into_iter().chain(start).chain(beside)
     }
 
     /// Notes that the surfaces may meet beside the tangent curves; what is owed already stays.
@@ -165,6 +177,7 @@ impl Traced {
                 .collect(),
             owed: self.owed,
             beside: self.beside,
+            start_unheld: self.start_unheld,
             strips: self
                 .strips
                 .into_iter()
@@ -787,6 +800,8 @@ mod tests {
             t.may_meet_beside();
             assert!(t.debts().eq([own, Owed::BesideTangent]), "{t:?}");
             assert_eq!(t.owed, Some(own));
+            t.start_unheld = true;
+            assert!(t.debts().eq([own, Owed::StartUnheld, Owed::BesideTangent]));
             assert!(t.turned().is_some_and(|t| t.beside));
         }
         let mut t = Traced::default();

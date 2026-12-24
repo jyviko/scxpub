@@ -106,13 +106,14 @@ fn ball(z: Vec3, x: Vec3) -> Surface {
     Surface::Sphere(Sphere::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap())
 }
 
-/// Runs the seam pass on the first face alone, the sphere's.
+/// Runs the seam pass on the first face alone, the sphere's, once what is beside it is read.
 fn seam_first(asm: &mut Assembler<'_>, case: &str) {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut work = Work {
         budget: &mut budget,
         stop: &stop,
     };
+    asm.read_neighbours(&mut work);
     asm.seam_face(0, &mut work)
         .unwrap_or_else(|e| panic!("{case}: {e:?}"));
 }

@@ -3883,6 +3883,297 @@ fn a_neighbour_taking_its_other_side_through_an_oriented_face_settles_the_sphere
     }
 }
 
+/// An answer does not depend on the order of the faces: a ball of radius 5 cut flat at y = 4,
+/// its sphere in two faces that meet the flat in half its circle each, a patch beside the cut
+/// (between the half with z > 0 and the arc through (0, 2.5, 4.33)) and all the rest. The patch's
+/// loop is written the wrong way round. The flat, which is right, says so and it is turned; the
+/// rest, which has both beside it, is then settled by them, before the patch in the list or
+/// after it. Volume `4/3 pi 125 - pi 1 (15 - 1) / 3`.
+#[test]
+fn a_ball_cut_flat_in_two_faces_reads_the_same_in_every_order_of_its_faces() {
+    let want = 4.0 / 3.0 * PI * 125.0 - 14.0 * PI / 3.0;
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        for wrong in [false, true] {
+            let mut w = W::default();
+            let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let (a, b) = (w.vertex([3.0, 4.0, 0.0]), w.vertex([-3.0, 4.0, 0.0]));
+            // About +y: from (3, 4, 0) through z < 0, and back through z > 0.
+            let cut = w.circle([0.0, 4.0, 0.0], y, x, 3.0);
+            let low = w.add(format!("EDGE_CURVE('',#{a},#{b},#{cut},.T.)"));
+            let high = w.add(format!("EDGE_CURVE('',#{b},#{a},#{cut},.T.)"));
+            // The arc's plane through both vertices and (0, 2.5, 4.33): its distance from the
+            // centre squared is 100 / 7.
+            let n = [0.0, (18.75 / 21.0_f64).sqrt(), 1.5 / 21.0_f64.sqrt()];
+            let far = (100.0 / 7.0_f64).sqrt();
+            let arc = w.circle(n.map(|c| c * far), n, x, (75.0 / 7.0_f64).sqrt());
+            let arc = w.add(format!("EDGE_CURVE('',#{b},#{a},#{arc},.T.)"));
+            let mut face = |i: usize| {
+                let uses = match (i, wrong) {
+                    (0, _) => [(high, true), (low, true)],
+                    (1, false) => [(high, false), (arc, true)],
+                    (1, true) => [(arc, false), (high, true)],
+                    _ => [(low, false), (arc, false)],
+                }
+                .map(|(e, way)| w.oe(e, way));
+                let bound = w.bound(&uses, true, true);
+                let surface = if i == 0 {
+                    w.plane([0.0, 4.0, 0.0], y, x)
+                } else {
+                    let f = w.axis([0.0; 3], x, y);
+                    w.add(format!("SPHERICAL_SURFACE('',#{f},5.)"))
+                };
+                w.face(&[bound], surface, true)
+            };
+            let faces = order.map(&mut face);
+            let shell = closed_shell(&mut w, &faces);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let s = built(&w.file(&[solid]));
+            let case = format!("{order:?}, patch wrong {wrong}");
+            assert_eq!(s.kind, SolidOrSheet::Solid, "{case}");
+            assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
+            let turned = |n: &&Note| matches!(n, Note::TurnedFace { .. });
+            assert_eq!(
+                s.notes.iter().filter(turned).count(),
+                usize::from(wrong),
+                "{case}: {:?}",
+                s.notes
+            );
+            let v = vol(&s);
+            assert!((v - want).abs() < 1e-6 * want, "{case}: {v} vs {want}");
+        }
+    }
+}
+
+/// A ball of radius 5 in its eight octants is the ball whichever of them have their loops the
+/// wrong way round, all eight included: two faces that meet on one sphere are not both the rest
+/// of it, though each would confirm the other. Volume `4/3 pi 125`, area `100 pi`.
+///
+/// On the leaning frame two octants hold a pole of their sphere, and a loop round a pole is not
+/// asked of the faces beside it: with one of those two reversed the ball is not read
+/// (`bug:step-ring-in-patches-all-reversed-seven-fold`), so only other octants are reversed there.
+#[test]
+fn a_ball_in_eight_patches_is_the_ball_whichever_loops_disagree() {
+    let mut failed = Vec::new();
+    let upright = [0_u32, 1, 0b1000, 0b11, 0b1001, 0b1111_0111, 0b1111_1111];
+    for (z, reversed) in [
+        ([0.0, 0.0, 1.0], &upright[..]),
+        ([0.48, 0.6, 0.64], &[0, 0b1000, 0b0111_1110]),
+    ] {
+        for outer in [true, false] {
+            for &wrong in reversed {
+                let mut w = W::default();
+                let f = w.axis([0.0; 3], z, [1.0, 0.0, 0.0]);
+                let sphere = w.add(format!("SPHERICAL_SURFACE('',#{f},5.)"));
+                // The ends of the axes, by axis and side.
+                let unit = |k: usize, up: bool| {
+                    let mut p = [0.0; 3];
+                    p[k] = if up { 1.0 } else { -1.0 };
+                    p
+                };
+                let ends = [0, 1, 2]
+                    .map(|k| [false, true].map(|up| w.vertex(unit(k, up).map(|c| 5.0 * c))));
+                // The quarter circle from each end of one axis to each of the next axis.
+                let mut arcs = [[[0; 2]; 2]; 3];
+                for (k, arcs) in arcs.iter_mut().enumerate() {
+                    for (i, arcs) in arcs.iter_mut().enumerate() {
+                        for (j, arc) in arcs.iter_mut().enumerate() {
+                            let (a, b) = (unit(k, i == 1), unit((k + 1) % 3, j == 1));
+                            let c = w.circle([0.0; 3], cross3(a, b), a, 5.0);
+                            let (a, b) = (ends[k][i], ends[(k + 1) % 3][j]);
+                            *arc = w.add(format!("EDGE_CURVE('',#{a},#{b},#{c},.T.)"));
+                        }
+                    }
+                }
+                let faces: Vec<u64> = (0..8_usize)
+                    .map(|n| {
+                        let side = [n & 1, n >> 1 & 1, n >> 2];
+                        // From +x to +y to +z is anticlockwise; each axis turned over changes it.
+                        let along = side.iter().sum::<usize>() % 2 == 1;
+                        let along = along != (wrong >> n & 1 == 1);
+                        let mut uses =
+                            [0, 1, 2].map(|k| w.oe(arcs[k][side[k]][side[(k + 1) % 3]], along));
+                        if !along {
+                            uses.reverse();
+                        }
+                        let bound = w.bound(&uses, outer, true);
+                        w.face(&[bound], sphere, true)
+                    })
+                    .collect();
+                let shell = closed_shell(&mut w, &faces);
+                let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+                let case = format!("axis {z:?}, outer {outer}, wrong {wrong:b}");
+                match try_built(&w.file(&[solid])) {
+                    Err(e) => failed.push(format!("{case}: {e}")),
+                    Ok(s) => {
+                        let (v, a) = (vol(&s), sheet_area(&s));
+                        let (want_v, want_a) = (4.0 / 3.0 * PI * 125.0, 100.0 * PI);
+                        if s.kind != SolidOrSheet::Solid
+                            || !s.findings.list.is_empty()
+                            || (v - want_v).abs() > 1e-6 * want_v
+                            || (a - want_a).abs() > 1e-6 * want_a
+                        {
+                            failed.push(format!("{case}: {v}, {a}, {:?}", s.findings.list));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A ball of radius 5 in a rectangle of its longitudes, 60 to 300 degrees, and latitudes, 30
+/// either side of the equator, and all the rest, its sides in arcs that end at the longitudes
+/// `cuts`. With `halves` the rectangle is two faces, that meet at 180 degrees. The faces are
+/// listed in `order` (0 the rest, 1 the rectangle or its first half, 2 the second); those in
+/// `wrong` have their loops the wrong way round.
+fn ball_less_a_rectangle(cuts: &[i32], halves: bool, order: &[usize], wrong: &[usize]) -> Exchange {
+    let mut w = W::default();
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let at = |u: i32, v: f64| {
+        let (s, c) = fmath::sin_cos(f64::from(u).to_radians());
+        let (h, r) = fmath::sin_cos(v.to_radians());
+        [5.0 * r * c, 5.0 * r * s, 5.0 * h]
+    };
+    let f = w.axis([0.0; 3], z, x);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{f},5.)"));
+    let ends: Vec<[u64; 2]> = cuts
+        .iter()
+        .map(|&u| [-30.0, 30.0].map(|v| w.vertex(at(u, v))))
+        .collect();
+    // Each parallel's arcs, the way the longitude grows, and the meridians across, upwards.
+    let arcs = [0, 1].map(|k| {
+        let h = [-2.5, 2.5][k];
+        let c = w.circle([0.0, 0.0, h], z, x, 5.0 * fmath::cos(PI / 6.0));
+        ends.windows(2)
+            .map(|e| w.add(format!("EDGE_CURVE('',#{},#{},#{c},.T.)", e[0][k], e[1][k])))
+            .collect::<Vec<u64>>()
+    });
+    let mut across = |u: i32| {
+        let (s, c) = fmath::sin_cos(f64::from(u).to_radians());
+        let c = w.circle([0.0; 3], [s, -c, 0.0], [c, s, 0.0], 5.0);
+        let i = cuts.iter().position(|&c| c == u).unwrap();
+        w.add(format!(
+            "EDGE_CURVE('',#{},#{},#{c},.T.)",
+            ends[i][0], ends[i][1]
+        ))
+    };
+    let (first, last) = (across(60), across(300));
+    let middle = halves.then(|| across(180));
+    let n = cuts.len() - 1;
+    let half = cuts.iter().position(|&c| c == 180).unwrap();
+    // Anticlockwise from outside: along the lower side, up, back along the upper one, down.
+    let round = |from: usize, to: usize, up: u64, down: u64| -> Vec<(u64, bool)> {
+        let low = arcs[0][from..to].iter().map(|&e| (e, true));
+        let high = arcs[1][from..to].iter().rev().map(|&e| (e, false));
+        low.chain([(up, true)])
+            .chain(high)
+            .chain([(down, false)])
+            .collect()
+    };
+    let back = |l: Vec<(u64, bool)>| l.into_iter().rev().map(|(e, a)| (e, !a)).collect();
+    let loops: Vec<Vec<(u64, bool)>> = match middle {
+        None => vec![back(round(0, n, last, first)), round(0, n, last, first)],
+        Some(m) => vec![
+            back(round(0, n, last, first)),
+            round(0, half, m, first),
+            round(half, n, last, m),
+        ],
+    };
+    let faces: Vec<u64> = order
+        .iter()
+        .map(|&i| {
+            let l = loops[i].clone();
+            let l = if wrong.contains(&i) { back(l) } else { l };
+            let uses: Vec<u64> = l.into_iter().map(|(e, a)| w.oe(e, a)).collect();
+            let bound = w.bound(&uses, false, true);
+            w.face(&[bound], sphere, true)
+        })
+        .collect();
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+/// How the sides of the rectangle of [`ball_less_a_rectangle`] are cut: evenly, and with nearly
+/// all the cuts about +y, so that the mean of the arcs' own means points there.
+fn rectangle_cuts() -> [(&'static str, Vec<i32>); 2] {
+    let even = (60..=300).step_by(30).collect();
+    let about_y = [60]
+        .into_iter()
+        .chain(85..=95)
+        .chain([180, 240, 300])
+        .collect();
+    [("even", even), ("about +y", about_y)]
+}
+
+/// A face of a ball and all the rest of it are the ball however their sides are cut into arcs, in
+/// both orders. The rest holds both the sphere's poles and none of the y axis, the rectangle both
+/// ends of the y axis: no way of cutting may take them to overlap. Volume `4/3 pi 125`, area
+/// `100 pi`.
+#[test]
+fn a_ball_less_a_rectangle_is_all_the_rest_however_its_sides_are_cut() {
+    let (volume, area) = (4.0 / 3.0 * PI * 125.0, 100.0 * PI);
+    let mut failed = Vec::new();
+    for (how, cuts) in rectangle_cuts() {
+        for order in [[0, 1], [1, 0]] {
+            let case = format!("cut {how}, order {order:?}");
+            match try_built(&ball_less_a_rectangle(&cuts, false, &order, &[])) {
+                Err(e) => failed.push(format!("{case}: {e}")),
+                Ok(s) => {
+                    let (v, a) = (vol(&s), sheet_area(&s));
+                    if s.kind != SolidOrSheet::Solid
+                        || !s.findings.list.is_empty()
+                        || !s.notes.is_empty()
+                        || (v - volume).abs() > 1e-6 * volume
+                        || (a - area).abs() > 1e-6 * area
+                    {
+                        let (l, n) = (&s.findings.list, &s.notes);
+                        failed.push(format!("{case}: {v}, {a}, {l:?}, {n:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The rest of a ball beside the two halves of a rectangle is the ball. With one of the three
+/// faces written the wrong way round nothing says which it is, though the rest may well be right:
+/// it is the ball or it is refused, as in the pin, and never another body.
+#[test]
+fn the_rest_of_a_ball_beside_a_reversed_patch_is_never_another_body() {
+    let volume = 4.0 / 3.0 * PI * 125.0;
+    let [_, (_, cuts)] = rectangle_cuts();
+    let mut failed = Vec::new();
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        for wrong in [&[][..], &[1], &[2], &[0]] {
+            let case = format!("order {order:?}, wrong {wrong:?}");
+            match try_built(&ball_less_a_rectangle(&cuts, true, &order, wrong)) {
+                Err(e) if wrong.is_empty() => failed.push(format!("{case}: {e}")),
+                Err(_) => {}
+                Ok(s) => {
+                    let (v, a) = (vol(&s), sheet_area(&s));
+                    if s.kind != SolidOrSheet::Solid
+                        || (v - volume).abs() > 1e-6 * volume
+                        || (a - 100.0 * PI).abs() > 1e-6 * 100.0 * PI
+                    {
+                        failed.push(format!("{case}: {v}, {a}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// With no face beside it to settle the loop's way round, the sphere face is left as read,
 /// as the pin leaves it: alone as a sheet, its loop not winding round its sphere's axis, it is
 /// the cap (`2 pi 10 4`).
@@ -11334,4 +11625,155 @@ fn edges_off_their_face_are_told_with_their_gap() {
             "{off}: {gaps:?}"
         );
     }
+}
+
+/// A tube bent through the angles `bends` in turn (#34575): its centre line is the circle of
+/// radius 30 about the z axis through (0, -30, 0), from (0, 0, 0) on it clockwise about +z. Its
+/// walls have the radii `walls`, the outer one first; with one, it is a solid rod. Its ends are
+/// flat, across the tube. Each wall of each bend is one face on its own torus, bounded by the
+/// two circles at its ends and one seam edge round the axis, at tube angle `seam` (0 on the
+/// outer equator, rising towards +z). The inner walls face into the tube (`same_sense` false).
+/// The innermost wall of bend `j`, where `against[j]`, has its loop listed the way round that
+/// disagrees with its `same_sense`.
+fn bent_tube(walls: &[f64], bends: &[f64], against: &[bool], seam: f64) -> Exchange {
+    let (bend, centre) = (30.0, [0.0, -30.0, 0.0]);
+    let mut longitudes = vec![PI / 2.0];
+    for b in bends {
+        longitudes.push(longitudes[longitudes.len() - 1] - b);
+    }
+    let at = |p: V, d: V, s: f64| [p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s];
+    let z = [0.0, 0.0, 1.0];
+    let radial = |u: f64| [fmath::cos(u), fmath::sin(u), 0.0];
+    let along = |u: f64| [-fmath::sin(u), fmath::cos(u), 0.0];
+    let mut w = W::default();
+    let (mut circles, mut seams) = (Vec::new(), Vec::new());
+    for &radius in walls {
+        let (mut vertices, mut rings) = (Vec::new(), Vec::new());
+        for &u in &longitudes {
+            let middle = at(centre, radial(u), bend);
+            let out = at(
+                at([0.0; 3], radial(u), fmath::cos(seam)),
+                z,
+                fmath::sin(seam),
+            );
+            let v = w.vertex(at(middle, out, radius));
+            let k = w.circle(middle, neg(along(u)), out, radius);
+            rings.push(w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)")));
+            vertices.push(v);
+        }
+        let mut own = Vec::new();
+        for ends in vertices.windows(2) {
+            let k = w.circle(
+                at(centre, z, radius * fmath::sin(seam)),
+                z,
+                [1.0, 0.0, 0.0],
+                bend + radius * fmath::cos(seam),
+            );
+            own.push(w.add(format!("EDGE_CURVE('',#{},#{},#{k},.T.)", ends[1], ends[0])));
+        }
+        circles.push(rings);
+        seams.push(own);
+    }
+    let mut faces = Vec::new();
+    for (i, &radius) in walls.iter().enumerate() {
+        let outer = i == 0;
+        for j in 0..bends.len() {
+            let a = w.axis(centre, z, [1.0, 0.0, 0.0]);
+            let torus = w.add(format!(
+                "TOROIDAL_SURFACE('',#{a},{},{})",
+                real(bend),
+                real(radius)
+            ));
+            // Counter-clockwise about the torus's normal: along the seam, up the near circle,
+            // back along the seam, down the far circle.
+            let (s, near, far) = (seams[i][j], circles[i][j], circles[i][j + 1]);
+            let mut uses = vec![(s, true), (near, true), (s, false), (far, false)];
+            if outer == (i + 1 == walls.len() && against[j]) {
+                uses.reverse();
+                for u in &mut uses {
+                    u.1 = !u.1;
+                }
+            }
+            let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+            let bound = w.bound(&oes, false, true);
+            faces.push(w.face(&[bound], torus, outer));
+        }
+    }
+    let last = longitudes.len() - 1;
+    for (k, first) in [(0, true), (last, false)] {
+        let u = longitudes[k];
+        let normal = if first { along(u) } else { neg(along(u)) };
+        let plane = w.plane(at(centre, radial(u), bend), normal, z);
+        let bounds: Vec<u64> = circles
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let o = w.oe(c[k], (i == 0) != first);
+                w.bound(&[o], i == 0, true)
+            })
+            .collect();
+        faces.push(w.face(&bounds, plane, true));
+    }
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('tube',#{shell})"));
+    w.file(&[solid])
+}
+
+/// SolidCraft's `a_tube_bent_through_two_torus_faces_imports_whole_whichever_loop_disagrees`
+/// (#34575): by Pappus the ring's area `pi (8² - 5²)` times the centre line's length `30 pi`.
+#[test]
+fn a_tube_bent_through_two_torus_faces_reads_whole_whichever_loop_disagrees() {
+    let volume = PI * (64.0 - 25.0) * 30.0 * PI;
+    let mut failed = Vec::new();
+    for against in [[false, false], [true, false], [false, true], [true, true]] {
+        for seam in [0.0, PI / 2.0, PI] {
+            let ex = bent_tube(&[8.0, 5.0], &[PI / 2.0, PI / 2.0], &against, seam);
+            for (how, got) in [("plain", try_built(&ex)), ("app", app_built(&ex))] {
+                if !solid_of(&got, 6, volume, 1e-6) {
+                    failed.push(format!("{against:?} {seam:.3} {how}: {}", told(&got)));
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of 24, want {volume}: {:#?}",
+        failed.len(),
+        &failed[..failed.len().min(8)]
+    );
+}
+
+/// SolidCraft's `a_rod_bent_through_three_to_five_torus_faces_imports_whole_whichever_loops_disagree`
+/// (#34575): whichever bends have their loops the wrong way round, the section `pi 8²` times the
+/// centre line's length.
+#[test]
+fn a_rod_bent_through_three_to_five_torus_faces_reads_whole_whichever_loops_disagree() {
+    let mut failed = Vec::new();
+    for degrees in [
+        &[30.0, 90.0, 30.0][..],
+        &[30.0, 40.0, 50.0, 30.0],
+        &[30.0; 5],
+    ] {
+        let bends: Vec<f64> = degrees.iter().map(|d| d * PI / 180.0).collect();
+        let volume = PI * 64.0 * 30.0 * bends.iter().sum::<f64>();
+        for wrong in 0..1_u32 << bends.len() {
+            let against: Vec<bool> = (0..bends.len()).map(|j| wrong >> j & 1 == 1).collect();
+            for seam in [0.0, PI / 2.0] {
+                let ex = bent_tube(&[8.0], &bends, &against, seam);
+                let got = app_built(&ex);
+                if !solid_of(&got, bends.len() + 2, volume, 1e-6) {
+                    failed.push(format!(
+                        "{degrees:?} {against:?} {seam:.3}, want {volume}: {}",
+                        told(&got)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of 112: {:#?}",
+        failed.len(),
+        &failed[..failed.len().min(8)]
+    );
 }

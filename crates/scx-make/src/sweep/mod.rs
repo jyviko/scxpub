@@ -104,7 +104,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Polycurve, Region};
 
 use crate::Made;
-use crate::error::{JoinedRoute, MakeError, Refusal, Unsupported};
+use crate::error::{MakeError, Refusal, Unsupported};
 use crate::frames::{Corner, MAX_TURNS, Path, Piece, Rotation, Station, Stop, frames, one_turn};
 use crate::revolve::Wall;
 use scx_brep::FaceId;
@@ -1099,25 +1099,14 @@ pub fn fractions(path: &Path, frame: &PathFrame, doc: &Document) -> Result<Vec<f
         PathFrame::Railed { .. } => 0.0,
     };
     let turn = twist + path.tangent_turn() + path.corners().map(|c| c.angle).sum::<f64>();
+    let joined = path.joints().skip(1).map(|(_, at, _)| at);
     let rail_points = match frame {
         PathFrame::Shaped(_) => 0,
         PathFrame::Railed { rails, .. } => {
             rails.iter().map(Rail::control_points).max().unwrap_or(0)
         }
     };
-    let by_turn = (turn / (PI / 180.0)).ceil();
-    let by_turn = if by_turn.is_finite() && by_turn >= 0.0 {
-        by_turn as usize
-    } else {
-        MAX_SKIN_STATIONS
-    };
-    let n = by_turn
-        .max(rail_points.saturating_sub(1))
-        .clamp(MIN_SKIN_STATIONS, MAX_SKIN_STATIONS);
-    let mut out: Vec<f64> = (0..=n).map(|j| j as f64 / n as f64).collect();
-    out.extend(path.joints().skip(1).map(|(_, at, _)| at));
-    out.sort_by(f64::total_cmp);
-    out.dedup();
+    let out = spaced(turn, rail_points.saturating_sub(1), joined);
     // each helix covered by its own turns (PF5848), as `scx_paths`' skin covers its own
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, at, _)| (*p, at)).collect();
     let mut helices = Vec::new();
@@ -1143,6 +1132,26 @@ pub fn fractions(path: &Path, frame: &PathFrame, doc: &Document) -> Result<Vec<f
         });
     }
     cover_helices(out, &helices, doc.resolution().zone().mm()).map_err(MakeError::Refused)
+}
+
+/// The stations' fractions along a path whose frame turns `turn` radians in all: evenly, one per
+/// degree and at least `least`, from [`MIN_SKIN_STATIONS`] to [`MAX_SKIN_STATIONS`], and the
+/// `joints` where its pieces meet; in increasing order.
+pub(crate) fn spaced(turn: f64, least: usize, joints: impl IntoIterator<Item = f64>) -> Vec<f64> {
+    let by_turn = (turn / (PI / 180.0)).ceil();
+    let by_turn = if by_turn.is_finite() && by_turn >= 0.0 {
+        by_turn as usize
+    } else {
+        MAX_SKIN_STATIONS
+    };
+    let n = by_turn
+        .max(least)
+        .clamp(MIN_SKIN_STATIONS, MAX_SKIN_STATIONS);
+    let mut out: Vec<f64> = (0..=n).map(|j| j as f64 / n as f64).collect();
+    out.extend(joints);
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
 }
 
 /// The step, in radians of its own turn, a skin through stations takes along a helix of
@@ -1423,7 +1432,8 @@ fn skin_route(
             *fit == RailFit::Stretch || placed.iter().any(|p| skin::stretched(plane, p))
         }
     };
-    skin::build(profile, joins, plane, placed, stretch, cx)
+    let own = !(lawless_parallel(frame) || *frame == PathFrame::Shaped(Shape::PLAIN));
+    skin::build(profile, joins, plane, placed, (own, stretch), cx)
 }
 
 /// Whether [`sweep`] builds the walls of a profile carried along `path` by `frame` (once its
@@ -1589,7 +1599,7 @@ pub fn sweep_open(
 /// # Errors
 ///
 /// [`sweep_open`]'s, and as [`sweep_joined`]: [`MakeError::Loft`] for a run whose pieces are
-/// not one B-spline; [`Unsupported::JoinedRun`] for a run a route does not join yet.
+/// not one B-spline.
 pub fn sweep_open_joined(
     profile: &Polycurve,
     joins: &[bool],
@@ -1598,8 +1608,7 @@ pub fn sweep_open_joined(
     frame: &PathFrame,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    // The skin takes no joins yet (`JoinedRoute::Skin`), so a segment's pieces are joined only
-    // where the caller asks for runs.
+    // a segment's pieces are joined only where the caller asks for runs
     let built = if joins.contains(&true) {
         crate::pieces::joins_of_chain(profile, joins)
     } else {
@@ -1657,9 +1666,6 @@ fn open_joined(
         None => (profile, plane),
     };
     if *frame != PathFrame::Shaped(Shape::PLAIN) {
-        // kept parallel with no twist or scale, the pin's translated sweep joins; shape laws
-        // and rails read no joins (`sweep_controlled`)
-        let joins = if lawless_parallel(frame) { joins } else { &[] };
         return framed_open(profile, joins, plane, path, frame, cx);
     }
     // A chain drawn part way along the path, its plane crossing it, is carried back to the
@@ -1761,10 +1767,7 @@ fn framed_open(
         PathFrame::Shaped(shape) if !helical(path) => {
             along::build(chain, joins, plane, path, shape, (&at, &placed), *doc)
         }
-        _ if chain.has_run(joins) => Err(MakeError::Unsupported(Unsupported::JoinedRun {
-            route: JoinedRoute::Skin,
-        })),
-        _ => skin_route(chain, &[], plane, path, frame, (&at, &placed), cx),
+        _ => skin_route(chain, joins, plane, path, frame, (&at, &placed), cx),
     }
 }
 
@@ -1923,7 +1926,7 @@ pub fn sweep(
 /// # Errors
 ///
 /// [`sweep`]'s; [`MakeError::Loft`] for a run whose pieces are not one B-spline; and
-/// [`Unsupported::JoinedRun`] ([`JoinedRoute::Pinched`]) for a run of a pinched region on
+/// [`Unsupported::JoinedRun`] ([`JoinedRoute::Pinched`](crate::JoinedRoute::Pinched)) for a run of a pinched region on
 /// the procedural walls, which does not join one yet.
 pub fn sweep_joined(
     profile: &Region,
@@ -1959,9 +1962,9 @@ fn swept_joined(
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let reads = |f: &PathFrame| lawless_parallel(f) || *f == PathFrame::Shaped(Shape::PLAIN);
-    let made = if (reads(frame) || upright_square(frame, path).is_some_and(|f| reads(&f)))
-        && let Some(m) = merged::merged(profile, joins)?
-    {
+    // a law or rails shape the sections, and what is one line or one circle is one wall of them (PF7381)
+    let own = !(reads(frame) || upright_square(frame, path).is_some_and(|f| reads(&f)));
+    let made = if let Some(m) = merged::merged(profile, joins, own)? {
         let joins = crate::pieces::joins_of_region(&m.region, &m.joins);
         joined_region(&m.region, &joins, plane, path, frame, cx)
             .map(|mut made| {
@@ -2015,13 +2018,17 @@ fn plain_turn(path: &Path, frame: &PathFrame, doc: Document) -> Result<Option<Pa
 /// # Errors
 ///
 /// The merged region's refusal ([`MakeError::Refused`]), naming the segments given.
+///
+/// With `own`, for the sections of a skin, also the lines of one line and the arcs of one circle,
+/// asked for or not (PF7381).
 pub fn merged_straight(
     profile: &Region,
     joins: &[Vec<bool>],
+    own: bool,
 ) -> Result<Option<Straightened>, MakeError> {
     let joins = crate::pieces::joins_of_region(profile, joins);
-    let merged =
-        merged::merged(profile, &joins).map_err(|e| crate::pieces::error_of_region(e, profile))?;
+    let merged = merged::merged(profile, &joins, own)
+        .map_err(|e| crate::pieces::error_of_region(e, profile))?;
     Ok(merged.map(|m| Straightened {
         region: m.region,
         joins: m.joins,
@@ -2221,13 +2228,8 @@ fn from_start(
         }));
     }
     // a plain profile off the plain walls (carried from where it lies) and one kept parallel
-    // join their runs, as the pin's sweep does (PF2617); shape laws and rails sweep a wall
-    // per segment: the pin's controlled sweep reads no joins (`sweep_controlled`)
-    let joins = if lawless_parallel(frame) || plain {
-        joins
-    } else {
-        &[]
-    };
+    // join their runs, as the pin's sweep does (PF2617); so do shape laws and rails, with the
+    // smooth joints nobody asked for (PF7381, `skin::joined_in_sections`)
     if let Some(made) = screwed(profile, plane, path, frame, cx)? {
         return Ok(made);
     }

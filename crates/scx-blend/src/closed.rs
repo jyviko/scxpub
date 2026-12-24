@@ -212,6 +212,8 @@ pub(crate) struct Rims<'a> {
     proofs: Proofs,
     /// Whether a trace past its faces takes the `SampledTrace` fork too ([`Rims::whole_round`]).
     whole_round: bool,
+    /// Whether the plan's operation promotes geometry ([`Rims::promoting`]).
+    promotes: bool,
     /// Each asked edge's chain as the plan built it, with that chain's own ask, where the
     /// plan has given them ([`Rims::asked_chains`]), and the edge's link in it.
     chains: BTreeMap<EdgeId, (Arc<AskedChain>, usize)>,
@@ -280,6 +282,7 @@ impl<'a> Rims<'a> {
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
             proofs: Proofs::Prove,
             whole_round: false,
+            promotes: false,
             chains: BTreeMap::new(),
         }
     }
@@ -320,6 +323,19 @@ impl<'a> Rims<'a> {
     /// Whether these are such a plan's ([`Rims::whole_round`]).
     pub(crate) const fn is_whole_round(&self) -> bool {
         self.whole_round
+    }
+
+    /// These rims for a plan whose operation promotes geometry or not
+    /// ([`scx_brep::op::Cx::promotes`]): only a plan that does reads a wall revolved from an arc
+    /// as the spindle torus it is (row `PF7124`).
+    pub(crate) const fn promoting(mut self, promotes: bool) -> Self {
+        self.promotes = promotes;
+        self
+    }
+
+    /// Whether the plan's operation promotes geometry ([`Rims::promoting`]).
+    pub(crate) const fn promotes(&self) -> bool {
+        self.promotes
     }
 
     /// The proofs the plan's traces run under ([`Rims::under`]).
