@@ -6554,11 +6554,14 @@ pub(crate) fn corner_on(
 ) -> CornerOn {
     let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
     let above = [Approach::Above; 2];
-    let surface = ops.of(side.other()).face(face).map(|fc| fc.surface());
+    let surface = ops.of(side.other()).face(face).map(Face::surface);
     let (Some(surface), Some(vx)) = (surface, ops.of(side).vertex(v)) else {
         return CornerOn::Unproved;
     };
-    let Some(n) = surface.normal(uv, above).map(|n| n.as_vec()) else {
+    let Some(n) = surface
+        .normal(uv, above)
+        .map(scx_num::math::UnitVec3::as_vec)
+    else {
         return CornerOn::Unproved;
     };
     // The side the curve leaves to from its end at `t`, its parameter running on by `way`.

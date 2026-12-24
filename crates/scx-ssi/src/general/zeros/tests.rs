@@ -1554,11 +1554,14 @@ fn node_verts(
     rim: bool,
     nodes: &[Square],
     graph: &[Square],
-) -> Option<Vec<(Point2, f64)>> {
+) -> Option<Verts> {
     let (verts, joins) = node_answer(g, uv, rim, nodes, graph)?;
     assert!(joins.is_empty());
     Some(verts)
 }
+
+/// Chord vertices, each with the bound it states.
+type Verts = Vec<(Point2, f64)>;
 
 /// [`node_verts`], with the groups left to a floor join.
 fn node_answer(
@@ -1567,7 +1570,7 @@ fn node_answer(
     rim: bool,
     nodes: &[Square],
     graph: &[Square],
-) -> Option<(Vec<(Point2, f64)>, Vec<Join>)> {
+) -> Option<(Verts, Vec<Join>)> {
     let surface = flat_square();
     let (net, j, d2) = cell_bounds(&surface, &uv).unwrap();
     let plain = Plain::<false> {
@@ -1772,7 +1775,7 @@ fn a_blind_group_is_joined_only_where_all_it_may_hide_is_within_the_tolerance() 
         }
         assert!(far <= reach, "{far} past {reach}");
         // The group's own box is within the tolerance either way.
-        assert!(wide.hypot(2.0 * high) < tol);
+        assert!(scx_num::fmath::hypot(wide, 2.0 * high) < tol);
         assert_eq!(far <= tol, taken);
         let chain = |end| Chain {
             verts: vec![(Point2::new(1.0, 0.0), 0.0), (vertex, 0.0)],

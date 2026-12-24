@@ -1432,7 +1432,7 @@ impl scx_brep::Located for BooleanUnsupported {
             Self::Cut(c0) => c0.loci(),
             Self::Split(c0) => c0.loci(),
             Self::Interference(c0) => c0.loci(),
-            Self::TouchUnshared { on, .. } => on.iter().flat_map(|e| e.loci()).collect(),
+            Self::TouchUnshared { on, .. } => on.iter().flat_map(scx_brep::Located::loci).collect(),
             Self::TouchSpread { faces }
             | Self::TouchDepth { faces, .. }
             | Self::SectionBesidePole { faces }
