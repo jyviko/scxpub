@@ -164,6 +164,11 @@ pin two_cylinders seam_beside_corner_16
 pin wedge_dimple_notch wide_round_1_5_nurbs
 pin wedge_dimple_notch wide_round_2_nurbs
 pin wedge_dimple_notch wide_round_2_prove_nurbs
+scx bar_through_sphere r_10
+scx bar_through_sphere r_10_nurbs
+scx bar_through_sphere r_6_5_nurbs
+scx bar_through_sphere r_6_nurbs
+scx bar_through_sphere r_8_nurbs
 scx box_sphere_cap ball_14_chamfer
 scx box_sphere_cap ball_14_round
 scx box_sphere_cap caps_cross_ball_gone
