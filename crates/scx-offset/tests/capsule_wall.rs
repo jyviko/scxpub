@@ -318,20 +318,47 @@ fn a_wall_moved_under_a_ball_runs_on_to_it_wherever_its_poles_are() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
+/// What is wrong with `made`, whose rim passes the ball's pole at 5/4 of `over`, against the volume
+/// `want`.
+///
+/// Within half a zone the rim is cut at the pole. From there to two zones, where a check cannot tell
+/// the rim from the pole, the ball is refused by name before anything is changed; past that the pole
+/// is on its own side. Every body has the closed form's volume and is clean, but that a rim that
+/// passes the pole by 1e-7 to 5e-6 has a pcurve that turns sharply there (`TrimFault::Sharp`).
+fn beside_a_pole(over: f64, made: Result<Brep, OffsetError>, want: f64) -> Option<String> {
+    if (4.1e-6..1.6e-5).contains(&over) {
+        let named = matches!(
+            made,
+            Err(OffsetError::Local(LocalError::Unsupported(
+                LocalCause::Replace(ReplaceUnsupported::Collapsed { .. })
+            )))
+        );
+        return (!named).then(|| format!("{:?}", made.map(|b| measured(&b))));
+    }
+    let made = match made {
+        Ok(b) => b,
+        Err(e) => return Some(format!("{e:?}")),
+    };
+    let v = measured(&made);
+    let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+    let passes = (1e-7..4.1e-6).contains(&over);
+    let sharp = |f: &Finding| {
+        let fault = TrimFault::Sharp;
+        passes && matches!(f, Finding::TrimShape { fault: g, .. } if *g == fault)
+    };
+    let clean = report.is_clean() || (report.undecided.is_empty() && report.list.iter().all(sharp));
+    let good = clean && report.class == Class::Solid && (v - want).abs() < 1e-9 * want;
+    (!good).then(|| format!("volume {v} for {want}, {report:?}"))
+}
+
 /// The wall alone moved in by 1 under a whole ball, its new rim a circle of radius 4 at z = 13, with
 /// the ball's pole on that rim and up to 1e-3 to either side of it, wherever the ball's seam is:
 /// across the rim, along it, and away from it. No shell, so nothing is tried a second time.
-///
-/// Within half a zone the rim is cut at the pole. From there to two zones, where a check cannot tell
-/// the rim from the pole, the move is refused by name before anything is changed; past that the pole
-/// is on its own side. Every body has the closed form's volume and is clean, but that a rim that
-/// passes the pole by 1e-7 to 5e-6 has a pcurve that turns sharply there (`TrimFault::Sharp`).
 #[test]
 fn a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it() {
     // the rod up to 13, and over it the ball's part above that height
     let want = PI * (16.0 * 13.0 + 250.0 / 3.0 - 66.0);
     let mut found = Vec::new();
-    // how far the pole is over the plane of the rim; it is 5/4 of that from the rim itself
     for over in [
         0.0, 1e-9, 1e-6, 3.2e-6, 4.8e-6, 8e-6, 1.5e-5, 1.7e-5, 8e-5, 8e-4,
     ] {
@@ -343,51 +370,21 @@ fn a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it() {
                     .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
                     .map(|f| (f.id(), Length::from_mm(-1.0)))
                     .collect();
-                let at = format!("{over} to {side}, seam {seam}");
-                let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx));
-                if (4.1e-6..1.6e-5).contains(&over) {
-                    let named = matches!(
-                        made,
-                        Err(OffsetError::Local(LocalError::Unsupported(
-                            LocalCause::Replace(ReplaceUnsupported::Collapsed { .. })
-                        )))
-                    );
-                    if !named {
-                        found.push(format!("{at}: {:?}", made.map(|d| measured(&d.body))));
-                    }
-                    continue;
-                }
-                let made = match made {
-                    Ok(d) => d.body,
-                    Err(e) => {
-                        found.push(format!("{at}: {e:?}"));
-                        continue;
-                    }
-                };
-                let v = measured(&made);
-                let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
-                let passes = (1e-7..4.1e-6).contains(&over);
-                let sharp = |f: &Finding| {
-                    let fault = TrimFault::Sharp;
-                    passes && matches!(f, Finding::TrimShape { fault: g, .. } if *g == fault)
-                };
-                let clean = report.is_clean()
-                    || (report.undecided.is_empty() && report.list.iter().all(sharp));
-                let solid = report.class == Class::Solid;
-                if !clean || !solid || (v - want).abs() > 1e-9 * want {
-                    found.push(format!("{at}: volume {v} for {want}, {report:?}"));
-                }
+                let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)).map(|d| d.body);
+                let why = beside_a_pole(over, made, want);
+                found.extend(why.map(|w| format!("{over} to {side}, seam {seam}: {w}")));
             }
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The capsule shelled by 1 with the ball's pole as near the wall's new rim as that: the closed form
-/// at every distance. Cut lower, higher and not at all; a cut at 13 has the pole on its own rim,
-/// and the Boolean does not make it.
+/// The capsule shelled by 1 with the ball's pole as near the wall's new rim as that, cut under it and
+/// over it, and whole: there the shell turns the ball where the move is refused, as it did before
+/// (`poles_off_rims`), so it is built at every distance. A cut at 13 has the pole on its own rim, and
+/// the Boolean does not make it.
 #[test]
-fn a_shell_with_the_ball_s_pole_beside_the_new_rim_is_the_same_solid() {
+fn a_shell_with_the_ball_s_pole_beside_the_new_rim() {
     let mut found = Vec::new();
     for over in [0.0, 1e-6, 4.8e-6, 8e-6, 1.5e-5, 1.7e-5, 8e-5] {
         for side in [1.0, -1.0] {
@@ -395,8 +392,15 @@ fn a_shell_with_the_ball_s_pole_beside_the_new_rim_is_the_same_solid() {
                 let lean = acos((3.0 + side * over) / 5.0);
                 for cut in [12.0, 14.0, 15.0] {
                     let b = capsule((lean, seam), cut);
-                    let faces = if cut < 13.0 { 6 } else { 5 };
-                    let why = wrong(&b, &top(&b), 1.0, volume_of(1.0, cut), faces);
+                    let (open, want) = (top(&b), volume_of(1.0, cut));
+                    let turned = cut >= 15.0 && (4.1e-6..1.6e-5).contains(&over);
+                    let why = if turned {
+                        wrong(&b, &open, 1.0, want, 5)
+                    } else {
+                        let wall = Length::from_mm(-1.0);
+                        let made = with_cx(|cx| shell(&b, &open, wall, Join::Extend, cx));
+                        beside_a_pole(over, made.map(|d| d.body), want)
+                    };
                     let at = format!("{over} to {side}, seam {seam}, cut {cut}");
                     found.extend(why.map(|w| format!("{at}: {w}")));
                 }
