@@ -189,8 +189,8 @@ fn an_open_mitred_pair_is_made_again_on_the_moved_body() {
 }
 
 /// Three rounds at a corner meet in a ball. The moved top takes its two rounds and the ball with it
-/// (row PF7800; refused before, as the pin did when this file was ported): the body grows by its section
-/// below the ball, the square less the upright round's corner, times the move.
+/// (row PF7800): the body grows by its section below the ball, the square less the upright round's
+/// corner, times the move. The pin refuses both moves (c72e97cac7: the blend "could not be taken off").
 #[test]
 fn three_rounds_at_a_corner_follow_the_moved_top() {
     let p = Point3::new;
