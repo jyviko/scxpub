@@ -9,8 +9,7 @@
 //!
 //! The pin also moves a face's outer loop to the head of its list. No body here needs that: a
 //! face whose outer loop is not its first does not finish
-//! ([`LoopOrientation`](scx_brep::finish::FinishCause)), and where a slit alone heads the list,
-//! the outer loop is first once it is gone.
+//! ([`LoopOrientation`](scx_brep::finish::FinishCause)), a slit at the head of the list included.
 //!
 //! **Items:** each face with a slit, in id order.
 

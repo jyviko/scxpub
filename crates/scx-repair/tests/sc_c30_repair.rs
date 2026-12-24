@@ -500,7 +500,12 @@ fn a_face_with_holes_comes_in_the_order_of_its_lowest_edge() {
 
 /// `body` with an edge from `a` to `b` lying in its face `f` as a loop there and back; with
 /// `first` that loop heads the face's list.
-fn with_slit(body: &Brep, f: FaceId, [a, b]: [Point3; 2], first: bool) -> Brep {
+fn with_slit(
+    body: &Brep,
+    f: FaceId,
+    [a, b]: [Point3; 2],
+    first: bool,
+) -> Result<Brep, scx_brep::finish::FinishCause> {
     use scx_brep::{EdgeGeom, EdgeShape, EdgeUse, LoopRecord, UseGeom, VertexRecord};
     let d = Document::default();
     let mut t = body.edit();
@@ -533,13 +538,13 @@ fn with_slit(body: &Brep, f: FaceId, [a, b]: [Point3; 2], first: bool) -> Brep {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     t.write_pcurves_projecting(f, &d, d.resolution().zone(), &mut budget, &stop)
         .unwrap();
-    t.finish(&d).map_err(|u| u.cause).unwrap().0
+    t.finish(&d).map(|(b, _)| b).map_err(|u| u.cause)
 }
 
 /// SolidCraft's `a_face_loop_of_no_area_is_removed_and_the_part_passes_the_check` (#34376, issue
 /// #34348): a loop there and back along an edge no other face uses goes with its edge and ends;
-/// the block is the block again. Its own face's outer loop is first again too. The same on the
-/// block's faces as nets.
+/// the block is the block again. The same on the block's faces as nets. A face whose list the slit
+/// heads, the outer loop second, is no body here: it does not finish.
 #[test]
 fn a_face_loop_of_no_area_is_taken_out() {
     use scx_repair::{RepairCause, RepairError, Step, repair};
@@ -554,35 +559,42 @@ fn a_face_loop_of_no_area_is_taken_out() {
             &[Point3::new(0.0, 0.0, 10.0)],
         )[0];
         let ends = [Point3::new(3.0, 5.0, 10.0), Point3::new(7.0, 5.0, 10.0)];
-        for first in [false, true] {
-            let bad = with_slit(&block, top, ends, first);
-            let check = |b: &Brep| with_cx(&d, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
-            assert!(!check(&bad).is_clean(), "{what}: the check names the slit");
-            let done = with_cx(&d, |cx| {
-                repair(&bad, &[Step::Loops], OnItemFailure::Collect, cx)
-            })
-            .unwrap();
-            assert!(done.report.skipped.is_empty(), "{what}");
-            let fixed = done.body;
-            assert_eq!(
-                [
-                    fixed.faces().len(),
-                    fixed.edges().len(),
-                    fixed.vertices().len()
-                ],
-                [6, 12, 8],
-                "{what}, first {first}"
-            );
-            assert!(check(&fixed).is_clean(), "{what}, first {first}");
-            assert!((volume(&fixed) - 1000.0).abs() < 1e-9);
-            let again = with_cx(&d, |cx| {
-                repair(&fixed, &[Step::Loops], OnItemFailure::Collect, cx)
-            });
-            assert!(matches!(
-                again,
-                Err(RepairError::Cause(RepairCause::NothingToRepair))
-            ));
-        }
+        assert!(
+            matches!(
+                with_slit(&block, top, ends, true),
+                Err(scx_brep::finish::FinishCause::Geometry(
+                    scx_brep::finish::GeometryCause::LoopOrientation { lp: 1, .. }
+                ))
+            ),
+            "{what}"
+        );
+        let bad = with_slit(&block, top, ends, false).unwrap();
+        let check = |b: &Brep| with_cx(&d, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+        assert!(!check(&bad).is_clean(), "{what}: the check names the slit");
+        let done = with_cx(&d, |cx| {
+            repair(&bad, &[Step::Loops], OnItemFailure::Collect, cx)
+        })
+        .unwrap();
+        assert!(done.report.skipped.is_empty(), "{what}");
+        let fixed = done.body;
+        assert_eq!(
+            [
+                fixed.faces().len(),
+                fixed.edges().len(),
+                fixed.vertices().len()
+            ],
+            [6, 12, 8],
+            "{what}"
+        );
+        assert!(check(&fixed).is_clean(), "{what}");
+        assert!((volume(&fixed) - 1000.0).abs() < 1e-9);
+        let again = with_cx(&d, |cx| {
+            repair(&fixed, &[Step::Loops], OnItemFailure::Collect, cx)
+        });
+        assert!(matches!(
+            again,
+            Err(RepairError::Cause(RepairCause::NothingToRepair))
+        ));
     }
 }
 
@@ -643,7 +655,7 @@ fn a_slit_that_runs_in_from_the_outline_is_taken_out() {
 /// revolve makes one.
 fn emptied(solid: &Brep) -> Brep {
     let mut d = solid.edit();
-    let ids: Vec<scx_brep::RegionId> = solid.regions().map(scx_brep::Region::id).collect();
+    let ids: Vec<RegionId> = solid.regions().map(scx_brep::Region::id).collect();
     for r in ids {
         d.region_mut(r).unwrap().solid = false;
     }
