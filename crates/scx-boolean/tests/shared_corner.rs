@@ -23,9 +23,10 @@ use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 fn prism(outline: &[[f64; 2]], z0: f64, z1: f64) -> Brep {
@@ -197,5 +198,74 @@ fn a_side_that_crosses_beside_a_shared_corner_alone_still_joins() {
     let (a, b) = (prism(&plate, -5.0, 0.0), prism(&wedge, 0.0, 7.0));
     for (what, p, q) in [("plate, wedge", &a, &b), ("wedge, plate", &b, &a)] {
         right(what, &joined(what, p, q, Proofs::Prove), want, 1e-6);
+    }
+}
+
+/// A block beside a slab whose top stands half the resolution higher and, over the half disc on
+/// the slab's next side, leans up from the diameter by 0.01. On the block's top the line between
+/// the slab's two tops would go 50 resolutions into the square, so each top keeps its plane. The
+/// disc's two vertices, with the arc in one piece, both stand on the block's top.
+#[test]
+fn a_top_beside_a_leaning_half_disc_keeps_its_plane() {
+    let (doc, high, lean) = (Document::default(), 5e-6, 0.01);
+    let at = Point2::new;
+    let (centre, start, crown, end) = (at(0.5, 0.0), at(1.0, 0.0), at(0.5, 0.5), at(0.0, 0.0));
+    let solid = |sides: Vec<Segment>, on: &Frame, z: [f64; 2]| {
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(z[0]), Length::from_mm(z[1]));
+        extrude(&region, on, span, &doc).unwrap().body
+    };
+    let across = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let bent = [
+        at(-1.5, -1.0),
+        at(2.0, -1.0),
+        at(2.0, high + 2.0 * lean),
+        at(0.0, high),
+        at(-1.5, high),
+    ];
+    let bent = (0..5)
+        .map(|i| Segment::line(bent[i], bent[(i + 1) % 5]))
+        .collect();
+    let bent = solid(bent, &across, [-1.0, 2.0]);
+    let block = prism(
+        &[[1.0, -1.0], [2.0, -1.0], [2.0, 0.0], [1.0, 0.0]],
+        -1.0,
+        0.0,
+    );
+    // the square, the half disc of radius 1/2, the lean over it (2 r^3 / 3), the block
+    let disc = core::f64::consts::PI / 8.0;
+    let want = (1.0 + disc) * (1.0 + high) + lean / 12.0 + 1.0;
+    for parted in [false, true] {
+        let mut sides = vec![
+            Segment::line(end, at(0.0, -1.0)),
+            Segment::line(at(0.0, -1.0), at(1.0, -1.0)),
+            Segment::line(at(1.0, -1.0), start),
+        ];
+        if parted {
+            sides.push(Segment::arc(centre, start, crown, Sense::Forward));
+            sides.push(Segment::arc(centre, crown, end, Sense::Forward));
+        } else {
+            sides.push(Segment::arc(centre, start, end, Sense::Forward));
+        }
+        let post = solid(sides, &Frame::WORLD, [-2.0, 2.0]);
+        let slab = {
+            let settings = Settings::new();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            boolean(&post, &bent, BooleanOp::Intersect, &mut cx)
+                .unwrap()
+                .body
+        };
+        let twins = [&slab, &block].map(|x| scx_bodyq::nurbs_twin(x, &[]).unwrap().body);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (kind, p, q) in [
+                ("slab, block", &slab, &block),
+                ("block, slab", &block, &slab),
+                ("twins", &twins[0], &twins[1]),
+            ] {
+                let what = format!("{kind}, parted {parted}, {proofs:?}");
+                right(&what, &joined(&what, p, q, proofs), want, 1e-9);
+            }
+        }
     }
 }

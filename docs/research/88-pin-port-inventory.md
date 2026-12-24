@@ -154070,7 +154070,9 @@ sampled: none. retries: none.
   shorter one on the other; the crossing must lie within that length. Without such a side the crossing stays.
 - `build::coincide` made the two walls along the shared edge one face (they stand 3.5e-6 to 8e-6 apart). The corner beside the shallow side then moved by its height off the
   kept plane over `sin θ`, past the resolution, and the full check found the two walls crossing. `corners_stay` keeps two planes apart where an edge with another plane
-  face would move farther than the tolerance along that face. A face across the edge that lies on the kept plane itself does not count. The pin never joins these two faces; the wedge cases have its twelve.
+  face would move farther than the tolerance along that face. A plane face across the edge that lies on the kept plane whole (its uv box, not its vertices) makes no corner there;
+  the merge may take it along, so its own corners are held to the same. A half disc that leans off its diameter has both vertices on the plane and is not held. Scope: plane
+  neighbours only; a corner beside a curved face is not looked at. The pin never joins these two faces; the wedge cases have its twelve.
 - `ProtoTopologyManager::crossing_at_shared_corner -> scx_boolean::corner_crossing (partial: flush faces)`; `flush_faces -> not ported`.
 - Not built yet: the same corner where the two bodies overlap in height (the pin's cut and common part with flush caps, refused by its own ops call and asserted by its app
   test). There the two walls cross in a line beside the corner too, not only the edges.
