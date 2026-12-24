@@ -59,6 +59,7 @@ impl Build<'_> {
             scx_check::faces_cross_pairs(body, &pairs, budget, cx.stop).map_err(|e| match e {
                 CheckError::Exhausted { limit } => StitchError::Exhausted { limit },
                 CheckError::Cancelled => StitchError::Cancelled,
+                _ => lost(),
             })?;
         // the sheet's face of the two, for the solid's stood before it
         let named = |a: FaceId, b: FaceId| -> Result<_, StitchError> {
