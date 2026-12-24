@@ -73,7 +73,10 @@ pub(crate) struct Shared {
 /// `toward`: as [`crate::guard::pair_depth`]'s.
 ///
 /// A film on a plane, a cylinder or a sphere. On any other surface the footprint is `shared`
-/// alone, as no width of its rim is read there: the bound does not cover walls that lean.
+/// alone, as no width of its rim is read there: the bound does not cover walls that lean (open,
+/// PF7597). The other records of a Boolean, of a strip, a lump, a wafer or a lost wall, are not
+/// read here at all and state their area times the resolution (open, PF7598). An infinite bound
+/// is true but cannot be saved: `scx-record` refuses to read one back (open, PF7597; no case known).
 ///
 /// perf: one box test per face of both operands, again for each round that finds more of them near
 /// the film, and for each near it a closed form; `CELLS^2` boxes and normals for a shelf, and
@@ -94,11 +97,12 @@ pub(crate) fn film_volume(
             crate::guard::pair_depth(ops, faces, toward).min(ops.coincidence(None, None))
         })
         .max(zone);
-    // Two planes part farther over what the footprint gains, by their tilt.
+    // Two planes part farther over what the footprint gains, by their tilt: the tangent, as the
+    // height is read along `a`'s normal. Infinite for planes square to each other, no film.
     let tilt = match (a.surface(), b.surface()) {
         (Surface::Plane(p), Surface::Plane(q)) => {
-            let turn = p.frame().z().as_vec().cross(q.frame().z().as_vec());
-            turn.length() + gamma(8)
+            let (m, n) = (p.frame().z().as_vec(), q.frame().z().as_vec());
+            (m.cross(n).length() + gamma(8)) / m.dot(n).abs()
         }
         _ => 0.0,
     };
@@ -158,9 +162,24 @@ fn grown(ops: Operands<'_>, pair: [Face<'_>; 2], shared: &Shared, depth: f64, ti
     let first = Extent2d::hull(shared.corners.iter().copied())
         .and_then(|uv| a.surface().box_over(uv))
         .or_else(|| a.bounding_box());
+    // `K` lies over the two faces and the shelves (module docs), all of them in the operands' own
+    // boxes: no place of it is farther from the shared region than their hull is across. Past
+    // `most` it is not thick anywhere, whatever box the rounds below have come to.
+    let room = [ops.a, ops.b].into_iter().flat_map(Brep::faces);
+    let room = room
+        .map(Face::bounding_box)
+        .reduce(|x, y| Some(x?.union(y?)));
+    let most = room.flatten().map_or(f64::INFINITY, |x| {
+        (depth + tilt * x.size().length()) * (1.0 + gamma(8))
+    });
+    // Thicker is wider: the box the film can reach is grown by four times `deep` on each side, so
+    // with the same walls in it, its diagonal grows by `8 3^(1/2)` times what `deep` does at most,
+    // and the thickness read there by `feed` times that. Each round takes the sum of all that
+    // would follow (`1 / (1 - feed)`, no more than `1 + 2 feed` up to a half), so there is another
+    // only where one more face has come into the box, and those are finitely many. From a tilt of
+    // `1 / (16 3^(1/2))`, two degrees, that sum is large or there is none: `most` is taken at once.
+    let feed = 8.0 * 3.0_f64.sqrt() * tilt;
     let mut deep = depth;
-    // Once more where the walls take the film so far that its faces part more there: `deep`
-    // grows with the walls' boxes alone, which are finitely many.
     loop {
         let band = 2.0 * deep;
         let (area, far) = shadows(ops, [a, b], first, band);
@@ -173,14 +192,17 @@ fn grown(ops: Operands<'_>, pair: [Face<'_>; 2], shared: &Shared, depth: f64, ti
         } else {
             depth
         };
-        if reached <= deep || !reached.is_finite() {
+        let enough = reached <= deep || deep >= most;
+        if enough || !reached.is_finite() {
+            let deep = if enough { deep } else { reached };
             return Grown {
                 area,
-                deep: deep.max(reached),
+                deep,
                 outward,
             };
         }
-        deep = reached;
+        let next = (deep + (reached - deep) * (1.0 + 2.0 * feed)) * (1.0 + gamma(32));
+        deep = if feed <= 0.5 { next.min(most) } else { most };
     }
 }
 
@@ -266,10 +288,11 @@ fn shadows(
     }
     let seen: f64 = walls.iter().map(|w| run_on(on, w, &all, band)).sum();
     let sum = (shelves + seen) * (1.0 + gamma(walls.len() + 4));
-    let sum = if sum > 0.0 {
-        sum.min(shown_by(on, &near))
-    } else {
+    // A sum that is no number is not nothing: `min` then gives what the whole box shows.
+    let sum = if sum <= 0.0 {
         0.0
+    } else {
+        sum.min(shown_by(on, &near))
     };
     (sum, near.size().length())
 }
