@@ -36,8 +36,8 @@
 //   s     one    chord 2   716.110957975   7974.540429486  15135.650009232
 //
 // Known: PF7661 (at radius 2 and 3 one straight end of the contact line gets a flat face of its
-// own, 9 faces for 8, on solidcore too on `s` at 3; at radius 1 none does), PF7660 (the join on a curvature round, whose flat
-// top touches the round with equal curvature, is refused).
+// own, 9 faces for 8, on solidcore too on `s` at 3; at radius 1 none does). The join on a
+// curvature round, whose flat top touches the round with equal curvature, builds since PF7660.
 
 describe("spline_plate", "A plate with a spline side, its top edge rounded, the flat top's outline pulled up and joined");
 

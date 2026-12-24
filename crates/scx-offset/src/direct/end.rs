@@ -31,7 +31,7 @@ fn plan(
     };
     let n = old.frame().z().as_vec() * side;
     let m = new.frame().z().as_vec() * side;
-    if b.lumps().count() != 1 {
+    if b.lumps().take(2).count() != 1 {
         return None;
     }
     let adjacent = |g: scx_brep::Face<'_>| {
@@ -209,9 +209,7 @@ fn section(
     // The cutter supplies its own plane frame. Reapply an explicit
     // replacement to every retained cap before checking the result.
     if let Some(request) = request {
-        made = cx.metered(&mut budget, |cx| {
-            super::support_chart(made, id, request, cx)
-        })?;
+        made = super::support_chart(made, id, request, cx, &mut budget)?;
     }
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     made.report = Report {
@@ -491,8 +489,22 @@ fn with_cap(
                 made
             }));
         }
-        if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
+        let Some(cut) = scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))? else {
             return Ok(None);
+        };
+        if let Cut::Windows(count) = cut {
+            // Only isolated inner loops meet the cut, clear of every seam and pole. Keep all
+            // other faces in place. The route is chosen here: a refusal of it is final.
+            let mut made = super::window::local(b, &[id], request, cx, &mut budget)?;
+            if made.body.face(id).map(|f| f.loops().len()) != Some(count + 1) {
+                return Err(super::topology(&[id]));
+            }
+            cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+            made.report = Report {
+                work: budget.used(),
+                ..made.report
+            };
+            return Ok(Some(made));
         }
     }
     let lift = match &event {
@@ -632,6 +644,157 @@ fn without(
     Ok(healed)
 }
 
+fn edge_height(
+    e: scx_brep::Edge<'_>,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+) -> Option<f64> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    // A plane cuts the conical lip in a hyperbola. Bound height in
+    // the cut direction before boxing, even on rotated stock.
+    if let scx_curve::Curve::Hyperbola(h) = curve {
+        let frame = h.frame();
+        let x = frame.x().as_vec().dot(n) * h.semi_x().mm();
+        let y = frame.y().as_vec().dot(n) * h.semi_y().mm() * h.sense().sign();
+        let height = |t: f64| (h.point(t) - p).dot(n);
+        let (a, b) = (height(interval.min()), height(interval.max()));
+        if !a.is_finite() || !b.is_finite() || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let mut hi = a.max(b);
+        // The derivative of x cosh(t) + y sinh(t) has at most one
+        // zero. It gives a maximum only for x < -|y|.
+        if x < -y.abs() {
+            let t = 0.5 * (scx_num::fmath::ln(y - x) - scx_num::fmath::ln(-x - y));
+            if !t.is_finite() {
+                return None;
+            }
+            if t > interval.min() && t < interval.max() {
+                let h = height(t);
+                if !h.is_finite() {
+                    return None;
+                }
+                hi = hi.max(h);
+            }
+        }
+        return hi.is_finite().then_some(hi);
+    }
+    scx_curve::circle_gap::distance_range(curve, *interval, p, n)
+        .map(|(_, hi)| hi)
+        .or_else(|| Some(e.curve_box()?.span_along(p, n)[1]))
+        .filter(|h| h.is_finite())
+}
+
+/// The greatest height of `e` over the plane through `p` with normal `n`; a collapsed edge is
+/// its pole.
+pub(super) fn edge_top(
+    e: scx_brep::Edge<'_>,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+) -> Option<f64> {
+    match e.shape() {
+        scx_brep::EdgeShape::Collapsed => Some((e.start().point() - p).dot(n)),
+        scx_brep::EdgeShape::Curve { .. } => edge_height(e, p, n),
+    }
+}
+
+/// Whether `q`, a point of the sphere `s` of face `f`, lies inside the face; `None` when that
+/// is not proved.
+pub(super) fn holds(
+    f: scx_brep::Face<'_>,
+    s: &scx_surface::Sphere,
+    q: scx_num::vector3d::Point3,
+    zone: f64,
+) -> Option<bool> {
+    settled(f.contains_uv(s.invert(q, None).foot().at), f, q, zone)
+}
+
+/// [`holds`], given what the trim says of `q`. The face's own seam and poles bound its chart
+/// and not the face, so a point on them reads as near the boundary or as nothing at all. It is
+/// inside when one of them, as far as it is kept, is nearer to `q` than any edge the face
+/// shares with another: the great arc from `q` to that point of the face never leaves the ball
+/// about `q` of that radius, so it crosses no such edge.
+fn settled(
+    read: Option<scx_brep::UvSide>,
+    f: scx_brep::Face<'_>,
+    q: scx_num::vector3d::Point3,
+    zone: f64,
+) -> Option<bool> {
+    match read {
+        Some(scx_brep::UvSide::Inside) => return Some(true),
+        Some(scx_brep::UvSide::Outside) => return Some(false),
+        Some(scx_brep::UvSide::Near) | None => {}
+    }
+    // The face lies on both sides of its own seam. An edge with one use is a free border.
+    let own = |e: scx_brep::Edge<'_>| {
+        e.fins().all(|w| w.face == f.id())
+            && (matches!(e.shape(), scx_brep::EdgeShape::Collapsed) || e.fins().count() == 2)
+    };
+    let mut reach = f64::INFINITY;
+    for u in f.uses() {
+        let e = u.edge();
+        if !own(e) {
+            continue;
+        }
+        for v in [e.start(), e.end()] {
+            reach = reach.min((v.point() - q).length());
+        }
+        if let scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            interval,
+        } = e.shape()
+            && let scx_num::invert::Inversion::Inside(foot) = c.invert(q, Some(interval))
+        {
+            reach = reach.min(foot.distance);
+        }
+    }
+    if !reach.is_finite() {
+        return None;
+    }
+    let reach = reach + zone;
+    let clear = f
+        .uses()
+        .map(scx_brep::Use::edge)
+        .filter(|&e| !own(e))
+        .all(|e| {
+            if let scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } = e.shape()
+            {
+                let d = q - c.frame().origin();
+                let z = d.dot(c.frame().z().as_vec());
+                let across = (d - c.frame().z().as_vec() * z).length() - c.radius().mm();
+                return scx_num::fmath::hypot(z, across) > reach;
+            }
+            e.curve_box().is_some_and(|bx| !bx.contains_point(q, reach))
+        });
+    clear.then_some(true)
+}
+
+enum Cut {
+    Section,
+    Windows(usize),
+}
+
+/// Reserve a traversal of the trim before a B-rep query can
+/// populate boundary caches. A face with many surviving loops
+/// still pays for their uses when only one opening is edited.
+pub(super) fn charge_trim(
+    face: scx_brep::Face<'_>,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    for lp in face.loops() {
+        tick()?;
+        for _ in 0..lp.len() {
+            tick()?;
+        }
+    }
+    Some(())
+}
+
 fn crosses(
     b: &Brep,
     face: scx_brep::Face<'_>,
@@ -639,16 +802,25 @@ fn crosses(
     n: scx_num::vector3d::Vec3,
     d: f64,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<()> {
+) -> Option<Cut> {
     let zone = b.resolution().zone().mm();
     let mut pockets = BTreeSet::new();
     let mut walls = BTreeSet::new();
+    let round = |f: scx_brep::Face<'_>| {
+        let sign = match f.surface() {
+            Surface::Sphere(s) => s.sense().sign(),
+            Surface::Cylinder(s) => s.sense().sign(),
+            Surface::Cone(s) => s.sense().sign(),
+            _ => return false,
+        };
+        f.shell(FaceSide::Front).region().is_solid() == (sign > 0.)
+    };
     for u in face.uses() {
         tick()?;
         let w = u.edge().fins().find(|f| f.face != face.id())?.face;
         let g = b.face(w)?;
-        if let Surface::Sphere(s) = g.surface() {
-            if g.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
+        if matches!(g.surface(), Surface::Sphere(_) | Surface::Cone(_)) {
+            if !round(g) {
                 return None;
             }
             pockets.insert(w);
@@ -679,18 +851,102 @@ fn crosses(
                 continue;
             }
             let f = b.face(u.edge().fins().find(|f| f.face != w)?.face)?;
-            let sign = match f.surface() {
-                Surface::Sphere(s) => s.sense().sign(),
-                Surface::Cylinder(s) => s.sense().sign(),
-                _ => return None,
-            };
-            if f.shell(FaceSide::Front).region().is_solid() != (sign > 0.) {
+            if !round(f) {
                 return None;
             }
             pockets.insert(f.id());
         }
     }
-    if pockets.is_empty() || b.lumps().take(2).count() != 1 {
+    // A tolerance-level mouth left at first contact can open again
+    // without replacing the plane. Every old inner loop must be a
+    // window onto a distinct sphere, away from its equator.
+    let mut near = BTreeSet::new();
+    let mut isolated = pockets.len() + 1 == face.loops().len();
+    if isolated {
+        'rims: for lp in face.loops().skip(1) {
+            tick()?;
+            let mut wall = None;
+            for u in lp.uses() {
+                tick()?;
+                for fin in u.edge().fins() {
+                    tick()?;
+                    if fin.face != face.id()
+                        && wall.replace(fin.face).is_some_and(|id| id != fin.face)
+                    {
+                        isolated = false;
+                        break 'rims;
+                    }
+                }
+            }
+            let Some((id, Surface::Sphere(s))) =
+                wall.and_then(|id| Some((id, b.face(id)?.surface())))
+            else {
+                isolated = false;
+                break;
+            };
+            let h = (p - s.frame().origin()).dot(n);
+            isolated = pockets.contains(&id)
+                && near.insert(id)
+                && h >= s.radius().mm() - zone
+                && h + d > zone;
+            if !isolated {
+                break;
+            }
+        }
+    }
+    // A round cavity can first meet the plane in its interior, with no
+    // old rim to follow. Test the support point on the *trimmed* sphere
+    // and its projection on the selected face, not just their boxes.
+    let Surface::Plane(plane) = face.surface() else {
+        return None;
+    };
+    charge_trim(face, tick)?;
+    let bounds = face.bounding_box()?;
+    let swept = bounds.union(scx_num::extent3d::Extent3d::from_corners(
+        bounds.min() + n * d,
+        bounds.max() + n * d,
+    )?);
+    // At planning time the face tree may not exist yet. Inspect
+    // supports one at a time rather than building an index and a
+    // list of all hits before a small allowance can stop the scan.
+    for f in b.faces() {
+        tick()?;
+        let Surface::Sphere(s) = f.surface() else {
+            continue;
+        };
+        if pockets.contains(&f.id()) || !round(f) {
+            continue;
+        }
+        let pole = s.frame().origin() + n * s.radius().mm();
+        let h = (pole - p).dot(n);
+        if !(h < -zone && h > d + zone && swept.contains_point(pole, zone)) {
+            continue;
+        }
+        charge_trim(f, tick)?;
+        let held = holds(f, s, pole, zone);
+        if held == Some(false) {
+            continue;
+        }
+        charge_trim(face, tick)?;
+        if face.contains_uv(plane.invert(pole, None).foot().at) == Some(scx_brep::UvSide::Inside) {
+            pockets.insert(f.id());
+            // The section finds out for itself whether the ball is there. A window needs it proved.
+            isolated &= held.is_some();
+        }
+    }
+    // Keep an ordinary bevel on its own local path unless the
+    // section also encounters the curved recess behind it.
+    let mut curved = false;
+    for &id in &pockets {
+        tick()?;
+        if b.face(id)
+            .is_some_and(|f| !matches!(f.surface(), Surface::Cone(_)))
+        {
+            curved = true;
+            break;
+        }
+    }
+    if !curved || b.lumps().take(2).count() != 1 {
         return None;
     }
     // Linear height on a plane peaks on its boundary. The interior
@@ -698,38 +954,76 @@ fn crosses(
     for f in b.faces() {
         tick()?;
         if pockets.contains(&f.id()) {
-            // A seam belongs to the recess itself. Every other
-            // boundary must also be checked from a planar neighbour.
-            for fin in f.uses().flat_map(|u| u.edge().fins()) {
+            // An edge between two inward round walls has no planar
+            // neighbour to check it. Bound that ridge here instead.
+            for u in f.uses() {
                 tick()?;
-                if fin.face != f.id() && pockets.contains(&fin.face) {
+                // A window stands clear of every edge but its old rim. One that takes in a
+                // seam or a pole cuts that edge, as the section does.
+                if isolated && !u.edge().fins().any(|fin| fin.face == face.id()) {
+                    isolated = edge_top(u.edge(), p, n).is_some_and(|h| h < d - zone);
+                }
+                if u.edge()
+                    .fins()
+                    .any(|fin| fin.face != f.id() && pockets.contains(&fin.face))
+                    && edge_height(u.edge(), p, n)? > zone
+                {
                     return None;
                 }
             }
             continue;
         }
         let local = f.id() == face.id() || walls.contains(&f.id());
-        if !local
-            && f.bounding_box()
+        if !local {
+            charge_trim(f, tick)?;
+            if f.bounding_box()
                 .is_some_and(|bx| bx.span_along(p, n)[1] < d - zone)
-        {
-            continue;
+            {
+                continue;
+            }
         }
-        if !matches!(f.surface(), Surface::Plane(_)) {
+        // A trimmed cone is ruled. Even if its world box reaches
+        // into the sweep, height along each generator is linear.
+        if !matches!(f.surface(), Surface::Plane(_) | Surface::Cone(_)) {
             return None;
         }
         for u in f.uses() {
             tick()?;
-            let scx_brep::EdgeShape::Curve { curve, interval } = u.edge().shape() else {
-                return None;
-            };
-            let (_, hi) = scx_curve::circle_gap::distance_range(curve, *interval, p, n)?;
+            let hi = edge_height(u.edge(), p, n)?;
             if hi > zone || (!local && hi >= d - zone) {
                 return None;
             }
         }
     }
-    Some(())
+    if isolated {
+        // The edit in place takes the windows off and makes them again. A recess that hangs on
+        // the rest of the body by nothing else (a buried one) would be a shell of its own in
+        // between: that is the section's work.
+        let mut left = pockets.clone();
+        let mut seen = BTreeSet::from([face.id()]);
+        let mut next = vec![face.id()];
+        while !left.is_empty()
+            && let Some(at) = next.pop()
+        {
+            for u in b.face(at)?.uses() {
+                tick()?;
+                for fin in u.edge().fins() {
+                    let window =
+                        at == face.id() && pockets.contains(&fin.face) || fin.face == face.id();
+                    if !window && seen.insert(fin.face) {
+                        left.remove(&fin.face);
+                        next.push(fin.face);
+                    }
+                }
+            }
+        }
+        isolated = left.is_empty();
+    }
+    Some(if isolated {
+        Cut::Windows(pockets.len())
+    } else {
+        Cut::Section
+    })
 }
 
 #[cfg(test)]
@@ -807,6 +1101,67 @@ mod tests {
             )
             .unwrap();
             assert_eq!(out.is_some(), tilt == 0.);
+        }
+    }
+
+    /// The upper cap of a ball of 5, cut off at z = 3: it keeps its pole and its seam down to the
+    /// rim. A trim that cannot tell leaves only the edges to go by. The seam and the pole show the
+    /// points on and beside them to be inside, and say nothing of the ball below the rim.
+    #[test]
+    fn an_undecided_point_is_inside_only_beside_the_seam_the_face_keeps() {
+        use scx_brep::{EdgeShape, UvSide};
+
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let ball = scx_make::sphere(&Frame::WORLD, Length::from_mm(5.), cx)
+            .unwrap()
+            .body;
+        let under = Frame::new(Point3::new(-10., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+        let under = scx_make::block(&under, [20., 20., 13.].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let cap = scx_boolean::boolean(&ball, &under, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let f = cap
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap();
+        let seam = f
+            .uses()
+            .map(scx_brep::Use::edge)
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { .. }) && e.fins().all(|w| w.face == f.id())
+            })
+            .unwrap();
+        let EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(c),
+            interval,
+        } = seam.shape()
+        else {
+            panic!("the seam is a meridian")
+        };
+        let middle = c.point(0.5 * (interval.min() + interval.max()));
+        assert!(middle.z > 3.5 && middle.z < 4.9);
+        let zone = cap.resolution().zone().mm();
+        let pole = Point3::new(0., 0., 5.);
+        for read in [None, Some(UvSide::Near)] {
+            let at = |q| settled(read, f, q, zone);
+            assert_eq!(at(middle), Some(true));
+            assert_eq!(at(pole), Some(true));
+            // Below the rim, on the meridian the seam ran along and on the one across from it.
+            let (x, y) = (middle.x, middle.y);
+            let out = 4. / scx_num::fmath::hypot(x, y);
+            for (k, z) in [(out, -3.), (-out, -3.), (0., -5.)] {
+                assert_eq!(at(Point3::new(x * k, y * k, z)), None);
+            }
+            // On the rim, at the seam's own end.
+            assert_eq!(at(Point3::new(x * out, y * out, 3.)), None);
+        }
+        // What the trim proves stands.
+        for (read, inside) in [(UvSide::Inside, true), (UvSide::Outside, false)] {
+            assert_eq!(settled(Some(read), f, middle, zone), Some(inside));
         }
     }
 }

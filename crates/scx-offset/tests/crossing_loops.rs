@@ -35,7 +35,7 @@ use scx_num::fmath::{acos, cos, powi, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, WallContact, offset_faces, shell};
+use scx_offset::{Join, OffsetError, WallContact, offset_faces, shell};
 use scx_surface::{Plane, Surface};
 
 fn mm(x: f64) -> Length {
@@ -711,9 +711,8 @@ fn holed(pts: &[(f64, f64)], depth: f64, far: bool) -> Brep {
 /// `Unmerged`, at 3 `AtLoopVertex`). scx builds them on an all-plane body by the
 /// winding-number offset, the block less the triangle's part past the side,
 /// `(20 - d) 200 - depth area_past(d)` (3382 and 3391 at 3). With a curved face as well (a
-/// round hole far off), it refuses them as the pin does, as loops that cross
-/// (`TopologyChanges`) and at 3 not as a touch: the triangle arrives on one side of the moved
-/// side and leaves on the other. A diamond, (3, 10), (6, 7), (9, 10), (6, 13), whose corner
+/// round hole far off) it takes the space the side sweeps out of the block (PF7149), less the
+/// hole's 10 pi. A diamond, (3, 10), (6, 7), (9, 10), (6, 13), whose corner
 /// the side reaches at 3 and leaves on one side, touches it there: refused so with the curved
 /// face (`WallsTouch`, as the pin refuses it with or without), and built by the winding-number
 /// offset on the all-plane body, the block less the diamond's 18 over its depth.
@@ -730,8 +729,9 @@ fn a_side_moved_past_a_triangular_holes_corner_crosses_it_there() {
                 let case = format!("triangle depth {depth} far {far} d {d}");
                 let got = with_cx(|cx| offset_faces(&b, &[(side, mm(-d))], Join::Extend, cx));
                 match (far, got) {
-                    (false, Ok(o)) => {
-                        let want = (20.0 - d) * 200.0 - depth * area_past(&tri, d);
+                    (far, Ok(o)) => {
+                        let hole = if far { 10.0 * PI } else { 0.0 };
+                        let want = (20.0 - d) * 200.0 - depth * area_past(&tri, d) - hole;
                         if class(&o.body) != Class::Solid {
                             fails.push(format!("{case}: not solid"));
                         }
@@ -739,12 +739,6 @@ fn a_side_moved_past_a_triangular_holes_corner_crosses_it_there() {
                             fails.push(e);
                         }
                     }
-                    (
-                        true,
-                        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-                            ..
-                        })),
-                    ) => {}
                     (_, got) => fails.push(format!("{case}: {got:?}")),
                 }
             }
@@ -776,9 +770,9 @@ fn a_side_moved_past_a_triangular_holes_corner_crosses_it_there() {
 /// A face coming apart: a slot (4 x 18 x 5) in a 20 x 20 x 10 block with its ends moved 2 out
 /// runs through the block's side, splitting the top in two. The pin refuses it (`NoRoom`, its
 /// local op); on an all-plane body the winding offset builds the slot run through one side
-/// (4000 - 4 x 19 x 5) or both (4000 - 4 x 20 x 5), beyond the pin. A round hole elsewhere
-/// keeps the body off that route; the move is then refused `NoRoom` as the pin refuses it
-/// (probe 12-15, with and without the hole; a change of topology until PF4533).
+/// (4000 - 4 x 19 x 5) or both (4000 - 4 x 20 x 5), beyond the pin. With a round hole
+/// elsewhere, off that route, the slot takes the space its end sweeps (PF7149), less the
+/// hole's 10 pi.
 #[test]
 fn a_slot_moved_through_the_blocks_side_splits_the_top() {
     let mut fails = Vec::new();
@@ -805,7 +799,8 @@ fn a_slot_moved_through_the_blocks_side_splits_the_top() {
         ] {
             let case = format!("{name} far {far}");
             match (far, with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))) {
-                (false, Ok(o)) => {
+                (far, Ok(o)) => {
+                    let want = want - if far { 10.0 * PI } else { 0.0 };
                     if class(&o.body) != Class::Solid {
                         fails.push(format!("{case}: not solid"));
                     }
@@ -813,7 +808,6 @@ fn a_slot_moved_through_the_blocks_side_splits_the_top() {
                         fails.push(e);
                     }
                 }
-                (true, Err(OffsetError::NoRoom { .. })) => {}
                 (_, got) => fails.push(format!("{case}: {got:?}")),
             }
         }
