@@ -152735,11 +152735,16 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   anew as another curve (124 control points for 4), which `edge_stays` cannot compare.
 - PF7233 keeps a circle so. Now a NURBS curve too, where its control points prove all of it on the plane (`kept_lines`). Its ends are read
   again, so `edge_stays` compares the piece of the one curve between the old and the new parameter, boxed, whole turns apart on a circle
-  (`same_piece`, for PF7233's `same_arc`). An edge whose record owes only a vertex a Boolean placed on it (`NurbsEdgeFoot`) is kept as one
-  with no record, the debt with it. A round wall's net has a circle for its foot, read as an arc (`round_into_wall::piece`).
+  (`same_piece`, for PF7233's `same_arc`). A round wall's net has a circle for its foot, read as an arc (`round_into_wall::piece`).
+- The control points themselves do not prove it: a rational curve is evaluated from its stored `w P`, which are rounded. `hull_on` encloses
+  the height of each stored `w P` over the plane against `w` times half the tolerance, and refuses where rounding leaves it open.
+- An edge that records a sampled foot (`NurbsEdgeFoot`, as a Boolean leaves on such a foot) is kept only where its curve is proved within the
+  zone of every face it bounds (`on_its_faces`). The code alone says nothing of the curve, since joined debts keep the lower code. The
+  record stays on the edge.
 - The net twins take the closed forms in both modes: chamfers 29.057190958, 29.776142375 (bowed) and 46.600291028 (disc), rounds
   12.736988577, 12.847839354 and 24.025251785, the last the pin's too. Promotion off, no net is a plane and all are refused as before.
-- sampled: none new. retries: none new. slow-downs: none known; the trace of such a foot is no longer made. The crease trim's own
+- sampled: none new. retries: none new. slow-downs: one certified search per face of an edge with a sampled foot, not measured; the trace of such
+  a foot is no longer made. The crease trim's own
   replacement reads the same rule.
 
 ## PF6819 as built (2026-12-22): a low step's top edge and the slab's edge before it, picked together
