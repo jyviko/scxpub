@@ -3375,9 +3375,11 @@ fn ready(
         *slot = match plan.corner(v).map(crate::Corner::kind) {
             Some(CornerKind::End(EndKind::AtSmooth { .. })) => {
                 let at_v = tv.get(end).copied();
+                // a ball whose radius changes touches along a circle that leans off the cap's
+                // plane: that plane's cut of the round is the rib (row PF6401)
                 if let Some(cap) = crate::corner::smooth_cap(body, plan, v, e)
                     && let Surface::Plane(p) = &cap.plane
-                    && cap.spokes.iter().any(|s| Some(s.t) != at_v)
+                    && (law_varies(blend) || cap.spokes.iter().any(|s| Some(s.t) != at_v))
                 {
                     *plane = Some((cap.spokes[0].face, cap.spokes.map(|s| s.t)));
                     *sq = Some(*p.frame());
@@ -4148,8 +4150,10 @@ fn ready(
     if law_varies(blend)
         && (run.closed().is_some()
             || !ends.iter().zip(kinds).all(|(at, kind)| {
-                matches!(at, EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::OnPlane(..))
-                    || kind == Some(CornerKind::End(EndKind::Vanishes))
+                matches!(
+                    at,
+                    EndAt::Cut(..) | EndAt::Cuts(..) | EndAt::OnPlane(..) | EndAt::Square(..)
+                ) || kind == Some(CornerKind::End(EndKind::Vanishes))
                     || (matches!(at, EndAt::Corner(..))
                         && kind == Some(CornerKind::Join(JoinKind::Plain))
                         && match at {
