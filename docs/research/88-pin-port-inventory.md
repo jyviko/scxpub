@@ -152585,11 +152585,13 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - **A node's curves are the ellipses themselves** (`section::cylinder_exact`). A plane's section by itself is read as a circle, or as two lines, within the
   tolerance, and those stood off what the pair stated: rods of radius 0.001 at 0.016 rad, `1e-16` apart, stated 3.5e-9 for a circle 3.2e-8 off its own wall;
   equal ones stated nothing; at 1.9e-5 rad over a half length of 1 the two lines stood 1.8e-7 off the other wall and stated nothing. A touch and a miss are read as before.
-- **A node's ellipses also say how far they stand off the walls** (`IntersectionCurve::on_surfaces`, `Pair::off_walls`; 2026-12-24): `(r_b - r_a) + d` and the
-  plane's rounding, as a point of one lies on a wall with `|y'| = |y|`. `near` is the distance to the section, and at a small offset far larger: a block's two
-  rounds of 15, their axes 8e-14 apart by rounding, at a sine of 0.447, have branches 4.6e-6 apart, `near` 2.3e-6, and ellipses on both walls to 5e-12.
+- **A node's ellipses also say how far they stand off the walls** (`IntersectionCurve::on_surfaces`; 2026-12-24), enclosed in intervals from the ellipse as it is
+  written (`scx_surface::conic_off_wall`): across an axis it is `C + U cos t + V sin t`, whose square less `r^2` has five coefficients. `near` is the distance to the
+  section, and at a small offset far larger: a block's two rounds of 15, their axes 8e-14 apart by rounding, at a sine of 0.447, have branches 4.6e-6 apart and `near` 2.3e-6.
   The rib's cut (scx-blend `cut_pieces`) refused every curve with a `near` and traced one 8.4e-8 off a wall in its place; a round over that edge then had 23 faces
-  and 57 edges for 21 and 51 (lab `angled_corner_block`, cut 15, side 1.65, rim 1.25). It takes the ellipse now, and the rib records its distance from the walls.
+  and 57 edges for 21 and 51 (lab `angled_corner_block`, cut 15, side 1.65, rim 1.25). It takes the ellipse now. The edge records its distance from
+  the walls, and both uses the larger of their pcurves' own gaps (`scx_surface::wave_gap`: the sinusoid's lift less the ellipse is `P + A cos t + B sin t`), not
+  the walls' distance through the chart: on the axis the ellipse is not centred on, the sinusoid is not its projection.
   The row was merged and reverted on 12-24 for this: its branch ran no lab job.
 - **The gate against runs** (main, unions and differences, both modes, leans 5e-6 to 0.1): at exactly 1e-5 apart main refuses; from 1.01e-5 up it
   gives the true volume, but at a lean of 1e-5 with radii 1.95e-5 to 2.7e-5 apart, refused by the pcurve writer (`pcurve_loop_winds`). That band
