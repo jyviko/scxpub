@@ -152870,7 +152870,10 @@ only the closed form builds it (`closed::dome`, a sphere about the corner).
   Nearer nothing changes. The bound a run records is unchanged.
 - **The reach of its vertices is not (review 1236I).** Two new vertices are one within four of the tolerance and their runs' bounds. With the rounding term in it, a chamfer whose
   corner arcs' ends are 2e-5 + 7e-9 apart was refused 3000 mm out, and 1e5 out every one up to 2e-5 + 1e-7; main builds both (by the march at 1e5). `Run::reaching`: a closed-form run adds
-  at most half of the thousandth. No run is off by more than one tolerance, so one point read from two runs is still found within the four. `rail_below_resolution` keeps
+  at most half of the thousandth, still part of its bound. Two runs' errors to one common point add, each held under one tolerance, and the reach is four.
+  The errors are the residuals the bound is made of (to the support, and to its normal); near an axis those give no distance to the exact foot, so this is a rounding-level
+  construction there and no proof. A run closed by a tangent piece (a mitre seam's, `closed::mitre::close`) adds that piece's fitting gap whole beside the capped part
+  (`Closed::fit`, 1.7e-8 to 1.1e-7 on a 45 degree seam): it comes after `most_bound` and is geometry, not rounding (review 1240P). `rail_below_resolution` keeps
   main's limit, 2e-5 + 5e-9, everywhere: it is over that reach by 2.5e-9 whatever the sides, the angle and the distance, so no size of a run not yet made is estimated, and the size
   it names is that limit's.
 - **One rule for a point (review 1230Y).** `meridian::point_zero`: a rail is a point within the rounding its round's class is decided to (`Blend::rounding`, 1e-12 of the

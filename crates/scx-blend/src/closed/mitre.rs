@@ -456,10 +456,145 @@ fn width(x: Ivl) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
     use super::width;
+    use crate::closed::REACH_SHARE;
+    use crate::insert::vertex_reach;
+    use crate::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with, plan};
+    use scx_brep::op::PlainCx;
+    use scx_brep::{Brep, Document, EdgeId};
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
     use scx_num::fmath::{cos, sin};
     use scx_num::interval::Ivl;
     use scx_num::trig::Trig;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Point3;
+    use scx_surface::blend::Section;
+
+    /// The edges of `b` whose curve and end points `take` takes.
+    fn edges(b: &Brep, take: impl Fn(&Curve, [Point3; 2]) -> bool) -> Vec<EdgeId> {
+        b.edges()
+            .filter(|e| {
+                let (curve, _) = crate::chain::curve_of(b, e.id()).unwrap();
+                take(curve, [e.start().point(), e.end().point()])
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    }
+
+    /// Row PF7476 (review 1240P): a mitre seam's round is closed by a tangent piece whose
+    /// fitting gap is added to the run's bound after [`crate::closed::most_bound`] was asked. It
+    /// is geometry, not rounding, so the reach within which its rails' points are one keeps all
+    /// of it, over the whole run and at either end, while the rest of the bound adds no more
+    /// than its share, at the origin and 1e5 mm out, where that rest is nearly all rounding.
+    ///
+    /// A right-kite prism 10 high, 45 degrees at its apex: its two top legs are rounded 2 with
+    /// the mitre turn, then the upright apex edge and the seam `r`.
+    #[test]
+    fn a_closing_piece_s_gap_stays_in_the_reach_of_its_run() {
+        let (l, h) = (40.0, 10.0);
+        let theta = 22.5_f64.to_radians();
+        let plan_of = [
+            [0.0, 0.0],
+            [l * cos(theta), -l * sin(theta)],
+            [l / cos(theta), 0.0],
+            [l * cos(theta), l * sin(theta)],
+        ];
+        for x in [0.0, 1e5] {
+            let corners: Vec<Point3> = [0.0, h]
+                .iter()
+                .flat_map(|&z| plan_of.iter().map(move |q| Point3::new(x + q[0], q[1], z)))
+                .collect();
+            let rings: [&[usize]; 6] = [
+                &[0, 3, 2, 1],
+                &[4, 5, 6, 7],
+                &[0, 1, 5, 4],
+                &[1, 2, 6, 5],
+                &[2, 3, 7, 6],
+                &[3, 0, 4, 7],
+            ];
+            let doc = Document::default();
+            let mut plain = PlainCx::new();
+            let kite = scx_make::polyhedron(&corners, &rings, &mut plain.cx(&doc))
+                .unwrap()
+                .body;
+            let ask = |edges, r| {
+                [BlendAsk {
+                    edges,
+                    size: Size::Radius(Length::from_mm(r)),
+                    section: Section::Circle,
+                }]
+            };
+            let apex = Point3::new(x, 0.0, h);
+            let near = |p: Point3, q: Point3| (p - q).length() < 1e-9;
+            let legs = edges(&kite, |_, ends| {
+                ends.iter().any(|&p| near(p, apex)) && ends.iter().all(|p| p.z > 0.5 * h)
+            });
+            assert_eq!(legs.len(), 2);
+            let mitre = BlendOptions {
+                turn: TurnChoice::Mitre,
+                ..BlendOptions::default()
+            };
+            let legs_rounded = blend_with(&kite, &ask(legs, 2.0), &mitre, &mut plain.cx(&doc))
+                .unwrap()
+                .done
+                .body;
+            let on_axis = |p: Point3| scx_num::fmath::hypot(p.x - x, p.y) < 1e-6;
+            let mut chain = edges(&legs_rounded, |_, ends| ends.into_iter().all(on_axis));
+            chain.extend(edges(&legs_rounded, |c, _| matches!(c, Curve::Ellipse(_))));
+            assert_eq!(chain.len(), 2);
+
+            let tolerance = Length::from_mm(5e-6);
+            let tol = tolerance.mm();
+            for r in [0.5, 1.0, 1.5, 1.8, 1.95] {
+                let made = plan(
+                    &legs_rounded,
+                    &ask(chain.clone(), r),
+                    tolerance,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let runs = made.chains()[0].trace().unwrap().runs();
+                let mut fits = 0;
+                for run in runs {
+                    let what = format!("x {x}, r {r}, {:?}", run.pieces());
+                    let closed = run.closed().expect(&what);
+                    let (fit, cap) = (closed.fit, REACH_SHARE * tol);
+                    let closes = run.closes().iter().any(Option::is_some);
+                    assert_eq!(closes, fit > 0.0, "{what}");
+                    if closes {
+                        fits += 1;
+                        assert!(fit > 2.0 * cap, "{what}: the gap {fit:e} is no test");
+                    }
+                    // the whole run's reach, and its ends'
+                    let whole = run.one_point(tol);
+                    let [lo, hi] = run.rails()[0];
+                    let ends = [lo, hi].map(|t| run.reaching(tol, run.bound_held(t).unwrap()));
+                    for reach in ends
+                        .map(|b| vertex_reach(tol, b))
+                        .into_iter()
+                        .chain([whole])
+                    {
+                        let past = reach - 4.0 * tol;
+                        // to the rounding of the reach's own sum
+                        let ulp = 1e-19;
+                        assert!(past >= fit - ulp, "{what}: {past:e} drops the gap {fit:e}");
+                        assert!(
+                            past <= fit + cap + ulp,
+                            "{what}: {past:e} past {fit:e} and its share"
+                        );
+                    }
+                    if x > 0.0 {
+                        assert!(run.bound() > fit + 10.0 * cap, "{what}: {:e}", run.bound());
+                    }
+                }
+                assert_eq!(fits, 1, "x {x}, r {r}");
+            }
+        }
+    }
 
     /// Row PF5268: the closing parabola (knot value and derivative, tip value) of the
     /// sinusoid `cos t` (an ellipse rail's height on its cylinder) stays within the spread

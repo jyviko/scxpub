@@ -117,8 +117,9 @@ use still::Turned;
 /// ([`most_bound`]).
 pub(crate) const SHARE: f64 = 1e-3;
 
-/// The share of the tolerance a closed-form run's bound adds at most to the reach within which
-/// two new vertices are one ([`crate::Run::reaching`]). Half of [`SHARE`], which
+/// The share of the tolerance a closed-form run's bound, less its closing piece's fit
+/// ([`Closed::fit`]), adds at most to the reach within which two new vertices are one
+/// ([`crate::Run::reaching`]). Half of [`SHARE`], which
 /// [`crate::meridian::rail_below_resolution`] refuses a short rail by: the other half is for the
 /// rounding of the vertices' coordinates (1.5e-11 at 1e5 mm), so a rail it passes keeps its two
 /// ends beside closed-form runs at any distance from the origin.
@@ -156,6 +157,9 @@ pub(crate) fn most_bound(tol: f64, scale: f64) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Closed {
     pub(crate) bound: f64,
+    /// What of `bound` a closing piece's fit to the rails is ([`mitre::close`]), added after
+    /// [`most_bound`] was asked: geometry, not rounding. Naught without such a piece.
+    pub(crate) fit: f64,
     pub(crate) leaves: Vec<Leave>,
     /// The rail that is one point, where one is (row `BL31b`).
     pub(crate) pole: Option<Pole>,
@@ -1007,6 +1011,7 @@ pub(crate) fn run(
     let revolves = matches!(out.section(), Section::Conic(_))
         && Extent1d::new(ask.lims[0], ask.lims[1]).is_some_and(|reach| out.revolves(reach));
     let mut bound = bound;
+    let mut fit = 0.0;
     let mut close = None;
     if exact.is_none() && !revolves {
         // a mitre seam's net closes on its tip by the pin's tangent piece, from a knot
@@ -1022,6 +1027,7 @@ pub(crate) fn run(
             return Ok(None);
         };
         bound = up(bound + gap);
+        fit = gap;
         close = Some((end, piece));
     }
     Ok(Some(Made {
@@ -1032,6 +1038,7 @@ pub(crate) fn run(
         exact,
         closed: Closed {
             bound,
+            fit,
             leaves,
             pole,
             still: centre,
