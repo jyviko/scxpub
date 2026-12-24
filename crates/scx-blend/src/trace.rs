@@ -6410,7 +6410,8 @@ fn run<R: Reach>(
         }
     }
     // a chamfer held up to a tangent end the crease runs on through is capped in the plane square to
-    // the edge there; past it the wedge has turned over and holds no section. Where the crease ends
+    // the edge there; past it the wedge has turned over and holds no section. So is one whose crease
+    // dies out in a smooth body, with no face to run on to. Where the crease ends
     // there instead (a loft's, on its end face) the chamfer runs on as at any other end
     for ((l, c), t) in lims.iter_mut().zip(&mut caps).zip([ta, tb]) {
         if kept.get(usize::from(t > tm)) == Some(&true) && turns_over(body, e, t, budget, stop)? {
@@ -9807,7 +9808,7 @@ fn own_closes(closes: &[Option<TangentClose>; 2], ends: [TraceEnd; 2]) -> Vec<Ta
 }
 
 /// Whether the crease of `e` runs on past its end at the parameter `t` into another edge, the faces
-/// of both tangent there ([`crate::plan::runs_on_tangent`]).
+/// of both tangent there, or dies out there in a smooth body ([`crate::plan::runs_on_tangent`]).
 fn turns_over(
     body: &Brep,
     e: EdgeId,

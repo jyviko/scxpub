@@ -5744,10 +5744,10 @@ fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
 }
 
 /// The edge of `others` that `e` runs on into at `v` where the faces of both turn tangent there and
-/// change bend, and the chamfer of `e` comes to it held to its distances (row `PF1992`: the outer
-/// half of a mitred elbow's joint, whose chord lies inside the part): an [`EndKind::AtSmooth`]
-/// end, its cap the region between the chord and the faces. A blend that vanishes there is
-/// [`EndKind::Vanishes`] before this is asked ([`vanishes_at`]).
+/// change bend, or the body is smooth all round `v` ([`runs_on_tangent`]), and the chamfer of `e`
+/// comes to it held to its distances (row `PF1992`: the outer half of a mitred elbow's joint, whose
+/// chord lies inside the part): an [`EndKind::AtSmooth`] end, its cap the region between the chord
+/// and the faces. A blend that vanishes there is [`EndKind::Vanishes`] before this is asked ([`vanishes_at`]).
 fn held_to_tangent_end(
     body: &Brep,
     v: VertexId,
@@ -5771,7 +5771,10 @@ fn held_to_tangent_end(
 }
 
 /// The edge of `others`, open and beside a face of `e`, that `e` runs on into at `v` where the faces
-/// of both turn tangent there: the crease goes on past `v` and changes its bend.
+/// of both turn tangent there: the crease goes on past `v` and changes its bend. Where the body is
+/// smooth all round `v` instead, the first edge beside a face of `e`: the crease dies out there (a
+/// corner where two rounds of one size meet the face above them), with no face across `v` to end a
+/// chamfer that comes to it as wide as anywhere.
 ///
 /// # Errors
 ///
@@ -5795,7 +5798,17 @@ pub(crate) fn runs_on_tangent(
             return Ok(Some(o));
         }
     }
-    Ok(None)
+    // no edge at `v` turns the body: the crease dies out in it, and no face across `v` ends it
+    let mut first = None;
+    for &o in others {
+        if !crate::corner::tangent_at(body, o, v, budget, stop)?.value {
+            return Ok(None);
+        }
+        if first.is_none() && shares_face(body, e, o) {
+            first = Some(o);
+        }
+    }
+    Ok(first)
 }
 
 /// The edge of `others` at `v` that `e` runs on into there as an [`EndKind::AtSmooth`] end
