@@ -1206,14 +1206,14 @@ pub enum InsertError {
     /// mitre closes it, row `BL43`), or a blend whose faces overlap or leave the part (rows
     /// `BL42`). `fits` is a size of `edge`'s ask ([`Size::scale`]) for which the blend was built, or 0.
     /// Asks of one size build with every one at it. Asks of several sizes build, with `edge`'s
-    /// at `fits`, in at least one of three readings, tried in this order:
+    /// at `fits`, in at least one of two readings, tried in this order:
     /// - every ask scaled by the same factor, their ratios held;
-    /// - where `fits` is another ask's own size and each is of one length (unequal rounds on a
-    ///   smooth chain), every larger ask of that kind brought down to `fits`: radii 0.6, 0.4 and
-    ///   0.6 name 0.4 for 0.4 three times over;
-    /// - else the other asks as they were given.
+    /// - the larger asks brought down, or the others held, never both tried: where `fits` is
+    ///   another ask's own size and each is of one length (unequal rounds on a smooth chain),
+    ///   every larger ask of that kind is brought down to `fits` (radii 0.6, 0.4 and 0.6 name
+    ///   0.4 for 0.4 three times over); everywhere else the other asks stay as they were given.
     ///
-    /// Which of them built is not said, and a larger size may build as well: where rounds' bands
+    /// Which of the two built is not said, and a larger size may build as well: where rounds' bands
     /// meet or a rail leaves its faces, `fits` is the pin's fit of that cause, read at stations
     /// ([`FIT_BASIS`](crate::FIT_BASIS)). Made by [`InsertError::too_large`].
     TooLarge {
@@ -2777,8 +2777,8 @@ fn fit_named_if_built(
 /// Where the size is another ask's own and the named ask is of one length too, the second is
 /// every larger ask of that kind brought down to it: unequal rounds joined on a smooth chain,
 /// which build on one radius ([`unequal_join_fit`]), and two larger ones beside one smaller do
-/// not with one of them alone. Every reading has the edge named at the size named, a single
-/// length at that number itself: a body built with that edge at another size says nothing of it.
+/// not with one of them alone. Both have the edge named at the size named, its largest
+/// length at that number itself ([`corner::size_at`]): a body built with that edge at another size says nothing of it.
 /// `None` where `refused` is another refusal, names no size, or the asks are of one size; empty
 /// where there is nothing to build: an edge of none of the asks, a size not under the one asked
 /// (which is refused itself). A reading with a law to scale is left out.
@@ -2812,14 +2812,7 @@ fn of_several_sizes(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<Vec<
         .map(|a| &a.size)
         .find(|s| one(of_edge) && one(s) && alike(s) && s.scale().mm() == fits);
     // the size named itself, not one divided and multiplied back
-    let at_fits = match of_edge {
-        crate::Size::Radius(_) => Some(crate::Size::Radius(Length::from_mm(fits))),
-        crate::Size::ChordWidth(_) => Some(crate::Size::ChordWidth(Length::from_mm(fits))),
-        crate::Size::Chamfer(crate::Chamfer::Equal(_)) => Some(crate::Size::Chamfer(
-            crate::Chamfer::Equal(Length::from_mm(fits)),
-        )),
-        _ => corner::scaled_size(of_edge, k),
-    };
+    let at_fits = corner::size_at(of_edge, fits);
     let down = |to: &crate::Size| -> Vec<BlendAsk> {
         let larger = |a: &BlendAsk| one(&a.size) && alike(&a.size) && a.size.scale().mm() > fits;
         asks.iter()
@@ -32721,6 +32714,39 @@ mod tests {
         );
         for got in readings(&[round(0.3), round(0.7)], 0.1) {
             assert_eq!(got[0].scale().mm().to_bits(), 0.1_f64.to_bits());
+        }
+        // `1.0 / 49.0 * 49.0` is the float under 1: the largest length is the one named, on
+        // either face and on both
+        let along = FaceId::from_raw(0);
+        let offsets = |first: f64, second: f64| {
+            Size::Chamfer(Chamfer::Offsets {
+                first: mm(first),
+                second: mm(second),
+                along,
+            })
+        };
+        let angle = |d: f64| {
+            Size::Chamfer(Chamfer::DistanceAngle {
+                distance: mm(d),
+                angle: 0.5,
+                along,
+            })
+        };
+        let small = 20.0 * (1.0 / 49.0);
+        for (asked, named) in [
+            (two(49.0, 20.0), two(1.0, small)),
+            (two(20.0, 49.0), two(small, 1.0)),
+            (two(49.0, 49.0), two(1.0, 1.0)),
+            (offsets(49.0, 20.0), offsets(1.0, small)),
+            (offsets(20.0, 49.0), offsets(small, 1.0)),
+            (offsets(49.0, 49.0), offsets(1.0, 1.0)),
+            (angle(49.0), angle(1.0)),
+        ] {
+            let got = readings(&[asked, equal(3.0)], 1.0);
+            assert_eq!(got.len(), 2);
+            for g in got {
+                assert_eq!(g[0], named);
+            }
         }
     }
 

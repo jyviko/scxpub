@@ -68,7 +68,7 @@ impl Stand {
     /// The parameter line the pcurve `curve` runs along over all of `interval` on `surface`, no
     /// point of it farther than `off` from the line's (the pcurve's enclosure across the line,
     /// by the most the surface moves there per unit), the face's box `fbox` to one side of it as
-    /// closely. `None` where the pcurve bends or leans off both parameters' lines, or the face
+    /// closely, by the most the surface moves over what the box has past the line. `None` where the pcurve bends or leans off both parameters' lines, or the face
     /// is on both sides.
     fn of(
         curve: &Curve2,
@@ -78,19 +78,30 @@ impl Stand {
         off: f64,
     ) -> Option<Self> {
         let across = [ParamAxis::U, ParamAxis::V].map(|axis| {
-            across(curve, interval, surface, axis).filter(|(x, by)| (x.hi - x.lo) * by <= off)
+            across(curve, interval, surface, axis, None).filter(|(x, by)| (x.hi - x.lo) * by <= off)
         });
         let mid = curve.point(interval.mid());
-        let (axis, at, by, [lo, hi]) = match across {
-            [Some((_, by)), None] => (ParamAxis::U, mid.x, by, [fbox.x_min(), fbox.x_max()]),
-            [None, Some((_, by))] => (ParamAxis::V, mid.y, by, [fbox.y_min(), fbox.y_max()]),
+        let (axis, at, [lo, hi]) = match across {
+            [Some(_), None] => (ParamAxis::U, mid.x, [fbox.x_min(), fbox.x_max()]),
+            [None, Some(_)] => (ParamAxis::V, mid.y, [fbox.y_min(), fbox.y_max()]),
             _ => return None,
         };
         // a blend's face is carried on across its section alone, along its `u` lines
         if matches!(surface, Surface::Procedural(_)) && axis == ParamAxis::V {
             return None;
         }
-        let sides = [(at - lo) * by <= off, (hi - at) * by <= off];
+        // whether the face has nothing farther than `off` past the line, on to `end`
+        let clear = |end: f64, past: f64| {
+            let (x, y) = match axis {
+                ParamAxis::U => ([at.min(end), at.max(end)], [fbox.y_min(), fbox.y_max()]),
+                ParamAxis::V => ([fbox.x_min(), fbox.x_max()], [at.min(end), at.max(end)]),
+            };
+            past <= 0.0
+                || Extent2d::from_bounds(x[0], y[0], x[1], y[1])
+                    .and_then(|over| speed(surface, over, axis))
+                    .is_some_and(|by| past * by <= off)
+        };
+        let sides = [clear(lo, at - lo), clear(hi, hi - at)];
         (sides[0] != sides[1]).then_some(Self {
             axis,
             at,
@@ -99,7 +110,8 @@ impl Stand {
     }
 
     /// Whether the pcurve `curve` runs along this line over all of `interval` on `surface`,
-    /// within `off`, as [`Self::of`] reads it.
+    /// within `off`: by the most the surface moves from the pcurve on to the line, which the
+    /// pcurve's own box need not reach.
     pub(crate) fn holds(
         &self,
         curve: &Curve2,
@@ -107,7 +119,7 @@ impl Stand {
         surface: &Surface,
         off: f64,
     ) -> bool {
-        across(curve, interval, surface, self.axis)
+        across(curve, interval, surface, self.axis, Some(self.at))
             .is_some_and(|(x, by)| (x.hi - self.at).max(self.at - x.lo) * by <= off)
     }
 
@@ -128,15 +140,37 @@ impl Stand {
 }
 
 /// The parameter `axis` over all of `curve` on `interval`, enclosed, and the most a point of
-/// `surface` moves there per unit of it.
+/// `surface` moves per unit of it, there and on the way to the parameter `to`.
 fn across(
     curve: &Curve2,
     interval: Extent1d,
     surface: &Surface,
     axis: ParamAxis,
+    to: Option<f64>,
 ) -> Option<(Ivl, f64)> {
     let hull = curve.enclose_over(interval.min(), interval.max());
-    let over = Extent2d::from_bounds(hull.x.lo, hull.y.lo, hull.x.hi, hull.y.hi)?;
+    let (mut x, mut y) = ([hull.x.lo, hull.x.hi], [hull.y.lo, hull.y.hi]);
+    if let Some(to) = to {
+        let along = match axis {
+            ParamAxis::U => &mut x,
+            ParamAxis::V => &mut y,
+        };
+        *along = [along[0].min(to), along[1].max(to)];
+    }
+    let by = speed(
+        surface,
+        Extent2d::from_bounds(x[0], y[0], x[1], y[1])?,
+        axis,
+    )?;
+    let on = match axis {
+        ParamAxis::U => hull.x,
+        ParamAxis::V => hull.y,
+    };
+    (by > 0.0).then_some((on, by))
+}
+
+/// The most a point of `surface` moves per unit of the parameter `axis`, over all of `over`.
+fn speed(surface: &Surface, over: Extent2d, axis: ParamAxis) -> Option<f64> {
     // a blend's face is its net, on the same parameters
     let net = match surface {
         Surface::Procedural(p) => {
@@ -146,12 +180,12 @@ fn across(
         _ => None,
     };
     let jet = net.as_ref().unwrap_or(surface).jet1_over(over)?;
-    let (x, d) = match axis {
-        ParamAxis::U => (hull.x, jet.su),
-        ParamAxis::V => (hull.y, jet.sv),
+    let d = match axis {
+        ParamAxis::U => jet.su,
+        ParamAxis::V => jet.sv,
     };
     let by = d.dot(d).hi.sqrt().next_up();
-    (by > 0.0 && by.is_finite()).then_some((x, by))
+    by.is_finite().then_some(by)
 }
 
 /// Whether the two faces at `edge` are proved to meet within `off` and one tangent plane, to
@@ -558,6 +592,7 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::Cylinder;
 
     use super::*;
@@ -623,6 +658,73 @@ mod tests {
             above: false,
         };
         assert_eq!(below.keep(over), fbox([-1.0, 1.0], [-1.0, 0.5]));
+    }
+
+    /// t2 1246V: on the net `(u^2 + 1e-6 u, v, 0)` the speed across `u = 0` is 1e-6 and the
+    /// whole square is 1 wide: the distance to a line, and what a face has past one, are
+    /// measured by the speed all the way there, not beside the pcurve. In either parameter.
+    #[test]
+    fn the_way_to_a_line_is_measured_by_the_speed_all_along_it() {
+        const SLOW: f64 = 1e-6;
+        const OFF: f64 = 1e-5;
+        let ends = |d: usize| {
+            let knots = [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
+            KnotVector::new(d, knots).unwrap()
+        };
+        // `t^2 + SLOW t` on its three poles
+        let slow = [0.0, 0.5 * SLOW, 1.0 + SLOW];
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let swap = axis == ParamAxis::V;
+            let net = if swap {
+                let poles = [0.0, 1.0].iter();
+                let poles = poles.flat_map(|&u| slow.map(|x| [x, u, 0.0])).collect();
+                NurbsSurface::new(ends(1), ends(2), Net::new(2, 3, poles).unwrap(), None)
+            } else {
+                let poles = slow.iter();
+                let poles = poles
+                    .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+                    .collect();
+                NurbsSurface::new(ends(2), ends(1), Net::new(3, 2, poles).unwrap(), None)
+            };
+            let on = Surface::Nurbs(Arc::new(net.unwrap()));
+            // the line at `t` across the slow parameter
+            let line = |t: f64| {
+                let (at, d) = if swap {
+                    ([0.0, t], [1.0, 0.0])
+                } else {
+                    ([t, 0.0], [0.0, 1.0])
+                };
+                let at = Point2::new(at[0], at[1]);
+                Curve2::Line(Line2::new(at, Vec2::new(d[0], d[1])).unwrap())
+            };
+            let stand = |at: f64| Stand {
+                axis,
+                at,
+                above: false,
+            };
+            let holds = |at: f64, t: f64| stand(at).holds(&line(t), whole, &on, OFF);
+            assert!(!holds(1.0, 0.0), "1.000001 mm off, {axis:?}");
+            assert!(!holds(0.0, 1.0), "{axis:?}");
+            assert!(!holds(0.01, 0.0), "1e-4 off, {axis:?}");
+            assert!(holds(0.001, 0.0), "1e-6 off, {axis:?}");
+            assert!(holds(1.0, 1.0), "{axis:?}");
+            let of = |lo: f64, hi: f64| {
+                let fbox = if swap {
+                    Extent2d::from_bounds(0.0, lo, 1.0, hi)
+                } else {
+                    Extent2d::from_bounds(lo, 0.0, hi, 1.0)
+                };
+                Stand::of(&line(0.0), whole, fbox.unwrap(), &on, OFF)
+            };
+            let above = Stand {
+                axis,
+                at: 0.0,
+                above: true,
+            };
+            assert_eq!(of(0.0, 1.0), Some(above), "the face is 1 mm wide, {axis:?}");
+            assert_eq!(of(0.0, 0.001), None, "1e-6 wide, no side known, {axis:?}");
+        }
     }
 
     /// The groove 12/5 with a sphere R 10 whose centre is `d` off the axis.
