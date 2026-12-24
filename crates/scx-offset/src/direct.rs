@@ -784,7 +784,7 @@ fn construct(
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    let mut made = window::local(body, faces, request, cx, &mut remaining)?;
+    let mut made = window::local(body, faces, request, false, cx, &mut remaining)?;
     made.report = scx_brep::op::Report {
         work: remaining.used() - prior,
         ..made.report
