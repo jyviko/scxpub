@@ -273,6 +273,32 @@ fn how_far_past_the_plane_is_not_said_where_it_is_not_established() {
     ));
 }
 
+/// The same through [`bound`] (t2, 1257Y): a cubic foot from `4 u` short of the depth asked to `3 u`
+/// short, `u = 1e-7`, never so deep but not told so while whole, and a straight one after it that
+/// gets there halfway. The run is read on to that: 10 past, not the 5 the cubic ends at.
+#[test]
+fn how_far_past_the_plane_is_read_on_after_a_foot_proved_less_deep() {
+    let p = Point2::new;
+    let x = |k: f64| 2.0 + k * 1e-7;
+    let mut ring = sides_of(&[[0.0, -15.0], [0.0, 0.0], [x(-4.0), 0.0]]);
+    ring.pop();
+    let [from, to] = [p(x(-4.0), 0.0), p(x(-3.0), 5.0)];
+    let c = [p(x(1.0), 5.0 / 3.0), p(x(-4.0), 10.0 / 3.0)];
+    ring.push(Segment::cubic(from, c[0], c[1], to));
+    let rest = [
+        to,
+        p(x(3.0), 15.0),
+        p(6.0, 15.0),
+        p(6.0, -15.0),
+        p(0.0, -15.0),
+    ];
+    ring.extend(rest.windows(2).map(|w| Segment::line(w[0], w[1])));
+    for past in how_far(&ring, &[1, 2, 3], 2.0) {
+        let past = past.unwrap().unwrap();
+        assert!((past - 10.0).abs() <= 1e-5, "{past}");
+    }
+}
+
 /// A run that goes off at the side (a step) or comes back to the front (a post) bounds nothing
 /// behind it; a blend no deeper than its first foot does not reach there.
 #[test]

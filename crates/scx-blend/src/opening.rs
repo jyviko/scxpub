@@ -220,19 +220,21 @@ pub(crate) fn bound<E>(
         if i == n {
             break;
         }
-        // (no rounding tells where this foot or the next gets just as deep as the blend: read on
-        // over the feet after it, as far as it takes)
+        // (the foot may be told less deep after all when read finer, or no rounding tells where it
+        // or the next gets just as deep: read on over the feet after it until one is so deep)
         let mut past = seen.farthest(&run, &met, reach, tol);
         let mut j = i;
         while past.open && j < n {
             let Some(next) = step(ahead, j) else {
-                return Ok(None);
+                break;
             };
             if !is_foot(next.0)? {
                 break;
             }
+            // (a foot not read leaves the distance unknown, not where the blend ends)
             let Some(next) = stretch(body, next) else {
-                return Ok(None);
+                past.by = None;
+                break;
             };
             run.push(next);
             met.push(met_at(j));
@@ -313,8 +315,8 @@ pub(crate) fn bound<E>(
 struct Farthest {
     /// That distance, to within the tolerance; `None` where it is not established.
     by: Option<f64>,
-    /// The run may have got so deep by its end, and is not known to have: `by` holds if nothing
-    /// that bounds the blend comes after it.
+    /// The run is not known to have got so deep by its end, whether it may have or is proved less
+    /// deep throughout: `by` holds only if no foot comes after it.
     open: bool,
 }
 
@@ -409,7 +411,7 @@ impl Seen {
         let (lo, hi) = (read.lo.max(at.lo).max(0.0), read.hi.max(at.hi).max(0.0));
         Farthest {
             by: (hi - lo <= tol).then_some(lo),
-            open: may.is_some() && !reached,
+            open: !reached,
         }
     }
 
