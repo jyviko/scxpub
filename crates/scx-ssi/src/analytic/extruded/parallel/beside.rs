@@ -22,8 +22,8 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Plane;
 
-use super::clip_line;
 use super::fine::Fine;
+use super::{clip_line, leaves};
 use crate::analytic::extruded::REL_SLACK;
 
 /// How often [`beside`] halves the generators, and the most pieces it keeps open.
@@ -76,7 +76,8 @@ fn between(p: Point3, q: Point3, l: f64) -> Point3 {
 ///
 /// A piece whose rows are proved on one side of the plane, or on no place the extents keep, holds no
 /// meeting; and what of it lies within `tol` of a curve is that curve's. A curve answers for its own
-/// length alone, and nothing past its ends ([`Line`]).
+/// length alone, and nothing past its ends ([`Line`]). A curve that is the end of a stretch of the
+/// wall in the plane as stored answers for the rounding past that end too ([`Strip::parted`]).
 // perf: asked only of tangent curves the general method found; two hundred heights or so for two rows.
 pub(crate) fn beside(
     n: &NurbsSurface<3>,
@@ -134,6 +135,7 @@ pub(crate) fn beside(
             let kept = kept([ca, cb], [g0, g1], v)?;
             Strip {
                 rows: [a, b],
+                nets: [ca, cb],
                 kept,
                 plane,
                 pe,
@@ -292,6 +294,8 @@ impl Line {
 /// The wall between two rows next to each other, and what is asked of it.
 struct Strip<'a> {
     rows: [&'a Row<'a>; 2],
+    /// The rows as stored.
+    nets: [&'a NurbsCurve<3>; 2],
     /// How much of it the extent keeps ([`kept`]).
     kept: [f64; 2],
     plane: &'a Plane,
@@ -307,7 +311,7 @@ impl Strip<'_> {
             let [p, q] = self.rows.map(|r| r.curve.point(0.5 * (a + b)));
             between(p, q, l)
         };
-        let mut left = vec![u];
+        let mut left = self.parted(u);
         for _ in 0..HALVINGS {
             let open: Vec<([f64; 2], f64)> = left
                 .iter()
@@ -327,6 +331,49 @@ impl Strip<'_> {
         }
         left.iter()
             .find_map(|&x| Some(place((x, self.may_meet(x)?))))
+    }
+
+    /// What of `u` is left to ask about once each stretch from a knot to an end of `u` is taken out
+    /// where the span on the knot's other side lies in the plane as stored, both rows are
+    /// proved off the plane on one side past the knot ([`leaves`], the rule that ends such a strip at
+    /// its knot, PF7486), and the ruling at the knot is a curve's all along. The wall is then within
+    /// the rounding of the coordinates over one stretch from the knot and off the plane past it, so
+    /// the contact is the strip's end. A wall turned in space needs it: its heights in that
+    /// stretch, cubic in the way from the knot, are under the rounding for ten tolerances. The span
+    /// in the plane is read from the net, whether the extents keep it or not.
+    // perf: a few heights a knot of the wall; a wall with no span in the plane reads one span at each.
+    fn parted(&self, [u0, u1]: [f64; 2]) -> Vec<[f64; 2]> {
+        let mut knots = self.nets[0].knots().to_vec();
+        knots.dedup();
+        let held = |k: f64| {
+            let [p, q] = self.rows.map(|r| r.curve.point(k));
+            let reach = REL_SLACK * p.to_vec().length().max(q.to_vec().length());
+            self.cut(p, q, reach)
+                .is_some_and(|over| self.beside([p, q], over, reach).is_empty())
+        };
+        let (n, p0) = (*self.plane.frame().z(), self.plane.frame().origin());
+        let off = |range: [f64; 2], past: [f64; 2]| {
+            let [a, b] = self.nets.map(|c| leaves(c, n, p0, self.tol, range, past));
+            a.is_some() && a == b
+        };
+        let (mut from, mut to) = (u0, u1);
+        for w in knots.windows(3) {
+            let &[a, k, b] = w else { continue };
+            if !(u0 <= k && k <= u1) {
+                continue;
+            }
+            if k < to && off([a, k], [k, u1]) && held(k) {
+                to = k;
+            }
+            if k > from && off([k, b], [u0, k]) && held(k) {
+                from = k;
+            }
+        }
+        if from < to {
+            vec![[from, to]]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The middle, 0 to 1 between the rows, of a stretch of the strip over `x` that may be on the plane

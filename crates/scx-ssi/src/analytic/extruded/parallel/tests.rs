@@ -2115,3 +2115,52 @@ fn a_wall_that_dips_past_its_strip_and_crosses_back_loses_no_crossing() {
     }
     assert!(faults.is_empty(), "\n{}", faults.join("\n"));
 }
+
+/// A wall in the plane over a span as stored, asked past its knot alone, in a frame turned in space
+/// (PF7402 with PF7486): leaving as the cube of the way it is within the rounding of the plane for ten
+/// tolerances, and the line at the knot answers for that. One that dips past the plane and crosses back
+/// halfway keeps its doubt, and so does one that leaves the same way from no span in the plane.
+#[test]
+fn a_line_that_ends_a_strip_answers_for_the_rounding_past_it() {
+    let x = Vec3::new(2.0, 1.0, -2.0) * (1.0 / 3.0);
+    let z = Vec3::new(1.0, 2.0, 2.0) * (1.0 / 3.0);
+    let y = z.cross(x);
+    let o = Point3::new(3.7, -1.3, 5.1);
+    let frame = Frame::new(o, z, x).unwrap();
+    let floor = Plane::new(frame);
+    let at = |t: f64, v: f64, h: f64| (o + x * t + y * v + z * h).to_vec().to_array();
+    let thirds = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|i| i / 3.0);
+    for (name, heights, open) in [
+        ("leaves", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], false),
+        ("dips", [0.0, 0.0, 0.0, 0.0, 0.0, -1e-3, 3e-3], true),
+        ("no strip", [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], true),
+    ] {
+        for side in [1.0, -1.0] {
+            let points: Vec<[f64; 3]> = thirds
+                .iter()
+                .zip(heights)
+                .flat_map(|(&t, h)| [0.0, 2.0].map(|v| at(t, v, side * h)))
+                .collect();
+            let net = scx_nurbs_surface::NurbsSurface::new(
+                KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                scx_nurbs_surface::Net::new(7, 2, points).unwrap(),
+                None,
+            )
+            .unwrap();
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let line = NurbsCurve::new(knots, vec![at(1.0, 0.0, 0.0), at(1.0, 2.0, 0.0)], None);
+            let line = line.unwrap();
+            let image = [[1.0, 0.0], [1.0, 1.0]];
+            let got = super::beside::beside(
+                &net,
+                &rect(1.0, 0.0, 2.0, 1.0),
+                &floor,
+                &rect(-50.0, -50.0, 50.0, 50.0),
+                TOL,
+                &[(&line, &image)],
+            );
+            assert_eq!(got.is_some(), open, "{name} {side}: {got:?}");
+        }
+    }
+}
