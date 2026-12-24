@@ -71,7 +71,8 @@ pub enum StitchRefusal {
         operand: Operand,
         /// The sheet entity: an edge for [`SolidFault::Open`], [`SolidFault::Wire`],
         /// [`SolidFault::NotOrientable`] and [`SolidFault::Spine`], a vertex for
-        /// [`SolidFault::LoneVertex`], a face for [`SolidFault::Sheet`].
+        /// [`SolidFault::LoneVertex`], a face for [`SolidFault::Sheet`] and
+        /// [`SolidFault::Crossing`].
         at: Entity,
         /// Why.
         why: SolidFault,
@@ -109,6 +110,9 @@ pub enum SolidFault {
     /// left open, but is joined to no solid, and only a space closed off with a solid is made
     /// material there (row PF6547).
     Sheet,
+    /// A face that crosses another: with the space a sheet closes off with a solid made
+    /// material, the two would bound one body and run through each other (row PF6547).
+    Crossing,
 }
 
 impl SolidFault {
@@ -122,6 +126,7 @@ impl SolidFault {
             Self::NotOrientable => "not_orientable",
             Self::Spine => "spine",
             Self::Sheet => "sheet",
+            Self::Crossing => "crossing",
         }
     }
 }
@@ -304,7 +309,8 @@ pub enum NestingPending {
     /// Every vertex of the inner sheet lies on the outer one or is known too loosely to be off
     /// it, or the containers do not nest: the sheets touch. Of a body, a lone vertex or a wire
     /// beside a space a sheet closes off: it is not proved clear of the space's faces, which it
-    /// may touch or cross.
+    /// may touch or cross. Of a face such a space would leave on the body: it is not settled
+    /// whether it crosses another.
     Touching,
     /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
     /// not joined to: made material, the space would bury it (row PF6547).

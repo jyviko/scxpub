@@ -156604,7 +156604,11 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   Two faces whose boxes meet are clear only where a certified lower bound of the distance between them (`scx_bodyq::faces_contact`) is past four times the
   largest record of each and its rim (an edge off the face, a vertex off the edge's end by two, the vertex's own reach), within 65536 units of work a pair;
   else `Touching`. So a free body that touches the space from outside also leaves it unfilled: touching and crossing are not told apart.
-  Not looked for: faces of one connected set that cross each other, and crossings between closed sheets where no solid is among them.
+- The faces a fill leaves are proved not to cross before it is taken (`orient/crossed.rs`): every pair whose boxes meet with one face in a set
+  that has a space to fill, but for two faces one solid came with, is asked of `scx_check::faces_cross_pairs`, the full check's test, which takes
+  out the edges and vertices two faces share. Proved crossing: `SolidFault::Crossing`; not settled: `NestingPending::Touching`. Either leaves every
+  space unfilled, under Prove and Sample alike. The pin builds both (3500 for a cube with two hoods that cross, union 3400).
+  Faces that touch without crossing do not count. Not looked for: crossings between closed sheets where no solid is among them (PF7837).
 - `Want::Solid` gives no face with material on neither side: a sheet that closes on its own beside the solid is refused (`SolidFault::Sheet`), whether or not another
   space fills; it was `SolidOperand` naming the solid.
 - Differs from the pin: a body in the closed space is refused (`NestingPending::Buried`); a sheet in a solid's material or cavity is
@@ -156613,7 +156617,7 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Tests: `scx-make` `tests/stitch_onto_solid.rs` (the pin's tests are listed there), `scx-stitch` `tests/sew.rs`
   `a_cap_beside_a_partition_leaves_it`, `scx-surfacing` `tests/sc_b11_blend_shell.rs` `two_whole_cylinders_joined_by_a_blend_stitch_to_one_solid`.
 - sampled: none. retries: none. slow-downs: `Want::Solid` with a solid and an open sheet now runs the edge stage before it can refuse; it was
-  refused on sight. A filled stitch finishes one trial body besides its result.
+  refused on sight. A filled stitch finishes one trial body besides its result, and asks the pairs above of the crossing test.
 
 ## PF7385 as built (2026-12-23): one rule for faces removed with the gap left open
 

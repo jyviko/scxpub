@@ -18,6 +18,9 @@
 //! 3. **Material.** Each closed space with a side of a sheet on it is made solid. A face with a
 //!    solid on both sides that had not before is inside and is removed, the solids on its two
 //!    sides one; a partition the body came with stays.
+//! 4. **Crossings.** The faces left are proved not to cross each other, those of one connected
+//!    set among them ([`crossed`](super::crossed)): crossing, or not settled, they leave every
+//!    space unfilled.
 //!
 //! The signs settle one connected set of faces. Between sets, a closed space is made material
 //! only where every other set, one with a space of its own to fill among them, is proved
@@ -167,7 +170,7 @@ fn is_solid(d: &Draft, r: RegionId) -> Result<bool, StitchError> {
 }
 
 /// Whether `f` has one shell on both sides: a sheet's face.
-fn is_sheet(d: &Draft, f: FaceId) -> Result<bool, StitchError> {
+pub(super) fn is_sheet(d: &Draft, f: FaceId) -> Result<bool, StitchError> {
     let [front, back] = d.face(f).ok_or_else(lost)?.record().sides;
     Ok(front == back)
 }
@@ -205,14 +208,26 @@ impl Build<'_> {
         if parted.is_empty() {
             return Ok(Fill::Nothing(None));
         }
-        let closed = match self.closed_spaces(&parted, cx, budget) {
+        let (body, closed) = match self.closed_spaces(&parted, cx, budget) {
             Err(e @ StitchError::Unsupported(_)) => return Ok(Fill::Nothing(Some(e))),
             r => r?,
         };
         if closed.is_empty() {
             return Ok(Fill::Nothing(None));
         }
-        self.filled(&closed)
+        let made = self.filled(&closed)?;
+        if let Fill::Made(_, gone) = &made {
+            let of: BTreeSet<FaceId> = closed.iter().flatten().map(|s| s.0).collect();
+            let sets = parted
+                .iter()
+                .filter(|p| p.faces.iter().any(|f| of.contains(f)))
+                .flat_map(|p| p.faces.iter().copied())
+                .collect();
+            if let Some(why) = self.crossed(&body, &sets, gone, cx, budget)? {
+                return Ok(Fill::Nothing(Some(why)));
+            }
+        }
+        Ok(made)
     }
 
     /// The connected sets of faces with a sheet joined to a solid whose sides in the outside
@@ -264,13 +279,14 @@ impl Build<'_> {
     }
 
     // perf: a trial body is finished to take the signs on, besides the result (row PF6547)
-    /// The classes of `parted` that bound a space closed off with a sheet's side on it.
+    /// The trial body, whose ids are the draft's, and the classes of `parted` that bound a
+    /// space closed off with a sheet's side on it.
     fn closed_spaces(
         &self,
         parted: &[Parted],
         cx: &mut Cx<'_>,
         budget: &mut Budget,
-    ) -> Result<Vec<Vec<Side>>, StitchError> {
+    ) -> Result<(Brep, Vec<Vec<Side>>), StitchError> {
         let (doc, stop) = (*cx.doc, cx.stop);
         let zone = doc.resolution().zone().mm();
         // The trial: every class but its set's first has a region of its own.
@@ -350,7 +366,7 @@ impl Build<'_> {
             }
         }
         self.nothing_held(&body, closed, cx, budget)?;
-        Ok(spaces)
+        Ok((body, spaces))
     }
 
     /// Refuses where another connected set of faces lies in a space of `closed`: made

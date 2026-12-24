@@ -73,7 +73,8 @@ const UNIT: u64 = 1;
 /// solids' faces, the space becomes material, and each face left with material on both sides is
 /// taken out ([`StitchReport::inside`]): a cover takes the place of the face under it, a lid
 /// fills a pocket, a blend between two solids makes them one. A partition a solid came with
-/// stays. A sheet that closes nothing is refused for [`Want::Solid`] (its open edge
+/// stays. Where two faces left would cross, no space is filled: refused for [`Want::Solid`]
+/// ([`SolidFault::Crossing`](crate::SolidFault::Crossing)). A sheet that closes nothing is refused for [`Want::Solid`] (its open edge
 /// [`SolidFault::Open`](crate::SolidFault::Open), or the solid
 /// [`StitchUnsupported::SolidOperand`]) and left joined beside the solid otherwise.
 ///

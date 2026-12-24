@@ -1085,3 +1085,168 @@ fn a_cavitys_wall_through_the_closed_space_leaves_it_unfilled() {
         }
     }
 }
+
+/// The sheet on the flat polygon through the points `c`.
+fn polygon(at: &At, c: &[[f64; 3]]) -> Brep {
+    let p: Vec<Point3> = c.iter().map(|&q| at.point(q)).collect();
+    let n = (1..p.len() - 1).fold(Vec3::new(0.0, 0.0, 0.0), |s, i| {
+        s + (p[i] - p[0]).cross(p[i + 1] - p[0])
+    });
+    let f = Frame::new(p[0], n, p[1] - p[0]).unwrap();
+    let (x, y): (Vec3, Vec3) = (f.x().into(), f.y().into());
+    let q: Vec<Point2> = p
+        .iter()
+        .map(|&q| Point2::new((q - p[0]).dot(x), (q - p[0]).dot(y)))
+        .collect();
+    let ring = (0..q.len())
+        .map(|i| Segment::line(q[i], q[(i + 1) % q.len()]))
+        .collect();
+    let r = Region::new(ring, vec![], doc().resolution()).unwrap();
+    scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// Two hoods on the cube, sheets: one on its top, `[0, 15] x [0, 10] x [10, 12]` past a slanted
+/// wall from the top's edge at `x = 10`; one from its bottom, 5 down, round past `x = 20` and up to
+/// `z = 14`, back over the first to `x = reach` with its lower side at `z = over`.
+///
+/// The first holds `10 * (10 * 2 + 5 * 2 / 2) = 250`. The second's profile is
+/// `(0, 0) (0, -5) (20, -5) (20, 14) (reach, 14) (reach, over) (17, over) (17, 0) (10, 0)`.
+fn two_hoods(at: &At, reach: f64, over: f64) -> (Vec<Brep>, f64) {
+    let top = [[0.0, 10.0], [10.0, 10.0], [15.0, 12.0], [0.0, 12.0]];
+    let round = [
+        [10.0, 0.0],
+        [0.0, 0.0],
+        [0.0, -5.0],
+        [20.0, -5.0],
+        [20.0, 14.0],
+        [reach, 14.0],
+        [reach, over],
+        [17.0, over],
+        [17.0, 0.0],
+    ];
+    let mut out = Vec::new();
+    let mut held = 0.0;
+    for profile in [&top[..], &round[..]] {
+        for y in [0.0, 10.0] {
+            let c: Vec<_> = profile.iter().map(|p| [p[0], y, p[1]]).collect();
+            out.push(polygon(at, &c));
+        }
+        let n = profile.len();
+        // the side of each profile that lies on the cube is the cube's own face
+        let on_cube = |a: [f64; 2], b: [f64; 2]| {
+            (a[1] - b[1]).abs() < 1e-12 && a[0].max(b[0]) <= 10.0 && (a[1] == 0.0 || a[1] == 10.0)
+        };
+        let mut twice = 0.0;
+        for i in 0..n {
+            let (a, b) = (profile[i], profile[(i + 1) % n]);
+            twice += a[0] * b[1] - a[1] * b[0];
+            if !on_cube(a, b) {
+                out.push(polygon(
+                    at,
+                    &[
+                        [a[0], 0.0, a[1]],
+                        [b[0], 0.0, b[1]],
+                        [b[0], 10.0, b[1]],
+                        [a[0], 10.0, a[1]],
+                    ],
+                ));
+            }
+        }
+        held += 10.0 * (twice / 2.0).abs();
+    }
+    (out, held)
+}
+
+fn sewn_under(sheets: &[&Brep], want: Want, proofs: Proofs) -> Result<Stitched, StitchError> {
+    let settings = Settings::new().with_proofs(proofs);
+    let (d, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+    stitch(
+        sheets,
+        want,
+        &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace),
+    )
+}
+
+#[track_caller]
+fn refused_crossing(got: &Result<Stitched, StitchError>) {
+    assert!(
+        matches!(
+            got,
+            Err(StitchError::Refused(StitchRefusal::NotSolid {
+                at: Entity::Face(_),
+                why: SolidFault::Crossing,
+                ..
+            }))
+        ),
+        "{got:?}"
+    );
+}
+
+/// Two hoods of one cube are one connected set of faces with it. Clear of each other, or one lying
+/// on the other, both fill; the second through the first would give one solid that counts the
+/// overlap twice, so it is refused, and left unfilled where a solid is not asked for.
+#[test]
+fn two_hoods_of_one_solid_fill_only_where_they_do_not_cross() {
+    for at in At::all() {
+        let cube = at.cube();
+        for (name, reach, over, crosses) in [
+            ("clear", 5.0, 13.0, false),
+            ("on it", 5.0, 12.0, false),
+            ("through it", 5.0, 11.0, true),
+            ("just through it", 5.0, 11.99, true),
+        ] {
+            let (hoods, held) = two_hoods(&at, reach, over);
+            let first = refs(&cube, &hoods);
+            let mut last = first.clone();
+            last.reverse();
+            for sheets in [&first, &last] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let solid = sewn_under(sheets, Want::Solid, proofs);
+                    let closed = sewn_under(sheets, Want::Closed, proofs).unwrap();
+                    if crosses {
+                        refused_crossing(&solid);
+                        assert!(closed.report.inside.is_empty(), "{name}");
+                        let v = vol(&closed.done.body);
+                        assert!((v - 1000.0).abs() < 1e-7, "{name}: {v}");
+                        continue;
+                    }
+                    for s in [solid.unwrap(), closed] {
+                        let b = &s.done.body;
+                        // the cube's four sides, and the hoods: 2 + 3 and 2 + 8 faces
+                        is_solid(b, 1000.0 + held, [19, 43, 26]);
+                        assert_eq!(solids(b), 1, "{name}");
+                        assert_eq!(s.report.inside.len(), 2, "{name}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A free block through the cube's bottom, far from the space over its top, crosses a body the fill
+/// would make: refused. Clear of the cube it is a solid of its own.
+#[test]
+fn a_free_solid_through_the_filled_solid_away_from_the_space_is_refused() {
+    for at in At::all() {
+        let (cube, cap) = (at.cube(), at.cap(10.0));
+        for (z, crosses) in [(-3.0, true), (-6.0, false)] {
+            let free = at.block([3.0, 3.0, z], [4.0, 4.0, 5.0]);
+            let mut first = refs(&cube, &cap);
+            first.push(&free);
+            let mut last = first.clone();
+            last.reverse();
+            for sheets in [&first, &last] {
+                let got = sewn(sheets, Want::Solid);
+                if crosses {
+                    refused_crossing(&got);
+                    let s = sewn(sheets, Want::Closed).unwrap();
+                    assert!(s.report.inside.is_empty());
+                } else {
+                    is_solid(&got.unwrap().done.body, 1580.0, [16, 32, 20]);
+                }
+            }
+        }
+    }
+}
