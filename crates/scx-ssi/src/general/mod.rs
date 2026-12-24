@@ -1075,7 +1075,8 @@ fn by_arms(
 
 /// Whether the curves of `t`, whose crossings of the rim of the stated end `end`'s disc are `rims`,
 /// have all the ends inside the disc that the surfaces' own have, and no others
-/// ([`TouchEnd::crossed`]). An end there is on a side, no two of them at one place, or at the node,
+/// ([`TouchEnd::crossed`]). An end there is on a side, no two of them at one place (each is known to the
+/// resolution `zone`, so two at one place are within twice that), or at the node,
 /// carried on to it, which only a curve from outside the disc is. Where the surfaces' curves have none
 /// on a side, only the node is left.
 fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool {
@@ -1099,7 +1100,11 @@ fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool 
             }
             match to {
                 End::Node(_) if far <= near && !rim.is_empty() => at_node += 1,
-                End::Rim(_) if on_sides.iter().all(|o: &Point3| (*o - p).length() > near) => {
+                End::Rim(_)
+                    if on_sides
+                        .iter()
+                        .all(|o: &Point3| (*o - p).length() > 2.0 * zone) =>
+                {
                     on_sides.push(p);
                 }
                 End::Node(_) | End::Rim(_) => return false,
