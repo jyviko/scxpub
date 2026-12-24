@@ -18633,7 +18633,7 @@ struct NewVertex {
 
 /// How far from a new vertex a point may be and still be that vertex (row `PF2639`).
 #[derive(Debug, Clone, Copy)]
-enum Reach {
+pub(crate) enum Reach {
     /// One distance against every vertex: the insert's whole reach, or a caller's own.
     Wide(f64),
     /// A rail end's reach from its run's bound there ([`Insert::end_reach`]). Against a
@@ -18646,7 +18646,7 @@ impl Reach {
     /// Whether a point `d` from new vertex `n` is that vertex: a wide reach against any
     /// vertex; a local one against a vertex made locally (`n_local`) by the larger of the
     /// two, against any other by the insert's `whole` reach.
-    fn holds(self, d: f64, n_local: Option<f64>, whole: f64) -> bool {
+    pub(crate) fn holds(self, d: f64, n_local: Option<f64>, whole: f64) -> bool {
         match (self, n_local) {
             (Self::Wide(r), _) => d <= r,
             (Self::Local(a), Some(b)) => d <= a.max(b),

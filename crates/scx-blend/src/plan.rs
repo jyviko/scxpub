@@ -7144,13 +7144,7 @@ fn through_corners(body: &Brep, run: &Run, ls: &mut [Leave]) {
             let Some(vertex) = body.vertex(v) else {
                 continue;
             };
-            let beside = vertex.edges().find(|x| {
-                !run.covers(x.id())
-                    && [own, seam.onto()]
-                        .iter()
-                        .all(|f| x.fins().any(|fin| fin.face == *f))
-            });
-            let Some(x) = beside else {
+            let Some(x) = one_between(body, [own, seam.onto()], v, |x| run.covers(x)) else {
                 continue;
             };
             let Ok((_, [a, b])) = curve_of(body, x.id()) else {
@@ -7163,6 +7157,22 @@ fn through_corners(body: &Brep, run: &Run, ls: &mut [Leave]) {
             m.onto = seam.onto();
         }
     }
+}
+
+/// The edge at `v` between the two `faces`, `skip`ped ones aside; `None` where they share none
+/// there, or another edge anywhere: which of them a rail's leave is read onto is then not told
+/// by the faces, nor by [`cut_at_seam`], which reads the end face's surface alone.
+fn one_between(
+    body: &Brep,
+    faces: [FaceId; 2],
+    v: VertexId,
+    skip: impl Fn(EdgeId) -> bool,
+) -> Option<scx_brep::Edge<'_>> {
+    let mut shared = body
+        .edges()
+        .filter(|x| !skip(x.id()) && faces.iter().all(|f| x.fins().any(|fin| fin.face == *f)));
+    let (x, more) = (shared.next()?, shared.next());
+    (more.is_none() && x.ends().contains(&v)).then_some(x)
 }
 
 /// Whether the blend ends at `seam`, a rail's crossing of a smooth seam (row `BL47`): the
@@ -8442,7 +8452,7 @@ mod closing_tests;
 mod tests {
     use super::{
         BTreeMap, EdgeId, EndPlane, HIGHEST_ORDER, decided, dropped, height_series, lifted,
-        turn_of_two,
+        one_between, turn_of_two,
     };
     use scx_brep::Document;
     use scx_curve::{Circle, Curve, Line};
@@ -8454,6 +8464,53 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
+
+    /// Row PF7913 (review 1259Y): a rail's leave is read onto the end face only over the one edge
+    /// that face shares with the rail's own. A bow's flat wall and its curved one meet along both
+    /// uprights: neither is told, but where the run covers the other. A cap and a wall share one.
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    fn an_edge_between_two_faces_is_taken_only_where_there_is_one() {
+        use scx_brep::op::PlainCx;
+        use scx_num::vector2d::Point2;
+        use scx_planar::{Region, Segment};
+        let p = Point2::new;
+        let bow = vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::cubic(p(10.0, 0.0), p(9.0, 5.0), p(1.0, 5.0), p(0.0, 0.0)),
+        ];
+        let doc = Document::default();
+        let region = Region::new(bow, vec![], doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+        let mut plain = PlainCx::new();
+        let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let faces = |e: scx_brep::Edge<'_>| {
+            let f: Vec<_> = e.fins().map(|x| x.face).collect();
+            [f[0], f[1]]
+        };
+        let upright = |e: &scx_brep::Edge<'_>| {
+            let d = e.end().point() - e.start().point();
+            d.x.abs() < 1e-9 && d.z.abs() > 1.0
+        };
+        let ups: Vec<_> = body.edges().filter(upright).collect();
+        assert_eq!(ups.len(), 2);
+        let (walls, v) = (faces(ups[0]), ups[0].ends()[0]);
+        assert!(one_between(&body, walls, v, |_| false).is_none());
+        let other = ups[1].id();
+        let only = one_between(&body, walls, v, |x| x == other);
+        assert_eq!(only.map(scx_brep::Edge::id), Some(ups[0].id()));
+        let rim = body.edges().find(|e| !upright(e)).unwrap();
+        let got = one_between(&body, faces(rim), rim.ends()[0], |_| false);
+        assert_eq!(got.map(scx_brep::Edge::id), Some(rim.id()));
+        let off = body
+            .vertices()
+            .find(|x| !rim.ends().contains(&x.id()))
+            .unwrap()
+            .id();
+        assert!(one_between(&body, faces(rim), off, |_| false).is_none());
+    }
 
     /// Row `PF6638`: two walls on a block, each foot rounded 1.7 on its outer side, both feet's
     /// rails run on past the walls' ends to the block's back edge, 5 away. Asked to run out one

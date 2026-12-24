@@ -52,12 +52,14 @@ use scx_surface::{Recognized, Surface, recognize};
 
 use super::{
     Ask, ON_RADIUS, Pole, ROUNDING, Rail3, SHARE, Shape, constant2, foot_on, held_on, mirrored,
-    pole_sphere, rounding, surface_err, up,
+    most_bound, pole_sphere, rounding, surface_err, up,
 };
 use crate::chain::curve_of;
 use crate::{Run, TraceError};
 
 mod focal;
+#[cfg(test)]
+mod net_reach;
 #[cfg(test)]
 mod shared;
 
@@ -173,6 +175,10 @@ pub(super) fn turned(
         }
         apart = apart.max((p - foot.1).length());
         scale = scale.max(p.to_vec().length());
+    }
+    // the pole's own error is rounding, whatever the net's distance: `fit` does not hide it
+    if !(up(2.0 * short + rounding(scale)) <= most_bound(ask.tol, scale)) {
+        return Ok(None);
     }
     bound = up(2.0 * bound.max(apart) + rounding(scale));
     for (v, t) in [edge.start(), edge.end()].into_iter().zip(lims) {

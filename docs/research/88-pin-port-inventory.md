@@ -161565,10 +161565,14 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   builds them. What each needs:
 - **The chain at 2.** The ball stands still, and its great circle ends on the side round's own long edges at the two joins. Beside a wall
   that is a net or a swept curve, `closed::crossings` holds the rail off the whole edge by boxes, which no rail that ends on
-  it can pass. It is now held off short of the joins (`short_of_joins`), as `at_join` passes over the same touch beside an analytic face.
+  it can pass. At a join its own edge (out of the join's vertex, the chain's next link beside the face
+  across: `accounts_for`) is let end the rail: over four rooms from the limit every tangent of the rail and every tangent of the edge near it are proved
+  30 degrees or more apart, so they meet at the limit alone and the rail does not come back (`leaves_once`), and the rest of
+  the edge is held off by boxes. At any other end, and off any other edge, the whole rail is held off as before (review 1259Y).
 - **The chain at 2 under Prove.** The side's round is there a net to 6e-8 of the canal it stands for, and the whole of a closed form's
   bound was held to a thousandth of the tolerance, a limit for rounding. That distance now counts as `Closed::fit`, geometry, as a
-  mitre's closing piece does: it is in the run's bound, up to half the tolerance.
+  mitre's closing piece does: it is in the run's bound, up to half the tolerance (asked before a mitre adds its own piece's fit). The
+  pole's own error, twice over with the rounding, is held to the thousandth by itself.
 - **The chain between 1.8 and 2 is still refused** (`trace_station`), as before; solidcore builds it. The centre runs a quarter turn of a
   tube of `2 - r` about the side round's centre curve, which leans to the edge: no plane square to the arc's middle holds a centre.
   The pin (`point_on_plane_solve`) lets the plane move as it converges.
@@ -161576,11 +161580,14 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   taken on the next piece's face; Prove builds it), and the chain with every face stored as a net (`trace_station`).
 - **The top edge at 2.** Its other rail leaves through the end arc's foot, a corner of the side's wall and of its round.
   `leave::through_vertex` takes the wall. Where the first rail crosses a smooth seam onto a face that holds the corner too, that face
-  is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius. A ball's round only:
+  is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius. Where it shares more
+  than one edge with the wall the leave stays as it was. A ball's round only:
   a curvature round of 3 beside another of 3, picked without its tangent chain, stays refused as in solidcore.
 - Volumes against integrals made apart from any kernel (the tests' docs): within 5e-6 at 2 for the chain, at 1, 1.9 and 2 for the top
   edge. For the outline of the row the integrals give solidcore's figures to 1e-6: 9357.0173491, 9358.4437931 and 9360.0871973.
 - Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall, at every
   radius, as before.
 - sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: none.
-- Tests: scx-blend `strip_beside_round.rs`, the three `a_bare_end` tests; the lab case `spline_plate`, its option `end`.
+- Tests: scx-blend `strip_beside_round.rs`, the three `a_bare_end` tests; `closed.rs` `a_rail_leaves_its_join_s_edge_once` (an edge that
+  comes back, the least lean), `a_second_trim_near_a_join_is_read_over_the_whole_rail`, `a_join_is_its_own_edge_s`; `still/net_reach.rs`;
+  `plan.rs` `an_edge_between_two_faces_is_taken_only_where_there_is_one`; the lab case `spline_plate`, its option `end`.
