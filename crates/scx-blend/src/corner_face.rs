@@ -237,7 +237,7 @@ impl Corner {
         let sides = [across(a)?, across(b)?, across(c)?];
         let radius = radius_of(asks, a)?;
         let out_of = |v: VertexId| {
-            let three: BTreeSet<EdgeId> = body.vertex(v)?.edges().map(|e| e.id()).collect();
+            let three: BTreeSet<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
             let mut out = three.iter().copied().filter(|e| !edges.contains(e));
             let one = out.next()?;
             (three.len() == 3 && out.next().is_none()).then_some(one)
@@ -403,9 +403,8 @@ impl Corner {
             let near = *at.get(i)?;
             let d = far.point() - near;
             let l = d.length();
-            if !(l > tol) {
-                return None;
-            }
+            // (not a number is no length)
+            (l > tol).then_some(())?;
             let d = d / l;
             let from = d.dot(near - k);
             if from < 0.0 {
@@ -484,9 +483,7 @@ impl Sharp {
             // an edge the one ball takes to its middle is the corners' to refuse
             // (`taken_whole::corners_take`)
             let most = (middle - self.ball.dot(d) * r).max(0.0);
-            if !(under.depth(c + d * most)?.0 >= r - self.rounding) {
-                return None;
-            }
+            (under.depth(c + d * most)?.0 >= r - self.rounding).then_some(())?;
             let (mut lo, mut hi) = (0.0, if exact { 0.0 } else { most });
             for _ in 0..HALVINGS {
                 let mid = f64::midpoint(lo, hi);

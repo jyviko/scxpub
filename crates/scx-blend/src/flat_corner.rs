@@ -939,9 +939,7 @@ impl Sliver {
         let [p, q, r] = at;
         let up = (q - p).cross(r - p);
         let size = up.length();
-        if !(size > 0.0) {
-            return None;
-        }
+        (size > 0.0).then_some(())?;
         // out of the space is away from the corner
         let up = if up.dot(k - p) > 0.0 { -up } else { up } / size;
         let frame = Frame::new(k, up, q - p)?;
