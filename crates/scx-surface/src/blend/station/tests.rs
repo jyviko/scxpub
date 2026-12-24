@@ -2528,6 +2528,31 @@ fn a_section_along_a_knot_line_reads_as_on_one_span() {
             assert!((len - whole).abs() < 1e-7, "{cuts}: {len} for {whole}");
         }
     }
+    // the plane leaned by a rounding or more, so the section drifts off the line it starts on, and
+    // started off the line by less than its parameter shows, so the plane meets the line a little
+    // before the start or after it (row PF8352): a hole's mouth met its shaft's net's line so, its
+    // plane 4.9e-14 off the line and its start 5.6e-17
+    let mut lost = Vec::new();
+    for k in 1..=16 {
+        for lean in [1.0, -1.0].map(|s| s * 4.9 * scx_num::fmath::powi(10.0, -k)) {
+            for start in [0.0, 5.6e-17, -5.6e-17, 1e-15, 1e-12] {
+                let from = Vec3::new(0.0, start, 0.0);
+                let read = |cuts: usize| {
+                    let (s, d) = (sheet(cuts), Vec3::new(lean, 1.0, 0.0));
+                    let to = Point2::new(1.0, 0.5 + 0.5 * (start - lean));
+                    super::alone(|w| super::section_arc(&s, from, d, from, to, w))
+                };
+                let whole = read(1).unwrap();
+                for cuts in [2, 8] {
+                    let len = read(cuts);
+                    if !len.is_some_and(|l| (l - whole).abs() < 1e-7) {
+                        lost.push((lean, start, cuts, len));
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:?}");
 }
 
 /// t2 1245C: a point's distance is read at a station the chamfer has. Along the `x` axis over

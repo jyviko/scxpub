@@ -458,14 +458,16 @@ impl Cut {
     }
 }
 
+/// Whether the place `p` stands on the line `k` of `axis`, to what a place's parameters are known to.
+fn stands_on(axis: usize, k: f64, p: &Place) -> bool {
+    let x = if axis == 0 { p.1.x } else { p.1.y };
+    (x - k).abs() <= 1e3 * f64::EPSILON * (1.0 + k.abs())
+}
+
 /// Whether the section runs along the line `k` of `axis` from `a` to `b`: both stand on it, and the
 /// whole line lies in the section's plane.
 fn along(g: &Graph<'_>, axis: usize, k: f64, a: &Place, b: &Place) -> bool {
-    let on = |p: Point2| {
-        let x = if axis == 0 { p.x } else { p.y };
-        (x - k).abs() <= 1e3 * f64::EPSILON * (1.0 + k.abs())
-    };
-    if !(on(a.1) && on(b.1)) {
+    if !(stands_on(axis, k, a) && stands_on(axis, k, b)) {
         return false;
     }
     let net = match g.s {
@@ -536,7 +538,14 @@ fn stretch(
                 (p, q.next_up())
             };
             for (k, _) in cut.between(axis, lo, hi) {
-                crossed.push(g.crossing(axis, k, a, b)?);
+                // an end that stands on the line is where it is met: of a section at a small angle to
+                // the line the plane may meet it well past that end, by the end's own rounding
+                // (row PF8352)
+                let met = [a, b].into_iter().find(|p| stands_on(axis, k, p));
+                crossed.push(match met {
+                    Some(end) => (end.0, end.1),
+                    None => g.crossing(axis, k, a, b)?,
+                });
             }
             continue;
         }
