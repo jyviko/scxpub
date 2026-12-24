@@ -48,10 +48,12 @@ const RADIUS_STEPS: usize = 100;
 const FIT_MARGIN: f64 = 1000.0;
 
 /// What a fit keeps short of its bound: the pin's margin ([`FIT_MARGIN`] of the blended edge's
-/// tolerance `tol`) for a ball, the body's zone for a held chamfer, whose distance is the length
-/// to the bound itself: it builds at the size named and is refused past the bound.
+/// tolerance `tol`) for a ball, ten of the body's zone for a held chamfer, whose distance is the
+/// length to the bound itself. At the bound an edge of the end face or a side runs out; one zone
+/// short of it that edge can be shorter than a zone, which no body may hold (6.3e-6 mm was
+/// left of a plate's arc), and the size named would not build.
 pub(super) fn fit_margin(held: bool, tol: f64, zone: f64) -> f64 {
-    if held { zone } else { FIT_MARGIN * tol }
+    if held { 10.0 * zone } else { FIT_MARGIN * tol }
 }
 
 /// The ball touching support `F` at a point and the other support `G`.

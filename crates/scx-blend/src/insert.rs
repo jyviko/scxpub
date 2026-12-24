@@ -2688,8 +2688,7 @@ enum FitIn {
 /// alone, at that fit (the same options): once, but for the case below. Where it builds, `refused`
 /// stands; where it is refused for any cause (a ball standing still at the fit included,
 /// row `PF3315`), `refused` names no size ([`unnamed`]), keeping its edge, face and site.
-/// Any other refusal is `refused` as it is, and so is a held chamfer's whose limit is a length
-/// read from the geometry (row `PF1992`), named without a build. A stop or an exhausted budget of the build is
+/// Any other refusal is `refused` as it is. A stop or an exhausted budget of the build is
 /// the answer.
 ///
 /// Not a retry: the answer is always the refusal; the build only decides whether the size
@@ -2795,20 +2794,8 @@ struct NamedSize {
 }
 
 impl NamedSize {
-    /// The size `refused` names of `asks` for a build to try; `None` where it names none under the
-    /// size asked, or one that stands without a build.
+    /// The size `refused` names of `asks`; `None` where it names none under the size asked.
     fn of(asks: &[BlendAsk], refused: &InsertError) -> Option<Self> {
-        // row PF1992: the length along its face from the edge to where a held chamfer's rail may not
-        // pass is read from the geometry and named as it is. A build that fails there is that
-        // size's own defect, which its own ask shows; dropping the size hid both
-        let from_geometry = matches!(refused, InsertError::Geom { cause, .. }
-        if radius_fit(cause).is_some_and(|(edge, _)| {
-            (asks.iter().find(|a| a.edges.contains(&edge)))
-                .is_some_and(|a| a.size.held_law(a.section))
-        }));
-        if from_geometry {
-            return None;
-        }
         // the ask's size and the size its fit is named in
         let one = |s: &crate::Size| match s {
             crate::Size::Radius(l) => Some((FitIn::Radius, l.mm())),
