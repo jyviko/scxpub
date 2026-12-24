@@ -97,6 +97,7 @@ mod pf2984;
 mod pf3376;
 mod pf48_49;
 mod pf983;
+mod piece_at_curved_end;
 mod pin_in_hole;
 mod pm14_boolean;
 mod pocket_corner_hole;

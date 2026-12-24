@@ -43,6 +43,7 @@ mod runs_beside;
 mod sampled_span;
 pub(crate) mod seam_on_rim;
 mod seams;
+mod short_cut;
 mod shortened_held;
 mod stage6;
 mod support;
