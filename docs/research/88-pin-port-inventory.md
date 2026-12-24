@@ -159467,3 +159467,10 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
   axis and the start cap stands a quarter turn round it, so a ball of radius r that touches the end cap inside the body has its centre at least
   `r sqrt(2)` from the axis, and no round reaches the cap edge's end on the axis, at any r. The refusal is on that edge and names no size.
 - sampled: none new. retries: none. splits: none new.
+## PF7679 as built (2026-12-24): the check finds a wall drawn to a point
+
+- `pinched_walls.rs` in scx-check lists `Finding::FacePinched { face, at }` (Feature and Full), once a face and place: a NURBS wall whose slices are one shape scaled, the scale proved of one sign before a place and of the other after it, the slice there running in the face from one edge to another. Listed only as one of a ring: across each edge its one other use, whose face is drawn to a point at the same place on the edge, on to the first face again, all of the ring's points within the zone of each other. Two places are the same where they are one parameter of the edge, or where all of the edge between them is proved within the zone of both points; an edge that goes away and comes back leaves two. Two points of one face make no ring. A lone pinched wall, a step's riser between treads that pass each other, is sound and not listed.
+- The scale is `NurbsSurface::slice_scale` (scx-nurbs-surface), moved out of scx-make's `loft/scale.rs`, which reads its signs at the sections. A net whose control points show no turn costs one pass over them each way.
+- Why it was missed: the wall's two halves meet at one point only, so no two sheets lie over each other (`fold.rs`) and no two faces cross. A body cut there into lobes that share a vertex is `VertexNotManifold`, as before.
+- Not asked: walls that are not one shape scaled, and edges that are not straight in the wall's parameters there.
+- The pin's check has no such test (docs/12 `loft-walls-cross-between-sections`).
