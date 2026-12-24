@@ -965,7 +965,7 @@ fn one_nets(
                 .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
     };
     let across = |f: FaceId| -> BTreeSet<FaceId> {
-        let uses = body.face(f).into_iter().flat_map(|x| x.uses());
+        let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
         uses.flat_map(|u| u.edge().fins().map(|fin| fin.face).collect::<Vec<_>>())
             .filter(|&g| g != f && net(g))
             .collect()
