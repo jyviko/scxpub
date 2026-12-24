@@ -7931,3 +7931,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, read): `fillet_variable_ordered` takes one edge and `fillet_variable_chain_from` one chain, each with one law and one start. The lab asks them where the round is one edge or one chain, and else records its own `lab_no_call_law_on_each_chain`, with the comparison undecided. Its kernel's fillet session takes a law per edge (`variable-law-corner-stretched-law`); the lab does not run it. The four edges one feature after another are another shape, each law stretched over what the last round left: 78425.091045.
 - scx (PF8126): builds the cases above in one blend. Other groups are still open (PF8159, PF8160, PF8161).
 - Row: none. Evidence: crates/scx-lab/tests/variable_fillets.rs `a_law_on_each_chain_fills_the_balls_volume`, `three_law_rounds_at_once_end_on_one_ball`.
+
+### `plane-beside-a-round-about-a-post-not-moved`
+
+**A flat side that meets a round post cannot be moved once the corner between them is rounded.**
+
+- Input: the block 20 x 30 x 10 with an upright post of radius 7 standing out of its side x = 0; the side's edge with the post and the edge of the top that meets it, both rounded at 0.5. The side, the top, or the side and the end moved in by 0.5.
+- Truth: the moved block, rounded afresh: 7054.207706 (side), 7416.819929 (top), 6956.734531 (side and end); solidcore builds these itself.
+- solidcore (d917cbe37f, every fix on, run): refuses all three, `BlendsNotFollowed`, "a blend on a moved face could not be taken off". The end alone moves (7055.331264).
+- scx (PF8238): builds all of them, with the post's seam where it cuts the round and where it does not.
+- Row: none (scx right). Evidence: `planes_beside_a_round_about_a_post_move_with_their_corner` in crates/scx-offset/tests/direct/mixed.rs.
+
+### `healed-pocket-cap-not-raised-far-out`
+
+**The small end of a healed cone pocket can be moved in, but not out, when the part stands away from the origin.**
+
+- Input: a cone 15 to 5 over a height of 17 with a flat 2.75 off its axis, cut out of the block 60 x 60 x 27; the flat deleted, then the small end moved by 1. Placed at (2300, -810, 1500), and turned about an axis through (902.6, 2382.6, 775.8).
+- Truth: the cone's frustum in closed form.
+- solidcore (d917cbe37f, every fix on, run): heals the flat and moves the end in by 1 exactly at every place tried; out by 1 it refuses at these two, "a UV box outside its surface's patches".
+- scx (PF8138): builds both ways at every place.
+- Row: none (scx right). Evidence: `a_healed_pocket_s_cap_moves_where_two_seams_cross` in crates/scx-local/tests/delete.rs.
