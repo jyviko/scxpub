@@ -5065,8 +5065,19 @@ mod strip_tests {
             for touch in [1.0, 0.5, 0.0] {
                 assert_eq!(ends(&|x| sign * (x - touch), touch), [Some(touch); 2]);
             }
-            // where the arc came in, with no change of sign there
-            assert_eq!(ends(&|x| sign * x * x, 0.0), [Some(0.0); 2]);
+        }
+    }
+
+    /// PF7392: a touch exactly where the arc came into the strip is that touch, the walls' lean
+    /// changing no sign there.
+    #[test]
+    fn a_touch_exactly_where_the_arc_came_in_is_kept_without_a_change_of_sign() {
+        for sign in [-1.0, 1.0] {
+            let q = |x: f64| sign * x * x;
+            let run = [0.3, 0.0, 0.0];
+            let (us, way) = ([-8.0, 24.0], [0.0, 16.0]);
+            let got = ended_at(us, |u| u, q, way, run, 0.5, Rule::SAMPLED);
+            assert_eq!(got.map(|e| e.0), Some(0.0));
         }
     }
 

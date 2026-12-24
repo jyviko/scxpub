@@ -153277,6 +153277,9 @@ say so. The pin builds all three operations. Four things were wrong, all beside 
   - Which touch: the search steps out from the arc's first vertex in the strip to both sides of it, and both touches of the first step that holds one
     are judged. The nearer that fits ends the arc; where the vertex can be told from neither (both within the walls' band there) the arc goes on.
     The first version took the lower side's touch and judged that one alone, so the answer followed the direction the side is written in.
+  - Where the walls' lean is exactly zero at a parameter the search reads, that is the touch as it stands: at the start, at a step
+    (or the side's end a step is clamped to), or halfway. A zero at the lower end of a bracket used to be thrown away by the halving,
+    which ran to the other end, where no touch is: an arc could be cut where it came into the strip.
   - A touch within the last step of the exit is left to the exit's own search, by the side's speed at the exit (it was the speed at the entry).
   - The cut owes `Owed::RimStripWidth` itself. The Boolean adds that debt only for a sliver with an area, and `Pair::strip` gives none where the two
     sides are one within rounding.
@@ -153292,5 +153295,6 @@ shared side any more (no span lies in a strip), so none of the above applies. Un
 
 - Tests: `tapered_join::a_cone_beside_the_lofts_circle_within_the_resolution_*` (common, cut),
   `rod_into_thread::a_rod_moved_back_past_the_crossings_uncertainty_builds_sampled`, `an_end_at_a_node_the_sides_stand_apart_at_is_the_node`;
-  `march::strip_tests`: two touches in one step with the side written both ways, 19.9 and 20.1 degrees, and the last step's speed.
+  `march::strip_tests`: two touches in one step with the side written both ways, 19.9 and 20.1 degrees, and the last step's speed,
+  and a touch exactly at the side's end, on a step and halfway.
 - sampled: no new kind; `Owed::RimStripWidth` (`passed_touch`, `sampled_span`), `Owed::TangentContact` (the node's end). retries: none.
