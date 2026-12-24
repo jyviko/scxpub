@@ -711,3 +711,29 @@ fn a_long_edge_of_a_bar_by_two_rails_is_one_pick_and_rounds_cut_or_not() {
         }
     }
 }
+
+/// A rail that crosses a plane of the path at its inflection, running along the plane there, at the path's
+/// start, a joint of it or its end: `x = at + 64 v^3`, `z = 3 + v`. No slope tells that crossing, its two sides
+/// do, and the bar is built. Its size goes as `z` over the start's, so its volume is the integral of
+/// `192 v^2 (3 + v)^2` over the start's square. The size turns upright there, a cusp the skin through the
+/// stations rounds: 1.5e-3 of the volume at the most, of what `Owed::PathSkin` owes.
+#[test]
+fn a_bar_by_a_rail_met_at_its_inflection_is_built() {
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let spans = [0.0, 4.0].map(|x| [0.0, 1.0, 2.0, 3.0].map(|k| p3(x + k * 4.0 / 3.0, 0.0, 0.0)));
+    for at in [0.0, 4.0, 8.0] {
+        let points: Vec<Point3> = [(-8.0, -3.0), (8.0, -1.0), (-8.0, 1.0), (8.0, 3.0)]
+            .map(|(x, sixths)| p3(at + x, 0.0, 3.0 + sixths / 6.0))
+            .to_vec();
+        let whole = |v: f64| 192.0 * v * v * v * (3.0 + v * (1.5 + 0.2 * v));
+        let [from, to] = [0.0, 8.0].map(|x| fmath::cbrt((x - at) / 64.0));
+        let want = (whole(to) - whole(from)) / ((3.0 + from) * (3.0 + from));
+        for proofs in BOTH {
+            let frame = railed(Rails::One(nurbs(3, knots.clone(), &points)), RailFit::Scale);
+            let made = sweep(&square(0.5), &leaning(0.0), &path(&spans), &frame, proofs);
+            let (b, ..) = made.unwrap();
+            full(&b, "inflection");
+            near(vol(&b), want, 1.6e-3, "inflection");
+        }
+    }
+}

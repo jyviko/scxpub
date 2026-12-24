@@ -492,14 +492,14 @@ pub(crate) fn crossing_at(
         return Err(fault);
     }
     match met.roots.as_slice() {
-        &[(x, k, s, told)] => {
+        &[(x, k, s, kind)] => {
             let same_side = met
                 .ends
                 .is_some_and(|(a, b)| (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0));
             if same_side {
                 return Err(RailFault::Touches);
             }
-            if !told {
+            if matches!(kind, Kind::Untold | Kind::Unbounded) {
                 return Err(RailFault::TooNear);
             }
             let span = spans.get(k).ok_or(RailFault::Shape)?;
@@ -512,9 +512,9 @@ pub(crate) fn crossing_at(
 }
 
 /// A place a rail meets a plane in [`meeting_at`], in the rail's order: a root (parameter,
-/// span, place in it, whether that is told), or a run of spans `a..=b` lying in the plane.
+/// span, place in it, what it is), or a run of spans `a..=b` lying in the plane.
 enum Place {
-    Root(f64, usize, f64, bool),
+    Root(f64, usize, f64, Kind),
     Run(usize, usize),
 }
 
@@ -602,7 +602,11 @@ pub(crate) fn meeting_at(
             }
             continue;
         };
-        for &(s, told) in found {
+        for &(s, kind) in found {
+            // the rail's own end stands for it
+            if matches!(kind, Kind::Overshot { .. }) {
+                continue;
+            }
             // a run's ends are its own; a root at a knot is one value for both spans
             let after_run = s == 0.0 && k > 0 && lying(k - 1);
             let before_run = s == 1.0 && lying(k + 1);
@@ -617,7 +621,7 @@ pub(crate) fn meeting_at(
                 span.lo + (span.hi - span.lo) * s
             };
             if !matches!(places.last(), Some(Place::Root(y, ..)) if *y == x) {
-                places.push(Place::Root(x, k, s, told));
+                places.push(Place::Root(x, k, s, kind));
             }
         }
     }
@@ -649,10 +653,10 @@ pub(crate) fn meeting_at(
         let after = places.get(i + 1).and_then(bounds).map_or(rail_hi, |b| b.0);
         let (b, a) = (between(before, lo), between(hi, after));
         match *place {
-            Place::Root(x, k, s, told) => {
+            Place::Root(x, k, s, kind) => {
                 let rail_end = x == rail_lo || x == rail_hi;
                 if rail_end || !matches!((b, a), (Some(b), Some(a)) if b * a > 0.0) {
-                    if !told {
+                    if matches!(kind, Kind::Untold | Kind::Unbounded) {
                         return Err(RailFault::TooNear);
                     }
                     let span = spans.get(k).ok_or(RailFault::Shape)?;
@@ -1326,7 +1330,7 @@ fn walk(
         point_at(&span.hom, s).map(|q| (q - p).dot(tv))
     };
     let mut touched = false;
-    for (i, &(x, k, s, told)) in met.roots.iter().enumerate() {
+    for (i, &(x, k, s, kind)) in met.roots.iter().enumerate() {
         if ahead(x, begin) {
             continue;
         }
@@ -1351,7 +1355,9 @@ fn walk(
         let rail_end = x == rail_lo || x == rail_hi;
         let crosses = rail_end || !matches!((b, a), (Some(b), Some(a)) if b * a > 0.0);
         if crosses {
-            if !told {
+            // one placed no better than its parameter is told goes with what the skin owes
+            // (`Owed::PathSkin`)
+            if kind == Kind::Untold {
                 return Err(RailFault::TooNear);
             }
             let heading = match (a, b) {
@@ -1375,8 +1381,8 @@ fn walk(
 /// The roots of a rail's signed distance from a plane, on its spans from where a walk stands
 /// on, in the walk's order.
 struct Met {
-    /// (parameter, span, place in it, whether that is told) of each root.
-    roots: Vec<(f64, usize, f64, bool)>,
+    /// (parameter, span, place in it, what it is) of each root.
+    roots: Vec<(f64, usize, f64, Kind)>,
     /// The signed distances at the rail's own two ends (zeroed as the coefficients are), read
     /// where no span is skipped or blocked.
     ends: Option<(f64, f64)>,
@@ -1390,7 +1396,7 @@ struct Met {
 /// cannot read.
 fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Result<Met, RailFault> {
     let t = t.as_vec();
-    let mut roots: Vec<(f64, usize, f64, bool)> = Vec::new();
+    let mut roots: Vec<(f64, usize, f64, Kind)> = Vec::new();
     let mut ends: Option<(f64, f64)> = None;
     let mut blocked = None;
     let order: Vec<usize> = if from.back {
@@ -1420,7 +1426,19 @@ fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Resul
         if from.back {
             places.reverse();
         }
-        for (s, told) in places {
+        for (s, kind) in places {
+            // the rail's own end stands for it, but where the walk is past that
+            if let Kind::Overshot { last } = kind {
+                let end = if last { span.hi } else { span.lo };
+                let behind = if from.back {
+                    end > from.at
+                } else {
+                    end < from.at
+                };
+                if !behind {
+                    continue;
+                }
+            }
             // a span's ends are its knots exactly, so a root at a knot is one value for both
             // spans that share it
             let x = if s == 0.0 {
@@ -1431,7 +1449,7 @@ fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Resul
                 span.lo + (span.hi - span.lo) * s
             };
             if !roots.iter().any(|r| r.0 == x) {
-                roots.push((x, k, s, told));
+                roots.push((x, k, s, kind));
             }
         }
     }
@@ -1447,32 +1465,57 @@ fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Resul
 /// ([`strays`]).
 const KNOT_SHARE: f64 = 1.0 / 16.0;
 
+/// What a place where a span of a rail meets a plane is ([`crossings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The rail changes sides within [`KNOT_SHARE`] of the resolution, along the rail, of the place.
+    Crossing,
+    /// It changes sides at the place as well as a double parameter tells it, which on so fast a
+    /// rail is no bound of how far that is.
+    Unbounded,
+    /// Both spans of a knot leave the plane within [`KNOT_SHARE`] of the resolution of it, or the
+    /// distance is 0 there: a crossing beside the knot is no further from it. That it changes sides is
+    /// not said.
+    Knot,
+    /// The rail's own end, within the resolution of the plane: on it by convention.
+    RailEnd,
+    /// The end of a run of the rail in the plane: the span on the other side of the knot lies in it.
+    RunEnd,
+    /// The crossing beside the rail's own end (its last where `last`) that is on the plane by
+    /// convention: the rail draws near the plane all the way between them.
+    Overshot { last: bool },
+    /// One side at both hands, a touch, or two crossings nearer than is told.
+    Untold,
+}
+
 /// Where one span of a rail meets a plane ([`crossings`]).
 enum Reading {
     /// No coefficient of its distance is told from 0.
     Lies,
     Meets {
-        /// The places in the span, in order, each with whether it is told: within [`KNOT_SHARE`]
-        /// of the resolution, along the rail, of where the rail crosses.
-        places: Vec<(f64, bool)>,
-        /// The signed distances at the span's ends, 0 where it meets the plane there.
+        /// The places in the span, in order.
+        places: Vec<(f64, Kind)>,
+        /// The sides the span's ends are on, by sign; 0 where it meets the plane there.
         ends: [f64; 2],
     },
 }
 
 /// Where span `k` of `spans` meets the plane through `p` square to the unit `t` (module docs).
 ///
-/// The rail's own end within `tiny` of the plane is on it. Else a distance within its rounding at a
-/// knot is a crossing there only where both spans of the knot have left the plane, told
+/// The rail's own end within `tiny` of the plane is on it, a place beside those the rail's own
+/// distance has: no coefficient is changed for it (t2 1258B). Else a distance within its rounding at a
+/// knot is a place there only where both spans of the knot have left the plane, told
 /// from it, within [`KNOT_SHARE`] of `tiny` along the rail ([`Off::leaves`]): any crossing nearer
-/// than that is taken for the one at the knot, and the rest of the span is read for others. A
+/// than that is taken for the one at the knot, and the rest of the span is read for others. Where
+/// the span beyond lies in the plane that is the end of its run ([`Kind::RunEnd`]), no crossing. A
 /// place inside a span is told where the distance has one sign that far before it and the other as
 /// far after ([`Off::told`]).
 ///
-/// What neither tells is read again from the rail's own numbers, with no rounding but the last
-/// ([`Off::exactly`]): a rail that runs at `2^-26` to the plane crosses it zones away from
-/// where the distance rounds to 0 (t2 1251P, 1255V). A place not told even so is no
-/// station: [`RailFault::TooNear`], where it is asked for.
+/// What neither tells is read again from the rail's own numbers with no rounding ([`Off::exactly`],
+/// [`Exact::places`]), by the sign on either side of it and never by a slope, so a rail that
+/// crosses at its inflection, along the plane there, is met as any other. A rail that runs at
+/// `2^-26` to the plane crosses it zones away from where the distance rounds to 0 (t2 1251P,
+/// 1255V). A place not told even so is no station: [`RailFault::TooNear`], where it is asked for.
 fn crossings(
     spans: &[Span],
     k: usize,
@@ -1486,37 +1529,122 @@ fn crossings(
     let mut again = !off.held;
     let mut knots = [None; 2];
     for (last, knot) in [false, true].into_iter().zip(&mut knots) {
-        if !off.unsure(last) {
+        let (unsure, reaches) = (off.unsure(last), off.reaches(last));
+        if !unsure && !reaches {
             continue;
         }
         let beside = if last { Some(k + 1) } else { k.checked_sub(1) };
         // perf: a knot's other span is read again only where this one's coefficient is in doubt
-        let other = || {
-            beside
-                .and_then(|j| Off::of(spans, j, plane, tiny))
-                .is_none_or(|x| x.lies || x.leaves(!last, tiny).is_some())
+        let kind = match beside.and_then(|j| Off::of(spans, j, plane, tiny)) {
+            None if reaches => Some(Kind::RailEnd),
+            Some(x) if x.lies => Some(Kind::RunEnd),
+            None => Some(Kind::Knot),
+            Some(x) => x.leaves(!last).map(|_| Kind::Knot),
         };
-        *knot = off.leaves(last, tiny).filter(|_| other());
-        again |= knot.is_none();
+        *knot = off.leaves(last).zip(kind);
+        again |= unsure && knot.is_none();
     }
-    if !again
-        && let Some(read) = off.places(knots, tiny)
-        && matches!(&read, Reading::Meets { places, .. } if places.iter().all(|x| x.1))
-    {
-        return Ok(read);
+    if !again && let Some(found) = off.places(knots) {
+        return Ok(off.reading(found, knots));
     }
     // perf: exact sums, only where the rounded ones leave a crossing untold
-    off.exactly(plane)
-        .and_then(|x| x.places(knots, tiny))
-        .ok_or(RailFault::TooNear)
+    let exact = off.exactly(plane).ok_or(RailFault::TooNear)?;
+    let found = exact.places(knots, &off.pace()).ok_or(RailFault::TooNear)?;
+    Ok(off.reading(found, knots))
 }
+
+/// The homogeneous points of a span, and how much of its parameter runs over a length.
+struct Pace {
+    hom: Vec<[f64; 4]>,
+    /// How far each coordinate may be off.
+    off: f64,
+    /// [`KNOT_SHARE`] of the resolution.
+    share: f64,
+    /// For the whole span, `None` where that is finer than its parameter tells.
+    whole: Option<f64>,
+}
+
+/// The least a parameter in `[0, 1]` is probed beside a place.
+const FINEST: f64 = 4.0 * f64::EPSILON;
+
+impl Pace {
+    fn of(span: &Span, tiny: f64) -> Self {
+        let mut pace = Self {
+            hom: span.hom.clone(),
+            off: if span.made_off().is_finite() {
+                span.made_off()
+            } else {
+                0.0
+            },
+            share: KNOT_SHARE * tiny,
+            whole: None,
+        };
+        pace.whole = pace.within(&pace.hom, 1.0);
+        pace
+    }
+
+    /// The parameter that runs over no more than the share, on the part `hom` of the span, `width`
+    /// of its parameter long; `None` where it is under [`FINEST`], or no speed is known. A quarter
+    /// of it is left for the parameter's own rounding.
+    ///
+    /// With `A` the homogeneous points seen from the first, `P' = A' / W - A W' / W^2`, each derivative
+    /// `n` times a mean of differences; the points' roundings are on the differences.
+    fn within(&self, hom: &[[f64; 4]], width: f64) -> Option<f64> {
+        let least = hom.iter().map(|h| h[3]).fold(f64::INFINITY, f64::min);
+        let &[x, y, z, w] = hom.first()?;
+        if least.is_nan() || least <= 0.0 {
+            return None;
+        }
+        let end = Vec3::new(x / w, y / w, z / w);
+        let seen: Vec<(Vec3, f64)> = hom
+            .iter()
+            .map(|&[x, y, z, w]| (Vec3::new(x, y, z) - end * w, w))
+            .collect();
+        let far = seen.iter().map(|x| x.0.length()).fold(0.0, f64::max);
+        let (step, heavier) = seen
+            .windows(2)
+            .map(|x| match *x {
+                [(a, u), (b, v)] => ((b - a).length(), (v - u).abs()),
+                _ => (0.0, 0.0),
+            })
+            .fold((0.0_f64, 0.0_f64), |m, x| (m.0.max(x.0), m.1.max(x.1)));
+        let n = hom.len();
+        let size = hom.iter().map(widest).fold(0.0, f64::max);
+        let heavy = hom.iter().map(|h| h[3]).fold(0.0, f64::max);
+        let rounding = gamma(16 * n);
+        let step = step + 4.0 * (rounding * size + self.off);
+        let heavier = heavier + rounding * heavy;
+        let speed = (n - 1) as f64 * (step + far * heavier / least) / least / width;
+        let by = self.share / (1.25 * speed);
+        (by >= FINEST).then_some(by.min(0.5))
+    }
+
+    /// The parameter beside `s` that runs over no more than the share, and whether it is told: by
+    /// the whole span's speed, or where that is too coarse (a control point far off, weights far
+    /// apart) by that of a short part about `s`. [`FINEST`] where neither tells.
+    fn at(&self, s: f64) -> (f64, bool) {
+        if let Some(by) = self.whole {
+            return (by, true);
+        }
+        let reach = NEARBY;
+        let (lo, hi) = ((s - reach).max(0.0), (s + reach).min(1.0));
+        let part = cut_hom(&cut_hom(&self.hom, lo, true), (hi - lo) / (1.0 - lo), false);
+        self.within(&part, hi - lo)
+            .map_or((FINEST, false), |by| (by.min(reach), true))
+    }
+}
+
+/// How far about a place [`Pace::at`] reads the speed there: `2^-12` of the span.
+const NEARBY: f64 = 1.0 / 4096.0;
 
 /// The signed distance of a rail's span from a plane.
 struct Off<'a> {
     span: &'a Span,
     /// Its Bernstein coefficients, each with how far it may be off: by the arithmetic and by how
-    /// the span was made ([`nurbs_spans`]). The rail's own end in the plane is 0.
+    /// the span was made ([`nurbs_spans`]).
     read: Vec<(f64, f64)>,
+    /// The document's resolution.
+    tiny: f64,
     /// The span's start and its end are the rail's own, within the resolution of the plane.
     ends: [bool; 2],
     /// No coefficient is told from 0.
@@ -1557,22 +1685,21 @@ impl<'a> Off<'a> {
             let off = floor * size + made;
             let on = reaches[0] || reaches[1];
             lies &= on || d.abs() <= off;
-            read.push((if on { 0.0 } else { d }, off));
+            read.push((d, off));
         }
         Some(Self {
             span,
             read,
+            tiny,
             ends,
             lies,
             held,
         })
     }
 
-    /// The same with every coefficient as it is for the rail's own numbers, the plane's and the
-    /// knots, rounded once to a double: exact sums of the distances of the control points it was
-    /// made of, by de Boor's triangle with its divisors kept apart. `None` where one is lost under
-    /// the least double.
-    fn exactly(&self, (p, t): (Point3, Vec3)) -> Option<Self> {
+    /// Its coefficients as they are for the rail's own numbers, the plane's and the knots: exact sums
+    /// of the distances of the control points it was made of.
+    fn exactly(&self, (p, t): (Point3, Vec3)) -> Option<Exact> {
         let distance = |&[x, y, z, w]: &[f64; 4]| {
             let w = Expansion::of(-w);
             [(x, p.x, t.x), (y, p.y, t.y), (z, p.z, t.z)]
@@ -1583,12 +1710,8 @@ impl<'a> Off<'a> {
                 })
         };
         let own = |own: &[[f64; 4]]| own.iter().map(distance).collect::<Vec<_>>();
-        let one = Expansion::of(1.0);
-        let exact: Vec<(Expansion, Expansion)> = match &self.span.made {
-            None => own(&self.span.hom)
-                .into_iter()
-                .map(|d| (d, one.clone()))
-                .collect(),
+        let c = match &self.span.made {
+            None => own(&self.span.hom),
             Some(made) => {
                 let rows = own(&made.rows);
                 (0..rows.len())
@@ -1596,19 +1719,11 @@ impl<'a> Off<'a> {
                     .collect::<Option<_>>()?
             }
         };
-        let n = exact.len();
-        let read = exact.iter().enumerate().map(|(i, (d, over))| {
-            if (i == 0 && self.ends[0]) || (i + 1 == n && self.ends[1]) {
-                return Some((0.0, 0.0));
-            }
-            let x = d.quotient(over);
-            // a few units in the last place
-            (x.is_finite() && (x != 0.0 || d.sign() == 0)).then(|| (x, gamma(8) * x.abs()))
-        });
-        Some(Self {
-            read: read.collect::<Option<_>>()?,
-            ..*self
-        })
+        Some(Exact(c))
+    }
+
+    fn pace(&self) -> Pace {
+        Pace::of(self.span, self.tiny)
     }
 
     /// Whether the span's end (its last where `last`) is within its rounding of the plane.
@@ -1619,34 +1734,6 @@ impl<'a> Off<'a> {
             self.read.first()
         };
         end.is_some_and(|&(d, off)| d.abs() <= off)
-    }
-
-    /// How much of the span's parameter, in `[0, 1]`, runs over [`KNOT_SHARE`] of `tiny` at the
-    /// most. With `A` the homogeneous points seen from the first control point, `P' = A' / W - A W' /
-    /// W^2`, each derivative `n` times a mean of differences.
-    fn share(&self, tiny: f64) -> Option<f64> {
-        let hom = &self.span.hom;
-        let least = hom.iter().map(|h| h[3]).fold(f64::INFINITY, f64::min);
-        let &[x, y, z, w] = hom.first()?;
-        if least.is_nan() || least <= 0.0 {
-            return None;
-        }
-        let end = Vec3::new(x / w, y / w, z / w);
-        let seen: Vec<(Vec3, f64)> = hom
-            .iter()
-            .map(|&[x, y, z, w]| (Vec3::new(x, y, z) - end * w, w))
-            .collect();
-        let far = seen.iter().map(|x| x.0.length()).fold(0.0, f64::max);
-        let (step, heavier) = seen
-            .windows(2)
-            .map(|x| match *x {
-                [(a, u), (b, v)] => ((b - a).length(), (v - u).abs()),
-                _ => (0.0, 0.0),
-            })
-            .fold((0.0_f64, 0.0_f64), |m, x| (m.0.max(x.0), m.1.max(x.1)));
-        let speed = (hom.len() - 1) as f64 * (step + far * heavier / least) / least;
-        // no finer than the parameter itself is told
-        Some((KNOT_SHARE * tiny / speed).clamp(4.0 * f64::EPSILON, 0.5))
     }
 
     /// The distance at `s`, where it is told from 0: by de Casteljau's steps, the coefficients'
@@ -1670,50 +1757,119 @@ impl<'a> Off<'a> {
             .and_then(|&(d, off)| (d.abs() > off).then_some(d))
     }
 
-    /// The part of the span's parameter from its end (its last where `last`) after which it is off
-    /// the plane, told from it, within [`KNOT_SHARE`] of `tiny` along the rail.
-    fn leaves(&self, last: bool, tiny: f64) -> Option<f64> {
-        let s = self.share(tiny)?;
-        self.at(if last { 1.0 - s } else { s }).map(|_| s)
+    /// Whether the span's end (its last where `last`) is the rail's own, in the plane.
+    const fn reaches(&self, last: bool) -> bool {
+        let [first, end] = self.ends;
+        if last { end } else { first }
     }
 
-    /// Whether the rail crosses the plane within [`KNOT_SHARE`] of `tiny` of its place `s`.
-    fn told(&self, s: f64, tiny: f64) -> bool {
-        self.share(tiny).is_some_and(|by| {
-            let sides = (self.at((s - by).max(0.0)), self.at((s + by).min(1.0)));
-            matches!(sides, (Some(a), Some(b)) if (a > 0.0) != (b > 0.0))
+    /// The part of the span's parameter from its end (its last where `last`) after which it is off
+    /// the plane, told from it, within [`KNOT_SHARE`] of the resolution along the rail.
+    fn leaves(&self, last: bool) -> Option<f64> {
+        let (s, told) = self.pace().at(if last { 1.0 } else { 0.0 });
+        let at = self.at(if last { 1.0 - s } else { s });
+        at.filter(|_| told).map(|_| s)
+    }
+
+    /// Whether the rail crosses the plane within [`KNOT_SHARE`] of the resolution of its place `s`.
+    fn told(&self, pace: &Pace, s: f64) -> bool {
+        let (by, told) = pace.at(s);
+        let sides = (self.at((s - by).max(0.0)), self.at((s + by).min(1.0)));
+        told && matches!(sides, (Some(a), Some(b)) if (a > 0.0) != (b > 0.0))
+    }
+
+    /// The places inside the span where it crosses the plane, but for the parts `knots` takes
+    /// for its ends; `None` where one is not told.
+    fn places(&self, knots: Knotted) -> Option<Vec<(f64, Kind)>> {
+        let (lo, hi) = beside(knots);
+        if lo >= hi {
+            return Some(Vec::new());
+        }
+        let mut c: Vec<f64> = self.read.iter().map(|x| x.0).collect();
+        if lo > 0.0 {
+            c = cut(&c, lo, true);
+        }
+        if hi < 1.0 {
+            c = cut(&c, (hi - lo) / (1.0 - lo), false);
+        }
+        let found = bernstein_roots(&c, lo, hi, RootLimits::DEFAULT);
+        // perf: read only where there is a place to tell
+        let told = found.isolated
+            && (found.places.is_empty() || {
+                let pace = self.pace();
+                found.places.iter().all(|&s| self.told(&pace, s))
+            });
+        told.then(|| {
+            found
+                .places
+                .into_iter()
+                .map(|s| (s, Kind::Crossing))
+                .collect()
         })
     }
 
-    /// The places where the span meets the plane, its ends among them where `knots` gives how much
-    /// beside each is taken for it; `None` where they are not isolated.
-    fn places(&self, knots: [Option<f64>; 2], tiny: f64) -> Option<Reading> {
-        let [first, last] = knots;
-        let (lo, hi) = (first.unwrap_or(0.0), 1.0 - last.unwrap_or(0.0));
-        let mut c: Vec<f64> = self.read.iter().map(|x| x.0).collect();
-        let ends = [
-            first.map_or(c.first().copied()?, |_| 0.0),
-            last.map_or(c.last().copied()?, |_| 0.0),
-        ];
-        let mut places: Vec<(f64, bool)> = first.map(|_| (0.0, true)).into_iter().collect();
-        if lo < hi {
-            if first.is_some() {
-                c = cut(&c, lo, true);
+    /// The span's places, those `found` inside it and its ends.
+    fn reading(&self, found: Vec<(f64, Kind)>, knots: Knotted) -> Reading {
+        let kind = |last: bool, knot: Option<(f64, Kind)>| {
+            knot.map(|x| x.1)
+                .or_else(|| self.reaches(last).then_some(Kind::RailEnd))
+        };
+        let on = [kind(false, knots[0]), kind(true, knots[1])];
+        let mut places: Vec<(f64, Kind)> = on[0].map(|k| (0.0, k)).into_iter().collect();
+        for (s, kind) in found {
+            // an end has one place
+            if (s == 0.0 && on[0].is_some()) || (s == 1.0 && on[1].is_some()) {
+                continue;
             }
-            if last.is_some() {
-                c = cut(&c, (hi - lo) / (1.0 - lo), false);
-            }
-            let found = bernstein_roots(&c, lo, hi, RootLimits::DEFAULT);
-            if !found.isolated {
-                return None;
-            }
-            // a root at a knot is one of a coefficient that is 0
-            let told = |s: f64| s == 0.0 || s == 1.0 || self.told(s, tiny);
-            places.extend(found.places.into_iter().map(|s| (s, told(s))));
+            let past = [false, true]
+                .into_iter()
+                .find(|&last| self.reaches(last) && self.nears(last, s));
+            places.push((s, past.map_or(kind, |last| Kind::Overshot { last })));
         }
-        places.extend(last.map(|_| (1.0, true)));
-        Some(Reading::Meets { places, ends })
+        places.extend(on[1].map(|k| (1.0, k)));
+        let side = |on: Option<Kind>, x: Option<&(f64, f64)>| match (on, x) {
+            (None, Some(x)) => x.0,
+            _ => 0.0,
+        };
+        let ends = [
+            side(on[0], self.read.first()),
+            side(on[1], self.read.last()),
+        ];
+        Reading::Meets { places, ends }
     }
+
+    /// Whether the span from its end (its last where `last`) to its place `s` is nowhere further from the
+    /// plane than at that end, nor on the other side of it, but for rounding.
+    fn nears(&self, last: bool, s: f64) -> bool {
+        let c: Vec<f64> = self.read.iter().map(|x| x.0).collect();
+        let part = cut(&c, s, last);
+        let end = if last { part.last() } else { part.first() };
+        let off = 2.0 * self.read.iter().map(|x| x.1).fold(0.0, f64::max);
+        end.is_some_and(|&end| {
+            let within = |x: f64| x * end.signum() >= -off && x.abs() <= end.abs() + off;
+            part.iter().all(|&x| within(x))
+        })
+    }
+}
+
+/// How much of a span's parameter beside its start and its end is taken for a place there, and
+/// what that is.
+type Knotted = [Option<(f64, Kind)>; 2];
+
+/// What is left of a span between them.
+fn beside(knots: Knotted) -> (f64, f64) {
+    let [first, last] = knots.map(|x| x.map_or(0.0, |x| x.0));
+    (first, 1.0 - last)
+}
+
+/// The homogeneous points of the part of a span past `s` where `on`, else up to it.
+fn cut_hom(hom: &[[f64; 4]], s: f64, on: bool) -> Vec<[f64; 4]> {
+    let [x, y, z, w] = [0, 1, 2, 3].map(|i| {
+        let c: Vec<f64> = hom.iter().filter_map(|h| h.get(i).copied()).collect();
+        cut(&c, s, on)
+    });
+    let xyz = x.into_iter().zip(y).zip(z).zip(w);
+    xyz.map(|(((x, y), z), w)| [x, y, z, w]).collect()
 }
 
 /// The Bernstein coefficients of the part of a polynomial past `s` where `on`, else up to it.
@@ -1736,52 +1892,163 @@ fn cut(c: &[f64], s: f64, on: bool) -> Vec<f64> {
     out
 }
 
+/// The Bernstein coefficients over `[0, 1]` of a multiple of a span's signed distance from a plane, all
+/// by one positive factor, exactly.
+struct Exact(Vec<Expansion>);
+
+/// `(a + b) / 2`.
+fn halfway(a: &Expansion, b: &Expansion) -> Expansion {
+    a.add(b).mul(&Expansion::of(0.5))
+}
+
+impl Exact {
+    /// The sign at `s`: de Casteljau's steps, exact.
+    fn sign_at(c: &[Expansion], s: f64) -> i32 {
+        let (u, v) = (Expansion::difference(1.0, s), Expansion::of(s));
+        let mut work = c.to_vec();
+        while work.len() > 1 {
+            work = work
+                .windows(2)
+                .filter_map(|x| match x {
+                    [a, b] => Some(a.mul(&u).add(&b.mul(&v))),
+                    _ => None,
+                })
+                .collect();
+        }
+        work.first().map_or(0, Expansion::sign)
+    }
+
+    /// Whether the piece `c` has one side at `by` before its place `s` and the other
+    /// at `by` after, neither past its ends.
+    fn crosses(c: &[Expansion], s: f64, by: f64) -> bool {
+        Self::sign_at(c, (s - by).max(0.0)) * Self::sign_at(c, (s + by).min(1.0)) < 0
+    }
+
+    /// The span's halves.
+    fn halves(c: &[Expansion]) -> (Vec<Expansion>, Vec<Expansion>) {
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        let mut work = c.to_vec();
+        while let (Some(a), Some(b)) = (work.first(), work.last()) {
+            left.push(a.clone());
+            right.push(b.clone());
+            work = work
+                .windows(2)
+                .filter_map(|x| match x {
+                    [a, b] => Some(halfway(a, b)),
+                    _ => None,
+                })
+                .collect();
+        }
+        right.reverse();
+        (left, right)
+    }
+
+    /// The root of a piece whose coefficients change sign once, as the rounded ones have it.
+    fn rounded_root(c: &[Expansion]) -> Option<f64> {
+        let top = c.iter().fold(Expansion::default(), |m, x| {
+            let x = if x.sign() < 0 { x.neg() } else { x.clone() };
+            if x.sub(&m).sign() > 0 { x } else { m }
+        });
+        let c: Vec<f64> = c.iter().map(|x| x.quotient(&top)).collect();
+        let found = bernstein_roots(&c, 0.0, 1.0, RootLimits::DEFAULT);
+        found.places.first().copied()
+    }
+
+    /// The places inside the span where it meets the plane, but for the parts `knots` takes for its ends,
+    /// and its ends where the distance there is 0.
+    ///
+    /// The span is halved, exactly, until a piece has no change of sign (no root), or one whose root
+    /// is placed by opposite signs either side, the budget `pace` gives away, or is no longer
+    /// than that: then opposite signs at its ends place a crossing in it, and one sign is a place
+    /// not told. `None` past the most halvings.
+    fn places(&self, knots: Knotted, pace: &Pace) -> Option<Vec<(f64, Kind)>> {
+        let (lo, hi) = beside(knots);
+        let kind = |crosses: bool, told: bool| match (crosses, told) {
+            (true, true) => Kind::Crossing,
+            (true, false) => Kind::Unbounded,
+            (false, _) => Kind::Untold,
+        };
+        let mut places: Vec<(f64, Kind)> = Vec::new();
+        let zero = |x: Option<&Expansion>| x.is_some_and(|x| x.sign() == 0);
+        if zero(self.0.first()) {
+            places.push((0.0, Kind::Knot));
+        }
+        let mut left = RootLimits::DEFAULT.subdivisions;
+        let mut work = vec![(self.0.clone(), 0.0, 1.0)];
+        while let Some((c, a, width)) = work.pop() {
+            // what is beside a knot is the knot's
+            if a + width <= lo || a >= hi {
+                continue;
+            }
+            let signs: Vec<i32> = c.iter().map(Expansion::sign).filter(|x| *x != 0).collect();
+            let changes = signs.windows(2).filter(|x| x.first() != x.last()).count();
+            if changes == 0 {
+                continue;
+            }
+            let half = 0.5 * width;
+            let (from, to) = (c.first()?.sign(), c.last()?.sign());
+            let apart = from != 0 && to != 0;
+            if changes == 1
+                && apart
+                && let Some(s) = Self::rounded_root(&c)
+            {
+                let (by, told) = pace.at(a + s * width);
+                if Self::crosses(&c, s, by / width) {
+                    places.push((a + s * width, kind(true, told)));
+                    continue;
+                }
+            }
+            let (by, told) = pace.at(a + half);
+            if width <= by {
+                if apart {
+                    places.push((a + half, kind(from != to, told)));
+                }
+                continue;
+            }
+            left = left.checked_sub(1)?;
+            let (before, after) = Self::halves(&c);
+            if zero(after.first()) {
+                places.push((a + half, kind(Self::crosses(&c, 0.5, by / width), told)));
+            }
+            work.push((after, a + half, half));
+            work.push((before, a, half));
+        }
+        if zero(self.0.last()) {
+            places.push((1.0, Kind::Knot));
+        }
+        places.retain(|&(s, _)| (lo == 0.0 || lo < s) && (hi == 1.0 || s < hi));
+        places.sort_by(|x, y| x.0.total_cmp(&y.0));
+        Some(places)
+    }
+}
+
 /// The Bernstein coefficient `i` over `[a, b]` of the spline of coefficients `rows` with the knots
-/// `knots` about it, as [`nurbs_spans`] makes it but exact: a number and what it is to be divided by.
-/// All points of a step have one divisor, the product of theirs.
-fn blossom(
-    rows: &[Expansion],
-    knots: &[f64],
-    [a, b]: [f64; 2],
-    i: usize,
-) -> Option<(Expansion, Expansion)> {
+/// `knots` about it, as [`nurbs_spans`] makes it but exact, times the lengths of the knot intervals
+/// each step divides by: the same factor for every `i`.
+fn blossom(rows: &[Expansion], knots: &[f64], [a, b]: [f64; 2], i: usize) -> Option<Expansion> {
     let p = rows.len() - 1;
     let mut work = rows.to_vec();
-    let mut over = Expansion::of(1.0);
     for step in 1..=p {
         let t = if step <= p - i { a } else { b };
         let mut mixed = Vec::with_capacity(work.len());
+        let mut over = Vec::with_capacity(work.len());
         for (k, pair) in work.windows(2).enumerate() {
             let [x, y] = pair else { return None };
             let (lo, hi) = (*knots.get(step + k - 1)?, *knots.get(k + p)?);
-            mixed.push(if t <= lo {
-                (x.clone(), None)
-            } else if t >= hi {
-                (y.clone(), None)
-            } else {
-                let (u, v) = (Expansion::difference(hi, t), Expansion::difference(t, lo));
-                (
-                    x.mul(&u).add(&y.mul(&v)),
-                    Some(Expansion::difference(hi, lo)),
-                )
-            });
+            let (u, v) = (Expansion::difference(hi, t), Expansion::difference(t, lo));
+            mixed.push(x.mul(&u).add(&y.mul(&v)));
+            over.push(Expansion::difference(hi, lo));
         }
-        work = (0..mixed.len())
-            .filter_map(|k| {
-                let others = mixed.iter().enumerate().filter(|(j, _)| *j != k);
-                let x = mixed.get(k)?.0.clone();
-                Some(others.fold(x, |x, (_, (_, by))| match by {
-                    Some(by) => x.mul(by),
-                    None => x,
-                }))
+        work = mixed
+            .into_iter()
+            .enumerate()
+            .map(|(k, x)| {
+                let others = over.iter().enumerate().filter(|(j, _)| *j != k);
+                others.fold(x, |x, (_, by)| x.mul(by))
             })
             .collect();
-        for by in mixed.iter().filter_map(|x| x.1.as_ref()) {
-            over = over.mul(by);
-        }
     }
-    let [x] = work.as_slice() else { return None };
-    Some((x.clone(), over))
+    work.first().cloned()
 }
 
 /// How far a rail's own corner may lie from the plane halving the path's corner, relative to
@@ -2257,8 +2524,8 @@ mod tests {
                 _ => panic!("{k} {y}"),
             }
         };
-        assert_eq!(read(0, 0.0), (vec![(1.0, true)], [2.0, 0.0]));
-        assert_eq!(read(1, 0.0).0, [(0.0, true)]);
+        assert_eq!(read(0, 0.0), (vec![(1.0, Kind::Knot)], [2.0, 0.0]));
+        assert_eq!(read(1, 0.0).0, [(0.0, Kind::Knot)]);
         // a plane past the rounding is not read as on it
         assert!(read(0, 1e-12).1[1] < 0.0);
         let (at, _) = crossing_at(&rail, Point3::ORIGIN, UnitVec3::Y, 1e-9).unwrap();
@@ -2346,6 +2613,172 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A cubic that crosses a plane at its inflection, along the plane there: `x = c (u - a)^3`. No slope
+    /// tells it, the sides do. At the middle of the span, where halving meets it, and off it; and one
+    /// that only touches, `x = (u - a)^2`, is no crossing.
+    #[test]
+    fn a_rail_is_met_at_its_inflection() {
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        for a in [0.5, 0.375, 0.3] {
+            // the polar form of the cube, and of the square, at 0 0 0, 0 0 1, 0 1 1, 1 1 1
+            let (l, h) = (-a, 1.0 - a);
+            let cube = [l * l * l, l * l * h, l * h * h, h * h * h];
+            let square = [
+                l * l,
+                (l * l + 2.0 * l * h) / 3.0,
+                (h * h + 2.0 * l * h) / 3.0,
+                h * h,
+            ];
+            let rail = |x: [f64; 4], back: bool| {
+                let mut points = [0, 1, 2, 3].map(|i| [8.0 * x[i], 2.0 * i as f64, 0.0]);
+                if back {
+                    points.reverse();
+                }
+                curve(3, &knots, &points)
+            };
+            for back in [false, true] {
+                let rails = (rail(cube, back), rail(square, back));
+                let (_, at) = crossing_at(&rails.0, Point3::ORIGIN, UnitVec3::X, 1e-5).unwrap();
+                let (from, on) =
+                    crossing_start(&rails.0, Point3::ORIGIN, UnitVec3::X, 1e-5).unwrap();
+                assert_eq!(from.back, back);
+                for at in [at, on] {
+                    // the points' own rounding, 1e-15 of 8 and more, moves the crossing by its cube root
+                    let off = at.distance(Point3::new(0.0, 6.0 * a, 0.0));
+                    let most = if a == 0.3 { 1e-4 } else { 1e-6 };
+                    assert!(off < most, "{a} {back}: {off:e}");
+                }
+                let touch = crossing_at(&rails.1, Point3::ORIGIN, UnitVec3::X, 1e-5);
+                assert!(touch.is_err(), "{a} {back}: {touch:?}");
+            }
+        }
+    }
+
+    /// The cubic `(2 s - 1)^3` with its even fellow (t2 1258B): the one zero, at a half, is a crossing
+    /// from below, and the walk against it one from above; `(2 s - 1)^2` touches there.
+    #[test]
+    fn an_odd_root_crosses_and_an_even_one_touches() {
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        for back in [false, true] {
+            let rail = |y: [f64; 4]| {
+                let mut points = [0, 1, 2, 3].map(|i| [i as f64, y[i], 0.0]);
+                if back {
+                    points.reverse();
+                }
+                curve(3, &knots, &points)
+            };
+            let from = Walked {
+                at: if back { 1.0 } else { 0.0 },
+                back,
+            };
+            let plane = (Point3::ORIGIN, UnitVec3::Y);
+            let odd = rail([-1.0, 1.0, -1.0, 1.0]);
+            let on = Point3::new(1.5, 0.0, 0.0);
+            let (x, at) = crossing_at(&odd, plane.0, plane.1, 1e-5).unwrap();
+            assert!(
+                (x - 0.5).abs() < 1e-7 && at.distance(on) < 1e-6,
+                "{x} {at:?}"
+            );
+            let (walked, at) = crossing_on(&odd, plane.0, plane.1, 1e-5, from).unwrap();
+            assert!((walked.at - 0.5).abs() < 1e-7 && at.distance(on) < 1e-6);
+            let (walked, _) = crossing_start(&odd, plane.0, plane.1, 1e-5).unwrap();
+            assert_eq!(walked.back, back);
+            // three times the square, whose coefficients are doubles
+            let even = rail([3.0, -1.0, -1.0, 3.0]);
+            let touches = Err(RailFault::Touches);
+            assert_eq!(crossing_at(&even, plane.0, plane.1, 1e-5), touches);
+            let walk = crossing_on(&even, plane.0, plane.1, 1e-5, from);
+            assert_eq!(walk.map(|x| x.1), touches.map(|x| x.1));
+        }
+    }
+
+    /// A rail that starts `2^-18` before a plane, on it by convention, dips and crosses it half way along
+    /// (t2 1258B): the walk that is past the start meets the crossing where it is, by the
+    /// rail's own start and not by one put on the plane, 0.143 short.
+    #[test]
+    fn a_rail_s_end_on_the_plane_moves_no_crossing_inside() {
+        let h = scale_by_pow2(1.0, -18);
+        let mut points = [[0.0, -h, 0.0], [5.0, -8.0 * h, 0.0], [10.0, 16.0 * h, 0.0]];
+        let s = (7.0 + 80.0_f64.sqrt()) / 31.0;
+        for back in [false, true] {
+            let rail = curve(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &points);
+            let from = |at: f64| Walked {
+                at: if back { 1.0 - at } else { at },
+                back,
+            };
+            let on = |at: f64| crossing_on(&rail, Point3::ORIGIN, UnitVec3::Y, 1e-5, from(at));
+            let (_, at) = on(0.25).unwrap();
+            assert!((at.x - 10.0 * s).abs() < 1e-9, "{back}: {at:?}");
+            // from its start the first place on is the start
+            assert_eq!(on(0.0).unwrap().1.x.to_bits(), 0.0_f64.to_bits());
+            points.reverse();
+        }
+    }
+
+    /// A rail drawn a little past the last plane ends on it, by convention; one that walks from beyond
+    /// that end meets the crossing beside it.
+    #[test]
+    fn a_rail_drawn_past_its_plane_ends_on_it() {
+        let e = scale_by_pow2(1.0, -18);
+        let rail = polyline(&[[0.0, 0.0, 0.0], [8.0 + e, 1.0, 0.0]]);
+        let p = Point3::new(8.0, 0.0, 0.0);
+        let (x, _) = crossing_at(&rail, p, UnitVec3::X, 1e-5).unwrap();
+        assert_eq!(x.to_bits(), 1.0_f64.to_bits());
+        let from = Walked {
+            at: 0.0,
+            back: false,
+        };
+        let (on, _) = crossing_on(&rail, p, UnitVec3::X, 1e-5, from).unwrap();
+        assert_eq!(on.at.to_bits(), 1.0_f64.to_bits());
+        // the crossing is a place of its own, named for what it is
+        let spans = rail.spans().unwrap();
+        let Ok(Reading::Meets { places, .. }) = crossings(&spans, 0, (p, Vec3::X), 1e-5) else {
+            panic!("no places");
+        };
+        let kinds: Vec<Kind> = places.iter().map(|x| x.1).collect();
+        assert_eq!(kinds, [Kind::Overshot { last: true }, Kind::RailEnd]);
+    }
+
+    /// The end of a run in the plane is named for that, not a crossing told by both its spans.
+    #[test]
+    fn a_run_s_end_is_no_crossing() {
+        let rail = polyline(&[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]]);
+        let spans = rail.spans().unwrap();
+        let plane = (Point3::ORIGIN, Vec3::Y);
+        assert!(matches!(
+            crossings(&spans, 0, plane, 1e-5),
+            Ok(Reading::Lies)
+        ));
+        let Ok(Reading::Meets { places, .. }) = crossings(&spans, 1, plane, 1e-5) else {
+            panic!("no places");
+        };
+        assert_eq!(places, [(0.0, Kind::RunEnd)]);
+    }
+
+    /// Weights `2^40` apart: the bound of the whole span's speed is finer than its parameter, and that
+    /// about the place is not. A rail so long that neither is says so.
+    #[test]
+    fn a_crossing_is_bounded_only_where_its_parameter_tells_it() {
+        let light = scale_by_pow2(1.0, -40);
+        let read = |points: [[f64; 3]; 3], weights: Option<Vec<f64>>, x: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let c = NurbsCurve::new(knots, points.to_vec(), weights).unwrap();
+            let rail = Rail::Nurbs(Arc::new(c));
+            let (spans, p) = (rail.spans().unwrap(), Point3::new(x, 0.0, 0.0));
+            let whole = Pace::of(&spans[0], 1e-5).whole;
+            let Ok(Reading::Meets { places, .. }) = crossings(&spans, 0, (p, Vec3::X), 1e-5) else {
+                panic!("no places");
+            };
+            assert!(whole.is_none() && places.len() == 1, "{places:?}");
+            places[0].1
+        };
+        let short = [0.0, 1.0, 2.0].map(|x| [x, 0.0, 0.0]);
+        let uneven = Some(vec![1.0, 1.0, light]);
+        assert_eq!(read(short, uneven, 0.5), Kind::Crossing);
+        let long = [0.0, 1e11, 2e11].map(|x| [x, 0.0, 0.0]);
+        assert_eq!(read(long, None, 7e10), Kind::Unbounded);
     }
 
     /// A rail in a slanted plane but for the rounding of the plane's normal lies in it, and one that

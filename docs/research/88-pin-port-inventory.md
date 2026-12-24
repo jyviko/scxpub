@@ -153172,7 +153172,11 @@ sampled: none. retries: none. slow-downs: none expected (a closed form replaces 
   from the rail's own control points and knots by exact sums (`Off::exactly`), and a crossing not told even then is refused (`RailFault::TooNear`).
   A line at 2^-23 to the plane, 2^-37 off it at its knot, crosses 2^-14 before the knot, six zones, and was read at it (t2 1251P); one at 2^-26 whose
   distance at the knot rounds to 0 crosses three zones off (t2 1255V). A span with no coefficient told from 0 by the rounded sums lies in the plane.
-  Not covered: an arc's control points are taken as held, their own rounding uncharged.
+  An exact place is told by the signs either side of it, not by a slope: a cubic that crosses at its
+  inflection is met, one that touches is not. The rail's own end within the resolution of the plane is a place by convention beside those its own
+  distance has, no coefficient changed for it; the crossing just beside it is met only by a walk already past that end. A knot whose other span lies in
+  the plane is the end of that run, not a crossing (`rail::Kind`, t2 1258B). Where a sixteenth of the resolution is finer than the rail's parameter
+  tells (a speed over some 5e8, read about the place) a sweep's station stands with that owed (`Owed::PathSkin`) and a loft's is refused. Not covered: an arc's control points are taken as held, their own rounding uncharged.
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not

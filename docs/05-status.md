@@ -302,7 +302,7 @@ place leaves that table in the change that does.
 
 ### `PathSkin`
 
-- Proof owed: a bound of the frame's drift from the exact rotation-minimising frame, and of the skin's distance from the swept surface between the stations.
+- Proof owed: a bound of the frame's drift from the exact rotation-minimising frame, and of the skin's distance from the swept surface between the stations. Owed too: how far along a guide rail a station may stand from the crossing, where the rail runs over a sixteenth of the resolution within a few roundings of its own parameter.
 - Pin method: `solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced` (`solidcore-kernel/src/nurbs/srf_adv/p6.rs:437`)
 - Sites: 3: `scx-make/src/sweep/skin.rs (chain_sheet)`, `scx-make/src/sweep/skin.rs (tubes)`, `scx-paths/src/path_sweep.rs (swept)`
 - Cases: none
