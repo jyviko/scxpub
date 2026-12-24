@@ -159096,3 +159096,19 @@ question whether the two pieces' blends close on the shared vertex or run on).
 - The walls of a capped loft whose nets turn back across the sections are refined as the plain loft's are (`refined_across`): a point far to the side swings the net at the heights, and the check read that as a fold.
 - The rig's comb to a circle (2570, PF2124, docs/12 `loft-comb-to-circle-crosses-itself`), built and failed by the check until now, is `WallsCross`.
 - The pin asks none of this of its skin primitive or its sheets (docs/12 `loft-walls-cross-between-sections`).
+
+### PF8192 as built (12-24): a trim that passes a pole keeps its direction where its pieces join
+
+- Case: a net ball of radius 0.975 about a block's top, its axis turned `3e-5` off the top, its seam a quarter turn round, cut from the block or joined to it.
+  The body was right in volume, and the Full check found its trim `Sharp`: `2.1e-5` read where `4.5e-5` is asked.
+- Cause: the trim is fitted in pieces, cut at the net's quadrant lines (double knots of degree 2) and at the knots of the traced edge, and the pieces were joined in place
+  only. Each piece left the joint at any angle the 3-D aim allows. `certify_image` states no radius of a trim with a corner in it, wherever the corner is, so the reading beside
+  the pole, small in the check's one metric and not in the image, stood.
+- Now both pieces at a joint are held to the edge's own direction there (`InverseSource::along`), at every joint of an edge that passes a pole (`PastPole`: between one and eight aims off),
+  where the directions on the two sides are one to their rounding. A real corner stays one. Other edges are fitted as before.
+- Pin (d917cbe37f, the application's fixes on): right in volume and clean at the row's case.
+- The same block and ball at tilts `1e-5` to `1e-4`, seven seams, both operations, ball a net (84 cuts): see the counts below.
+- `PF8194`: the union with the seam at 0 builds clean on this base without this change. With the seam 0.4 round both are still refused (`fit_pcurve_jumps`); the pin's subtraction is 3.88 mm3 off,
+  its union right in volume with two `Sharp` trims. Beyond the pin.
+- Tests: `a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them` (`scx-boolean`), eight more cuts and the union at `1e-5`, closed-form volumes.
+- sampled: none new (`PastPole` as before). retries: none. pin-shape: none. slow-downs: a foot and two jets a joint of such an edge; not measured.
