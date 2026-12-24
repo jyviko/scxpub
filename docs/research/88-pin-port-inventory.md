@@ -153601,13 +153601,18 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 |---|---|---|---|---|
 | 172 regular prisms, 6 to 100 sides, one or more edges left | 71 / 82 / 19 | 79 / 13 / 80 | 152 / 1 / 19 | 69 / 36 / 67 |
 | 600 random prisms, 6 to 30 sides, one to three edges left | 439 / 101 / 60 | 499 / 18 / 83 | 593 / 6 / 1 | 442 / 76 / 82 |
+| 90 wavering rims, 25 to 40 sides, each second or third edge left | 9 / 81 / 0 | 48 / 0 / 42 | 67 / 0 / 23 | 5 / 34 / 51 |
 
   Nothing right on main is wrong or refused here. The 7 wrong are not this row's. Six (0.001 to 0.62 over) come from a free smooth end: its last two edges picked
   alone, where nothing meets, are over by the same amount on main, since the closed form has no corner there. The seventh is the half-spaces' volume exactly, where the
   closed form expects a cap. main gives the same volume in six and refuses one.
-- **Left.** A band that passes two sides (reach over the side's length 1.1 or more, turns under 10 degrees): the pass's own two ends cross
-  (`BandsCross`, 18; `Unrolled`, 2). main refuses 15 of these and gives 5 wrong by about 1e-4 with a sliver face. solidcore refuses the five.
+- **Nothing right was lost.** All 42 rims refused since PF7628 were wrong before it, 2.1 to 134 mm3 over. 19 of them build here, right.
+- **Left**, refused by name, never built wrong:
+  - 23 of the rims (`Unrolled`: a rail leaves its end face). They were 2.5 to 98 mm3 over before PF7628; solidcore builds 18 of them, 5.8 to 41.5 over, and refuses 5.
+    Why these and not others is not traced: the band's reach alone does not tell them apart.
+  - 20 of the prisms (`BandsCross` 18, `Unrolled` 2), a band passing two sides at turns under 10 degrees. main refuses 15 and gives 5 wrong by about 1e-4 with a
+    sliver face; solidcore refuses all 20. For `BandsCross`, read and not traced: such a run is one tangent chain, which `insert::crossing_in_turns` does not split.
 - Rounds are not planned by this and give the bodies they gave. NURBS twins do not reach the planner, as before.
 - **Cost**, op only, instructions, Prove / Sample: 30 sides by 0.782, main 194.6M / 139.4M, here 194.4M / 139.2M, solidcore 679M; the row's case 436M / 298M
   (main refuses at 357M / 223M).
-- Tests: `tests/crossing_passes.rs`, three.
+- Tests: `tests/crossing_passes.rs`, five: the 50-sided prism, two picks beside one side, a covered edge, the 19 rims, and 5 of the 23 refused.
