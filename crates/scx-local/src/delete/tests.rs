@@ -1583,6 +1583,7 @@ fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
             }
         }
     }
+}
 
 #[test]
 fn cap_separation_is_strict_through_contact_and_respects_the_band() {
