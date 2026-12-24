@@ -211,6 +211,7 @@ owed_kinds! {
     RunsBack = 89, "runs_back", "none", pending;
     WallColumnOrder = 92, "wall_column_order", "none", pending;
     WallFoot = 83, "wall_foot", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
+    BesideTangent = 97, "beside_tangent", "none", pending;
     NetOwnPlane = 31, "net_own_plane", "solidcore::blend::fillet_outline::decide", decision;
     NetPlaneUntold = 34, "net_plane_untold", "solidcore::blend::fillet_outline::decide", pending;
     CornerPass = 24, "corner_pass", "solidcore_ssi::patches::trace2d::Emit::point_at", pending;

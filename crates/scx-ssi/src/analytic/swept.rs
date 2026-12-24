@@ -106,8 +106,10 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Surface, net_revolution};
 
 use super::clip::{Axes, Clip, Part, Raw, Shape};
+use super::extruded::parallel::fine::Fine;
 use super::section::Order;
 use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint, TANGENT_SINE};
+use crate::one_place;
 
 /// The relative rounding allowed each bound's terms, as [`super::extruded`]'s.
 const REL_SLACK: f64 = 1e-12;
@@ -118,12 +120,25 @@ const MAX_PIECES: usize = 4096;
 /// The narrowest piece, relative to the window, a halving may make: `2^-30`.
 const MIN_SPLIT: f64 = 1.0 / 1_073_741_824.0;
 
+/// How often a run is halved to tell where in it the plane may be, and the most pieces kept open
+/// ([`one_meeting`]).
+const MEETING_HALVINGS: usize = 40;
+const MEETING_PIECES: usize = 32;
+
 /// The most halvings of a crossing's bisection (each halves the bracket).
 const BISECTIONS: usize = 128;
 
 /// The orders `m` of `h^(m)` a tangent crossing is placed by: the crossings of odd order
 /// `k = m + 1`, 3 and 5 (module docs).
 const PLACING: [usize; 2] = [2, 4];
+
+/// A ruling found, its contact, and the stretch of the profile it was read from.
+#[derive(Clone, Copy, Debug)]
+struct Ruling {
+    at: f64,
+    contact: Contact,
+    run: [f64; 2],
+}
 
 fn pt(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
@@ -148,6 +163,8 @@ struct Swept {
     rising: bool,
     /// The net's distance from the exact extrusion, with its rounding.
     off: f64,
+    /// The same with no more than a few roundings allowed for ([`one_meeting`]).
+    close: f64,
 }
 
 impl Swept {
@@ -218,6 +235,8 @@ impl Swept {
         if !(rising || falling) {
             return None;
         }
+        // the weights are the first row's to 4 roundings, which move a point 8 of its net's size
+        let close = off + 32.0 * f64::EPSILON * scale;
         let off = off + REL_SLACK * (1.0 + scale);
         if off.is_nan() || off > bar {
             return None;
@@ -236,6 +255,7 @@ impl Swept {
             sweep,
             rising,
             off,
+            close,
         })
     }
 
@@ -472,7 +492,7 @@ pub(super) fn revolution(
     let mut points = Vec::new();
     // A closed meridian finds a root at its seam from both ends: one parallel.
     let mut seen: Vec<Point3> = Vec::new();
-    for (p, contact) in rulings {
+    for Ruling { at: p, contact, .. } in rulings {
         let m = pt(nr.meridian.point(p, Approach::Above).ok()?);
         if seen.iter().any(|&q| (q - m).length() <= tol) {
             continue;
@@ -585,6 +605,7 @@ fn meet(
         .fold(other.scale(), |m, x| m.max(x.abs()))
         + mid.abs();
     let w = sw.off + lean + REL_SLACK * (1.0 + scale);
+    let close = sw.close + lean + 32.0 * f64::EPSILON * scale;
     let rulings = find(
         &sw.profile,
         shift,
@@ -594,6 +615,7 @@ fn meet(
         w,
         tol,
     )?;
+    let rulings = one_each(&sw.profile, shift, other, rulings, close, tol)?;
     let mut curves = Vec::new();
     let mut points = Vec::new();
     let clip = Clip::new(part, part, tol);
@@ -682,7 +704,7 @@ fn find(
     [p0, p1]: [f64; 2],
     w: f64,
     tol: f64,
-) -> Option<Vec<(f64, Contact)>> {
+) -> Option<Vec<Ruling>> {
     // The profile at the middle of the sweep, and the distance there.
     let g = |p: f64| -> Option<Point3> { Some(pt(curve.point(p, Approach::Above).ok()?) + shift) };
     let f = |p: f64| g(p).map(|x| other.at(x));
@@ -764,6 +786,67 @@ fn find(
     let pieces = cut(curve, p0, p1, &classify)?;
     let pieces = settle(pieces, (p1 - p0) * MIN_SPLIT, &classify)?;
     rulings(&pieces, [p0, p1], &f, w, &crossing, &tangent_at)
+}
+
+/// The rulings of `found`, each with the run it was read from, where one stands for all the run
+/// may hold: against a plane, the places of the run not proved off it, every height widened by `close`,
+/// lie within the tolerance of the ruling. `None` where they are not proved to (PF7402): a run
+/// within the tolerance may be a dip whose two crossings are farther apart than that, or one arm of a
+/// section that opens along the sweep. Against a cylinder the runs are read as before.
+// perf: up to some hundred heights to twice the precision for a contact with a plane.
+fn one_each(
+    curve: &NurbsCurve<3>,
+    shift: Vec3,
+    other: Other<'_>,
+    found: Vec<Ruling>,
+    close: f64,
+    tol: f64,
+) -> Option<Vec<(f64, Contact)>> {
+    if let Other::Plane(k) = other
+        && !found.is_empty()
+    {
+        let f = k.frame();
+        let fine = Fine::new(curve, f.origin() - shift, *f.z())?;
+        for r in &found {
+            one_meeting(curve, &fine, r, close, tol).then_some(())?;
+        }
+    }
+    Some(found.into_iter().map(|r| (r.at, r.contact)).collect())
+}
+
+/// Whether all of the run of `r` not proved off the plane is within `tol` of its ruling.
+fn one_meeting(curve: &NurbsCurve<3>, fine: &Fine<'_>, r: &Ruling, close: f64, tol: f64) -> bool {
+    let mut open = vec![r.run];
+    for _ in 0..MEETING_HALVINGS {
+        open.retain(|&x| fine.over(x).is_none_or(|h| h.mig() <= close));
+        let (Some([a, _]), Some([_, b])) = (open.first(), open.last()) else {
+            return true;
+        };
+        // the hull of the profile over all that is left, from the ruling
+        let hull = Extent1d::new(a.min(r.at), b.max(r.at)).and_then(|e| curve.trimmed(e).ok());
+        let near = hull.is_some_and(|c| {
+            let at = curve.point(r.at, Approach::Above);
+            at.is_ok_and(|at| {
+                c.points()
+                    .iter()
+                    .all(|&q| one_place((pt(q) - pt(at)).length(), tol))
+            })
+        });
+        if near {
+            return true;
+        }
+        if open.len() > MEETING_PIECES {
+            return false;
+        }
+        open = open
+            .into_iter()
+            .flat_map(|[a, b]| {
+                let m = 0.5 * (a + b);
+                [[a, m], [m, b]]
+            })
+            .collect();
+    }
+    false
 }
 
 /// The window `[p0, p1]` cut at the profile's knots and halved until `classify` decides
@@ -888,7 +971,7 @@ fn rulings(
     w: f64,
     crossing_at: &dyn Fn(f64, f64) -> Option<(f64, Contact)>,
     tangent_at: &dyn Fn(f64) -> Option<bool>,
-) -> Option<Vec<(f64, Contact)>> {
+) -> Option<Vec<Ruling>> {
     let side = |i: Option<usize>| match i.and_then(|i| pieces.get(i)) {
         Some((_, Class::Clear { positive, .. })) => Some(*positive),
         _ => None,
@@ -933,7 +1016,8 @@ fn rulings(
             (None, Some(r)) if a == p0 => ((clearly(a) == Some(!r)).then_some((a, b)), true),
             _ => return None,
         };
-        out.push(if let Some((a, b)) = crossing {
+        let run = [a, b];
+        let (at, contact) = if let Some((a, b)) = crossing {
             crossing_at(a, b)?
         } else {
             // The run lies within the band (`|d| <= w` over every piece of it), so each of its
@@ -951,7 +1035,8 @@ fn rulings(
             } else {
                 (q, Contact::Tangent)
             }
-        });
+        };
+        out.push(Ruling { at, contact, run });
     }
     Some(out)
 }

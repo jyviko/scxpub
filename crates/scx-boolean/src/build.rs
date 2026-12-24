@@ -1045,7 +1045,7 @@ fn selected(
     let strip_copies = crate::removed::strip_copies(
         ops,
         &m.draft,
-        &cls.strips,
+        (&cls.strips, &cls.strip_gaps),
         &cls.owner,
         &cls.class,
         &m.pieces,
@@ -1227,6 +1227,28 @@ fn selected(
                             off.insert(g, bound);
                             continue;
                         }
+                        // PF6749: a bent piece's strip with a plane, or the plane's with it, by the
+                        // bound the pair was read as one place by, which holds from either
+                        // ([`crate::classify::Classes::strip_gaps`]): a net dipping 5e-6
+                        // into a block's top, intersected, is gone as the cylinder is.
+                        let bent = |s: &Surface| {
+                            !matches!(
+                                s,
+                                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_)
+                            )
+                        };
+                        if (bent(face.surface()) || bent(piece.surface()))
+                            && let Some((_, &gap)) = cls.strip_gaps.iter().find(|(pair, _)| {
+                                pair.contains(&f)
+                                    && pair
+                                        .iter()
+                                        .any(|q| cls.owner.get(q) == Some(&(side.other(), g)))
+                            })
+                            && gap < zone
+                        {
+                            off.insert(g, gap);
+                            continue;
+                        }
                         // PF3987: a procedural piece or face across, by the certified sheet
                         // bound: the lens strips of a thread turned 1e-9 into a rod, dropped
                         // as a pair, within 2.8e-6 of the other's face.
@@ -1309,11 +1331,23 @@ fn selected(
             });
         }
     }
+    let zone = ops.a.resolution().zone().mm();
     let (left_out, dents) =
         crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
     // The pairs whose film is recorded here: a wall opened at a pinch of the same pair is
     // that film (below).
     let mut filmed: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    // PF6749: how far the strips of each pair of faces stand apart at most: a strip is one place
+    // within the coincidence, past the zone where a face's own accuracy widens that.
+    let mut strip_depth: BTreeMap<[FaceId; 2], f64> = BTreeMap::new();
+    for pieces in &cls.strips {
+        let [Some(&(_, fa)), Some(&(_, fb))] = pieces.map(|p| cls.owner.get(&p)) else {
+            return Err(defect());
+        };
+        let gap = *cls.strip_gaps.get(pieces).ok_or_else(defect)?;
+        let most = strip_depth.entry([fa, fb]).or_insert(gap);
+        *most = most.max(gap);
+    }
     for film in &left_out {
         let on: Vec<FaceId> = [(Side::A, film.faces[0]), (Side::B, film.faces[1])]
             .iter()
@@ -1331,7 +1365,13 @@ fn selected(
         m.draft.note_removed(Removed {
             how: film.how,
             area: film.area,
-            bound: film.volume,
+            // the strips' own gap where a face's accuracy widens it past what the film is
+            // read to (PF6749)
+            bound: film.volume.max(
+                strip_depth
+                    .get(&film.faces)
+                    .map_or(0.0, |&gap| film.area * gap),
+            ),
         });
         filmed.insert(film.faces);
     }
@@ -1342,7 +1382,6 @@ fn selected(
     // from it or from a pin). The operand's pieces on the pair the build drops are named and
     // the result records them, as a film's (closed: the void the lump would make is filled);
     // an operand with a piece kept bounds the result there, so nothing is left out.
-    let zone = ops.a.resolution().zone().mm();
     for dent in &dents {
         for (i, side) in dent.owner.iter().enumerate() {
             let Some(side) = *side else {
@@ -1779,9 +1818,10 @@ fn selected(
     // and a void one filled ([`crate::removed::strip_copies`]). Where no reading above named
     // a dropped copy (a dent's, PF3875, a tangent strip's, PF3006) or recorded the same pair
     // of faces, the dropped copies are named and the result records the lumps of each pair of
-    // faces once, their areas summed, the volume bounded as a film's (PF7598). A removal named on another piece of
+    // faces once, their areas summed, the volume bounded as a film's (PF7598), as thick as the
+    // strips' own gap where that is past the zone (PF6749). A removal named on another piece of
     // either face (a corner's sliver, PF3279) does not stand for the lump.
-    let mut lumps: BTreeMap<([FaceId; 2], Removal), (f64, Vec<FaceId>)> = BTreeMap::new();
+    let mut lumps: BTreeMap<([FaceId; 2], Removal), Lumps> = BTreeMap::new();
     for copy in &strip_copies {
         let Some(how) = copy.how else {
             continue;
@@ -1791,11 +1831,14 @@ fn selected(
         if !kept.contains_key(&stands) || kept.contains_key(&goes) {
             continue;
         }
-        let lump = lumps.entry((copy.faces, how)).or_insert((0.0, Vec::new()));
+        let lump = lumps
+            .entry((copy.faces, how))
+            .or_insert((0.0, zone, Vec::new()));
         lump.0 += copy.area;
-        lump.1.push(goes);
+        lump.1 = lump.1.max(copy.gap);
+        lump.2.push(goes);
     }
-    for ((faces, how), (area, goes)) in lumps {
+    for ((faces, how), (area, depth, goes)) in lumps {
         let named = goes
             .iter()
             .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
@@ -1810,7 +1853,7 @@ fn selected(
         m.draft.note_removed(Removed {
             how,
             area,
-            bound: lump_volume(ops, faces, area, zone),
+            bound: lump_volume(ops, faces, area, depth),
         });
     }
     let keeps = |faces: [FaceId; 2]| {
@@ -2152,6 +2195,10 @@ fn selected(
         origins,
     })
 }
+
+/// The strips' lumps of one pair of faces: their area, in mm², the most their sides stand apart, in
+/// mm, and the dropped copies.
+type Lumps = (f64, f64, Vec<FaceId>);
 
 /// What dropping `film` moved the result by (PF2684): each edge of a kept piece of either
 /// face of the pair stands off the exact result's by up to the film's `bound`, its recorded

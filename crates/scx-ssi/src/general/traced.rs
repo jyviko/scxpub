@@ -50,7 +50,8 @@ pub struct Traced {
     /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`);
     /// [`Owed::BandNode`] where a node square was read on a field made again about it that
     /// lies within its exact band, unless a proved crossing tangency covers it and no tangent
-    /// floor joins the answer (row PF2450).
+    /// floor joins the answer (row PF2450); [`Owed::BesideTangent`] where [`Traced::beside`] is all it owes.
+    /// One kind: all of them are [`Traced::debts`].
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     ///
     /// Where the answer owes several, the least kind; the rest are in `also`. A caller that records
@@ -58,6 +59,9 @@ pub struct Traced {
     pub owed: Option<Owed>,
     /// What the answer owes beside `owed`, each kind once, in order; empty where `owed` is `None`.
     pub also: Vec<Owed>,
+    /// Whether the branches are tangent curves alone and the wall may meet the plane beside them
+    /// ([`Owed::BesideTangent`], row PF7402), whatever else the tracing owes.
+    pub beside: bool,
     /// Whether the answer owes [`Owed::StartUnheld`] too, beside [`Self::owed`] (row PF7637): a
     /// start the sides' search found is not shown to be on a branch, and is no meeting shown to be
     /// lost. Either the patches are not shown to meet there, or its distance from the branches
@@ -135,7 +139,8 @@ impl Traced {
     /// Every proof a result built from this answer owes for the tracing, each kind once:
     /// [`Self::owed`], what is in [`Self::also`], [`Owed::StartUnheld`] where
     /// [`Self::start_unheld`], [`Owed::RimStripWidth`] where a sliver was left out (`strips`) or a
-    /// meeting was (`by_fits`), whatever `owed` holds, and what its nodes owe ([`Node::owed`]: an
+    /// meeting was (`by_fits`), whatever `owed` holds, [`Owed::BesideTangent`] where the surfaces may
+    /// meet beside its tangent curves ([`Self::beside`]), and what its nodes owe ([`Node::owed`]: an
     /// arm that was read says which branches there are, whatever the certificates of the branches
     /// say of their own fit).
     pub fn debts(&self) -> impl Iterator<Item = Owed> + '_ {
@@ -144,11 +149,18 @@ impl Traced {
         let beside = [
             (self.start_unheld, Owed::StartUnheld),
             (read, Owed::RimStripWidth),
+            (self.beside, Owed::BesideTangent),
         ];
         let named = |kind: Owed| self.owed == Some(kind) || self.also.contains(&kind);
         let beside = beside.into_iter().filter(move |&(on, k)| on && !named(k));
         let arm = (self.nodes.iter().find_map(|n| n.owed)).filter(|&kind| !named(kind));
         own.chain(beside.map(|(_, kind)| kind)).chain(arm)
+    }
+
+    /// Notes that the surfaces may meet beside the tangent curves; what is owed already stays.
+    pub(super) fn may_meet_beside(&mut self) {
+        self.beside = true;
+        self.owed = self.owed.or(Some(Owed::BesideTangent));
     }
 
     /// Whether the surfaces do not meet within the extents (proved).
@@ -198,6 +210,7 @@ impl Traced {
                 .collect(),
             owed: self.owed,
             also: self.also,
+            beside: self.beside,
             start_unheld: self.start_unheld,
             by_fits: self.by_fits,
             strips: self
@@ -1039,5 +1052,32 @@ mod tests {
             };
             assert_eq!(t.debts().collect::<Vec<_>>(), want);
         }
+    }
+
+    /// Row PF7402: the doubt beside the tangent curves and what the tracing owes itself are both
+    /// told, whichever kind comes first, and stay so with the operands turned.
+    #[test]
+    fn a_doubt_beside_the_curves_is_told_whatever_the_tracing_owes() {
+        for own in [Owed::BoundaryCurve, Owed::InteriorStart, Owed::SampledNode] {
+            let mut t = Traced {
+                owed: Some(own),
+                ..Traced::default()
+            };
+            assert!(t.debts().eq([own]));
+            t.may_meet_beside();
+            assert!(t.debts().eq([own, Owed::BesideTangent]), "{t:?}");
+            assert_eq!(t.owed, Some(own));
+            t.start_unheld = true;
+            assert!(t.debts().eq([own, Owed::StartUnheld, Owed::BesideTangent]));
+            t.by_fits = true;
+            let (start, strip) = (Owed::StartUnheld, Owed::RimStripWidth);
+            assert!(t.debts().eq([own, start, strip, Owed::BesideTangent]));
+            assert!(t.turned().is_some_and(|t| t.beside));
+        }
+        let mut t = Traced::default();
+        assert_eq!(t.debts().count(), 0);
+        t.may_meet_beside();
+        assert!(t.debts().eq([Owed::BesideTangent]));
+        assert_eq!(t.owed, Some(Owed::BesideTangent));
     }
 }

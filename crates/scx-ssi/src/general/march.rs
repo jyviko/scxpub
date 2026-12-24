@@ -2357,7 +2357,7 @@ impl March<'_, '_> {
         Ok(match (plus, minus) {
             (None, Some(_)) => Way::In(1.0),
             (Some(_), None) => Way::In(-1.0),
-            (Some(a), Some(b)) if up(a + b) <= self.tol => Way::Corner,
+            (Some(a), Some(b)) if crate::one_place(up(a + b), self.tol) => Way::Corner,
             (Some(_), Some(_)) | (None, None) => Way::Inside,
         })
     }
