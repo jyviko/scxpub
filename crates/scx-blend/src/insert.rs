@@ -10304,12 +10304,16 @@ fn blend_metered(
     }
     let mut routes = route(body, &plan, asks, opts, budget, cx.stop)?;
     // row PF7424: the corners of a filling and a cutting chamfer that the flat face closes, on
-    // the body as asked, its NURBS faces there on their planes
+    // the body as asked; its NURBS faces there are put on their planes only where the operation
+    // promotes geometry (asking for the flat face does not ask for that)
     let unflat = if opts.mixed_chamfers == MixedChamfers::Flat {
         let res = cx.doc.resolution();
-        let on_planes =
+        let on_planes = if cx.promotes() {
             crate::mixed::chamfer_pair::on_planes(body, &plan, asks, &routes, res, budget, cx.stop)
-                .map_err(chamfer_pair_halted)?;
+                .map_err(chamfer_pair_halted)?
+        } else {
+            None
+        };
         if let Some(on_planes) = on_planes
             && let Some(done) = flattened(body, asks, &on_planes, opts, budget, cx)?
         {

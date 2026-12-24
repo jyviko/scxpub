@@ -21,14 +21,15 @@
 use core::f64::consts::FRAC_PI_2;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, MixedChamfers, Size, blend_with};
-use scx_brep::op::{NoFlatCorner, NotHonoured, WarningKind};
-use scx_brep::{Brep, EdgeId, Entity};
+use scx_brep::op::{Cx, NoFlatCorner, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity};
+use scx_num::budget::Stop;
 use scx_num::fmath;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::sc::{
     arc, block, cut, edge_at, extrude_in, extrude_xy, frame, line, mm, polygon, sound, union, vol,
-    with_cx,
 };
 
 /// The upright's cut and the foot's fill at one corner.
@@ -51,11 +52,25 @@ fn chamfer(e: EdgeId, d: f64) -> BlendAsk {
 type Made = (Brep, Vec<([f64; 3], NoFlatCorner)>);
 
 fn made(b: &Brep, asks: &[BlendAsk], how: MixedChamfers) -> Result<Made, InsertError> {
+    made_with(true, b, asks, how)
+}
+
+/// [`made`], the operation promoting geometry or not.
+fn made_with(
+    promotes: bool,
+    b: &Brep,
+    asks: &[BlendAsk],
+    how: MixedChamfers,
+) -> Result<Made, InsertError> {
     let options = BlendOptions {
         mixed_chamfers: how,
         ..BlendOptions::default()
     };
-    let done = with_cx(|cx| blend_with(b, asks, &options, cx))?.done;
+    let doc = Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(!promotes);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend_with(b, asks, &options, &mut cx)?.done;
     let left = (done.report.warnings.iter())
         .filter_map(|w| match (w.entity, w.kind) {
             (
@@ -71,6 +86,13 @@ fn made(b: &Brep, asks: &[BlendAsk], how: MixedChamfers) -> Result<Made, InsertE
         })
         .collect();
     Ok((done.body, left))
+}
+
+/// How many of the faces lie on NURBS surfaces.
+fn nets(b: &Brep) -> usize {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .count()
 }
 
 fn counts(b: &Brep) -> [usize; 3] {
@@ -415,9 +437,9 @@ fn the_flat_face_closes_the_corner_on_a_cylinder_wall() {
             let got = scx_mass::volume(
                 &o,
                 scx_mass::RelAccuracy::new(1e-10).unwrap(),
-                &mut scx_brep::op::Scratch::new(),
+                &mut Scratch::new(),
                 &mut scx_num::budget::Budget::unlimited(),
-                &scx_num::budget::Stop::new(),
+                &Stop::new(),
             )
             .unwrap()
             .value;
@@ -509,6 +531,43 @@ fn the_flat_face_closes_the_corner_of_the_block_s_nurbs_twin() {
     for k in SIZES {
         let (o, left) = made(&b, &asks(&b, FRAC_PI_2, 20.0, k), MixedChamfers::Flat).unwrap();
         holds(&format!("twin, {k:?}"), &o, flat(FRAC_PI_2, 20.0, k), FLAT);
+        assert_eq!(left, []);
+    }
+}
+
+/// With geometry promotion off the twin's walls stay nets, all eight, and count as curved: the
+/// corner is the one made unless asked, and the warning names it.
+#[test]
+fn with_promotion_off_the_nurbs_twin_keeps_its_nets_and_says_the_corner_is_not_flat() {
+    let b = scx_bodyq::nurbs_twin(&l_block(FRAC_PI_2, 20.0), &[])
+        .unwrap()
+        .body;
+    assert_eq!(nets(&b), 8);
+    for k in SIZES {
+        let a = asks(&b, FRAC_PI_2, 20.0, k);
+        let (o, left) = made_with(false, &b, &a, MixedChamfers::Flat).unwrap();
+        let (p, none) = made_with(false, &b, &a, MixedChamfers::FillFirst).unwrap();
+        let more = k.cut * (k.cut + k.fill) * (k.cut + k.fill) / 6.0;
+        holds(
+            &format!("{k:?}"),
+            &o,
+            flat(FRAC_PI_2, 20.0, k) + more,
+            counts(&p),
+        );
+        assert_eq!((nets(&o), nets(&p)), (8, 8), "{k:?}");
+        assert_eq!(left, [([0.0; 3], NoFlatCorner::SharpEdgeBends)]);
+        assert_eq!(none, []);
+    }
+}
+
+/// Planes need no promotion: the block itself takes the flat face with it off too.
+#[test]
+fn with_promotion_off_the_block_of_planes_takes_the_flat_face() {
+    let b = l_block(FRAC_PI_2, 20.0);
+    for k in SIZES {
+        let a = asks(&b, FRAC_PI_2, 20.0, k);
+        let (o, left) = made_with(false, &b, &a, MixedChamfers::Flat).unwrap();
+        holds(&format!("{k:?}"), &o, flat(FRAC_PI_2, 20.0, k), FLAT);
         assert_eq!(left, []);
     }
 }

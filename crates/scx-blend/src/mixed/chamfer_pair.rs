@@ -22,12 +22,13 @@
 //!
 //! - both chamfers have straight sections of one size along the edge, on a plane, a cylinder or
 //!   a cone, and rails that are lines or circles;
-//! - `A`, `B` and `C` are there, once each, and the triangle's least height is over
-//!   [`CLEAR`] tolerances;
+//! - `A`, `B` and `C` are there, each the crossing found nearest `V` (other crossings are not
+//!   ruled out), and the triangle's least height is over [`CLEAR`] tolerances;
 //! - each section is one piece between its two ends, at most one of them curved, and that one
 //!   meets the triangle's other two sides at its own ends only;
-//! - no other edge of the three faces comes within the tolerance of the face: an edge of `T`
-//!   short of `C`, a hole, or the far end of a side face ([`clear`]);
+//! - no other edge of the three faces crosses the corner's plane in the straight triangle
+//!   `A B C` grown by two tolerances: an edge of `T` short of `C`, a hole, or the far end of a
+//!   side face ([`clear`], which says what that leaves open);
 //! - the next corner along a chamfer leaves its rails room ([`settle`]).
 //!
 //! A split of one surface or of one edge is no edge of the solid: those on the chamfers' faces are
@@ -370,8 +371,9 @@ fn against(
     }
 }
 
-/// Where two rails on the face `on` cross nearest `near`, each a line or a circle, the curves
-/// themselves and not their runs: a line against either, or two circles on a plane.
+/// Of the crossings found of two rails on the face `on`, the one nearest `near`; it is not
+/// proved to be the only one. Each rail is a line or a circle, the curves themselves and not
+/// their runs: a line against either, or two circles on a plane.
 fn rail_crossing(
     body: &Brep,
     on: FaceId,
@@ -514,9 +516,12 @@ fn inside_corner((curve, over): &(Curve, Extent1d), [c, d, o]: [Point3; 3]) -> R
     }
 }
 
-/// Whether no edge of the corner's three faces but those at the vertex comes within a
-/// tolerance of the triangle `t` in `plane`: each is crossed with the plane, and no crossing
-/// lies in the triangle grown by the tolerance; an edge in the plane counts as one.
+/// Whether no edge of the corner's three faces but those at the vertex crosses `plane` in the
+/// straight triangle `t` grown by two tolerances; an edge in the plane counts as one that does.
+///
+/// It bounds no distance: an edge may pass near the triangle without crossing the plane there,
+/// and a side of the face that is an arc may leave the straight triangle. What the made faces do to
+/// each other is the finish's and the interference check's to find.
 #[allow(clippy::too_many_arguments)]
 fn clear(
     body: &Brep,
@@ -779,7 +784,8 @@ pub(crate) fn faces_at(
 
 /// The NURBS faces at the corners the flat face is asked at that are proved planes
 /// ([`crate::flat::proved_plane`]), where every face there is a plane or so proved: put on
-/// their planes, the blend is read again on that body.
+/// their planes, the blend is read again on that body. This is geometry promotion: the caller
+/// asks [`Cx::promotes`](scx_brep::op::Cx::promotes) first.
 pub(crate) fn on_planes(
     body: &Brep,
     plan: &Plan,

@@ -1653,7 +1653,8 @@ pub enum NotHonoured {
 #[non_exhaustive]
 pub enum NoFlatCorner {
     /// The sharp edge at the corner is curved, or a face beside it is: a flat face would leave a
-    /// strip between itself and the edge.
+    /// strip between itself and the edge. A NURBS face counts as curved where the operation does
+    /// not promote geometry ([`Settings::disable_geometry_promotion`]), flat or not.
     SharpEdgeBends,
     /// There is no room: a chamfer runs out before the two meet, or another edge or corner
     /// stands where the face would be.

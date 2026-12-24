@@ -153592,10 +153592,14 @@ edge stays sharp, one flat face closes the corner where it fits. Saved designs, 
   of the corner's three vertices, where the two faces beside the sharp edge are planes. No rule on angle or room. Its pillar test has the third
   edge an inside edge, and closes it the same way; so does scx.
 - **The corner.** `mixed::chamfer_pair`: the plane through the crossing of the two rails on the shared face and the two points where the side
-  rails meet the sharp edge's line. The three faces may be planes by proof only (`proved_plane`); the shared face may be a cylinder.
+  rails meet the sharp edge's line. The shared face may be a cylinder. NURBS faces proved planes (`proved_plane`) are put on their planes
+  first, only where the operation promotes geometry (`Cx::promotes`); with promotion off they stay, and beside the sharp edge they count as
+  curved: the default's corner or its refusal, with the warning. Planes take the flat face either way.
 - **Where it fits** is read from the closed-form rails and the edges of the three faces before anything is built. Where it does not, the
   corner is the default's, or its refusal, with the warning `NotHonoured::FlatChamferCorner { why }` on the vertex: `SharpEdgeBends`, `NoRoom`,
-  `Varying`, `Passes`, `Shape`. No second shape is tried after a failure.
+  `Varying`, `Passes`, `Shape`. No second shape is tried after a failure. The room is read by crossing the three faces' other edges with the
+  corner's plane inside the straight triangle grown by two tolerances: no least distance to the made face is bounded, and the finish and the
+  interference check stand. Of several crossings of two rails the nearest is taken, not proved the only one.
 - **Groups.** Mixed corners joined by blended edges are made in two passes together. Where one of them is not flat, none is, each with the
   warning `Passes`; so is a pair of which one chamfer goes first (`overflow_first`).
 - **Splits.** Splits of one surface on the chamfers' faces are taken out before anything is read (`own_splits::beside`), its pieces put on
