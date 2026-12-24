@@ -155297,3 +155297,22 @@ sampled: none new. retries: none. pin-shape: none.
 - Open: on NURBS supports at 45 degrees one rail is still in two pieces (26, 56, 31). At 16 degrees, with PF7074, two rails are.
 - Tests: `sphere_box_one_round.rs`, `ring_over_ball_seam.rs`, `chart.rs`, the points of `box_sphere_cap`.
 - sampled: none new. retries: none. splits: none. pin-shape: departs, the pin keeps the split.
+
+## PF7806 holed faces as built (12-24): a missing flat face with holes is patched as one face
+
+- The pin's #37306. `patch_holes` filled every loop with a face of its own. A plate with a bore and no bottom came back with a disc
+  over the whole bottom and another over the bore's mouth: 8 faces for 7, the volume right by chance and the full check not clean; with
+  neither end, 4282.7 mm3 for 3717.3.
+- Now a loop that lies in the plane of another and inside it is a hole of the face that one bounds, and a loop inside such a hole bounds a
+  face of its own: an odd count of loops round it makes a hole (`patch::holed`). The pin places loops by polygons sampled from the
+  curves; here each outline is a face of its own edges and a point of the other loop is placed by its pcurves' enclosures
+  (`FaceRecord::contains_uv`). Four points along each side are tried, and a loop none of them places is filled alone, as before.
+- The shells round the holes are joined to the outline's. A hole whose wall is a sheet turned over runs the outline's way: it is run the
+  other way round, and the closing stitch turns the wall.
+- `Hole::item` counts the faces to make, no longer the loops: a group is one item, its edges the outline's, then the holes'.
+- Truth: each part's own closed form. One and two holes, one or both ends missing, a tube, a hole a hundredth from the rim, walls
+  of 0.5 to 1.8 on a radius of 100 with the seam turned, a part tilted and moved, each on its own forms and on nets; a pin
+  standing in the bore; the wall turned over. All failed on main.
+
+sampled: none. retries: none. slow-downs: a body with two or more open loops costs one small face per flat loop that another may lie in,
+and every pair of flat loops is compared; not measured. A body with one open loop costs nothing more.
