@@ -5787,8 +5787,8 @@ mod tests {
     #[test]
     fn a_turn_s_overlap_ends_where_the_circle_is_near() {
         use scx_curve::Circle;
-        use scx_num::frame::Frame;
-        use scx_num::units::{Length, Sense};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
         let tol = Resolution::default().zone().mm();
         let ce = Extent1d::new(0.0, TAU).unwrap();
         for r in [1.0, 1e6] {
