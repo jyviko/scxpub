@@ -7310,9 +7310,9 @@ mod reach_extent_tests {
         }
     }
 
-    /// The net bar of [`round_bars`] with the trim of its round's rim at height 0 a quadratic, held
-    /// by the pole `up` above the rim at its middle, and the rim, a circle square to the axis,
-    /// stating `states`.
+    /// The net bar of [`round_bars`] with the trim of its round's rim at height 0 bowed up the net,
+    /// `up` at its middle and nothing at its ends, its use stating `states`. The rim is a circle
+    /// square to the axis.
     fn rim_bowed(long: &Brep, open: FaceId, up: f64, states: f64) -> Brep {
         let doc = Document::default();
         let face = long.face(open).unwrap();
@@ -7337,55 +7337,68 @@ mod reach_extent_tests {
                     .map(|d| (d, surface.point(mid + d).z / step))
                     .max_by(|x, y| x.1.total_cmp(&y.1))
                     .unwrap();
-                let pole = mid + along * (up / (step * rise));
+                let peak = along * (up / (step * rise));
                 let (lo, hi) = (interval.min(), interval.max());
-                let knots = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap();
-                let poles = [a, pole, b].map(|p| [p.x, p.y]).to_vec();
+                // so many points that between them it keeps the circle's pace within 1e-6
+                let count = 1024;
+                let at: Vec<f64> = (0..=count)
+                    .map(|k| lo + (hi - lo) * f64::from(k) / f64::from(count))
+                    .collect();
+                let poles = at
+                    .iter()
+                    .map(|&t| {
+                        let s = (t - lo) / (hi - lo);
+                        let p = curve.point(t) + peak * (4.0 * s * (1.0 - s));
+                        [p.x, p.y]
+                    })
+                    .collect();
+                let knots = [&[lo], &at[..], &[hi]].concat();
+                let knots = KnotVector::new(1, knots).unwrap();
                 u.geom = scx_brep::UseGeom::Pcurve {
                     curve: Curve2::Nurbs(Arc::new(
                         NurbsCurve::<2>::new(knots, poles, None).unwrap(),
                     )),
                     interval: *interval,
                 };
+                u.bound = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(states)).unwrap(),
+                    basis: Basis::Measured,
+                }));
                 rims.push(u.edge);
             }
         }
         let [rim] = rims[..] else {
             panic!("one rim at height 0: {rims:?}");
         };
-        let geom = draft.edge_mut(rim).unwrap();
+        let rim = long.edge(rim).unwrap();
         let EdgeShape::Curve {
             curve: Curve::Circle(k),
             ..
-        } = &geom.shape
+        } = rim.shape()
         else {
-            panic!("the rim is a circle: {:?}", geom.shape);
+            panic!("the rim is a circle: {:?}", rim.shape());
         };
         assert!(k.frame().z().cross(Vec3::Z).length() == 0.0 && k.frame().origin().z == 0.0);
-        geom.accuracy = Some(Arc::new(Recorded {
-            acc: Accuracy::new(Length::from_mm(states)).unwrap(),
-            basis: Basis::Measured,
-        }));
         draft.finish(&doc).map_err(|u| u.cause).unwrap().0
     }
 
     /// What stands between two walls on an open net is the net's own trim, not the circle its edge
     /// is stored as: bowed up by twice the tolerance over a rim at height 0, within what the
-    /// edge states, it stands in the walls' way and neither ends square. With the trim on the
+    /// use states, it stands in the walls' way and neither ends square. With the trim on the
     /// circle the same loose statement is in nobody's way (row PF7518).
     #[test]
     fn a_trim_bowed_off_its_circle_stands_between_the_walls() {
         let [_, long] = round_bars();
         let (open, new, changed) = walls_in(&long, true);
         let tol = Document::default().resolution().xsect().mm();
-        for (up, want) in [(0.0, 2), (4.0 * tol, 0)] {
+        for (up, want) in [(0.0, 2), (2.0 * tol, 0)] {
             let body = rim_bowed(&long, open, up, 8.0 * tol);
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let mut work = beside_open(&body, new.clone(), open, &mut budget, &stop);
             work.widen(open).unwrap();
             work.read_open_rounds(&changed).unwrap();
             assert_eq!(work.rounds.len(), 1);
-            assert_eq!(work.steps(&changed).unwrap().len(), want, "pole {up} up");
+            assert_eq!(work.steps(&changed).unwrap().len(), want, "bowed {up}");
         }
     }
 

@@ -35,10 +35,10 @@
 //! zone of one, a certified bound; no other net is read as a round. Its rulings are read from their
 //! edges' lines, as its uv is not the cylinder's. Where its boundary runs is read from each use's
 //! image on the net ([`Image`]), never from the edge's stored curve: a trim may stand off that by
-//! all the accuracy the edge states. The open pieces of one cylinder
+//! all the accuracy the use states. The open pieces of one cylinder
 //! are one round, whatever each is held as.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 
 use std::collections::BTreeSet;
 
@@ -267,7 +267,7 @@ impl Trace {
 const HALVINGS: u32 = 8;
 
 /// The image of a use's pcurve on its face's surface, seen from the axis of `c`: the boundary the
-/// face has, whatever its edge's stored curve and stated accuracy are.
+/// face has, whatever its edge's stored curve and the accuracies stated are.
 #[derive(Debug, Clone)]
 struct Image {
     c: Cylinder,
@@ -712,6 +712,7 @@ impl Work<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
     use std::sync::Arc;
 
     use scx_curve::Line2;
