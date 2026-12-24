@@ -158,7 +158,7 @@ pub(super) fn parallel(
     }
 
     // The ranges in the plane, and the points where the generator meets it.
-    let spill = room / TANGENT_SINE;
+    let spill = at.spill();
     let mut ranges: Vec<[f64; 2]> = Vec::new();
     let mut touches: Vec<Met> = Vec::new();
     let mut roots: Vec<Found> = Vec::new();
@@ -282,15 +282,15 @@ pub(super) fn parallel(
     let mut points = Vec::new();
     let ends = leaving.into_iter().map(|(t, side)| (Met::at(t), side));
     let met = sols.into_iter().map(|m| (m, Approach::Above));
-    for (Met { t, reach, .. }, side) in met.chain(ends) {
+    for (m, side) in met.chain(ends) {
+        let Met { t, reach, .. } = m;
         let jet = curve.jet::<1>(t, side);
         let (q, d1) = (jet.point, jet.d[0]);
         let Some([va, vb]) = clip_line(uv(q), ev, [v0, v1], pe, tol) else {
             continue;
         };
         let near = at.gap(t) + reach;
-        let claimed = near <= tol;
-        if !claimed {
+        if !at.claims(&m) {
             return None;
         }
         let speed = d1.length();
@@ -433,6 +433,9 @@ struct Met {
     reach: f64,
     /// Whether `reach` is for a height whose side of the plane is not told.
     open: bool,
+    /// Whether it is the wall's own end, for a stretch at the plane to the coordinates' rounding
+    /// ([`Heights::rim`]).
+    rim: bool,
 }
 
 impl Met {
@@ -442,6 +445,7 @@ impl Met {
             t,
             reach: 0.0,
             open: false,
+            rim: false,
         }
     }
 }
@@ -574,7 +578,42 @@ impl Heights<'_> {
 
     /// Whether the line at `m` is proved within the tolerance of all it answers for.
     fn claims(&self, m: &Met) -> bool {
-        self.gap(m.t) + m.reach <= self.tol
+        let far = if m.rim { self.spill() } else { self.tol };
+        self.gap(m.t) + m.reach <= far
+    }
+
+    /// How far along itself the generator may stay within `room` of the plane where it leaves it at
+    /// the tangent angle.
+    fn spill(&self) -> f64 {
+        self.room / TANGENT_SINE
+    }
+
+    /// The wall's own end, for a stretch `over` from there on longer than the tolerance whose every
+    /// height is the rounding of the coordinates it is read from: a wall leaving the plane at its
+    /// end as a cube is, where the plane or its rulings are turned, on neither side of the plane that
+    /// anyone gave it for some 1e-5 (PF8063, SolidCraft #36862). No trim was meant to part what is
+    /// there, as past a strip's knot (PF7486). The line says how far the section may be from it, more
+    /// than the tolerance, and no more than a strip's end may be out ([`Self::spill`]).
+    fn rim(&self, over: [f64; 2]) -> Option<Met> {
+        self.fine.as_ref()?;
+        let [u0, u1] = self.sweep.u;
+        let t = match over {
+            [a, b] if a <= u0 && b < u1 => u0,
+            [a, b] if b >= u1 && a > u0 => u1,
+            _ => return None,
+        };
+        let f = self.plane.frame();
+        let off = rounding(*f.z(), f.origin(), self.sweep.generator.points());
+        if self.place(over).height.mag() > off {
+            return None;
+        }
+        let m = Met {
+            t,
+            reach: self.stands(t, over)?,
+            open: true,
+            rim: true,
+        };
+        self.claims(&m).then_some(m)
     }
 
     /// The places where the height may turn over `e` ([`Self::places`]), found on the heights to
@@ -716,6 +755,7 @@ impl Heights<'_> {
                     t,
                     reach: at.stands(t, over).ok_or(Left::Sign)?,
                     open: over != [t, t],
+                    rim: false,
                 })
             })
             .collect::<Result<Vec<_>, Left>>()?;
@@ -737,7 +777,13 @@ impl Heights<'_> {
             let t = knot.unwrap_or(0.5 * (x.t + y.t));
             let reach = self.stands(t, over)? + x.reach.max(y.reach);
             let open = x.open || y.open;
-            let m = Met { t, reach, open };
+            let rim = x.rim || y.rim;
+            let m = Met {
+                t,
+                reach,
+                open,
+                rim,
+            };
             self.claims(&m).then_some(m)
         };
         let mut each: Vec<Met> = Vec::with_capacity(sols.len());
@@ -757,7 +803,13 @@ impl Heights<'_> {
         {
             let reach = a.max(b) + first.reach.max(last.reach);
             let open = first.open || last.open;
-            let m = Met { t: u0, reach, open };
+            let rim = first.rim || last.rim;
+            let m = Met {
+                t: u0,
+                reach,
+                open,
+                rim,
+            };
             if self.claims(&m) {
                 each.pop();
                 if let Some(x) = each.first_mut() {
@@ -977,7 +1029,12 @@ impl Heights<'_> {
         let open = p.side().is_none();
         let left = if open { Left::Sign } else { Left::Unread };
         let reach = self.stands(t, over).ok_or(left)?;
-        Ok(Met { t, reach, open })
+        Ok(Met {
+            t,
+            reach,
+            open,
+            rim: false,
+        })
     }
 
     /// From a place `from` proved on a side to one at the plane to rounding, `to`, the height
@@ -1058,7 +1115,7 @@ impl Heights<'_> {
                 return Ok(None);
             };
             if !self.short(over[0], over[1]) {
-                return Err(Left::Sign);
+                return self.rim(over).map(Some).ok_or(Left::Sign);
             }
             self.contact(p, over).map(Some)
         };
@@ -1305,7 +1362,12 @@ impl Heights<'_> {
             } else {
                 (reach + self.drift - self.gap(t)).max(0.0)
             };
-            met.push(Met { t, reach, open });
+            met.push(Met {
+                t,
+                reach,
+                open,
+                rim: false,
+            });
         }
         Ok(met)
     }

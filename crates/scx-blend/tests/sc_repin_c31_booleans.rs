@@ -608,8 +608,9 @@ fn the_two_sides_of_a_flush_side_that_dips_add_up() {
 }
 
 /// #37335, the plate SolidCraft 0.69.0 left whole (`flush_side_that_dips_saved.rs`): a side flush with a box's
-/// top, 0.05 up at one control point and 1 down at the next. The box's top is the cut plate's seventh face, between
-/// the side's two flush ends.
+/// top, 0.05 up at one control point and 1 down at the next. The cut plate has its two flat ends, three straight
+/// sides, the spline side up to where it dips through, the box's top from there to where the side comes back flush, and
+/// the flush run, which stays the side's own: 8 faces. Solidcore takes the box's top along the flush run too, and has 7.
 #[test]
 fn a_side_that_dips_through_a_box_is_cut_level_with_its_top() {
     let mut points: Vec<[f64; 2]> = (0..16).map(|x| [f64::from(x), 0.0]).collect();
@@ -620,7 +621,7 @@ fn a_side_that_dips_through_a_box_is_cut_level_with_its_top() {
     let n = got.as_ref().map(faces).ok();
     none_of(vec![
         fault("cut", got, 89.999_717_181_382, 1e-6),
-        (n != Some(7)).then(|| format!("{n:?} faces, not 7")),
+        (n != Some(8)).then(|| format!("{n:?} faces, not 8")),
     ]);
 }
 
