@@ -1840,8 +1840,13 @@ const fn off_line(uv: Point2, (axis, at): (usize, f64)) -> f64 {
 
 /// The parameters of the support's point `p` beside its point at `uv`, by one step along the
 /// tangent plane there: `uv` itself where `p` is that point, or the partials do not span the
-/// plane. `p` is within the trace's bound of it, so what the step leaves is of that bound's
-/// square. No nearest point is sought, which could lie across a thin part's tip (row `PF7381`).
+/// plane. No nearest point is sought, which could lie across a thin part's tip (row `PF7381`).
+///
+/// The step's error is of second order in the distance only locally, where the support is regular
+/// and its partials well conditioned. No caller relies on it today: a line of the parameters
+/// ([`line_of`]) is read on nets and procedural supports alone, and a contact other than the
+/// traced foot is given on the five analytic kinds alone, so `uv` comes back. Should the two ever
+/// meet on one support, check the sign near a singular end first.
 fn params_at(s: &Surface, uv: Point2, p: Point3) -> Point2 {
     let d = p - s.point(uv);
     if d.length() == 0.0 {
