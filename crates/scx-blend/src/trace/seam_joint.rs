@@ -68,6 +68,9 @@ struct Read {
 /// perf: two centre solves for each link that ends at a seam's vertex, whatever its size;
 /// the path's plane is solved only at a joint that takes it.
 ///
+/// Answers the links it cut. Each such ball is grown to its size step by step ([`super::Run::grown`]),
+/// so the runs on them owe that.
+///
 /// # Errors
 ///
 /// The budget's and the stop's, and those of reading the links' topology.
@@ -83,13 +86,14 @@ pub(super) fn cut_seams(
     out: &mut [[Option<EndPlane>; 2]],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), TraceError> {
+) -> Result<Vec<usize>, TraceError> {
+    let mut done = Vec::new();
     if section != Section::Circle {
-        return Ok(());
+        return Ok(done);
     }
     let joints = seam_joints(body, chain, size_of)?;
     if joints.is_empty() {
-        return Ok(());
+        return Ok(done);
     }
     let mut reads = Vec::with_capacity(chain.links().len());
     for (k, link) in chain.links().iter().enumerate() {
@@ -159,11 +163,12 @@ pub(super) fn cut_seams(
             cuts.push((kx, xend, c, if d.dot(dx) < 0.0 { -t } else { t }));
         }
         if cuts.is_empty() {
-            return Ok(());
+            return Ok(done);
         }
         for (k, end, c, n) in cuts {
             if let Some(slot) = out.get_mut(k).and_then(|s| s.get_mut(end)) {
                 *slot = Some((c, n));
+                done.push(k);
             }
             let ball = reads.get_mut(k).and_then(Option::as_mut);
             if let Some(ball) = ball.and_then(|r| r.balls.get_mut(end)) {

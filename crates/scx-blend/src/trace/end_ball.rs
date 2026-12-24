@@ -15,7 +15,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
-use scx_surface::blend::{StationError, Support};
+use scx_surface::blend::Support;
 
 use super::radial::EndPlane;
 use super::{ABOVE, CENTRE_TURN, centre_on};
@@ -29,11 +29,7 @@ pub(super) const FINEST: f64 = 1.0 / 4096.0;
 /// step: a choice of method (a longer way off is a step to halve, or another ball).
 const OFF_STEP: f64 = 0.5;
 
-/// The least cosine between two balls' normals at a support for their feet to be one: a choice
-/// of method. Balls of one centre with feet further apart are told by [`grown`].
-const ONE_FOOT: f64 = 1.0 - 1e-6;
-
-/// The least sine between the supports' normals an edge's sense is read at, as [`centre_on`]'s
+/// The least sine between the supports' normals the edge's sense is read at, as [`centre_on`]'s
 /// corner asks.
 const TANGENT: f64 = 1e-6;
 
@@ -43,19 +39,17 @@ pub(super) enum NoSpine {
     /// A centre along it is not found, or the march does not reach the link's end.
     Missed,
     /// Which ball of the plane at the edge's parameter `t`, an end of the link, is the round's
-    /// is not decided.
+    /// is not decided, or the march did not arrive at it.
     End { t: f64 },
 }
 
 impl NoSpine {
-    /// The refusal of the undecided end on `edge`; `None` where a centre is only not found.
+    /// The refusal of the undecided end on `edge` ([`TraceError::EndBall`]); `None` where a
+    /// centre is only not found.
     pub(super) fn undecided(self, edge: EdgeId) -> Option<TraceError> {
         match self {
             Self::Missed => None,
-            Self::End { t } => Some(TraceError::Station {
-                edge,
-                cause: StationError::Undecided { t, residual: None },
-            }),
+            Self::End { t } => Some(TraceError::EndBall { edge, t }),
         }
     }
 }
@@ -69,23 +63,67 @@ pub(super) struct EndBall {
     pub(super) feet: [Point2; 2],
 }
 
-/// The end's plane holds balls, and which is the round's is not decided.
+/// What an end's plane holds.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum End {
+    /// The ball whose centre the plane was given by.
+    Given(EndBall),
+    /// The edge [`grown`] to its ball: sampled, and owed by a run that ends on it.
+    Grown(EndBall),
+    /// A ball touching both supports where the edge itself is not on both (a piece rolled onto
+    /// the next face), so there is nothing to grow. It is the round's only where a march from a
+    /// ball that is the round's comes to it.
+    Near(EndBall),
+    /// The supports stand tangent at the edge there, to [`TANGENT`]: the plane holds no corner
+    /// of theirs, and the round runs out in it.
+    Tangent,
+}
+
+impl End {
+    /// The round's own ball, where the plane alone tells it.
+    pub(super) const fn ball(self) -> Option<EndBall> {
+        match self {
+            Self::Given(b) | Self::Grown(b) => Some(b),
+            Self::Near(_) | Self::Tangent => None,
+        }
+    }
+
+    /// The centre a march that ends in the plane must come to; `None` at a tangent end.
+    pub(super) const fn centre(self) -> Option<Point3> {
+        match self {
+            Self::Given(b) | Self::Grown(b) | Self::Near(b) => Some(b.centre),
+            Self::Tangent => None,
+        }
+    }
+}
+
+/// Why an end's plane gives no [`End`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Undecided;
+pub(super) enum NoEnd {
+    /// No ball is found in it.
+    Empty,
+    /// It holds one, and that it is the round's is not decided.
+    Undecided,
+}
 
 /// The round's ball in `plane` at a link's end, whose edge runs through `edge` (a point and
-/// its direction). It is solved from both `seeds`, the link's middle feet and the feet of the
-/// plane's own point:
+/// its direction):
 ///
 /// - a plane given by a ball's centre (a section two links share) holds that ball;
-/// - where both seeds give one ball, on the same feet and passing the plane the edge's way
-///   ([`turned_over`]), it is that one;
 /// - else it is the ball [`grown`] from the edge.
 ///
-/// `Ok(None)` where neither seed finds a ball (the supports turn tangent there).
+/// The `seeds`, the link's middle feet and the feet of the plane's own point, only say whether
+/// the plane holds a ball at all, and which one to come to where the edge is not on both
+/// supports. That the two give one ball does not make it the round's: a further piece of a
+/// support that runs along the near one, shifted, holds a ball with the same normals and the
+/// same sense, and both seeds can reach it (review 1248V).
 ///
-/// perf: PF7410: two centre solves and the edge's feet at an end, and the growth only where the
-/// two differ.
+/// perf: PF7410: up to three centre solves and the edge's feet at an end, and the growth, eight
+/// steps where none is halved.
+///
+/// # Errors
+///
+/// [`NoEnd`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn end_ball(
     supports: &[Support; 2],
@@ -97,7 +135,7 @@ pub(super) fn end_ball(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<EndBall>, Undecided> {
+) -> Result<End, NoEnd> {
     let (a, _) = plane;
     let mut from = |feet: Option<[Point2; 2]>| {
         solved(supports, feet?, offsets, a, plane, scale, aim, budget, stop)
@@ -198,46 +236,40 @@ fn pick(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<EndBall>, Undecided> {
+) -> Result<End, NoEnd> {
     // two centres each within `aim` of the true one
-    let one = |x: Point3, y: Point3| (x - y).length() <= 2.0 * aim;
-    if let Some(known) = own.filter(|b| one(b.centre, plane.0)) {
-        return Ok(Some(known));
+    if let Some(known) = own.filter(|b| (b.centre - plane.0).length() <= 2.0 * aim) {
+        return Ok(End::Given(known));
     }
-    match (middle, own) {
-        (None, None) => return Ok(None),
-        (Some(m), Some(o))
-            if one(m.centre, o.centre)
-                && same_feet(supports, m.feet, o.feet)
-                && !turned_over(supports, m, edge, plane, budget, stop) =>
-        {
-            return Ok(Some(m));
-        }
-        _ => {}
+    let stopped = match grown(supports, offsets, edge, plane, scale, aim, budget, stop) {
+        Ok(ball) => return Ok(End::Grown(ball)),
+        Err(stopped) => stopped,
+    };
+    match (stopped, own.or(middle)) {
+        (Stopped::Tangent, _) => Ok(End::Tangent),
+        (Stopped::OffEdge, Some(ball)) => Ok(End::Near(ball)),
+        (_, None) => Err(NoEnd::Empty),
+        (Stopped::Lost, Some(_)) => Err(NoEnd::Undecided),
     }
-    grown(supports, offsets, edge, plane, scale, aim, budget, stop)
-        .map(Some)
-        .ok_or(Undecided)
 }
 
-/// Whether `ball` has `m0 x m1` against the edge's own way through its plane: then a fold lies
-/// between it and the edge, and it is another branch's ([`grown`]). `false` where the edge has
-/// no such sense to read (the supports tangent there, or `edge` not on both).
-fn turned_over(
-    supports: &[Support; 2],
-    ball: EndBall,
-    (p, d): (Point3, Vec3),
-    (_, n): EndPlane,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> bool {
-    let Some([m0, m1]) =
-        edge_feet(supports, p, budget, stop).and_then(|feet| normals(supports, feet))
-    else {
-        return false;
-    };
-    let t = m0.cross(m1);
-    t.length() > TANGENT && d.dot(n) > 0.0 && t.dot(d) * ball.tangent.dot(n) < 0.0
+/// Where a march that crosses its last plane ends: at `found`, the ball solved there from the
+/// march's last one, where the centres' path (`sense` its way against `m0 x m1`, `tan` its
+/// tangent before) does not turn back and it is the ball `to` the link is to end on. `None`
+/// where no ball was solved, or it is another. `to` is `None` at an end where the supports turn
+/// tangent ([`End::Tangent`]).
+pub(super) fn arrived(
+    found: Option<EndBall>,
+    to: Option<Point3>,
+    sense: f64,
+    tan: Vec3,
+    aim: f64,
+) -> Option<(Point3, Vec3)> {
+    let ball = found?;
+    let t = ball.tangent * sense;
+    // each within `aim` of the one centre
+    let there = to.is_none_or(|c| (ball.centre - c).length() <= 2.0 * aim);
+    (there && t.dot(tan) >= 0.0).then_some((ball.centre, t))
 }
 
 /// The feet of the edge's point `p` on both supports.
@@ -259,20 +291,23 @@ fn edge_feet(
     Some(feet)
 }
 
-/// Whether two balls of one centre touch both supports at the same feet, by their normals.
-fn same_feet(supports: &[Support; 2], x: [Point2; 2], y: [Point2; 2]) -> bool {
-    match (normals(supports, x), normals(supports, y)) {
-        (Some(a), Some(b)) => a.iter().zip(b).all(|(m, k)| m.dot(k) >= ONE_FOOT),
-        _ => false,
-    }
-}
-
 /// The supports' unit normals toward the ball at `feet`.
 fn normals(supports: &[Support; 2], [u0, u1]: [Point2; 2]) -> Option<[Vec3; 2]> {
     let [s0, s1] = supports;
     let at =
         |s: &Support, uv: Point2| Some(s.surface().normal(uv, ABOVE)?.as_vec() * s.side().sign());
     Some([at(s0, u0)?, at(s1, u1)?])
+}
+
+/// Why [`grown`] gives no ball.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stopped {
+    /// The edge's point is not on both supports.
+    OffEdge,
+    /// The supports are tangent at it.
+    Tangent,
+    /// The growth folds, or loses the ball, before the asked size.
+    Lost,
 }
 
 /// The edge at `p`, running along `d`, grown to the ball of the asked size in `plane`: the
@@ -285,8 +320,13 @@ fn normals(supports: &[Support; 2], [u0, u1]: [Point2; 2]) -> Option<[Vec3; 2]> 
 /// - `(m0 x m1) . n` keeps its sign: it is zero where the family folds, and two balls on
 ///   either side of a fold have it opposite.
 ///
-/// Else the step is halved, down to [`FINEST`] of the size; `None` there. The steps are
-/// sampled: nothing between two of them is proved.
+/// Else the step is halved, down to [`FINEST`] of the size, and it is lost there. The steps are
+/// sampled: nothing between two of them is proved, and a run on a spine that ends on this ball
+/// owes it ([`scx_num::cert::Owed::EndBallGrown`]).
+///
+/// # Errors
+///
+/// [`Stopped`].
 #[allow(clippy::too_many_arguments)]
 fn grown(
     supports: &[Support; 2],
@@ -297,32 +337,35 @@ fn grown(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<EndBall> {
-    let (d, n) = (d.normalized()?.as_vec(), n.normalized()?.as_vec());
+) -> Result<EndBall, Stopped> {
+    use Stopped::{Lost, OffEdge, Tangent};
+    let (d, n) = (
+        d.normalized().ok_or(Lost)?.as_vec(),
+        n.normalized().ok_or(Lost)?.as_vec(),
+    );
     // carried between the two, a plane faced against the edge would pass through none
     if !(d.dot(n) > 0.0) {
-        return None;
+        return Err(Lost);
     }
     let size = offsets[0].abs().max(offsets[1].abs());
-    let feet = edge_feet(supports, p, budget, stop)?;
+    let feet = edge_feet(supports, p, budget, stop).ok_or(OffEdge)?;
     // an end that is not on both supports is no edge of theirs: nothing to grow
     let on = |s: &Support, at: Point2| (s.surface().point(at) - p).length() <= FINEST * size;
     if !supports.iter().zip(feet).all(|(s, at)| on(s, at)) {
-        return None;
+        return Err(OffEdge);
     }
     let (across, turn) = (a - p, n - d);
     let plane = |share: f64| (p + across * share, d + turn * share);
-    let mut m = normals(supports, feet)?;
-    let sense = {
-        let along = m[0].cross(m[1]).normalized()?.as_vec().dot(d);
-        if along == 0.0 {
-            return None;
-        }
-        along.signum()
-    };
+    let mut m = normals(supports, feet).ok_or(Lost)?;
+    let along = m[0].cross(m[1]);
+    if !(along.length() > TANGENT) {
+        return Err(Tangent);
+    }
+    let along = along * (1.0 / along.length());
+    let sense = if along.dot(d) < 0.0 { -1.0 } else { 1.0 };
     let mut ball = EndBall {
         centre: p,
-        tangent: m[0].cross(m[1]).normalized()?.as_vec(),
+        tangent: along,
         feet,
     };
     let (mut share, mut step) = (0.0, GROWN);
@@ -334,7 +377,7 @@ fn grown(
         let along = m0.cross(m1);
         let det = normal.dot(along);
         if !(det * sense > 0.0) {
-            return None;
+            return Err(Lost);
         }
         let carried = normal.dot(across) - turn.dot(ball.centre - at);
         let rate =
@@ -344,7 +387,7 @@ fn grown(
         let ahead = rate * (next - share);
         let guess = ball.centre + ahead;
         let (at, normal) = plane(next);
-        budget.charge(1).ok()?;
+        budget.charge(1).map_err(|_| Lost)?;
         let taken = solved(
             supports,
             ball.feet,
@@ -370,10 +413,10 @@ fn grown(
                 step = f64::min(2.0 * step, GROWN);
             }
             None if step > FINEST && !stop.is_set() => step *= 0.5,
-            None => return None,
+            None => return Err(Lost),
         }
     }
-    Some(ball)
+    Ok(ball)
 }
 
 #[cfg(test)]
@@ -388,8 +431,8 @@ mod tests {
     use scx_num::vector2d::Vec2;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    use scx_surface::Plane;
     use scx_surface::blend::Side;
+    use scx_surface::{Cylinder, Plane};
 
     use super::*;
 
@@ -402,33 +445,46 @@ mod tests {
     /// to the right from the edge at the origin. Straight along z over [0, 40], or `bent` by a
     /// quarter turn about the axis at x = -[`AXIS`]. The ball is above the plane, below the graph.
     fn section(bent: bool) -> [Support; 2] {
+        wedge(bent, &[(-6.0, 5.88), (-0.1, -0.02), (20.0, 4.0)], &[0.3])
+    }
+
+    /// Review 1248V's section: the same wedge, the graph's unused part y = 0.2 x + 3 up to
+    /// x = -3, joined straight to the wedge's at x = -0.1. The ball there has the wedge's own
+    /// normals and sense, 15 to its left.
+    fn shifted(bent: bool) -> [Support; 2] {
+        let profile = [(-8.0, 1.4), (-3.0, 2.4), (-0.1, -0.02), (20.0, 4.0)];
+        wedge(bent, &profile, &[0.2, 0.4])
+    }
+
+    /// The plane y = 0 under the graph through `profile`, a corner at each of `corners`.
+    fn wedge(bent: bool, profile: &[(f64, f64)], corners: &[f64]) -> [Support; 2] {
         let on = |s: Surface| {
             let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
             Support::new(Arc::new(s), Side::Front, Curve2::Line(rail))
         };
         let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap());
-        let profile = [(-6.0, 5.88), (-0.1, -0.02), (20.0, 4.0)];
-        let u = KnotVector::new(1, vec![0.0, 0.0, 0.3, 1.0, 1.0]).unwrap();
+        let rows = profile.len();
+        let u = KnotVector::new(1, [&[0.0, 0.0], corners, &[1.0, 1.0]].concat()).unwrap();
         let mut points = Vec::new();
         let (v, weights) = if bent {
             let half = 0.5_f64.sqrt();
-            for (x, y) in profile {
+            for &(x, y) in profile {
                 let rho = AXIS + x;
                 points.extend([[x, y, 0.0], [x, y, rho], [-AXIS, y, rho]]);
             }
-            let w = [1.0, half, 1.0].repeat(3);
+            let w = [1.0, half, 1.0].repeat(rows);
             (
                 KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-                Some(Net::new(3, 3, w).unwrap()),
+                Some(Net::new(rows, 3, w).unwrap()),
             )
         } else {
-            for (x, y) in profile {
+            for &(x, y) in profile {
                 points.extend([[x, y, 0.0], [x, y, 40.0]]);
             }
             (KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(), None)
         };
         let across = if bent { 3 } else { 2 };
-        let net = Net::new(3, across, points).unwrap();
+        let net = Net::new(rows, across, points).unwrap();
         let graph = NurbsSurface::new(u, v, net, weights).unwrap();
         [
             on(Surface::Plane(plane)),
@@ -458,11 +514,14 @@ mod tests {
         }
     }
 
-    /// The wedge's own centre and the other one, by x: both have y = 1, and 1 from each piece.
-    fn centres() -> [f64; 2] {
+    /// The wedge's own centre by x, and the other one of [`section`] and of [`shifted`]: all
+    /// have y = 1, and stand 1 from their piece of the graph.
+    fn centres() -> [f64; 3] {
+        let slope = 1.04_f64.sqrt();
         [
-            (1.0 + 1.04_f64.sqrt()) / 0.2,
+            (1.0 + slope) / 0.2,
             -1.12 - core::f64::consts::SQRT_2,
+            (1.0 + slope - 3.0) / 0.2,
         ]
     }
 
@@ -492,129 +551,236 @@ mod tests {
         }
     }
 
-    /// Row PF7410 (review 1237X): the section holds two balls with the asked offsets, their feet
-    /// the nearest on both supports, and the wrong one is four times nearer the edge. Whichever
-    /// seeds gave which, and where both gave the wrong one, the ball picked is the wedge's.
+    /// Row PF7410 (reviews 1237X, 1248V): each section holds two balls with the asked offsets,
+    /// their feet the nearest on both supports, the wrong one nearer the edge; in the second
+    /// its normals and its sense are the right one's too. Whichever seeds gave which, and where
+    /// both gave the wrong one, the ball picked is the wedge's, grown from the edge.
     #[test]
     fn the_ball_picked_is_the_one_linked_to_the_edge_not_the_nearest() {
-        let supports = section(false);
-        let [x, wrong] = centres();
-        assert!(wrong.abs() * 3.9 < x);
-        let (right, wrong) = (ball_at(&supports, x, 7.0), ball_at(&supports, wrong, 7.0));
-        let p = Point3::new(0.0, 0.0, 7.0);
-        for d in [Vec3::Z, -Vec3::Z] {
-            for (i, found) in [
-                [Some(wrong), Some(right)],
-                [Some(right), Some(wrong)],
-                [Some(wrong), None],
-                [None, Some(wrong)],
-                [Some(wrong), Some(wrong)],
-                [Some(right), Some(right)],
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let got = pick(
-                    &supports,
-                    found,
-                    [1.0, 1.0],
-                    (p, d),
-                    (p, d),
-                    1.0,
-                    AIM,
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                );
-                let c = got.unwrap().unwrap().centre;
-                assert!((c - Point3::new(x, 1.0, 7.0)).length() <= AIM, "{i}: {c:?}");
+        let [x, turned, shift] = centres();
+        for (supports, wrong) in [(section(false), turned), (shifted(false), shift)] {
+            assert!(wrong.abs() * 2.0 < x);
+            let (right, wrong) = (ball_at(&supports, x, 7.0), ball_at(&supports, wrong, 7.0));
+            let p = Point3::new(0.0, 0.0, 7.0);
+            for d in [Vec3::Z, -Vec3::Z] {
+                for (i, found) in [
+                    [Some(wrong), Some(right)],
+                    [Some(right), Some(wrong)],
+                    [Some(wrong), None],
+                    [None, Some(wrong)],
+                    [Some(wrong), Some(wrong)],
+                    [Some(right), Some(right)],
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let got = pick(
+                        &supports,
+                        found,
+                        [1.0, 1.0],
+                        (p, d),
+                        (p, d),
+                        1.0,
+                        AIM,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    );
+                    let Ok(End::Grown(ball)) = got else {
+                        panic!("{i}: {got:?}");
+                    };
+                    let c = ball.centre;
+                    assert!((c - Point3::new(x, 1.0, 7.0)).length() <= AIM, "{i}: {c:?}");
+                }
             }
         }
     }
 
-    /// A plane given by a ball's own centre holds that ball, whatever the other seed gives; one
-    /// whose edge is not on the supports has nothing to grow from: not decided.
+    /// The second section's two balls cannot be told by their normals or their sense.
     #[test]
-    fn a_plane_given_by_its_ball_keeps_it_and_one_off_the_edge_is_undecided() {
+    fn a_shifted_piece_holds_a_ball_of_the_same_normals_and_sense() {
+        let supports = shifted(false);
+        let [x, _, shift] = centres();
+        let (a, b) = (ball_at(&supports, x, 7.0), ball_at(&supports, shift, 7.0));
+        assert!((a.centre - b.centre).length() > 14.9);
+        assert!(a.tangent.dot(b.tangent) > 1.0 - 1e-12);
+        let (m, k) = (
+            normals(&supports, a.feet).unwrap(),
+            normals(&supports, b.feet).unwrap(),
+        );
+        assert!(m.iter().zip(k).all(|(m, k)| m.dot(k) > 1.0 - 1e-12));
+    }
+
+    /// A plane given by a ball's own centre holds that ball, whatever the other seed gives, and
+    /// nothing is grown; one whose edge is not on the supports has nothing to grow from, and
+    /// says only which ball is there; one with no ball at all is empty.
+    #[test]
+    fn a_plane_given_by_its_ball_keeps_it_and_one_off_the_edge_decides_none() {
         let supports = section(false);
-        let [x, wrong] = centres();
+        let [x, wrong, _] = centres();
         let (right, wrong) = (ball_at(&supports, x, 7.0), ball_at(&supports, wrong, 7.0));
-        let ask = |edge: Point3, point: Point3| {
+        let ask = |found: [Option<EndBall>; 2], point: Point3| {
             pick(
                 &supports,
-                [Some(wrong), Some(right)],
+                found,
                 [1.0, 1.0],
-                (edge, Vec3::Z),
+                (Point3::new(3.0, 0.0, 7.0), Vec3::Z),
                 (point, Vec3::Z),
                 1.0,
                 AIM,
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
-            .map(|b| b.unwrap().centre)
         };
         let off = Point3::new(3.0, 0.0, 7.0);
-        assert_eq!(ask(off, right.centre), Ok(right.centre));
-        assert_eq!(ask(off, off), Err(Undecided));
+        let both = [Some(wrong), Some(right)];
+        let given = ask(both, right.centre);
+        assert!(
+            matches!(given, Ok(End::Given(b)) if b.centre == right.centre),
+            "{given:?}"
+        );
+        let near = ask(both, off);
+        assert!(matches!(near, Ok(End::Near(_))), "{near:?}");
+        assert!(near.unwrap().ball().is_none());
+        assert_eq!(ask([None, None], off).unwrap_err(), NoEnd::Empty);
     }
 
-    /// The march of that section, straight and bent, whole and split in two, each way along the
+    /// A march ends only on a ball solved in its last plane, and on the link's own: not where
+    /// none is solved there (its last centre within a step of the plane is no arrival), not on
+    /// another ball of the plane, and not where the path has turned back.
+    #[test]
+    fn a_march_arrives_only_at_the_ball_it_is_to_end_on() {
+        let supports = shifted(false);
+        let [x, _, shift] = centres();
+        let (right, wrong) = (ball_at(&supports, x, 7.0), ball_at(&supports, shift, 7.0));
+        let (to, t) = (Some(right.centre), right.tangent);
+        assert_eq!(arrived(None, to, 1.0, t, AIM), None);
+        assert_eq!(arrived(None, None, 1.0, t, AIM), None);
+        assert_eq!(arrived(Some(wrong), to, 1.0, t, AIM), None);
+        assert_eq!(arrived(Some(right), to, 1.0, -t, AIM), None);
+        let at = Some((right.centre, t));
+        assert_eq!(arrived(Some(right), to, 1.0, t, AIM), at);
+        assert_eq!(arrived(Some(right), None, 1.0, t, AIM), at);
+        assert_eq!(
+            arrived(Some(right), to, -1.0, -t, AIM),
+            Some((right.centre, -t))
+        );
+    }
+
+    /// The march of `supports` over `span` of the straight or bent wedge's edge, from middle
+    /// feet under section coordinate `seed`.
+    fn marched(
+        supports: &[Support; 2],
+        curve: &Curve,
+        span: [f64; 2],
+        (bent, seed): (bool, f64),
+        r: f64,
+    ) -> Result<super::super::Centres, NoSpine> {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mid = curve.point(0.5 * (span[0] + span[1]));
+        // the section's x direction there: from the axis, or x itself
+        let out = if bent {
+            (mid - Point3::new(-AXIS, 0.0, 0.0)) * (1.0 / AXIS)
+        } else {
+            Vec3::X
+        };
+        let feet = edge_feet(supports, mid + out * seed + Vec3::Y, &mut budget, &stop).unwrap();
+        super::super::open_centre_spine(
+            curve,
+            span,
+            supports,
+            feet,
+            [r, r],
+            None,
+            [None, None],
+            false,
+            AIM,
+            &mut budget,
+            &stop,
+        )
+    }
+
+    /// The march of both sections, straight and bent, whole and split in two, each way along the
     /// edge, from middle feet on either piece of the graph: the wedge's centres from end to end,
-    /// and the two halves meet on one ball.
+    /// the two halves meet on one ball, and the ends' growth is told.
     #[test]
     fn a_centre_spine_keeps_to_the_wedge_it_rounds() {
-        let [x, wrong] = centres();
+        let [x, turned, shift] = centres();
         for (bent, back) in [(false, false), (false, true), (true, false), (true, true)] {
-            let supports = section(bent);
             let (curve, [ta, tb]) = edge(bent, back);
             let tm = 0.5 * (ta + tb);
-            for (span, seed) in [[ta, tb], [ta, tm], [tm, tb]]
-                .into_iter()
-                .flat_map(|span| [(span, x), (span, wrong)])
-            {
+            for (supports, wrong) in [(section(bent), turned), (shifted(bent), shift)] {
+                for (span, seed) in [[ta, tb], [ta, tm], [tm, tb]]
+                    .into_iter()
+                    .flat_map(|span| [(span, x), (span, wrong)])
+                {
+                    let got = marched(&supports, &curve, span, (bent, seed), 1.0);
+                    let at = format!("bent {bent}, back {back}, {span:?}, seed {seed}");
+                    let got = got.unwrap_or_else(|no| panic!("{at}: {no:?}"));
+                    assert!(got.grown, "{at}");
+                    let spine = got.spine;
+                    for i in 0..=64 {
+                        let c = spine.point(span[0] + (span[1] - span[0]) * f64::from(i) / 64.0);
+                        let across = if bent {
+                            fmath::hypot(c.x + AXIS, c.z) - AXIS
+                        } else {
+                            c.x
+                        };
+                        assert!(
+                            (across - x).abs() <= 3.0 * AIM && (c.y - 1.0).abs() <= 3.0 * AIM,
+                            "{at}: {c:?}"
+                        );
+                    }
+                    for t in span {
+                        let p = curve.point(t);
+                        let d = curve.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
+                        let off = (spine.point(t) - p).dot(d) / d.length();
+                        assert!(off.abs() <= AIM, "{at}: {off} off the end plane");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The plane y = 0 inside a bore of radius 5 along z meet square at (-5, 0). A ball between
+    /// them fits up to 2.5, by `(5 - r)^2 = x^2 + r^2`. At 2 its centre is the one of
+    /// `x = -sqrt(5)`, the edge's side; at 3 the end's plane holds none, both seeds fail, and
+    /// there is no spine: a regular end is not reached by its plane alone.
+    #[test]
+    fn a_regular_end_with_no_ball_is_not_reached() {
+        let on = |s: Surface, side: Side| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), side, Curve2::Line(rail))
+        };
+        let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap());
+        let bore = Cylinder::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let supports = [
+            on(Surface::Plane(plane), Side::Front),
+            on(Surface::Cylinder(bore), Side::Back),
+        ];
+        for (from, d) in [(0.0, Vec3::Z), (40.0, -Vec3::Z)] {
+            let p = Point3::new(-5.0, 0.0, from);
+            let ask = |r: f64| {
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                let mid = curve.point(0.5 * (span[0] + span[1]));
-                // the section's x direction there: from the axis, or x itself
-                let out = if bent {
-                    (mid - Point3::new(-AXIS, 0.0, 0.0)) * (1.0 / AXIS)
-                } else {
-                    Vec3::X
-                };
-                let feet =
-                    edge_feet(&supports, mid + out * seed + Vec3::Y, &mut budget, &stop).unwrap();
-                let got = super::super::open_centre_spine(
-                    &curve,
-                    span,
+                let own = edge_feet(&supports, p, &mut budget, &stop);
+                end_ball(
                     &supports,
-                    feet,
-                    [1.0, 1.0],
-                    None,
-                    [None, None],
-                    false,
+                    [own, own],
+                    [r, r],
+                    (p, d),
+                    (p, d),
+                    40.0,
                     AIM,
                     &mut budget,
                     &stop,
-                );
-                let at = format!("bent {bent}, back {back}, {span:?}, seed {seed}");
-                let spine = got.unwrap_or_else(|no| panic!("{at}: {no:?}")).spine;
-                for i in 0..=64 {
-                    let c = spine.point(span[0] + (span[1] - span[0]) * f64::from(i) / 64.0);
-                    let across = if bent {
-                        fmath::hypot(c.x + AXIS, c.z) - AXIS
-                    } else {
-                        c.x
-                    };
-                    assert!(
-                        (across - x).abs() <= 3.0 * AIM && (c.y - 1.0).abs() <= 3.0 * AIM,
-                        "{at}: {c:?}"
-                    );
-                }
-                for t in span {
-                    let p = curve.point(t);
-                    let d = curve.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
-                    let off = (spine.point(t) - p).dot(d) / d.length();
-                    assert!(off.abs() <= AIM, "{at}: {off} off the end plane");
-                }
-            }
+                )
+            };
+            let c = ask(2.0).unwrap().ball().unwrap().centre;
+            let truth = Point3::new(-5.0_f64.sqrt(), 2.0, from);
+            assert!((c - truth).length() <= AIM, "{c:?}");
+            assert_eq!(ask(3.0).unwrap_err(), NoEnd::Empty);
+            let edge = Curve::Line(Line::new(p, d).unwrap());
+            let got = marched(&supports, &edge, [0.0, 40.0], (false, 2.0), 3.0);
+            assert!(got.is_err());
         }
     }
 
@@ -685,7 +851,7 @@ mod tests {
                         &mut budget,
                         &stop,
                     );
-                    let c = got.unwrap().unwrap().centre;
+                    let c = got.unwrap().ball().unwrap().centre;
                     assert!((c - truth).length() <= AIM, "{side} from {end}: {c:?}");
                     let one = solved(
                         &supports,
