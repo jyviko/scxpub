@@ -2318,19 +2318,18 @@ fn a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises() {
         let (c, ce) = along(0.5 * TOL);
         let got = hits(&c, &ce, &s, &se);
         let got = got.unwrap_or_else(|e| panic!("{fast} {swap}: {e:?}"));
-        // Within `tol` of the face to `hypot(z, off) = tol`, `t = 2 + sqrt(0.75e-6)`; read
-        // to `|delta| + reach past the side <= tol`, `z <= tol - off`, `t = 2 + sqrt(0.5e-6)`
-        // (cb-review-1, PF2739: the side read by the sum, not the hypotenuse; before, the
-        // run went on to `z = tol`, 1.12 tol from the face).
+        // The last span rises as `z = (t - 2)^2` from half a tolerance past the side, so it is
+        // within `tol` of the face to `hypot(z, tol / 2) = tol`: `z = sqrt(3) / 2 tol`,
+        // `t = 2 + sqrt(sqrt(3) / 2 tol)`, the distance read to a 64th of `tol`, so `z` to a 32nd (row PF2812; before, to
+        // `|delta| + reach past the side <= tol`, `z <= tol / 2`).
         let [[lo, hi]] = stretches(&got)[..] else {
             panic!("{fast} {swap}: {got:?}");
         };
-        let (short, truth) = (2.0 + 0.5e-6_f64.sqrt(), 2.0 + 0.75e-6_f64.sqrt());
+        let rise = |z: f64| 2.0 + (z * TOL).sqrt();
+        let least = rise(0.75_f64.sqrt() - 1.0 / 32.0);
+        let most = rise(0.75_f64.sqrt() + 1.0 / 32.0);
         assert!(lo.abs() <= 4.0 * TOL, "{fast} {swap}: {got:?}");
-        assert!(
-            short - 4.0 * TOL <= hi && hi <= truth + 4.0 * TOL,
-            "{fast} {swap}: {got:?}"
-        );
+        assert!(least <= hi && hi <= most, "{fast} {swap}: {got:?}");
         let (c, ce) = along(3.0 * TOL);
         // only about its start, as a point or a short overlap
         let got = hits(&c, &ce, &s, &se).unwrap();
@@ -2339,6 +2338,90 @@ fn a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises() {
             CurveSurfaceHit::Point { t, .. } => *t,
         };
         assert!(got.iter().all(|h| end(h) < 1.0), "{fast} {swap}: {got:?}");
+    }
+}
+
+/// The flat rectangle `[0, 0.051] x [0, 0.01]` as a quadratic patch whose middle row across its
+/// long way is at `x = 0.0005`: `x = 0.001 u + 0.05 u^2`, so past `u = 0` the patch slows down;
+/// or at 0.0255, where it runs evenly. The same in `v` where `swap`.
+fn slowing(even: bool, swap: bool) -> (Surface, Extent2d) {
+    let xs = [0.0, if even { 0.0255 } else { 0.0005 }, 0.051];
+    let ys = [0.0, 0.005, 0.01];
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = (0..9)
+        .map(|n| (n / 3, n % 3))
+        .map(|(a, b)| if swap { (b, a) } else { (a, b) })
+        .map(|(i, j)| [xs[i], ys[j], 0.0])
+        .collect();
+    let s = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    (s.into(), Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+}
+
+/// A line along the side `x = 0` of a flat patch, `off` tolerances past it: on the patch over
+/// its whole length to one tolerance, and not at all past that, however the patch's own
+/// parameter runs on past the side (row PF2812, a reviewer's pair). `x = 0.001 u + 0.05 u^2` has
+/// its foot 0.98 tolerances out at `u = -0.0010334`, where the reach read from the partials
+/// nearer the side was 0.0010010: the line was dropped with no proof.
+#[test]
+fn a_line_past_a_side_the_patch_slows_down_past_is_read_by_its_distance() {
+    for (even, swap) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (s, se) = slowing(even, swap);
+        for off in [0.5, 0.9, 0.98, 0.999, 1.001, 1.02, 1.1, 1.5, 3.0] {
+            let (c, ce) = straight([-off * TOL, 0.004_999, 0.0], [-off * TOL, 0.005_001, 0.0]);
+            let got = hits(&c, &ce, &s, &se);
+            let got = got.unwrap_or_else(|e| panic!("{even} {swap} {off}: {e:?}"));
+            if off < 1.0 {
+                assert_eq!(
+                    stretches(&got),
+                    [[0.0, 1.0]],
+                    "{even} {swap} {off}: {got:?}"
+                );
+            } else {
+                assert!(got.is_empty(), "{even} {swap} {off}: {got:?}");
+            }
+        }
+    }
+}
+
+/// An arc beside the rim of a quarter of a unit ball's upper half, 0.95 tolerances below the
+/// rim's plane and half a tolerance off the ball: `hypot(0.95, 0.5) = 1.07` tolerances from the
+/// face all along, so no hit (row PF2812: undecided, its pieces' `delta` read too wide and the
+/// pieces not cut).
+#[test]
+fn an_arc_just_past_the_tolerance_of_a_balls_rim_is_clear_of_it() {
+    let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let ball: Surface = Sphere::new(at(0.0), Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let se = Extent2d::from_bounds(0.0, 0.5, 0.25, 1.0).unwrap();
+    let s = Surface::from(ball.to_nurbs(&se).unwrap());
+    let ce = Extent1d::new(0.2, 1.2).unwrap();
+    for off in [0.5 * TOL, -0.5 * TOL] {
+        let r = Length::from_mm(1.0 + off);
+        let arc = |z: f64| Curve::from(Circle::new(at(z), r, Sense::Forward).unwrap());
+        let got = hits(&arc(-0.95 * TOL), &ce, &s, &se);
+        assert!(got.as_ref().is_ok_and(Vec::is_empty), "{off:e}: {got:?}");
+    }
+}
+
+/// A line in the plane `z = 1` past the pole of an octant of the unit ball (`x`, `y`, `z >= 0`),
+/// along `(1, -1, 0)` through `(-a, -a, 1)`, `a` tolerances: the octant's nearest point is its
+/// corner, the pole, `sqrt(2) a` tolerances off, so no hit for `a` past `sqrt(1/2)` (row PF2812:
+/// undecided at 0.9 and 0.95, `S_u` being 0 at the pole).
+#[test]
+fn a_line_past_the_pole_of_an_octant_is_clear_of_it() {
+    let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let ball: Surface = Sphere::new(at, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let se = Extent2d::from_bounds(0.0, 0.5, 0.25, 1.0).unwrap();
+    let s = Surface::from(ball.to_nurbs(&se).unwrap());
+    for a in [0.75, 0.9, 0.95, 2.0] {
+        let m = -a * TOL;
+        let line = Line::new(Point3::new(m, m, 1.0), Vec3::new(1.0, -1.0, 0.0)).unwrap();
+        let ce = Extent1d::new(-0.1, 0.1).unwrap();
+        let got = hits(&line.into(), &ce, &s, &se);
+        assert!(got.as_ref().is_ok_and(Vec::is_empty), "{a}: {got:?}");
     }
 }
 
@@ -2531,6 +2614,103 @@ fn a_curve_within_tol_past_the_side_but_not_proved_on_it_is_never_none() {
     }
 }
 
+/// A curve whose nearest point is `least` tolerances from the face is hit where that is within
+/// one and missed where it is not, and no hit runs farther from the face than the search reads
+/// a distance to, a 64th of `tol` past it (row PF2812).
+fn hit_as_near(
+    (c, ce): &(Curve, Extent1d),
+    (s, se): &(Surface, Extent2d),
+    to: &dyn Fn(Point3) -> f64,
+    say: &str,
+) {
+    let least = (0..=4000)
+        .map(|i| ce.min() + (ce.max() - ce.min()) * f64::from(i) / 4000.0)
+        .map(|t| to(c.point(t)))
+        .fold(f64::INFINITY, f64::min)
+        / TOL;
+    let got = hits(c, ce, s, se).unwrap_or_else(|e| panic!("{say}: {least} from it, {e:?}"));
+    assert_eq!(
+        got.is_empty(),
+        least > 1.0,
+        "{say}: {least} from it, {got:?}"
+    );
+    let far = farthest(c, &got, to);
+    assert!(
+        far <= 1.0 + 1.0 / 64.0,
+        "{say}: a hit {far} from it, {got:?}"
+    );
+}
+
+/// A line in the plane of a flat patch past its corner, square to the diagonal: `a tol` past
+/// both sides it is `a sqrt 2 tol` from the corner. Its feet pass both sides, and at
+/// `a = 0.5` and `0.7` they were dropped unread, the answer none (row PF2812). Raised `b tol`
+/// off the plane the distance is the root of the squares.
+#[test]
+fn a_line_past_a_corner_of_a_patch_is_hit_where_it_is_near_it() {
+    for (su, sv) in [(2.0, 2.0), (2.0, 200.0), (200.0, 2.0)] {
+        let face = flat(su, sv, 0.5, 0.5);
+        let (xm, ym) = (su / 2.0, sv / 2.0);
+        for (a, b) in [(0.5, 0.0), (0.7, 0.0), (0.5, 0.6), (0.9, 0.0), (0.7, 0.5)] {
+            let (x, y, z) = (xm + a * TOL, ym + a * TOL, b * TOL);
+            let c = straight([x - 0.01, y + 0.01, z], [x + 0.01, y - 0.01, z]);
+            let to = |p: Point3| to_rect(p, xm, ym);
+            hit_as_near(&c, &face, &to, &format!("{su} by {sv}, {a}, {b}"));
+        }
+    }
+}
+
+/// Curves by a side: along it and on past its end (a miss before), and out of the face across
+/// it half a tolerance off the plane, whose hit ran to 1.077 `tol` (row PF2812).
+#[test]
+fn a_curve_past_a_side_is_hit_as_far_as_it_is_near_the_face() {
+    for fast in [0.02, 2.0, 100.0] {
+        let face = flat(2.0, fast, 0.5, 1.0);
+        let to = |p: Point3| to_rect(p, 1.0, fast);
+        for (a, b) in [(0.7, 0.7), (0.9, 0.5)] {
+            let (x, z) = (1.0 + a * TOL, b * TOL);
+            let c = straight([x, 0.9 * fast, z], [x, 0.9 * fast + 0.1, z]);
+            hit_as_near(&c, &face, &to, &format!("{fast} along, {a}, {b}"));
+        }
+        let c = straight(
+            [0.5, 0.3 * fast, 0.5 * TOL],
+            [1.5, 0.3 * fast + 0.3, 0.5 * TOL],
+        );
+        hit_as_near(&c, &face, &to, &format!("{fast} out"));
+    }
+}
+
+/// Along the side `x = 1` of the sheared patch `x = 2 u`, `y = 2 u + v / 50`. `|S_u|` is
+/// `2 sqrt 2` but a unit of `u` moves off the side by 2 only, and the nearest point of the side
+/// is not at the foot's own `v`: 0.99 `tol` off was a miss, 1.109 `tol` a hit (row PF2812).
+#[test]
+fn a_curve_along_a_side_of_a_sheared_patch_is_hit_where_it_is_near_it() {
+    let clamped = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 0.02, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 2.02, 0.0],
+    ];
+    let n = NurbsSurface::new(clamped(), clamped(), Net::new(2, 2, net).unwrap(), None).unwrap();
+    let face = (
+        Surface::from(n),
+        Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap(),
+    );
+    // the curve keeps clear of the side's ends
+    let to = |p: Point3| fmath::hypot((p.x - 1.0).max(0.0), p.z);
+    for (a, b) in [
+        (0.5, 0.0),
+        (0.99, 0.0),
+        (0.7, 0.7),
+        (0.5, 0.99),
+        (1.01, 0.0),
+    ] {
+        let x = 1.0 + a * TOL;
+        let c = straight([x, 1.004, b * TOL], [x, 1.016, b * TOL]);
+        hit_as_near(&c, &face, &to, &format!("{a}, {b}"));
+    }
+}
+
 /// A line whose end stands `1e-9` off the bilinear patch `z = x y / 10` over the unit square
 /// and which leaves it at the slope `rise` meets it there and nowhere else: its height over the
 /// patch is `1e-9 + rise s` a distance `s` along `x` from the end, never zero. The hit's `uv`
@@ -2614,5 +2794,283 @@ fn a_line_ending_where_a_patch_stalls_is_met_at_its_end_or_undecided() {
                 }
             }
         }
+    }
+}
+
+/// The quarter of the wall of radius `r` over the first quadrant, `z` in `[0, 1]`, as a net
+/// that runs on to `z = 2`, and the distance to it.
+fn quarter(r: f64) -> ((Surface, Extent2d), impl Fn(Point3) -> f64) {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let wall: Surface = Cylinder::new(f, Length::from_mm(r), Sense::Forward)
+        .unwrap()
+        .into();
+    let turn = r * TAU / 4.0;
+    let whole = Extent2d::from_bounds(0.0, 0.0, turn, 2.0).unwrap();
+    let n = Surface::from(wall.to_nurbs(&whole).unwrap());
+    let to = move |p: Point3| {
+        let up = (p.z - 1.0).max(-p.z).max(0.0);
+        let round = if p.x >= 0.0 && p.y >= 0.0 {
+            fmath::hypot(p.x, p.y) - r
+        } else {
+            fmath::hypot(p.x - r, p.y).min(fmath::hypot(p.x, p.y - r))
+        };
+        fmath::hypot(round, up)
+    };
+    ((n, Extent2d::from_bounds(0.0, 0.0, turn, 1.0).unwrap()), to)
+}
+
+/// Past the side `x = 0` of a round wall, `a tol` off the side and `b tol` off the wall: along
+/// the side, and across the corner at its top. Before, half a tolerance past the side was
+/// none, and a line up the wall and off its rim was hit farther than `tol` from it (row PF2812).
+#[test]
+fn a_curve_past_a_side_of_a_round_wall_is_hit_where_it_is_near_it() {
+    for r in [0.05, 1.0, 50.0] {
+        let (face, to) = quarter(r);
+        for (a, b) in [
+            (0.5, 0.0),
+            (0.9, 0.0),
+            (0.7, 0.7),
+            (0.3, 0.9),
+            (0.9, 0.3),
+            (1.2, 0.0),
+        ] {
+            for side in [1.0, -1.0] {
+                let (off, x, y) = (a * TOL, -a * TOL, r + side * b * TOL);
+                for (from, till) in [(0.2, 0.8), (0.3, 0.31)] {
+                    let c = straight([x, y, from], [x, y, till]);
+                    hit_as_near(&c, &face, &to, &format!("r {r} side {a}, {b} {side}"));
+                }
+                for (dx, dz) in [(1.0, 1.0), (1.0, 0.2), (0.2, 1.0)] {
+                    let (dx, dz) = (dx * 0.01 * r, dz * 0.01 * r);
+                    let c = straight([x - dx, y, 1.0 + off + dz], [x + dx, y, 1.0 + off - dz]);
+                    let say = format!("r {r} corner {a}, {b} {side}, {dx} {dz}");
+                    hit_as_near(&c, &face, &to, &say);
+                }
+            }
+        }
+        for b in [0.3, -0.3, 0.9, -0.9] {
+            let (x, y) = (
+                (r + b * TOL) * fmath::cos(0.4),
+                (r + b * TOL) * fmath::sin(0.4),
+            );
+            // leaning a little off the ruling, along the wall
+            let c = straight([x, y, 0.6], [x + 1e-4 * y, y - 1e-4 * x, 1.4]);
+            hit_as_near(&c, &face, &to, &format!("r {r} up and out, {b}"));
+        }
+        // tangent to the wall at 45 degrees, half a tolerance over its rim: `b` inside it, the
+        // line is near it on two stretches, whose ends are within the 64th
+        for (b, tilt) in [(0.95, 0.0), (-0.95, 0.0), (-0.95, 1e-3), (0.0, 0.3)] {
+            let (q, len) = ((r + b * TOL) * core::f64::consts::FRAC_1_SQRT_2, 0.4 * r);
+            let (d, up) = (len * core::f64::consts::FRAC_1_SQRT_2, 1.0 + 0.5 * TOL);
+            let c = straight(
+                [q + d, q - d, up - tilt * len],
+                [q - d, q + d, up + tilt * len],
+            );
+            hit_as_near(&c, &face, &to, &format!("r {r} by the rim, {b} {tilt}"));
+        }
+    }
+}
+
+/// A curve that starts beside a side of a round wall, half a tolerance off it, and leaves it
+/// steeply, on a parameter interval far from 0: the overlap ends no farther from the wall than a
+/// 64th past `tol`, whichever way the curve runs. The ends were placed to a 64th and a pad of some
+/// roundings of `t`, 1.4e-8 at `t = 1e6`, nearly a 64th more (review of row PF2812).
+#[test]
+fn an_overlap_ends_within_a_64th_of_the_tolerance_at_any_parameter() {
+    let r = 1.0;
+    let (face, to) = quarter(r);
+    let mut bad = Vec::new();
+    for start in [0.0, 1.0e6, 1.0e6 + 1.0 / 3.0, -3.0e6, 7.7e6] {
+        for (rise, off) in [(1.0, 0.4), (0.83, 0.5), (1.37, 0.5), (-0.7, 0.3)] {
+            // `rise` off the wall and four times that up it, for each unit of `t`
+            let at = |s: f64| {
+                let y = r + 0.5 * TOL * f64::signum(rise) + rise * s;
+                [-off * TOL, y, 0.3 + 4.0 * rise.abs() * s]
+            };
+            // the distance is `tol` where the height off the wall is this
+            let high = f64::sqrt(1.0 - off * off) * TOL;
+            let len = (high - 0.5 * TOL) / f64::abs(rise);
+            for back in [false, true] {
+                let mut p = vec![at(0.0), at(0.5), at(1.0)];
+                if back {
+                    p.reverse();
+                }
+                let (a, b) = (start, start + 1.0);
+                let k = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+                let c: Curve = NurbsCurve::new(k, p, None).unwrap().into();
+                let ce = Extent1d::new(a, b).unwrap();
+                let say = format!("from {start}, rise {rise}, {off} off, back {back}");
+                let got =
+                    hits(&c, &ce, &face.0, &face.1).unwrap_or_else(|e| panic!("{say}: {e:?}"));
+                let [CurveSurfaceHit::Overlap { t }] = got[..] else {
+                    bad.push(format!("{say}: {got:?}"));
+                    continue;
+                };
+                let (lo, hi) = (t.min(), t.max());
+                // past a side the distance is read to a 64th of `tol` from below too
+                let slack = TOL / 64.0 / rise.abs() + 4.0 * f64::EPSILON * start.abs();
+                let (end, till) = if back {
+                    (hi - b, b - lo)
+                } else {
+                    (lo - a, hi - a)
+                };
+                let far = farthest(&c, &got, &to);
+                if end != 0.0 || till < len - slack || far > 1.0 + 1.0 / 64.0 {
+                    bad.push(format!("{say}: {till:e} of {len:e}, {far} off, {got:?}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A line in the plane of a round wall's bottom edge, tangent to that edge at the wall's
+/// corner: within `tol` of the wall from `sqrt(2 r tol)` before the corner to the corner, and
+/// off it past there. It reads the same whichever way the last bits of its height fall, and
+/// on the wall's mirror image: before, a rounding inside the edge made it one touch and a
+/// rounding past it an overlap, and a Boolean with an edge along two such walls that meet at
+/// the corner refused (row PF2812).
+#[test]
+fn a_line_touching_an_edge_at_its_corner_reads_alike_whichever_way_it_rounds() {
+    let r = 30.0;
+    let (face, _) = quarter(r);
+    let reach = (2.0 * r * TOL).sqrt() / 30.0;
+    for z in [-1e-10, -1e-16, 0.0, 1e-16, 1e-10] {
+        for back in [false, true] {
+            // tangent at the wall's end `(0, r, 0)`, and at its start `(r, 0, 0)`
+            for (at, along) in [([0.0, r], [1.0, 0.0]), ([r, 0.0], [0.0, 1.0])] {
+                let s = if back { -15.0 } else { 15.0 };
+                let a = Point3::new(at[0] - s * along[0], at[1] - s * along[1], z);
+                let d = Vec3::new(2.0 * s * along[0], 2.0 * s * along[1], 0.0);
+                let c: Curve = Line::new(a, d).unwrap().into();
+                let ce = Extent1d::new(0.0, 1.0).unwrap();
+                let got = hits(&c, &ce, &face.0, &face.1).unwrap();
+                let [[lo, hi]] = stretches(&got)[..] else {
+                    panic!("{z} {back} {at:?}: {got:?}");
+                };
+                let (from, till) = if back {
+                    (0.5 - reach, 0.5)
+                } else {
+                    (0.5, 0.5 + reach)
+                };
+                let near = 2.0 * TOL / 30.0 + reach / 64.0;
+                assert!(
+                    (lo - from).abs() <= near && (hi - till).abs() <= near,
+                    "{z} {back} {at:?}: {got:?}, within tol over [{from}, {till}]"
+                );
+            }
+        }
+    }
+}
+
+/// A line along the side `v = 0` of a patch that ends at the corner of the part searched, or
+/// passes it: within `tol` past the corner's other side, its feet are within a rounding of the
+/// side's line. It is one contact at the corner, never undecided (row PF2812).
+#[test]
+fn a_line_along_a_side_to_the_corner_of_the_part_searched_is_decided() {
+    let ((s, whole), _) = quarter(1.0);
+    let turn = whole.x_interval().max();
+    let part = Extent2d::from_bounds(0.4 * turn, 0.3, turn, 1.0).unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, 0.3), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let rim: Curve = Circle::new(f, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    // the net's `u` is not the angle
+    let at = s.point(Point2::new(0.4 * turn, 0.3));
+    let corner = fmath::atan2(at.y, at.x);
+    let ce = Extent1d::new(0.1, corner).unwrap();
+    let got = hits(&rim, &ce, &s, &part).unwrap();
+    let far = got
+        .iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Overlap { t } => corner - t.min(),
+            CurveSurfaceHit::Point { t, .. } => corner - t,
+        })
+        .fold(0.0, f64::max);
+    assert!(
+        !got.is_empty() && far <= TOL * (1.0 + 1.0 / 32.0),
+        "{got:?}"
+    );
+}
+
+/// A flat patch leaning by its own width, its net crowded to one side: the corner at `(1, 2)` is
+/// an acute 45 degrees, its sides `x = 1` and `y = 1 + x`. A line across the corner has its
+/// nearest foot past `x = 1` alone, on the line of the other side, and the corner itself is the
+/// point of the patch nearest it: `a sqrt 2` off for a line through `(1 + a, 2 + a)` along
+/// `(1, -1)`. Read past the one side, whose line is only `a` off, a line 1.27 tolerances from
+/// the patch was left undecided (row PF7063). One within a 64th of the tolerance may be undecided:
+/// the distance is read to that. The patch turned half round reads alike.
+#[test]
+fn a_line_past_an_acute_corner_is_read_from_the_corner() {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for turn in [1.0, -1.0] {
+        let mut pts = Vec::new();
+        for x in [0.0, 0.1, 1.0] {
+            for y in [0.0, 0.9, 1.0] {
+                pts.push([turn * (x - 1.0), turn * (y + x - 2.0), 0.0]);
+            }
+        }
+        let net = Net::new(3, 3, pts).unwrap();
+        let s = Surface::from(NurbsSurface::new(k(), k(), net, None).unwrap());
+        for (a, near) in [
+            (0.5, true),
+            (0.65, true),
+            (0.72, false),
+            (0.9, false),
+            (1.2, false),
+        ] {
+            for l in [0.01, 0.4] {
+                let m = turn * a * TOL;
+                let (c, ce) = straight([m - l, m + l, 0.0], [m + l, m - l, 0.0]);
+                let got = hits(&c, &ce, &s, &se)
+                    .unwrap_or_else(|e| panic!("turn {turn} a {a} l {l}: {e:?}"));
+                assert_eq!(!got.is_empty(), near, "turn {turn} a {a} l {l}: {got:?}");
+            }
+        }
+    }
+}
+
+/// A line past the corner, and one past the rim, of a quarter wall that crosses the wall's
+/// surface only where it is continued past the side: it comes down past the rim's height `b`
+/// tolerances off the wall, its least distance to the face, and leaves the tolerance from there
+/// without turning. The stretch was found and then answered as none at `b = 0.95` (row PF7063).
+/// At 1.05 there is no hit.
+#[test]
+fn a_line_that_crosses_a_wall_past_its_side_is_hit_where_it_is_near_the_wall() {
+    let q = core::f64::consts::FRAC_1_SQRT_2;
+    for r in [0.05, 1.0, 50.0] {
+        let ((s, se), to) = quarter(r);
+        for (b, l) in [(0.95, 0.01), (0.95, 0.3), (1.05, 0.01), (1.05, 0.3)] {
+            let (y, z, l) = (r + b * TOL, 1.0 + 0.5 * TOL, l * r);
+            let corner = straight([-l, y, z + 0.2 * l], [l, y, z - 0.2 * l]);
+            let rim = straight(
+                [q * (y + l), q * (y - l), z - 0.3 * l],
+                [q * (y - l), q * (y + l), z + 0.3 * l],
+            );
+            for (at, (c, ce)) in [("corner", corner), ("rim", rim)] {
+                let say = format!("r {r}, {at}, {b}, {l}");
+                let got = hits(&c, &ce, &s, &se).unwrap_or_else(|e| panic!("{say}: {e:?}"));
+                assert_eq!(!got.is_empty(), b < 1.0, "{say}: {got:?}");
+                let far = farthest(&c, &got, &to);
+                assert!(far <= 1.0 + 1.0 / 64.0, "{say}: {far} off, {got:?}");
+            }
+        }
+    }
+}
+
+/// A line that crosses the plane of a flat patch `a tol` past both sides of its corner, square to
+/// the diagonal, passes the corner at `a sqrt 2 tol`: the crossing lay within the coincidence of
+/// each side and was a hit at 1.27 tolerances (row PF2812).
+#[test]
+fn a_line_that_crosses_the_plane_past_a_corner_is_hit_only_within_the_tolerance_of_it() {
+    let face = flat(2.0, 2.0, 0.5, 0.5);
+    for (a, l) in [(0.5, 0.01), (0.9, 0.01), (0.5, 0.4), (0.9, 0.4)] {
+        let x = 1.0 + a * TOL;
+        let c = straight([x - l, x + l, -0.001 * l], [x + l, x - l, 0.001 * l]);
+        let to = |p: Point3| to_rect(p, 1.0, 1.0);
+        hit_as_near(&c, &face, &to, &format!("{a}, {l}"));
     }
 }

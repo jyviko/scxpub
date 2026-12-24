@@ -281,10 +281,18 @@ pub(crate) struct Span {
     /// Whether the span is a stretch the pin's coincident drop reads, sampled
     /// ([`Owed::CoincidentRange`], 80 `BO23m`).
     pub(crate) ranged: bool,
-    /// The distance from the face it was read at: the coincidence distance, and the gap of
-    /// the net a procedural face is read through ([`read_as`]). Only an open end of the span
-    /// is judged by it (`faceface::left_at_rim`, `PF745`).
+    /// The farthest from the face it can stand: the coincidence distance, and twice the gap of
+    /// the net a procedural face is read through ([`read_as`]), once for the reading, taken
+    /// that much wider so none is missed, and once for the net's own distance from the face
+    /// (row PF2812: a box's edge out of a screwed wall stood 1.57e-5 off the wall where its
+    /// span was read to 1.32e-5 off the net). Only an open end of the span is judged by it
+    /// (`faceface::left_at_rim`, `PF745`).
     pub(crate) read: f64,
+    /// How far from a point on it, all along, the scrap of the span past that point may lie
+    /// and be the point: the coincidence distance and the gap once, by which the net's window
+    /// closes apart from the face's. No distance from the face, so not [`Self::read`] (row
+    /// PF2812).
+    pub(crate) stub: f64,
     /// The largest gap between two overlap pieces the span was bridged over ([`ef`],
     /// PF2989, PF3002), and the edge's point there: the edge's measured distance from the
     /// face, below the coincidence. The result records it ([`crate::build`]).
@@ -4521,7 +4529,8 @@ fn on_face(
                             face: f,
                             t: *interval,
                             ranged,
-                            read: reach + gap,
+                            read: reach + 2.0 * gap,
+                            stub: reach + gap,
                             bridged: None,
                         });
                     }
@@ -4784,7 +4793,8 @@ fn on_face(
                     face: f,
                     t,
                     ranged,
-                    read: reach + gap,
+                    read: reach + 2.0 * gap,
+                    stub: reach + gap,
                     bridged: bridges.iter().find(|b| b.0 == t).map(|b| (b.1, b.2)),
                 });
             }
