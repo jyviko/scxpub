@@ -1075,16 +1075,18 @@ fn by_arms(
 
 /// Whether the curves of `t`, whose crossings of the rim of the stated end `end`'s disc are `rims`,
 /// have all the ends inside the disc that the surfaces' own have, and no others
-/// ([`TouchEnd::crossed`]). An end there is on a side, no two of them at one place (each is known to the
-/// resolution `zone`, so two at one place are within twice that), or at the node,
-/// carried on to it, which only a curve from outside the disc is. Where the surfaces' curves have none
-/// on a side, only the node is left.
+/// ([`TouchEnd::crossed`]). Each is on a side, no two of them at one place (each is known to the
+/// resolution `zone`, so two at one place are within twice that). A curve from outside the disc may end
+/// at the node only where the surfaces' curves have no end on a side there: at the node nothing says
+/// which of those ends it stands for, nor that it stands for one at all, and a piece between two sides
+/// would go missing behind two such. The march, which cuts its curves at the sides before it carries
+/// them on ([`march`]), counts them there. No reading that comes here is told of the node.
 fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool {
     if end.chart.is_none() {
         return false;
     }
     let near = march::NEAR * zone;
-    let (mut on_sides, mut at_node) = (Vec::new(), 0);
+    let mut on_sides = Vec::new();
     for (b, rim) in t.branches.iter().zip(rims) {
         let Ends::Open { start, end: last } = b.ends else {
             continue;
@@ -1099,7 +1101,7 @@ fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool 
                 continue;
             }
             match to {
-                End::Node(_) if far <= near && !rim.is_empty() => at_node += 1,
+                End::Node(_) if end.crossed == 0 && far <= near && !rim.is_empty() => {}
                 End::Rim(_)
                     if on_sides
                         .iter()
@@ -1111,11 +1113,7 @@ fn all_ends(t: &Traced, end: &TouchEnd, rims: &[Vec<AtRim>], zone: f64) -> bool 
             }
         }
     }
-    if end.crossed == 0 {
-        on_sides.is_empty()
-    } else {
-        on_sides.len() + at_node == end.crossed
-    }
+    on_sides.len() == end.crossed
 }
 
 /// [`intersect`] in the frame the surfaces are given in; `stored` is the rounding of the

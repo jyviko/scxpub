@@ -263,7 +263,7 @@ impl Branch {
             };
             if all(1.0) || all(-1.0) {
                 if far(lo) != far(hi) {
-                    found.push(self.one_crossing(at, r, (lo, hi)));
+                    found.push(self.one_crossing(at, r, (lo, hi))?);
                 }
                 continue;
             }
@@ -276,8 +276,8 @@ impl Branch {
     }
 
     /// The one crossing of that sphere over `lo..hi`, whose ends lie on either side of it, halved
-    /// down to a thousandth of `r`.
-    fn one_crossing(&self, at: Point3, r: f64, (mut lo, mut hi): (f64, f64)) -> AtRim {
+    /// down to a thousandth of `r`: held by the control points of what is left.
+    fn one_crossing(&self, at: Point3, r: f64, (mut lo, mut hi): (f64, f64)) -> Option<AtRim> {
         let c = Curve::Nurbs(self.curve.clone());
         let out = |t: f64| c.point(t) - at;
         let starts = out(lo).length() > r;
@@ -285,7 +285,7 @@ impl Branch {
             let near = (out(hi) - out(lo)).length();
             let m = 0.5 * (lo + hi);
             if near <= 1e-3 * r || m <= lo || m >= hi {
-                return AtRim::between(out(lo), out(hi));
+                break;
             }
             if (out(m).length() > r) == starts {
                 lo = m;
@@ -293,6 +293,16 @@ impl Branch {
                 hi = m;
             }
         }
+        let points = (self.curve.bezier_points(lo, hi)?.into_iter())
+            .map(|[x, y, z]| {
+                [
+                    x - Ivl::from(at.x),
+                    y - Ivl::from(at.y),
+                    z - Ivl::from(at.z),
+                ]
+            })
+            .collect::<Vec<_>>();
+        AtRim::within(&points)
     }
 }
 

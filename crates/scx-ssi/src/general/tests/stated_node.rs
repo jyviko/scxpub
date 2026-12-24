@@ -9,6 +9,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -654,9 +655,28 @@ fn half_ground(up: f64) -> ([Surface; 2], [Extent2d; 2], TouchEnd) {
     ([a, b], [ae, be], t)
 }
 
+/// Straight from each of `points` to the next, with `ends`; `like` for the rest of it.
+fn line(points: Vec<[f64; 3]>, ends: [End; 2], like: &Branch) -> Branch {
+    let last = points.len() - 1;
+    let mut knots = vec![0.0];
+    knots.extend((0_u32..).take(last + 1).map(f64::from));
+    knots.push(knots[last + 1]);
+    let knots = KnotVector::new(1, knots).unwrap_or_else(|e| panic!("{e:?}"));
+    let curve = NurbsCurve::new(knots, points, None).unwrap_or_else(|e| panic!("{e:?}"));
+    let [start, end] = ends;
+    Branch {
+        curve: Arc::new(curve),
+        ends: Ends::Open { start, end },
+        ..like.clone()
+    }
+}
+
+const ON_SIDE: End = End::Rim(Rim::A);
+
 /// Read after the march refused the arms of a stated node, an answer stands where its curves leave
-/// the node's disc once by each arm. The same answer with either curve left out, or one of them
-/// twice, does not: the refusal does.
+/// the node's disc once by each arm, each to its own end on the side. The same answer with either
+/// curve left out, or one of them twice, does not: the refusal does. Nor does the march's own, its
+/// curves carried on to the node: read here, nothing says which end on the side each stands for.
 #[test]
 fn an_answer_that_misses_an_arm_does_not_take_the_place_of_the_refusal() {
     let up = -2e-7;
@@ -671,11 +691,35 @@ fn an_answer_that_misses_an_arm_does_not_take_the_place_of_the_refusal() {
         let (s, e) = ([&a, &b], [&ae, &be]);
         by_arms(t, end.point, &node, s, e, res, &mut budget, &stop)
     };
-    let [p, q] = whole.branches.as_slice() else {
+    let [like, _] = whole.branches.as_slice() else {
         panic!("{whole:?}")
     };
-    assert_eq!(read(&whole), Ok(()));
-    let (p, q) = (p.clone(), q.clone());
+    assert_eq!(end.crossed, 2, "{end:?}");
+    assert_eq!(read(&whole), Err(SsiError::NodeArms { at: end.point }));
+    // `x y = -up` from the side, which is 30 degrees up from `x`, to where the saddle ends
+    let tan = 3.0_f64.sqrt().recip();
+    let from = (-up / tan).sqrt();
+    let curve = |sign: f64| {
+        let points = (0..=400).map(|k| {
+            // the way from the side to 1, in equal ratios
+            let to = if sign > 0.0 { from * tan } else { from };
+            let far = to * scx_num::fmath::powf(to.recip(), f64::from(k) / 400.0);
+            let near = -up / far;
+            let (x, y) = if sign > 0.0 {
+                (near, far)
+            } else {
+                (-far, -near)
+            };
+            [3.0 + x, 2.0 + y, 0.0]
+        });
+        line(points.collect(), [ON_SIDE; 2], like)
+    };
+    let (p, q) = (curve(1.0), curve(-1.0));
+    let sided = Traced {
+        branches: vec![p.clone(), q.clone()],
+        ..whole.clone()
+    };
+    assert_eq!(read(&sided), Ok(()));
     for branches in [
         vec![p.clone()],
         vec![q.clone()],
@@ -880,22 +924,7 @@ fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
     let [first, ..] = whole.branches.as_slice() else {
         panic!("{whole:?}")
     };
-    let line = |points: Vec<[f64; 3]>| {
-        let last = points.len() - 1;
-        let mut knots = vec![0.0];
-        knots.extend((0_u32..).take(last + 1).map(f64::from));
-        knots.push(knots[last + 1]);
-        let knots = KnotVector::new(1, knots).unwrap_or_else(|e| panic!("{e:?}"));
-        let curve = NurbsCurve::new(knots, points, None).unwrap_or_else(|e| panic!("{e:?}"));
-        Branch {
-            curve: Arc::new(curve),
-            ends: Ends::Open {
-                start: End::Rim(Rim::A),
-                end: End::Rim(Rim::A),
-            },
-            ..first.clone()
-        }
-    };
+    let line = |points: Vec<[f64; 3]>| line(points, [ON_SIDE; 2], first);
     let read_at = |res: f64, (dip, low, gap): (f64, f64, f64), branches: Vec<Branch>| {
         let res = Resolution::new(Length::from_mm(res)).unwrap_or_else(|| panic!("resolution"));
         let ([a, b], [ae, be]) = over_a_side(dip, low, gap);
@@ -917,6 +946,21 @@ fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
                 .map(|k| [x(k), (gap + x(k) * x(k)).sqrt(), 1.0])
                 .collect(),
         )
+    };
+    // its two halves from 8e-4 out, each on to the node but for the last 1e-7
+    let to_node = |gap: f64| {
+        [-1.0, 1.0].map(|way| {
+            let out = |x: f64| [way * x, (gap + x * x).sqrt()];
+            let [x, y] = out(8e-4);
+            let part = 1e-7 / scx_num::fmath::hypot(x, y);
+            let mut points: Vec<[f64; 3]> = (0..=200)
+                .rev()
+                .map(|k| out(8e-4 + (1.0 - 8e-4) * scx_num::fmath::powi(f64::from(k) / 200.0, 3)))
+                .map(|[x, y]| [x, y, 1.0])
+                .collect();
+            points.push([part * x, part * y, 1.0]);
+            self::line(points, [ON_SIDE, End::Node(0)], first)
+        })
     };
     let lower = |gap: f64, [from, to]: [f64; 2], n: u32| {
         let x = |k: u32| from + (to - from) * (f64::from(k) / f64::from(n));
@@ -945,6 +989,10 @@ fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
         assert!(read(case, vec![upper(gap)]).is_err(), "{case:?}");
         let both = vec![upper(gap), lower(gap, cut, 32)];
         assert_eq!(read(case, both), Ok(()), "{case:?}");
+        // cut in two that end at the node, the upper curve does not pay for the piece's two ends
+        assert!(read(case, to_node(gap).to_vec()).is_err(), "{case:?}");
+        let whole = to_node(gap).into_iter().chain([lower(gap, cut, 32)]);
+        assert!(read(case, whole.collect()).is_err(), "{case:?}");
         // twice the same piece has its ends at one place each
         let twice = vec![upper(gap), lower(gap, cut, 32), lower(gap, cut, 32)];
         assert!(read(case, twice).is_err(), "{case:?}");
@@ -955,22 +1003,32 @@ fn an_answer_that_misses_a_piece_between_two_ends_on_a_side_is_not_taken() {
     assert!(read_at(2e-5, case, both).is_err());
     for case in CLEAR {
         assert_eq!(read(case, vec![upper(case.2)]), Ok(()), "{case:?}");
+        // no side cuts a curve there: its two halves on to the node are all of it, one is not
+        assert_eq!(read(case, to_node(case.2).to_vec()), Ok(()), "{case:?}");
+        let [half, _] = to_node(case.2);
+        assert!(read(case, vec![half]).is_err(), "{case:?}");
     }
 }
 
 /// A crossing of the rim is an arm's where all of what it was found within is nearer that arm than any
-/// other: beside the line halfway between two it is neither's.
+/// other: beside the line halfway between two it is neither's. An arc may stand off its chord: what it was
+/// found within holds its control points.
 #[test]
 fn a_crossing_beside_the_line_between_two_arms_is_neither_s() {
     let dirs = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y];
     let at = |x: f64, y: f64, half: f64| {
         let (p, d) = (Vec3::new(x, y, 0.0), Vec3::new(half, -half, 0.0));
-        AtRim::between(p - d, p + d).arm(&dirs)
+        let ends = [p - d, p + d].map(|v| [v.x, v.y, v.z].map(Ivl::from));
+        AtRim::within(&ends).and_then(|r| r.arm(&dirs))
     };
     assert_eq!(at(0.72, 0.69, 1e-3), Some(Vec3::X));
     assert_eq!(at(0.69, 0.72, 1e-3), Some(Vec3::Y));
     assert_eq!(at(0.72, 0.69, 1.6e-2), None);
     assert_eq!(at(0.7, 0.7, 1e-6), None);
+    // an arc between the same two points that swings out by more than its chord is held whole
+    let swung = [[0.719, 0.691], [0.7, 0.8], [0.721, 0.689]];
+    let ball = AtRim::within(&swung.map(|[x, y]| [x, y, 0.0].map(Ivl::from)));
+    assert!(ball.is_some_and(|b| b.arm(&dirs).is_none()));
 }
 
 /// A curve that enters the disc and leaves it again between a knot and the middle of its piece is

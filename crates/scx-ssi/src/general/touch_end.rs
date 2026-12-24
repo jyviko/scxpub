@@ -167,13 +167,20 @@ pub(crate) struct AtRim {
 }
 
 impl AtRim {
-    /// The crossing on a short arc of the curve from `p` to `q`, one inside the rim and one outside:
-    /// within the chord's length of its middle, half of that for what the arc stands off it.
-    pub(crate) fn between(p: Vec3, q: Vec3) -> Self {
-        Self {
-            out: p + (q - p) * 0.5,
-            near: (q - p).length(),
-        }
+    /// The crossing on a piece of a curve whose control points, from the end, are `points`: in their
+    /// hull, so in any ball that holds them all.
+    pub(crate) fn within(points: &[[Ivl; 3]]) -> Option<Self> {
+        let (first, last) = (points.first()?, points.last()?);
+        let mid = |p: &[Ivl; 3]| Vec3::from(p.map(Ivl::mid));
+        let out = (mid(first) + mid(last)) * 0.5;
+        let near = (points.iter())
+            .map(|[x, y, z]| {
+                let d = [(*x, out.x), (*y, out.y), (*z, out.z)]
+                    .map(|(x, o)| (x - Ivl::from(o)).square());
+                (d[0] + d[1] + d[2]).sqrt().hi
+            })
+            .fold(0.0, f64::max);
+        Some(Self { out, near })
     }
 
     /// The direction of `dirs` nearest the crossing, wherever within its reach it is; `None` where a

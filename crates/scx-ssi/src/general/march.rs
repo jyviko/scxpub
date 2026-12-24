@@ -1023,6 +1023,8 @@ struct March<'a, 'b> {
     /// The strips proved to hold one curve alone into a stated end's disc, by the end's index in
     /// [`Self::touch`] ([`Self::join_by`]).
     alone: Vec<(usize, Strip)>,
+    /// The stated ends whose arms each have one of the curves answered ([`Self::all_by_each`]).
+    accounted: Vec<usize>,
     /// The wedges about each such end proved clear of the curve within its node bound's
     /// reach, in `touch`'s order (row PF2533): no arc joins the end across one.
     clear: Vec<Vec<Clear>>,
@@ -1100,6 +1102,7 @@ impl<'a, 'b> March<'a, 'b> {
             arms: Vec::new(),
             tied: Vec::new(),
             alone: Vec::new(),
+            accounted: Vec::new(),
             clear: Vec::new(),
             corners: Vec::new(),
             sampled_hairpin: false,
@@ -1581,6 +1584,11 @@ pub(crate) fn march(
             Some(b) => branches.push(b),
             // No longer than the resolution: every point of it stands for its start.
             None => fruitless.extend(first),
+        }
+    }
+    for t in m.accounted.iter().filter_map(|&k| m.touch.get(k)) {
+        if !m.all_by_each(t, &branches) {
+            return Err(SsiError::NodeArms { at: t.point });
         }
     }
     if swap {
@@ -3471,45 +3479,19 @@ impl March<'_, '_> {
         left.is_empty()
     }
 
-    /// Where the arcs `runs` cross the rim of stated end `t`'s proved disc, from the end: between a
-    /// vertex inside it and one outside, the curve's points halfway are taken until the two are a
-    /// tenth of the disc apart, since a step of the walk may be many times as long as the disc is
-    /// wide and the curve turn on it, and on until they are proved by one arm ([`AtRim::arm`]) or a
-    /// resolution apart. `None` where no point is found halfway.
-    // perf: up to log2(step / held) + 4 points of the curve a crossing, beside a stated end alone.
-    fn rim_of_disc(&mut self, t: &TouchEnd, runs: &[Run]) -> Result<Option<Vec<AtRim>>, SsiError> {
-        let Some((dirs, _)) = self.state(t.uv).and_then(|st| null_directions(&st)) else {
-            return Ok(None);
-        };
-        let between = |p: &Vert, q: &Vert| AtRim::between(p.p - t.point, q.p - t.point);
-        let inside = |v: &Vert| (v.p - t.point).length() <= t.held;
-        let mut out = Vec::new();
-        for run in runs {
-            for (p, q) in run.verts.iter().zip(run.verts.iter().skip(1)) {
-                let starts = inside(p);
-                if starts == inside(q) {
-                    continue;
-                }
-                let (mut p, mut q) = (*p, *q);
-                loop {
-                    let apart = (q.p - p.p).length();
-                    let told = apart <= self.res || between(&p, &q).arm(&dirs).is_some();
-                    if apart <= 0.1 * t.held && told {
-                        break;
-                    }
-                    let Some(m) = self.mid_vert(&p, &q.arriving())? else {
-                        return Ok(None);
-                    };
-                    if inside(&m) == starts {
-                        p = m;
-                    } else {
-                        q = m;
-                    }
-                }
-                out.push(between(&p, &q));
-            }
+    /// Whether the curves `branches`, as they are answered, cross the rim of stated end `t`'s proved
+    /// disc once by each arm that leads into the extents, and no more. All their crossings are found, off
+    /// their control points ([`Branch::crosses`]): one that comes into the disc and leaves it between
+    /// two of the walk's points is seen, however the curve runs there.
+    // perf: the control points of each span of every curve, beside a stated end alone.
+    fn all_by_each(&self, t: &TouchEnd, branches: &[Branch]) -> bool {
+        let rims: Option<Vec<Vec<AtRim>>> = (branches.iter())
+            .map(|b| b.crosses(t.point, t.held))
+            .collect();
+        match (self.arms_inside(t), rims) {
+            (Some(inside), Some(rims)) => self.one_by_each(t, &inside, &rims.concat()),
+            _ => false,
         }
-        Ok(Some(out))
     }
 
     /// The null directions of touch end `t`'s form that lead from it into both extents, unit;
@@ -3558,14 +3540,14 @@ impl March<'_, '_> {
     /// own, and no arm is left over. An end the survey left squares to ([`TouchEnd::owes`]) is held
     /// to the same with no crossing beside it: a curve whose every seed was there is not passed over.
     /// It has as many arcs ending at the sides as the curves are proved to have ends there
-    /// ([`TouchEnd::crossed`]), so a piece with both of its ends on them is not either. The arms are the form's at the end, the arc's side the arm
-    /// nearest where it first stands outside the disc.
+    /// ([`TouchEnd::crossed`]), so a piece with both of its ends on them is not either. The arms are the
+    /// form's at the end, the arc's side the arm nearest where it first stands outside the disc.
     ///
     /// # Errors
     ///
-    /// [`SsiError::NodeArms`] where the crossings and the arms do not match one to one, an arm has
-    /// no arc or two across the disc's rim ([`Self::one_by_each`]), or no span
-    /// is proved to follow an arc into the disc ([`Self::join_by`]).
+    /// [`SsiError::NodeArms`] where the crossings and the arms do not match one to one, or no span
+    /// is proved to follow an arc into the disc ([`Self::join_by`]). That each arm has one curve across
+    /// the disc's rim is read off the curves once they are made ([`Self::all_by_each`]).
     fn tie(&mut self, runs: &mut [Run]) -> Result<(), SsiError> {
         for (k, t) in self.touch.iter().enumerate() {
             // the ends of arcs at a side inside the disc, by arc
@@ -3603,10 +3585,7 @@ impl March<'_, '_> {
                 return Err(refuse);
             }
             let mut left = self.arms_inside(t).ok_or(refuse)?;
-            let rim = self.rim_of_disc(t, runs)?.ok_or(refuse)?;
-            if !self.one_by_each(t, &left, &rim) {
-                return Err(refuse);
-            }
+            self.accounted.push(k);
             if ends.is_empty() {
                 continue;
             }

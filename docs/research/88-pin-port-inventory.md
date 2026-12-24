@@ -152696,17 +152696,23 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
 - Accounting (12-24, review): a stated end has a disc only where the surfaces' curves are proved to cross its rim four times
   (`four_ways`), one crossing an arm. The survey leaves an undecided square to the end only once the whole pair of pieces lies over the
   disc, on its sheets (`TouchEnd::takes`; a larger pair is halved), and where no side of the extents crosses the disc but those the end
-  stands on. The march then finds each arm that leads into the extents at the rim, once, or refuses (`March::one_by_each`). In Sample an
-  answer read after that refusal stands only if its own curves cross the rim once by each arm (`by_arms`).
+  stands on. The curves the march answers then cross the rim by each arm that leads into the extents, once, or it refuses
+  (`March::all_by_each`). In Sample an answer read after that refusal stands only if its own curves do too (`by_arms`).
 - The sides in the disc (12-24, review of 1246I): the rim does not show a piece that a side cuts out of a curve with both its ends on
   it (a side that dips past the lower curve beside the touch and comes back, or runs straight just past the top of it). No curve over
   the disc is closed, so what it holds is known by its ends: `touch_end::sides::ends` counts those on the extents' sides, from the
   sign of the heights' difference, or of its derivative along the side, over pieces of it. Where the count is not proved (a side that
   touches a curve, a crossing at the rim or at a corner of the extents) the disc has no chart and no square is left to the end. Where
-  it is, the march finds as many arcs ending there or refuses, and `by_arms` asks as many of an answer.
-- A crossing of the rim is an arm's only where all it was found within is nearer that arm (`AtRim::arm`): halved on, or refused, else.
-  An answer's own crossings are all found, by halving its pieces until each lies inside, outside, or only nears or leaves the end
-  (`Branch::crosses`); it was read at its knots and halfway before.
+  it is, the march finds as many arcs ending there, before it carries any on to the node, or refuses, and `by_arms` asks as many of an
+  answer.
+- A curve's end at the node pays for none of these in `by_arms` (12-24, review of 1251O): two halves of the upper curve, each run into
+  the node, stood for the lower piece's two ends. No reading asked after the refusal is told of the node, so none has an end there that is
+  known to stand for one on a side. Such an end is taken only where the count is 0.
+- A crossing of the rim is an arm's only where the ball that holds it, about the control points of the piece it was halved to, is
+  nearer that arm than any other (`AtRim`). All crossings are found, in the march's curves and in an answer's, by halving their pieces
+  until each lies inside, outside, or only nears or leaves the end, by its control points (`Branch::crosses`). The march was read at its
+  vertices before, with half a chord assumed for how far the curve stands off it between two. What is bounded is the curve answered;
+  that it is the surfaces' own is each span's certificate, proved in Prove and sampled in Sample (`Owed::MarchCert`), as everywhere.
 - The box over a disc is `cover::chart_box`, shared with PF7997, rounded outwards.
 
 ## PF7480 as built (2026-12-23): a boss run up to the crest of a round held as a net ends on it
