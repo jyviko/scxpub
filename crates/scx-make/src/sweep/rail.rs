@@ -1646,7 +1646,7 @@ impl<'a> Off<'a> {
             .fold((0.0_f64, 0.0_f64), |m, x| (m.0.max(x.0), m.1.max(x.1)));
         let speed = (hom.len() - 1) as f64 * (step + far * heavier / least) / least;
         // no finer than the parameter itself is told
-        Some((KNOT_SHARE * tiny / speed).max(4.0 * f64::EPSILON).min(0.5))
+        Some((KNOT_SHARE * tiny / speed).clamp(4.0 * f64::EPSILON, 0.5))
     }
 
     /// The distance at `s`, where it is told from 0: by de Casteljau's steps, the coefficients'
@@ -1770,8 +1770,9 @@ fn blossom(
             .filter_map(|k| {
                 let others = mixed.iter().enumerate().filter(|(j, _)| *j != k);
                 let x = mixed.get(k)?.0.clone();
-                Some(others.fold(x, |x, (_, (_, by))| {
-                    by.as_ref().map_or(x.clone(), |by| x.mul(by))
+                Some(others.fold(x, |x, (_, (_, by))| match by {
+                    Some(by) => x.mul(by),
+                    None => x,
                 }))
             })
             .collect();
