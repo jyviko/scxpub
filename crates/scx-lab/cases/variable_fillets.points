@@ -3075,7 +3075,6 @@ point boss_drawn_longer
   param t_mid2 0.75
   pin {"area":6679.457220389594,"edges":21,"faces":9,"outcome":"valid","rank":4,"vertices":14,"volume":22707.64888462479}
   expect match
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":8,"outcome":"ssi_pair","rank":0,"volume":null}
 
 point boss_drawn_longer_nurbs
   note NURBS twin of boss_drawn_longer: Half a tapered boss flush with the side of a plate, its foot rounded 3.6, 6, 3.6, joined with the same boss 10 longer: the round touches the wall of the tool along its whole contact line.
