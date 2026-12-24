@@ -555,6 +555,7 @@ fn rail_meeting(
     let mut rails = [None; 4];
     let mut curved = false;
     let mut generator = None;
+    let zone = b.resolution().zone().mm();
     for (i, (rail, u)) in rails.iter_mut().zip(edges).enumerate() {
         let edge = u.edge();
         let other = edge.fins().find(|a| a.face != id)?.face;
@@ -584,7 +585,8 @@ fn rail_meeting(
         let [None, Some(a), Some(opposite), Some(b)] = rails else {
             return None;
         };
-        return axial_meeting(wall, q, n, opposite, [a, b]);
+        let slack = zone * 1e-6;
+        return axial_meeting(wall, q, n, opposite, [a, b], slack);
     }
     let [a, b, c, d] = rails;
     let ((x, u), (y, v), first) = match (a, b, c, d) {
@@ -814,12 +816,18 @@ fn joined(
 /// of two line-circle intersections. Keep the branch of the original
 /// rail and require the moving normal between both support normals
 /// throughout the sweep. The transverse caps stay fixed.
+///
+/// The flat rail may lean from the axis by a few rounding units. The
+/// ridge then moves round the circle along the run, in a curve. It is
+/// followed along the circle's tangent, and given up where the curve
+/// can leave that tangent by more than `slack` anywhere on the run.
 fn axial_meeting(
     wall: scx_brep::Face<'_>,
     q: Point3,
     n: Vec3,
     (x, u): (Point3, Vec3),
     ends: [(Point3, Vec3); 2],
+    slack: f64,
 ) -> Option<RailMeeting> {
     use scx_brep::FaceSide;
     let Surface::Cylinder(c) = wall.surface() else {
@@ -863,17 +871,25 @@ fn axial_meeting(
     let at = (to - from).dot(n);
     let tilt = over(Point3::ORIGIN + n, (Point3::ORIGIN, axis));
     let across = t * (rail / to.dot(t));
-    let ends = ends.map(|(p, w)| {
+    let mut reached = Vec::with_capacity(2);
+    for (p, w) in ends {
         let t = -over(foot, (p, w)) / axis.dot(w);
-        // The flat rail may lean from the axis by a few rounding units.
-        // Follow it round the cylinder.
         let end = foot + axis * t;
-        let lean = (across - u) * over(end, (x, u));
-        (end + lean, at + tilt * t + lean.dot(n))
-    });
+        let shift = over(end, (x, u));
+        // At `a` from the axis the circle stands sqrt(r^2 - a^2) out, with
+        // the second derivative r^2 / (r^2 - a^2)^(3/2), largest furthest out.
+        let far = rail.abs() + shift.abs();
+        let least = (r - far) * (r + far);
+        let bend = shift * shift * r * r / (2. * least * least.sqrt());
+        let lean = (across - u) * shift;
+        if least <= eps * r * r || bend.is_nan() || bend > slack || !between(to + lean) {
+            return None;
+        }
+        reached.push((end + lean, at + tilt * t + lean.dot(n)));
+    }
     Some(RailMeeting {
         at,
-        ends: ends.to_vec(),
+        ends: reached,
         open: None,
     })
 }
@@ -1528,6 +1544,50 @@ fn a_long_bevel_is_measured_at_both_ends_of_its_ridge() {
                     .unwrap()
                     .is_some();
                 assert_eq!(remove, expected, "start {turn}, route {route}, {d}");
+            }
+        }
+    }
+}
+
+/// A bevel along a cylinder's generator, against a flat rail that leans from the axis by 2e-14.
+/// Near tangency over 2e9 the ridge moves round the circle by 0.008, far from its tangent, and
+/// the tangent's answer depends on the end the walk starts at. That is given up from both ends.
+/// With no lean, or away from tangency on a shorter run, the ridge is known at both caps.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_leaning_rail_is_followed_round_a_cylinder_only_where_its_tangent_holds() {
+    use scx_brep::{Document, op::PlainCx};
+    use scx_num::{frame::Frame, units::Length};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    for (h, lean, plane, known) in [
+        (2e9, 2e-14, 9.9999, false),
+        (2e9, 0., 9.9999, true),
+        (1e8, 2e-14, 6., true),
+    ] {
+        let mm = Length::from_mm;
+        let b = scx_make::cylinder(&frame, mm(10.), mm(h), cx).unwrap().body;
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let slack = b.resolution().zone().mm() * 1e-6;
+        let caps = [
+            (Point3::ORIGIN, -Vec3::Z),
+            (Point3::new(0., 0., h), Vec3::Z),
+        ];
+        let rail = (Point3::new(-plane, 0., 0.), Vec3::new(1., 0., -lean));
+        // The bevel y = 0.01, its generator stored from either cap.
+        for start in [0., h] {
+            let q = Point3::new(-(100f64 - 1e-4).sqrt(), 0.01, start);
+            let met = axial_meeting(wall, q, Vec3::Y, rail, caps, slack);
+            assert_eq!(met.is_some(), known, "{h} {lean} from {start}");
+            for ((_, travel), z) in met.into_iter().flat_map(|m| m.ends).zip([0., h]) {
+                let a = plane - lean * z;
+                let want = ((10. - a) * (10. + a)).sqrt() - 0.01;
+                assert!((travel - want).abs() < 2. * slack, "{travel} {want} at {z}");
             }
         }
     }
