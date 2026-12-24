@@ -1068,6 +1068,15 @@ fn a_tangent_bevel_resolves_the_first_rung() {
     check_contact(&b, &[0.1, 0.05, 0.025, 0.01, 0.1]);
 }
 
+/// A bevel 0.2 wide whose rims meet off both seams. At a chord of
+/// 0.01 the rung that first resolves the strip is not the first one
+/// walked out from the vertex.
+#[test]
+fn a_narrow_tangent_bevel_resolves_a_later_rung() {
+    let b = read(include_str!("data/touching_bevel_narrow.txt"));
+    check_contact(&b, &[0.1, 0.01, 0.1]);
+}
+
 fn check_contact(b: &Brep, chords: &[f64]) {
     let (area, volume) = measure(b);
     let mut cache = scx_tess::DisplayCache::default();

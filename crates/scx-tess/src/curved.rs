@@ -4513,14 +4513,17 @@ fn strip(
                 ends: [m0.min(m1), m0.max(m1)],
                 at: (t - t0) / (t1 - t0),
             };
-            // The first point on one chain can face the interior of the
-            // other's first chord. Keeping both chords whole until their
-            // far ends can leave the first triangle facing backwards.
-            // Walk the proposed station too, but only if the actual rung
-            // across the surface resolves the strip there and both pieces
-            // can be taken by stations. The part up to it stays protected.
+            // The first point on one chain where the strip is resolved can
+            // face the interior of the other's chord there. Keeping both
+            // chords whole until their far ends can leave the first
+            // triangle facing backwards. Until the other chain has a
+            // resolved point of its own, walk the proposed station too, but
+            // only if the actual rung across the surface resolves the strip
+            // there and both pieces can be taken by stations. The part up to
+            // it stays protected.
             let shortest = crate::shape::SHORTEST * zone;
-            if i + j == 1
+            let resolved = |w: &(bool, Point3, f64)| w.0 != second && w.2 >= zone;
+            if !strip.walked.iter().any(resolved)
                 && (q - p0).length() > shortest
                 && (p1 - q).length() > shortest
                 && let Some(d) = (p1 - p0).normalized()
