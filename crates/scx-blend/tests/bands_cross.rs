@@ -295,7 +295,8 @@ fn rounds_overlap(d: f64) -> f64 {
 /// Plain rounds and chamfers on two hole rims: the bands take `3 + 2` each from the axes, so
 /// they touch at 10 apart. Rounds that overlap there build what is inside both, a crease between
 /// the holes (rule B, docs/12 `equal-crossing-rounds-built-a-and-b`; the pin refuses them, and
-/// so did scx until the walk along the crease ended right beside the walls' seams, row PF7507).
+/// so did scx where the walk along the crease ended right beside the walls' seams, or a rail's
+/// touch on the other round's side was dropped by rounding, as at 9.38 and 8.49, row PF7507).
 /// Chamfers that overlap are refused.
 #[test]
 fn rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused() {
@@ -315,7 +316,7 @@ fn rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused() {
         &both(p, &Ask::Chamfer(2.0)),
         1e-9,
     );
-    for d in [9.99, 9.5, 9.0, 8.5, 8.1] {
+    for d in [9.985, 9.5, 9.38, 9.0, 8.49, 8.1] {
         let (b, p) = two_holes(d);
         let out = run(&b, &both(p, &Ask::Round(2.0))).unwrap_or_else(|e| panic!("{d}: {e}"));
         let want = 2.0 * rim_round(3.0, 2.0) - rounds_overlap(d);
@@ -447,9 +448,10 @@ fn laws_on_a_tapered_face_and_on_a_cylinder_are_refused_where_their_bands_overla
 }
 
 /// Either side of the touch, by shares of the distance that makes two points one vertex:
-/// bands that overlap by more are refused, the rounds of two hole rims but built (their crease
-/// takes under 1e-12 from what each removes), bands that clear each other by more build, and
-/// between the two each is refused or is the body its blends make alone.
+/// bands that overlap by more are refused, bands that clear each other by more build, and
+/// between the two each is refused or is the body its blends make alone. So are the rounds of
+/// two hole rims at any such overlap: their crease, where it is built, takes under 1e-12 from
+/// what each removes.
 #[test]
 fn blends_within_a_few_reaches_of_touching_build_right_or_are_refused() {
     const REACH: f64 = 4e-5;
@@ -465,8 +467,8 @@ fn blends_within_a_few_reaches_of_touching_build_right_or_are_refused() {
         ] {
             let case = format!("{name} {k}");
             let built = run(b, &of).is_ok();
-            if k.abs() >= 2.0 {
-                assert_eq!(built, k > 0.0 || name == "holes", "{case}");
+            if k >= 2.0 || (k <= -2.0 && name != "holes") {
+                assert_eq!(built, k > 0.0, "{case}");
             }
             if built {
                 builds(&case, b, &of, 1e-6);

@@ -1718,3 +1718,56 @@ fn a_largest_distance_proved_at_an_end_is_the_search_s() {
     }
     assert!(proved > 400 && left > 100, "{proved} proved, {left} left");
 }
+
+/// Row PF7507: the rounds of two hole rims (radius 3, rounded by 2) end on circles of radius 5
+/// in the plate's top, and where the circles cross each touches the other's torus, exactly on
+/// the side of that round's tube range (a quarter turn, ending at the top). Both touches are
+/// found at every spacing: the last bit of the tube angle does not drop one. Where the
+/// range ends `1e-6` round the tube short of the circle there is none.
+#[test]
+fn a_circle_touching_a_torus_on_its_tube_side_is_found() {
+    let down = |x: f64, z: f64| {
+        let z_axis = Vec3::new(0.0, 0.0, -1.0);
+        Frame::new(Point3::new(x, 10.0, z), z_axis, Vec3::new(1.0, 0.0, 0.0)).unwrap()
+    };
+    let tol = 1e-5;
+    let touches = |circle: f64, torus_at: f64, side: f64| {
+        let c = Circle::new(down(circle, 10.0), len(5.0), Sense::Forward).unwrap();
+        let s = Torus::new(down(torus_at, 8.0), len(5.0), len(2.0), Sense::Forward).unwrap();
+        intersect_curve(
+            &c.into(),
+            &Extent1d::new(0.0, TAU).unwrap(),
+            &s.into(),
+            &Extent2d::from_bounds(0.0, 0.5, 1.0, side).unwrap(),
+            zone(tol),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    for i in 801..1000 {
+        let d = f64::from(i) / 100.0;
+        let half = (25.0 - d * d / 4.0).sqrt();
+        let (a, b) = (15.0 - d / 2.0, 15.0 + d / 2.0);
+        for (circle, torus_at) in [(a, b), (b, a)] {
+            let mut ys: Vec<f64> = touches(circle, torus_at, 0.75)
+                .iter()
+                .map(|h| match h {
+                    CurveSurfaceHit::Point { point, uv, .. } => {
+                        assert!((point.x - 15.0).abs() < 1e-3 && uv.y <= 0.75, "{d}: {h:?}");
+                        point.y - 10.0
+                    }
+                    CurveSurfaceHit::Overlap { .. } => panic!("{d}: {h:?}"),
+                })
+                .collect();
+            ys.sort_by(f64::total_cmp);
+            assert_eq!(ys.len(), 2, "{d}: {ys:?}");
+            assert!(
+                (ys[0] + half).abs() < 1e-3 && (ys[1] - half).abs() < 1e-3,
+                "{d}: {ys:?}"
+            );
+            let short = 0.75 - 1e-6 / (TAU * 2.0);
+            assert!(touches(circle, torus_at, short).is_empty(), "{d}");
+        }
+    }
+}

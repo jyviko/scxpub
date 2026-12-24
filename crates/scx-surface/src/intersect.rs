@@ -1533,8 +1533,6 @@ impl Path {
     /// coordinates and the surface's size), so within `ROUNDING` ulps of `m`, with room
     /// to spare (the error-model argument is research 75 §13, BO21).
     fn rounding(&self, target: &Target) -> f64 {
-        /// Ulps of the size: each step rounds once, and no event's distance takes 16.
-        const ROUNDING: f64 = 64.0 * f64::EPSILON;
         let big = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
         let len = |v: Vec3| v.x.abs() + v.y.abs() + v.z.abs();
         let s = self.extent.min().abs().max(self.extent.max().abs());
@@ -1939,6 +1937,10 @@ struct Target {
     axes: Axes,
     shape: Shape,
 }
+
+/// The rounding of a point's distance or angle against a target, in parts of the size of the
+/// numbers in it: each step rounds once, and none takes 16 ([`Path::rounding`]).
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
 
 /// The cone's and sphere's `u`, and both of the torus's: a turn over `[0, 1]`.
 const TURN: Arcs = Arcs::turn(1.0);
@@ -2406,13 +2408,33 @@ impl Target {
     /// (each coordinate by whole periods to its nearest copy, then clamped): a point on a
     /// side within the tolerance is on it, whatever the rounding of the axes says (a
     /// crossing at a face's rim in a tilted frame read `1e-16` outside its uv box and was
-    /// dropped). `None` when it is past a side by more than `tol`, or past a side with no
-    /// one way in.
+    /// dropped). `None` when it is past a side by more than `tol`, or past a side with no one
+    /// way in; but past a torus's tube-angle side, a circle no plane has one way in from, by no
+    /// more than the rounding of its way round the tube, it is on that side, and the other
+    /// sides decide (row PF7507: the circle a rim's round ends on touches another such round
+    /// exactly there, and was dropped or kept by the last bit of its angle).
     fn uv_near(&self, p: Point3, se: &Extent2d, tol: f64) -> Option<Point2> {
         if let Some(uv) = self.uv_in(p, se) {
             return Some(uv);
         }
         let l = self.axes.local(p);
+        if let Shape::Torus { big, small } = self.shape
+            && se.max().y - se.min().y < 1.0
+        {
+            let (uv, (_, period)) = self.uv_raw(l);
+            let v = onto(uv.y, period, se.min().y, se.max().y);
+            // The way round, less whole turns (0 where the angle is inside), against the
+            // rounding of the point, of the axes and of the surface's size. Not `tol`: a curve
+            // that comes by the side a few times 1e-7 past it does not end on it.
+            let off = uv.y - v;
+            let size = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+            let rounding = ROUNDING * (size(p) + size(self.axes.o) + big + small);
+            if (off - off.round()).abs() * TAU * small > rounding {
+                return None;
+            }
+            let round = Extent2d::from_bounds(se.min().x, 0.0, se.max().x, 1.0)?;
+            return Some(Point2::new(self.uv_near(p, &round, tol)?.x, v));
+        }
         let near: Vec<SidePlane> = self
             .sides(se)
             .into_iter()
