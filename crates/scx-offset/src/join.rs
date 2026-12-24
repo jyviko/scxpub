@@ -671,7 +671,7 @@ fn extend_resolved_gated(
     // anything is built. It ends on its own gate.
     if matches!(offsetting, Offsetting::Faces)
         && rounds.is_empty()
-        && let Some(done) = crate::direct::pull::past_flush(body, asks, cx)?
+        && let Some(done) = crate::direct::pull::offset_past_flush(body, asks, cx)?
     {
         return Ok(Gated::passed(done.kind()));
     }
@@ -691,14 +691,6 @@ fn extend_resolved_gated(
                 .copied()
                 .filter(|&(f, _)| pre.body.face(f).is_some())
                 .collect();
-            // An end whose chamfer closed is square to its walls now, and may be past a face it
-            // became flush with (row `PF7789`).
-            if matches!(offsetting, Offsetting::Faces)
-                && rounds.is_empty()
-                && let Some(done) = crate::direct::pull::past_flush(&pre.body, &rest, cx)?
-            {
-                return Ok(Gated::passed(pre.then(done.kind())));
-            }
             // The landing's warnings (a step under the resolution joined across,
             // `crate::passes`) stand with the rest of the move's.
             Ok(banded(&pre.body, &rest, offsetting, cx)?.after(|done| pre.then(done)))

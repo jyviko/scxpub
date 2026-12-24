@@ -122,13 +122,22 @@ fn other_end<'a>(
     end
 }
 
+/// The lands the caps pass.
+struct Passed {
+    lands: BTreeSet<FaceId>,
+    /// Whether a cap reaches the far end of the cylinder behind its land,
+    /// or that end is no circle to read it by.
+    beyond: bool,
+}
+
 fn passed(
     body: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<BTreeSet<FaceId>> {
+) -> Option<Passed> {
     let mut gone = BTreeSet::new();
+    let mut beyond = false;
     for (i, &id) in faces.iter().enumerate() {
         tick()?;
         let cap = body.face(id)?;
@@ -154,7 +163,7 @@ fn passed(
             if cone.frame().z().as_vec().cross(n).length() > EPS {
                 continue;
             }
-            let Some((_, wall, ring)) = other_end(land, edge.id(), n, tick) else {
+            let Some((rim, wall, ring)) = other_end(land, edge.id(), n, tick) else {
                 continue;
             };
             let q = ring.frame().origin();
@@ -189,16 +198,26 @@ fn passed(
                     return None;
                 }
             }
+            beyond |= other_end(wall, rim, n, tick).is_none_or(|(_, _, stop)| {
+                let left = target.above(stop);
+                !left.is_finite() || left.lo <= zone
+            });
             gone.insert(other);
         }
     }
-    (!gone.is_empty()).then_some(gone)
+    (!gone.is_empty()).then_some(Passed {
+        lands: gone,
+        beyond,
+    })
 }
 
+/// `body` without the lands that `faces` pass on the way; `None` where they
+/// pass none, or, asked for those `beyond` alone, where no cap reaches the
+/// far end of the cylinder behind its land.
 pub(super) fn heal(
     body: &Brep,
     faces: &[FaceId],
-    request: Request<'_>,
+    (request, beyond): (Request<'_>, bool),
     cx: &mut Cx<'_>,
     budget: &mut scx_num::budget::Budget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
@@ -215,7 +234,10 @@ pub(super) fn heal(
     else {
         return Ok(None);
     };
-    let ids: Vec<_> = gone.into_iter().collect();
+    if beyond && !gone.beyond {
+        return Ok(None);
+    }
+    let ids: Vec<_> = gone.lands.into_iter().collect();
     let healed = super::stage(
         cx,
         budget,
