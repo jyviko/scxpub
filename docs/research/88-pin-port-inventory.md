@@ -150929,7 +150929,8 @@ both modes. The peg: 9048.358953 at 9 and 8961.165304 at 10; scx is within 5e-6,
 
 - Open: on NURBS faces under Prove the check finds no fault in these bodies but leaves two face pairs at the round's two ends undecided (`SsiRefused`, `Untraced`), so the lab calls
   them invalid; the twins at 1.3 and below, built before this row, have the same two. The analytic bodies have none.
-- sampled: no new tag. retries: none new; RD50 stays. pin-shape: the 16 cuts.
+- sampled: no new tag. retries: none new; RD50 stays. `chamfer-slot-back-wall-across-a-rounded-groove-0-4#25` under Sample no longer owes `ScxRetry`: its link's middle has no ball, and the
+  first plan now starts it at another station; what it owes is `BandCutSections`. pin-shape: the 16 cuts.
 - perf: up to 14 stations are solved before a swap or a `trace_station` refusal, and the middle twice for a swap.
   Work charged, main and here: cut 15 at 1.25 54,656 and 56,942 under Sample (347,858 and 349,634 under Prove), at 1.3 59,769 and 60,506 (601,188 and 601,498); cut 10 at 0.8
   the same, at 1.3 57,273 and 57,699 (246,910 and 242,835). Cut 15 at 1.5 takes 89,458 under Sample and 11.6M under Prove, where main refuses. Wall time of the whole
