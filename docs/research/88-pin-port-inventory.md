@@ -157918,7 +157918,7 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
   in every section the sweep places (a stretch enlarges a turn). Any other joint keeps its edge, with no warning.
 - The pin parts a wall by its continuity in the parameter, so by the handles' lengths too: a joint of tangents alone goes when they are equal. That rule is not taken. A corner is an edge in
   both. A closed profile with one corner can still be one wall, its seam at the corner: scx puts it there, the pin where the pieces' order happens to (else it makes two walls).
-- Pieces of one line exactly (`orient2d`), or arcs that all lie on the first one's circle to rounding, are one segment first (`sweep/merged.rs`; judged pair by pair, a long shallow run went onto its chord), so they keep a plane, a cone or a cylinder. Every piece names the wall.
+- Pieces of one line exactly (`orient2d`), or arcs that all lie on the first one's circle to rounding (floats compared in the profile's plane, no enclosure), are one segment first (`sweep/merged.rs`; judged pair by pair, a long shallow run went onto its chord). The runs the caller asks for are made first, as before, and only what lies on their lines exactly is added, so they keep a plane, a cone or a cylinder. Every piece names the wall.
 - `scx_make::joined_in_sections` decides the joints for the skin, the procedural walls and `scx_paths`. A joint the caller asks for is read under a law too, by the extrusion's rule
   (`one_wall_across`, 0.5 degrees), which promises less. A loop joined all round keeps its first joint: the seam is at the drawn start.
 - An open chain's run on the skin is one wall, along a helix too, which was refused by name (`JoinedRoute::Skin`, gone).

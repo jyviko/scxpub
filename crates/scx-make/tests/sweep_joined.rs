@@ -930,3 +930,85 @@ fn arcs_that_drift_off_the_first_ones_circle_are_not_one_arc() {
         assert!(off.abs() <= 3e-14, "{s:?}");
     }
 }
+
+/// Three lines nearly along `x`: the short middle one is on one line exactly with one neighbour,
+/// and its joint with the other, which turns by `2^-30`, is asked for.
+/// The asked pair is made one line, as without `own`, and the third is not on that line: one chord
+/// over all three would pass a corner by `2^-16`, more than the resolution. With the asked joint
+/// after the unasked one and before it, the loop given either way round.
+#[test]
+fn a_line_made_unasked_is_not_carried_on_through_an_asked_turn() {
+    let (l, rise) = (65537.0, 1.0 / 32768.0);
+    let after = [
+        p(0.0, 0.0),
+        p(32768.0, 0.0),
+        p(32769.0, 0.0),
+        p(l, rise),
+        p(l, 16.0),
+        p(0.0, 16.0),
+    ];
+    let before = [
+        p(0.0, rise),
+        p(32768.0, 0.0),
+        p(32769.0, 0.0),
+        p(l, 0.0),
+        p(l, 16.0),
+        p(0.0, 16.0),
+    ];
+    for (at, joint) in [(after, 2), (before, 1)] {
+        for turned in [false, true] {
+            // the turned loop starts at the same corner, so corner `i` becomes corner `6 - i`
+            let (at, joint) = if turned {
+                let mut back = at;
+                back[1..].reverse();
+                (back, 6 - joint)
+            } else {
+                (at, joint)
+            };
+            let mut joins = vec![vec![false; 6]];
+            joins[0][joint] = true;
+            let r = polygon(&at);
+            let lines = |own: bool| -> Vec<[Point2; 2]> {
+                let m = merged_straight(&r, &joins, own).unwrap().unwrap();
+                let segs = m.region.outer().segments();
+                segs.iter().map(|s| [s.start(), s.end()]).collect()
+            };
+            let got = lines(true);
+            assert_eq!(got.len(), 5, "joint {joint}, turned {turned}: {got:?}");
+            assert_eq!(got, lines(false), "joint {joint}, turned {turned}");
+        }
+    }
+}
+
+/// PF7381: a side in three lines on one line, the loop started inside it, scaled to half over 10:
+/// one wall, which each of the three names, whichever of its joints are asked for, and the other
+/// sides name their own. Of area 300 it holds `300 * 10 (1 + 1/2 + 1/4) / 3`.
+#[test]
+fn a_side_joined_in_part_names_one_wall_under_a_scale() {
+    let r = polygon(&[
+        p(10.0, 0.0),
+        p(20.0, 0.0),
+        p(30.0, 0.0),
+        p(30.0, 10.0),
+        p(0.0, 10.0),
+        p(0.0, 0.0),
+    ]);
+    let half = PathFrame::Shaped(Shape {
+        end_scale: 0.5,
+        ..Shape::PLAIN
+    });
+    for asked in [&[][..], &[0], &[1], &[0, 1]] {
+        let mut joins = vec![vec![false; 6]];
+        for &i in asked {
+            joins[0][i] = true;
+        }
+        let m = joined(&r, &joins, &up(10.0), &half);
+        assert_eq!(m.body.faces().count(), 6, "{asked:?}");
+        one_wall(&m, &[5, 0, 1]);
+        for i in 2..5 {
+            one_wall(&m, &[i]);
+        }
+        close(volume(&m.body), 1750.0, 1e-9);
+        clean(&m.body, Class::Solid);
+    }
+}

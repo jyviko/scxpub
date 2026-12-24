@@ -37,8 +37,8 @@ pub(super) struct Merged {
 /// pinch stays (the pinch is a vertex of more than one loop there).
 ///
 /// With `own` (a sweep whose law shapes its sections, PF7381) also the lines of one line and the
-/// arcs of one circle ([`one_support`]), asked or not, the whole run on one: a run of arcs is one arc, or the circle
-/// from its first one's start where they go all the way round.
+/// arcs of one circle, asked or not ([`own_runs`]). They are read from the profile the asked runs
+/// leave, so they never lengthen a line that an asked joint then turns.
 pub(super) fn merged(
     profile: &Region,
     joins: &[Vec<bool>],
@@ -63,74 +63,17 @@ pub(super) fn merged(
         } else {
             stored.to_vec()
         };
-        let asked = |i: usize| joins.get(k).and_then(|l| l.get(i)).copied() == Some(true);
-        let before = |i: usize| {
-            given
-                .get((i + n - 1) % n)
-                .zip(given.get(i))
-                .filter(|_| n > 1)
-        };
-        let asked_on = |i: usize| {
-            before(i).is_some_and(|(a, b)| {
-                asked(i) && continues_straight(a, b) && !pinches.contains(&b.start())
-            })
-        };
-        let merges = |i: usize| {
-            asked_on(i) || (own && before(i).is_some_and(|(a, b)| one_support(a, b, res)))
-        };
-        if let Some(circle) =
-            whole_circle(&given, res).filter(|_| own && (0..n).all(|i| !asked_on(i) && merges(i)))
-        {
-            loops.push(vec![circle]);
-            new_joins.push(vec![false]);
-            from.push(vec![0; n]);
-            any = true;
-            continue;
+        let asked: Vec<bool> = (0..n)
+            .map(|i| joins.get(k).and_then(|l| l.get(i)).copied() == Some(true))
+            .collect();
+        let mut runs = asked_runs(&given, &asked, pinches);
+        if own {
+            runs = own_runs(runs, res);
         }
-        // start where no run carries on into (a closed loop cannot be one straight run)
-        let start = (0..n).find(|&i| !merges(i)).unwrap_or(0);
-        let mut segs: Vec<Segment> = Vec::with_capacity(n);
-        let mut lj = Vec::with_capacity(n);
-        let mut map = vec![0; n];
-        // the circle of the run's arcs so far
-        let mut round: Option<Round> = None;
-        for j in 0..n {
-            let i = (start + j) % n;
-            let Some(&s) = given.get(i) else { continue };
-            // neighbours alike in pairs can drift from the first one, so what nobody asked for is
-            // held against the whole run: the line made of it so far, or its first arc's circle
-            let with = round.and_then(|r| r.with(&s, res));
-            let goes_on = asked_on(i)
-                || match s {
-                    Segment::Line { .. } => segs.last().is_some_and(|run| one_line(run, &s)),
-                    _ => with.is_some(),
-                };
-            if j > 0 && merges(i) && goes_on {
-                round = with;
-                if let Some(last) = segs.last_mut() {
-                    *last = match *last {
-                        Segment::Arc {
-                            centre,
-                            start,
-                            sense,
-                            ..
-                        } => Segment::arc(centre, start, s.end(), sense),
-                        _ => Segment::line(last.start(), s.end()),
-                    };
-                }
-                any = true;
-            } else {
-                round = Round::of(&s, res);
-                segs.push(s);
-                lj.push(asked(i));
-            }
-            if let Some(m) = map.get_mut(i) {
-                *m = segs.len().saturating_sub(1);
-            }
-        }
-        loops.push(segs);
-        new_joins.push(lj);
-        from.push(map);
+        any |= runs.segs.len() < n;
+        loops.push(runs.segs);
+        new_joins.push(runs.joins);
+        from.push(runs.from);
     }
     if !any {
         return Ok(None);
@@ -149,6 +92,114 @@ pub(super) fn merged(
         joins: new_joins,
         from,
     }))
+}
+
+/// One loop's runs, each made one segment.
+struct Runs {
+    segs: Vec<Segment>,
+    /// Each run's join, its first segment's.
+    joins: Vec<bool>,
+    /// For each segment of the loop, its run.
+    from: Vec<usize>,
+}
+
+/// The runs of the loop `given` along the lines that are `asked` to join and carry on straight
+/// ([`continues_straight`]), as the pin makes them: neighbour by neighbour.
+fn asked_runs(given: &[Segment], asked: &[bool], pinches: &[Point2]) -> Runs {
+    let n = given.len();
+    let merges = |i: usize| {
+        n > 1
+            && asked.get(i) == Some(&true)
+            && given
+                .get((i + n - 1) % n)
+                .zip(given.get(i))
+                .is_some_and(|(a, b)| continues_straight(a, b) && !pinches.contains(&b.start()))
+    };
+    // start where no run carries on into (a closed loop cannot be one straight run)
+    let start = (0..n).find(|&i| !merges(i)).unwrap_or(0);
+    runs_from(start, given, asked, |_, i, _| merges(i))
+}
+
+/// `runs` with those that lie on one line exactly ([`one_line`]), or on one circle
+/// ([`Round`]), made one, joined or not: a run of arcs is one arc, or the circle from its first
+/// one's start where they go all the way round.
+///
+/// Neighbours alike in pairs can drift from the first one, so each is held against the whole run:
+/// the line made of it so far, or its first arc's circle.
+fn own_runs(runs: Runs, res: Resolution) -> Runs {
+    let Runs { segs, joins, from } = runs;
+    let n = segs.len();
+    let merges = |i: usize| {
+        n > 1
+            && segs
+                .get((i + n - 1) % n)
+                .zip(segs.get(i))
+                .is_some_and(|(a, b)| one_support(a, b, res))
+    };
+    if let Some(circle) = whole_circle(&segs, res).filter(|_| (0..n).all(merges)) {
+        return Runs {
+            segs: vec![circle],
+            joins: vec![false],
+            from: vec![0; from.len()],
+        };
+    }
+    let start = (0..n).find(|&i| !merges(i)).unwrap_or(0);
+    // the circle of the run's arcs so far
+    let mut round = segs.get(start).and_then(|s| Round::of(s, res));
+    let on = runs_from(start, &segs, &joins, |run, i, s| {
+        let with = round.and_then(|r| r.with(s, res));
+        let goes_on = merges(i) && (one_line(run, s) || with.is_some());
+        round = if goes_on { with } else { Round::of(s, res) };
+        goes_on
+    });
+    Runs {
+        from: from
+            .iter()
+            .filter_map(|&m| on.from.get(m).copied())
+            .collect(),
+        ..on
+    }
+}
+
+/// The runs of the loop `given` read from its segment `start`: `goes_on` is told the run so far
+/// as one segment, a segment's index and the segment, and says whether it carries the run on.
+fn runs_from(
+    start: usize,
+    given: &[Segment],
+    joins: &[bool],
+    mut goes_on: impl FnMut(&Segment, usize, &Segment) -> bool,
+) -> Runs {
+    let n = given.len();
+    let mut runs = Runs {
+        segs: Vec::with_capacity(n),
+        joins: Vec::with_capacity(n),
+        from: vec![0; n],
+    };
+    for j in 0..n {
+        let i = (start + j) % n;
+        let Some(&s) = given.get(i) else { continue };
+        match runs.segs.last_mut() {
+            Some(run) if goes_on(run, i, &s) => {
+                *run = match *run {
+                    Segment::Arc {
+                        centre,
+                        start,
+                        sense,
+                        ..
+                    } => Segment::arc(centre, start, s.end(), sense),
+                    _ => Segment::line(run.start(), s.end()),
+                };
+            }
+            _ => {
+                runs.segs.push(s);
+                runs.joins.push(joins.get(i) == Some(&true));
+            }
+        }
+        if let Some(m) = runs.from.get_mut(i) {
+            *m = runs.segs.len().saturating_sub(1);
+        }
+    }
+    runs
 }
 
 /// Whether `b` surely runs on from `a` ([`surely_one_curve`]) on the very same line or circle, so
@@ -171,7 +222,9 @@ fn one_line(a: &Segment, b: &Segment) -> bool {
     start != end && [on, to].iter().all(|&q| orient2d(start, end, q).is_eq())
 }
 
-/// The circle of a run of arcs, about the first one's centre through its start.
+/// The circle of a run of arcs, about the first one's centre through its start. The run is held to
+/// it by a comparison of floats in the profile's own plane: no enclosure, and nothing of the
+/// sections a sweep places.
 #[derive(Clone, Copy)]
 struct Round {
     centre: Point2,
