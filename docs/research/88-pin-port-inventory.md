@@ -161401,7 +161401,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
 
-## PF7888 as built (2026-12-24, area-lab-ssi-c30-7): a coil that touches a rod
+## PF7888 as built (2026-12-24, area-lab-coil-touch-1): a coil that touches a rod
 
 - The case (pin #37001): a round wire coiled about a rod's axis, its section's outermost or innermost point on the rod's surface. The wall and the rod touch along one
   helix. scx had no closed form for it: the general method answered the wall and the rod or refused them, the wall between them was measured as thinner than the
@@ -161415,9 +161415,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   solid, with the helix as its edge.
 - Four places read the helix after it is found:
   - `guard::helix_spread`: the screw's own motion carries the wall, the rod and the helix onto themselves, so the wall between the two is as high all along it.
-  - `build::slit`: a helix that runs over the rod's seam ends on it, where the boundary passes twice. The slit is joined at the pass on its own side.
+  - `build::slit`: a helix that runs over the rod's seam ends on it, where the boundary passes twice. `corner_takes` (PF7624) joins the slit on its own side.
   - `scx-check` `radial::coil`: the order of the four faces about the helix is told by the side of the radius the profile bends to, in intervals.
-  - `scx-brep` `check::geometry::unslit`: a slit, one edge run both ways by one wire, bounds no part of a face, so whether two loops of a face cover one place twice is asked
-    without it.
+  - `scx-brep` `LoopRecord::unslit`: a slit, one edge run both ways by one wire, bounds no part of a face, so whether two loops of a face cover one place twice is asked
+    without it. `is_outer` leaves it out too: a slit alone holds an area of exactly zero, and its sign was refined to the last cut.
+  - `scx-brep` `check::geometry::mated`: over two turns the middle of the helix bounds the rod's wall on both sides, its images one period apart. They are one curve on one
+    chart, so they cancel in how often a place is covered, and each is read by its chord. Read apart, each moved outward by its own bow, the finish refused the wall as
+    wrapped (`FaceWraps`), which came out as `Unsupported(Nurbs, AfterFoot(Build))`.
+- Proof owed (Prove, one whole turn, radius 7.255): the full check leaves one pair undecided, the coil's wall and one of its own caps, at the allowance (depth 0 to 1.617e-5
+  for 1.0e-5). The branch traced along the cap's rim claims 1.04e-5, three times its bound of 3.5e-6. Volume and faces are right; the test names the debt (`owed_at_a_cap`).
+- Cost, the op alone, G instructions, Sample / Prove / pin: 0.2 turns across 0.026 / 1.568 / 0.369, along 0.037 / 0.039 / 0.248; 0.9 across 0.132 / 3.734 / 3.871, along
+  0.148 / 4.334 / 0.446; one turn 0.134 / 3.764 / 0.562; two turns 0.330 / 5.652 / 0.968. Sample is under the pin in every row. Prove is over twice the pin in four of the six.
 - Truths: volumes in closed form (a section square to the axis keeps its area as it rises, one through the axis by Pappus), `scx-paths/tests/coil_touch.rs`; the readings
   by a parabola a stated gap from the radius, `analytic/screw_touch_tests.rs`.

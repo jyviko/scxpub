@@ -969,7 +969,7 @@ fn helix_spread(
     let scx_curve::Curve::Nurbs(n) = curve else {
         return f64::INFINITY;
     };
-    if m.law().is_some() || !(t.min() < t.max()) {
+    if m.law().is_some() || t.min() >= t.max() {
         return f64::INFINITY;
     }
     let (o, k) = (m.origin(), m.axis().as_vec());

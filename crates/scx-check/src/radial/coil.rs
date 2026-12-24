@@ -113,7 +113,8 @@ fn side(
     // The row the edge runs along.
     let over = leg.pc.enclose_over(w.lo, w.hi);
     let v0 = over.y.mid();
-    if !(over.y.hi - over.y.lo <= ROW * (1.0 + v0.abs())) {
+    let width = over.y.hi - over.y.lo;
+    if width.is_nan() || width > ROW * (1.0 + v0.abs()) {
         return None;
     }
     // Which way along the profile the wall leaves.
@@ -152,7 +153,7 @@ fn side(
     let mut far = end;
     for _ in 0..=HALVINGS {
         let (a, b) = (v0.min(far), v0.max(far));
-        if !(a < b) {
+        if a >= b {
             return None;
         }
         // A `v0` a rounding past a knot has no span of its own: its stretch starts at the knot.
