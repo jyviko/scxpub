@@ -94,7 +94,9 @@ use crate::carry_on::{Wedge, concave_edge, failed, own, stopped, stops, wedge};
 use crate::edge_reach::{Found, Framed, Over, PIECES, lowest_over};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
-use crate::past_opening::{edge_middle, edges_through, faces_at, faces_of, op, prism, then};
+use crate::past_opening::{
+    edge_middle, edge_middle_along, edges_through, faces_at, faces_of, op, prism, then,
+};
 use crate::short_box::{Stretch, clear_of, short_of, spread, stretches};
 use crate::{BlendAsk, BlendOptions, CornerAt, EdgeOverflow, SetBack, Size, WallFoot};
 
@@ -3327,7 +3329,7 @@ fn all_into_walls(
     }
     let mut mids = Vec::with_capacity(picked.len());
     for &e in &picked {
-        let Some(m) = edge_middle(body, e) else {
+        let Some(m) = edge_middle_along(body, e) else {
             return Ok(None);
         };
         mids.push(m);
@@ -3591,8 +3593,8 @@ fn all_into_walls(
     let before = cuts.unwrap_or_default();
     // the picked edges again, through their middles
     let mut found: Vec<Vec<EdgeId>> = Vec::with_capacity(mids.len());
-    for &m in &mids {
-        let Some(through) = edges_through(&without, m, tolerance, None, cx)? else {
+    for &(m, along) in &mids {
+        let Some(through) = edges_through(&without, m, along, tolerance, None, cx)? else {
             return Ok(None);
         };
         if through.is_empty() {

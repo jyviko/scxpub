@@ -17236,6 +17236,159 @@ fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<FacingCrest> {
         .collect()
 }
 
+/// Refuses two chains' crest ends (row `NG4`) that take all of the side edge between them
+/// (row PF7105): the edge, walked across seams' vertices, runs from one end's vertex to the
+/// other's, and the end's `Q` on it is not short of the other's by more than their reach. Each
+/// cap closes its round on the stretch of the edge past its `Q`; with none left between the
+/// two, neither rail ends on the end face, and the one round over the gap is no End's. The
+/// ends of one chain meet on one section instead ([`facing_crests`], the pin's rule, which is
+/// for one chain); the pin caps neither of two chains' and refuses the round as passing over
+/// the end face, which is what the refusal is named as where that is so
+/// ([`crate::geom::passes_over`]).
+///
+/// perf: a walk of the ends' side edges; two inversions a pair and piece, where two chains'
+/// ends crest on one edge only.
+///
+/// # Errors
+///
+/// [`GeomError::RunOut`] at the first such end; a spent budget or a stop.
+fn crossed_crests(
+    body: &Brep,
+    all: &[Vec<BlendFace>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let mut ends: Vec<CrestSeen> = Vec::new();
+    for (chain, got) in all.iter().enumerate() {
+        for f in got {
+            for end in f.ends() {
+                if let FaceEnd::Crest {
+                    vertex,
+                    face,
+                    crest,
+                    ..
+                } = end
+                    && let Some((pieces, far)) =
+                        crate::runout::side_pieces(body, crest.edge, *vertex)
+                {
+                    ends.push(CrestSeen {
+                        chain,
+                        edge: f.sole(),
+                        vertex: *vertex,
+                        face: *face,
+                        point: crest.point,
+                        reach: crest.reach,
+                        pieces,
+                        far,
+                    });
+                }
+            }
+        }
+    }
+    nothing_between(body, &ends, budget, stop)
+}
+
+/// [`crossed_crests`] on the ends it found. Two ends whose places along the edge do not both
+/// read are not known to cross: they go on to the insert as they did without this test, which
+/// builds or refuses them itself.
+///
+/// # Errors
+///
+/// [`crossed_crests`]'s.
+fn nothing_between(
+    body: &Brep,
+    ends: &[CrestSeen],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    for (i, x) in ends.iter().enumerate() {
+        for y in ends.iter().skip(i + 1) {
+            if x.chain == y.chain
+                || x.far != y.vertex
+                || y.far != x.vertex
+                || !x.pieces.iter().eq(y.pieces.iter().rev())
+            {
+                continue;
+            }
+            let reach = x.reach.max(y.reach);
+            if x.point.distance(y.point) > reach {
+                let mut at = |p| place_along(body, &x.pieces, x.vertex, p, reach, budget, stop);
+                match (at(x.point)?, at(y.point)?) {
+                    (Some(p), Some(q)) if q <= p => {}
+                    // some of the edge is left between them, or it is not known
+                    _ => continue,
+                }
+            }
+            return Err(InsertError::Geom {
+                chain: x.chain,
+                cause: GeomError::RunOut {
+                    edge: x.edge,
+                    face: x.face,
+                },
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A crest end as [`crossed_crests`] reads it.
+struct CrestSeen {
+    /// The end's chain.
+    chain: usize,
+    /// The blended edge.
+    edge: EdgeId,
+    /// The end's vertex.
+    vertex: VertexId,
+    /// The end face.
+    face: FaceId,
+    /// Its cap's `Q`, on the side edge.
+    point: Point3,
+    /// The reach the cap's points were told apart with.
+    reach: f64,
+    /// The side edge's pieces from `vertex`, across seams' vertices.
+    pieces: Vec<EdgeId>,
+    /// The vertex the last of them ends at.
+    far: VertexId,
+}
+
+/// Where `p` lies along `pieces`, edges end to end from vertex `from`: the piece nearest it
+/// and the parameter there, turned to grow away from `from`. `None`, not known, where a piece
+/// does not read or none comes within `reach` of `p`.
+fn place_along(
+    body: &Brep,
+    pieces: &[EdgeId],
+    from: VertexId,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, f64)>, InsertError> {
+    let mut best: Option<(f64, (usize, f64))> = None;
+    let mut at = from;
+    for (i, &e) in pieces.iter().enumerate() {
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let [a, b] = edge.ends();
+        let along = a == at;
+        at = if along { b } else { a };
+        let foot = match curve.invert_within(p, Some(interval), budget, stop) {
+            Ok(inv) => curve.foot_within(interval, p, inv),
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        if best.is_none_or(|(d, _)| foot.distance < d) {
+            let t = if along { foot.at } else { -foot.at };
+            best = Some((foot.distance, (i, t)));
+        }
+    }
+    Ok(best.filter(|(d, _)| *d <= reach).map(|(_, place)| place))
+}
+
 /// The side edge two facing crest ends share, named the same from both ends
 /// ([`facing_crests`]): the least of its pieces.
 fn met_key(c: &crate::Crest) -> Option<EdgeId> {
@@ -17398,6 +17551,7 @@ impl Insert<'_> {
         let knots = self.touch_knots(all, budget)?;
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
+        crossed_crests(self.body, all, budget, self.stop)?;
         let facing = facing_crests(all);
         self.valley_owners = valley::owners(all);
         // rows PF7121, PF7144: the seams whose feet another edge's rail takes
@@ -32031,6 +32185,174 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// `body` with `edge` stored the other way: its curve, its ends and its uses.
+    fn stored_the_other_way(body: &Brep, edge: scx_brep::EdgeId, doc: scx_brep::Document) -> Brep {
+        use scx_brep::{EdgeShape, FaceId, UseGeom};
+        use scx_num::extent1d::Extent1d;
+        let back = |i: &Extent1d| Extent1d::new(-i.max(), -i.min()).unwrap();
+        let mut draft = body.edit();
+        let g = draft.edge_mut(edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            panic!("no curve");
+        };
+        g.shape = EdgeShape::Curve {
+            curve: curve.reversed(),
+            interval: back(interval),
+        };
+        g.ends.reverse();
+        for fin in &mut draft.adjacency_mut(edge).unwrap().fins {
+            fin.sense = fin.sense.reversed();
+        }
+        let on: Vec<FaceId> = body.edge(edge).unwrap().fins().map(|f| f.face).collect();
+        for f in on {
+            let uses = draft.face_mut(f).unwrap().loops.iter_mut();
+            for u in uses.flat_map(|l| l.uses.iter_mut()) {
+                if u.edge != edge {
+                    continue;
+                }
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("no pcurve");
+                };
+                let turned = curve.reversed();
+                let interval = back(interval);
+                u.geom = UseGeom::Pcurve {
+                    curve: turned,
+                    interval,
+                };
+                u.sense = u.sense.reversed();
+            }
+        }
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// Row PF7105 (t2's review 1239M): the crest ends of two chains on the top edge of a hole of
+    /// radius 10, open where a notch 8 wide crosses its rim, which the hole's own seam parts in
+    /// two, at its middle. Ends that leave some of the edge between them are let through, over
+    /// the seam and on one side of it, and those past each other or at one point are refused,
+    /// whichever chain comes first and whichever piece is stored the other way. A point off the
+    /// edge has no place on it: nothing is known, and the two are let through.
+    #[test]
+    fn two_chains_crests_with_some_edge_between_them_are_let_through() {
+        use super::{CrestSeen, GeomError, InsertError, nothing_between};
+        use scx_brep::{Brep, Document, EdgeId, Vertex};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::fmath;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let disc = scx_make::cylinder(&Frame::WORLD, mm(50.0), mm(20.0), &mut cx).unwrap();
+        // the hole's seam is across from the notch, which leaves its wall a whole turn below
+        let low = Frame::new(Point3::new(0.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let hole = scx_make::cylinder(&low, mm(10.0), mm(22.0), &mut cx).unwrap();
+        let side = Frame::new(Point3::new(-60.0, -4.0, 15.0), Vec3::Z, Vec3::X).unwrap();
+        let notch = scx_make::block(&side, [mm(60.0), mm(8.0), mm(10.0)], &mut cx).unwrap();
+        let cut = scx_boolean::BooleanOp::Subtract;
+        let body = scx_boolean::boolean(&disc.body, &hole.body, cut, &mut cx).unwrap();
+        let body = scx_boolean::boolean(&body.body, &notch.body, cut, &mut cx).unwrap();
+        // a point of the hole's top edge, `deg` round from its middle
+        let at = |deg: f64| {
+            let (s, c) = fmath::sin_cos(deg.to_radians());
+            Point3::new(10.0 * c, 10.0 * s, 20.0)
+        };
+        let pieces = |b: &Brep| -> Vec<EdgeId> {
+            let on = |v: Vertex<'_>| {
+                let p = v.point();
+                (p.z - 20.0).abs() < 1e-9
+                    && (p.distance(Point3::new(0.0, 0.0, 20.0)) - 10.0).abs() < 1e-9
+            };
+            let mut got: Vec<_> = b.edges().filter(|e| on(e.start()) && on(e.end())).collect();
+            // the piece on the side of y < 0 first
+            got.sort_by(|a, b| {
+                let y = |e: &scx_brep::Edge<'_>| e.start().point().y + e.end().point().y;
+                y(a).total_cmp(&y(b))
+            });
+            got.into_iter().map(scx_brep::Edge::id).collect()
+        };
+        let whole = pieces(&body.body);
+        let [low, high] = *whole else {
+            panic!("the seam does not part the edge: {whole:?}");
+        };
+        let bodies = [
+            body.body.clone(),
+            stored_the_other_way(&body.body, low, doc),
+            stored_the_other_way(&body.body, high, doc),
+        ];
+        // the two pieces are stored one way in the first body, and against each other after
+        let forward = |b: &Brep, e: EdgeId| {
+            let e = b.edge(e).unwrap();
+            e.end().point().y > e.start().point().y
+        };
+        assert_eq!(
+            bodies
+                .each_ref()
+                .map(|b| forward(b, low) == forward(b, high)),
+            [true, false, false]
+        );
+        for (n, b) in bodies.iter().enumerate() {
+            let corner = |e: EdgeId, side: f64| {
+                let e = b.edge(e).unwrap();
+                let v = [e.start(), e.end()].into_iter();
+                v.max_by(|a, b| (side * a.point().y).total_cmp(&(side * b.point().y)))
+                    .unwrap()
+                    .id()
+            };
+            let end = |chain: usize, e: EdgeId, side: f64, point: Point3| {
+                let vertex = corner(e, side);
+                let (pieces, far) = crate::runout::side_pieces(b, e, vertex).unwrap();
+                assert_eq!(pieces.len(), 2, "the walk crosses the seam");
+                CrestSeen {
+                    chain,
+                    edge: e,
+                    vertex,
+                    face: b.edge(e).unwrap().fins().next().unwrap().face,
+                    point,
+                    reach: 1e-6,
+                    pieces,
+                    far,
+                }
+            };
+            // whether the ends at `p`, from the corner at y < 0, and at `q`, from the other, are
+            // let through, the chains in either order
+            let through = |p: Point3, q: Point3| {
+                [[0, 1], [1, 0]].map(|[i, j]| {
+                    let mut ends = [end(i, low, -1.0, p), end(j, high, 1.0, q)];
+                    ends.sort_by_key(|e| e.chain);
+                    let first = ends[0].edge;
+                    let got = nothing_between(b, &ends, &mut Budget::unlimited(), &Stop::new());
+                    match got {
+                        Ok(()) => true,
+                        Err(InsertError::Geom {
+                            chain: 0,
+                            cause: GeomError::RunOut { edge, .. },
+                        }) if edge == first => false,
+                        Err(e) => panic!("{e:?}"),
+                    }
+                })
+            };
+            for (p, q, left) in [
+                (-30.0, 30.0, true),
+                (-30.0, 0.0, true),
+                (0.0, 30.0, true),
+                (-40.0, -20.0, true),
+                (20.0, 40.0, true),
+                (30.0, -30.0, false),
+                (-20.0, -40.0, false),
+                (40.0, 20.0, false),
+                (0.0, 0.0, false),
+                (25.0, 25.0, false),
+            ] {
+                assert_eq!(through(at(p), at(q)), [left; 2], "body {n}: {p} to {q}");
+            }
+            let off = at(30.0) + Vec3::new(0.0, 0.0, 1.0);
+            assert_eq!(through(off, at(-30.0)), [true; 2], "body {n}: no place");
+        }
+    }
 
     /// Row PF7096: a use off its edge past its recorded bound (the hole's rim at hx 11, d 8.1,
     /// 1.195e-5 against 1.120e-5) keeps its own refusal; a pcurve that jumps a

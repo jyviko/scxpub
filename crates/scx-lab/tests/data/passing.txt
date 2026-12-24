@@ -246,10 +246,14 @@ scx disc_rim_overflow keep_edges_30
 scx disc_rim_overflow keep_edges_horn
 scx disc_rim_overflow keep_edges_ring
 scx disc_rim_overflow keep_edges_spindle
+scx disc_rim_overflow rim_bite_across_the_seam
+scx disc_rim_overflow rim_bite_across_the_seam_chamfer
 scx disc_rim_overflow rim_bite_one_chamfer_face
 scx disc_rim_overflow rim_bite_one_round_face
 scx disc_rim_overflow rim_bite_passes_over
 scx disc_rim_overflow rim_bite_passes_over_small
+scx disc_rim_overflow two_bites_chamfer
+scx disc_rim_overflow two_bites_round
 scx flat_disc_corner acute
 scx flat_disc_corner drawn_100_below
 scx groove_tip_in_sphere chamfer_runs_round
