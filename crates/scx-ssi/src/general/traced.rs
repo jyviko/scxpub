@@ -117,13 +117,16 @@ impl SharedRegion {
 
 impl Traced {
     /// Every proof a result built from this answer owes for the tracing: [`Self::owed`],
-    /// [`Owed::StartUnheld`] where [`Self::start_unheld`], and [`Owed::RimStripWidth`] where a
-    /// sliver was left out (`strips`) or a meeting was (`by_fits`), whatever `owed` holds.
-    pub fn debts(&self) -> impl Iterator<Item = Owed> {
+    /// [`Owed::StartUnheld`] where [`Self::start_unheld`], [`Owed::RimStripWidth`] where a
+    /// sliver was left out (`strips`) or a meeting was (`by_fits`), whatever `owed` holds, and
+    /// what its nodes owe where that is another ([`Node::owed`]: an arm that was read says which
+    /// branches there are, whatever the certificates of the branches say of their own fit).
+    pub fn debts(&self) -> impl Iterator<Item = Owed> + '_ {
         let start = self.start_unheld.then_some(Owed::StartUnheld);
         let read = !self.strips.is_empty() || self.by_fits;
         let strip = Some(Owed::RimStripWidth).filter(|w| read && self.owed != Some(*w));
-        self.owed.into_iter().chain(start).chain(strip)
+        let arm = (self.nodes.iter().find_map(|n| n.owed)).filter(|&o| self.owed != Some(o));
+        self.owed.into_iter().chain(start).chain(strip).chain(arm)
     }
 
     /// Whether the surfaces do not meet within the extents (proved).
@@ -468,6 +471,9 @@ pub struct Node {
     pub uv: [Point2; 2],
     /// Why the branches split there.
     pub kind: NodeKind,
+    /// What the branches owe for how they leave it: [`Owed::NodeArmRead`] where the first step of
+    /// one was read, not proved ([`Traced::owed`] names one debt of the answer, not its place).
+    pub owed: Option<Owed>,
 }
 
 /// Why branches meet at a node.
@@ -986,5 +992,29 @@ mod tests {
             turned.read.map(|r| r.on_surface),
             Some([mm(2e-7), mm(1e-7)])
         );
+    }
+
+    /// A node's arm that was read is named beside the one debt the answer names, and once.
+    #[test]
+    fn a_read_arm_is_owed_beside_another_debt() {
+        let node = |owed| Node {
+            point: Point3::new(0.0, 0.0, 0.0),
+            uv: [Point2::new(0.0, 0.0); 2],
+            kind: NodeKind::Crossing,
+            owed,
+        };
+        let read = Owed::NodeArmRead;
+        for (owed, want) in [
+            (None, vec![read]),
+            (Some(read), vec![read]),
+            (Some(Owed::ScxRetry), vec![Owed::ScxRetry, read]),
+        ] {
+            let t = Traced {
+                nodes: vec![node(None), node(Some(read)), node(Some(read))],
+                owed,
+                ..Traced::default()
+            };
+            assert_eq!(t.debts().collect::<Vec<_>>(), want);
+        }
     }
 }

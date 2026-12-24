@@ -152246,6 +152246,121 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   Not measured on the pin. The faces are put back in the mesh's order after the turned seeds are grown: in the seeds' order, by size, the proof looked for each face's nearest
   triangle from the far side of the ball, and the last two rows cost 10 996 and 89 607.
 - sampled: none. retries: none. splits: none. slow-downs: the pass above.
+## PF6453 as built (12-24): ring rounds beside the node where they touch
+
+- **Case.** Two equal ring tori, the rounds on two of a cube's faces cut round by a ball. Their tubes are tangent where their
+  centre circles meet, and two branches of the intersection cross there. The faces' windows end within microns of that node.
+- **Rims that dip past** (`Iso::crossings_beside`, `loops.rs`). At round 0.25 one torus's rim passes the other by 5.7e-10 between
+  crossings 1.4e-4 apart. The survey read that as one contact. Where the touch's offset has a proved sign, each side of it is
+  bracketed by proved signs, and both crossings are seeds. A bracket that still straddles a bound of the piece when no further
+  sign is proved is `Beside::Across`: it is taken at the bound where all of it is within the coincidence, else the touch
+  stays the seed as before.
+- **The arc from the node to the corner** (`March::leave_node`). A rim seed the first step meets is that walk's own, as one met by a
+  later step is (PF2811): the step ended a few coincidences short of the windows' corner, whose seed counted as passed, and the exit
+  there was refused as at a seed already used.
+- **The way of a first step is enclosed** (`March::first_station`). A first point within the windows says nothing of the way to it: a
+  parameter that turns back takes the arc out and in again, and the step joined the two over the gap and took the seed the second
+  starts from. So the arm is shown, not looked at, before a step is taken or a seed counted as passed:
+  1. From the node to its first regular section the arm is one graph (`march/cone.rs`). Over the plane of its direction and the one
+     square to it the surfaces are two graphs, `F` their difference. One critical point, by a contraction; from it
+     `F = F* + x^2 G(x, w)`, with `dG/dw` of one sign and `G` of two signs at the cone's sides. No bound of the arm's length is needed.
+  2. From there on it goes in pieces between planes across its direction (`march/held.rs`). A section's crossing is an interval Newton
+     root of the three differences and the station, rounding and conditioning in (`root`). The parameters' rates are enclosed over a tube
+     about the arc's line (`rates_along`), the two normals together (`tangent_about`): near a node of tori that bend alike each
+     turns by far more than they part. The rates carry the first root's box to the next section, and boxes that hold both it
+     and the solved root hold one crossing (`carried`).
+  3. Past an edge by no more than the coincidence counts as within, both parameters' parts together (`within_coincidence`); past it by
+     more is the distance to every point of the window beside it (`past_coincidence`).
+- **An arm that runs straight out** (`leaves_node`). Where the surfaces bend nearly alike the rounding hides how they cross for up to
+  1.6e-5 from the node (R 13.4 at 1.8), and an arm square to the edge is a coincidence past it by then. It is asked first whether
+  all of its graph is outside from what stands for the node on, and gets a coincidence past the edge: then there is no arm.
+- **An arm that ends just past the resolution** (R 13.4 at 1.81: 1.15 resolutions). Its graph is shown over 1.7 to 2.1 resolutions alone.
+  Twice the resolution is one of the lengths asked, wherever the first step's halvings fall.
+- **Beside the node a section's box has room for a bend** (`root`): the rounding leaves the point free along one parameter, and a surface
+  that bends in it moves the others by more than their own rounding.
+  Two surfaces that bend much alike and strongly may leave a section so near the node undecided: bowls of curvature 1/20 that differ
+  by `x y / 60`, 10 from the origin, may be refused at the node where an edge lies 1.15 resolutions down the arm.
+- **An arm held past a point read within the windows, and that point not shown to be its own, is undecided**, also where it leaves soon
+  after (`beside_edge`): it was dropped as an arm that had left.
+- **A net only continuous at the node** (`certify::pieces_about`). A full circle's net has double knots at its quarters, where the
+  surface is smooth and the net's second partials are not enclosed as one. Each piece is read by itself, continued over the whole box
+  and to the node, and hulled. The gradients the pieces have at the critical point part by some `s`, which adds `x s` to `F`: rounding
+  where the surface is smooth; a real crease has no graph.
+- **How long a stretch may stand for the node** (`stands_for`): twice the resolution or the node's own error, or as far as the two
+  surfaces are proved within the coincidence of each other along the arm, within the windows. Rounding hides how two surfaces cross for
+  some 4e-7 to 1e-6 at a crossing of rods, whatever the resolution, and at a resolution of 1e-9 that is longer than twice it.
+- **A box that passes a seam reads the piece on its other side** (`Side::net_over`, 1254Z). The end piece continued is not the surface
+  there, and what is past the cut may take the arc over an edge across the other parameter, or bring it back from one. Such a box is
+  enclosed on the net repeated once each way across its seams (`NurbsSurface::repeated`): one continuous surface, the cut a knot line of
+  full multiplicity, read piece by piece like a circle's quarters, in the graph from the node, the sections' roots, the rates between
+  them (`tangent_about`, now also by pairs of pieces) and both tests at an edge. The repeated net
+  must be the surface itself (1261F): its two end rows equal to the bit and every knot moved by a period without rounding, which
+  `Repeated`'s bounds say by being 0. A point's gap below any share of the coincidence says nothing of the partials the arcs are held
+  by: over a first span `h` a row moved by `d` turns them by `degree d / h`, and a full knot moved by a rounding has the piece on its
+  other side at a point between. A seam that is not so, or is not the end of the net's domain, has no such net: nothing is shown over
+  a box that passes it, and the arc is read from there on (`hold`), the node owing `Owed::NodeArmRead`. To carry the bounds through
+  the tests instead would be the proof for such nets.
+- **An arm nothing is shown of is read** (`read_about`, `Owed::NodeArmRead` 38, pending). Where no graph is shown at any length, neither
+  within nor out, the arm's points on eight sections up to the resolution are solved, none past an edge by more than the
+  coincidence, and its pieces from there are taken by the pin's span test. Prove takes the reading too: it builds what main builds,
+  and the answer and the node (`Node::owed`, its place) owe the code. A way read past an edge is not an arm that has left: stalled. A
+  graph that is shown decides, within or out. Known to be read: a ball that touches a ring torus's inner equator and crosses it at
+  0.02 to 0.06 rad (`quadrics.rs`, `torus_circle_touch.rs`). The arms of the other tests that cross at a node, rods,
+  spindles and pipes' mitres, are shown.
+- **A piece beside a smooth edge** (`scx-boolean` `along_a_touch`, PF6397's rule). It lets an edge stand for a piece that lies within reach
+  of the wall past the edge. Past an edge the faces are proved tangent all along, smooth or folded to a knife edge (`tangent_along`), the face itself lies within reach of that wall
+  far from the edge: the sharp line of R 13.4 at 1.8 and 1.805 was taken for a round's edge. The rule is not asked there.
+- Else undecided is never "no crossing": the march is `Stalled` at the node, by name. Where a surface has no NURBS form to enclose, the
+  sampled rule reads the step's uv cubics under the pin's span test (`Owed::MarchCert`, as the rest of that march) and Prove shows
+  nothing. A node on a seam whose arm leaves across it is read from the seam's other side.
+- **Not shown.** The stretch by the node before the graph stands for the node (how long it may be: `stands_for`, above).
+  `past_coincidence` looks at the window within two coincidences in the chart, not at another sheet of the surface.
+- **Result** (volumes against quadrature apart from the kernel, full check clean, both modes unless said). Ring cuts: a ball of 14.2 at
+  0.2, 0.3, 0.5, 0.75 and 1.5, of 14 at 0.4, 0.6 and 1; 14.2 at 0.05 and 0.1 under Sample, at 6 under Prove. Every edge of the ball at the
+  touch rounded 0.05 to 0.75. Rounds that cross below the touch, R 13.4 at 1.805, 1.81,
+  1.82, 1.83, 1.85, 1.9, 2, 2.1, 2.2, 3, 4 and 6.
+- Main (abc695dc05) at R 13.4: 1.8 a faulty body under Sample; 1.805 to 1.85 refused in both modes; 1.9 and 2.2 under Sample alone.
+- Still refused by name: 14.2 at 0.05 and 0.1 under Prove, at 6 under Sample; 14 at 0.35 under both; 14.2 off centre at 0.4 (PF6454).
+  Rounds whose lens is no deeper than 2e-5 (R 13.4, 1.7917 to 1.8012) are refused by name before anything is cut (PF7547). Before that
+  refusal was merged this code built 1.8 in both modes at the volume of the integral; 1.793 and 1.795 stayed faulty under Sample and
+  refused under Prove.
+- The slanted cut's `flat_left_low_round_1` (lab, Sample): the body is 7.66e-5 mm3 under the integral 17956.9281377, which three grids
+  give alike to 1e-7; the volume's own error is 3.6e-8. The two images of its longest blend edge, 79 long, are up to 3.4e-6 apart,
+  within the 3.7e-6 recorded. That is the size of the difference and more; it is not derived exactly.
+- **Cost** (op only, instructions, release, one core of one host; G; r: refused).
+
+  | ball, round | pin | main Sample | main Prove | this Sample | this Prove |
+  |---|---|---|---|---|---|
+  | 14.2, 0.2 | 24.7 | 89.6 | r 17.5 | 39.0 | 52.6 |
+  | 14.2, 0.3 | 18.5 | 51.4 | r 17.5 | 27.8 | 40.8 |
+  | 14.2, 0.5 | 17.8 | 61.7 | r 57.8 | 26.1 | 38.4 |
+  | 14.2, 0.75 | 18.2 | 53.9 | r 11.2 | 23.7 | 34.5 |
+  | 14.2, 1.5 | 16.4 | 20.8 | 32.3 | 21.1 | 32.5 |
+  | 14, 0.4 | 21.8 | r 3.7 | r 7.3 | 42.2 | 42.6 |
+  | 14, 0.6 | 11.3 | 42.4 | r 7.3 | 25.7 | 29.0 |
+  | 14, 1 | 27.9 | 28.7 | r 31.2 | 26.0 | 34.0 |
+
+  14 at 0.6 under Sample is 2.3 times the pin: 56% of it is the survey of the windows' edges (`Survey::edges`), the first and second
+  jets of the tori over boxes; the march from the node does not show at 4%. Ordinary booleans were not compared with main.
+
+- **Who carries the debt** (PF8202). `Traced::debts` names the answer's one debt and a read arm's beside it. The Boolean takes it for the
+  pair. scx-local's operations that cut by traced sections (replace, extend, delete, a crossing healed) and the groove and crease rings
+  note it on the body: which branches there are is no one edge's. Replace, the healed crossing and the groove note it at body level
+  alone (`Draft::note`), as a whole body's note recorded on the next free edge moved the marks of a shell's seam. A wafer's edge
+  (scx-boolean `build/wafer.rs`) and a thickened body's crease (scx-offset `thicken.rs`) owe it in their own record, beside a refit's
+  own; a projected run carries it (`OnFace::owes`). Before, all but the Boolean dropped it. scx-local's draft reads a trace only to
+  refuse a wall that breaks through, and builds nothing from it. In scx-blend a turn's mitre (`turn.rs`, `turn/slight.rs`) hands every
+  debt up to the corner's operation, a cap's spoke (`corner.rs`) to the insert's, and a rib (`geom.rs`) holds them all in its edge's
+  record. The two routes there that decline a trace that owes anything (`turn.rs` `traced_rounds`, `mixed/three_two.rs`) look
+  at all of them.
+- Tests: `march.rs` `node_tests`, `held::tests`, `scx-ssi` `ring_corner` and the unit tests of `loops.rs`; `scx-blend` `ring_regions` and
+  `arcs_used_up`; `scx-make` `rounds_cross_beside_edges` (a knife-edged cutter whose round crosses the hole's 5e-7 to 5e-5 under the top, volumes by quadrature). On the first form of the code (af382052a1) the dip within a first step, the skew root, the corner and the failed
+  coordinate fail; the section crossed twice the same way was refused there too.
+
+sampled: `Owed::NodeArmRead` at `March::read_about`, one arm (Prove's is pending). retries: none. slow-downs: at a node, two enclosures of second partials and one crossing proved an arm, again for each
+halving its direction does not already take past an edge; two more a doubling for an arm that heads out; past its first graph a crossing
+and two enclosures a piece, about two pieces a doubling. An arm that is read: a solve a section, after every length was tried.
+
 ## PF6772 as built (12-22): one lost start is not hidden by another curve
 
 - `Marched::fruitless`: the starts that gave the answer nothing, of an arc dropped whole at its first step because its next point

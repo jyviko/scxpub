@@ -2880,6 +2880,7 @@ fn runs_from(
                     [v.q, v.uv]
                 },
                 kind: NodeKind::Crossing,
+                owed: None,
             });
             nodes.len() - 1
         });
@@ -2987,6 +2988,7 @@ fn runs_from(
                     point: end_v.p,
                     uv: uvs,
                     kind,
+                    owed: None,
                 });
                 first_node.get_or_insert(node);
                 cur.push(end_v);

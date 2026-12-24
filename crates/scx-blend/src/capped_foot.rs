@@ -713,7 +713,7 @@ fn fill(
                 cause,
             }),
         })?;
-        if let Some(owed) = owed {
+        for owed in owed {
             cx.scratch.owe(owed, None);
         }
     }

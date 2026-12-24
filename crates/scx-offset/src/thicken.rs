@@ -77,7 +77,7 @@ use scx_brep::{
 use scx_curve::{Curve, Line};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, BoundSite, DecisionSite, Mark, Owed, Recorded};
+use scx_num::cert::{Basis, BoundSite, Debts, DecisionSite, Mark, Owed, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -694,18 +694,9 @@ fn thickened(
     let owed: BTreeSet<Owed> = [&kept_layer, &new_layer]
         .iter()
         .flat_map(|l| l.records.values())
-        .filter_map(|r| match r.basis.lead() {
-            Basis::Sampled { owed } => Some(owed),
-            // a Deferred or Decided layer record was made by a fork or deferral of this op,
-            // whose note is already in the scratch (research 105 §3.2.1)
-            Basis::Measured
-            | Basis::Certified(_)
-            | Basis::Unproven(_)
-            | Basis::Stated
-            | Basis::Deferred { .. }
-            | Basis::Decided { .. }
-            | Basis::Several(_) => None,
-        })
+        // a Deferred or Decided layer record was made by a fork or deferral of this op, whose
+        // note is already in the scratch (research 105 §3.2.1)
+        .flat_map(|r| r.basis.debts().sampled())
         .collect();
     for o in owed {
         cx.scratch.owe(o, None);
@@ -3498,8 +3489,18 @@ fn traced_meet(
         || c.on_surface
             .iter()
             .any(|o| matches!(o, OnSurface::Within(w) if *w > within));
+    // What the tracing owes, a node's arm that was read among it, the crease owes: which branch it
+    // is, whatever its own certificate or refit says (row PF8202).
+    let owes = traced.debts().fold(Debts::default(), |all, owed| {
+        all.with(Debts::of(Basis::Sampled { owed }))
+    });
     if !loose {
-        return Ok(Some((Curve::Nurbs(Arc::clone(&branch.curve)), None)));
+        let record = match (owes.basis(), Accuracy::new(c.curve.to_surfaces())) {
+            (None, _) => None,
+            (Some(basis), Some(acc)) => Some(Arc::new(Recorded { acc, basis })),
+            (Some(_), None) => return Ok(None),
+        };
+        return Ok(Some((Curve::Nurbs(Arc::clone(&branch.curve)), record)));
     }
     // Owed::TracedSpan: the pin's sampled span test, not a bound (module `sampled` of
     // scx-ssi's general intersector).
@@ -3521,6 +3522,10 @@ fn traced_meet(
     // a non-finite deviation is a failed trace, refused as a defect: never a missing meet,
     // never a zero (exact) claim (PF1549)
     let record = sampled_record(taken.dev, Owed::TracedSpan)?;
+    let record = Arc::new(Recorded {
+        acc: record.acc,
+        basis: (owes.with(record.basis.debts()).basis()).unwrap_or(record.basis),
+    });
     Ok(Some((Curve::Nurbs(Arc::new(fit)), Some(record))))
 }
 

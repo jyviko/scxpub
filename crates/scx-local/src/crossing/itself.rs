@@ -357,6 +357,7 @@ fn resolve_face(
         wide: BTreeMap::new(),
         no_wide: false,
         owed: Vec::new(),
+        traced: Vec::new(),
         feet: crate::feet::Feet::default(),
         sampled: None,
         fits: BTreeMap::new(),
@@ -469,6 +470,7 @@ fn resolve_face(
         gone.extend(lens_edges);
     }
     let calls = work.calls;
+    work.note_traces(&mut draft);
     let mut written: Vec<FaceId> = vec![f];
     for (k, lp) in kept.iter().enumerate() {
         let uses: Vec<EdgeUse> = lp
