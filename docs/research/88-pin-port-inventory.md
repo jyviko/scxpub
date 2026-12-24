@@ -160222,6 +160222,18 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Not covered.** A mouth that breaks through an edge of the wall is on the wall's outline, not a loop inside it, and is read as before. Solidcore was not run on these.
 - **slow-downs:** one Boolean more where a wall beside the face has such a loop on the way; otherwise the boxes of the walls' loops. **retries:** none. **sampled:** none.
 
+## PF8580 as built (2026-12-24): a plane moves in under what stands on the wall beside it
+
+- **Fault.** PF8465's `PassesEnd` refused a bevel moved in under a post that stands on the top beside it, which was built before: setback 1 to 1.5 and 2 on a block of 20, the post 3 x 4 from 1.25 on. The side of
+  the space that lies on the top stands under the post, and was read as the top's own end.
+- **Cure**, `scx-local/src/swept.rs` `stands_on`: a new face of the result on such a side is no passed end where one of its edges is of an inner loop of the wall it lies on. The wall has material all round that
+  loop, so what stands there is a boss's foot, and the boss stays whole over the moved plane. Beyond the wall's own outline (a shelf, an open notch, a pad that comes up from the part's foot) no such edge is
+  reached, and the move is refused as before. Asked at the outline of a cut only: the walls of a hole in the moved face are held as strictly as they were.
+- A flat end beside a knob on the part's side is the same case and builds in the plain move too, the knob whole (D129).
+- Not covered: a boss whose foot reaches the wall's outline has no inner loop, and stays refused.
+- Tests: `direct::a_bevel_can_pass_the_end_of_a_round_and_return`, `direct::arc::a_bevel_passes_a_post_only_where_it_stands_clear`, `past_a_hole_floor::a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole`.
+- sampled: none. retries: none. slow-downs: the inner loops of the walls at a cut's outline are read once a side, only where the space is made. Not measured.
+
 ## PF8128 as built (2026-12-24): a rod within the resolution of a post under a slanted flange
 
 - Case: a post of radius 5 carrying a slab (its flange) whose underside slants, and a rod of radius 5 beside the post, 1e-6 to 9.9e-6 off

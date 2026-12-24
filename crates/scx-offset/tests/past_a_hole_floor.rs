@@ -4,6 +4,7 @@
 //! The space the face sweeps has a gap where the hole is, and the material under the floor stayed
 //! in the gap as a step over the moved face: 13536.9006 mm3 for 13533.6796, the body clean. The
 //! move is refused by name, in Offset Face and in the plain move; short of the floor it builds.
+//! What stands wholly on the wall beside the face is no end of that wall and stays (row PF8580).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -330,6 +331,49 @@ fn a_top_moved_past_a_shelf_or_an_open_notch_is_refused() {
         BooleanOp::Union,
     );
     refused(&pad, &[level(&pad, 60.)], -30.);
+}
+
+/// A knob on the part's side stands whole on a wall that goes on past it, so the plain move past
+/// part of it builds, with the void on the way gone. A pad that comes up the same wall from the
+/// part's foot ends the wall there: passed, it is refused still, with the knob beside it. So is a
+/// knob at the wall's own edge, whose foot is part of the wall's outline.
+#[test]
+fn a_top_moved_past_a_knob_on_the_side_leaves_the_knob_whole() {
+    let stock = less(
+        &block([0.; 3], [40., 40., 60.]),
+        &[ball([20., 20., 50.], 3.)],
+    );
+    let knob = joined(&stock, &block([40., 5., 38.], [6.; 3]), BooleanOp::Union);
+    let pad = joined(
+        &knob,
+        &block([40., 20., 0.], [6., 10., 42.]),
+        BooleanOp::Union,
+    );
+    let corner = joined(&stock, &block([40., 0., 38.], [6.; 3]), BooleanOp::Union);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let got = run(proofs, |cx| {
+            let to = Motion::Translate(Vec3::Z * -19.);
+            let made = move_faces(&knob, &[level(&knob, 60.)], to, cx).unwrap();
+            clean_volume(&made.body, cx)
+        });
+        assert!((got - (1600. * 41. + 216.)).abs() < 1e-6, "{got}");
+        for b in [&pad, &corner] {
+            let top = [level(b, 60.)];
+            let moved = run(proofs, |cx| {
+                let to = Motion::Translate(Vec3::Z * -19.);
+                move_faces(b, &top, to, cx).map(|m| m.body)
+            });
+            assert!(
+                matches!(
+                    &moved,
+                    Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))
+                        if faces == &top
+                ),
+                "{:?}",
+                moved.map(|b| b.faces().count())
+            );
+        }
+    }
 }
 
 /// A boss sunk into its plate past a void. Of planes alone, Offset Face builds the pocket it leaves,

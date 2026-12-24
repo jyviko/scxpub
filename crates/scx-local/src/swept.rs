@@ -35,6 +35,9 @@
 //! So is one past the foot of a wall at the face's outer outline, a shelf or a notch in the part's
 //! side, whose foot would stand the same way. That takes a boss sunk into its plate too: its pocket
 //! would be right, but only a foot shown to run all round it in one plate would tell it from a shelf.
+//! Not so what stands on such a wall, its foot all round it a hole in the wall ([`stands_on`]): the wall
+//! goes on past it, so the space ends there on the boss's own foot, which stays whole over the
+//! moved face. A bevel runs in under a post so (row PF8580).
 //! An added space is not asked at the outline: its side stands there by right where it closes the
 //! mouth of a bore in the wall beside it, or rises past the wall as a step the other way about.
 //!
@@ -141,6 +144,9 @@ struct Space {
     /// Where it adds, its other sides on walls that run the way it goes, those the moved face's
     /// outline ends on. One stands where the wall is open: over the mouth of a bore in it.
     fills: BTreeSet<FaceId>,
+    /// For each of `gaps` at its outline, the edges of the inner loops of the face it lies on: the
+    /// feet of what stands on that face, and the mouths of what goes into it.
+    feet: BTreeMap<FaceId, BTreeSet<EdgeId>>,
 }
 
 /// A face the way ends less than the zone short of, over all of the way: its plane and the most
@@ -349,6 +355,7 @@ fn space(
     let z = p.frame().z().as_vec();
     let add = (far > 0.0) == (out > 0.0);
     let (mut gaps, mut fills) = (BTreeSet::new(), BTreeSet::new());
+    let mut feet = BTreeMap::new();
     for (i, (lp, walls)) in face.loops().zip(&made.faces.walls).enumerate() {
         for (u, &side) in lp.uses().zip(walls) {
             let edge = u.edge();
@@ -367,6 +374,9 @@ fn space(
             if runs_along(part, edge.id(), add) {
                 if i > 0 || !add {
                     gaps.insert(side);
+                    if i == 0 {
+                        feet.insert(side, inner_edges(part, n));
+                    }
                 } else {
                     fills.insert(side);
                 }
@@ -423,6 +433,7 @@ fn space(
         web,
         gaps,
         fills,
+        feet,
     }))
 }
 
@@ -453,6 +464,24 @@ fn passes_mouth(
                     && rec.is_outer(g.surface()) != Some(true)
             })
         })
+}
+
+/// The edges of the inner loops of face `f`.
+fn inner_edges(body: &Brep, f: FaceId) -> BTreeSet<EdgeId> {
+    body.face(f)
+        .into_iter()
+        .flat_map(Face::loops)
+        .filter(|l| l.record().is_outer(l.face().surface()) == Some(false))
+        .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Whether the face `piece` of a cut's result, a piece of the space's side on a wall, is the foot of a boss
+/// that stands on that wall: it is bounded by one of `feet`, the edges of the wall's inner loops.
+/// The wall has material all round such a loop, so a piece past the wall's own end reaches none.
+fn stands_on(made: &Brep, piece: FaceId, feet: &BTreeSet<EdgeId>) -> bool {
+    made.face(piece)
+        .is_some_and(|g| g.uses().any(|u| feet.contains(&u.edge().id())))
 }
 
 /// Whether the face across `edge` runs the way the moved face goes: into the material where the
@@ -945,6 +974,10 @@ fn off_loose_lumps(
             .flat_map(|(&g, &f)| faces.kept(g).into_iter().map(move |g| (g, f)))
             .collect();
         s.gaps = s.gaps.iter().flat_map(|&g| faces.kept(g)).collect();
+        s.feet = std::mem::take(&mut s.feet)
+            .into_iter()
+            .flat_map(|(g, e)| faces.kept(g).into_iter().map(move |g| (g, e.clone())))
+            .collect();
         s.body = done.body;
     }
     Ok(())
@@ -984,9 +1017,30 @@ fn summed<K>(
         let from = made.as_ref().map_or(body, |d| &d.body);
         let step = joined(from, &s.body, s.add, cx)?;
         let mut changes = step.changes;
-        for (held, sides) in [(&mut stands.gaps, &s.gaps), (&mut stands.fills, &s.fills)] {
+        for held in [&mut stands.gaps, &mut stands.fills] {
             *held = held.iter().flat_map(|&f| changes.faces.kept(f)).collect();
-            held.extend(made_of(&changes.faces, sides));
+        }
+        stands.fills.extend(made_of(&changes.faces, &s.fills));
+        // The feet as `from` has them, and then as this step leaves them.
+        let feet = |edges: &BTreeSet<EdgeId>| -> BTreeSet<EdgeId> {
+            let now = |e: EdgeId| match &made {
+                None => vec![e],
+                Some(d) => d.changes.edges.kept(e),
+            };
+            let now = edges.iter().flat_map(|&e| now(e));
+            now.flat_map(|e| changes.edges.kept(e)).collect()
+        };
+        for &g in &s.gaps {
+            let mut stand = made_of(&changes.faces, &BTreeSet::from([g]));
+            if !stand.is_empty()
+                && let Some(edges) = s.feet.get(&g)
+            {
+                let edges = feet(edges);
+                // A face of the body's own that took a piece in holds more than that piece.
+                let new = |f: FaceId| changes.faces.created.iter().any(|c| c.0 == f);
+                stand.retain(|&f| !(new(f) && stands_on(&step.body, f, &edges)));
+            }
+            stands.gaps.extend(stand);
         }
         tool_faces_as(&mut changes, |g| {
             let f = *s.lies.get(&g)?;
