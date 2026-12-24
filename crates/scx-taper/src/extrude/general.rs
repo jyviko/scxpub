@@ -4,9 +4,9 @@
 //! A line keeps its plane and an arc its cone, as in the line-and-arc build; an ellipse arc
 //! or a cubic gets a [`DraftWall`] on it (`S(u, v) = G(u) + v (k + t n(u))`, `k` the span's
 //! direction, `t` the slope, `n` the generator's left normal), its generator the segment
-//! placed at the start (an ellipse arc as rational quadratic pieces of at most a quarter of
-//! its parameter, a cubic as its Bézier). When the span descends the generator runs
-//! backward, so its left normal is still the segment's and the wall's front faces out.
+//! placed at the start (an ellipse arc as the ellipse over its angles, a cubic as its
+//! Bézier). When the span descends the generator runs backward, so its left normal is still
+//! the segment's and the wall's front faces out.
 //!
 //! Every joint is smooth or two lines meeting: a smooth joint moves along the common normal,
 //! so its seam is the shared ruling from the corner to `corner + t h n`. A joint is smooth by
@@ -30,7 +30,7 @@
 //! ([`TaperUnsupported::Undecided`]). There is no event search: an apex, a ridge or a
 //! change of the section's shape is not built for these regions.
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -802,26 +802,14 @@ impl Build<'_> {
         Ok(wall)
     }
 
-    /// The segment placed at the start as a curve, and its parameter range: an ellipse arc
-    /// between the ends of its axes as the ellipse over its whole quarter turns (the wall's
-    /// fit is many times cheaper on the conic than on its rational image); any other
-    /// ellipse arc as rational quadratic pieces over `[0, n]`, each at most a quarter of its
-    /// parameter; a cubic, a hyperbola arc (its rational quadratic) or a Bézier as its
-    /// Bézier over `[0, 1]`.
+    /// The segment placed at the start as a curve, and its parameter range: an ellipse arc,
+    /// wherever it is cut, as the ellipse over its angles ([`Self::ellipse_arc`]: the wall's
+    /// fit is many times cheaper on the conic than on its rational image, PF8349); a cubic,
+    /// a hyperbola arc (its rational quadratic) or a Bézier as its Bézier over `[0, 1]`.
     fn generator(&self, s: &Segment) -> Result<(Curve, Extent1d), TaperError> {
-        if let Some(conic) = self.quarter_ellipse(s) {
-            return Ok(conic);
-        }
         let lift = |p: Point2| self.place.at(p, 0.0).to_array();
         let (knots, pts, weights, top, degree) = match *s {
-            Segment::Ellipse { .. } => {
-                let c = s.conic_pieces().ok_or_else(defect)?;
-                let (knots, weights) = conic_knots(&c);
-                #[allow(clippy::cast_precision_loss, reason = "at most 4 pieces")]
-                let n = c.pieces() as f64;
-                let pts = c.controls.iter().map(|&p| lift(p)).collect();
-                (knots, pts, Some(weights), n, 2)
-            }
+            Segment::Ellipse { .. } => return self.ellipse_arc(s).ok_or_else(defect),
             Segment::Cubic { start, c1, c2, end } => (
                 vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                 vec![lift(start), lift(c1), lift(c2), lift(end)],
@@ -948,9 +936,10 @@ impl Build<'_> {
         })
     }
 
-    /// An ellipse arc whose ends are on its axes, as the placed ellipse over its angles
-    /// (the parameter runs clockwise for a clockwise arc); `None` for any other segment.
-    fn quarter_ellipse(&self, s: &Segment) -> Option<(Curve, Extent1d)> {
+    /// An ellipse arc as the placed ellipse over its angles (the parameter runs clockwise for
+    /// a clockwise arc), an end within [`QUARTER_SLACK`] of an axis on it and a whole turn
+    /// one exactly; `None` for any other segment.
+    fn ellipse_arc(&self, s: &Segment) -> Option<(Curve, Extent1d)> {
         let Segment::Ellipse {
             centre,
             major,
@@ -961,15 +950,20 @@ impl Build<'_> {
             return None;
         };
         let (phi0, sweep) = s.ellipse_angles()?;
-        let quarters = |t: f64| {
-            let k = (t / FRAC_PI_2).round();
-            ((t - k * FRAC_PI_2).abs() <= QUARTER_SLACK).then_some(k * FRAC_PI_2)
-        };
-        let (a0, turn) = (quarters(phi0)?, quarters(sweep)?);
-        let (sense, t0) = if turn > 0.0 {
-            (Sense::Forward, a0)
+        let sense = if sweep > 0.0 {
+            Sense::Forward
         } else {
-            (Sense::Reversed, -a0)
+            Sense::Reversed
+        };
+        let on_axis = |t: f64| {
+            let q = (t / FRAC_PI_2).round() * FRAC_PI_2;
+            if (t - q).abs() <= QUARTER_SLACK { q } else { t }
+        };
+        let t0 = on_axis(sense.sign() * phi0);
+        let t1 = if TAU - sweep.abs() <= QUARTER_SLACK {
+            t0 + TAU
+        } else {
+            on_axis(t0 + sweep.abs())
         };
         let semi = fmath::hypot(major.x, major.y);
         let frame = Frame::new(
@@ -984,7 +978,7 @@ impl Build<'_> {
             sense,
         )
         .ok()?;
-        Some((Curve::Ellipse(e), Extent1d::new(t0, t0 + turn.abs())?))
+        Some((Curve::Ellipse(e), Extent1d::new(t0, t1)?))
     }
 
     /// One loop's walls, written; returns each segment's wall and the rim uses at the start
