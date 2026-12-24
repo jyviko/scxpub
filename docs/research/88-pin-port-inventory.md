@@ -159295,8 +159295,15 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - Now an edge keeps its record at any size. A vertex, which no integral reads, still drops one inside the resolution.
 - `Recorded::beyond(zone)`: whether a record says more than none does, a length past the resolution or a proof owed. The readers that chose a route by whether there is a
   record ask that instead: `flat::wall` and `kept_lines`, the tight box's edges, `motion::ends`, `direct::slide`, `rim::local`.
-- `Insert::owe_between` measures an edge's uses where its length is inside the resolution with no proof behind it: that length was read on the edge's old faces. A certified length and
-  a debt are passed over as before.
+- `Recorded::tells(zone)`: any record but a length inside the resolution left of a proof that no longer holds (`Unproven`). `Insert::owe_between` measures such an edge's uses, and the
+  trace's `fit_open_end` starts at the edge's middle, both as for no record. Without the second, one chamfer built on a turned body today was refused.
+- What builds on a turned body: 39 lab bodies lose a proof in a turn under Prove. On 36 of them, and part of the other three, their edges rounded and chamfered, faces offset
+  and moved, and a cut, 801 operations, with the records kept and with them taken off as main leaves them. 26 differed before `fit_open_end` asked `tells`, all blends of an edge
+  that kept its record. The 154 blends of such edges and cuts on 18 bodies, those 26 among them, are now the same in outcome, volume and findings.
+- Seen there and not changed, main has it too: a blend can build on a body as made and be refused once it is turned, or the other way round, for the trace starts elsewhere
+  where the proof is lost (`torus_groove_rim` flat_faces_chamfer edges 105 to 112, `cylinder_out_of_nowhere` ledge_9_99_nurbs edge 47, `two_cylinders` round_past_rod_end_rim).
+- slow-downs: the volume of a turned body now closes the gap. Instructions a volume, records kept against dropped: 640M and 622M (fillet1_raised_3e_4_nurbs), 1622M and 1491M
+  (loop_in_smooth), 251M and 235M (corner3_equal_convex_nurbs), no difference on torus_groove_rim flat_faces_round.
 - A body scaled up and back now has the resolution on its edges, as its uses had before. It is edited as the body never scaled (`scaled_up_and_back`).
 - The pin drops a tolerance a scale takes inside its resolution (`transform_scales_each_tolerance_wr507`, ported as `recorded_bounds_ride_isometries_and_scale_with_similarities`); here
   the edge's stays, and that test says so.
