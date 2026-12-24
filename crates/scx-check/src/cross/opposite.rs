@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Two faces collapsed to a vertex they share, on opposite sides of it (row `PF7206`; the
+//! Two faces collapsed to a vertex they share, either side of a plane through it (row `PF7206`; the
 //! `cross` module doc, "Corners decided first").
 //!
 //! A loft drawn down to one point between its sections is two lobes that meet at a vertex and
@@ -350,15 +350,17 @@ mod tests {
         }
     }
 
-    /// Two fans that cross along a ray from the vertex, or lie on one side of it, are left to the
-    /// asks.
+    /// Two fans that share rays from the vertex are left to the asks. Two that share none are taken
+    /// though they rise the same way: a plane through the vertex goes between them.
     #[test]
-    fn fans_that_are_not_on_opposite_sides_are_not_taken() {
+    fn fans_that_share_a_ray_are_not_taken() {
         let a = fan([-1.0, 1.0], 1.0, [0.5, 1.0]);
-        let across = fan([0.0, 0.0], 1.0, [0.5, 1.0]);
+        for across in [[0.0, 0.0], [0.5, 2.0], [1.0, 2.0], [2.0, -2.0]] {
+            let b = fan(across, 1.0, [0.5, 1.0]);
+            assert_eq!(asked(&a, &b, 0.0), None, "{across:?}");
+        }
         let beside = fan([2.0, 3.0], 1.0, [0.5, 1.0]);
-        assert_eq!(asked(&a, &across, 0.0), None);
-        assert_eq!(asked(&a, &beside, 0.0), None);
+        assert!(asked(&a, &beside, 0.0).is_some());
     }
 
     /// Two walls of one thin cone either side of its axis are parted by as little as its width,

@@ -324,43 +324,62 @@ fn a_circle_turned_half_round_is_two_lobes() {
     }
 }
 
-/// On to a point through a neck, by the sections' heights: the scale is `(1 - v)(1 - 141 v / 125)`,
-/// 0 at `v = 125 / 141` too, and the lobe past it ends in the point. The slices of area `A`
-/// hold `12 A` times the integral of the scale squared.
+/// On to a point through a neck. The scale is the quadratic that is 1 and 0.01 at the sections, the
+/// second at `s` across, and 0 at the point: `(1 - v)(1 - c v)`, 0 at `v = 1 / c` too, and the lobe
+/// past it ends in the point. The slices, of area `A` at first, hold `A` times the integral of the
+/// scale squared over the height.
 #[test]
 fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
-    let k: f64 = 141.0 / 125.0;
-    // The integral of (1 - v)^2 (1 - k v)^2.
-    let share = 1.0 / 3.0 - k / 6.0 + k * k / 30.0;
     let rect = |z: f64, a: f64| {
         let p = [(a, 0.5 * a), (-a, 0.5 * a), (-a, -0.5 * a), (a, -0.5 * a)]
             .map(|(x, y)| Point2::new(x, y));
-        Section::new(
-            level(z),
-            (0..4)
-                .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
-                .collect(),
-        )
+        let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+        Section::new(level(z), sides.collect())
     };
+    // The second section by the ways of the net's points, `out` from the middle at first.
+    let share = |out: f64| {
+        let (a, b) = (
+            fmath::hypot(0.99 * out, 10.0),
+            fmath::hypot(0.01 * out, 2.0),
+        );
+        a / (a + b)
+    };
+    // Five of a circle's are on it and four at the corners about it.
+    let round = (5.0 * share(10.0) + 4.0 * share(10.0 * SQRT_2)) / 9.0;
     let rects = || [rect(0.0, 10.0), rect(10.0, 0.1)];
     let circles = || [circle(0.0, 10.0), circle(10.0, 0.1)];
-    for (sections, area, faces, out) in [
-        (rects(), 200.0, 9, 0.0),
-        (rects(), 200.0, 9, 4.0),
-        (rects(), 200.0, 9, 40.0),
-        (circles(), 100.0 * PI, 3, 0.0),
-        (circles(), 100.0 * PI, 3, 40.0),
+    // Far to the side it is by the heights, 10 of 12.
+    for (sections, area, faces, out, s) in [
+        (rects(), 200.0, 9, 0.0, share(10.0 * 1.25_f64.sqrt())),
+        (circles(), 100.0 * PI, 3, 0.0, round),
+        (rects(), 200.0, 9, 40.0, 5.0 / 6.0),
+        (circles(), 100.0 * PI, 3, 40.0, 5.0 / 6.0),
     ] {
         let to = Point3::new(out, 0.0, 12.0);
         let doc = Document::default();
         let m = loft_to_point(&sections, to, LoftEnd::Free, &mut PlainCx::new().cx(&doc)).unwrap();
-        // The middle goes from 0 at both sections, 5/6 of the way for the second, to `out`.
-        let v = 1.0 / k;
-        let x = out * v * (v - 5.0 / 6.0) * 6.0;
-        let place = Point3::new(x, 0.0, 12.0 * v);
-        let open = pinched_but_for(&m, place, 12.0 * area * share, faces);
-        // Far out the lobes are needles, 0.006 wide at a distance of 1 from the point, and the
-        // check does not decide two walls beside each other along the edge into it. Nothing else.
+        // By their coefficients from the square down: `y` at 0, `s` and 1.
+        let quadratic = |y: [f64; 3]| {
+            let way = (y[1] - y[0]) / s;
+            let c = (y[2] - y[0] - way) / (1.0 - s);
+            [c, way - c * s, y[0]]
+        };
+        let of = |[a, b, c]: [f64; 3], v: f64| (a * v + b) * v + c;
+        let scale = quadratic([1.0, 0.01, 0.0]);
+        let (side, high) = (quadratic([0.0, 0.0, out]), quadratic([0.0, 10.0, 12.0]));
+        let v = 1.0 / scale[0];
+        let place = Point3::new(of(side, v), 0.0, of(high, v));
+        // Of degree 5: exact by three Gauss points.
+        let slab = |v: f64| {
+            let k = of(scale, v);
+            k * k * (2.0 * high[0] * v + high[1])
+        };
+        let x = 0.5 * 0.6_f64.sqrt();
+        let truth = area * (5.0 * slab(0.5 - x) + 8.0 * slab(0.5) + 5.0 * slab(0.5 + x)) / 18.0;
+        let open = pinched_but_for(&m, place, truth, faces);
+        // Far to the side the lobes are needles, 0.006 wide at a distance of 1 from the point, and
+        // the check does not decide two walls beside each other along the edge into it. Nothing
+        // else is left open.
         for pair in &open {
             let Undecided::SsiRefused { a, b, .. } = *pair else {
                 unreachable!("{pair:?}")

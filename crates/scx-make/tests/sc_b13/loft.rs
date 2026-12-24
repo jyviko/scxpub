@@ -891,14 +891,12 @@ fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
         )
     };
     let to = scx_num::vector3d::Point3::new(40.0, 0.0, 12.0);
-    for (name, first, second) in [("narrowed one way", rect(10.0, 5.0), rect(10.0, 0.05))] {
-        let sections = [level(0.0, first), level(10.0, second)];
-        match with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx)) {
-            Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
-                assert!((at - 125.0 / 141.0).abs() < 1e-9, "{name}: {at}");
-            }
-            other => panic!("{name}: {other:?}"),
+    let sections = [level(0.0, rect(10.0, 5.0)), level(10.0, rect(10.0, 0.05))];
+    match with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx)) {
+        Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
+            assert!((at - 125.0 / 141.0).abs() < 1e-9, "{at}");
         }
+        other => panic!("{other:?}"),
     }
     // The same at the chord lengths, the point overhead or a little to the side.
     for (a, b, x, want) in [

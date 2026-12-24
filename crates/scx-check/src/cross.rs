@@ -2850,8 +2850,7 @@ fn pair<'n, 'b: 'n>(
             // [`opposite`] module doc): the product of their regions there, proved to meet
             // only at the vertex, is taken out. A shared edge into the vertex leaves it on one
             // side of any plane, so there is nothing to try with one.
-            let joined =
-                |e: &EdgeId| body.edge(*e).is_some_and(|e| e.ends().contains(&k.vertex));
+            let joined = |e: &EdgeId| body.edge(*e).is_some_and(|e| e.ends().contains(&k.vertex));
             if poles() && !shared.iter().any(joined) {
                 let faces = [(a, ea), (b, eb)];
                 match opposite::taken(faces, k.vertex, k.at, accs_mm, allowed, budget, stop) {
