@@ -22,6 +22,7 @@ mod bar;
 mod carry;
 mod flats;
 mod lip;
+mod meet;
 mod mixed;
 mod post;
 mod rim;
