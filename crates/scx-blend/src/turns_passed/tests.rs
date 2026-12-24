@@ -115,7 +115,7 @@ fn a_strip_that_dips_across_itself_between_two_stations_laps() {
     let (mid, half) = (1.0 + 10.5 * step, 0.3 * step);
     let dip = |t: f64| 1.2 * (1.0 - (t - mid).abs() / half).max(0.0);
     for k in 0..=32 {
-        assert!(dip(1.0 + step * f64::from(k)) == 0.0);
+        assert_eq!(dip(1.0 + step * f64::from(k)), 0.0);
     }
     let low = |t: f64| t - 0.01 * t * (1.5 - t) - dip(t);
     let high = |t: f64| t + 0.01 * t * (1.5 - t) - dip(t);

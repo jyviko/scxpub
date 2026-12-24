@@ -54,7 +54,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::OnSurface;
-use scx_surface::blend::{Blend, ExactRound, NetError, Section, Size, Spine};
+use scx_surface::blend::{Blend, ExactRound, NetError, Section, Size};
 use scx_surface::{
     Aim, BlendSurface, Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, GapError,
     PcurveAim, PcurveError, PcurveFit, PcurveFitError, Plane, Procedural, Short, Surface,

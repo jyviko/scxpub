@@ -43,8 +43,8 @@ fn cut_to_turn(spine: &Spine, over: Extent1d, at: f64, zone: f64) -> Option<Exte
     // a net carried on past the last curve's end stands on nothing there
     let [first, last] = spine.ends();
     let run = Extent1d::new(
-        first.map_or(over.min(), |t| t.max(over.min())),
-        last.map_or(over.max(), |t| t.min(over.max())),
+        first.map_or_else(|| over.min(), |t| t.max(over.min())),
+        last.map_or_else(|| over.max(), |t| t.min(over.max())),
     )?;
     // two copies of one edge stand apart by what its joints allow
     let zone = spine.gaps().into_iter().fold(zone, f64::max);
@@ -59,7 +59,7 @@ fn cut_to_turn(spine: &Spine, over: Extent1d, at: f64, zone: f64) -> Option<Exte
         let end = 0.5 * (at + next);
         back(end).map_or(Some(first), |start| Extent1d::new(start, end))?
     } else {
-        let start = back(at).map_or(at - 0.5 * last.length(), |before| 0.5 * (before + at));
+        let start = back(at).map_or_else(|| at - 0.5 * last.length(), |before| 0.5 * (before + at));
         if start <= run.min() {
             first
         } else {

@@ -767,14 +767,14 @@ pub(crate) fn feet_hold_reopened(
     read: &scx_surface::blend::BlendNet,
     what: &str,
 ) -> usize {
-    use scx_surface::blend::StationCache;
+    use scx_surface::blend::{StationCache, Support};
     let along = read.along();
     let mut ts: Vec<f64> = Vec::new();
     for span in read.spans() {
         let run = span.along();
         ts.extend((0..=24).map(|k| run.min() + run.length() * f64::from(k) / 24.0));
     }
-    let joints = read.blend().supports().iter().flat_map(|s| s.leads());
+    let joints = read.blend().supports().iter().flat_map(Support::leads);
     for t in joints.flat_map(|l| l.on.into_iter().flatten()) {
         ts.extend([-1e-2, -1e-4, -1e-7, 1e-7, 1e-4, 1e-2].map(|by| t + by * along.length()));
     }
