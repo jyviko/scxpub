@@ -6633,7 +6633,6 @@ mod on_rails_tests {
             t: ext(a, b),
             ranged: false,
             read: 1e-5,
-            stub: 1e-5,
             bridged: None,
         };
         let ok = |found: &[Contact], spans: &[Span], met: &[Contact], shared: bool| {
