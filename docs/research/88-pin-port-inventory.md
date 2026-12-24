@@ -128027,7 +128027,7 @@ pin's is its edge tolerance, 1000 x 1e-6 on the STEP read.
 - forgone: a run off between the ends judged into the material at its leave point (the pin's
   `inside_material` at `d_leave`); a closed edge's partial runs; the pin's `wraps` class.
 - Ledger: `rails_fit_their_faces_with_crossings_with_ops` and `inside_material` notes.
-- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_is_too_large_under_sample`.
+- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_is_too_large`.
 - Ruled (12-15): Sample refuses `RoundIntoMaterial` only where the analytic roll is not built;
   the roll's build stays (docs/12 `cliff-overflow-round-into-wall-refused` is an scx fix, not
   reverted). That the boss's answer turns on a hole off its axis (the roll's `NotLine`) is row
@@ -152592,3 +152592,74 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - slow-downs: the rod at `2e-5`, up to 1.69 times main in Sample and 1.80 times in Prove: the edge's second read at the corner and
   the faces cut at the added crossing.
 - sampled: none new. retries: none. pin-shape: none.
+## PF6951 as built (2026-12-22): a blend stops on a net wall as on a plane one
+
+- Fault, on main too: a slab's front edge blended by 1 with a wall 0.5 back from it. As made the chamfer takes 3/8 of the length (22.5 of
+  60), its NURBS twin took 1/2 (30): the band's reading (`WallBand::of`, through `carry_on::wedge`) and the route into the walls
+  (`round_into_wall`) read stored planes alone, so a net's wall was never judged. A wall's foot along any curve but a line, or a ring's
+  circle, was read as clear. A wall bowed as a parabola, its net twin: main took 30, the truth is 30 - 2 sqrt(50) / 15 = 29.057190958;
+  its round took 12.876110196 for 12.736988577 (Simpson's rule over the wall). The route into the walls does not take a
+  curved net wall, so the twin is now refused; as made it is right, on main too.
+- Now: the band is read on faces proved planes (`flat::Flats`), and the route first puts the net planes at the picks on their planes, as
+  `carry_on` does. A foot not read in closed form is judged on the curves and surfaces there are (`unread_foot`): in the band, the
+  blend goes into the wall or is refused as into the material (`IntoMaterial`); not decided, into the wall or refused as not
+  supported (`RollWhy::WallFoot`); never cut under it unread.
+- A foot not decided is refused before the roll, which would refuse such a rail at its end cap (`RollWhy::Cap`). Both name the size the same
+  way, from the faces' fit (`cap_refused_as_too_large`): 27668 chamfer-tube-window-past-the-wall-3-2 `#5` stays refused as too large at
+  2.99 under Prove, as before. Where the faces name no size the refusal stays `WallFoot`. slow-downs: that search, on a refusal under Prove
+  that main gave with no size; not measured.
+- Geometry promotion disabled: main refused these as not supported (`Unrolled`); now into the material under Sample, `WallFoot` under
+  Prove. A disc's rim beside a boss, its net twin: the same, promotion on or off (main: not supported).
+- The pin: as made its blend ends on the wall's foot (its cliff form, the rule difference D69: 15 for the chamfer,
+  60 (sqrt(3) / 4 - 0.307092) = 7.5552 for the round); its net twin's chamfer takes 30, so its answer changes with the surface form, and
+  its round is refused at 0.499.
+- A round refused as into the material names the size at which two asked edges' bands meet between their walls, where the faces name none.
+- An arm's round of 1 beside a cylinder of 41.9 standing 0.1 inside its side was refused as not supported; it now builds, stopped on the
+  wall: 9.771918708, the band outside the wall (`wall_carried_down`).
+- 22150 slot rim `#7` goes from not supported to too large in both modes, the pin's refusal; the size it names builds
+  (`the_size_named_beside_the_bore_s_strip_builds`).
+- Under Prove the 21937 slot chamfer `#2`, refused before (`NotLine`) and by the pin, is refused a step earlier, at a foot beside a band
+  nothing here bounds (`WallFoot`); under Sample as before. No body main builds is lost in the corpora.
+- Certified, a foot is passed only where its boxes prove it outside the band itself, by the section's own setback on the face
+  (`WallBand::clear`): on a wedge of 30 degrees a round of 1 sets back 3.732, on a chamfer by distance and angle the other side is as far as
+  the angle takes it, a law's is its greatest over the span. A foot past the end of the edge is outside. Where no band is read in closed form
+  it is passed where it stands farther from the whole asked edge than the section reaches (`reach_on`), read only on pairs whose section
+  is one all along the edge and past the faces: the blend's face a plane exactly, the other a plane exactly, a cylinder or an extrusion
+  along its normal, or a cone about it. A net counts only where its control points lie in one plane, or its rulings are one translation,
+  compared exactly: the pin's upright test allows a ruling `1e-10` of the coordinates off, 0.06 at x = 3e8, where a front leaning by
+  0.025 passed (t2 1222rV). The plane's side is the natural normal's, proved over the face's part of the net (`flat::natural_side`):
+  the corners' cross can be the opposite, as on `(1 + v)(1 - u^2, 2 u, 0)` over `u` in -2..2, where a wedge of 60 degrees read as 120
+  (t2 1222zB). The edge stands off its faces by what it and its uses record, and one whose record is no proof has no reach. So a wall elsewhere on the face costs no round there;
+  beside any other pair of faces it is not decided.
+- sampled: the foot's judgement, at 33 stations (`Owed::WallFoot`, 83); a part of a foot in the band between two of them is not seen. retries: none new (the route is `PinRetry` as before). slow-downs: each NURBS face at an edge whose rail is off its face is
+  proved a plane or not, once; a foot along a curve costs 33 inversions and sections, or the boxes (at most 20 M). What main builds right
+  is within -0.19 to +0.35 %. A round refused beside a net wall, promotion off, Sample: 87 M on main, 1006 M (a block) and 1067 M (a bowed wall)
+  now; the pin builds them at 696 and 1262. Main refused them as not supported, naming no size. They are now refused as too large with the
+  largest size that fits, as main does on the step's twin (518 M) and the pin on a refused round. By callgrind the search for that size (the
+  pin's `note_fit_on_its_faces`, 384 balls between two nets) is 809 and 884 M, the blend at that size, which shows it builds, 129 and
+  131 M, and the refusal itself under 70 M. The refusal is known before either; without them it names no size.
+
+## PF6819 as built (2026-12-22): a low step's top edge and the slab's edge before it, picked together
+
+A slab with a step on it `g` back from its front edge and `h` high, the front edge and the step's top edge both blended 1. Alone each
+builds; together, for `h` up to two sizes, scx refused: the wall's column needs a box under the face clear of every pick over it, and
+the step's own top edge stands too low over the face to leave one.
+
+- Change (`round_into_wall`): where the route into the walls gives nothing and more than one edge is picked, the walls are planned once
+  more with the picks that share no vertex with the face, nor through other picks (`standing`), allowed to stand on a wall. Those are
+  blended first on the part as drawn (`WallColumn::standing`), by every route a blend of their own takes; the others then go into the
+  walls, and what is given back is cut from the part so blended, so each pick is cut as it is alone. Which goes first is read from the
+  part, not from the order of the picks: of a concave foot's two faces, the one whose pick stands nearest
+  the foot for its reach, equal ones in the order of the faces; the pick whose contact was judged is never one that stands. A plan that builds without it is unchanged.
+- The same for a wall that leans over the face (PF6516): the overhang's own lower outer edge picked with the bottom's edge, 2 out as
+  well as 5 and 10, and beside a second overhang on the other side. Main refused both.
+- Tests: `low_step_chamfers` (g 0.2, 0.5, 0.9 by h 0.8 to 10, both wall-foot settings, both orders, the closed form; net twins; rounds
+  and mixed), `chamfer_under_overhang`.
+- A defect, a spent budget or a stop in either blend of the route is the call's answer by its kind, whatever holds it
+  (`RunOutWhy::Blend` for the one on the part without the walls); only a refusal or a case not supported is no plan. Main took a defect of
+  the blend on the part without the walls for a refusal.
+- Not held: two rounds of 1 at h 1.2 are still refused `TooLarge` (0.5), as before.
+- sampled: the order of columns that compete, by 17 points of each foot (`Owed::WallColumnOrder`, 92, pending). It decides whether the route builds, not what: with the
+  faces taken the other way round, a round case on a low step was not built, and every body that was built had the closed form. retries: the second plan, only after the first gives nothing. slow-downs: that plan, and where a pick stands so its
+  own blend; not measured.
+

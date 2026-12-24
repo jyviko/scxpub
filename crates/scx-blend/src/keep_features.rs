@@ -912,7 +912,7 @@ enum Across {
 /// A law's band width along a straight edge between planes: the setback at the wedge is the
 /// law's value times `per` ([`crate::size::law_at_wedge`]: a radius over `tan(a / 2)`, a chord
 /// width over `2 sin(a / 2)`), and the edge parameter is `t0 + s dt` at `s` along the band.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct LawWidth {
     law: scx_surface::blend::Law,
     t0: f64,

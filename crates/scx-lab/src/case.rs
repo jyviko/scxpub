@@ -225,6 +225,36 @@ pub enum Overflow {
     RollPast,
 }
 
+/// What a blend does where a wall stands on its face inside its band (`#{ wall_foot: "stop" |
+/// "cut_under" }`): scx's `scx_blend::WallFoot` (PF5612, PF6819). The pin has no such choice (its
+/// rounds stop there and its chamfers cut under) and answers as it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Foot {
+    /// The blend stops on the wall carried down.
+    Stop,
+    /// The blend's section is cut under the wall's foot too.
+    CutUnder,
+}
+
+impl Foot {
+    /// The name a script writes.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::CutUnder => "cut_under",
+        }
+    }
+
+    /// The choice a script names.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Stop, Self::CutUnder]
+            .into_iter()
+            .find(|f| f.name() == name)
+    }
+}
+
 impl Overflow {
     /// The name a script writes.
     #[must_use]
@@ -302,6 +332,8 @@ pub enum Node {
         size: f64,
         /// The overflow law asked, else each kernel's default (both keep the edges).
         overflow: Option<Overflow>,
+        /// What the blend does at a wall's foot inside its band, else scx's default (it stops).
+        wall_foot: Option<Foot>,
         /// A round's radius law along its edges, `size` its radius at the start
         /// ([`crate::law`], PF6354); none for a constant size.
         law: Option<crate::law::Law>,
