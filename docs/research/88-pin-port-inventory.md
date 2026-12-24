@@ -157149,3 +157149,15 @@ A spline face closed at two poles, cut by a rim, with its seam (pole to pole, ou
   (either parameter round, either bound marked, the seam on the first column or a quarter turn from it).
 
 sampled: none new (a pole that is itself read from samples owes `SplinePoleSampled` as before). retries: none.
+
+## PF8031 as built (2026-12-24): a face is turned over whether or not its outer bound is marked
+
+`Assembler::write_faces` turned a face whose loops do not bound a region about its side only where the file gave a `FACE_OUTER_BOUND` or the
+face was on a plane. The pin's `face_pcurves` turns it either way. Bent tubes (#34575, #35252) bound each torus wall by one plain
+`FACE_BOUND`, so a wall whose loop disagreed with its `same_sense` was refused (`loop_orientation`): 18 of 24 tubes and 106 of 112 rods.
+The condition is gone, and with it `FaceIn::bounded`; both tests of the pin's bodies pass whole (Pappus' volumes to 1e-6).
+
+Also here, from the review of PF8147: a `VERTEX_LOOP` anywhere but at a pole declines a spline's seam (`keeps_clear`). It was measured
+against the column's foot, which does not say how far the slit itself is.
+
+sampled: none. retries: none.
