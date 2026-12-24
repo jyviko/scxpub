@@ -1737,26 +1737,73 @@ fn runs_on_past(
 }
 
 /// Whether the straight run from `a` to `b` is proved not to meet the face `f`: both ends on
-/// one side of a planar face's plane past rounding, or on its two sides with the crossing
-/// outside its loops; else, and for any other face, where the boxes stand apart.
+/// one side of a planar face's plane past rounding, or on its two sides past rounding with
+/// everywhere the crossing can be outside the face's loops ([`crossing_box`],
+/// [`scx_brep::Face::side_of_cell`]); else, and for any other face, where the boxes stand apart.
 fn clear_of(f: scx_brep::Face<'_>, a: Point3, b: Point3) -> bool {
     if let Surface::Plane(p) = f.surface() {
-        let frame = p.frame();
-        let height = |q: Point3| (q - frame.origin()).dot(frame.z().as_vec());
-        let (ha, hb) = (height(a), height(b));
-        if ha.abs() > feet_rounding([f, f], a) && hb.abs() > feet_rounding([f, f], b) {
-            if (ha > 0.0) == (hb > 0.0) {
+        let [ha, hb] = [a, b].map(|q| {
+            let h = height_over(p.frame(), q);
+            let room = feet_rounding([f, f], q);
+            (h.lo > room, h.hi < -room, h)
+        });
+        match (ha, hb) {
+            ((true, _, _), (true, _, _)) | ((_, true, _), (_, true, _)) => return true,
+            ((true, _, ha), (_, true, hb)) | ((_, true, ha), (true, _, hb))
+                if crossing_box(p.frame(), [a, b], [ha, hb])
+                    .is_some_and(|cell| f.side_of_cell(cell) == Some(UvSide::Outside)) =>
+            {
                 return true;
             }
-            let q = frame.to_local(a + (b - a) * (ha / (ha - hb)));
-            if f.contains_uv(Point2::new(q.x, q.y)) == Some(UvSide::Outside) {
-                return true;
-            }
+            _ => {}
         }
     }
     let run = scx_num::extent3d::Extent3d::spanning(a, b);
     run.zip(f.bounding_box())
         .is_some_and(|(r, f)| r.are_disjoint(&f, 0.0))
+}
+
+/// The axes of the plane `f` spans, as it evaluates them, and `q` from its origin, enclosed.
+fn from_origin(f: &scx_num::frame::Frame, q: Point3) -> [Vec3<Ivl>; 3] {
+    let o = f.origin();
+    let d = Vec3::new(
+        Ivl::from(q.x) - Ivl::from(o.x),
+        Ivl::from(q.y) - Ivl::from(o.y),
+        Ivl::from(q.z) - Ivl::from(o.z),
+    );
+    [
+        f.x().as_vec().map(Ivl::from),
+        f.y().as_vec().map(Ivl::from),
+        d,
+    ]
+}
+
+/// The height of `q` over the plane `f` spans, enclosed, along the product of its two axes (the
+/// stored normal is square to them only to rounding, which a far origin makes a distance).
+fn height_over(f: &scx_num::frame::Frame, q: Point3) -> Ivl {
+    let [x, y, d] = from_origin(f, q);
+    d.dot(x.cross(y))
+}
+
+/// A uv box holding the point where the run from `a` to `b`, `heights` over the plane `f` spans
+/// and on its two sides, crosses it: the heights, the fraction of the run and the plane's
+/// parameters there (its axes square and of unit length only to rounding) all enclosed, so a run
+/// nearly along the plane, or a plane with a far origin, has a wide box and not a wrong point.
+/// `None` where the box is not finite.
+fn crossing_box(
+    f: &scx_num::frame::Frame,
+    [a, b]: [Point3; 2],
+    [ha, hb]: [Ivl; 2],
+) -> Option<scx_num::extent2d::Extent2d> {
+    let [x, y, from] = from_origin(f, a);
+    let [_, _, to] = from_origin(f, b);
+    let along = ha / (ha - hb);
+    let d = from + (to - from) * along;
+    let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y));
+    let (dx, dy) = (d.dot(x), d.dot(y));
+    let det = xx * yy - xy * xy;
+    let (u, v) = ((dx * yy - dy * xy) / det, (dy * xx - dx * xy) / det);
+    scx_num::extent2d::Extent2d::from_corners(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi))
 }
 
 /// How far the planar face `f` stands from the plane `of` at most, with rounding, where that
@@ -3728,5 +3775,68 @@ mod tests {
             Curve::Line(Line::new(Point3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
         let t = Extent1d::new(0.0, 2.0).unwrap();
         assert!(super::line_bend(&across, t, across.point(t.mid()), &[&cyl]).is_infinite());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod clear_of_tests {
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeShape, FaceRecord, RegionId, ShellRecord, VertexRecord,
+    };
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Plane, Surface};
+
+    use super::clear_of;
+
+    /// The patch of the plane x + y = 0 with z from `z[0]` to `z[1]`, 1 to either side of the
+    /// z axis, its plane's origin at `o`.
+    fn patch(o: Point3, z: [f64; 2]) -> Brep {
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let corners = [(z[0], -1.0), (z[1], -1.0), (z[1], 1.0), (z[0], 1.0)]
+            .map(|(z, w)| Point3::new(w, -w, z));
+        let at = corners.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        let ends = [[0, 1], [1, 2], [2, 3], [3, 0]];
+        let uses: Vec<_> = ends
+            .iter()
+            .map(|&[a, b]| {
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(corners[a], corners[b] - corners[a]).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let e = d.add_edge(EdgeGeom::new(shape, [at[a], at[b]])).unwrap();
+                (e, Sense::Forward)
+            })
+            .collect();
+        let frame = Frame::new(o, Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let surface = Surface::Plane(Plane::new(frame));
+        let loops = d.exact_loops(&surface, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(surface, [outside, outside], loops))
+            .unwrap();
+        d.finish(&doc).unwrap().0
+    }
+
+    /// A run nearly along the plane crosses it at 513/1025 of its length, z = 0.0250244. From an
+    /// origin 2^30 away the subtraction loses the 2^-24 that makes it so: the heights read equal
+    /// and opposite, past rounding, and one rounded crossing is at z = 0.025, under a patch the
+    /// run goes through.
+    #[test]
+    fn a_run_nearly_along_a_face_is_clear_of_it_only_where_all_its_crossing_is() {
+        let far = f64::from(1 << 30);
+        let a = Point3::new(-1.0 / 32_768.0 - 1.0 / 16_777_216.0, 0.0, 0.0);
+        let b = Point3::new(1.0 / 32_768.0, 0.0, 0.05);
+        for o in [Point3::ORIGIN, Point3::new(far, -far, 0.0)] {
+            for (z, clear) in [([0.02502, 0.04], false), ([0.035, 0.04], true)] {
+                let body = patch(o, z);
+                let f = body.faces().next().unwrap();
+                assert_eq!(clear_of(f, a, b), clear, "{o:?} {z:?}");
+                assert_eq!(clear_of(f, b, a), clear, "{o:?} {z:?} reversed");
+            }
+        }
     }
 }

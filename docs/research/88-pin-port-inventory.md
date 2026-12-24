@@ -154880,7 +154880,8 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
   `guard::dipped_corner` (PF2867) read the corner under the floor's plane as a lump of its own. It is none where the common material is proved to go on from the
   corner past the floor's edge and over its plane (`runs_on_past`). solidcore builds this one at the closed form.
   - The proof is a straight run from the corner to a point over the plane by twice the records of the two edges and the resolution: no face of either
-    operand cuts it (`clear_of`: a sign on the face's plane, the crossing outside the face's loops, or boxes apart), and the point is classified inside both.
+    operand cuts it (`clear_of`: a sign on the face's plane, or boxes apart, or everywhere the crossing can be proved outside the face's loops, the heights,
+    the fraction of the run and the plane's parameters all enclosed: one rounded crossing point is wrong for a plane with a far origin), and the point is classified inside both.
     Its direction lies midway between those that bound it: the wedge's sides, the plane, the way to the floor's edge, and the face beyond that edge.
   - Anything not proved keeps the refusal. A floor split along the corner is one: the face beyond the split is level with the floor, so nothing stands over it. A
     first form of the rule that let a level face pass was measured on it: the lump under the resolution was no longer recorded as taken out (`Opened`), and at 0.0045

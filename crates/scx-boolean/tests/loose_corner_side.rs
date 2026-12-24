@@ -262,6 +262,13 @@ fn wrong(body: &Brep, want: f64, level: f64, cx: &mut Cx<'_>) -> Option<String> 
     let v = volume(body);
     let floor = |f| on_the_line(body, f, [[0.0, 0.0], LOOSE]);
     let cut = |f| on_the_line(body, f, [[0.0, level], [1.0, level]]);
+    // an end held as loosely as the drawn corner, or more
+    let at_the_corner = |e| {
+        body.edge(e).unwrap().ends().into_iter().any(|v| {
+            let held = body.vertex(v).unwrap().accuracy();
+            held.is_some_and(|r| r.acc.length().mm() >= HELD)
+        })
+    };
     let defects: Vec<String> = r
         .list
         .iter()
@@ -276,11 +283,12 @@ fn wrong(body: &Brep, want: f64, level: f64, cx: &mut Cx<'_>) -> Option<String> 
         .iter()
         .filter(|u| {
             !matches!(
-                u,
+                **u,
                 scx_check::Undecided::EdgeOffFace {
+                    edge,
                     why: scx_check::Why::AtAllowance,
                     ..
-                }
+                } if at_the_corner(edge)
             )
         })
         .map(|u| format!("{u:?}"))
