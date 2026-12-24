@@ -269,6 +269,11 @@
 //! runs on the sign of the first partials' `J` (the `cusp` module doc, row `PF5556`): a core
 //! decided alone is taken out of its face's asks, a product proved out of that product only.
 //!
+//! Where both faces are collapsed to the vertex and leave it to opposite sides of a plane (the
+//! two lobes of a loft drawn down to a point), the product of their regions there is proved to
+//! meet only at the vertex from the sign of their radial partials across that plane, and is
+//! taken out (the `opposite` module doc, row `PF7206`).
+//!
 //! **Asks apart** (row SD47). Cutting the boxes by bands and corner holes leaves many small
 //! asks (1207 after-boss round: 2,348 for the boss cylinder against the round), most of
 //! them over parts of the faces far from each other, where the intersector finds nothing
@@ -685,6 +690,7 @@ mod crease_end;
 mod cusp;
 mod fan;
 mod narrow;
+mod opposite;
 mod parted;
 mod rims;
 mod ruling;
@@ -2832,6 +2838,21 @@ fn pair<'n, 'b: 'n>(
                     stop,
                 ) {
                     Ok(Some(taken)) => taken.cut(&mut asked),
+                    Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
+                    Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
+                    Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
+                }
+            }
+            // Two faces collapsed to the vertex on opposite sides of it (row `PF7206`,
+            // [`opposite`] module doc): the product of their regions there, proved to meet
+            // only at the vertex, is taken out. A shared edge into the vertex leaves it on one
+            // side of any plane, so there is nothing to try with one.
+            let joined =
+                |e: &EdgeId| body.edge(*e).is_some_and(|e| e.ends().contains(&k.vertex));
+            if poles() && !shared.iter().any(joined) {
+                let faces = [(a, ea), (b, eb)];
+                match opposite::taken(faces, k.vertex, k.at, accs_mm, allowed, budget, stop) {
+                    Ok(Some([ra, rb])) => asked.cut_product(ra, rb),
                     Ok(None) | Err(cusp::Open::Unread | cusp::Open::Cells) => {}
                     Err(cusp::Open::Exhausted) => return halt(Halt::Exhausted, open, out),
                     Err(cusp::Open::Cancelled) => return halt(Halt::Cancelled, open, out),
