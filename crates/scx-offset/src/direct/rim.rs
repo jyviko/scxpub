@@ -85,6 +85,11 @@ impl Target {
         over
     }
 
+    /// The outward normal, as it is stored.
+    pub(super) fn normal(&self) -> Vec3 {
+        self.out
+    }
+
     /// The outward normal.
     pub(super) fn out(&self) -> Vec3<Ivl> {
         self.out.map(Ivl::from)
