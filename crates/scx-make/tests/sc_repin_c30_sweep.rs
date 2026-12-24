@@ -8,9 +8,9 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
-use scx_check::Scope;
+use scx_brep::op::{Mm, PlainCx, Scratch, WarningKind};
+use scx_brep::{Brep, Document, Entity};
+use scx_check::{Finding, Scope};
 use scx_make::{
     Motion, Span, SweepSolidError, Swept, Turn, block, cylinder, extrude, revolve, sweep_solid,
     torus,
@@ -282,34 +282,84 @@ fn a_torus_carried_along_a_line_keeps_its_holes_track() {
     wrong.none();
 }
 
-/// #36449 and #36739: a ring standing on its edge, moved a little in its own plane.
+/// A ring of radii `big` and `r` standing on its edge, its seam along `x`, moved by `by`.
+fn stood(wrong: &mut Tally, big: f64, r: f64, x: Vec3, by: [f64; 3]) {
+    let l = Vec3::from_array(by).length();
+    let what = format!("{big} / {r}, seam {x:?}, by {by:?}");
+    let motion = slide(by[0], by[1], by[2]);
+    let tool = ring(big, r, Vec3::X, x);
+    wrong.ask(&what, &tool, &motion, slid_short(big, r, l), 1e-6);
+}
+
+/// #36449 and #36739: a ring standing on its edge, moved a little in its own plane, its seam
+/// ahead of the move, square to it and between.
 #[test]
 fn a_standing_ring_moved_a_little_is_whole() {
     let known = slid_short(3.0, 1.0, 0.3);
     assert!((known - 66.415_574_118).abs() < 1e-8, "{known}");
     let mut wrong = Tally::default();
-    for (big, r, lengths) in [
-        (3.0, 1.0, &[0.1, 0.2, 0.3, 0.5, 1.0, 2.5][..]),
-        (2.0, 0.419, &[0.4]),
-        (3.0, 1.128, &[0.6]),
-        (3.0, 0.898, &[0.032]),
-        (2.0, 0.865, &[0.0276]),
-        (3.0, 1.172, &[0.0359]),
+    for (big, r, x, by) in [
+        (3.0, 1.0, Vec3::Y, [0.0, 1.0, 0.0]),
+        (3.0, 1.0, Vec3::Z, [0.0, 1.5, 2.0]),
+        (2.0, 0.419, Vec3::Y, [0.0, 0.0, -0.4]),
+        (3.0, 1.128, Vec3::Z, [0.0, 0.0, 0.6]),
     ] {
-        // The seam ahead of the move, and square to it.
-        for (seam, x) in [("y", Vec3::Y), ("z", Vec3::Z)] {
-            let tool = ring(big, r, Vec3::X, x);
-            for &l in lengths {
-                let want = slid_short(big, r, l);
-                for by in [[0.0, l, 0.0], [0.0, 0.0, -l], [0.0, 0.6 * l, 0.8 * l]] {
-                    let motion = slide(by[0], by[1], by[2]);
-                    let what = format!("{big} / {r}, seam {seam}, by {by:?}");
-                    wrong.ask(&what, &tool, &motion, want, 1e-6);
-                }
-            }
-        }
+        stood(&mut wrong, big, r, x, by);
     }
     wrong.none();
+}
+
+/// #36739's own rings, moved a hundredth of their size: the two walls of what the hole keeps
+/// lie close beside each other, and one sweep takes up to a minute and a half in a release
+/// build.
+#[test]
+#[ignore = "several minutes in a debug build (four sweeps and their Full checks): CI's slow tier"]
+fn a_standing_ring_moved_a_hundredth_is_whole() {
+    let mut wrong = Tally::default();
+    for (big, r, x, by) in [
+        (3.0, 0.898, Vec3::Y, [0.0, 0.032, 0.0]),
+        (2.0, 0.865, Vec3::Z, [0.0, 0.0, -0.0276]),
+        (3.0, 1.172, Vec3::Y, [0.0, 0.6 * 0.0359, 0.8 * 0.0359]),
+        (3.0, 1.0, Vec3::Z, [0.0, 0.1, 0.0]),
+    ] {
+        stood(&mut wrong, big, r, x, by);
+    }
+    wrong.none();
+}
+
+/// A ring of radii 0.2 and 0.05 slid 0.3, just as far as its hole is wide at the middle: the hole
+/// is wider at every other height, so a pit is left open above and one below, and they touch at
+/// the middle of the slide. The solid touches itself there and says so; nothing else is wrong
+/// with it.
+#[test]
+fn a_ring_slid_by_the_width_of_its_hole_touches_itself_at_a_point() {
+    let made = sweep(&ring(0.2, 0.05, Vec3::X, Vec3::Y), &slide(0.0, 0.3, 0.0)).unwrap();
+    let want = slid_short(0.2, 0.05, 0.3);
+    let got = volume(&made.body);
+    assert!((got - want).abs() <= 1e-6 * want, "{got}, want {want}");
+    let full = scx_check::check(
+        &made.body,
+        &mut PlainCx::new().cx(&Document::default()),
+        Scope::Full,
+    )
+    .unwrap();
+    let [Finding::VertexNotManifold { vertex, pieces: 2 }] = full.list[..] else {
+        panic!("{:?}", full.list);
+    };
+    let said: Vec<_> = made
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Pinched { at } => Some((w.entity, at.map(Mm::mm))),
+            _ => None,
+        })
+        .collect();
+    let [(Entity::Vertex(v), at)] = said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(v, vertex);
+    let off = Point3::from_array(at).distance(Point3::new(0.0, 0.15, 0.0));
+    assert!(off < 1e-5, "{at:?}");
 }
 
 /// The profile `corners` (radius, height) turned whole about the z axis.

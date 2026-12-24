@@ -35,7 +35,9 @@
 //! Where the gap `H` holds every point of `T'` nearer `B` than its wall, a disc at each
 //! height, a point `q` of the filled sweep is missed when the whole segment `[q - v, q]` lies
 //! in `H`; a disc is convex, so that is when both its ends do. So `S` is the filled sweep less
-//! `H ∩ (H + v)`. A gap about the axis with material inside it (a ring groove in a face) has
+//! `H ∩ (H + v)`. Slid by exactly the least width of `H`, what is missed is two pits that touch
+//! at a point, and so the solid there touches itself: it is built, with
+//! [`WarningKind::Pinched`] on the vertex. A gap about the axis with material inside it (a ring groove in a face) has
 //! no such rule and stays refused.
 //!
 //! The pieces' walls are revolves and an extrusion of `M`'s lines and arcs (planes,
@@ -47,8 +49,8 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
-use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId, FaceSide, PcurveWriteError};
+use scx_brep::op::{Cx, Mm, Warning, WarningKind};
+use scx_brep::{Brep, Entity, FaceId, FaceSide, PcurveWriteError};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -1077,9 +1079,24 @@ fn square(
     }
     let missed: Vec<&Brep> = missed.iter().collect();
     let done = boolean_all(&filled.body, &missed, BooleanOp::Subtract, cx)?;
+    let mut warnings = done.report.warnings;
+    // Two pits left either side of the narrowest height of a ring's hole touch where the slide
+    // is as long as the hole is wide there: the solid is so, and said to be.
+    for touch in scx_check::pinched(&done.body) {
+        let Some(vertex) = done.body.vertex(touch.vertex) else {
+            continue;
+        };
+        let at = vertex.point();
+        warnings.push(Warning {
+            entity: Entity::Vertex(touch.vertex),
+            kind: WarningKind::Pinched {
+                at: [at.x, at.y, at.z].map(Mm::new),
+            },
+        });
+    }
     Ok(Swept {
         body: done.body,
-        warnings: done.report.warnings,
+        warnings,
         ..filled
     })
 }
