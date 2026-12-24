@@ -42,6 +42,7 @@ mod sheet;
 mod slab;
 mod slices;
 mod space;
+mod space_points;
 mod spiral;
 mod stations;
 mod strip;
@@ -89,6 +90,9 @@ pub use sheet::{
 pub use space::{
     CurveSection, SegmentsNearest, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space,
     segment_nearest,
+};
+pub use space_points::{
+    loft_open_space_paired_points, space_profile_fraction, space_profile_point, space_section_point,
 };
 pub use spiral::{Spiral, loft_spirals};
 pub use stations::{MAX_STATIONS, StationEnds, StationFaces, sweep_stations};
