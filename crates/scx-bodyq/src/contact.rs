@@ -624,17 +624,37 @@ enum On {
 struct Spot {
     on: On,
     point: Point3,
+    /// How far `point`, as computed, may lie from the stored face's or curve's own point.
+    off: f64,
 }
 
 impl Spot {
     /// A point of a body's face, edge or vertex.
-    fn body(entity: Entity, point: Point3) -> Self {
+    fn body(entity: Entity, point: Point3, off: f64) -> Self {
         Self {
             on: On::Body(entity),
             point,
+            off,
         }
     }
 
+    /// The point as a witness keeps it.
+    fn mark(self) -> Mark {
+        Mark {
+            on: self.on,
+            point: self.point,
+        }
+    }
+}
+
+/// A point of a kept witness and where it lies: its rounding is in the gap's upper end already.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Mark {
+    on: On,
+    point: Point3,
+}
+
+impl Mark {
     /// The body's foot, `None` for a probe's point.
     fn foot(self) -> Option<Foot> {
         match self.on {
@@ -652,7 +672,7 @@ impl Spot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Found {
     gap: Bracket,
-    witness: Option<[Spot; 2]>,
+    witness: Option<[Mark; 2]>,
 }
 
 impl Found {
@@ -701,6 +721,17 @@ impl Part<'_> {
             Self::Trim(t) => Some(t.face().id()),
         }
     }
+}
+
+/// `v` as intervals.
+fn exact(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
+}
+
+/// The distances from its axis or centre of the points of a round surface or curve of radius
+/// `r`: its frame's axes are unit and square to a few ulps.
+fn radii(r: f64) -> Ivl {
+    Ivl::new(r * (1.0 - ROUND), r * (1.0 + ROUND))
 }
 
 /// A pair of parts on the heap.
@@ -1189,7 +1220,7 @@ fn lower_own(a: &Part<'_>, b: &Part<'_>) -> f64 {
         }
     }
     let rounds = [(a, b), (b, a)].map(|(r, x)| match r {
-        Part::Cell(c) => round_gap(c, x),
+        Part::Cell(c) => round_gap(c.face.surface(), x),
         _ => None,
     });
     // perf: two band bounds a pair, each a few box reads (a plane cell's also reads its
@@ -1376,34 +1407,41 @@ fn range(part: &Part<'_>, n: Vec3) -> Option<Ivl> {
 /// range) less `n . o` and the radius apart. Seen along its normal a cell's range closes in
 /// second order, so this closes a sphere or post over a face where the cells' padded boxes
 /// stop at the padding. `None` for other surfaces.
-fn round_gap(r: &Cell<'_>, x: &Part<'_>) -> Option<f64> {
+fn round_gap(r: &Surface, x: &Part<'_>) -> Option<f64> {
     let xb = x.bx();
     let m = xb.mid();
-    let (o, rad, n, slack) = match r.face.surface() {
+    let (o, rad, n, slack) = match r {
         Surface::Sphere(s) => {
             let o = s.frame().origin();
             (o, s.radius().mm(), (m - o).normalized()?.as_vec(), 0.0)
         }
         Surface::Cylinder(c) => {
             let (o, d) = (c.frame().origin(), c.frame().z().as_vec());
-            let w = m - o;
-            let n = (w - d * w.dot(d)).normalized()?.as_vec();
+            // taken off twice: from an origin far along the axis the first leaves the
+            // rounding of all that way
+            let across = |w: Vec3| w - d * w.dot(d);
+            let n = across(across(m - o)).normalized()?.as_vec();
             // `n` is across the axis to rounding: what is left of it along the axis, times
             // how far along the axis `x` reaches
-            let [t0, t1] = xb.span_along(o, d);
-            (
-                o,
-                c.radius().mm(),
-                n,
-                n.dot(d).abs() * t0.abs().max(t1.abs()),
-            )
+            let along = exact(n).dot(exact(d)) * heights(&xb, o, d);
+            (o, c.radius().mm(), n, along.mag())
         }
         _ => return None,
     };
-    let lo = range(x, n)?.lo;
-    let off = n.dot(o.to_vec());
-    let reach = (lo - off) / (n.length() * (1.0 + ROUND));
-    Some(reach - rad - slack - ROUND * (lo.abs() + off.abs() + rad))
+    let (lo, n) = (range(x, n)?.lo, exact(n));
+    let reach = (Ivl::from(lo) - n.dot(exact(o.to_vec()))) / n.norm();
+    Some((reach - radii(rad) - Ivl::from(slack)).lo)
+}
+
+/// The heights along the unit `d` from `o` of the points of box `b`, enclosed.
+fn heights(b: &Extent3d, o: Point3, d: Vec3) -> Ivl {
+    let (lo, hi) = (b.min(), b.max());
+    let w = Vec3::new(
+        Ivl::new(lo.x, hi.x),
+        Ivl::new(lo.y, hi.y),
+        Ivl::new(lo.z, hi.z),
+    );
+    (w - exact(o.to_vec())).dot(exact(d))
 }
 
 /// A lower bound on the gap from a part `r` that keeps its distance from an axis within a
@@ -1482,8 +1520,13 @@ fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f
 /// one line.
 fn axis_spread(b: &Extent3d, oa: Point3, da: Vec3, ob: Point3, db: Vec3) -> f64 {
     let spread = |o: Point3, d: Vec3, o2: Point3, d2: Vec3| {
-        let [t0, t1] = b.span_along(o, d);
-        off_line(o + d * t0, o2, d2).max(off_line(o + d * t1, o2, d2))
+        let t = heights(b, o, d);
+        let off = |t: f64| {
+            let w = exact(o.to_vec()) - exact(o2.to_vec()) + exact(d) * Ivl::from(t);
+            // the axis is unit to a few ulps
+            (w.cross(exact(d2)).norm() * radii(1.0)).hi
+        };
+        off(t.lo).max(off(t.hi))
     };
     spread(oa, da, ob, db).max(spread(ob, db, oa, da))
 }
@@ -1681,21 +1724,19 @@ fn off_line(p: Point3, o: Point3, d: Vec3) -> f64 {
 /// whole surfaces are at the least gap (a peg in its hole), where the boxes and ranges
 /// close only as the cells shrink. `None` for other pairs.
 fn level_gap(la: Level, ba: &Extent3d, lb: Level, bb: &Extent3d) -> Option<f64> {
+    let apart = |ra: f64, rb: f64, e: Ivl| (Ivl::from((radii(ra) - radii(rb)).mig()) - e).lo;
     match (la, lb) {
         (Level::Axis(oa, da, ra), Level::Axis(ob, db, rb)) => {
-            // |d(q, A) - d(q, B)| is at most the distance from the foot of q on one axis to
-            // the other axis, which is convex along the axis: its greatest over a box's span
-            // is at an end of the span (by symmetry either part's box will do)
-            let spread = |b: &Extent3d, o: Point3, d: Vec3, o2: Point3, d2: Vec3| {
-                let [t0, t1] = b.span_along(o, d);
-                off_line(o + d * t0, o2, d2).max(off_line(o + d * t1, o2, d2))
-            };
-            // over either box: |p - q| >= |d(p, A) - d(q, A)| for p on A, q on B
-            let over = |b: &Extent3d| spread(b, oa, da, ob, db).max(spread(b, ob, db, oa, da));
-            let e = over(bb).min(over(ba));
-            Some((ra - rb).abs() - e)
+            // over either box: |p - q| >= |d(p, A) - d(q, A)| for p on A, q on B, and by
+            // symmetry either part's box will do
+            let [x, y] = [ba, bb].map(|b| axis_spread(b, oa, da, ob, db));
+            Some(apart(ra, rb, Ivl::from(x.min(y))))
         }
-        (Level::Centre(oa, ra), Level::Centre(ob, rb)) => Some((ra - rb).abs() - oa.distance(ob)),
+        (Level::Centre(oa, ra), Level::Centre(ob, rb)) => Some(apart(
+            ra,
+            rb,
+            (exact(ob.to_vec()) - exact(oa.to_vec())).norm(),
+        )),
         _ => None,
     }
 }
@@ -1758,13 +1799,16 @@ fn onto(
             .point_near(p, start, budget, stop)
             .map_err(|e| BodyqError::of_surface(e, face.id()))?
             .filter(|&uv| face.contains_uv(uv) == Some(UvSide::Inside))
-            .map(|uv| face.surface().point(uv))
+            .map(|uv| surface_spot(face, uv))
     } else {
         let f = face_foot(face, p, budget, stop)?;
-        (f.side == Some(UvSide::Inside)).then_some(f.point)
+        (f.side == Some(UvSide::Inside)).then(|| {
+            let off = rounding(f.point, surface_origin(face.surface()));
+            Spot::body(Entity::Face(face.id()), f.point, off)
+        })
     };
-    if let Some(q) = inside {
-        return Ok(Some(Spot::body(Entity::Face(face.id()), q)));
+    if inside.is_some() {
+        return Ok(inside);
     }
     let mut best: Option<(f64, Spot)> = None;
     for u in face.uses() {
@@ -1849,7 +1893,10 @@ fn onto_edge_at(
     } else {
         edge_foot(edge, p, budget, stop)?.map(|(t, q, d)| (d, q, t))
     };
-    let mut best = foot.map(|(d, q, t)| (d, Spot::body(Entity::Edge(edge.id()), q), Some(t)));
+    let mut best = foot.map(|(d, q, t)| {
+        let spot = Spot::body(Entity::Edge(edge.id()), q, edge_rounding(edge, q));
+        (d, spot, Some(t))
+    });
     for spot in ends.of(edge).into_iter().flatten() {
         let d = spot.point.distance(p);
         if best.is_none_or(|(e, _, _)| d < e) {
@@ -1908,7 +1955,12 @@ fn collapsed(edge: Edge<'_>) -> Option<(Extent3d, Option<Point3>)> {
 fn ends(edge: Edge<'_>) -> [Option<Spot>; 2] {
     let spot = |v: scx_brep::Vertex<'_>, q: Point3| {
         let held = v.point().distance(q) <= ROUND * v.point().to_vec().max_dimension();
-        Spot::body(Entity::Vertex(v.id()), if held { v.point() } else { q })
+        let off = edge_rounding(edge, q);
+        Spot::body(
+            Entity::Vertex(v.id()),
+            if held { v.point() } else { q },
+            off,
+        )
     };
     let (start, end) = (edge.start(), edge.end());
     match edge.shape() {
@@ -1963,7 +2015,7 @@ fn onto_part(
 #[derive(Clone, Copy)]
 struct Best {
     upper: f64,
-    witness: Option<[Spot; 2]>,
+    witness: Option<[Mark; 2]>,
 }
 
 /// Projects from a start in `pa` or `pb` (a cell's centre inside its face, else a piece's
@@ -1984,18 +2036,21 @@ fn witness(
         Part::Cell(c) => {
             let m = c.uv.mid();
             (c.side == UvSide::Inside || c.face.contains_uv(m) == Some(UvSide::Inside))
-                .then(|| Spot::body(Entity::Face(c.face.id()), c.face.surface().point(m)))
+                .then(|| surface_spot(c.face, m))
         }
         Part::Piece(e) => match (e.span, e.of) {
-            (Some((c, t0, t1)), Of::Edge(edge)) => Some(Spot::body(
-                Entity::Edge(edge.id()),
-                c.point(0.5 * (t0 + t1)),
-            )),
+            (Some((c, t0, t1)), Of::Edge(edge)) => {
+                let q = c.point(0.5 * (t0 + t1));
+                let off = rounding(q, curve_origin(c));
+                Some(Spot::body(Entity::Edge(edge.id()), q, off))
+            }
             (Some((c, t0, t1)), Of::Probe(..)) => {
                 let t = 0.5 * (t0 + t1);
+                let point = c.point(t);
                 Some(Spot {
                     on: On::Probe(t),
-                    point: c.point(t),
+                    point,
+                    off: rounding(point, curve_origin(c)),
                 })
             }
             (None, Of::Edge(edge)) => {
@@ -2112,17 +2167,83 @@ fn witness(
     Ok(())
 }
 
+/// The rounding of the point `q` worked out from an origin of largest coordinate `origin`.
+fn rounding(q: Point3, origin: f64) -> f64 {
+    ROUND * q.max_dimension().max(origin)
+}
+
+/// Where `uv` lies on `face`, with its rounding.
+fn surface_spot(face: Face<'_>, uv: Point2) -> Spot {
+    let s = face.surface();
+    let q = s.point(uv);
+    Spot::body(Entity::Face(face.id()), q, surface_rounding(s, uv, q))
+}
+
+/// The rounding of the surface's point `q` at `uv`: a procedural one's is the width of its
+/// definition's own formula there in intervals, whatever origins, axes and generator it reads.
+fn surface_rounding(s: &Surface, uv: Point2, q: Point3) -> f64 {
+    let Surface::Procedural(p) = s else {
+        return rounding(q, surface_origin(s));
+    };
+    let at = p.eval(Ivl::from(uv.x), Ivl::from(uv.y), uv);
+    let wide = Vec3::new(at.x, at.y, at.z).map(|x| x.hi - x.lo);
+    wide.length() * (1.0 + ROUND) + rounding(q, 0.0)
+}
+
+/// The rounding of the point `q` of `edge`: its curve's, or for a collapsed edge the most of its
+/// uses' surfaces', on which its one point is.
+fn edge_rounding(edge: Edge<'_>, q: Point3) -> f64 {
+    match edge.shape() {
+        EdgeShape::Curve { curve, .. } => rounding(q, curve_origin(curve)),
+        EdgeShape::Collapsed => edge
+            .uses()
+            .map(|u| {
+                let uv = match u.geom() {
+                    UseGeom::Point(p) => *p,
+                    UseGeom::Pcurve { curve, interval } => curve.point(interval.min()),
+                };
+                surface_rounding(u.face().surface(), uv, q)
+            })
+            .fold(0.0, f64::max),
+    }
+}
+
+/// The largest coordinate of the origin an analytic surface's points are worked out from; nought
+/// for a NURBS surface, whose poles are about it.
+fn surface_origin(s: &Surface) -> f64 {
+    match s {
+        Surface::Plane(s) => s.frame().origin().max_dimension(),
+        Surface::Cylinder(s) => s.frame().origin().max_dimension(),
+        Surface::Cone(s) => s.frame().origin().max_dimension(),
+        Surface::Sphere(s) => s.frame().origin().max_dimension(),
+        Surface::Torus(s) => s.frame().origin().max_dimension(),
+        _ => 0.0,
+    }
+}
+
+/// The largest coordinate of the origin a curve's points are worked out from; nought for a
+/// NURBS curve, whose poles are about it.
+fn curve_origin(c: &Curve) -> f64 {
+    match c {
+        Curve::Line(k) => k.origin().max_dimension(),
+        Curve::Circle(k) => k.frame().origin().max_dimension(),
+        Curve::Ellipse(k) => k.frame().origin().max_dimension(),
+        Curve::Parabola(k) => k.frame().origin().max_dimension(),
+        Curve::Hyperbola(k) => k.frame().origin().max_dimension(),
+        _ => 0.0,
+    }
+}
+
 /// Keeps the pair of a start-side point `s` and its foot `t` when nearer than `best` (the
 /// start on the first body when `from_a`), and returns their distance rounded up.
 fn keep_pair(from_a: bool, s: Spot, t: Spot, best: &mut Best) -> f64 {
     let (pa, pb) = if from_a { (s, t) } else { (t, s) };
     let (p, q) = (pa.point, pb.point);
-    let up = p.distance(q) * (1.0 + ROUND)
-        + ROUND * (p.to_vec().max_dimension() + q.to_vec().max_dimension());
+    let up = p.distance(q) * (1.0 + ROUND) + s.off + t.off;
     if up < best.upper {
         *best = Best {
             upper: up,
-            witness: Some([pa, pb]),
+            witness: Some([pa.mark(), pb.mark()]),
         };
     }
     up
@@ -3239,22 +3360,16 @@ impl<R: scx_brep::Located> scx_brep::Located for ContactError<R> {
 mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
-    use super::{
-        ContactError, MOST_WAITING, Of, Part, Piece, Sides, Strays, arc_box, band_gap, face_reach,
-        faces_contact, less_strays, part_reach, rim_box, rims, search, search_within, split, tops,
-        trim, whole_edge,
-    };
-    use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
-    use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
-    use scx_num::budget::{Budget, Exhausted, Stop};
+    use super::*;
+    use scx_brep::Document;
+    use scx_curve::{Circle, Circle2, Curve2, Line, Line2};
+    use scx_num::budget::Exhausted;
     use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
-    use scx_num::extent1d::Extent1d;
-    use scx_num::extent3d::Extent3d;
+    use scx_num::expansion::Expansion;
     use scx_num::frame::{Frame, Sense};
     use scx_num::math::Affine;
     use scx_num::units::{Accuracy, Length};
-    use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::{Aim, Short, Surface};
+    use scx_surface::{Cylinder, Procedural, Revolution};
     use scx_testkit::bodies::made::{block, cylinder};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -3957,5 +4072,188 @@ mod tests {
         // no record: exact to rounding
         assert!(rim_box(cap.face).unwrap().max().x < 20.0 + 1e-9);
         assert!(face_reach(cap.face, Vec3::X).unwrap().hi < 20.0 + 1e-9);
+    }
+
+    /// The sum of `x[i] y[i]`, to its last digit.
+    fn sum(terms: &[(f64, f64)]) -> f64 {
+        terms
+            .iter()
+            .map(|&(x, y)| Expansion::of(x).mul(&Expansion::of(y)))
+            .fold(Expansion::of(0.0), |s, t| s.add(&t))
+            .enclosure()
+            .mid()
+    }
+
+    /// The bound of a cylinder is under the gap of their stored numbers wherever
+    /// on the axis the origin was put: far off, `n . o` is large and cancels.
+    #[test]
+    fn a_far_origin_leaves_the_bound_under_the_gap() {
+        for k in 0..40_u32 {
+            let t = 0.1 + f64::from(k) * 0.15;
+            let z = Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.3 * t);
+            let f = Frame::new(Point3::new(3.0, -5.0, 2.0), z, Vec3::Z).unwrap();
+            let (x, z) = (f.x().as_vec(), f.z().as_vec());
+            let c = f.origin() + z * 7.0 + x * 9.0;
+            let curve = Curve::Line(Line::new(c, x * 1e-6).unwrap());
+            let part = Part::Piece(
+                piece(
+                    Of::Probe(&curve, Extent1d::new(0.0, 1.0).unwrap()),
+                    Some((&curve, 0.0, 1.0)),
+                )
+                .unwrap(),
+            );
+            for far in [0.0, 1e3, 1e6] {
+                let on = Frame::new(f.origin() + z * far, z, x).unwrap();
+                let (o, d) = (on.origin(), on.z().as_vec());
+                let across = |p: f64, q: f64, u: f64, v: f64, a: f64, b: f64| {
+                    sum(&[(p, v), (-u, v), (-q, b), (a, b)])
+                };
+                // (c - o) x d, component by component
+                let w = [
+                    across(c.y, c.z, o.y, d.z, o.z, d.y),
+                    across(c.z, c.x, o.z, d.x, o.x, d.z),
+                    across(c.x, c.y, o.x, d.y, o.y, d.x),
+                ];
+                let wall = Vec3::from_array(w).length() - 2.4;
+                let s = Cylinder::new(on, Length::from_mm(2.4), Sense::Forward).unwrap();
+                let g = round_gap(&Surface::Cylinder(s), &part).unwrap();
+                assert!(g <= wall + 8e-15, "{k} {far}: {g} {wall}");
+                assert!(wall - g <= 32.0 * ROUND * (far + 20.0), "{k} {far}");
+            }
+        }
+    }
+
+    /// Two parallel lines whose origins lie far down them: their witness's distance, rounded
+    /// up, is no less than their own.
+    #[test]
+    fn a_far_origin_leaves_the_witness_over_the_gap() {
+        for k in 0..40_u32 {
+            let t = 0.1 + f64::from(k) * 0.15;
+            let z = Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.3 * t);
+            let f = Frame::new(Point3::new(3.0, -5.0, 2.0), z, Vec3::Z).unwrap();
+            let (x, d) = (f.x().as_vec(), f.z().as_vec());
+            let far = 1e6;
+            let [o, q] = [0.0, 5.0].map(|h| f.origin() + x * h - d * far);
+            let lines = [o, q].map(|p| Curve::Line(Line::new(p, d).unwrap()));
+            let [a, b] = lines.each_ref().map(|c| {
+                let over = Extent1d::new(far, far + 10.0).unwrap();
+                let span = Some((c, far, far + 10.0));
+                Part::Piece(piece(Of::Probe(c, over), span).unwrap())
+            });
+            let across = |i: usize, j: usize| {
+                let (o, q, d) = (o.to_vec().to_array(), q.to_vec().to_array(), d.to_array());
+                sum(&[(q[i], d[j]), (-o[i], d[j]), (-q[j], d[i]), (o[j], d[i])])
+            };
+            let gap = Vec3::new(across(1, 2), across(2, 0), across(0, 1)).length() / d.length();
+            let mut best = Best {
+                upper: f64::INFINITY,
+                witness: None,
+            };
+            let mut ends = [Ends::default(), Ends::default()];
+            let mut budget = Budget::new(1_000);
+            witness(&a, &b, &mut best, &mut ends, &mut budget, &Stop::new()).unwrap();
+            assert!(best.upper >= gap - 4e-15, "{k}: {} {gap}", best.upper);
+            assert!(best.upper - gap <= 64.0 * ROUND * far, "{k}");
+        }
+    }
+
+    /// Two plates 3 apart, the lower one's top face with an edge whose line starts 1e6 back along
+    /// it, clear of the nearest points: the gap is met to 1e-9, which the rounding of that
+    /// edge's own points is past.
+    #[test]
+    fn a_far_edge_origin_does_not_widen_a_gap_inside_the_face() {
+        let doc = Document::default();
+        let plate = |o: Point3, side: f64| {
+            let on = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            let sizes = [side, side, 2.0].map(Length::from_mm);
+            block(&on, sizes, &doc).unwrap()
+        };
+        let (low, high) = (
+            plate(Point3::ORIGIN, 10.0),
+            plate(Point3::new(2.0, 2.0, 5.0), 6.0),
+        );
+        let top = low.faces.top;
+        let far = 1e6;
+        let edge = low.body.face(top).unwrap().uses().next().unwrap().edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!("a plate's edge is a line")
+        };
+        let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let along = (q - p).normalized().unwrap().as_vec();
+        let back = Curve::Line(Line::new(p - along * far, along).unwrap());
+        let over = Extent1d::new(far, far + p.distance(q)).unwrap();
+        let id = edge.id();
+        let mut d = low.body.edit();
+        d.attach_curve(id, back, over).unwrap();
+        // its images in its faces run by the same parameter
+        for face in low.body.edge(id).unwrap().uses().map(|u| u.face().id()) {
+            let uses = d.face_mut(face).unwrap().loops.iter_mut();
+            for u in uses.flat_map(|l| &mut l.uses).filter(|u| u.edge == id) {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("a line's image is a line")
+                };
+                let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+                let along = (b - a) / p.distance(q);
+                let curve = Curve2::Line(Line2::new(a - along * far, along).unwrap());
+                u.geom = UseGeom::Pcurve {
+                    curve,
+                    interval: over,
+                };
+            }
+        }
+        let body = d.finish(&doc).unwrap().0;
+        assert!(edge_rounding(body.edge(id).unwrap(), p) > 1e-9);
+        let g = faces_contact(
+            &body,
+            &[top],
+            &high.body,
+            &[high.faces.bottom],
+            Aim::Width(1e-9),
+            &mut Budget::new(10_000),
+            &Stop::new(),
+        )
+        .unwrap()
+        .gap;
+        assert!(g.lower() <= 3.0 && 3.0 <= g.upper(), "{g:?}");
+        assert!(g.width() <= 1e-9, "{g:?}");
+    }
+
+    /// The point of a surface revolved about an axis whose origin lies 1e6 down it is within its
+    /// stated rounding of its generator's distance from the axis, and past the rounding of its
+    /// own coordinates.
+    #[test]
+    fn a_revolved_point_far_from_its_origin_is_within_its_rounding() {
+        let mut past = 0;
+        for k in 0..40_u32 {
+            let t = 0.1 + f64::from(k) * 0.15;
+            let z = Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.3 * t);
+            let f = Frame::new(Point3::new(3.0, -5.0, 2.0), z, Vec3::Z).unwrap();
+            let (x, d) = (f.x().as_vec(), f.z().as_vec());
+            let c = f.origin() + x * 5.0;
+            let line = Curve::Line(Line::new(c, d).unwrap());
+            let over = Extent1d::new(0.0, 10.0).unwrap();
+            let turned = Revolution::new(&line, over, f.origin() - d * 1e6, d).unwrap();
+            let (o, d) = (turned.origin(), turned.axis().as_vec());
+            // |(p - o) x d|, each component to its last digit
+            let from_axis = |p: Point3| {
+                let w = |a: f64, b: f64, u: f64, v: f64, s: f64, t: f64| {
+                    sum(&[(a, t), (-u, t), (-b, s), (v, s)])
+                };
+                Vec3::new(
+                    w(p.y, p.z, o.y, o.z, d.y, d.z),
+                    w(p.z, p.x, o.z, o.x, d.z, d.x),
+                    w(p.x, p.y, o.x, o.y, d.x, d.y),
+                )
+                .length()
+            };
+            let s = Surface::Procedural(Arc::new(Procedural::new(turned).unwrap()));
+            let uv = Point2::new(0.2, 0.0);
+            let p = s.point(uv);
+            let off = (from_axis(p) - from_axis(c)).abs();
+            let stated = surface_rounding(&s, uv, p);
+            assert!(off <= stated && stated < 1e-7, "{k}: {off} {stated}");
+            past += u32::from(off > rounding(p, 0.0));
+        }
+        assert!(past > 0);
     }
 }
