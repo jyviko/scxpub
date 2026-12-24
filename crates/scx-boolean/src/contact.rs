@@ -3863,7 +3863,8 @@ const fn rails_undecided(side: Side, e: EdgeId) -> BooleanError {
 /// - each proved crossing has a contact within its reach, or lies where the edge is found on the
 ///   face and runs along a rail, wherever in its place it is; a span past what is proved of the
 ///   rail's run does not answer for it;
-/// - crossings share a contact only where every two of them are within the reach of either's rail;
+/// - crossings share a contact only where every two of them, wherever in their places they are, are
+///   within the reach of either's rail;
 /// - each stretch only near a rail ([`Run::shared`]) is found on the face, all it may cover;
 /// - a contact is at a crossing, in an open place, on a run or a span, or at an end of the edge;
 /// - and a span is on a stretch of the edge that a rail runs along somewhere.
@@ -3985,6 +3986,7 @@ fn agrees(
         .map(|m| Due {
             at: mine(&m.contact),
             wide: 0.0,
+            within: farthest(curve, m.over, mine(&m.contact)),
             reach: m.contact.reach,
         });
     let crossed = (rails.open.iter())
@@ -3992,6 +3994,7 @@ fn agrees(
         .map(|o| Due {
             at: o.at,
             wide: o.wide,
+            within: o.wide,
             reach: o.reach,
         });
     let mut hits: Vec<(f64, Point3)> = found.iter().map(|c| (t_of(c), mine(c))).collect();
@@ -4003,9 +4006,12 @@ fn agrees(
 /// A proved crossing a contact is asked of.
 #[derive(Clone, Copy)]
 struct Due {
-    /// A point of the place it lies in, and how far from it that reaches, in mm.
+    /// A point of the place it lies in, and how much farther than the reach from it a contact may
+    /// be, in mm: nothing for a crossing that is placed.
     at: Point3,
     wide: f64,
+    /// How far from `at` the crossing itself can lie, in mm.
+    within: f64,
     /// The reach of the edge and the rail crossed, in mm.
     reach: f64,
 }
@@ -4019,7 +4025,7 @@ impl Due {
     /// Whether this and `other`, wherever in their places they lie, are one place for the reach
     /// of either.
     fn one_with(&self, other: &Self) -> bool {
-        self.at.distance(other.at) + self.wide + other.wide <= self.reach.min(other.reach)
+        self.at.distance(other.at) + self.within + other.within <= self.reach.min(other.reach)
     }
 }
 
@@ -6622,6 +6628,53 @@ mod on_rails_tests {
         // the wide one reaches both contacts, the narrow one the first alone
         let met = [wide(7.0), hit(7.0 + 1.2e-5)];
         assert!(ok(&[hit(7.0 + 4e-6), hit(7.0 - 1.5e-5)], &met, &[]));
+        // two placed 9.8e-6 apart, each known to 3e-7 either way, may be 1.04e-5 apart: a contact
+        // each. Known to 5e-8 they are within the reach wherever they are, and one serves both
+        let pair = |known: f64| {
+            [-4.9e-6, 4.9e-6].map(|off| {
+                let x = 7.0 + off;
+                Crossed {
+                    contact: hit(x),
+                    over: Extent1d::new(0.1 * (x - known), 0.1 * (x + known))
+                        .unwrap_or_else(|| unreachable!()),
+                }
+            })
+        };
+        let served = |found: &[Contact], known: f64| {
+            let [low, high] = pair(known);
+            let [first, second] = [[low, high], [high, low]].map(|met| {
+                let rails = Railed {
+                    met: met.to_vec(),
+                    open: vec![place(false)],
+                    ..Railed::default()
+                };
+                agrees(ops, Side::A, e, found, &[], &rails)
+            });
+            assert_eq!(first, second, "{known}");
+            first
+        };
+        assert!(!served(&[hit(7.0)], 3e-7), "one contact for two places");
+        assert!(served(&[hit(7.0 - 5.1e-6), hit(7.0 + 5.1e-6)], 3e-7));
+        assert!(served(&[hit(7.0)], 5e-8));
+        // how far it may lie from where it is placed gives it no contact farther than the reach
+        // from there, though one that an open place beside it accounts for
+        let far = 7.0 + 1.51e-5;
+        let beside = Place {
+            at: Point3::new(far, 0.0, 10.0),
+            ..place(false)
+        };
+        for met in [pair(3e-7), pair(3e-7).map(|m| placed(&m.contact))] {
+            let alone = Railed {
+                met: vec![met[1]],
+                open: vec![beside],
+                ..Railed::default()
+            };
+            assert!(
+                !agrees(ops, Side::A, e, &[hit(far)], &[], &alone),
+                "off its crossing"
+            );
+            assert!(agrees(ops, Side::A, e, &[met[1].contact], &[], &alone));
+        }
     }
 
     /// A crossing known to a point of the edge of side `A`.
