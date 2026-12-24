@@ -152929,9 +152929,10 @@ pin-shape: none.
   the top with its warning, as Offset Face does; the move refused `GapDoesNotClose`.
 - **The Boolean's own record of such a gap, until PF7541.** It states the area on one face times the zone, short where the space's walls
   lean (2.5e-10 mm3 of 0.0039 between walls 39 wide at 1:4). `swept.rs` `raise_films` raises every record a sweep's Boolean adds
-  (`Draft::raise_removed`): the space made longer past its end by twice the film's depth, its box along the end plane, times that depth (the
-  coincidence reach, and the flat faces' tilt against the end over both bodies). Not covered: a film at a face that is not flat or leans more
-  than 1e-3, or along the space's sides. PF7541 bounds these in the Boolean and takes the function away.
+  (`Draft::raise_removed`) to `film_bound`: the space made longer along its end's own normal, outward, by twice the film's depth; its box
+  along the end, times that depth. The depth is the coincidence reach (largest coordinate and largest record of either body) and the tilt
+  against the end of any flat face within that reach of it, over the box of the body, the space and the result. For a flat end against a
+  flat face only: not a film at a face that is not flat or leans more than 1e-3, or along the space's sides. PF7541 bounds these in the Boolean and takes the function away.
 - **Flat nets.** The sweep reads heights over planes, and passed over a moved face that is a flat net: the same wrong body, without an error. Where
   a moved face or one beside it is a net (between net walls the space did not close, and a plane floor ended in a defect) the body is read as a
   Boolean writes its result (`scx_boolean::with_analytics`, the pin's `CopyAndAddAnalytics`, every id kept) and swept (`motion.rs` `swept`). On the
