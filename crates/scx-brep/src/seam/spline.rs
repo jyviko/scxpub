@@ -121,6 +121,7 @@ use crate::brep::Brep;
 use crate::document::Document;
 use crate::draft::{Draft, EdgeJoin};
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::op::{PCURVE_GAP, afresh};
 use crate::pcurve::shifted;
 use crate::record::{EdgeShape, FaceRecord, UseGeom};
 
@@ -1676,7 +1677,7 @@ fn write(
             if let Some(u) = r.loops.get_mut(lp).and_then(|l| l.uses.get_mut(k)) {
                 u.geom = g;
                 if let Some(b) = bound {
-                    u.bound = b;
+                    u.bound = afresh(u.bound.as_deref(), b, PCURVE_GAP);
                 }
             }
         }

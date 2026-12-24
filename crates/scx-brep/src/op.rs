@@ -2142,6 +2142,31 @@ pub fn rewrite(slot: &mut Option<Arc<Recorded>>, new: Option<Arc<Recorded>>) {
     }
 }
 
+/// The debts that are of a use's pcurve alone: how far its image lies from the edge's curve. A
+/// pcurve written afresh from the curve settles them, its own gap being found and recorded.
+pub const PCURVE_GAP: &[Owed] = &[Owed::PcurveEdgeGap, Owed::CurveOnSurface];
+
+/// The record of an entity whose form is written afresh: `new`, the fresh form's own, and every
+/// debt of `old` but the kinds the caller names in `settled`, which the fresh form no longer owes
+/// (row PF8524). The length `old` states was the old form's: `new`'s stands, or none
+/// ([`Recorded::stated`]) where `new` is `None`. Where the form is the same and only its record is made again, [`rewrite`] keeps the
+/// length as well.
+#[must_use]
+pub fn afresh(
+    old: Option<&Recorded>,
+    new: Option<Arc<Recorded>>,
+    settled: &[Owed],
+) -> Option<Arc<Recorded>> {
+    let left = old.and_then(|o| o.basis.debts().less(settled).basis());
+    let Some(left) = left else {
+        return new;
+    };
+    match new {
+        Some(n) if n.basis.join(left) == n.basis => Some(n),
+        new => Some(owing(left, new.as_deref())),
+    }
+}
+
 /// A proof an operation owes for a retry it took ([`Scratch::owe`]), one it deferred under
 /// [`Proofs::Defer`] where no record of the result would carry it ([`Cx::defer_at`]), or the
 /// mark of a site whose sampled arm ran ([`Cx::fork_decision`], [`Cx::fork_bound`]).

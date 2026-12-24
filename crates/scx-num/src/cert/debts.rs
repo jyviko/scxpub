@@ -58,6 +58,21 @@ impl Debts {
         out
     }
 
+    /// The debts but for those of `kinds`, however they are owed.
+    #[must_use]
+    pub fn less(self, kinds: &[Owed]) -> Self {
+        let mut out = self;
+        for &owed in kinds {
+            let (word, bit) = (owed as usize / 64, 1u64 << (owed as usize % 64));
+            for w in [out.lo.get_mut(word), out.hi.get_mut(word)] {
+                if let Some(w) = w {
+                    *w &= !bit;
+                }
+            }
+        }
+        out
+    }
+
     /// The kinds whose sampled arm took a decision, in the order of [`Owed::ALL`].
     pub fn decided(self) -> impl Iterator<Item = Owed> {
         self.kinds(|lo, hi| lo & hi)
@@ -171,6 +186,15 @@ mod tests {
             }
         }
         assert_eq!(Debts::default().basis(), None);
+        for (&a, &b) in Owed::ALL.iter().zip(Owed::ALL.iter().skip(1)) {
+            for one in MADE {
+                let both = one(a).join(one(b)).debts();
+                assert_eq!(both.less(&[a]).basis(), Some(one(b)));
+                assert_eq!(both.less(&[b]).basis(), Some(one(a)));
+                assert!(both.less(&[a, b]).is_empty());
+                assert_eq!(both.less(&[]), both);
+            }
+        }
         // what the payload of `Several` cannot be: no debt, or one
         assert_eq!(SeveralDebts::new(Debts::default()), None);
         for one in MADE {
