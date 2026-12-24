@@ -2359,7 +2359,11 @@ fn a_step_halved_back_onto_the_face_is_no_missing_foot() {
 /// The face `y = h(x)` along `z`, `h` the cubic B-spline bump on the knots 0.45, 0.475, 0.5, 0.525,
 /// 0.55 with `peak` at 0.5, over `x` in `[0, 1]`: as a sweep of its curve and as a net.
 fn rib(peak: f64) -> [Surface; 2] {
-    let inner = [0.45, 0.475, 0.5, 0.525, 0.55];
+    rib_on([0.45, 0.475, 0.5, 0.525, 0.55], peak)
+}
+
+/// [`rib`] on the five even knots `inner` about 0.5.
+fn rib_on(inner: [f64; 5], peak: f64) -> [Surface; 2] {
     let knots: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
     // the point over each basis function at its Greville abscissa, so `x` is the parameter
     let points: Vec<[f64; 3]> = (0..9)
@@ -2413,38 +2417,49 @@ fn a_rib_between_two_nodes_is_part_of_the_section() {
     assert!(truth(0.2) > 0.9 + 2.0 * scx_num::fmath::hypot(0.05, 0.2));
     let side = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
     let side = Surface::Plane(Plane::new(side));
+    // and t2 1257M point 1: the same rib on five knots 2^-33 apart, all within 1e-9 of the chord, is
+    // up and down again, twice its peak on a foot of no width to speak of. As a sweep its rates are
+    // not enclosed over spans so thin, and it is not read: never read as the flat face beside it
+    let close = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|k| 0.5 + k * scx_num::fmath::powi(2.0, -33));
+    let mut ribs = Vec::new();
     for (peak, crossed) in [(0.2, false), (0.6, true)] {
-        for face in rib(peak) {
-            let foot = Point2::new(1.0, 0.0);
-            let len = super::alone(|w| super::section_arc(&face, o, up, o, foot, w)).unwrap();
-            let want = truth(peak);
-            assert!((len - want).abs() < 2e-3 * want, "{peak}: {len} for {want}");
-            let on_side = side.invert(
-                Point3::new(0.0, 1.0, 0.0),
-                None,
-                None,
+        ribs.extend(rib(peak).map(|face| (peak, crossed, face, truth(peak))));
+        let [swept, net] = rib_on(close, peak);
+        let foot = Point2::new(1.0, 0.0);
+        let read = super::alone(|w| super::section_arc(&swept, o, up, o, foot, w));
+        assert_eq!(read, None, "{peak}");
+        ribs.push((peak, crossed, net, 1.0 + 2.0 * peak));
+    }
+    for (peak, crossed, face, want) in ribs {
+        let foot = Point2::new(1.0, 0.0);
+        let len = super::alone(|w| super::section_arc(&face, o, up, o, foot, w))
+            .unwrap_or_else(|| panic!("{peak}, want {want}: not read"));
+        assert!((len - want).abs() < 2e-3 * want, "{peak}: {len} for {want}");
+        let on_side = side.invert(
+            Point3::new(0.0, 1.0, 0.0),
+            None,
+            None,
+            &mut scx_num::budget::Budget::unlimited(),
+            &scx_num::budget::Stop::new(),
+        );
+        let feet = [foot, on_side.unwrap().foot().at];
+        let b = Blend::new(
+            [face, side.clone()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+            Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
+            Size::Chords([want, 1.0].map(Length::from_mm)),
+            Section::Chord,
+        )
+        .unwrap();
+        let cross = b
+            .chord_crosses(
+                0.0,
+                feet,
+                1e-9,
                 &mut scx_num::budget::Budget::unlimited(),
                 &scx_num::budget::Stop::new(),
-            );
-            let feet = [foot, on_side.unwrap().foot().at];
-            let b = Blend::new(
-                [face, side.clone()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
-                Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
-                Size::Chords([want, 1.0].map(Length::from_mm)),
-                Section::Chord,
             )
             .unwrap();
-            let cross = b
-                .chord_crosses(
-                    0.0,
-                    feet,
-                    1e-9,
-                    &mut scx_num::budget::Budget::unlimited(),
-                    &scx_num::budget::Stop::new(),
-                )
-                .unwrap();
-            assert_eq!(cross.map(|c| c.support), crossed.then_some(0), "{peak}");
-        }
+        assert_eq!(cross.map(|c| c.support), crossed.then_some(0), "{peak}");
     }
 }
 

@@ -15825,11 +15825,16 @@ fn once_routed(
         }
     }
     // two turns that pass each other round a closed face leave no strip to trim (row PF1992)
-    if let Some((face, vertex)) = crate::turns_passed::passed(body, &all, reach, budget, cx.stop)? {
+    if let Some((face, vertex, lap)) =
+        crate::turns_passed::passed(body, &all, reach, budget, cx.stop)?
+    {
         return Err(InsertError::CornerSolve {
             vertex,
             at: corner_point(body, vertex),
-            cause: CornerError::TurnsPassed { face },
+            cause: match lap {
+                crate::turns_passed::Lap::Shown => CornerError::TurnsPassed { face },
+                crate::turns_passed::Lap::Open => CornerError::TurnsNotToldApart { face },
+            },
         });
     }
     // a net face trimmed a hair past its net's joint: the joint held as its end (row PF4480)
