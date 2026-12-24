@@ -555,7 +555,7 @@ fn held_to_one_place(face: &FaceRecord, k: usize, zone: f64) -> bool {
     let Some(period) = period_of(&face.surface, k) else {
         return false;
     };
-    let Some(mut pieces) = pieces_of(face, k) else {
+    let Some(mut pieces) = pieces_of(face, k, period) else {
         return false;
     };
     let read = Followed {
@@ -654,14 +654,14 @@ impl<'a> Piece<'a> {
     }
 }
 
-/// Whether the image `b` is `a` moved by whole periods along the closed direction `k` alone, proved:
-/// both are one curve on one chart ([`scx_curve::OnChart`]) over one interval, each lifted without a
-/// break, so they differ by whole periods and by the same ones all along; and the places across `k`
-/// where they end are the same numbers.
+/// Whether the image `b` is `a` moved by whole periods of the closed direction `k` alone, one count
+/// of them all along, proved: both are one curve on one chart over one interval, and their lifts
+/// are held to one count there ([`scx_curve::OnChart::periods_on`]), none across `k`. The chart's
+/// period has to be `period`, the face's own, for a place and its image to be one place of it.
 ///
-/// Run opposite ways by the loops, the two undo each other in how often a place is covered, places a
-/// period apart being one: so does any other curve between the same ends, taken for both.
-fn mated(a: &UseGeom, b: &UseGeom, k: usize) -> bool {
+/// Run opposite ways by the loops, the two then undo each other in how often a place is covered,
+/// and so do any other two curves a like count apart between the same ends, taken for them.
+fn mated(a: &UseGeom, b: &UseGeom, k: usize, period: f64) -> bool {
     let (
         UseGeom::Pcurve {
             curve: Curve2::OnChart(ca),
@@ -675,66 +675,79 @@ fn mated(a: &UseGeom, b: &UseGeom, k: usize) -> bool {
     else {
         return false;
     };
-    let across = |p: Point2| if k == 0 { p.y } else { p.x };
     ia == ib
-        && ca.chart() == cb.chart()
-        && ca.shift() == cb.shift()
-        && ca.curve() == cb.curve()
-        && [ia.min(), ia.max()]
-            .iter()
-            .all(|&t| across(ca.point(t)) == across(cb.point(t)))
+        && ca.chart().periods().get(k) == Some(&Some(period))
+        && ca
+            .periods_on(cb, ia.min(), ia.max())
+            .is_some_and(|on| on.get(1 - k) == Some(&0.0))
 }
 
-/// The loops of `face` in pieces, for the closed direction `k`: each use broken at its pcurve's knots, and the straight steps
-/// over the joints' gaps and the pcurves' breaks, which close each loop as [`overlaps`] does.
-/// `None` once they are more than [`FOLLOWED_PIECES`]. A use and its mate, the edge's only other one
-/// ([`mated`]), are a chord each.
-fn pieces_of(face: &FaceRecord, k: usize) -> Option<Vec<Piece<'_>>> {
-    let loops: Vec<Vec<&EdgeUse>> = face.loops.iter().map(LoopRecord::unslit).collect();
+/// The loops of `face` in pieces, for the closed direction `k` of period `period`: each use broken at
+/// its pcurve's knots, and the straight steps over the joints' gaps and the pcurves' breaks, which
+/// close each loop as [`overlaps`] does. `None` once they are more than [`FOLLOWED_PIECES`].
+///
+/// - Uses that undo each other ([`LoopRecord::undone`]: a slit's two) are left out, the steps at
+///   their ends kept: they change the count of no place. Followed as pieces they would be read apart:
+///   where a slit slants little across the rows (a coil's helix on the rod it touches, row PF7888),
+///   moving it by a zone moves it many zones along a row.
+/// - A use and its mate, the edge's only other one ([`mated`]), are a chord each.
+fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>> {
+    let undone: Vec<Vec<usize>> = face.loops.iter().map(LoopRecord::undone).collect();
+    let kept = || {
+        let loops = face.loops.iter().zip(&undone);
+        loops.flat_map(|(l, undone)| {
+            let uses = l.uses.iter().enumerate();
+            uses.filter_map(|(i, u)| undone.binary_search(&i).is_err().then_some(u))
+        })
+    };
     let has_mate = |u: &EdgeUse| {
-        let mut others = loops.iter().flatten().filter(|o| o.edge == u.edge);
+        let mut others = kept().filter(|o| o.edge == u.edge);
         match (others.next(), others.next(), others.next()) {
-            (Some(a), Some(b), None) => a.sense != b.sense && mated(&a.geom, &b.geom, k),
+            (Some(a), Some(b), None) => a.sense != b.sense && mated(&a.geom, &b.geom, k, period),
             _ => false,
         }
     };
     let mut pieces: Vec<Piece<'_>> = Vec::new();
-    for uses in &loops {
-        let first = pieces.len();
-        // Followed as pieces a slit's two runs would be read apart: where it slants little across
-        // the rows (a coil's helix on the rod it touches, row PF7888), moving it by a zone moves it
-        // many zones along a row.
-        for &u in uses {
+    for (l, undone) in face.loops.iter().zip(&undone) {
+        // Where each piece of the loop starts and ends, those left out with them.
+        let mut ring: Vec<[Point2; 2]> = Vec::with_capacity(l.uses.len());
+        for (i, u) in l.uses.iter().enumerate() {
+            let from = pieces.len();
             match &u.geom {
                 UseGeom::Point(p) => pieces.push(Piece::step(*p, *p)),
-                UseGeom::Pcurve { curve, interval } if has_mate(u) => {
-                    let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
-                    pieces.push(if u.sense == Sense::Reversed {
-                        Piece::step(q, p)
-                    } else {
-                        Piece::step(p, q)
-                    });
-                }
                 UseGeom::Pcurve { curve, interval } => {
-                    let from = pieces.len();
-                    broken((curve, u.sense == Sense::Reversed), *interval, &mut pieces)?;
-                    if u.sense == Sense::Reversed {
-                        pieces.get_mut(from..)?.reverse();
+                    let against = u.sense == Sense::Reversed;
+                    let gone = undone.binary_search(&i).is_ok();
+                    if gone || has_mate(u) {
+                        let at = |t: f64, side| curve.jet::<0>(t, side).point;
+                        let p = at(interval.min(), Approach::Above);
+                        let q = at(interval.max(), Approach::Below);
+                        let (p, q) = if against { (q, p) } else { (p, q) };
+                        if gone {
+                            ring.push([p, q]);
+                            continue;
+                        }
+                        pieces.push(Piece::step(p, q));
+                    } else {
+                        broken((curve, against), *interval, &mut pieces)?;
+                        if against {
+                            pieces.get_mut(from..)?.reverse();
+                        }
                     }
                 }
             }
             if pieces.len() > FOLLOWED_PIECES {
                 return None;
             }
+            ring.extend(pieces.get(from..)?.iter().map(|p| p.ends));
         }
-        let ring = pieces.get(first..)?;
-        let steps: Vec<_> = ring
-            .iter()
-            .zip(ring.iter().cycle().skip(1))
-            .filter(|(a, b)| a.ends[1] != b.ends[0])
-            .map(|(a, b)| Piece::step(a.ends[1], b.ends[0]))
-            .collect();
-        pieces.extend(steps);
+        let next = ring.iter().cycle().skip(1);
+        pieces.extend(
+            ring.iter()
+                .zip(next)
+                .filter(|(a, b)| a[1] != b[0])
+                .map(|(a, b)| Piece::step(a[1], b[0])),
+        );
     }
     (pieces.len() <= FOLLOWED_PIECES).then_some(pieces)
 }
@@ -3142,6 +3155,38 @@ mod tests {
             let face = FaceRecord::new(s.clone(), [shell; 2], vec![LoopRecord::new(uses)]);
             let zone = Resolution::default().zone().mm();
             assert_eq!(held_to_one_place(&face, 0, zone), held, "{turned}");
+        }
+    }
+
+    /// The two runs of a slit are followed as nothing, and the steps to its foot as steps, wherever
+    /// the loop's list starts (row PF7888).
+    #[test]
+    fn a_slits_foot_is_stepped_to_and_its_runs_are_not_followed() {
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        let period = s.domain().u.period().unwrap();
+        let slit = polyline(&[[0.0, 1e-6], [0.5, 1.0]]);
+        let mut uses = vec![
+            use_of(1, Sense::Forward, slit.clone()),
+            use_of(1, Sense::Reversed, slit),
+            use_of(2, Sense::Forward, polyline(&[[1e-6, 0.0], [1.0, 1.0]])),
+            use_of(3, Sense::Forward, polyline(&[[1.0, 1.0], [0.0, 0.0]])),
+        ];
+        for _ in 0..uses.len() {
+            let shell = crate::id::ShellId::from_raw(0);
+            let lp = LoopRecord::new(uses.clone());
+            let face = FaceRecord::new(s.clone(), [shell; 2], vec![lp]);
+            let mut ends: Vec<_> = pieces_of(&face, 0, period)
+                .unwrap()
+                .iter()
+                .map(|p| p.ends.map(|q| [q.x, q.y]))
+                .collect();
+            ends.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let (o, foot, on) = ([0.0, 0.0], [0.0, 1e-6], [1e-6, 0.0]);
+            let far = [1.0, 1.0];
+            assert_eq!(ends, [[o, foot], [foot, on], [on, far], [far, o]]);
+            uses.rotate_left(1);
         }
     }
 

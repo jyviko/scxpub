@@ -198,22 +198,33 @@ impl LoopRecord {
         Self { uses }
     }
 
-    /// The uses without the slits among them: an edge run one way and then straight back along the
-    /// same pcurve. The two runs undo each other: without them the loop winds about every place as
-    /// often as before and holds the same signed area.
-    pub(crate) fn unslit(&self) -> Vec<&EdgeUse> {
-        let mut kept: Vec<&EdgeUse> = Vec::with_capacity(self.uses.len());
-        for u in &self.uses {
-            let back = kept
-                .last()
-                .is_some_and(|k| k.edge == u.edge && k.sense != u.sense && k.geom == u.geom);
-            if back {
-                kept.pop();
-            } else {
-                kept.push(u);
+    /// The uses, by index in order, that undo each other in pairs: one edge run both ways along the
+    /// same pcurve (a slit). What is summed along the loop, its signed area and how often it winds
+    /// about a place, has nothing of the two, wherever in the loop they stand. The steps over the
+    /// gaps at their ends are the loop's own and stay: a slit's foot is a corner of it.
+    pub(crate) fn undone(&self) -> Vec<usize> {
+        let runs = |u: &EdgeUse| matches!(u.geom, UseGeom::Pcurve { .. });
+        let mut by_edge: Vec<usize> = (0..self.uses.len()).collect();
+        let edge = |&i: &usize| self.uses.get(i).map(|u| u.edge);
+        by_edge.sort_by_key(edge);
+        let mut undone = Vec::new();
+        for group in by_edge.chunk_by(|a, b| edge(a) == edge(b)) {
+            // Those of the edge's uses not paired yet.
+            let mut open: Vec<(usize, &EdgeUse)> = Vec::new();
+            for &i in group {
+                let Some(u) = self.uses.get(i).filter(|u| runs(u)) else {
+                    continue;
+                };
+                let back = |(_, o): &(usize, &EdgeUse)| o.sense != u.sense && o.geom == u.geom;
+                if let Some(at) = open.iter().position(back) {
+                    undone.extend([open.swap_remove(at).0, i]);
+                } else {
+                    open.push((i, u));
+                }
             }
         }
-        kept
+        undone.sort_unstable();
+        undone
     }
 }
 

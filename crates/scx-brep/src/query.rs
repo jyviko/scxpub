@@ -20,7 +20,7 @@ use scx_surface::Surface;
 use crate::boundary::{Boundary, Enclosed, UvSide};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
 use crate::id::ShellId;
-use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom, VertexRecord};
+use crate::record::{EdgeGeom, EdgeShape, FaceRecord, LoopRecord, UseGeom, VertexRecord};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished, Stage, Vertex};
 
@@ -29,19 +29,13 @@ impl LoopRecord {
     /// [`FaceRecord::is_bounded_region`] of a face of this one loop. `Some(true)` when the
     /// loop runs counter-clockwise in uv (an outer loop), `Some(false)` when it runs
     /// clockwise (a hole), and `None` when the sign does not show (a sliver whose area is
-    /// within the enclosures' width, a slit alone, a loop that does not close in uv). The decision a loop
+    /// within the enclosures' width, a loop that does not close in uv). The decision a loop
     /// sampled into a polygon would take from the polygon's area, which a chord's sag can
     /// turn (research 80, EC2). Each call encloses the loop afresh.
     #[must_use]
     pub fn is_outer(&self, surface: &Surface) -> Option<bool> {
-        // perf: a loop that is a slit alone (a helix two walls touch along, row PF7888) holds an
-        // area of exactly zero, whose sign no refinement shows; the slits go first.
-        let uses: Vec<EdgeUse> = self.unslit().into_iter().cloned().collect();
-        if uses.is_empty() {
-            return None;
-        }
         let sides = [ShellId::from_raw(0); 2]; // unread by the area
-        FaceRecord::new(surface.clone(), sides, vec![Self::new(uses)]).is_bounded_region()
+        FaceRecord::new(surface.clone(), sides, vec![self.clone()]).is_bounded_region()
     }
 }
 

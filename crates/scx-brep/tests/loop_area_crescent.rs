@@ -16,7 +16,7 @@ use core::f64::consts::PI;
 use scx_brep::{EdgeId, EdgeUse, LoopRecord, UseGeom};
 use scx_curve::{Curve2, Ellipse2, Line2};
 use scx_num::extent1d::Extent1d;
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{cos, powi, sin};
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -131,4 +131,28 @@ fn a_slit_alone_has_no_side_and_leaves_a_loops_own() {
     let with = LoopRecord::new(with);
     assert_eq!(with.is_outer(&plane), Some(true));
     assert_eq!(reversed(&with).is_outer(&plane), Some(false));
+}
+
+/// A straight slit whose foot `C` stands off the loop's own corners by gaps within the resolution:
+/// the steps to it and from it are corners of the loop, whose area with them is `-3 e^2 / 8` and
+/// without the foot would be `e^2 / 8`. It is a hole wherever the list of its uses starts, the slit
+/// parted over the list's end too, and an outer loop run the other way.
+#[test]
+fn a_slits_foot_stays_a_corner_of_its_loop() {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let e = powi(2.0, -18);
+    let at = |x: f64, y: f64| Point2::new(x * e, y * e);
+    let (a, c, b, p) = (at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(0.5, 0.25));
+    let tip = Point2::new(0.0, 1.0);
+    let area = shoelace(&[a, c, b, p]);
+    assert!((area + 0.375 * e * e).abs() < 1e-12 * e * e);
+    let out = line(c, tip);
+    let back = EdgeUse::new(out.edge, out.sense.reversed(), out.geom.clone());
+    let mut uses = vec![out, back, line(b, p), line(p, a)];
+    for start in 0..uses.len() {
+        let lp = LoopRecord::new(uses.clone());
+        assert_eq!(lp.is_outer(&plane), Some(false), "from {start}");
+        assert_eq!(reversed(&lp).is_outer(&plane), Some(true), "from {start}");
+        uses.rotate_left(1);
+    }
 }
