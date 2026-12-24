@@ -1441,6 +1441,37 @@ fn rounds_that_just_meet_or_stand_a_hair_apart_are_built() {
     }
 }
 
+/// Past meeting by a lens thinner than the rounding of the ball's points (1.1e-14 at 1e-7 past
+/// it) two rounds are not refused as a lens: the crossing is asked for, and a body made is sound.
+/// The next sizes up are refused by name (row PF7547).
+#[test]
+fn rounds_past_meeting_by_less_than_rounding_are_no_lens() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let mut made = 0;
+    for r in [12.6, 13.4, 14.0] {
+        let b = capped(r, [0.0; 3]);
+        let edges = all_of(&b);
+        let meet = (10.0 - r * half) / (1.0 - half);
+        for (past, lens) in [(1e-13, false), (1e-7, false), (1e-5, true)] {
+            let what = format!("R {r}, {past:e} past meeting");
+            let got = built(&b, &[round(edges.clone(), meet + past)], Proofs::Prove);
+            let refused = matches!(
+                &got,
+                Err(InsertError::Unrolled {
+                    why: RollWhy::LensUnresolved { .. },
+                    ..
+                })
+            );
+            assert_eq!(refused, lens, "{what}");
+            if let Ok(got) = got {
+                holds(&got, ringed(r, meet), 1e-4, &edges, &what);
+                made += 1;
+            }
+        }
+    }
+    assert!(made >= 3, "{made} made");
+}
+
 /// The volume of the cube of half side 10 and the ball of radius `r` in common, below the touch,
 /// with its six rims rounded by `s`: the ball less six caps, each cut at the round's centre
 /// height `10 - s` instead and given back its slab under the face, whose radius at the height

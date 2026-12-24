@@ -14,7 +14,8 @@ use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
-use scx_num::budget::Stop;
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -32,8 +33,8 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp, proofs: Proofs, off: bool) -> Result<B
     boolean(a, b, op, &mut cx).map(|d| d.body)
 }
 
-/// The ball about the origin as a net, and the part of the analytic one between two heights.
-fn ball_and_ring([low, high]: [f64; 2]) -> (Brep, Brep) {
+/// The part of the ball about the origin between two heights.
+fn ring([low, high]: [f64; 2]) -> Brep {
     let (doc, mm) = (Document::default(), Length::from_mm);
     let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
     let ball = sphere(&frame, mm(R), &doc).unwrap().body;
@@ -41,6 +42,69 @@ fn ball_and_ring([low, high]: [f64; 2]) -> (Brep, Brep) {
     let slab = block(&at, [mm(40.0), mm(40.0), mm(high - low)], &doc)
         .unwrap()
         .body;
-    let ring = run(&ball, &slab, BooleanOp::Intersect, Proofs::Prove, false).unwrap();
-    (scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body, ring)
+    run(&ball, &slab, BooleanOp::Intersect, Proofs::Prove, false).unwrap()
+}
+
+fn between([a, b]: [f64; 2]) -> f64 {
+    PI * (R * R * (b - a) - (b * b * b - a * a * a) / 3.0)
+}
+
+/// `got`'s volume and Full check are right.
+fn holds(got: &Brep, truth: f64, what: &str) {
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let full = scx_check::check(got, &mut cx, Scope::Full).unwrap();
+    assert!(full.list.is_empty(), "{what}: {:?}", full.list);
+    let v = scx_mass::volume(
+        got,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - truth).abs() <= 1e-8, "{what}: {v} against {truth}");
+}
+
+/// The net between the heights -12 and 12 and an analytic ring of the same ball. Read as the ball
+/// (promotion on) every pair is built. As a net (promotion off) the general intersection answers:
+/// it builds two rings and refuses the other two by its own errors, in both modes, never a body of
+/// the ball's reading.
+#[test]
+fn a_net_is_its_ball_only_where_the_operation_promotes() {
+    let whole = [-12.0, 12.0];
+    let net = scx_bodyq::nurbs_twin(&ring(whole), &[]).unwrap().body;
+    for (at, general) in [
+        ([4.6, 5.4], false),
+        ([9.9, 10.0], false),
+        ([5.0, 5.2], true),
+        ([-1.0, 6.0], true),
+    ] {
+        let part = ring(at);
+        for (op, truth) in [
+            (BooleanOp::Intersect, between(at)),
+            (BooleanOp::Union, between(whole)),
+            (BooleanOp::Subtract, between(whole) - between(at)),
+        ] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{at:?} {op:?} {proofs:?}");
+                let on =
+                    run(&net, &part, op, proofs, false).unwrap_or_else(|e| panic!("{what}: {e}"));
+                holds(&on, truth, &what);
+                match run(&net, &part, op, proofs, true) {
+                    Ok(off) => {
+                        assert!(general, "{what}: built with promotion off");
+                        holds(&off, truth, &format!("{what}, not promoted"));
+                    }
+                    Err(e) => assert!(
+                        !general
+                            && matches!(e, BooleanError::Refused(_) | BooleanError::Unsupported(_)),
+                        "{what}, not promoted: {e}"
+                    ),
+                }
+            }
+        }
+    }
 }

@@ -1003,10 +1003,11 @@ fn crossing(
 
 /// How deep the lens between two rounds of a ball of radius `r` is that run together
 /// ([`run_together`]), row `PF7547`: how far the rim of the one stands off the other round, the
-/// less of the two. `None` where there is none: where the rims do not pass each other by more than
-/// the angles' own rounding, for [`run_together`] also answers for rounds up to a zone short of
-/// each other and for rims that just meet, whose bodies are built; and for a section with no ball,
-/// as a chamfer crosses the ball at an angle, and the wedge of two is as deep as it is wide.
+/// less of the two. `None` where there is none: where the rims do not pass each other, for
+/// [`run_together`] also answers for rounds up to a zone short of each other, whose body is built;
+/// where they do by a lens no deeper than the rounding of the ball's own points, which is the two
+/// rims meeting and may be built so; and for a section with no ball, as a chamfer crosses the ball
+/// at an angle, and the wedge of two is as deep as it is wide.
 ///
 /// Each round is tangent to the ball at its rim, so on the great circle through both axes a point
 /// of the ball at the angle `w` past the rim of a round of radius `s` is
@@ -1014,11 +1015,11 @@ fn crossing(
 /// lens no deeper than two is not told from a touch. The Boolean then takes ends of the tori's own
 /// seams onto the other torus and leaves the sharp line out: of 40 sizes from 1e-6 to 1.6e-5 deep,
 /// ball radii 12.6 to 14.1 in the cube of side 20, 22 gave a body that is not a manifold, 18 were
-/// refused and none was sound; at 2e-5 and deeper none was unsound.
+/// refused and none was sound; at 2e-5 and deeper none was unsound. That is measured, not proved: a
+/// stop for those bodies until the thin lens itself is made (row `PF7980`), no promise past it.
 fn lens(a: &Seen, b: &Seen, circles: [Option<(Vec3, f64)>; 2], r: f64) -> Option<f64> {
     let past = a.foot + b.foot - between(a.axis, b.axis);
-    // three angles under a half turn, each of a few roundings
-    if past <= 16.0 * f64::EPSILON {
+    if past <= 0.0 {
         return None;
     }
     let half = fmath::sin(0.5 * past);
@@ -1027,7 +1028,9 @@ fn lens(a: &Seen, b: &Seen, circles: [Option<(Vec3, f64)>; 2], r: f64) -> Option
         q / ((s * s + q).sqrt() + s)
     };
     let [(_, s), (_, t)] = [circles[0]?, circles[1]?];
-    Some(off(s).min(off(t)))
+    let deep = off(s).min(off(t));
+    // a point of the ball is known to a few roundings of its size
+    (deep > 16.0 * f64::EPSILON * r).then_some(deep)
 }
 
 /// The plane faces cut off `c`'s ball, none of `picked`, whose rims `c`'s round reaches over the
