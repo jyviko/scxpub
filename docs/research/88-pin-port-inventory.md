@@ -157009,6 +157009,30 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   a face for each piece that states nothing, where another states less than the resolution or the run-on leaves a gap. The delete
   tests: 1.8 ms over 1,092 joins, 0.12 ms the longest. The progress corpora under Sample: 13 ms over the 118 joins whose pieces all state
   nothing.
+## PF8014 and PF8176 as built (2026-12-24): two curves joined, neither piece stating anything
+
+- **The case.** Two edges with no accuracy meet in a joint knot; the knot comes out and moves the curve a hair. Both pieces stand `2e-6`
+  over their plate. The joined edge recorded the move alone, some `1e-13`, or the bound of the one use that has one.
+- **Here** (scx-brep `draft/heal.rs`, `splice` and `first_record`): a piece that states nothing is within the resolution, not exact, so it is
+  measured from its faces and the record counts that, as PF7873 does on one curve. A use without a bound is measured even where another
+  use has one.
+- **The claim** (PF8176) is `CurveOnSurfaces`, not `CurveToIntersection`: the distances are from each face alone. `4e-6` off two planes at
+  right angles is `5.7e-6` off the line they meet in. scx-check `knee.rs` therefore no longer reads such an edge as a proved crossing; the
+  pieces, which state nothing, were not read as one before the join either.
+- **Under `Proofs::Sample`** the distance is twice the largest seen at the pin's samples (`pcurve_gap_under`, site `PcurveEdgeGap`), where that
+  is within the resolution; else it is searched as under Prove. The record owes `PcurveEdgeGap`, also where the sampled distance is not the
+  largest figure in it. PF7512's measure of a silent piece beside a recorded one takes the same arm. `join_edges_at` and the chain have no
+  proofs handed to them and always prove; their searches are short.
+- **Figures** (the seven progress corpora, both arms run on every join that measures): 342 joins under Sample. The searches took 1112 ms, the samples
+  5.6 ms. The two agree to the decade where a piece stands off by `1e-10` or more. Below that the sampled figure is up to `3.3e-11`
+  under the search's upper end, which is a bound's width and not a distance found; no least width is added.
+- **What share the search was**: up to 71 % of a small fillet (48 of 68 ms), 30 % of a socket rim's beside a channel, 17 % of a tube joint's.
+  Nearly all of it is in the Blend's `made_merge::across_shared_nets`.
+- tests: `crates/scx-brep/tests/heal.rs`, `a_joint_knot_s_removal_counts_how_far_pieces_that_state_nothing_stand_off` (no use bound, the first
+  piece's, the second's; Prove, Sample, and Sample past the resolution), `a_certificate_of_two_faces_one_by_one_does_not_speak_of_where_they_meet`
+  (now both joins). sampled: `off_face`, `PcurveEdgeGap`, prove and sample. retries: none. slow-downs: under Prove 0.05 to 0.13 s a
+  join on long traced rails (1486 ms over 376 joins, part of it there before, by PF7512).
+
 ## PF6547 as built (2026-12-23): a sheet stitched onto edges a solid's faces already share
 
 - Ported: the second pass of the pin's `solidcore-ops/src/stitch.rs` (0711cd35e3): `close_onto_shared_edges`, `remove_faces`,
