@@ -283,9 +283,8 @@ fn a_curve_that_leaves_by_the_far_side_before_the_stretch_is_not_its() {
                 };
                 let off = (wall.0.point(Point2::new(x * TOL, 0.2 * TOL)) - p.point).length();
                 assert!(off < 1e-6 * TOL, "{off}");
-                let end = is_an_end((s, e), &p, &stretch, (res(), zone), &mut budget, &stop)
-                    .is_ok_and(|end| end);
-                assert!(!end, "{own} {wide}");
+                let end = is_an_end((s, e), &p, &stretch, (res(), zone), &mut budget, &stop);
+                assert!(matches!(end, Ok(false)), "{own} {wide}");
             }
         }
     }
