@@ -1320,7 +1320,7 @@ impl Draft {
                                         fitter.near(edge, curve, surface, interval, target).or_else(
                                             || {
                                                 let c = (curve, surface, interval);
-                                                fitter.to_pole(edge, c, res, target)
+                                                fitter.ended_at_pole(edge, c, res, target)
                                             },
                                         )
                                     }
@@ -3150,7 +3150,7 @@ fn given_bound(
 pub fn chart_gap(surface: &Surface, off: Length) -> Option<Length> {
     let factor = match surface {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_) => 1.0,
-        Surface::Cone(c) => scx_num::fmath::hypot(1.0, c.slope()),
+        Surface::Cone(c) => fmath::hypot(1.0, c.slope()),
         _ => return None,
     };
     Some(Length::from_mm(off.mm() * factor))
@@ -3428,7 +3428,7 @@ fn inner_circle_reach(surface: &Surface, p: Point3) -> Option<f64> {
     let h = w.dot(frame.z().as_vec());
     let d = (w - frame.z().as_vec() * h).length();
     let a = t.major().mm() - t.minor().mm();
-    Some(scx_num::fmath::hypot(h, d + a))
+    Some(fmath::hypot(h, d + a))
 }
 
 /// How far `p` is, at most, from the nearest pole of `surface` ([`poles`]): the farthest it
@@ -4647,7 +4647,7 @@ impl Fitter<'_> {
     /// `TrimShape` `Sharp`, row PF7666). `None` for any other curve, and where the gap is not so
     /// certified; the caller fits the curve.
     // perf: a circle on a ball that ends within a zone of a pole: one gap search past the fit's.
-    fn to_pole(
+    fn ended_at_pole(
         &mut self,
         edge: EdgeId,
         (curve, surface, interval): (&Curve, &Surface, Extent1d),

@@ -156770,13 +156770,14 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   It is `None` only where `read` finds no seam to lay; a failure after that is `LocalDefect::Cap`.
 - The pin places the ball about the rim's axis (`shell_seams::poles_clear_of_rims`).
 - A rim through one pole: a pole edge parts its arcs, and their pcurves are fitted (`write_pcurves_fitting`), as such a circle has none in closed form.
-- **A pole beside a rim** (review 1243M). It is on the rim where `write` can put a vertex at it: within half a zone of a vertex or a point of the rim's own arcs (`place_at`, asked by both).
-  The first form took its height over the rim's plane, within a zone: 8e-6 there is 1e-5 from a rim of 4 on a ball of 5, where nothing can be cut, and off a rim of 0.01 a pole 0.001 away
-  is 2e-6 over the plane. Off the rim the pole is in the face or not by its angle from the rim's axis against the rim's, and must be so by more than a zone (within one `finish` takes the rim as through the pole, `PoleNotVertex`) and the arc's recorded accuracy, the same for every arc, with no
-  vertex of the rim within two zones of the pole (`least_pole_reach`: there `finish` takes a use's end as at the pole); else it is refused by name (`Collapsed`), before the ball is written. So a pole from
-  5e-6 to 1e-5 off the new rim, a tilt within 2e-6 rad of the one that puts it there, is **not built** by a direct move or by the shell of a cut capsule, nor one up to 2e-5 off where the ball's own seam
-  leaves the pole straight for the rim. The shell of a whole capsule still is, by the older retry that turns the ball. A first form refused up to two zones whatever the vertices, and lost bodies main builds.
-  From 1e-7 to 5e-6 the volume is right, and the Full check finds the fitted pcurve sharp beside the pole (`TrimFault::Sharp`). At 1e-9 and at contact it is clean.
+- **A pole beside a rim** (reviews 1243M, 1255C). It is on the rim within a zone of it, measured to the circle (`on_pole`, asked by `read` and `write`): so near, `finish` takes the rim as through the pole
+  (`PoleNotVertex`). Farther off its side is told by its angle from the rim's axis against the rim's. There is no band between that is refused.
+- **The arcs of such a rim.** Followed to the letter, a circle that passes a pole by 1e-7 to 1e-5 goes round it in no length at all, and its fitted pcurve turned sharply next to its end
+  (`TrimFault::Sharp`; the volume was right). The fitting writer now fits the ball's circle beside it, in a plane as its own, that ends at the pole itself, and takes it on its certified gap from
+  the arc (`scx_brep`, `Fitter::ended_at_pole`). It is in the writer because the shell's Boolean writes the same arcs again. A circle through the pole to rounding is fitted as before.
+- **A dome cut off flat, turned.** The Boolean does not cut a ball by a rim that passes its pole by 0.6 to 1.05 zones. The shell's last retry, which places a ball about its rim's axis
+  (`poles_off_rims`, the pin's `poles_clear_of_rims`), took a ball with one rim only; it takes parallel rims too now (`about_rims`), so these shells build upright.
+- Beside main (55f8f0507a), rims 0 to 1.9 zones off a pole, both sides: of 130 direct moves main builds 12 clean and 6 with a finding, here all 130 are clean; of 234 shells main builds 82, here all are clean.
 - **Free rims** (review 1243M). An edge goes only as a pair: a seam or split used once in each sense and by nothing else (`goes`), or a pole edge that no other face uses. An edge used once is a rim,
   a sheet's open boundary too. `poles.rs`, `Cap::rims`, has the same rule now.
 - Refused by name (`Collapsed`): a pole on a rim where the face holds the other pole or another rim runs round the axis. Rims that are not circles keep the older route.
