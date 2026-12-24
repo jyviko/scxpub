@@ -759,3 +759,82 @@ fn an_edge_covered_by_the_next_chamfer_of_the_run_is_still_built() {
         tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
     }
 }
+
+/// A wavering rim of `n` sides, its corners at `24 (1 + ripple sin 2t)` from the axis, and its
+/// top edges but every `keep`th, by `d`.
+fn wavering(n: usize, keep: usize, d: f64, ripple: f64) -> (Vec<P>, Vec<(usize, f64)>) {
+    let corner = |k: usize| {
+        let t = std::f64::consts::TAU * k as f64 / n as f64;
+        let ((s, c), wave) = (
+            scx_num::fmath::sin_cos(t),
+            scx_num::fmath::sin_cos(2.0 * t).0,
+        );
+        let r = 24.0 * (1.0 + ripple * wave);
+        [r * c, r * s]
+    };
+    let picks = (0..n).filter(|i| (i + 1) % keep != 0).map(|i| (i, d));
+    ((0..n).map(corner).collect(), picks.collect())
+}
+
+/// Row `PF7768`: every other top edge, or two of each three, of a prism whose sides turn by
+/// different angles, some under 10 degrees: a band passes the side left over at some of them.
+#[test]
+fn the_chamfers_of_a_wavering_rim_meet_across_the_sides_left() {
+    for (n, keep, d, ripple) in [
+        (25, 2, 0.8, 0.12),
+        (25, 3, 0.8, 0.12),
+        (28, 2, 0.8, 0.08),
+        (28, 2, 0.8, 0.12),
+        (28, 2, 2.4, 0.12),
+        (28, 3, 0.8, 0.08),
+        (28, 3, 0.8, 0.12),
+        (32, 2, 0.8, 0.08),
+        (32, 2, 0.8, 0.12),
+        (32, 2, 2.4, 0.04),
+        (32, 2, 2.4, 0.08),
+        (32, 3, 0.8, 0.08),
+        (32, 3, 0.8, 0.12),
+        (36, 2, 2.4, 0.04),
+        (36, 3, 0.8, 0.08),
+        (36, 3, 0.8, 0.12),
+        (40, 2, 2.4, 0.04),
+        (40, 2, 2.4, 0.08),
+        (40, 2, 2.4, 0.12),
+    ] {
+        let (c, picks) = wavering(n, keep, d, ripple);
+        tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
+    }
+}
+
+/// Wavering rims not built yet: a rail runs past the whole side left and off its end face. They
+/// are refused by name, never built with a stub (2 to 98 mm3 over before row `PF7628`).
+#[test]
+fn a_wavering_rim_whose_rail_leaves_its_end_face_is_refused() {
+    for (n, d, ripple) in [
+        (25, 1.4, 0.08),
+        (28, 1.4, 0.12),
+        (32, 0.8, 0.04),
+        (36, 0.8, 0.08),
+        (40, 1.4, 0.12),
+    ] {
+        let (c, picks) = wavering(n, 2, d, ripple);
+        let stock = prism(&c, 10.0);
+        let edges = picks.iter().map(|&(i, _)| {
+            let (a, b) = (c[i], c[(i + 1) % n]);
+            edge_at(
+                &stock,
+                [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]), 10.0],
+            )
+        });
+        let ask = BlendAsk {
+            edges: edges.collect(),
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        };
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let refused = blend_with(&stock, &[ask], &BlendOptions::default(), &mut cx).unwrap_err();
+        assert_eq!(refused.name(), "blend_unrolled", "{n} {d} {ripple}");
+    }
+}
