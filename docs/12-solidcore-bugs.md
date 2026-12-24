@@ -1466,9 +1466,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **A hole under a concave round's fill is filled in.**
 
 - Input: the 40 x 30 x 20 block with a step 40 x 10 x 10 on its front half; a hole of radius 0.5 about (20, 12) from z = 18 up through the top; the step's foot (y = 10, z = 20) rounded 3. The fill covers the band y 10..13 of the top, so it covers the hole's mouth.
-- Truth: the hole kept, open to the outside: its wall runs on up through the fill, as a hole through the body does there: 28077.256661176911 less the hole's `pi 0.25 2` and the fill over its circle (Simpson's rule in the disc's polar coordinates; the closed form in the test below).
-- solidcore: 28077.256661176911 with 9 faces: the step and its fill alone, the hole's volume under the fill lost without a word.
-- scx: keeps it open through the fill of every kind of blend, at the closed form to 1e-9 (row PF7469; until then refused as `SealedCut`, ruled 12-05, now left for a cut whose sides are not square to its face). `crates/scx-blend/tests/keep_features.rs`, `a_blind_hole_in_a_concave_round_s_band_stays_open_through_the_fill`; `crates/scx-blend/tests/foot_features.rs`.
+- Truth: the hole stays open to the outside through the fill, as a hole through the body does: the step and its fill, 28077.256661176911, less the hole's pi 0.25 2 and the fill over its mouth.
+- solidcore: 28077.256661176911 with 9 faces: the step and its fill alone, the hole's volume under the fill lost without a word. Its Offset Face keeps such a hole since #37081 (`keep_in_fills`), its fillet does not. A hole through the body that leans (16.3 degrees, three ways) or tapers under the fill is refused by its fillet (`trim_leaks`) and built by its Offset Face, straight up from the mouth (c72e97cac7, run 12-24).
+- scx: keeps the hole open through the fill of every kind of blend, straight up from its mouth (PF7469, PF7800; it refused until then, ruled 12-05). `crates/scx-blend/tests/keep_features.rs`, `a_blind_cut_in_a_concave_round_s_band_stays_open_through_the_fill`. `crates/scx-blend/tests/foot_features.rs`.
 - Evidence: a run of the pin (`fillet_edges`, r 3) and research 88, "blend-session3 port slice 1 as built" and "blend-session4 port slice 1 as built".
 - Seen: current pin.
 

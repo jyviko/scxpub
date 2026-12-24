@@ -156570,3 +156570,21 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   the rail, within its estimate of 3.5e-6.
 - **Tests.** `lean_boss_round_past_rod_end` (marks in all modes, vertices too;
   `a_rail_grazing_the_disc_s_plane_crosses_it_where_the_ball_does`), `loft_boss_foot_round`.
+
+
+
+## PF7800 slice 1 as built (12-24): a cut under a concave round's fill stays open
+
+- Case: solidcore #37081, a wall moved until its foot round rolls over a hole. A blind hole was refused, `SealedCut`; a hole through the body that leans or
+  tapers was refused, `Consumed`.
+- Rule, for every blend: a cut on a plane whose mouth lies in the band goes straight up from the mouth along the support's normal, blind or through, whatever
+  its walls do below. The set is PF2614's `R0 \ (C \ B)`; where the cut's walls leave the mouth's column, what its deletion filled is taken away as well.
+- Whether they leave it is read over the cut's whole depth, to the zone (`cut_inside`): an angle read over the mouth's size alone let a pocket 100 deep
+  under a mouth of 1, leaning by 5e-6, be filled by 0.025 mm3 at its foot. A cut not told to stay inside is taken away by itself, right for any.
+- The pin (c72e97cac7): Offset Face builds the blind and the leaning holes, to 2.4e-11; its fillet fills a blind hole and refuses the five leaning or tapered.
+- Kept as refusals: a cut on a curved support, or a mouth not made of segments (`SealedCut`); a counterbored hole through the body (its bore's delete does not
+  close, `GapDoesNotClose`, as before).
+- A boss or a blind cut astride the round's contact line is kept as one inside the band.
+- Not carried: the names of the kept cut's own faces (`Origin::Free`, as for a through cut since PF2614).
+- Tests: `keep_features.rs` (four blind cuts, a leaning blind one, five leaning or tapered through, astride, a curved support refused);
+  `offset_over_features.rs`. Sampled: none. Retries: none. Slow-downs: two Booleans more for a cut that leaves its mouth's column (`// perf:`).

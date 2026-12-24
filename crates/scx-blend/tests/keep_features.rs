@@ -7,14 +7,19 @@
 //! A 40 x 30 x 20 block, its front top edge (y = 0, z = 20) rounded r 8, with a feature about
 //! (20, 4) on the top: the round's band on the top runs y 0..8, so a footprint 2..6 lies in it.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Blended, InsertError, KeepError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, RegionId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -22,9 +27,10 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
-use scx_testkit::bodies::made;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// How far a volume may lie from its closed form, relative: the pin's `CLOSED_FORM_REL`.
 const CLOSED_FORM_REL: f64 = 1e-9;
@@ -875,12 +881,118 @@ fn a_drilled_hole_beside_an_undercut_one_in_a_concave_round_s_band_both_keep_the
     }
 }
 
-/// A blind hole whose side leans to the face it is in is not continued through the fill, and is
-/// refused naming the asked edge and the hole's faces, never filled in.
+/// A blind hole that tapers below its mouth (radius 0.5 there, 0.3 at its floor 2 down) goes
+/// straight up from the mouth through the fill, not on along its own walls.
 #[test]
-fn a_leaning_hole_in_a_concave_round_s_band_is_refused() {
+fn a_tapered_hole_in_a_concave_round_s_band_goes_straight_up_from_its_mouth() {
     let hole = cone([20.0, 12.0, 18.0], 0.3, 0.6, 3.0);
-    let refused = step_rounded_with(&hole, BooleanOp::Subtract).unwrap_err();
+    let (v, faces) = step_rounded_with(&hole, BooleanOp::Subtract).unwrap();
+    let want = 28000.0 + 40.0 * spandrel(3.0) - frustum(0.5, 0.3, 2.0) - fill_over_disc();
+    assert_near_closed_form(v, want);
+    // the round's 9, the hole's side and floor, and the wall over its mouth
+    assert_eq!(faces, 12);
+}
+
+/// A blind cut under a concave round's fill goes on straight up from its mouth through the fill
+/// (PF7800), as a hole through the body does: the step and its fill, less the cut and the fill
+/// over its mouth. The pin's fillet fills a hole here (`bug:concave-fill-hole-filled`), its Offset
+/// Face keeps it (#37081). A plain hole, one that widens below its mouth, a countersink alone, one
+/// over a narrower hole.
+#[test]
+fn a_blind_cut_in_a_concave_round_s_band_stays_open_through_the_fill() {
+    let rounded = 28000.0 + 40.0 * spandrel(3.0) - fill_over_disc();
+    let hole = |z: f64, r: f64, h: f64| cylinder([20.0, 12.0, z], UP, r, h);
+    let sink = |z: f64| {
+        op(
+            &cone([20.0, 12.0, z], 0.1, 0.5, 20.0 - z),
+            &hole(20.0, 0.5, 1.0),
+            BooleanOp::Union,
+        )
+    };
+    for (name, cut, void, count) in [
+        ("plain", hole(18.0, 0.5, 3.0), PI * 0.5, 11),
+        (
+            "wider below",
+            op(
+                &hole(19.0, 0.5, 2.0),
+                &hole(17.0, 1.5, 2.0),
+                BooleanOp::Union,
+            ),
+            PI * (0.25 + 4.5),
+            13,
+        ),
+        ("countersink", sink(19.7), frustum(0.5, 0.1, 0.3), 12),
+        (
+            "countersunk hole",
+            op(&sink(19.7), &hole(18.0, 0.1, 1.8), BooleanOp::Union),
+            frustum(0.5, 0.1, 0.3) + PI * 0.01 * 1.7,
+            13,
+        ),
+    ] {
+        let (v, faces) = step_rounded_with(&cut, BooleanOp::Subtract)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        println!("concave blind cut, {name}: volume {v:.17}, faces {faces}");
+        assert_near_closed_form(v, rounded - void);
+        assert_eq!(faces, count, "{name}");
+    }
+}
+
+/// A blind hole leaning along the edge goes on along the top's normal, not along its own walls
+/// (PF7800, as the pin's Offset Face): over its elliptic mouth, `1 / cos` as long along the edge as
+/// the disc, the fill is as high at each distance from the wall, so `1 / cos` of the disc's fill is
+/// open. Below the mouth the leaning cylinder is `pi r^2` times its axis's length.
+#[test]
+fn a_leaning_blind_hole_in_a_concave_round_s_band_goes_straight_up_from_its_mouth() {
+    let (sin, cos) = (0.28, 0.96);
+    let depth = 2.0;
+    let foot = [20.0 - depth * sin, 12.0, 20.0 - depth * cos];
+    let hole = cylinder(foot, [sin, 0.0, cos], 0.5, depth + 1.0);
+    let (v, faces) = step_rounded_with(&hole, BooleanOp::Subtract).unwrap();
+    println!("concave leaning blind hole: volume {v:.17}, faces {faces}");
+    let want = 28000.0 + 40.0 * spandrel(3.0) - fill_over_disc() / cos - PI * 0.25 * depth;
+    assert_near_closed_form(v, want);
+    // the step's 8, the round, the hole's wall and bottom, and the wall over its mouth, whose
+    // ellipse is two halves
+    assert_eq!(faces, 13);
+}
+
+/// A blind hole and a boss astride the concave round's contact line (y 13), their near sides under
+/// the fill: each stands through what of the fill lies over it.
+#[test]
+fn a_blind_hole_and_a_boss_astride_a_concave_round_s_contact_line_are_kept() {
+    // the fill over the disc r 0.5 about (20, 12.8): over its chord at y = 12.8 + 0.5 sin(phi)
+    let g = |phi: f64| {
+        let u = 13.0 - (12.8 + 0.5 * fmath::sin(phi));
+        0.5 * fmath::cos(phi) * fmath::cos(phi) * (3.0 - (9.0 - u * u).sqrt())
+    };
+    let over = simpson(g, -PI / 2.0, fmath::asin(0.4), 2000);
+    let rounded = 28000.0 + 40.0 * spandrel(3.0) - over;
+    let hole = cylinder([20.0, 12.8, 18.0], UP, 0.5, 3.0);
+    let (v, _) = step_rounded_with(&hole, BooleanOp::Subtract).unwrap();
+    assert_near_closed_form(v, rounded - PI * 0.5);
+    let boss = cylinder([20.0, 12.8, 20.0], UP, 0.5, 2.0);
+    let (v, _) = step_rounded_with(&boss, BooleanOp::Union).unwrap();
+    assert_near_closed_form(v, rounded + PI * 0.5);
+}
+
+/// A blind hole in a curved support, whole under a concave round's fill: a bar x -5..5 along a rod
+/// r 20, the edge where its side meets the rod (x 5) rounded 3, a hole r 0.4 and 3 deep square to
+/// the rod about x 6. The fill reaches from x 5 to 160 / 23 = 6.957. No straight prism runs from
+/// the mouth, and the fill would seal it: refused, naming the asked edge and the hole's wall and
+/// floor (ruled 12-05).
+#[test]
+fn a_blind_hole_in_a_curved_support_under_a_concave_fill_is_refused_by_name() {
+    let rod = cylinder([0.0; 3], [0.0, 1.0, 0.0], 20.0, 40.0);
+    let bar = block([-5.0, 0.0, 10.0], [10.0, 40.0, 20.0]);
+    let (sin, cos) = (0.3, (1.0_f64 - 0.09).sqrt());
+    let hole = cylinder([17.0 * sin, 20.0, 17.0 * cos], [sin, 0.0, cos], 0.4, 4.0);
+    let b = op(
+        &op(&rod, &bar, BooleanOp::Union),
+        &hole,
+        BooleanOp::Subtract,
+    );
+    let e = pick(&b, [5.0, 20.0, 375.0_f64.sqrt()]);
+    let refused = round(&b, vec![e], 3.0).unwrap_err();
     let InsertError::Kept {
         cause: KeepError::SealedCut { edge, cut },
         ..
@@ -888,16 +1000,7 @@ fn a_leaning_hole_in_a_concave_round_s_band_is_refused() {
     else {
         panic!("{refused:?}");
     };
-    let b = op(
-        &op(
-            &the_block(),
-            &block([0.0, 0.0, 20.0], [40.0, 10.0, 10.0]),
-            BooleanOp::Union,
-        ),
-        &hole,
-        BooleanOp::Subtract,
-    );
-    assert_eq!(*edge, pick(&b, [20.0, 10.0, 20.0]));
+    assert_eq!(*edge, e);
     assert_eq!(cut.len(), 2, "{refused:?}");
     assert_eq!(refused.kind(), ErrorKind::Refused);
 }
@@ -913,6 +1016,171 @@ fn a_hole_through_the_body_in_a_concave_round_s_band_runs_through_the_fill() {
     println!("concave through hole: volume {v:.17}, faces {faces}");
     let want = 28000.0 + 40.0 * spandrel(3.0) - PI * 0.25 * 20.0 - fill_over_disc();
     assert_near_closed_form(v, want);
+}
+
+/// A hole through the body that leans or tapers goes straight up from its mouth through the fill,
+/// as a blind one does (PF7800, and as solidcore's Offset Face carries one): the fill over the mouth
+/// is open, whatever the walls do below it. A lean along the edge or off it by `asin 0.28`, and a cone
+/// wider or narrower towards the top. Off the edge the mouth is `1 / cos` as long across it.
+#[test]
+fn a_leaning_or_tapered_hole_through_the_body_goes_straight_up_from_its_mouth() {
+    let (sin, cos) = (0.28, 0.96);
+    // the fill over an ellipse about y = 12 with half axes `along` the edge and `off` it
+    let over = |along: f64, off: f64| {
+        simpson(
+            |phi| {
+                let u = 1.0 - off * fmath::sin(phi);
+                2.0 * along * off * fmath::cos(phi) * fmath::cos(phi) * (3.0 - (9.0 - u * u).sqrt())
+            },
+            -PI / 2.0,
+            PI / 2.0,
+            2000,
+        )
+    };
+    let lean = |x: f64, y: f64| {
+        let l = 21.0;
+        cylinder(
+            [20.0 - l * x, 12.0 - l * y, 20.0 - l * cos],
+            [x, y, cos],
+            0.5,
+            l + 1.0,
+        )
+    };
+    let slanted = PI * 0.25 / cos * 20.0;
+    // the cone's radius changes by `k` a millimetre, 0.5 at the top
+    let taper = |k: f64| cone([20.0, 12.0, -1.0], 0.5 - 21.0 * k, 0.5 + k, 22.0);
+    let tapered = |k: f64| frustum(0.5 - 20.0 * k, 0.5, 20.0);
+    for (name, hole, void, open) in [
+        (
+            "along the edge",
+            lean(sin, 0.0),
+            slanted,
+            over(0.5 / cos, 0.5),
+        ),
+        (
+            "away from the wall",
+            lean(0.0, sin),
+            slanted,
+            over(0.5, 0.5 / cos),
+        ),
+        (
+            "to the wall",
+            lean(0.0, -sin),
+            slanted,
+            over(0.5, 0.5 / cos),
+        ),
+        (
+            "wider to the top",
+            taper(0.015),
+            tapered(0.015),
+            over(0.5, 0.5),
+        ),
+        (
+            "narrower to the top",
+            taper(-0.03),
+            tapered(-0.03),
+            over(0.5, 0.5),
+        ),
+    ] {
+        let (v, faces) = step_rounded_with(&hole, BooleanOp::Subtract)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        println!("concave through hole, {name}: volume {v:.17}, faces {faces}");
+        assert_near_closed_form(v, 28000.0 + 40.0 * spandrel(3.0) - void - open);
+    }
+}
+
+/// A pocket or a hole 1 square at its mouth, two of its walls leaning by 5e-6: over 100 of
+/// depth it goes out of its mouth's prism by 5e-4, 50 zones. Nothing of it is filled, whichever
+/// way it leans, blind or through, alone or beside a hole that leans more. Told by its floor's
+/// corners and by a point in the sliver, 0.025 mm3 of 142000.
+#[test]
+fn a_deep_cut_leaning_by_a_hair_is_not_filled_at_its_foot() {
+    const LOW: f64 = -100.0;
+    let step = op(
+        &block([0.0, 0.0, LOW], [40.0, 30.0, 20.0 - LOW]),
+        &block([0.0, 0.0, 20.0], [40.0, 10.0, 10.0]),
+        BooleanOp::Union,
+    );
+    // the fill between 1.5 and 2.5 from the wall, 1 wide
+    let under = |t: f64| t / 2.0 * (9.0 - t * t).sqrt() + 4.5 * fmath::asin(t / 3.0);
+    let fill = 3.0 - (under(1.5) - under(0.5));
+    let beside = cylinder(
+        [5.0 + 0.28 * 5.0, 12.0, 20.0 - 0.96 * 5.0],
+        [-0.28, 0.0, 0.96],
+        0.5,
+        9.0,
+    );
+    let other = op(&step, &beside, BooleanOp::Subtract);
+    let rounded = |b: &Brep| {
+        round(b, vec![pick(b, [20.0, 10.0, 20.0])], 3.0)
+            .unwrap()
+            .done
+            .body
+    };
+    let open = volume_of(&rounded(&other)) - volume_of(&rounded(&step));
+    for lean in [5e-6, -5e-6] {
+        for depth in [100.0, 130.0] {
+            for two in [false, true] {
+                let at_depth = |h: f64| 20.0 + lean * h;
+                let (top, foot) = (at_depth(-5.0), at_depth(depth));
+                let y = Frame::new(
+                    Point3::new(0.0, 12.5, 20.0),
+                    Vec3::new(0.0, -1.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap();
+                let outline = [
+                    [foot - 0.5, -depth],
+                    [foot + 0.5, -depth],
+                    [top + 0.5, 5.0],
+                    [top - 0.5, 5.0],
+                ]
+                .map(|[x, z]| Point2::new(x, z));
+                let sides = (0..4)
+                    .map(|i| Segment::line(outline[i], outline[(i + 1) % 4]))
+                    .collect();
+                let doc = Document::default();
+                let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+                let tool = made::extrude(&region, &y, Span::new(mm(0.0), mm(1.0)), &doc)
+                    .unwrap()
+                    .body;
+                let what = format!("lean {lean}, tool {depth} deep, beside another {two}");
+                let b = op(if two { &other } else { &step }, &tool, BooleanOp::Subtract);
+                let out = rounded(&b);
+                sound(&out);
+                let deep = depth.min(20.0 - LOW);
+                let want = 1200.0 * (20.0 - LOW) + 4000.0 + 40.0 * spandrel(3.0) - deep - fill
+                    + if two { open } else { 0.0 };
+                let v = volume_of(&out);
+                assert!((v - want).abs() < 1e-3, "{what}: {v} against {want}");
+                for side in [-0.5, 0.5] {
+                    for depth_at in [0.0, deep] {
+                        let corner = Point3::new(at_depth(depth_at) + side, 12.5, 20.0 - depth_at);
+                        let near = out
+                            .vertices()
+                            .map(|x| (x.point() - corner).length())
+                            .fold(f64::INFINITY, f64::min);
+                        // the mouth's corners are gone up through the fill
+                        assert!(
+                            depth_at == 0.0 || near < 1e-6,
+                            "{what}: {near} from {corner:?}"
+                        );
+                    }
+                }
+                // between the prism's wall and the leaning one, 1 above the foot
+                let sliver = 20.0 + lean.signum() * 0.5 + lean * (deep - 1.0) * 0.6;
+                let p = Point3::new(sliver, 12.0, 21.0 - deep);
+                let class =
+                    scx_bodyq::classify_point(&out, p, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap();
+                assert_eq!(
+                    class,
+                    scx_bodyq::PointClass::In(RegionId::OUTSIDE),
+                    "{what}"
+                );
+            }
+        }
+    }
 }
 
 /// A boss the concave round's fill covers in part stands through it as a boss clear of the

@@ -72,6 +72,7 @@ mod offset_loft_flush;
 mod offset_mitred_groups;
 mod offset_nurbs;
 mod offset_nurbs_round;
+mod offset_over_features;
 mod offset_passes;
 mod offset_picked_round;
 mod offset_plain_holes;
