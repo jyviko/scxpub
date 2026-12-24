@@ -1621,8 +1621,8 @@ fn a_rail_on_a_turned_cylinder_is_given_up_where_far_coordinates_round() {
     let frame = Frame::new(Point3::ORIGIN, axis, x).unwrap();
     let mm = Length::from_mm;
     let half = f64::EPSILON / 2.;
-    let quarter = 2f64.powi(-24);
-    let far = 2f64.powi(31);
+    let quarter = 1. / 16_777_216.;
+    let far = 2_147_483_648.;
     let turned = Vec3::new(0.8 - half, 0., -0.6 - half);
     for (h, r, a, u, known) in [
         (far, 100_001.25, 1e5 - quarter, turned, false),
