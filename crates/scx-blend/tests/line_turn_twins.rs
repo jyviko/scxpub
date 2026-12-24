@@ -915,3 +915,55 @@ fn an_oblong_pyramids_apex_on_its_twin_is_the_planes_ridge() {
         }
     }
 }
+
+/// Which face of the body is first does not decide what an apex is (row `PF7984`, t2 1247Y): the
+/// square pyramid with one side leaning more by `near` times about the tolerance, its sides made in every
+/// order of a first and a last, on nets, and with two of them left planes. One ball at `near` 1;
+/// at 40 the setback's fill, as before, and the rolling ball refused for the nets.
+#[test]
+fn an_apexs_ball_does_not_depend_on_the_order_of_its_faces() {
+    let (h, r) = (10.0, 1.0);
+    let approx = Document::default().resolution().approx().mm();
+    for near in [1.0, 40.0] {
+        let a = 1.0 + near * 1.08 * 2.0_f64.sqrt() * approx;
+        let base = [[h, -a * h], [h, h], [-h, h], [-h, -a * h]];
+        let mut at = base.map(|[x, y]| Point3::new(x, y, 0.0)).to_vec();
+        at.push(Point3::new(0.0, 0.0, h));
+        let mut first = None;
+        for (k, order) in [[0, 1, 2, 3], [2, 3, 1, 0], [1, 3, 0, 2], [3, 0, 2, 1]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut rings: Vec<_> = order.map(|i| vec![i, (i + 1) % 4, 4]).to_vec();
+            rings.push(vec![3, 2, 1, 0]);
+            let body = crate::corner_style::solid(&at, &rings);
+            let planes: Vec<_> = body.faces().map(scx_brep::Face::id).take(2).collect();
+            for keep in [vec![], planes] {
+                let on = scx_bodyq::nurbs_twin(&body, &keep).unwrap().body;
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let run = |corner| apex_rounded((&on, &base, h), r, corner, proofs, false);
+                    let label = format!("{near}, order {k}, {} planes, {proofs:?}", keep.len());
+                    let got = run(CornerChoice::Auto).unwrap_or_else(|e| panic!("{label}: {e}"));
+                    let v = *first.get_or_insert_with(|| vol(&got));
+                    held(&label, &got, if near == 1.0 { 10 } else { 17 }, v);
+                    let ball = run(CornerChoice::RollingBall);
+                    if near == 1.0 {
+                        held(&label, &ball.unwrap(), 10, v);
+                    } else {
+                        assert!(
+                            matches!(
+                                ball,
+                                Err(InsertError::ViaSetback {
+                                    why: SetbackWhy::NotPlanar,
+                                    ..
+                                })
+                            ),
+                            "{label}: {:?}",
+                            ball.map(|b| vol(&b))
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
