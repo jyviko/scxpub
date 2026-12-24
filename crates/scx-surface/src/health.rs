@@ -613,6 +613,9 @@ pub fn step_rounding(p: Point3, q: Point3) -> f64 {
 ///
 /// A closed line's last point, where it is within [`NET_TOL`] of its first, is that point: the
 /// tolerance the direction was found closed at. What parts the two is their rounding, no step.
+/// So the answer is the one the line gives with its two ends equal, whichever way they are off.
+/// The pin's `seam_turns_back` also wants a reversal read through the gap, so there a corner
+/// passes or not by the side its last point lies on (`sharp-seam-read-through-its-gap`).
 fn line_folds(line: &[Point3], closed: bool) -> bool {
     let line = match line {
         [open @ .., last]

@@ -3,10 +3,11 @@
 //! surface, checked here from the surface itself, and each healthy one is shown free of it.
 
 use scx_num::cert::{Basis, Owed};
+use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
-use super::{Flaw, NET_TOL, internal_pole_of, net_turns_back, nurbs_health};
+use super::{Flaw, NET_TOL, internal_pole_of, line_folds, net_turns_back, nurbs_health};
 
 fn clamped(degree: usize, interior: &[f64]) -> KnotVector {
     let mut k = vec![0.0; degree + 1];
@@ -564,7 +565,6 @@ fn flat_corners_name_their_points() {
     use crate::{Sphere, Surface, flat_corners};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_num::vector3d::Point3;
     use std::sync::Arc;
     let flat = surface(clamped(2, &[]), clamped(2, &[]), |i, j| {
         #[allow(clippy::cast_precision_loss)]
@@ -1106,5 +1106,108 @@ fn a_closed_net_that_doubles_back_at_its_seam_is_flagged() {
             [section[i][0] + dx, section[i][1] + dy, z]
         });
         assert_eq!(nurbs_health(&s).flaws, vec![Flaw::Folds], "gap {gap:?}");
+    }
+}
+
+/// Whether the extruded wall over `line`, a clamped cubic closed at its ends, reads as folded:
+/// the line along U, then along V. The wall is `scale` times as large and moved by `at`.
+fn wall_folds(line: &[[f64; 2]], gap: [f64; 2], scale: f64, at: f64) -> [bool; 2] {
+    let last = line.len() - 1;
+    #[allow(clippy::cast_precision_loss)]
+    let interior: Vec<f64> = (1..last - 2)
+        .map(|k| k as f64 / (last - 2) as f64)
+        .collect();
+    let point = |i: usize, j: usize| {
+        let ([x, y], [gx, gy]) = (line[i], if i == last { gap } else { [0.0; 2] });
+        let z = if j == 0 { 0.0 } else { 4.0 * scale };
+        [x * scale + gx + at, y * scale + gy - at, z]
+    };
+    let (around, up) = (clamped(3, &interior), clamped(1, &[]));
+    [
+        surface(around.clone(), up.clone(), point),
+        surface(up, around, |i, j| point(j, i)),
+    ]
+    .map(|s| nurbs_health(&s).flaws.contains(&Flaw::Folds))
+}
+
+/// The gap between a closed net's end rows changes no answer, whichever way it points, along U
+/// or V, at three sizes and away from the origin: an oval is healthy, and a wall that doubles
+/// back on its seam, or one row after or before it, is flagged.
+#[test]
+fn the_gap_of_a_closed_net_changes_no_answer() {
+    let oval = [
+        [8.0, 0.0],
+        [8.0, 3.0],
+        [3.0, 6.0],
+        [-5.0, 6.0],
+        [-8.0, 0.0],
+        [-5.0, -6.0],
+        [3.0, -6.0],
+        [8.0, -3.0],
+        [8.0, 0.0],
+    ];
+    let mut on_seam = oval;
+    on_seam[7] = [8.0, 2.0];
+    // the end span runs along x = 8, turns, runs back and turns again: a cusp at each turn
+    let run = [[8.0, 0.0], [8.0, 6.0], [8.0, 1.0], [8.0, 4.0]];
+    let after = [&run[..], &oval[2..]].concat();
+    let before: Vec<[f64; 2]> = after.iter().rev().map(|&[x, y]| [x, -y]).collect();
+    for (line, folds) in [
+        (&oval[..], false),
+        (&on_seam, true),
+        (&after, true),
+        (&before, true),
+    ] {
+        for (scale, at) in [(1e-3, 0.0), (1.0, 0.0), (1e3, 0.0), (1.0, 1e3)] {
+            for g in [5e-12, 0.9 * NET_TOL] {
+                for gap in [[0.0, 0.0], [g, 0.0], [-g, 0.0], [0.0, g], [0.0, -g]] {
+                    assert_eq!(
+                        wall_folds(line, gap, scale, at),
+                        [folds; 2],
+                        "{line:?} by {scale:e}, at {at}, gap {gap:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The pin's `a_closed_lines_gap_within_its_closure_tolerance_is_not_a_reversal`, but for its
+/// corner of 174 degrees, which the pin passes where its gap is square to it.
+#[test]
+fn a_closing_step_within_the_closure_is_no_step() {
+    let folds = |line: &[[f64; 2]]| {
+        let line: Vec<Point3> = line.iter().map(|&[x, y]| Point3::new(x, y, 0.0)).collect();
+        line_folds(&line, true)
+    };
+    // a square ring from the middle of a side, travelling up, ending `gap` past its start
+    let ring = |gap: f64| {
+        [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, gap],
+        ]
+    };
+    for gap in [1e-11, 1e-9, 0.9 * NET_TOL] {
+        assert!(!folds(&ring(gap)), "{gap:e} past the start");
+        assert!(!folds(&ring(-gap)), "{gap:e} short of the start");
+    }
+    assert!(folds(&ring(2.0 * NET_TOL)), "past the closure it is a step");
+    let (sin, cos) = scx_num::fmath::sin_cos(3.0_f64.to_radians());
+    for gap in [0.0, 1e-9] {
+        let back = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [3.0, 0.0], [gap, 0.0]];
+        assert!(folds(&back), "{gap:e}: turns back at its seam");
+        let corner = [
+            [0.0, 0.0],
+            [cos, sin],
+            [3.0, -1.0],
+            [2.0, -2.0],
+            [cos, -sin - gap],
+            [0.0, -gap],
+        ];
+        assert!(folds(&corner), "{gap:e}: a corner of 174 degrees");
     }
 }
