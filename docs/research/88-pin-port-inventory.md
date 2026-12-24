@@ -158075,6 +158075,10 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
     tangent at the edge there. Else the end is undecided: `TraceError::EndBall`, which names no size.
   - The growth is sampled. A run on a spine with a grown end, or on a section a seam's joint is cut in, owes `EndBallGrown` (39) in both modes. Its
     stations are proved as before; that they are the edge's branch is what is owed. A ball given by a section that was not grown owes nothing.
+  - Recorded rows: 34 fillet cases and `ladder_021_round_runs_on_into_the_earlier_round` build under Prove, Sample or both with this debt first; the 34
+    cases' volumes are main's in every digit printed. `pt-416c88890bc0b66b`'s line says `MISSED` only because a sampled build is judged to 1e-6 of
+    the pin and a proved one is not: its volume 2392.929625 is what main built and recorded as `differs=1e-5`, and the 1.5e-6 is the pin's own answer, which
+    moved by that much at repin-c17 (docs/80). `pt-2ed1184276428415` is refused under Prove at 3.9704410, the pin's answer, where its march stalled before.
 - **The size named.** `corner_leaves_face` sizes a corner of two rounds where their balls agree. Two links on the same two faces are one ball,
   which agrees everywhere, so the first boundary point read was named (0.1136, 0, 4.45). Such a pair is no corner and names nothing.
 - **Pin route** (#34223). `seam_inside_band` asks in closed form whether a cylinder's seam lies in the band and turns the seam away. Not ported:
