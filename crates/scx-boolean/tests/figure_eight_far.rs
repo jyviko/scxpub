@@ -86,14 +86,14 @@ fn net(body: &Brep) -> Brep {
 
 /// The ball and its post, seams away from the touch.
 fn viviani(far: f64) -> [Brep; 2] {
+    viviani_from([-1.0, 0.0, 0.0], far)
+}
+
+/// The ball and its post, the post's seam towards `x` from its axis.
+fn viviani_from(x: [f64; 3], far: f64) -> [Brep; 2] {
     let doc = Document::default();
     let ball = made::sphere(&frame([0.0; 3], [0.0, 1.0, 0.0], far), mm(2.0), &doc);
-    let post = made::cylinder(
-        &frame([1.0, 0.0, -3.0], [-1.0, 0.0, 0.0], far),
-        mm(1.0),
-        mm(6.0),
-        &doc,
-    );
+    let post = made::cylinder(&frame([1.0, 0.0, -3.0], x, far), mm(1.0), mm(6.0), &doc);
     [ball.unwrap().body, post.unwrap().body]
 }
 
@@ -277,6 +277,35 @@ fn vivianis_post_on_a_net_is_cut_through_the_touch_on_its_knot_line() {
                         || (left && undecided.replace("FacesCross", "").len() <= 2),
                     "{label}: undecided {undecided}"
                 );
+            }
+        }
+    }
+}
+
+/// The same post turned so that the touch lies inside a piece of its net, 1000 mm out (row
+/// PF7503): the field's rounding there leaves the squares about the node within the tolerance
+/// and the ring its branches are read on past it, and the node proved in the ring's box takes
+/// them.
+#[test]
+fn vivianis_node_is_read_on_a_ring_wider_than_the_tolerance() {
+    let (common, whole) = (16.0 / 3.0 * (PI - 4.0 / 3.0), 32.0 / 3.0 * PI);
+    let [ball, post] = viviani_from([0.6, 0.8, 0.0], 1000.0);
+    let pair = [ball, net(&post)];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (op, want, faces) in [
+            (BooleanOp::Intersect, common, 4),
+            (BooleanOp::Subtract, whole - common, 3),
+        ] {
+            let label = format!("{op:?} {proofs:?}");
+            let body = cut(&pair, op, proofs, &label);
+            let (volume, n) = size(&body);
+            assert!(
+                (volume - want).abs() <= 1e-7 * want,
+                "{label}: {volume} against {want}"
+            );
+            assert_eq!(n, faces, "{label}");
+            if op == BooleanOp::Intersect {
+                assert_eq!(findings(&body, proofs), ["", ""], "{label}");
             }
         }
     }

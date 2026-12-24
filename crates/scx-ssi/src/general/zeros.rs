@@ -2720,7 +2720,7 @@ impl<R: Rules> Cell<'_, R> {
             else {
                 continue;
             };
-            let err = diagonal(&bbox);
+            let mut err = diagonal(&bbox);
             // A group of saddle squares wider than the tolerance: the field's rounding
             // leaves the squares near a tangent node signless over its floor, about
             // `sqrt(rounding / |lambda|)` (research 73 §26.2 decision 7), which can pass the
@@ -2745,15 +2745,16 @@ impl<R: Rules> Cell<'_, R> {
             // rim): the node is that point, every chord from the group's edges to it lies in
             // the box, so within `err` of the zero set as before. Decided from the group's
             // width before any arc is made; any other wide group stays refused.
-            let wide = err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f);
-            let proved = if wide {
-                match self.rules.wide_node(self, &bbox, budget, stop)? {
-                    Some(at) => Some(at),
-                    None => return Ok(Err(bbox)),
+            let too_wide =
+                |err: f64| err > self.tol && floor.is_none_or(|f| err > self.tol + 2.0 * f);
+            let wide = too_wide(err);
+            let mut proved = None;
+            if wide {
+                proved = self.rules.wide_node(self, &bbox, budget, stop)?;
+                if proved.is_none() {
+                    return Ok(Err(bbox));
                 }
-            } else {
-                None
-            };
+            }
             // A crossing seen from two squares of the group is inside it.
             let mut seen: BTreeMap<PortKey, (usize, Crossing)> = BTreeMap::new();
             for &k in &members {
@@ -2762,7 +2763,6 @@ impl<R: Rules> Cell<'_, R> {
                 }
             }
             let mut ring_uv = None;
-            let mut err = err;
             let blind = seen.is_empty();
             let group: Vec<&Square> = members
                 .iter()
@@ -2867,15 +2867,17 @@ impl<R: Rules> Cell<'_, R> {
                                 .map(|r| ring_uv.map_or(r, |u: Extent2d| u.union(r)));
                         }
                         // The chords now run across the ring: judged by the grown box as
-                        // the group is by its own above. A node the rules proved (row
-                        // PF2513) is taken past that as the wide group is: its chords lie in
-                        // the grown box, `err` its diagonal.
+                        // the group is by its own above, and taken past that as the wide
+                        // group is, where the rules prove its node in that box (rows PF2513,
+                        // PF7503: Viviani's 1000 mm out, whose group is within the tolerance
+                        // and its ring not): its chords lie in the grown box, `err` its
+                        // diagonal.
                         err = diagonal(&grown);
-                        if proved.is_none()
-                            && err > self.tol
-                            && floor.is_none_or(|f| err > self.tol + 2.0 * f)
-                        {
-                            return Ok(Err(grown));
+                        if proved.is_none() && too_wide(err) {
+                            proved = self.rules.wide_node(self, &grown, budget, stop)?;
+                            if proved.is_none() {
+                                return Ok(Err(grown));
+                            }
                         }
                         taken.extend(ring);
                     }
