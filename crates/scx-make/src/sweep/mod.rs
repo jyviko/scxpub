@@ -1373,7 +1373,8 @@ impl<'a> RailGuide<'a> {
     /// its length from the anchor. `None` where it is not told.
     ///
     /// The line across is off by what its two ends are, `e`: sized both ways the section turns and
-    /// grows by `e / |d|` of itself, stretched by at most twice that.
+    /// grows by `e / |d|` of itself, stretched by at most twice that, `|d|` the least it may be.
+    /// Bounds with their rounding in them, none of it taken off: `None` where they settle nothing.
     #[must_use]
     pub fn strays(
         &self,
@@ -1398,10 +1399,11 @@ impl<'a> RailGuide<'a> {
             RailFit::Scale => 1.0,
             RailFit::Stretch => 2.0,
         };
-        let turned = share * (a + b) / found.d.length();
-        turned
-            .is_finite()
-            .then_some((found.anchor, [anchor, turned]))
+        // the least the line across may be, its own rounding and what its ends are off taken away
+        let world = at.0.to_vec().length() + found.anchor.to_vec().length() + found.d.length();
+        let least = found.d.length() - scx_num::certified::gamma(16) * world - (a + b);
+        let turned = share * (a + b) / least;
+        (least > 0.0 && turned.is_finite()).then_some((found.anchor, [anchor, turned]))
     }
 }
 

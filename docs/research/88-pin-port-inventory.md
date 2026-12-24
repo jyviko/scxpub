@@ -152876,6 +152876,10 @@ pin-shape: none.
   sections a zone apart takes them at an even share of its length; a crease left without sections enough is counted untold. Knots
   within the zone of each other have one station: where the rail moves the outline between them by more than half the zone (the
   most its control points stand off the two outside tangents) the sweep is refused there (`RailFault::Crowded`).
+  That is a bound with its rounding added (`rail::strays`), put through the section's size before it is held to the zone. Only
+  a crossing at its knot counts as zero: a step of 2^-18 whose setup lies 2^28 off along `y` strays by its whole height. It
+  is read about the knot, so its rounding is that of the rail's own legs, and of how near the knot the crossing is, not the world's.
+  The tangent's rounding is in it over what of the tangent runs through the plane; where that is not told the sweep is refused too.
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not
