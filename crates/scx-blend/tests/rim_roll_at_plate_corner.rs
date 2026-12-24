@@ -313,10 +313,9 @@ fn plate_rim(body: &Brep) -> EdgeId {
 
 /// Row PF1972: the boss's root round asked with the plate's far top rim (on `x = -30`, round
 /// of 1) in one call. The root round is off its face, so it goes first alone (the pin's
-/// `overflow_first`), taking a single open round's seam turn (`off_open_round`, the pin's
-/// `seam_turns_for_open_round`, as its one-edge `together` pass does); the rim then goes on
+/// `overflow_first`), the boss's seam left where it is (row `PF7082`); the rim then goes on
 /// its body, apart. The pin's whole volumes (12-08, pin ba1011fe0d, the boss's seam at `+x`)
-/// for the boss at (28, 28) and at the corner (30, 30); the boss's seam turned elsewhere off
+/// for the boss at (28, 28) and at the corner (30, 30); the boss's seam elsewhere off
 /// the foot gives the same solid. The two rounds are apart: the plate's round takes
 /// `(1 - pi / 4)` of its 60 long besides what the root round adds.
 #[test]

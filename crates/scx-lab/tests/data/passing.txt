@@ -307,6 +307,7 @@ scx post_cross_cut_seam ring_seam_95_r1_45
 scx post_cross_cut_seam ring_seam_98
 scx post_cross_cut_seam seam_100
 scx post_cross_cut_seam seam_260
+scx post_cross_cut_seam seam_280
 scx post_cross_cut_seam seam_90_nurbs
 scx six_edge_vertex concave
 scx six_edge_vertex concave_nurbs
