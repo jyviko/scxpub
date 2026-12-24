@@ -151668,7 +151668,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   accuracy or the blend's angle there, where the place is a joint already, on either side of the spine, or where either curve would be cut or run on by more than the zone. The disc cut off at 2.6 of 3, analytic, is clean in both modes and at the ball's volume (9601.831492 at uprights 0.5,
   9601.969088 at 1; main clean and 0.0023 and 0.0045 off), and the quarter disc at uprights 1 builds under Sample (9812.236741061 against
   9812.236741429; main clean at 9811.692948, the pin 9811.936454).
-- Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
+- Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`; built since PF7288, below), and at uprights from 1.2 up to
   the limit (`NoCrossing` on the short piece left under Sample, `Rail` under Prove); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.
 
@@ -152839,6 +152839,10 @@ pin-shape: none.
   So a chamfer held from the edge (PF5145) measures from the edge's own points.
 - **Result.** 5 faces, no finding, in both places and both modes. Prove: 69059.89578154705 at
   x 2000, 69059.8957815472 at the origin (truth 69059.895782). Sample's bodies are unchanged there.
+  The quarter disc's hole of PF7282 (uprights 1, curves 0.5) builds under Prove too, where it was
+  refused: 9812.236741429, the rolling ball's to 1e-9, Full clean, 19 faces as under Sample
+  (`torus_hole_corner::a_hole_whose_cut_curve_has_a_knot_at_the_corner_is_clean`). Its NURBS twin
+  builds under Sample and stays refused by name under Prove (`Rail`, a knot line).
 - **Cost** (instructions:u, release, the whole case with its volume and Full check, one core, three
   runs each within 0.2 %). Prove at the origin 95.7 G -> 112.2 G (17 % dearer, declared at
   `join_link`), at x 2000 128.5 G -> 116.8 G; Sample 100.2 G and 97.3 G, both as before. An
