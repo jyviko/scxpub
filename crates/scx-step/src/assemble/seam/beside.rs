@@ -210,15 +210,6 @@ impl Assembler<'_> {
         if !turned.is_empty() {
             self.neighbours = Neighbours::of(&self.faces, reach);
         }
-        let doubted: Vec<usize> = self
-            .neighbours
-            .agree
-            .iter()
-            .filter_map(|(&fi, &agree)| (!agree).then_some(fi))
-            .collect();
-        for fi in doubted {
-            self.contradicted(fi);
-        }
     }
 
     /// [`Self::turn_cone_rim`] on every cone face of two rims or more with no seam.
