@@ -117,10 +117,10 @@ impl<'a> Continuation<'a> {
         Some(out)
     }
 
-    /// The continued polygon (`span + 1 + p` points) and a bound on how far each of its
-    /// coordinates is from the exact continuation's of a polygon whose coordinates are each
-    /// within `err` of `old`'s (module docs).
-    fn polygon<P: Control>(&self, old: &[P], err: f64) -> Option<(Vec<P>, f64)> {
+    /// The first `span + 1` points of the continued polygon, up to the joint, and the bound of
+    /// [`Self::polygon`]: with [`Self::lengthened_knots`] to `end = high`, the polygon clamped.
+    /// No argument passes `high`, so none lies outside the polygon the old points span.
+    fn up_to_joint<P: Control>(&self, old: &[P], err: f64) -> Option<(Vec<P>, f64)> {
         let (p, k) = (self.degree, self.span);
         let base = old.get(k.checked_sub(p)?..=k)?;
         let mut out = Vec::with_capacity(k + 1 + p);
@@ -143,6 +143,18 @@ impl<'a> Continuation<'a> {
                 bound = bound.max(e);
             }
         }
+        Some((out, bound))
+    }
+
+    /// The continued polygon (`span + 1 + p` points) and a bound on how far each of its
+    /// coordinates is from the exact continuation's of a polygon whose coordinates are each
+    /// within `err` of `old`'s (module docs).
+    fn polygon<P: Control>(&self, old: &[P], err: f64) -> Option<(Vec<P>, f64)> {
+        let (p, k) = (self.degree, self.span);
+        let base = old.get(k.checked_sub(p)?..=k)?;
+        let (mut out, mut bound) = self.up_to_joint(old, err)?;
+        let mut args = Vec::with_capacity(p);
+        let mut scratch = Vec::with_capacity(p + 1);
         for j in 1..=p {
             args.clear();
             args.extend(core::iter::repeat_n(self.high, p - j));
@@ -240,6 +252,31 @@ fn ends(domain: Extent1d, to: Extent1d) -> (Option<f64>, Option<f64>) {
 }
 
 impl<const D: usize> NurbsCurve<D> {
+    /// The curve with its high end knots of multiplicity `p + 1`: the points before the joint of
+    /// its continuation ([`Continuation::up_to_joint`]), and none past it, whose weights may not be
+    /// positive where the curve's own all are.
+    pub(crate) fn clamped_high(&self) -> Result<Self> {
+        let plan = Continuation::new(self.knot_vector(), self.domain().max());
+        let knots = plan.lengthened_knots()?;
+        match self.weights().zip(self.weighted_points()) {
+            None => Self::new(
+                knots,
+                plan.up_to_joint(self.points(), 0.0).ok_or(SHORT)?.0,
+                None,
+            ),
+            Some((w, wp)) => {
+                let h: Vec<Weighted<D>> = wp
+                    .iter()
+                    .zip(w)
+                    .map(|(&point, &weight)| Weighted { point, weight })
+                    .collect();
+                let (points, _) = plan.up_to_joint(&h, 0.0).ok_or(SHORT)?;
+                let (weighted, weights) = split_weights(points);
+                Self::from_homogeneous(knots, weighted, weights)
+            }
+        }
+    }
+
     /// The same curve over a domain that covers `to`: each end piece continued as its own
     /// polynomial (rational: on the homogeneous points) past the end `to` reaches beyond, to
     /// `to`'s end there (module docs). An end `to` does not pass is kept as it is; a `to`

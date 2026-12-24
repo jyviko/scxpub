@@ -1503,6 +1503,58 @@ mod tests {
         }
     }
 
+    /// Rational sections whose weight falls to nothing past their domain, though it is at least 1/2
+    /// on it: a Bezier span whose unused last knot is a rounding off its end, and a curve whose end
+    /// a knot a rounding outside shapes, half way between its last two homogeneous points,
+    /// `(3, 0, 0; 1)` and `(2, 0, 0; 1/2)`. Two of each share their knots on `[0, 1]`; so do they
+    /// turned round.
+    #[test]
+    fn a_rational_section_is_taken_whatever_its_weight_outside_its_domain() {
+        let ulp = f64::EPSILON;
+        let own = [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
+        let bezier_span = curve(
+            &[-1.0, -1.0, -1.0, 1.0, 1.0, 1.0 + ulp],
+            &own,
+            Some(&[1.0, 1.0, 0.5]),
+        );
+        let h = 1.0 - ulp;
+        let shaped = curve(
+            &[-1.0, -1.0, -1.0, h, h, 1.0, 1.0 + ulp, 2.0],
+            &[own[0], own[1], own[2], [3.0, 0.0, 0.0], [4.0, 0.0, 0.0]],
+            Some(&[1.0, 1.0, 1.0, 1.0, 0.5]),
+        );
+        for (c, far, weight) in [(bezier_span, 2.0, 0.5), (shaped, 10.0 / 3.0, 0.75)] {
+            for turned in [false, true] {
+                let c = if turned { c.reversed() } else { c.clone() };
+                let column = unify_columns(&[vec![c.clone(), c.clone()]]).unwrap();
+                let [one, two] = &column[0][..] else {
+                    panic!("two curves were given");
+                };
+                assert_eq!(one, two);
+                assert_eq!(one.domain(), Extent1d::new(0.0, 1.0).unwrap());
+                // The knot after the end rounds onto it on `[0, 1]`, so the curve comes clamped.
+                // Turned round it stands before 0, where it does not round: the curve stays as
+                // given, and its end is read once it is clamped.
+                assert_eq!(one.knot_vector().is_clamped(), !turned);
+                let one = &one.clamped().unwrap();
+                if c.points().len() == 3 {
+                    assert_eq!((one.points(), one.weights()), (c.points(), c.weights()));
+                }
+                let (near_end, far_end) = if turned {
+                    (End::End, End::Start)
+                } else {
+                    (End::Start, End::End)
+                };
+                assert_eq!(end(one, near_end), Point3::ORIGIN);
+                let off = end(one, far_end).distance(Point3::new(far, 0.0, 0.0));
+                assert!(off < 1e-14, "turned {turned}: {off} off");
+                let w = one.weights().unwrap();
+                let w = if turned { w[0] } else { w[w.len() - 1] };
+                assert!((w - weight).abs() < 1e-15);
+            }
+        }
+    }
+
     /// Every joint of a line and an arc is tangent in each section, with a ratio of speeds of its
     /// own. The arcs take the lines' ratio at twice their degree, the lines stay as given, and no
     /// section moves.

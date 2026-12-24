@@ -459,6 +459,34 @@ fn an_unclamped_curve_clamps_to_itself() {
     }
 }
 
+/// Rational ends whose weight falls to nothing past the domain, though it is at least 1/2 on it. The
+/// first has only its unused last knot off the end, so it is clamped with its own points; the second
+/// ends by a knot at 2 outside its domain: `f(1, 1)` is 2/3 of the way from `f(-1, 1)`, weight 1, to
+/// `f(1, 2)`, weight 1/2, on the homogeneous points. Each also turned round.
+#[test]
+fn a_rational_end_is_clamped_whatever_its_weight_past_it() {
+    let at = vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]];
+    let given = |knots: [f64; 6]| {
+        NurbsCurve::new(kv(2, &knots), at.clone(), Some(vec![1.0, 1.0, 0.5])).unwrap()
+    };
+    let clamped = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+    let c = given([-1.0, -1.0, -1.0, 1.0, 1.0, 1.0 + f64::EPSILON]);
+    assert_eq!(c.clamped().unwrap(), given(clamped));
+    let turned = c.reversed().clamped().unwrap();
+    assert_eq!(turned, given(clamped).reversed());
+    let c = given([-1.0, -1.0, -1.0, 1.0, 2.0, 3.0]);
+    for (k, last) in [
+        (c.clamped().unwrap(), 2),
+        (c.reversed().clamped().unwrap(), 0),
+    ] {
+        assert_eq!(k.knots(), clamped);
+        assert!((k.weights().unwrap()[last] - 2.0 / 3.0).abs() <= 1e-15);
+        assert!(dist(k.points()[last], [1.5, 0.5]) <= 1e-15);
+        assert_eq!(k.points()[1], [1.0, 1.0]);
+        assert_eq!(k.points()[2 - last], [0.0, 0.0]);
+    }
+}
+
 /// A last span of half a rounding of its end, 1: as long a step past the end comes back to it. The
 /// end lies 1/3 of the way from the last point but one to the last, the span's share of it and the
 /// one after; so does the start of the curve turned round about 0.
