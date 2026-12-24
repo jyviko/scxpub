@@ -1655,7 +1655,7 @@ impl Build<'_> {
     /// or a torus read keeps its distance from each face: two equal tubes that cross touch where
     /// their two sections meet, and beside a touch the faces' own crossing may lie any way off.
     fn read_shift(ff: &FaceFace, s: &crate::faceface::Section) -> Option<Result<Accuracy, Owed>> {
-        if s.contact != scx_ssi::analytic::Contact::Transversal || s.sampled.is_some() {
+        if s.contact != Contact::Transversal || s.sampled.is_some() {
             return None;
         }
         let ([Surface::Plane(a), Surface::Plane(b)], g) = ff.readings.get(&s.faces)? else {
