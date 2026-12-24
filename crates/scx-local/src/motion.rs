@@ -76,6 +76,7 @@ pub use cap::clip_end;
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
+use scx_boolean::{BooleanError, with_analytics};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::extent1d::Extent1d;
@@ -382,6 +383,56 @@ fn pass_error(e: PassError) -> LocalError {
     }
 }
 
+/// [`crate::swept::moved_through`] of a move, its flat nets read as the planes they are: the sweep
+/// reads heights over planes, and a flat net moved past another face is no less wrong for being
+/// one. The body is read as a Boolean writes it ([`with_analytics`], the pin's
+/// `CopyAndAddAnalytics`: only a net proved to be the surface over its whole domain, every id kept), so
+/// a swept body's faces are the analytic ones its Boolean would have made. A net that is
+/// flat but has no plane's structure is left to the replacement, as before.
+///
+/// perf: that reading, only where a moved face is a net.
+fn swept(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    by: Motion,
+    map: Option<&Affine>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    let net = |f: &FaceId| {
+        body.face(*f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+    };
+    if !with.iter().any(|(f, _)| net(f)) {
+        return crate::swept::moved_through(body, with, cx);
+    }
+    let mut budget = cx.budget();
+    let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
+    let read = read.map_err(|e| match e {
+        BooleanError::Cancelled => LocalError::Stopped,
+        e => LocalError::Boolean(e),
+    })?;
+    cx.scratch.note_unreported(budget.used());
+    let Some(read) = read else {
+        return Ok(None);
+    };
+    let mut onto = Vec::with_capacity(with.len());
+    for (f, _) in with {
+        let Some(Surface::Plane(p)) = read.face(*f).map(scx_brep::Face::surface) else {
+            return Ok(None);
+        };
+        let by = match (map, by) {
+            (Some(a), _) => *a,
+            (None, Motion::Offset(d)) => {
+                let out = out_side(&read, *f)?.ok_or(MoveRefusal::NoMaterialSide { face: *f })?;
+                Affine::translation(p.frame().z().as_vec() * (out * d.mm()))
+            }
+            (None, _) => return Err(MoveRefusal::NotFinite.into()),
+        };
+        onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
+    }
+    crate::swept::moved_through(&read, &onto, cx)
+}
+
 /// [`move_faces`] on `faces` as given, after the passes: each face's moved surface given to
 /// the replacement, `map` the rigid motion's, `None` for an offset.
 fn moved_as_given(
@@ -466,7 +517,7 @@ fn moved_as_given(
     // past a bore) take the space they sweep instead (#36456, [`crate::swept`]).
     let since = cx.scratch.unreported();
     if changed.len() == with.len()
-        && let Some(done) = crate::swept::moved_through(body, &with, cx)?
+        && let Some(done) = swept(body, &with, by, map.as_ref(), cx)?
     {
         return Ok(done);
     }

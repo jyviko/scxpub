@@ -152932,6 +152932,10 @@ pin-shape: none.
   (`Draft::raise_removed`): the space made longer past its end by twice the film's depth, its box along the end plane, times that depth (the
   coincidence reach, and the flat faces' tilt against the end over both bodies). Not covered: a film at a face that is not flat or leans more
   than 1e-3, or along the space's sides. PF7541 bounds these in the Boolean and takes the function away.
+- **Flat nets.** The sweep reads heights over planes, and passed over a moved face that is a flat net: the same wrong body, without an error. Where
+  a moved face is a net the body is read as a Boolean writes it (`scx_boolean::with_analytics`, the pin's `CopyAndAddAnalytics`), and swept
+  (`motion.rs` `swept`). So a swept twin comes out on analytic faces, as from any Boolean. A flat net without a plane's structure (more than two
+  rows, not a rectangle) is not read. Test also past a bore: `a_floor_that_is_a_net_moved_past_a_bore_counts_the_bore_once`.
 - Moved to 4.99, 5, 5.49, 5.5 and 5.51 below a pocket's floor 5 over the underside, on planes and on nets:
   `a_floor_moved_past_the_underside_takes_nothing_off_below_it` (SolidCraft saw 57130 for 57200).
 - Tests: scx-local `tests/sc_b36_through.rs`, scx-offset `tests/flat_through.rs`, scx-step `tests/write.rs` and `tests/write/pmi.rs`.

@@ -371,16 +371,10 @@ fn a_pockets_floor_moved_out_through_the_underside_leaves_a_through_hole() {
 
 /// SolidCraft's Transform Face of the floor, given 57130 before: the 0.5 of the pocket below the
 /// block was taken off its volume too. Short of the underside, onto it and past it, with every face
-/// a plane and with every face its exact NURBS image.
+/// a plane, and with its exact NURBS image in place of every face, the floor alone or all but it.
 #[test]
 fn a_floor_moved_past_the_underside_takes_nothing_off_below_it() {
     let flat = pocketed();
-    let all: Vec<FaceId> = flat.faces().map(|f| f.id()).collect();
-    let net = nurbs_twin_of(&flat, &all).unwrap().body;
-    assert!(
-        net.faces()
-            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
-    );
     // The floor: the one face with all its corners at z 5.
     let floor = |b: &Brep| {
         let on =
@@ -391,16 +385,48 @@ fn a_floor_moved_past_the_underside_takes_nothing_off_below_it() {
         };
         one
     };
-    for b in [&flat, &net] {
+    let all: Vec<FaceId> = flat.faces().map(|f| f.id()).collect();
+    let bottom = floor(&flat);
+    let rest: Vec<FaceId> = all.iter().copied().filter(|&f| f != bottom).collect();
+    let nets = [("all", &all[..]), ("floor", &[bottom]), ("rest", &rest)];
+    let twins = nets.map(|(name, f)| (name, nurbs_twin_of(&flat, f).unwrap().body));
+    let bodies = twins.iter().map(|(name, b)| (*name, b));
+    for (name, b) in bodies.chain([("none", &flat)]) {
         for by in [4.99, 5.0, 5.49, 5.5, 5.51] {
+            println!("nets {name} by {by}");
             let made = with_cx(|cx| move_faces(b, &[floor(b)], down(-by), cx))
-                .unwrap_or_else(|e| panic!("{by}: {e:?}"));
-            assert!(made.report.warnings.is_empty(), "{by}: {:?}", made.report);
+                .unwrap_or_else(|e| panic!("{name} {by}: {e:?}"));
+            assert!(
+                made.report.warnings.is_empty(),
+                "{name} {by}: {:?}",
+                made.report
+            );
             assert!(made.body.removed().is_empty(), "{by}");
             let deep = f64::min(15.0 + by, 20.0);
             let faces = if by < 5.0 { 11 } else { 10 };
             holds(&made.body, 60_000.0 - 140.0 * deep, faces);
         }
+    }
+}
+
+/// The same past a bore under the floor and out, on nets: the bore's 50 outside the pocket stays
+/// cut once, and a floor stopped under the bore counts it once too.
+#[test]
+fn a_floor_that_is_a_net_moved_past_a_bore_counts_the_bore_once() {
+    let b = cut(&pocketed(), &bore());
+    let faces: Vec<FaceId> = (b.faces().map(|f| f.id())).collect();
+    let net = nurbs_twin_of(&b, &faces).unwrap().body;
+    let floor = level(&b, FLOOR);
+    for by in [-4.5, -5.5] {
+        let want = with_cx(|cx| move_faces(&b, &[floor], down(by), cx))
+            .unwrap()
+            .body;
+        let got = with_cx(|cx| move_faces(&net, &[floor], down(by), cx))
+            .unwrap()
+            .body;
+        let cut = 140.0 * f64::min(15.0 - by, 20.0) + 46.0 * PI;
+        assert!((vol(&want) - (60_000.0 - cut)).abs() < 1e-5, "{by}");
+        holds(&got, 60_000.0 - cut, want.faces().count());
     }
 }
 
