@@ -712,11 +712,13 @@ impl Draft {
     /// pcurves run on over `keep`'s interval: where `kept` holds the face's pcurves as the face
     /// holds them ([`Draft::kept_uses`]: the exact writer has none for some, e.g. an ellipse on a
     /// NURBS net that an affine map made of a sphere, its seam's pcurves the map's angle lines),
-    /// the two pieces are pieces of a seam of the face (each used both ways on it), and in each
-    /// sense the pieces, `pieces` (`keep`'s, as [`KeptUses::take`] took them) and `gone`'s, are
-    /// one iso line of the surface whose intervals run on, as [`Draft::join_edges_at`] joins a
-    /// face's two uses. Only a seam: other held pieces (a joined top's, a coil's crest) are left
-    /// to the writer, which leaves those vertices as the pin does. The joined use's bound is the larger of the two. The pin drops the
+    /// the two pieces are pieces of a seam of the face (each used both ways on it), or of an end
+    /// of its surface (each used once, along one end of the surface's domain: the seam between
+    /// two walls of one drafted outline, row PF8167), and in each sense there the pieces,
+    /// `pieces` (`keep`'s, as [`KeptUses::take`] took them) and `gone`'s, are one iso line of
+    /// the surface whose intervals run on, as [`Draft::join_edges_at`] joins a face's two uses.
+    /// Other held pieces (a joined top's, a coil's crest) are left to the writer, which leaves
+    /// those vertices as the pin does. The joined use's bound is the larger of the two. The pin drops the
     /// joined edge's curve onto the face again (`delete_topological_vertex_joining`,
     /// `get_or_create_uv_trim_curve`); the pieces' pcurves run on are the pcurve of the joined
     /// curve, so nothing is fitted. `kept` is unchanged where the face's uses are exact
@@ -724,6 +726,7 @@ impl Draft {
     /// not a seam's, or a sense's pieces are not one iso line running on.
     pub fn kept_run_on(
         &self,
+        surface: &Surface,
         kept: &mut KeptUses,
         pieces: &KeptUses,
         keep: EdgeId,
@@ -757,14 +760,20 @@ impl Draft {
             _ => None,
         };
         let mut joined = Vec::with_capacity(2);
+        let (mut one_way, mut at_end) = (false, false);
         for forward in [true, false] {
             let (a, b) = (
                 pieces.items.get(&(keep, forward)),
                 kept.items.get(&(gone, forward)),
             );
-            // Both senses: the edge is a seam of the face.
-            let (Some(a), Some(b)) = (a, b) else {
-                return;
+            // Both senses: the edge is a seam of the face. One: a side of it.
+            let (a, b) = match (a, b) {
+                (Some(a), Some(b)) => (a, b),
+                (None, None) => {
+                    one_way = true;
+                    continue;
+                }
+                _ => return,
             };
             let (Some((ga, ba)), Some((gb, bb))) = (geom(a), geom(b)) else {
                 return;
@@ -790,6 +799,7 @@ impl Draft {
             if iso_at(&pc, 0).is_none() && iso_at(&pc, 1).is_none() {
                 return;
             }
+            at_end = is_at_end(surface, &pc);
             let kind = Kind::Curve {
                 pc,
                 interval: over,
@@ -803,6 +813,9 @@ impl Draft {
                 Sense::Reversed
             };
             joined.push(((keep, forward), Item::new(&edge, sense, kind, zone)));
+        }
+        if one_way && !at_end {
+            return;
         }
         kept.items.extend(joined);
     }
@@ -3485,6 +3498,16 @@ pub(crate) fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2
         Sense::Forward => [a, b],
         Sense::Reversed => [b, a],
     }
+}
+
+/// Whether `pc` runs along an end of `surface`'s own domain, one it has (no closed direction's
+/// seam): an iso line ([`iso_at`]) at that end's parameter.
+fn is_at_end(surface: &Surface, pc: &Curve2) -> bool {
+    let d = surface.domain();
+    [d.u, d.v].into_iter().enumerate().any(|(k, d)| match d {
+        ParamDomain::Bounded(e) => iso_at(pc, k).is_some_and(|c| c == e.min() || c == e.max()),
+        _ => false,
+    })
 }
 
 /// Where `pc` stands across direction `d` (`0` for `u`), if it is an iso line there: a

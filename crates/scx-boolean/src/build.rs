@@ -4917,7 +4917,8 @@ fn apply_join(
         // keeps the two pieces' pcurves run on, where they are one pcurve (PF4492): decided
         // from the face's uses, before the face is written.
         if !j.turned {
-            m.draft.kept_run_on(kept, &pieces, j.keep, j.gone, &doc);
+            m.draft
+                .kept_run_on(view.surface(), kept, &pieces, j.keep, j.gone, &doc);
         }
         taken.push((f, pieces));
         match m.draft.exact_loops_kept(view.surface(), &loops, &doc, kept) {
