@@ -508,13 +508,13 @@ fn the_two_sides_of_a_flush_side_that_dips_add_up() {
     let p = plate(&Frame::WORLD, &points, simple_knots(15, 5), 3.0, 2.0);
     let tool = under(15.0, 3.0);
     none_of(vec![
-        right_or_refused(
+        fault(
             "below",
             combined(&p, &tool, BooleanOp::Intersect),
             0.798_992,
             1e-4,
         ),
-        right_or_refused(
+        fault(
             "above",
             combined(&p, &tool, BooleanOp::Subtract),
             84.785_045 - 0.798_992,
