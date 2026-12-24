@@ -155544,4 +155544,11 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   `a_net_round_whose_walls_face_each_other_in_part_is_never_wrong`, `a_stretched_block_grown_open_at_its_round_is_as_the_long_one`). Sampled: none new. Retries: none new.
   Cost: one recognition per open net face beside a straight edge that moves, and three feet per new edge between a wall and an open net it was tangent to: +0.03 per cent
   (instructions, shell only, 2 to 20 open net rounds, measured on the commit before the rebase).
+- What stands between two walls (12-24, review): each use of an open net is enclosed as it runs on the net (`across::Image`: the control hulls of the net's patches cut to a box of the pcurve,
+  seen from the axis: heights along it, and angles from the least distance out; halved up to eight times where the whole does not clear), rounding included. It was a box of the edge's
+  stored curve, a circle taken as flat as it lies: a trim bowed twice the tolerance up the net over a circle at the walls' end, within what its use states, was not seen, and both walls were given their
+  square ends (`replace.rs::a_trim_bowed_off_its_circle_stands_between_the_walls`, with the trim on the circle and the same loose statement beside it). What cannot be enclosed, or runs off the net, stands in the way. The two
+  rulings' own uses are held to the same test, on a cylinder too. On a rim or a ruling the boxes are no wider than the image (`across.rs::a_use_is_seen_where_its_image_runs`).
+- The guard's own limit, apart from that proof: `Work::runs_past_tangent` reads a new edge at its ends and middle, skips edges a step ends, and only refuses. A new edge off the face between
+  those three points is not seen by it, and its silence proves nothing.
 - Control: with either wall's step dropped the edit is refused at that wall's edge, on a cylinder and on a net (`replace.rs::a_wall_passed_on_a_round_without_its_step_is_refused`).
