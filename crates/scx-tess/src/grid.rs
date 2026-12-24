@@ -176,7 +176,7 @@ pub(crate) struct Grid {
     /// none): [`Grid::floor`] on a proved grid, the angle floor itself on a sampled one
     /// (PF4069).
     fold_floor: f64,
-    /// The face's poles, read under an angle bound on a face that is its net ([`is_own_net`]).
+    /// The face's poles, read under an angle bound on a face that is its net ([`has_own_poles`]).
     poles: Vec<Pole>,
     /// The net's C0 knot lines inside the box, which the triangulation keeps as edges.
     pub(crate) creases: Vec<Crease>,
@@ -330,14 +330,15 @@ fn net_of(surface: &Surface, lo: Point2, hi: Point2) -> Option<(&NurbsSurface<3>
     }
 }
 
-/// Whether `surface`'s points are exactly its net's: a NURBS surface, or a procedural one
-/// whose definition evaluates as its net (a blend's placed net,
-/// [`scx_surface::Procedural::exact_net`]). A pole of such a net is a pole of the face, so
-/// its poles are read under an angle bound; a fitted net's are not the surface's.
-fn is_own_net(surface: &Surface) -> bool {
+/// Whether the poles of the net read for `surface` are the surface's, so they are read under
+/// an angle bound: a NURBS face, a procedural face whose definition evaluates as its net (a
+/// blend's placed net, [`scx_surface::Procedural::exact_net`]), and a revolution whose profile
+/// reaches its axis ([`Surface::pole_lines`]), whose net has one point along each such end as
+/// the surface does (row PF7171). Another fitted net's poles are not the surface's.
+fn has_own_poles(surface: &Surface) -> bool {
     match surface {
         Surface::Nurbs(_) => true,
-        Surface::Procedural(p) => p.exact_net().is_some(),
+        Surface::Procedural(p) => p.exact_net().is_some() || surface.pole_lines() != [None, None],
         _ => false,
     }
 }
@@ -2053,7 +2054,7 @@ impl Grid {
         // angle with the lattice spaced per direction (PF1805), rational spans bounded by
         // their hulls (PF1809) and one enclosure a box on the pole's line, against the pin's
         // 0.7M to 1.4M and 308 to 624 (SD146): about 40x, the enclosures' own cost per box.
-        let own = spec.angle().is_some() && is_own_net(surface);
+        let own = spec.angle().is_some() && has_own_poles(surface);
         let snapped = if own {
             snap_poles(net, lo, hi, zone)
         } else {
@@ -2853,7 +2854,7 @@ impl Grid {
             surface,
             boxes: Mutex::default(),
             sides: Mutex::default(),
-            jets: (self.sampled && is_own_net(surface)).then(|| Mutex::new(surface.jets::<1>())),
+            jets: (self.sampled && has_own_poles(surface)).then(|| Mutex::new(surface.jets::<1>())),
             side_at: self.side_reads().0,
         }
     }

@@ -15699,10 +15699,23 @@ fn once_routed(
             turned.extend(c.blended().iter().copied());
         }
     }
+    // the corners whose rounds of a changing radius end on one ball beside curved faces (row
+    // PF7169)
+    let balls: Vec<VertexId> = plan
+        .corners()
+        .iter()
+        .zip(routes)
+        .filter(|(c, (_, r))| {
+            *r == CornerRoute::Built(CornerEvent::Ball)
+                && corner::quadric_ball::takes_laws(body, plan, asks, c)
+        })
+        .map(|(_, (v, _))| *v)
+        .collect();
     let nets = crate::geom::NetPlan {
         stations: &[],
         turned: &turned,
         proofs: cx.settings.proofs,
+        balls: &balls,
     };
     let mut all = Vec::with_capacity(plan.chains().len());
     let mut blends_of = Vec::with_capacity(plan.chains().len());
@@ -16143,7 +16156,16 @@ fn once_routed(
     let gaps_gone = core::mem::take(&mut ins.gaps_gone);
     let feet_shared = core::mem::take(&mut ins.feet_shared);
     retried.append(&mut ins.retried);
-    let rests = core::mem::take(ins.rests.get_mut().unwrap_or_else(PoisonError::into_inner));
+    let mut rests = core::mem::take(ins.rests.get_mut().unwrap_or_else(PoisonError::into_inner));
+    // the last piece of a changing round before a point where its faces are tangent (row PF7169)
+    let folds = plan.chains().iter().filter_map(|c| c.trace());
+    if let Some(owed) = folds
+        .flat_map(super::trace::Trace::runs)
+        .find_map(super::trace::Run::fold)
+        && !rests.contains(&owed)
+    {
+        rests.push(owed);
+    }
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // the faces built on one group's shared net (row PF2489) become one face across their
     // plain Joins, as the pin's one fillet geometry per smooth sequence split by supports
@@ -23305,6 +23327,28 @@ impl Insert<'_> {
             })
     }
 
+    /// The pcurve of `face`'s own seam `e` on the side whose use the loop leaves a gap beside at
+    /// `e`'s end `at` (row `PF7170`): the side a piece of the seam on from `at` runs on. `None`
+    /// where neither side has a gap there.
+    fn seam_side_at_gap(&self, e: EdgeId, face: FaceId, at: VertexId) -> Option<Curve2> {
+        let rec = self.draft.face(face)?.record();
+        for (l, ends) in rec.loops.iter().zip(self.use_ends(rec)) {
+            let n = l.uses.len();
+            for (k, u) in l.uses.iter().enumerate().filter(|(_, u)| u.edge == e) {
+                let [from, to] = (*ends.get(k)?)?;
+                let next = (*ends.get((k + 1) % n)?)?;
+                let last = (*ends.get((k + n - 1) % n)?)?;
+                if (to == at && next[0] != at) || (from == at && last[1] != at) {
+                    let UseGeom::Pcurve { curve, .. } = &u.geom else {
+                        return None;
+                    };
+                    return Some(curve.clone());
+                }
+            }
+        }
+        None
+    }
+
     fn spoke(&self, cap: &Cap, s: &Spoke, at: Point3) -> Result<corner::SpokePiece, InsertError> {
         let support = self.draft.face(s.face).map(|f| &f.record().surface);
         support
@@ -23649,7 +23693,10 @@ impl Insert<'_> {
                     .fins()
                     .map(|f| f.face)
                     .find(|f| *f != s.face);
-                other.ok_or_else(|| bad.clone())?
+                // a support's own seam (row `PF7170`: a valley's half that ends where the seams
+                // of both its faces meet it) has the support on both its sides: the piece lies
+                // between the cap and the support past the vertex
+                other.unwrap_or(s.face)
             } else {
                 s.face
             };
@@ -23665,6 +23712,7 @@ impl Insert<'_> {
             // end face's plane, built into it, whose step face lies beneath that wall (row
             // PF3985, `free_cap::step`)
             if s.kind == SpokeKind::Split
+                && host != s.face
                 && one
                 && (wall.is_none() || cap.on.is_some())
                 && stepped.is_none()
@@ -23682,7 +23730,11 @@ impl Insert<'_> {
                 .surface
                 .clone();
             let on_next = of_next.and_then(|run| {
-                let pc = self.pcurve_on(s.next, host)?;
+                let pc = if s.kind == SpokeKind::Split && host == s.face {
+                    self.seam_side_at_gap(s.next, host, p)?
+                } else {
+                    self.pcurve_on(s.next, host)?
+                };
                 Some(match run {
                     PieceRun::Along => pc,
                     PieceRun::Against => pc.reversed(),

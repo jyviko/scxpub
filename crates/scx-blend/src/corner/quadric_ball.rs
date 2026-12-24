@@ -54,6 +54,16 @@
 //! to be on its face's own trimmed region too, else the corner stays as it was. No face is read
 //! as a plane for it; the pin puts such faces on their planes first.
 //!
+//! **Rounds whose radius changes** (row `PF7169`): three rounds, at least one sized by a
+//! rolling-ball radius law ([`Leg`]), end on one ball where a ball of one radius `R` touches the
+//! three faces and every law, read at the station of the ball's centre along its edge (the
+//! edge's point whose normal plane holds the centre), is `R`. `R` is the root of the first
+//! round's law less the ball's radius; the others' have to hold it within the approximation
+//! tolerance, else the corner is not this module's. A ball of a changing radius does not touch
+//! its round along the great circle between its feet but along the circle through them square to
+//! the centre's path, so each round ends there ([`Leg::path`]); the sphere is tangent to each
+//! round along that arc. It is [`crate::law_ball`]'s corner beside curved faces.
+//!
 //! **What holds it to the rounds.** Each foot is looked for on the rails of the two rounds that
 //! touch its face, within their runs, and has to be within the corner's reach of both. A rail's
 //! run is the part of its trace on the face's own trimmed region, so a foot off the face, or a
@@ -70,7 +80,8 @@
 use core::convert::Infallible;
 
 use scx_algo::krawczyk::{Invert, krawczyk_region, newton};
-use scx_brep::{Brep, EdgeId, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -81,13 +92,14 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
+use scx_surface::blend::{LawRound, Measure, Section};
 use scx_surface::patch::{Jet, Patch};
 
 use super::{
-    At, CornerError, CornerFace, FaceEnd, SidesFrom, arc, ends_at, equal_sizes, face_at,
+    At, CornerError, CornerFace, FaceEnd, SidesFrom, arc, ask_of, ends_at, equal_sizes, face_at,
     plane_round, size_of, sphere_on,
 };
-use crate::{Bend, BlendAsk, Corner, CornerKind, Plan};
+use crate::{Bend, BlendAsk, Corner, CornerKind, Plan, Size};
 
 /// The least triple product of the three faces' unit normals at the vertex (the pin's
 /// `EFF_ZERO_SQRT`).
@@ -102,6 +114,11 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 /// Whether the corner is this module's (module docs).
 pub(super) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
     Faces::of(body, plan, asks, corner).is_some()
+}
+
+/// Whether the corner is this module's, a law among its rounds' sizes (module docs).
+pub(crate) fn takes_laws(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    !equal_sizes(plan, asks, corner.blended()) && takes(body, plan, asks, corner)
 }
 
 /// Whether every round at `corner` is along a line between planes.
@@ -163,6 +180,154 @@ struct Free {
     start: Point2,
     /// The vertex, which the other faces' forms are about.
     at: Point3,
+}
+
+/// The most secant steps to the radius at which a law's ball is the corner's.
+const LAW_STEPS: usize = 40;
+
+/// How near the law has to come to that radius, of the radius.
+const LAW_ROOT: f64 = 1e-14;
+
+/// The most Newton steps to a centre's station on an edge.
+const STATION_STEPS: usize = 30;
+
+/// The least rate at which the plane square to an edge moves past a centre at its station, of the
+/// edge's own (`1 - (c - C) . C'' / |C'|^2`): at nought the centre is the edge's centre of
+/// curvature.
+const STATION_RATE: f64 = 1e-6;
+
+/// How small a Newton step to a station has to come, as a length along the edge, of the
+/// tolerance the station is held to: the steps square the miss, so the next is far below it.
+const STATION_STEP: f64 = 1e-4;
+
+/// How a round at a corner is sized: one radius, or a law on its edge's parameter.
+enum LegSize {
+    Radius(f64),
+    Law(scx_surface::blend::Law),
+}
+
+impl LegSize {
+    /// The radius at the edge's parameter `t`.
+    fn at(&self, t: f64) -> f64 {
+        match self {
+            Self::Radius(r) => *r,
+            Self::Law(law) => law.at(t),
+        }
+    }
+
+    /// The radius's rate by the edge's parameter.
+    fn rate(&self, t: f64) -> f64 {
+        match self {
+            Self::Radius(_) => 0.0,
+            Self::Law(law) => law.rate(t),
+        }
+    }
+}
+
+/// One round at a corner of rounds whose radius changes (module docs): its edge about the
+/// vertex, and its size along it.
+struct Leg<'a> {
+    curve: &'a Curve,
+    /// The edge's interval, and its end at the vertex.
+    over: [f64; 2],
+    from: f64,
+    vertex: Point3,
+    size: LegSize,
+}
+
+impl<'a> Leg<'a> {
+    /// The round on `e` at its end `v`; `None` unless a ball's circular round of one radius or
+    /// of a rolling ball's radius law in one piece, on an edge with two ends.
+    fn of(body: &'a Brep, plan: &Plan, asks: &[BlendAsk], e: EdgeId, v: VertexId) -> Option<Self> {
+        let ask = ask_of(plan, asks, e)?;
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let over = [interval.min(), interval.max()];
+        let ends = [edge.start().id(), edge.end().id()];
+        if ask.section != Section::Circle || ends[0] == ends[1] {
+            return None;
+        }
+        let from = if ends[0] == v {
+            over[0]
+        } else if ends[1] == v {
+            over[1]
+        } else {
+            return None;
+        };
+        let size = match &ask.size {
+            Size::Radius(r) => LegSize::Radius(r.mm()),
+            Size::Law(law)
+                if law.measure() == Measure::Radius
+                    && law.round() == LawRound::RollingBall
+                    && law.pieces() == 1 =>
+            {
+                LegSize::Law(law.on(e, curve, over, ends).ok()?)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            curve,
+            over,
+            from,
+            vertex: body.vertex(v)?.point(),
+            size,
+        })
+    }
+
+    /// The edge's parameter whose normal plane holds the centre `c` (about the vertex), by
+    /// Newton from the vertex. `None` where it is not inside the edge; where the steps do not
+    /// settle; where the plane there stands farther than `within` (mm) from `c`; and where it
+    /// does not move on past `c` with the edge (`|C'|^2 - (c - C) . C''` not well above zero:
+    /// `c` at or past the edge's centre of curvature, where the station is no simple root).
+    fn station(&self, c: Vec3, within: f64) -> Option<f64> {
+        // the plane's miss of `c` times `|C'|`, its rate against `t`, and `|C'|^2`
+        let plane = |t: f64| {
+            let j = self.curve.jet::<2>(t, Approach::Above);
+            let w = c - (j.point - self.vertex);
+            let square = j.d[0].dot(j.d[0]);
+            (w.dot(j.d[0]), square - w.dot(j.d[1]), square)
+        };
+        let mut t = self.from;
+        let mut settled = false;
+        for _ in 0..STATION_STEPS {
+            let (miss, rate, square) = plane(t);
+            let step = miss / rate;
+            t += step;
+            if !t.is_finite() {
+                return None;
+            }
+            if step.abs() * square.sqrt() <= STATION_STEP * within {
+                settled = true;
+                break;
+            }
+        }
+        let inside = t > self.over[0] && t < self.over[1];
+        let (miss, rate, square) = plane(t);
+        // an edge that stands still there has no plane square to it, and passes any test scaled by
+        // its speed
+        let moves = square.is_finite() && square > 0.0;
+        let held = moves && rate > STATION_RATE * square && miss.abs() <= within * square.sqrt();
+        (settled && inside && held).then_some(t)
+    }
+
+    /// The direction the centre `c` moves in along the round, the ball resting at `feet` (all
+    /// about the vertex): off each face at the radius's rate, and in the plane square to the
+    /// edge at its station ([`Leg::station`] `within` the tolerance).
+    fn path(&self, c: Vec3, feet: [Vec3; 2], within: f64) -> Option<Vec3> {
+        let t = self.station(c, within)?;
+        let j = self.curve.jet::<2>(t, Approach::Above);
+        let [n0, n1] = [
+            (c - feet[0]).normalized()?.as_vec(),
+            (c - feet[1]).normalized()?.as_vec(),
+        ];
+        let (d, rate) = (j.d[0], self.size.rate(t));
+        let along = d.dot(d) - (c - (j.point - self.vertex)).dot(j.d[1]);
+        let det = n0.dot(n1.cross(d));
+        let to = (n1.cross(d) + d.cross(n0)) * rate + n0.cross(n1) * along;
+        Some((to * (1.0 / det)).normalized()?.as_vec())
+    }
 }
 
 impl Free {
@@ -379,18 +544,69 @@ fn moved<T: Trig>(j: &Jet<T>, sign: f64, at: Point3, by: f64) -> (Vec3<T>, Vec3<
 impl Faces {
     /// `None` where the corner is not this module's.
     fn of(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Self> {
+        let edges = corner.blended();
+        if equal_sizes(plan, asks, edges) {
+            return Self::beside(
+                body,
+                plan,
+                corner,
+                size_of(plan, asks, *edges.first()?)?.mm(),
+            );
+        }
+        Self::on_laws(body, plan, asks, corner)
+    }
+
+    /// The corner of three rounds, a law among them, whose balls there are one ball (module
+    /// docs); `None` where they are not, or a size or section is another kind.
+    fn on_laws(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Option<Self> {
+        let &[a, b, c] = corner.blended() else {
+            return None;
+        };
+        let v = corner.vertex();
+        let leg = |e| Leg::of(body, plan, asks, e, v);
+        let legs = [leg(a)?, leg(b)?, leg(c)?];
+        if !legs.iter().any(|l| matches!(l.size, LegSize::Law(_))) {
+            return None;
+        }
+        let first = &legs[0];
+        // the law less the ball's radius at the ball of radius `r`
+        let off = |r: f64| {
+            let at = Self::beside(body, plan, corner, r)?;
+            let (centre, _) = at.ball()?;
+            Some(first.size.at(first.station(centre, at.tol)?) - r)
+        };
+        // a secant from the radius at the vertex: the law is all but linear in the radius. Where
+        // it stops short, the test of all three rounds below decides
+        let mut x = first.size.at(first.from);
+        let mut fx = off(x)?;
+        let mut y = x + fx;
+        for _ in 0..LAW_STEPS {
+            if fx.abs() <= LAW_ROOT * x.abs() || x == y {
+                break;
+            }
+            let fy = off(y)?;
+            let next = y - fy * (y - x) / (fy - fx);
+            (x, fx) = (y, fy);
+            y = if next.is_finite() { next } else { y };
+        }
+        let found = Self::beside(body, plan, corner, x)?;
+        let (centre, _) = found.ball()?;
+        let holds = |l: &Leg| {
+            l.station(centre, found.tol)
+                .is_some_and(|t| (l.size.at(t) - x).abs() <= found.tol)
+        };
+        legs.iter().all(holds).then_some(found)
+    }
+
+    /// The corner for a ball of radius `r`; `None` where it is not this module's.
+    fn beside(body: &Brep, plan: &Plan, corner: &Corner, r: f64) -> Option<Self> {
         let CornerKind::Meet { bend: Some(bend) } = corner.kind() else {
             return None;
         };
         let edges: &[EdgeId] = corner.blended();
-        if edges.len() < 3
-            || !corner.others().is_empty()
-            || !equal_sizes(plan, asks, edges)
-            || plane_rounds(body, corner)
-        {
+        if edges.len() < 3 || !corner.others().is_empty() || plane_rounds(body, corner) {
             return None;
         }
-        let r = size_of(plan, asks, *edges.first()?)?.mm();
         let tol = body.resolution().approx().mm();
         if !(r > tol) {
             return None;
@@ -1152,6 +1368,7 @@ pub(super) fn solve(
     };
     let dirs: Vec<Vec3> = feet.iter().map(|p| *p - c).collect();
     let sphere = sphere_on(centre, r, &dirs)?;
+    let laws = corner.is_some_and(|k| !equal_sizes(plan, asks, k.blended()));
     let mut ribs = Vec::with_capacity(at.len());
     for (slot, &x) in at.iter().enumerate() {
         let f = face_at(all, x)?;
@@ -1167,12 +1384,22 @@ pub(super) fn solve(
                 )?;
             }
         }
-        let axis = (ends[0] - centre)
-            .cross(ends[1] - centre)
-            .normalized()
-            .ok_or(CornerError::Shape)?
-            .as_vec();
-        let (curve, over) = arc(centre, axis, r, ends[0], ends[1])?;
+        let (curve, over) = if laws {
+            // the circle a ball of a changing radius touches its round along (module docs)
+            let axis = Leg::of(body, plan, asks, edge, v)
+                .and_then(|l| l.path(c, ends.map(|p| p - point), found.tol))
+                .ok_or(CornerError::Shape)?;
+            let along = 0.5 * ((ends[0] - centre) + (ends[1] - centre)).dot(axis);
+            let middle = centre + axis * along;
+            arc(middle, axis, (ends[0] - middle).length(), ends[0], ends[1])?
+        } else {
+            let axis = (ends[0] - centre)
+                .cross(ends[1] - centre)
+                .normalized()
+                .ok_or(CornerError::Shape)?
+                .as_vec();
+            arc(centre, axis, r, ends[0], ends[1])?
+        };
         ribs.push((
             slot,
             scx_surface::pcurve_of(&curve, &sphere, over, res).map_err(CornerError::Pcurve)?,

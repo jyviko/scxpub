@@ -500,7 +500,7 @@ point star_made_45_nurbs
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point valleys_all
-  note Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.70332, 17 faces, as six blends in turn. scx refuses it: the rails at the shared points are not proved apart.
+  note Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.703315175 by an integral with no kernel in it, 17 faces, as six blends in turn. solidcore refuses it. Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -517,11 +517,10 @@ point valleys_all
   param turn 45.0
   param valleys all
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":10,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":10,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect truth 582.703315175 tol 0.00002 bug pin-rounds-sharing-a-tangent-point-refused
 
 point valleys_all_nurbs
-  note NURBS twin of valleys_all: Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.70332, 17 faces, as six blends in turn. scx refuses it: the rails at the shared points are not proved apart.
+  note NURBS twin of valleys_all: Three spindles 45 degrees apart, all six valleys rounded 0.5 in one blend: 582.703315175 by an integral with no kernel in it, 17 faces, as six blends in turn. solidcore refuses it. Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -538,11 +537,10 @@ point valleys_all_nurbs
   param turn 45.0
   param valleys all
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":10,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":10,"outcome":"blend_via_setback","rank":0,"volume":null}
+  expect truth 582.703315175 tol 0.00002 bug pin-rounds-sharing-a-tangent-point-refused
 
 point valleys_opposite
-  note The two opposite valleys of one pair of spindles rounded 0.5 in one blend: 582.08529. scx refuses it: the two run on into each other through a point where their faces are tangent.
+  note The two opposite valleys of one pair of spindles rounded 0.5 in one blend, meeting at a point where their faces are tangent: 582.085285023 by an integral with no kernel in it, 10 faces. solidcore refuses it. Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -559,11 +557,10 @@ point valleys_opposite
   param turn 45.0
   param valleys opposite
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":10,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":10,"outcome":"trace_tangent_end","rank":0,"volume":null}
+  expect truth 582.085285023 tol 0.00002 bug pin-rounds-sharing-a-tangent-point-refused
 
 point valleys_opposite_nurbs
-  note NURBS twin of valleys_opposite: The two opposite valleys of one pair of spindles rounded 0.5 in one blend: 582.08529. scx refuses it: the two run on into each other through a point where their faces are tangent.
+  note NURBS twin of valleys_opposite: The two opposite valleys of one pair of spindles rounded 0.5 in one blend, meeting at a point where their faces are tangent: 582.085285023 by an integral with no kernel in it, 10 faces. solidcore refuses it. Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -580,11 +577,10 @@ point valleys_opposite_nurbs
   param turn 45.0
   param valleys opposite
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":10,"outcome":"CornerUnsupported","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":10,"outcome":"trace_tangent_end","rank":0,"volume":null}
+  expect truth 582.085285023 tol 0.00002 bug pin-rounds-sharing-a-tangent-point-refused
 
 point valleys_half
-  note Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646028. scx refuses it.
+  note Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646033669 by an integral with no kernel in it (solidcore 581.646028). Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -601,11 +597,10 @@ point valleys_half
   param turn 45.0
   param valleys half
   pin {"area":461.6081936527873,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460290283724}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_rib","node":10,"outcome":"blend_rib","rank":0,"volume":null}
+  expect match
 
 point valleys_half_nurbs
-  note NURBS twin of valleys_half: Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646028. scx refuses it.
+  note NURBS twin of valleys_half: Half of one valley of three spindles 45 degrees apart rounded 0.2, from the valley's middle to the point (0, -3, 0) where its faces are tangent: 8 faces, 581.646033669 by an integral with no kernel in it (solidcore 581.646028). Prove's check leaves pairs undecided: PF7304, PF7305.
   row PF7170
   mode sample
   param bodies three
@@ -622,8 +617,7 @@ point valleys_half_nurbs
   param turn 45.0
   param valleys half
   pin {"area":461.6081936599096,"edges":21,"faces":8,"outcome":"valid","rank":4,"vertices":15,"volume":581.6460290283725}
-  expect known
-  scx {"area":null,"kind":"defect","name":"blend_rib","node":10,"outcome":"blend_rib","rank":0,"volume":null}
+  expect match
 
 point axes_seams_at_crossings
   note Three spindles on x, y and z, each seam through a point where two of them touch: 3764.929775500 (integral over directions).

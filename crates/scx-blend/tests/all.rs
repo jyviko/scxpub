@@ -522,6 +522,7 @@ mod taken_whole;
 mod tangent_chain_closed_edge;
 mod tangent_chain_wide_faces;
 mod tangent_end_any_size;
+mod tangent_poles;
 mod tangent_rollover;
 mod tangent_round_fit;
 mod tangent_seam_line;

@@ -506,6 +506,7 @@ pub(crate) fn ring(
         stations: &crossings,
         turned: &[run.lead()],
         proofs: cx.settings.proofs,
+        balls: &[],
     };
     let (faces, _) = crate::geom::chain_faces(
         body,
