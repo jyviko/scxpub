@@ -181,6 +181,126 @@ fn jet2<T, const D: usize>((p, d): ([T; 2], [[T; 2]; D])) -> CurveJet2<D, T> {
     }
 }
 
+/// A pole `h / w` of a curve, as its stored numerator and weight.
+#[derive(Clone, Copy)]
+struct StoredPole {
+    h: Point3,
+    w: f64,
+}
+
+/// The segment from `a` to `b` a curve's poles are read against ([`Curve::line_within`]). Each
+/// answer is decided in intervals, and in exact sums where those leave it open (a pole on the line
+/// at no tolerance, say).
+struct Chord {
+    a: Point3,
+    b: Point3,
+    tol: f64,
+}
+
+/// The sum of the squares of `v`, exactly.
+fn squared([x, y, z]: &[Expansion; 3]) -> Expansion {
+    x.mul(x).add(&y.mul(y)).add(&z.mul(z))
+}
+
+impl Chord {
+    /// `b - a`.
+    fn along(&self) -> Vec3<Ivl> {
+        let less = |b: f64, a: f64| Ivl::from(b) - Ivl::from(a);
+        let (a, b) = (self.a, self.b);
+        Vec3::new(less(b.x, a.x), less(b.y, a.y), less(b.z, a.z))
+    }
+
+    fn along_exact(&self) -> [Expansion; 3] {
+        let (a, b) = (self.a, self.b);
+        [(b.x, a.x), (b.y, a.y), (b.z, a.z)].map(|(b, a)| Expansion::difference(b, a))
+    }
+
+    /// `h - w a`: `w` times the pole from `a`.
+    fn off(&self, p: StoredPole) -> Vec3<Ivl> {
+        let by = |x: f64, a: f64| Ivl::from(x) - Ivl::from(p.w) * Ivl::from(a);
+        let (h, a) = (p.h, self.a);
+        Vec3::new(by(h.x, a.x), by(h.y, a.y), by(h.z, a.z))
+    }
+
+    fn off_exact(&self, p: StoredPole) -> [Expansion; 3] {
+        let (h, a, w) = (p.h, self.a, Expansion::of(p.w));
+        [(h.x, a.x), (h.y, a.y), (h.z, a.z)]
+            .map(|(x, a)| Expansion::of(x).sub(&w.mul(&Expansion::of(a))))
+    }
+
+    /// `w |b - a|` times how far the pole stands along the chord from `a`.
+    fn way_exact(&self, p: StoredPole) -> Expansion {
+        let ([x, y, z], [d, e, f]) = (self.off_exact(p), self.along_exact());
+        x.mul(&d).add(&y.mul(&e)).add(&z.mul(&f))
+    }
+
+    /// Whether `p`, `w > 0`, stands no farther than `tol` from the line through `a` and `b`:
+    /// `|(h - w a) x (b - a)| <= w tol |b - a|`, by its squares. `false` for a `tol` below 0 or
+    /// anything not finite.
+    fn near(&self, p: StoredPole) -> bool {
+        let finite = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+        let (a, b, tol) = (self.a, self.b, self.tol);
+        let sound = tol >= 0.0 && tol.is_finite() && p.w.is_finite();
+        if !(sound && finite(p.h) && finite(a) && finite(b)) {
+            return false;
+        }
+        let along = self.along();
+        let bar = Ivl::from(p.w) * Ivl::from(tol);
+        let far = self.off(p).cross(along).norm_squared();
+        let near = bar * bar * along.norm_squared();
+        if far.hi <= near.lo {
+            return true;
+        }
+        if far.lo > near.hi {
+            return false;
+        }
+        // perf: exact sums, only for a pole the intervals cannot place
+        let ([x, y, z], d) = (self.off_exact(p), self.along_exact());
+        let [i, j, k] = &d;
+        let far = squared(&[
+            y.mul(k).sub(&z.mul(j)),
+            z.mul(i).sub(&x.mul(k)),
+            x.mul(j).sub(&y.mul(i)),
+        ]);
+        let bar = Expansion::of(p.w).mul(&Expansion::of(tol));
+        far.sub(&bar.mul(&bar).mul(&squared(&d))).sign() <= 0
+    }
+
+    /// Whichever of `top` and `p` stands farther along the chord; `None` where `p` stands back
+    /// from `top` by more than `tol`. With `s` a pole's [`Self::way_exact`], `p` is back by
+    /// `(s_top w - s w_top) / (w_top w |b - a|)`; the numerator's sign, and its square against
+    /// `(tol w_top w)^2 |b - a|^2`, decide, so no quotient is rounded.
+    fn farther(&self, top: StoredPole, p: StoredPole) -> Option<StoredPole> {
+        let along = self.along();
+        let way = |q: StoredPole| self.off(q).dot(along);
+        let back = way(top) * Ivl::from(p.w) - way(p) * Ivl::from(top.w);
+        if back.hi <= 0.0 {
+            return Some(p);
+        }
+        let bar = Ivl::from(self.tol) * Ivl::from(top.w) * Ivl::from(p.w);
+        let bar = bar * bar * along.norm_squared();
+        if back.lo > 0.0 {
+            let back = back * back;
+            if back.hi <= bar.lo {
+                return Some(top);
+            }
+            if back.lo > bar.hi {
+                return None;
+            }
+        }
+        // perf: exact sums, only for two poles the intervals cannot order
+        let of = Expansion::of;
+        let back = self.way_exact(top).mul(&of(p.w));
+        let back = back.sub(&self.way_exact(p).mul(&of(top.w)));
+        if back.sign() <= 0 {
+            return Some(p);
+        }
+        let bar = of(self.tol).mul(&of(top.w)).mul(&of(p.w));
+        let bar = bar.mul(&bar).mul(&squared(&self.along_exact()));
+        (back.mul(&back).sub(&bar).sign() <= 0).then_some(top)
+    }
+}
+
 impl Curve {
     /// The parameter's domain: [`ParamDomain::Unbounded`] for a line, a parabola and a
     /// hyperbola, [`ParamDomain::TURN`] for a circle and an ellipse, [`ParamDomain::Bounded`] by its knots for a NURBS
@@ -215,12 +335,18 @@ impl Curve {
     }
 
     /// The start and unit direction of the line this curve lies on over `interval`, within
-    /// `tol`: a line as it is, or a NURBS curve with positive weights whose control points
-    /// all lie within `tol` of the line through its ends and run along it one way. With
-    /// positive weights the curve is a convex combination of its control points (the strong
-    /// convex hull property), so it stands no farther from the line than they do, and points
-    /// running one way cover the segment between its ends once. `None` for anything else,
-    /// and for ends at one place.
+    /// `tol`: a line as it is, or a NURBS curve with positive weights whose stored poles all lie
+    /// within `tol` of the line through its ends and run along it one way, none back by more than
+    /// `tol` from the farthest before it. The line is the one through the curve's two ends as
+    /// evaluated, rounded points.
+    ///
+    /// A point of the curve is the quotient of one blend of the stored numerators and weights, so
+    /// with positive weights it is a convex combination of the poles `H / w` (the strong convex hull
+    /// property) and stands no farther from the line than they do. Poles that run one way exactly
+    /// (`tol` 0) cover the segment between the ends once; at a `tol` above 0 the curve may turn back,
+    /// by no more than `tol`. Distance and order are decided without rounding ([`Chord`]). A rational
+    /// curve's control points do not say either: `H` is their rounded product with `w` (row PF7990).
+    /// `None` for anything else, and for ends at one place.
     #[must_use]
     pub fn line_within(&self, interval: Extent1d, tol: f64) -> Option<(Point3, Vec3)> {
         let unit = |v: Vec3| {
@@ -230,24 +356,24 @@ impl Curve {
         match self {
             Self::Line(l) => Some((l.point(interval.min()), unit(l.direction())?)),
             Self::Nurbs(n) => {
-                if n.weights()
-                    .is_some_and(|w| w.iter().any(|w| w.is_nan() || *w <= 0.0))
-                {
-                    return None;
-                }
                 let (a, b) = (self.point(interval.min()), self.point(interval.max()));
                 let dir = unit(b - a)?;
-                let mut last = f64::NEG_INFINITY;
-                for p in n.points() {
-                    let w = Point3::new(p[0], p[1], p[2]) - a;
-                    let along = w.dot(dir);
-                    let off = (w - dir * along).length();
-                    if off.is_nan() || off > tol || along < last - tol {
-                        return None;
-                    }
-                    last = last.max(along);
-                }
-                Some((a, dir))
+                let chord = Chord { a, b, tol };
+                let mut top: Option<StoredPole> = None;
+                let mut runs = |h: &[f64; 3], w: f64| {
+                    let p = StoredPole { h: point3(*h), w };
+                    let far = chord.near(p).then(|| match top {
+                        Some(t) => chord.farther(t, p),
+                        None => Some(p),
+                    });
+                    top = far.flatten();
+                    top.is_some()
+                };
+                let straight = match (n.weighted_points(), n.weights()) {
+                    (Some(h), Some(w)) => h.iter().zip(w).all(|(h, &w)| w > 0.0 && runs(h, w)),
+                    _ => n.points().iter().all(|p| runs(p, 1.0)),
+                };
+                straight.then_some((a, dir))
             }
             _ => None,
         }
