@@ -1864,6 +1864,16 @@ impl fmt::Display for GeomError {
                 "the round along the edge has no closed-form cut by the end face: \
                  row BL7n's intersector"
             ),
+            // row PF7374: the end face is the general intersector's operand 1; what it is, not
+            // its place in that call
+            Self::RibTrace {
+                cause: SsiError::Procedural { operand: 1 },
+                ..
+            } => write!(
+                f,
+                "the round along the edge ends at a face it cannot be cut by yet: a swept, \
+                 offset or blended face with no closed form"
+            ),
             Self::RibTrace { cause, .. } => write!(
                 f,
                 "the round along the edge has no traced cut by the end face: {cause}"

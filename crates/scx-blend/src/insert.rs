@@ -1878,6 +1878,15 @@ impl fmt::Display for InsertError {
                     "the mitre of two nets at the vertex is not traced: {cause}"
                 )
             }
+            // row PF7374: it names the edge itself, one of those asked
+            Self::Geom {
+                cause:
+                    cause @ GeomError::RibTrace {
+                        cause: SsiError::Procedural { operand: 1 },
+                        ..
+                    },
+                ..
+            } => write!(f, "{cause} (row BL7n)"),
             Self::Geom { chain, cause } => write!(f, "chain {chain}'s faces: {cause}"),
             Self::Crease { chain, cause } => {
                 write!(f, "chain {chain}'s crease trim: {cause} (row BL36c)")
