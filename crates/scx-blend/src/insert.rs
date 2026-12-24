@@ -6239,10 +6239,18 @@ fn blend_run_on(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    match runs_on_across_seams(body, asks)? {
-        Some(more) => blend_asks(body, &more, opts, cx),
-        None => blend_asks(body, asks, opts, cx),
-    }
+    let Some(more) = runs_on_across_seams(body, asks)? else {
+        return blend_asks(body, asks, opts, cx);
+    };
+    // the edge a chamfer runs on into can end tangent too: it is cut where the chamfer starts to
+    // narrow there, as the asked ones have been (row PF1992)
+    // perf: PF1992: on a chamfer of distances that runs on only, a read of each edge's two ends;
+    // an edge with a tangent end is traced alone once more
+    let Some(cut) = crate::narrow_split::cut(body, &more, cx)? else {
+        return blend_asks(body, &more, opts, cx);
+    };
+    let made = blend_asks(&cut.body, &cut.asks, opts, cx)?;
+    Ok(back_on(cut, made, cx))
 }
 
 /// [`blend_with`] of `asks` as asked. `Auto`'s turns are chosen up front, at each corner

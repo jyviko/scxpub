@@ -19,10 +19,8 @@
 //! [`scx_num::cert::Owed::ChamferAlong`], as every held chamfer's does: its feet are read at
 //! stations, and a turn of its rails between two of them is not seen.
 //!
-//! An asked edge that runs on across a seam's vertex into the rest of its curve
-//! ([`crate::insert::runs_on_across_seams`]) is read with what it runs on into: the far end of
-//! that rest can be the tangent one. Two crossing pipes' edge has a tangent end on either side of
-//! the seam, and a chamfer asked of one half keeps its crease in the other's face otherwise.
+//! An edge the asks run on into across a seam's vertex ([`crate::insert::runs_on_across_seams`]) is
+//! read where the run-on is, once the seams that end at a tangent end have been turned off it.
 
 use std::collections::BTreeMap;
 
@@ -53,22 +51,6 @@ pub(crate) fn cut(
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Cut>, InsertError> {
-    let held = |a: &BlendAsk| {
-        matches!(
-            a.size,
-            Size::Chamfer(Chamfer::Equal(_) | Chamfer::Distances { .. })
-        )
-    };
-    if !asks.iter().any(held) {
-        return Ok(None);
-    }
-    // the blend runs the asks on itself, and answers for a run-on it refuses
-    let more = match crate::insert::runs_on_across_seams(body, asks) {
-        Ok(more) => more,
-        Err(x @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(x),
-        Err(_) => None,
-    };
-    let asks = more.as_deref().unwrap_or(asks);
     let mut at = Vec::new();
     // one budget for all the edges asked: an ask of many costs no more than one may
     let mut budget = cx.budget();
