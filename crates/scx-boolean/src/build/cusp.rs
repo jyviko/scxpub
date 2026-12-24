@@ -191,7 +191,7 @@ impl Corner {
                 return None;
             };
             let run = (s - r.along) / tip.direction.dot(self.axis).abs();
-            if !(run > 0.) {
+            if run.is_nan() || run <= 0. {
                 return None;
             }
             let dt = tip.rate * run;
@@ -228,7 +228,7 @@ impl Corner {
         }
         // Two places of one coincidence stand up to two zones apart, and the turn adds half
         // of one: anything wider is no contact of this kind.
-        if !(width < 3. * zone) {
+        if width.is_nan() || width >= 3. * zone {
             return None;
         }
         let [one, two] = at.map(|at| middle(&at));
@@ -278,21 +278,20 @@ fn stands(d: &Draft, c: &Cut, p: Point3) -> Option<f64> {
     far.is_finite().then_some(far)
 }
 
-/// The record of what stands `off` from its place: none within the zone, `had` where that
-/// holds more.
-fn holding(
-    had: Option<Arc<Recorded>>,
-    off: f64,
-    p: Point3,
-    zone: f64,
-) -> Option<Option<Arc<Recorded>>> {
-    let off = off + gamma(64) * p.x.abs().max(p.y.abs()).max(p.z.abs());
-    if off <= zone || had.as_ref().is_some_and(|r| r.acc.length().mm() >= off) {
-        return Some(had);
+/// How far something stands from its vertex at `p`, `off` as computed and its rounding there.
+fn apart(off: f64, p: Point3) -> Option<Accuracy> {
+    Accuracy::new(Length::from_mm(
+        off + gamma(64) * p.x.abs().max(p.y.abs()).max(p.z.abs()),
+    ))
+}
+
+/// The record of what stands `off` from its place: `had` within the zone, or where that holds more.
+fn holding(had: Option<Arc<Recorded>>, off: Accuracy, zone: f64) -> Option<Arc<Recorded>> {
+    if off.length().mm() <= zone || had.as_ref().is_some_and(|r| r.acc >= off) {
+        return had;
     }
     let basis = had.map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-    let acc = Accuracy::new(Length::from_mm(off))?;
-    Some(Some(Arc::new(Recorded { acc, basis })))
+    Some(Arc::new(Recorded { acc: off, basis }))
 }
 
 fn end(u: &EdgeUse, after: bool) -> End {
@@ -341,7 +340,7 @@ impl Opening {
         // Both points are new, so neither keeps what the one vertex held.
         let made = |(point, miss): (Point3, f64)| {
             let mut r = VertexRecord::new(point);
-            r.accuracy = holding(None, miss, point, zone)?;
+            r.accuracy = holding(None, apart(miss, point)?, zone);
             Some(r)
         };
         let [p, q] = self.points.map(made);
@@ -405,8 +404,8 @@ impl Opening {
             had.clone_from(before);
         }
         let (p, _) = *self.points.get(c.side)?;
-        let off = p.distance(curve.point(c.t));
-        d.edge_mut(id)?.accuracy = holding(had, off, p, zone)?;
+        let off = apart(p.distance(curve.point(c.t)), p)?;
+        d.edge_mut(id)?.accuracy = holding(had, off, zone);
         Some(())
     }
 }
