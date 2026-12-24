@@ -2228,8 +2228,9 @@ struct Memo {
     /// What that can lose, and where it lies. A curve lost at a segment crosses it twice. It
     /// is on the one side in a node square, on the other in a node square or in a graph square
     /// whose box is within half the tolerance ([`Cell::square_arcs`]), and a graph square's other
-    /// edges are read only where proved. So every point of a lost piece is within one
-    /// tolerance of the box of a node group, and where it runs through several squares its two
+    /// edges are read only where proved. So every point of a lost piece is within half
+    /// the tolerance of the box of a node group, which is not within half the tolerance of the
+    /// answer: the node and the crossings lie anywhere in that box, so its diagonal adds. And where it runs through several squares its two
     /// tracks cross each segment between them, at most half the tolerance apart. Its length is
     /// not bounded by the tolerance. Each point of it is in a square with such an edge, so in
     /// a group or a graph square beside one ([`Cell::beside`]). The box of both is judged:
@@ -2580,8 +2581,8 @@ impl<R: Rules> Cell<'_, R> {
                 w,
             }
         };
-        // Several roots within one end's window, of which one at most is kept above, or one
-        // moved to the end: the curve between two of them, or between one and the end, leaves the edge inside the window, as far as the field's rate
+        // Several roots within one end's window, of which one at most is kept above: the curve
+        // between two of them leaves the edge inside the window, as far as the field's rate
         // along the edge takes it, whatever their distance (PF7363, review 1237B: roots 2^-19
         // apart, their section 24 tolerances deep). Dropped only where it is proved within the
         // coincidence, else every crossing of the window is kept where it lies.
@@ -2594,9 +2595,8 @@ impl<R: Rules> Cell<'_, R> {
             }
             let count = places.iter().take_while(|x| in_window(**x)).count();
             let end = if k == 0 { 0.0 } else { 1.0 };
-            // One root there is a crossing kept where it lies, or moved to the end.
-            let moved = || places.first() != Some(&end) && local.contains(&end);
-            if count == 0 || (count == 1 && !moved()) {
+            // One root there is a crossing, where it lies or taken at the end.
+            if count < 2 {
                 continue;
             }
             let next = places.get(count).copied().unwrap_or(1.0 - end);
@@ -2807,8 +2807,9 @@ impl EdgeLine<'_> {
     /// crossings are where it changes, from the grid point's sign on. A stretch whose sign is
     /// not that of the segment past the window holds the curve that is lost with its roots: it
     /// is dropped where [`Self::keeps_sign`] proves it within the coincidence of the line. So
-    /// does the stretch between the end and a single root moved to it: the curve that leaves
-    /// by the root comes back across the line through the end.
+    /// is the stretch between the end and the first of them: the curve that leaves by that root
+    /// comes back across the line through the end. A window with one root is not asked: its
+    /// crossing is moved along the edge by the window at most, and no more is proved of it.
     fn window(&self, [end, next]: [f64; 2], places: &[f64], grid: bool, odd: bool) -> Window {
         let past = grid != odd;
         let (mut crossed, mut now) = (Vec::new(), grid);
