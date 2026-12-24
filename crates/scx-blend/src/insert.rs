@@ -981,6 +981,14 @@ pub enum InsertError {
         /// The rail's face.
         face: FaceId,
     },
+    /// The rounds close face `face` down to one point, and the regions of it that meet there are
+    /// not told apart, so the faces round that point would fall into pieces (row `PF7932`).
+    Pinched {
+        /// The face.
+        face: FaceId,
+        /// The point.
+        at: Point3,
+    },
     /// An edge at the chain's corner does not reach a rail's end, or cannot be trimmed
     /// there.
     Trim {
@@ -1375,7 +1383,8 @@ impl InsertError {
             Self::RimCone { cause, .. } => cause.kind(),
             Self::GrooveTip { cause, .. } => cause.kind(),
             Self::CappedFoot { cause, .. } => cause.kind(),
-            Self::Trim { .. }
+            Self::Pinched { .. }
+            | Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
             | Self::Loop { .. }
@@ -1446,6 +1455,7 @@ impl InsertError {
             Self::BandCrossings { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
+            Self::Pinched { .. } => "blend_pinched",
             Self::Trim { .. } => "blend_trim",
             Self::PastFace { .. } => "blend_past_face",
             Self::IntoMaterial { .. } => "blend_into_material",
@@ -1808,6 +1818,10 @@ impl fmt::Display for InsertError {
             Self::AtSeam { .. } => write!(
                 f,
                 "a closed edge's rail on the face meets its seam with no crossing found"
+            ),
+            Self::Pinched { .. } => write!(
+                f,
+                "the rounds close a face down to one point, where its parts are not told apart"
             ),
             Self::Trim { .. } => write!(
                 f,
@@ -15869,9 +15883,20 @@ fn once_routed(
         });
     }
     cx.stop.check()?;
+    let parted = supports_parted(body, &mut draft, plan, budget)?;
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(unfinished(cx.doc.resolution()))?;
+    if !parted.is_empty() {
+        for p in scx_check::pinched(&out) {
+            if let Some((face, at)) = parted.get(&p.vertex) {
+                return Err(InsertError::Pinched {
+                    face: *face,
+                    at: *at,
+                });
+            }
+        }
+    }
     // blend faces on one surface across an edge become one (row PF2302, the pin's
     // `boolean_post_process` at the fillet's finish)
     let (out, changes) = crate::made_merge::merged(body, out, changes, &mut made, budget, cx)?;
@@ -16006,6 +16031,70 @@ fn creased(
         .map_err(unfinished(cx.doc.resolution()))?;
     let changes = changes.then(more, &cut, |o| o);
     Ok((cut, changes))
+}
+
+/// Row `PF7932`: each support that the rounds close down to a point, parted there. Where a rail
+/// touches an edge of its face, both rails end on one vertex, and the face's loop passes it twice:
+/// the regions on the two sides (a drum's top and the top of a boss flush with it) meet at that
+/// point alone, so each is a face of its own ([`scx_local::split_lobes`]). Left as one face, the
+/// faces round the vertex fall into two pieces (`VertexNotManifold`). A loop that passed the
+/// vertex twice before the blend is not the blend's, and stays. Gives each vertex asked about
+/// with its face and point: where the finished body's faces still fall into pieces there, the
+/// blend is refused ([`InsertError::Pinched`]).
+///
+/// **Cost.** One walk of the supports' loops; a walk of the finished body only where one of them
+/// passes a vertex twice.
+fn supports_parted(
+    body: &Brep,
+    draft: &mut Draft,
+    plan: &Plan,
+    budget: &mut Budget,
+) -> Result<BTreeMap<VertexId, (FaceId, Point3)>, InsertError> {
+    // the vertices a loop passes twice
+    fn twice(starts: impl Iterator<Item = Vec<VertexId>>) -> BTreeSet<VertexId> {
+        let mut out = BTreeSet::new();
+        for l in starts {
+            let mut seen = BTreeSet::new();
+            out.extend(l.into_iter().filter(|v| !seen.insert(*v)));
+        }
+        out
+    }
+    let mut asked = BTreeMap::new();
+    let supports: BTreeSet<FaceId> = plan
+        .chains()
+        .iter()
+        .filter_map(|c| c.trace())
+        .flat_map(super::trace::Trace::runs)
+        .flat_map(super::trace::Run::faces)
+        .collect();
+    for f in supports {
+        budget.charge(1)?;
+        let Some(now) = draft.face(f).map(|x| {
+            twice(
+                x.loops()
+                    .map(|l| l.uses().filter_map(|u| Some(u.start()?.id())).collect()),
+            )
+        }) else {
+            continue;
+        };
+        if now.is_empty() {
+            continue;
+        }
+        let before = body.face(f).map_or_else(BTreeSet::new, |x| {
+            twice(
+                x.loops()
+                    .map(|l| l.uses().map(|u| u.start().id()).collect()),
+            )
+        });
+        for v in now.difference(&before) {
+            let Some(at) = draft.vertex(*v).map(scx_brep::Vertex::point) else {
+                continue;
+            };
+            scx_local::split_lobes(draft, f, *v).ok_or(InsertError::Pinched { face: f, at })?;
+            asked.insert(*v, (f, at));
+        }
+    }
+    Ok(asked)
 }
 
 /// A setback corner's fill and the face ends the corner solve put on its sections, in the
@@ -32284,6 +32373,7 @@ impl scx_brep::Located for InsertError {
                 [edge.loci(), face.loci()].concat()
             }
             Self::AtSeam { seam, face } => [seam.loci(), face.loci()].concat(),
+            Self::Pinched { face, at } => [face.loci(), at.loci()].concat(),
             Self::Trim { edge, vertex } => [edge.loci(), vertex.loci()].concat(),
             Self::IntoMaterial { edge, across, face } => {
                 [edge.loci(), across.loci(), face.loci()].concat()
@@ -32385,6 +32475,7 @@ impl InsertError {
             Self::AtPole { face, vertex, .. } => [face.loci(), vertex.loci()].concat(),
             Self::BesidePole { face, vertex, .. } => [face.loci(), vertex.loci()].concat(),
             Self::Kept { face, .. }
+            | Self::Pinched { face, .. }
             | Self::CappedFoot { face, .. }
             | Self::WholeRim { face, .. }
             | Self::SplitBack { face, .. }

@@ -694,7 +694,13 @@ fn crossing_owing(
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         _ => {}
     }
-    let side = |t: f64, budget: &mut Budget| side(s, curve, t, budget, stop);
+    // where the rail stands (row PF7932): at the ball's own contact, for the scan, the least and
+    // the roots alike. The trace only has to agree with it, to its bound and the tolerance: its
+    // foot's error `e` would part a touch into two roots `sqrt(R e)` along the edge, or close two
+    // roots into a touch
+    let within = run.bound() + body.resolution().approx().mm();
+    let stands = |t: f64| crate::geom::foot(run, s, t, within);
+    let side = |t: f64, budget: &mut Budget| side_of(s, curve, (t, stands(t)), budget, stop);
     let at = |i: usize| start + (reached - start) * (i as f64 / SCAN as f64);
     let first = (start, side(start, budget)?.ok_or(Missed::NoCrossing)?);
     let mut lo = first;
@@ -747,18 +753,10 @@ fn crossing_owing(
         // end, kept as a crossing is, where its point is on the edge to the reach. A least of
         // the other side is a rail that crosses the edge and back between two samples, nearly
         // tangent (#2358, a radius just under the one whose rail touches the rim): its end is
-        // the first crossing, from the sample before. The least is read where the ball touches
-        // the support, as the rail will stand (row PF7932): the side is flat about it, and the
-        // traced foot's own waver, 3e-12, moved it 5.5e-6 along the rail, so the two ends of a
-        // round that closes on one point passed each other by more than the zone
+        // the first crossing, from the sample before
         None if (1..SCAN).contains(&near.0) => {
             let (positive, from) = (lo.1 > 0.0, at(near.0 - 1));
-            let within = run.bound() + body.resolution().approx().mm();
-            let contact = |t: f64, budget: &mut Budget| {
-                let p = crate::geom::foot(run, s, t, within);
-                side_of(s, curve, (t, p), budget, stop)
-            };
-            let m = least([from, at(near.0 + 1)], positive, contact, budget)?;
+            let m = least([from, at(near.0 + 1)], positive, side, budget)?;
             match side(m, budget)? {
                 Some(g) if g != 0.0 && (g > 0.0) != positive => {
                     touches = false;
@@ -802,7 +800,7 @@ fn crossing_owing(
     // end face (research 80 `BL35` Open). An inversion's foot outside the interval is the
     // curve's, not moved to the interval's end, so a foot past the far end is measured from
     // that end (never less than the true distance: a refusal, not a wrong end).
-    let p = s.surface().point(s.rail().point(t));
+    let p = stands(t);
     let (near, far) = if ek.start().id() == v {
         (interval.min(), interval.max())
     } else {

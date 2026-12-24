@@ -13,7 +13,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Finding, Findings, Scope};
+use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -42,21 +42,21 @@ fn half_covered(rho: f64) -> f64 {
     fmath::acos(((rho * rho + d * d - BOSS * BOSS) / (2.0 * rho * d)).clamp(-1.0, 1.0))
 }
 
-/// The volume of the rounded part: the drum, the boss outside it, less the rim's drop
-/// `ROUND - sqrt(ROUND^2 - s^2)` at `DRUM - ROUND + s` over the angle the boss leaves open. By
-/// Simpson's rule in `a`, `s = ROUND sin a`, which takes out the root at the wall.
-fn expected() -> f64 {
+/// The volume of the part rounded `r`: the drum, the boss outside it, less the rim's drop
+/// `r - sqrt(r^2 - s^2)` at `DRUM - r + s` over the angle the boss leaves open. By Simpson's rule
+/// in `a`, `s = r sin a`, which takes out the root at the wall.
+fn expected(r: f64) -> f64 {
     let d = DRUM - ROUND + BOSS;
     // the lens of the two circles
     let x = (d * d + DRUM * DRUM - BOSS * BOSS) / (2.0 * d);
-    let cap = |r: f64, h: f64| r * r * fmath::acos(h / r) - h * (r * r - h * h).sqrt();
+    let cap = |q: f64, h: f64| q * q * fmath::acos(h / q) - h * (q * q - h * h).sqrt();
     let lens = cap(DRUM, x) + cap(BOSS, d - x);
     let n = 20_000_u32;
     let step = FRAC_PI_2 / f64::from(n);
     let f = |a: f64| {
         let (s, c) = (fmath::sin(a), fmath::cos(a));
-        let rho = DRUM - ROUND + ROUND * s;
-        ROUND * (1.0 - c) * rho * 2.0 * (PI - half_covered(rho)) * ROUND * c
+        let rho = DRUM - r + r * s;
+        r * (1.0 - c) * rho * 2.0 * (PI - half_covered(rho)) * r * c
     };
     let sum: f64 = (0..=n)
         .map(|i| {
@@ -90,21 +90,9 @@ fn rim(b: &Brep) -> Vec<EdgeId> {
         .collect()
 }
 
-/// Whether the check finds nothing in `report` but the touch itself. The drum's top and the boss's
-/// are two discs that meet at that one point, and the body keeps them as one face whose loop
-/// passes it twice, so its faces fall into two pieces there. That is a fault of the body, older than
-/// this row; a body without it passes too.
-fn no_more_than_the_pinch(report: &Findings) -> bool {
-    report.undecided.is_empty()
-        && matches!(
-            report.list[..],
-            [] | [Finding::VertexNotManifold { pieces: 2, .. }]
-        )
-}
-
 #[test]
 fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
-    let want = expected();
+    let want = expected(ROUND);
     let mut missed = Vec::new();
     // where the boss stands about the drum: the corpus case's place, and beside, across from
     // and past the drum's seam
@@ -134,7 +122,7 @@ fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
                         missed.push(format!("{turn} {proofs:?}: {v:.9} vs {want:.9}"));
                     }
                     let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
-                    if !(no_more_than_the_pinch(&report) && report.class == Class::Solid) {
+                    if !(report.is_clean() && report.class == Class::Solid) {
                         let said = format!("{report:?}").chars().take(600).collect::<String>();
                         missed.push(format!("{turn} {proofs:?}: {said}"));
                     }

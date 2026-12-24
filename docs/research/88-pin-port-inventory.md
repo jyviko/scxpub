@@ -155531,6 +155531,10 @@ without a word (522.5965921 for 522.3286475; flat -8, radius 0.3).
   the edge. That least is now read at the same contact. On the traced foot it stood 5.5e-6 off the
   touch to either side, and the two ends of a round that closes on one point passed each other by
   more than the zone (`16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5`, Sample).
-- **Open.** At that touch the drum's top and the boss's are two discs meeting at a point. The body
-  keeps them as one face, which the full check names (`VertexNotManifold`), before this row too.
-  The same part with the boss's wall one closed face is refused, before this row too.
+  One function of the exact rail gives the bracket, the least, the roots and the judged point; the
+  trace is only checked for agreement.
+- **The touch parts the top.** There the drum's top and the boss's are two discs meeting at a point,
+  and one face for both is a body the full check names (`VertexNotManifold`). A face whose loop the
+  round makes pass a vertex twice is split there (`scx_local::split_lobes`); one that cannot be is
+  refused by name and place (`InsertError::Pinched`).
+- **Open.** The same part with the boss's wall one closed face is refused, before this row too.
