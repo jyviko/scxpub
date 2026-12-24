@@ -16,22 +16,26 @@
 //!   side. So the whole slice there is one point, to that accuracy;
 //! - two uses of edges cross that slice in the face's plane, each once, and no other comes to it,
 //!   so the slice is in the face from the one edge to the other;
-//! - the face is wider than twice the zone somewhere on either side, before the next such place:
-//!   less is no room to tell a lobe from a point.
+//! - as a screen, the shape is scaled to more than twice the zone somewhere on either side, before
+//!   the next such place: less is no room to tell a lobe from a point. That is the size of the
+//!   whole slice's control points, not a bound on the width between the trims.
 //!
 //! One such face is not enough. A step's riser is drawn to a point where its two treads pass each
 //! other and comes out the other way up, and the treads run on beside it: the wall is one sheet
-//! there. So a face is listed only where the faces across its two edges are drawn to the same point
-//! too, and so on until they close: a round wall with itself, across its seam. Then a closed curve
-//! round the wall is one point, with wall on both sides.
+//! there. So a face is listed only as one of a ring ([`ring`]): across each of its two edges is
+//! the edge's one other use, whose face is drawn to a point at the same place on the edge, and so
+//! on from face to face until the first is reached by its other edge, every point of the ring within
+//! the zone of every other. A round wall is a ring by itself, its seam's two uses across from each
+//! other. Two points of one face do not make a ring, however near, and an edge of more than two
+//! uses is not crossed. Then a closed curve round the wall is one point, with wall on both sides.
 //!
-//! The signs are proved in interval arithmetic; the widths are read in doubles. A wall not of one
+//! The signs are proved in interval arithmetic; the sizes and the places on the edges are read in doubles. A wall not of one
 //! shape scaled, and one whose edges at the point are not straight in its parameters, is not asked.
 //! Solidcore's check has no such test and calls these bodies valid.
 //!
 //! [`NurbsSurface::slice_scale`]: scx_nurbs_surface::NurbsSurface::slice_scale
 
-use scx_brep::{Brep, EdgeId, Face, FaceId, UseGeom};
+use scx_brep::{Brep, EdgeId, Face, FaceId, Fin, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
@@ -50,8 +54,19 @@ const PLACES: u32 = 8;
 struct Pinch {
     face: FaceId,
     at: Point3,
-    /// The edges its slice there runs between, one twice for a seam.
-    sides: [EdgeId; 2],
+    /// The uses its slice there runs between.
+    sides: [Side; 2],
+}
+
+/// Where the slice of a pinch ends.
+#[derive(Clone, Copy)]
+struct Side {
+    edge: EdgeId,
+    fin: Fin,
+    /// The edge's other use, where it has just the one.
+    across: Option<Fin>,
+    /// Where on the edge, by the edge's own parameter.
+    place: f64,
 }
 
 /// The faces of `body` that are pinched.
@@ -79,18 +94,13 @@ pub(crate) fn run(
             pinches(face, &net.swapped(), false, zone, &mut found);
         }
     }
-    // A face whose neighbour is not drawn to the point with it goes, and then its other neighbour.
-    loop {
-        let before = found.len();
-        let kept: Vec<bool> = (0..before).map(|k| closes(&found, k, 2.0 * zone)).collect();
-        let mut kept = kept.into_iter();
-        found.retain(|_| kept.next().unwrap_or(false));
-        if found.len() == before {
-            break;
-        }
-    }
-    Ok(found
-        .into_iter()
+    let near = |p: &Pinch, q: &Pinch| p.at.distance(q.at) <= zone;
+    Ok((0..found.len())
+        .filter(|&k| {
+            let ring = ring(&found, k);
+            ring.is_some_and(|all| all.iter().all(|p| all.iter().all(|q| near(p, q))))
+        })
+        .filter_map(|k| found.get(k))
         .map(|p| Finding::FacePinched {
             face: p.face,
             at: p.at,
@@ -98,16 +108,39 @@ pub(crate) fn run(
         .collect())
 }
 
-/// Whether each side of pinch `k` of `all` is a side of another within `near` of it, or both are
-/// one edge.
-fn closes(all: &[Pinch], k: usize, near: f64) -> bool {
-    let Some(p) = all.get(k) else { return false };
-    p.sides[0] == p.sides[1]
-        || p.sides.iter().all(|side| {
-            all.iter()
-                .enumerate()
-                .any(|(j, q)| j != k && q.sides.contains(side) && q.at.distance(p.at) <= near)
-        })
+/// The pinch of `all`, and which of its sides, that ends nearest on the edge to side `s` of pinch
+/// `k`, among those that end on the edge's other use.
+fn nearest(all: &[Pinch], (k, s): (usize, usize)) -> Option<(usize, usize)> {
+    let side = all.get(k)?.sides.get(s)?;
+    let across = side.across?;
+    all.iter()
+        .enumerate()
+        .flat_map(|(j, q)| q.sides.iter().enumerate().map(move |(r, t)| ((j, r), t)))
+        .filter(|(_, t)| t.edge == side.edge && t.fin == across)
+        .map(|(at, t)| (at, (t.place - side.place).abs()))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(at, _)| at)
+}
+
+/// The pinches met from pinch `k` across its second side and on, until it is reached again across
+/// its first; `None` where that does not happen. Two sides are across from each other where each is
+/// the [`nearest`] to the other.
+fn ring(all: &[Pinch], k: usize) -> Option<Vec<&Pinch>> {
+    let mut out = Vec::new();
+    let mut at = (k, 1);
+    // Each side has one across from it at most, so no pinch is met twice before `k`.
+    for _ in 0..all.len() {
+        out.push(all.get(at.0)?);
+        let next = nearest(all, at)?;
+        if nearest(all, next)? != at {
+            return None;
+        }
+        if next.0 == k {
+            return (next.1 == 0).then_some(out);
+        }
+        at = (next.0, 1 - next.1);
+    }
+    None
 }
 
 /// Adds the places where `face`, over `net` with its slices along u, is drawn to a point. `as_is`:
@@ -168,9 +201,9 @@ fn pinches(
     Some(())
 }
 
-/// The two edges the slice of `face` at `v` runs between, and how far both go on below and above
+/// The two uses the slice of `face` at `v` runs between, and how far both go on below and above
 /// it; `None` where other than two straight uses, each once, come to it.
-fn beside(face: Face<'_>, as_is: bool, v: f64) -> Option<([EdgeId; 2], [f64; 2])> {
+fn beside(face: Face<'_>, as_is: bool, v: f64) -> Option<([Side; 2], [f64; 2])> {
     let (mut sides, mut ends) = (Vec::new(), [f64::NEG_INFINITY, f64::INFINITY]);
     for u in face.uses() {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
@@ -193,8 +226,17 @@ fn beside(face: Face<'_>, as_is: bool, v: f64) -> Option<([EdgeId; 2], [f64; 2])
             return None;
         }
         ends = [ends[0].max(low.hi), ends[1].min(high.lo)];
-        sides.push(u.edge().id());
+        // A line's height is linear in its parameter, which is the edge's.
+        let part = (v - a.mid()) / (b.mid() - a.mid());
+        let mut others = u.edge().fins().filter(|&f| f != u.fin());
+        let across = others.next().filter(|_| others.next().is_none());
+        sides.push(Side {
+            edge: u.edge().id(),
+            fin: u.fin(),
+            across,
+            place: interval.min() + (interval.max() - interval.min()) * part,
+        });
     }
-    let sides: [EdgeId; 2] = sides.try_into().ok()?;
+    let sides: [Side; 2] = sides.try_into().ok()?;
     Some((sides, ends))
 }

@@ -19,7 +19,7 @@ use scx_make::loft::{
     Crossed, Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft, loft_capped,
     loft_capped_loops, loft_sheet, loft_sheet_with_ends, loft_to_point, loft_uncapped,
 };
-use scx_make::{Made, MakeError, PatchSide, Record};
+use scx_make::{Made, MakeError, PatchSide, Record, nurbs_sheet};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -30,6 +30,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::Segment;
 use scx_surface::Surface;
 
@@ -789,4 +790,36 @@ fn a_wall_through_its_axis_is_found_by_the_check() {
             }
         }
     }
+}
+
+/// A strip `u (v^2 - 1/4)` wide at `(1.5 zone v, v^2)` is a point at `v = -1/2` and at `1/2`, 1.5
+/// zones apart, between the same two edges. Nothing is across either edge, so there is no ring
+/// round either point, and the one is not the other's (PF7679).
+#[test]
+fn two_points_of_one_strip_are_no_ring() {
+    let doc = Document::default();
+    let step = 1.5 * doc.resolution().zone().mm();
+    // By the coefficients of `v^2 - 1/4`, `v` and `v^2` over [-1, 1].
+    let rows = [(0.75, -1.0, 1.0), (-1.25, 0.0, -1.0), (0.75, 1.0, 1.0)];
+    let points = [0.0, 1.0]
+        .into_iter()
+        .flat_map(|u| rows.map(|(x, y, z)| [u * x, step * y, z]))
+        .collect();
+    let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let across = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(2, 3, points).unwrap();
+    let strip = NurbsSurface::new(along, across, net, None).unwrap();
+    let mut signs: Vec<bool> = strip
+        .slice_scale()
+        .and_then(|s| s.signs())
+        .unwrap()
+        .iter()
+        .filter_map(|c| c.sign)
+        .collect();
+    signs.dedup();
+    assert_eq!(signs.len(), 3, "{signs:?}");
+    let m = nurbs_sheet(strip, None, &mut PlainCx::new().cx(&doc)).unwrap();
+    let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    let pinched = |f: &Finding| matches!(f, Finding::FacePinched { .. });
+    assert!(!found.list.iter().any(pinched), "{found:?}");
 }

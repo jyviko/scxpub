@@ -176,8 +176,9 @@ impl SliceScale {
         self.off
     }
 
-    /// About how far the farthest point of the slice at `v` is from its first; `None` off the
-    /// surface.
+    /// The size of the slice at `v`: the scale there of how far the shape's farthest control point
+    /// is from its first, in doubles. A screen for slices of no size, and no bound on how wide the
+    /// slice is, still less between the trims of a face. `None` off the surface.
     #[must_use]
     pub fn reach(&self, v: f64) -> Option<f64> {
         let mids = |c: &[Ivl]| c.iter().map(|x| [x.mid()]).collect();
