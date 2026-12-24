@@ -723,14 +723,42 @@ fn crossing_owing(
     let past = run.past().get(k).copied().unwrap_or(false);
     if hi.is_none() && (near.0 == 0 || past) && start != inner {
         lo = first;
+        let back = |i: usize| start + (inner - start) * (i as f64 / SCAN as f64);
+        let mut close = (0, first.1.abs());
         for i in 1..=SCAN {
-            let t = start + (inner - start) * (i as f64 / SCAN as f64);
+            let t = back(i);
             let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
             if g == 0.0 || (g > 0.0) != (lo.1 > 0.0) {
                 hi = Some((t, g));
                 break;
             }
+            if g.abs() < close.1 {
+                close = (i, g.abs());
+            }
             lo = (t, g);
+        }
+        // row PF1992: no sample across, the side least at one between two others: the rail may
+        // cross the edge and come back between two samples, as the scan out from the vertex reads
+        // it below. A chamfer's rail just under the top of its round end face's circle crosses
+        // that circle on either side of the top; its end is the first of the two met. Only where
+        // the end finds no crossing otherwise: a least of the scan out, a trace stopped at the
+        // vertex and a turned spline's end keep the readings below.
+        // perf: read only where neither scan crossed, before the end is refused
+        let read_below = (1..SCAN).contains(&near.0)
+            || span == 0.0
+            || matches!(curve, Curve::Nurbs(_)) && turned;
+        if hi.is_none() && !read_below && (1..SCAN).contains(&close.0) {
+            let (positive, from) = (first.1 > 0.0, back(close.0 - 1));
+            let m = least([from, back(close.0 + 1)], positive, side, budget)?;
+            // past the edge by more than the zone: a rail no farther past it only touches it, and
+            // which side it reads is rounding's (a round of 0.5 along a cylinder's top line)
+            if let Some(g) = side(m, budget)?
+                && (g > 0.0) != positive
+                && g.abs() > body.resolution().zone().mm()
+            {
+                lo = (from, first.1);
+                hi = Some((m, g));
+            }
         }
     }
     let mut touches = hi.is_none();
