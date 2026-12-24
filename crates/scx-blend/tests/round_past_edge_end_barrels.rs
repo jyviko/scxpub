@@ -12,9 +12,11 @@
 use core::f64::consts::PI;
 
 use scx_blend::InsertError;
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, UseGeom};
+use scx_curve::Curve2;
 use scx_num::fmath;
-use scx_nurbs::KnotVector;
+use scx_num::vector2d::Vec2;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
@@ -270,5 +272,110 @@ fn a_barrel_that_may_part_from_the_web_above_the_foot_is_no_one_end() {
             ),
             "bend {bend}: {got:?}"
         );
+    }
+}
+
+/// `b` with the image on the web of the straight edge at `x = 0`, `y = -25`, up to `z = 40`, a
+/// quadratic: the straight line it was over the edge, and `4 bend t (1 - t)` aside of it in the
+/// web's plane on the way on to `40 + r`, `t` from 0 to 1.
+fn web_image_bent(b: &Brep, r: f64, bend: f64) -> Brep {
+    let seam = b
+        .edges()
+        .find(|e| {
+            let ends = [e.start().point(), e.end().point()];
+            ends.iter()
+                .all(|p| p.x.abs() < 1e-9 && (p.y + 25.0).abs() < 1e-9)
+                && ends.iter().any(|p| p.z.abs() < 1e-9)
+                && ends.iter().any(|p| (p.z - 40.0).abs() < 1e-9)
+        })
+        .unwrap();
+    let EdgeShape::Curve { interval, .. } = seam.shape() else {
+        panic!("no curve")
+    };
+    let web = seam
+        .uses()
+        .find(|u| matches!(u.face().surface(), Surface::Plane(_)))
+        .unwrap();
+    let UseGeom::Pcurve {
+        curve: Curve2::Line(line),
+        ..
+    } = web.geom()
+    else {
+        panic!("no line")
+    };
+    let up = seam.end().point().z > seam.start().point().z;
+    let (t0, t1) = (interval.min(), interval.max());
+    let reach = (t1 - t0) * r / 40.0;
+    let along = line.direction();
+    let aside = Vec2::new(-along.y, along.x) * (2.0 * bend / along.length());
+    let on = |t: f64| line.point(t);
+    // the bend's Bernstein polynomials: only the middle one, twice its height
+    let (knots, points) = if up {
+        let t2 = t1 + reach;
+        (
+            vec![t0, t0, t0, t1, t1, t2, t2, t2],
+            [
+                on(t0),
+                on(0.5 * (t0 + t1)),
+                on(t1),
+                on(0.5 * (t1 + t2)) + aside,
+                on(t2),
+            ],
+        )
+    } else {
+        let t2 = t0 - reach;
+        (
+            vec![t2, t2, t2, t0, t0, t1, t1, t1],
+            [
+                on(t2),
+                on(0.5 * (t2 + t0)) + aside,
+                on(t0),
+                on(0.5 * (t0 + t1)),
+                on(t1),
+            ],
+        )
+    };
+    let bent = NurbsCurve::new(
+        KnotVector::new(2, knots).unwrap(),
+        points.iter().map(|p| [p.x, p.y]).collect(),
+        None,
+    )
+    .unwrap();
+    let (id, face) = (seam.id(), web.face().id());
+    let mut draft = b.edit();
+    draft
+        .edit_face(face, |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                if u.edge == id
+                    && let UseGeom::Pcurve { curve, .. } = &mut u.geom
+                {
+                    *curve = Curve2::Nurbs(std::sync::Arc::new(bent.clone()));
+                }
+            }
+        })
+        .unwrap();
+    draft
+        .finish(&Document::with_resolution(b.resolution()))
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// The barrel and the web as they are, the image on the web of the edge between them 0.025
+/// aside past the edge's end, or a spline of the same straight line there: the edge is not
+/// carried on over an image not known to follow it. As stored (`None`), the round is built.
+#[test]
+fn an_edge_whose_image_leaves_it_past_its_end_is_not_carried_on() {
+    let (b, r) = (part(0.0), 18.0);
+    let at = [0.0, -22.5, 40.0];
+    for bend in [None, Some(0.0), Some(0.025)] {
+        let body = bend.map_or_else(|| b.clone(), |bend| web_image_bent(&b, r, bend));
+        sound(&format!("image bent {bend:?}"), &body);
+        let got = round(&body, &[edge_at(&body, at)], r).map(|x| vol(&x) - vol(&body));
+        match (bend, &got) {
+            (None, Ok(added)) => assert!((added - between_barrels(r)).abs() < 1e-5, "{added}"),
+            (Some(_), Err(InsertError::Unrolled { .. })) => {}
+            _ => panic!("bend {bend:?}: {got:?}"),
+        }
     }
 }

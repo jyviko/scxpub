@@ -158177,7 +158177,8 @@ A wall stands on a floor between two barrels, its foot from the bore (20) to the
   Not where that stretch holds the foot's own middle: there something on the floor holds the rail off (a wall across it), and it is trimmed as before.
 - `geom`: the rail's end at either side is looked for from its own middle. From the far end of the trace the far side of the bore came first.
 - `runout::one_wall`, `shape`: two end faces at the vertex are one plain end only where they are a plane and a cylinder tangent along the straight edge
-  between them, that line proved in both over the body's whole size; the face beside the rail that runs out cuts the round. Faces that merely agree at the
+  between them whose two stored images are straight chart lines that follow it over the body's whole size past the vertex, each within its record (checked
+  again over the edge's new interval where it is handed on: only the intervals change, no image is made anew); the face beside the rail that runs out cuts the round. Faces that merely agree at the
   vertex may part above it, where the body does not show it, and keep main's reading; `smooth_seam`: the edge between the two runs on to the wall's rail.
 - `runout::one_end`: a round is traced past its edge only where both its ends are such an end or one end face.
 - Result: the pin's nine cases at the integral's volume, Full clean (1 before). Nothing is claimed for other end faces. As NURBS nets the parts are refused at every size, r 10 included, as on main.

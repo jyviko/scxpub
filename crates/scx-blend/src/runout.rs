@@ -38,15 +38,17 @@
 
 use std::borrow::Cow;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
-use scx_curve::{Curve, CurveError, Inversion};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
+use scx_curve::{Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Recorded;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
-use scx_num::units::Accuracy;
+use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -341,51 +343,102 @@ pub(crate) fn one_end(body: &Brep, e: EdgeId, v: VertexId) -> bool {
 }
 
 /// Whether `faces` are a plane and a cylinder tangent to it along the straight edge `x` between
-/// them, at whose end `v` both have the material on one side: the line `x` lies on is then in
-/// both surfaces however far it is carried on past `v`. Proved for as far as the body reaches:
-/// at `v` the line stands off each surface by no more than the zone less what its slope against
-/// that surface can add over the body's whole size (its height over the plane is linear, its
-/// distance from the axis grows by no more than its sine against the axis). Any other pair,
-/// however smooth at `v`, may part beyond it, and is none.
+/// them, with the material on one side of both at `x`'s end `v`, and `x` can be carried on past
+/// `v` as it is stored: both its uses run along it ([`runs_as_stored`]) as far past `v` as the
+/// body reaches. The line `x` lies on is then in both surfaces there. Any other pair, however
+/// smooth at `v`, may part beyond it, and so may any other image of `x`: neither is one wall.
 fn one_wall(body: &Brep, v: VertexId, x: EdgeId, faces: [FaceId; 2]) -> bool {
     let surface = |f| body.face(f).map(scx_brep::Face::surface);
-    let (plane, tube) = match faces.map(surface) {
-        [Some(Surface::Plane(p)), Some(Surface::Cylinder(c))]
-        | [Some(Surface::Cylinder(c)), Some(Surface::Plane(p))] => (p.frame(), c),
-        _ => return false,
-    };
-    let (Some(at), Some(way), Some(size)) = (
-        body.vertex(v).map(scx_brep::Vertex::point),
-        body.edge(x)
-            .is_some_and(|e| {
-                matches!(
-                    e.shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Line(_),
-                        ..
-                    }
-                )
-            })
-            .then(|| leaving(body, x, v))
-            .flatten(),
-        body.bounding_box().map(|b| (b.max() - b.min()).length()),
-    ) else {
+    if !matches!(
+        faces.map(surface),
+        [Some(Surface::Plane(_)), Some(Surface::Cylinder(_))]
+            | [Some(Surface::Cylinder(_)), Some(Surface::Plane(_))]
+    ) {
+        return false;
+    }
+    let Some(edge) = body.edge(x) else {
         return false;
     };
-    let normal = Vec3::from(plane.z());
-    let axis = Vec3::from(tube.frame().z());
-    let w = at - tube.frame().origin();
-    let radial = w - axis * w.dot(axis);
-    let off_plane = (at - plane.origin()).dot(normal).abs() + size * way.dot(normal).abs();
-    let off_tube = (radial.length() - tube.radius().mm()).abs() + size * way.cross(axis).length();
-    let zone = body.resolution().zone().mm();
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = edge.shape()
+    else {
+        return false;
+    };
+    let Some(size) = body.bounding_box().map(|b| (b.max() - b.min()).length()) else {
+        return false;
+    };
+    // the line's own point, which `v` may stand off
+    let past = size / line.direction().length();
+    let (at, over) = match edge.ends() {
+        [a, b] if a == b => return false,
+        [a, _] if a == v => (
+            interval.min(),
+            Extent1d::new(interval.min() - past, interval.max()),
+        ),
+        [_, b] if b == v => (
+            interval.max(),
+            Extent1d::new(interval.min(), interval.max() + past),
+        ),
+        _ => return false,
+    };
+    let at = line.point(at);
     let [Some(m), Some(n)] = faces.map(|f| crate::cliff::outward_at(body, f, at)) else {
         return false;
     };
-    off_plane <= zone
-        && off_tube <= zone
-        && m.dot(n) > 0.0
+    over.is_some_and(|over| {
+        let uses = edge
+            .uses()
+            .map(|u| (u.face().surface(), u.geom(), u.bound()));
+        runs_as_stored(line, uses, &over, body.resolution())
+    }) && m.dot(n) > 0.0
         && m.cross(n).length() <= crate::crease::SMOOTH * m.length() * n.length()
+}
+
+/// Whether an edge on the line `line` may be read over `over` with its `uses` (each its face's
+/// surface, its image and its record) as they are stored: each is a straight line in the chart
+/// of a plane or a cylinder, and its point there is within its record (the approximation
+/// accuracy where it has none) of the line's at every parameter of `over`. On a plane the gap
+/// between the two is linear in the parameter, so its ends bound it. On a cylinder so is the
+/// gap of the use with its angle held at the start of `over`, which the use leaves by no more
+/// than the radius times the angle it turns through.
+pub(crate) fn runs_as_stored<'a>(
+    line: &Line,
+    uses: impl IntoIterator<Item = (&'a Surface, &'a UseGeom, Option<&'a Recorded>)>,
+    over: &Extent1d,
+    res: Resolution,
+) -> bool {
+    let ends = [over.min(), over.max()];
+    uses.into_iter().all(|(surface, geom, record)| {
+        let UseGeom::Pcurve {
+            curve: Curve2::Line(image),
+            ..
+        } = geom
+        else {
+            return false;
+        };
+        let [a, b] = ends.map(|t| image.point(t));
+        let (held, turned) = match surface {
+            Surface::Plane(_) => ([a, b], 0.0),
+            Surface::Cylinder(c) => (
+                [a, Point2::new(a.x, b.y)],
+                c.radius().mm() * (b.x - a.x).abs(),
+            ),
+            _ => return false,
+        };
+        let off = held
+            .into_iter()
+            .zip(ends)
+            .map(|(uv, t)| {
+                let (p, q) = (surface.point(uv), line.point(t));
+                // the two points' own rounding
+                let size = (p - Point3::ORIGIN).length() + (q - Point3::ORIGIN).length();
+                (p - q).length() + 16.0 * f64::EPSILON * size
+            })
+            .fold(0.0, f64::max);
+        off + turned <= record.map_or_else(|| res.approx().mm(), |r| r.acc.length().mm())
+    })
 }
 
 /// Whether the side edge at the end's vertex `v` between support `s` and end face `f` ends
@@ -1098,9 +1151,9 @@ pub(crate) fn on_side_chain(
 /// trim on along the surface's parameter line. `None` for any other curve.
 pub(crate) fn seam_continued(
     curve: &Curve,
-    interval: scx_num::extent1d::Extent1d,
+    interval: Extent1d,
     tol: f64,
-) -> Option<(Cow<'_, Curve>, scx_num::extent1d::Extent1d)> {
+) -> Option<(Cow<'_, Curve>, Extent1d)> {
     match curve {
         Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) => {
             Some((Cow::Borrowed(curve), interval))
@@ -1133,9 +1186,9 @@ fn seam_run_on(
     };
     let domain = n.domain();
     let past = if near < far {
-        scx_num::extent1d::Extent1d::new(domain.min(), near)
+        Extent1d::new(domain.min(), near)
     } else {
-        scx_num::extent1d::Extent1d::new(near, domain.max())
+        Extent1d::new(near, domain.max())
     };
     let Some(past) = past.filter(|x| x.length() > 0.0) else {
         return Ok(None);
@@ -2933,7 +2986,7 @@ mod tests {
             scx_nurbs::NurbsCurve::new(knots.clone(), points.clone(), Some(vec![1.0, w, 1.0]))
                 .unwrap(),
         ));
-        let over = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
         let (circle, angles) = seam_continued(&arc, over, 1e-9).unwrap();
         assert!(matches!(circle.as_ref(), Curve::Circle(_)));
         assert!((angles.length() - core::f64::consts::FRAC_PI_2).abs() < 1e-12);

@@ -27246,6 +27246,14 @@ impl Insert<'_> {
             }
         }
         let new = new.ok_or_else(|| trim.clone())?;
+        // an edge handed on past its end is read there by the images it has: only where they
+        // run along it over all of it (row PF7802); one cut shorter is where it was
+        if matches!(onto, Onto::HandedOn(_))
+            && (new.min() < interval.min() || new.max() > interval.max())
+            && !self.runs_as_stored(x, &new)
+        {
+            return Err(trim);
+        }
         let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
         *g.ends.get_mut(k).ok_or_else(|| trim.clone())? = id;
         self.trimmed_to(x, new).ok_or(trim)?;
@@ -27255,6 +27263,26 @@ impl Insert<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the draft's edge `x` and all its uses may be read over `new` as they are stored
+    /// ([`crate::runout::runs_as_stored`]).
+    fn runs_as_stored(&self, x: EdgeId, new: &Extent1d) -> bool {
+        let Some(edge) = self.draft.edge(x) else {
+            return false;
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Line(line),
+            ..
+        } = &edge.geometry().shape
+        else {
+            return false;
+        };
+        let uses: Option<Vec<_>> = edge
+            .uses()
+            .map(|u| u.map(|u| (u.face().surface(), u.geom(), u.bound())))
+            .collect();
+        uses.is_some_and(|uses| crate::runout::runs_as_stored(line, uses, new, self.res))
     }
 
     /// Puts edge `x` and its uses over `new`. `None` where `x` is not in the draft.
