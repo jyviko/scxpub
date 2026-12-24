@@ -1992,7 +1992,7 @@ impl Lens {
     ///
     /// The tip added is what those faces bound from their own corners down to where the face
     /// stood, or the corners alone where they came to lie under that. Every other face must be
-    /// clear of the whole of it: under its foot, outside a neighbour's plane, or with it on one
+    /// clear of the whole of it, the corners of its foot too: under its foot, outside a neighbour's plane, or with it on one
     /// side of the face's own plane. The body may have moved with the neighbours, so what
     /// [`tip_alone`] read before the move does not say this. `None` where it is not read; not
     /// clear where the neighbours have no corner of their own or something cuts them short of
@@ -2028,19 +2028,28 @@ impl Lens {
         let mut foot = stood + tol;
         for u in walls.iter().flat_map(|f| f.uses()) {
             let e = u.edge();
+            // An edge between two of them: each bounds the tip from a corner of its own to its
+            // foot, and something else that ends it over the foot is in the tip.
+            if !e.fins().all(|x| near.contains(&x.face)) {
+                continue;
+            }
             for (v, w) in [(e.start(), e.end()), (e.end(), e.start())] {
+                let (top, end) = (v.point(), w.point());
+                let (hi, lo) = (n.dot(top.to_vec()), n.dot(end.to_vec()));
                 if !own(v) {
+                    if hi > stood + tol {
+                        return Some(false);
+                    }
                     continue;
                 }
-                let (top, end) = (v.point(), w.point());
                 tip.push(top);
-                let (hi, lo) = (n.dot(top.to_vec()), n.dot(end.to_vec()));
                 if hi <= stood + tol {
                     foot = foot.min(hi - zone);
                 } else if lo < stood {
                     tip.push(top + (end - top) * ((hi - stood) / (hi - lo)));
-                } else if lo > stood + tol && !own(w) {
-                    return Some(false);
+                } else {
+                    // it stops at the foot, within the resolution, or at another corner
+                    tip.push(end);
                 }
             }
         }
@@ -2492,6 +2501,12 @@ mod tests {
     /// before the move, and only the finished body shows it in the tip. The post without an arm,
     /// and an underside that stops at 11, are clear. Of a top of three sides under an arm the
     /// deletion is refused wherever the arm stands, also clear of the tip.
+    ///
+    /// The moves join a crossing arm to the walls, and the tip has no corner of its own left. So
+    /// [`Lens::tip_clear`] alone is also asked of an arm laid into the finished body unjoined, the
+    /// whole tip standing: its underside at 8, across the tip, and at 11, clear of it. The plate is
+    /// as it was, raised to where the top stood, or to half the resolution over that: the walls
+    /// then end on it there, and the tip still reaches down to it.
     #[test]
     fn an_arm_under_the_asked_plane_is_kept_out_of_the_tip() {
         let doc = Document::default();
@@ -2565,13 +2580,40 @@ mod tests {
                 let made =
                     crate::join::offset_faces(&lens.cut.body, &rest, crate::Join::Extend, cx)
                         .unwrap();
-                let high = 25.0 + b.resolution().xsect().mm();
+                let tol = b.resolution().xsect().mm();
                 let got = [
                     tip_alone(&b, &lens.cut.body, top),
-                    lens.tip_clear(&b, &made, Vec3::Z, high),
+                    lens.tip_clear(&b, &made, Vec3::Z, 25.0 + tol),
                 ];
                 assert_eq!(got, want.map(Some), "{sides} {i}");
                 assert_eq!(lens.inside(&b, &made, cx).is_ok(), want == [true, true]);
+                if i > 0 {
+                    continue;
+                }
+                for raised in [0.0, 6.0, 6.0 + 0.5 * tol] {
+                    let mut rest = rest.clone();
+                    if raised > 0.0 {
+                        rest.push((level(&b, 0.0), Length::from_mm(raised)));
+                    }
+                    let stands =
+                        crate::join::offset_faces(&lens.cut.body, &rest, crate::Join::Extend, cx)
+                            .unwrap();
+                    for (under, clear) in [(8.0, false), (11.0, true)] {
+                        let arm = cuboid([-5.0, -5.0, under], [16.0, 10.0, 16.0 - under], cx);
+                        let mut made = stands.clone();
+                        made.body = scx_stitch::gather(&[&stands.body, &arm], cx).unwrap().body;
+                        let whole = made.body.vertices().any(|v| {
+                            (v.point() - Point3::new(0.0, 0.0, 10.0)).length() < 1e-9
+                                && v.edges().count() == m
+                        });
+                        assert!(whole, "{sides} {raised} {under}");
+                        assert_eq!(
+                            lens.tip_clear(&b, &made, Vec3::Z, 25.0 + tol),
+                            Some(clear),
+                            "{sides} {raised} {under}"
+                        );
+                    }
+                }
             }
         }
     }
