@@ -8161,3 +8161,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   To 2.3, where the foot's far wall is still short of the edge, it is right.
 - scx did the same until PF8548; now right at all of them.
 - Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
+||||||| parent of 3c0ca1217f (PF8516: the half boss drawn longer as a lab point, with its NURBS twin (PF8611))
+
+### `pin-net-wall-drawn-longer-keeps-its-old-rim`
+
+**solidcore joins a boss with the same boss drawn longer into one wall when the faces are its own cones, and leaves the wall in two along the short boss's top when they are the exact NURBS images of the same faces.**
+- Input (case lab `variable_fillets`, points `boss_drawn_longer` and `boss_drawn_longer_nurbs`): half a boss of 5 degrees draft flush with a plate's side, its foot rounded by a law 3.6, 6, 3.6, joined with the same half boss 10 longer.
+- Truth: both walls are one cone, so the short boss's top bounds nothing: 9 faces.
+- solidcore (d917cbe37f, run): 9 faces, 21 edges, 14 vertices on the cones; 10, 24 and 16 on the NURBS images, with an edge across the wall and the two ends of it at the height of the short boss's top. Volumes 22707.648885 and 22707.648876.
+- What a user sees: a line around the boss that nothing in the drawing explains.
+- scx: 9 faces on the cones; the NURBS images are refused (PF8611).
+- Row: none. Evidence: the two points' pin lines.
