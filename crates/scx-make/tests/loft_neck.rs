@@ -753,13 +753,13 @@ fn a_neck_out_of_proportion_curve_by_curve_is_owed() {
 /// its seam, four quarters or four sides (PF7679). One that stays open is clean.
 #[test]
 fn a_wall_through_its_axis_is_found_by_the_check() {
+    type Of<'a> = &'a dyn Fn(f64, f64) -> Section;
     let quartered = |z: f64, r: f64| {
         let p = [(r, 0.0), (0.0, r), (-r, 0.0), (0.0, -r)].map(|(x, y)| Point2::new(x, y));
         let arc = |k: usize| Segment::arc(Point2::ORIGIN, p[k], p[(k + 1) % 4], Sense::Forward);
         Section::new(level(z), (0..4).map(arc).collect())
     };
     let sided = |z: f64, wide: f64| square(z, wide, 0.3);
-    type Of<'a> = &'a dyn Fn(f64, f64) -> Section;
     // The four arcs' walls, once crossed, take the full check long.
     for (of, walls, crossed) in [
         (&circle as Of<'_>, 1, Scope::Full),
